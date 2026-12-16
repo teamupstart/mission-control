@@ -582,6 +582,80 @@ test("a daemon-directed hold whose revision an input change replaces mid-hold ke
   }
 });
 
+// An input change ends a daemon-directed hold while its key is down, and the operator then mutes. Muting
+// is a request to stop listening: the hold keeps no words, even when its post arrives after an unmute.
+test("muting after a held hold was withdrawn discards its words, even when its post arrives after an unmute", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  const config = (inputDevice: string) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ inputDevice }) });
+  const previous = voiceStateStore.directive().inputDevice;
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const at = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    assert.equal((await config(previous === "system-default" ? "built-in" : "system-default")).status, 200);
+    voiceStateStore.directive();
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision)?.whileHeld, true, "withdrawn while held");
+    assert.equal((await post("/api/voice/mute", { muted: true })).status, 200);
+    assert.equal(voiceStateStore.state().mode, "muted");
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision), undefined, "the mute discards it");
+    assert.equal((await post("/api/voice/mute", { muted: false })).status, 200);
+    assert.notEqual(voiceStateStore.state().mode, "muted");
+    const late = await app.request(utterancePath(held.revision), {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String((at - 1) * 1000), "x-voice-capture-end-host-ms": String(at) },
+      body: JSON.stringify({ ...capture("Steve check the build", "muted-after-held-withdrawal"), capturedAt: at }),
+    });
+    assert.deepEqual(await late.json(), { accepted: false });
+    assert.deepEqual((await readHeard()).filter(entry => entry.id === "muted-after-held-withdrawal"), [], "no words are kept after a mute");
+  } finally {
+    await post("/api/voice/mute", { muted: false });
+    await config(previous);
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// A daemon-directed hold during an Always-on call auto-mute when the call ends with the key still down:
+// the mode moves to Always-on listening, so the directive has no press, but it is the same press. The
+// listener ends the hold and posts its words; they must reach Recently heard once, delivered to nobody.
+test("a daemon-directed hold whose mode moves off push-to-talk while the key is down keeps its words in Recently heard", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const at = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    t.mock.timers.tick(2);
+    await orderedShellReport({ callActive: false, pushToTalk: true }, token);
+    assert.equal(voiceStateStore.state().mode, "listening");
+    const next = voiceStateStore.directive();
+    assert.notEqual(next.revision, held.revision);
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision)?.whileHeld, true, "the same press, still down");
+    const response = await app.request(utterancePath(held.revision), {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String((at - 1) * 1000), "x-voice-capture-end-host-ms": String(at) },
+      body: JSON.stringify({ ...capture("Steve check the build", "mode-moved-mid-hold"), capturedAt: at }),
+    });
+    assert.deepEqual(await response.json(), { accepted: false });
+    const rows = (await readHeard()).filter(entry => entry.id === "mode-moved-mid-hold");
+    assert.deepEqual(rows.map(row => [row.rule, row.text, row.detail]),
+      [["not-sent", "Steve check the build", VOICE_HOLD_BLOCK_TEXT.grant.notSent]], "its words appear once");
+    assert.deepEqual(queued("Steve").filter(text => text.includes("check the build")), [], "nobody receives them");
+    assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk hold revision ") && line.includes("changed=mode:listening") &&
+      line.includes(`grant=${held.revision} `)), logged.join("\n"));
+  } finally {
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
 // A daemon-directed hold during an Always-on call auto-mute is released, and before its transcript
 // posts a different agent takes the name it addresses. The release is withdrawn, so the words cannot
 // follow the name, and the listener still posts them: they must reach Recently heard once, even though
@@ -1848,6 +1922,23 @@ test("a new agent with the exact name a held address only sounded like withdraws
   assert.deepEqual(queued("Steve"), [], "nor the Steve it sounded like: the hold was withdrawn, not rerouted");
   assert.ok(!cards.some(card => card.parts.some(part => part.target?.key === steven.key)));
   assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk grant replaced changed=roster-rebound ")), logged.join("\n"));
+});
+
+// The same agent renamed from Steve to Steven while the key is down is no rebound: both spellings reach
+// that one agent, so the hold keeps its grant and the message goes to it.
+test("renaming the agent a hold addresses to a name that sounds like it keeps the hold and its delivery", async t => {
+  t.after(() => voiceStateStore.useRoster(() => roster));
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  const hold = await directHoldSubmitter();
+  const submit = await hold();
+  voiceStateStore.useRoster(() => [{ ...roster[0]!, name: "Steven" }, ...roster.slice(1)]);
+  voiceStateStore.publish();
+  assert.deepEqual(await submit("renamed-same-agent", undefined, { text: "Steven, check the build", words: [] }), { accepted: true });
+  assert.equal(cards.at(-1)?.parts[0]?.target?.key, roster[0]!.key, "the renamed agent receives it");
+  assert.equal(cards.at(-1)?.parts[0]?.text, "check the build");
+  assert.deepEqual((await readHeard()).filter(entry => entry.id === "renamed-same-agent" && entry.rule === "not-sent"), []);
+  assert.ok(!logged.some(line => line.includes("changed=roster-rebound")), logged.join("\n"));
 });
 
 test("a completed hold keeps an Inbox-shaped address correction only when it has a message", async t => {

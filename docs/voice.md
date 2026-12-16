@@ -494,7 +494,11 @@ A daemon-directed hold (Direct push-to-talk off, or a hold during an Always-on c
 whose revision the daemon replaces or withdraws while the key is down is kept the same way: the
 listener ends that capture at the change, posts what it heard under the old revision without a
 key-up header, and logs `event=hold-ended reason=directive-change`. The daemon refuses it and keeps
-the words in a **Not sent** row, in any listening mode. When the new revision still captures, such
+the words in a **Not sent** row, in any listening mode. That includes the mode moving off Push-to-talk
+while the shell still reports the same key down, such as a call ending during a call auto-mute hold: the
+new directive carries no press, but the daemon records the old revision against the press still down
+(`changed=mode:listening`). The listener keeps at most eight ended holds decoding, whatever ended them: a
+ninth evicts the oldest, reported as not sent, or as unconfirmed when its upload was already in flight. When the new revision still captures, such
 as after an input change, the listener opens the microphone again under it, so the rest of the
 hold is heard and delivered at key-up as usual.
 
@@ -506,7 +510,9 @@ the listener finishes decoding and posts it, for as long as such a post could ar
 plus the dictation wait), then refuses the post into a **Not sent** row: “Not sent:
 voice capture changed before this message could be delivered. Say it again.” A mute or turning Voice
 off is a request to stop listening: those still discard a released hold that has not posted, including
-one already withdrawn and still decoding, which leaves the draining list at once. While muted or off,
+one already withdrawn and still decoding, which leaves the draining list at once. Every withdrawal the
+daemon recorded goes with them, for holds still held as well as released ones, so a post that arrives
+after an unmute is an ordinary refusal that keeps no words. While muted or off,
 every directive carries `x-voice-stop-listening: 1`, so the listener discards a released direct hold not
 in `x-voice-draining-revisions` too, and a hold still open is discarded instead of being ended and
 posted; the daemon keeps no words from a post that arrives anyway.
@@ -4720,8 +4726,9 @@ Every hold that ends without a message now says so in Recently heard, with the r
   unbound once it has been gone longer than any hold could still post (the hold limit plus the
   dictation wait), even when its return under a new owner is the first change the daemon sees. A name
   that comes back under its own owner ends that absence, so a later absence is timed afresh. A new
-  name that sounds like a bound one (Steven beside Steve) is a rebound too: the router prefers an exact
-  name, so it could take an address that reached the bound agent by sound. None of this applies in a
+  name that sounds like a bound one (Steven beside Steve) is a rebound too when it reaches a different
+  agent: the router prefers an exact name, so it could take an address that reached the bound agent by
+  sound. Steve's own task renamed Steven keeps the hold, since both spellings reach that one agent. None of this applies in a
   connected Push-to-talk conversation: its holds go to the conversation, which binds a spoken switch to
   the roster at onset and says “I couldn’t switch.” when the call sign moved. Before
   this, any roster change withdrew a hold's grant, and the listener discarded the words already

@@ -1550,15 +1550,21 @@ protocol SegmentTranscriber {
     private func endDirectHold(_ batch: Capture, at end: Int64) {
         latestPress = max(latestPress, end)
         batch.localReleaseUs = end
+        // Into `draining` before leaving `current`: open dictation never reads zero between the two.
+        enqueueDraining(batch)
+        if current === batch { current = nil }
+        batch.release(at: end / 1000)
+    }
+
+    /// Queues a hold that stopped listening to decode and post, behind at most seven others: a ninth
+    /// evicts the oldest with its notice, so decoding that falls behind never grows the queue.
+    private func enqueueDraining(_ batch: Capture) {
         if draining.count >= 8 {
             // An upload already in flight may have arrived: say delivery is unconfirmed, not unsent.
             let evicted = draining.removeFirst()
             discard(evicted, evicted.posting ? .postFailed : .queueFull, event: "decode-cancelled")
         }
-        // Into `draining` before leaving `current`: open dictation never reads zero between the two.
         draining.append(batch)
-        if current === batch { current = nil }
-        batch.release(at: end / 1000)
     }
 
     /// The reasons a hold still open that heard speech is ended and posted rather than discarded: a
@@ -1593,7 +1599,7 @@ protocol SegmentTranscriber {
                 if current.direct {
                     endDirectHold(current, at: end)
                 } else {
-                    draining.append(current)
+                    enqueueDraining(current)
                     self.current = nil
                     current.release(at: end / 1000)
                 }
@@ -1825,7 +1831,7 @@ protocol SegmentTranscriber {
                     // down. Keep what it heard: end it here and post it, as a direct hold does. A revision
                     // that still captures opens a new microphone below, so the rest of the hold is heard too.
                     current.endedByChange = true
-                    draining.append(current)
+                    enqueueDraining(current)
                     current.release(at: hostTimeUs() / 1000)
                     logDictation("hold-ended", reason: DictationLoss.directiveChange.rawValue, revision: current.revision,
                                  holdMs: current.holdMs, phrases: current.phrases, released: false)

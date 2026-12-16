@@ -1,6 +1,4 @@
-import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { inboxFields, inboxPin, standingControl, type InboxPin } from "@shared/voice-form-inbox.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import { fixedInboxPatch } from "./plan-forms.ts";
 import { spokenIndex } from "./questions.ts";
@@ -18,6 +16,7 @@ import type { VoiceFormConversation, VoiceFormReceipt } from "./form-conversatio
 
 interface Ports {
   enabled(): boolean;
+  directAnswers?(): boolean;
   lookups?: ReadonlyMap<string, VoiceLookup>;
   review?(id: string): ReviewItem | undefined;
   reserveReview?(id: string): boolean;
@@ -609,8 +608,7 @@ export class VoiceFormOwner {
       if (!review) return false;
       // The dashboard can omit decisions moved to chat. It cannot introduce
       // an unrelated control or advertise different options to a provider.
-      const directAnswers = featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID);
-      const offered = new Map(inboxFields(review, "", {}, directAnswers).map(f => [f.id, f]));
+      const offered = new Map(inboxFields(review, "", {}, this.ports.directAnswers?.() ?? false).map(f => [f.id, f]));
       for (const field of state.snapshot.fields) {
         const expected = offered.get(field.id);
         if (!expected || expected.type !== field.type || expected.label !== field.label || expected.required !== field.required) return false;

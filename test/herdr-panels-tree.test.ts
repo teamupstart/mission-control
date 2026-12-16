@@ -82,12 +82,15 @@ test("Needs you is the inbox's own list in its own order, each with what it offe
 test("a task row carries its kind, agent and model, its run's stages and rounds, and every pull request", () => {
   const item = inboxItem({
     agent: "claude", model: "opus", kind: "code",
-    run: { slug: "ship", status: "running", step: 2, of: 15, stageIndex: 1, stages: [{ name: "Build", tone: "done" }, { name: "Review", tone: "active", steps: ["a"] }] },
+    run: { runId: "run-7", slug: "ship", status: "running", step: 2, of: 15, stageIndex: 1, stages: [{ name: "Build", tone: "done" }, { name: "Review", tone: "active", steps: ["a"] }] },
     prs: [{ number: 3, url: "u", repoName: "a", state: "open", checks: "passing" }],
   });
   const task = helpers.buildTree(inboxOf([item]), [], null, DASHBOARD).groups[0].tasks[0];
   assert.match(task.line, / · opus$/);
   assert.equal(task.workflow, "ship");
+  assert.equal(task.runId, "run-7", "the row can open its run's board");
+  const unnamed = helpers.buildTree(inboxOf([inboxItem({ run: { slug: "ship", status: "running" } })]), [], null, DASHBOARD).groups[0].tasks[0];
+  assert.equal(unnamed.runId, null, "a daemon that does not name the run gives no board to open");
   assert.deepEqual(task.rounds, { current: 2, total: 15 });
   assert.deepEqual(task.stages, [{ name: "Build", tone: "done", current: false, steps: [] }, { name: "Review", tone: "active", current: true, steps: ["a"] }]);
   assert.deepEqual(task.prs, [{ number: 3, url: "u", repo: "a", state: "open", checks: "passing" }]);

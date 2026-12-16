@@ -139,7 +139,7 @@ test("a row leads with its harness icon, then the title and facts, and marks a t
   const texts = p.texts();
   assert.deepEqual(texts.slice(texts.indexOf("Task a1"), texts.indexOf("Task a1") + 4), ["Task a1", "Needs you", "·", "repo-a · feat/x · 2m"]);
   assert.deepEqual(p.trace.filter(([name]) => name === "image").map(([, path]) => path), ["icons/claude.svg", "icons/codex.svg"], "in progress is listed above what needs you");
-  assert.deepEqual(p.drawn.filter((id) => /^stage-a1-\d+$/.test(id)), ["stage-a1-0", "stage-a1-1"], "a run that needs you shows its pipeline unfolded");
+  assert.deepEqual(p.drawn.filter((id) => /^line-a1-\d+$/.test(id)), ["line-a1-0", "line-a1-1"], "a run that needs you shows its pipeline unfolded");
   assert.deepEqual(p.drawn.filter((id) => id.startsWith("needs-")), ["needs-a1"], "only the task that waits carries the mark");
   assert.ok(p.drawn.includes("tab-needs"), "Running carries a dot while something waits on the person");
 });
@@ -380,13 +380,6 @@ const runTask = (id: string, label = "Running", state = "running", over: Record<
   task(id, label, state, { workflow: "no-mistakes", rounds: { current: 2, total: 3 }, stages: STAGES, ...over });
 const ICON_DIR = `mods/${PANEL_MODS.sessions}/`;
 
-/** Whether the popover drawn under `id` was described open on the last render. */
-function popoverOpen(p: Awaited<ReturnType<typeof open>>, id: string): boolean {
-  const at = p.trace.findIndex(([name, arg]) => name === "id" && arg === id);
-  const set = p.trace.slice(at).find(([name]) => name === "open");
-  return set?.[1] === true;
-}
-
 test("a row lists each pull request with its state's mark, CI while open, and what became of the others", async () => {
   const p = await open([group("mc", "/w/mc", [task("a1", "Running", "running", {
     prs: [pr(12, "open", { checks: "passing" }), pr(3, "merged", { repo: "herdr" }), pr(4, "closed"), pr(5, null, { repo: "" })],
@@ -402,7 +395,7 @@ test("a row lists each pull request with its state's mark, CI while open, and wh
 test("every icon the Sessions mod draws ships beside its code", async () => {
   const p = await open([group("mc", "/w/mc", [runTask("a1", "Failed", "failed", { prs: [pr(1, "open"), pr(2, "merged"), pr(3, "closed")] })])]);
   const drawn = new Set(p.trace.filter(([name]) => name === "svg").map(([, path]) => String(path)));
-  assert.ok(drawn.has(ICON_DIR + "arrow-down.svg"), "the unfolded pipeline draws its arrows");
+  assert.ok(drawn.size > 0, "the row draws its icons");
   for (const path of drawn) {
     assert.ok(path.startsWith(ICON_DIR), path);
     assert.ok(sessions.files?.[path.slice(ICON_DIR.length)]?.startsWith("<svg"), `${path} is shipped`);
@@ -420,7 +413,7 @@ test("a click on a pull request opens it in the browser and not the session; onl
   assert.deepEqual(p.ran, [], "the session's terminal is not focused");
 });
 
-test("a healthy run is one folded line; a click unfolds the round meter and the stages, and the fold is remembered", async () => {
+test("a healthy run is one folded line; a click unfolds the tree, and the fold is remembered", async () => {
   const shared = new Map<string, unknown>();
   const p = await open([group("mc", "/w/mc", [runTask("a1")])], { shared });
   assert.ok(p.texts().includes("no-mistakes · Round 2 of 3 · Review (2/3)"));
@@ -429,11 +422,6 @@ test("a healthy run is one folded line; a click unfolds the round meter and the 
   p.handlers.get("fold-a1")!({}, p.cx);
   p.render();
   assert.ok(p.drawn.includes("pipeline-a1"));
-  assert.ok(p.texts().includes("Round 2 of 3"));
-  assert.deepEqual(p.drawn.filter((id) => id.startsWith("pip-a1-")), ["pip-a1-0", "pip-a1-1", "pip-a1-2"]);
-  assert.deepEqual(p.drawn.filter((id) => id.startsWith("arrow-a1-")), ["arrow-a1-1", "arrow-a1-2"], "an arrow joins each stage to the next");
-  const texts = p.texts();
-  assert.ok(["✓", "2", "3"].every((glyph) => texts.includes(glyph)), "a passed stage is ticked, the others numbered");
 
   shared.delete(SHARED.tree);
   const again = await open([group("mc", "/w/mc", [runTask("a1")])], { shared });
@@ -452,58 +440,95 @@ test("a run that fails or needs you unfolds by itself, even where it was folded 
   assert.deepEqual(helpers.foldsFromStorage("not json"), {});
 });
 
-test("the round meter and the folded line count rounds as the dashboard does", () => {
+test("the folded line counts rounds as the dashboard does", () => {
   const { helpers } = loadPanel(sessions);
-  assert.deepEqual(helpers.roundPips({ current: 2, total: 3 }), ["spent", "current", "left"]);
-  assert.deepEqual(helpers.roundPips({ current: 1, total: 1 }), ["current"]);
-  assert.equal(helpers.roundsLabel({ current: 0, total: 3 }), "", "nothing before the first submission");
-  assert.equal(helpers.roundsLabel(null), "");
+  assert.equal(helpers.roundOf(2, 3), "Round 2 of 3");
+  assert.equal(helpers.roundOf(4, 3), "Round 4 of 4", "a granted round past the budget still reads as counted");
+  assert.equal(helpers.roundOf(0, 3), "", "nothing before the first submission");
   const settled = [{ name: "A", tone: "passed", current: false }, { name: "B", tone: "stopped", current: false }];
-  assert.equal(helpers.stageSummary(settled), "1/2 passed");
+  assert.equal(helpers.stageSummary(settled, null), "1/2 passed");
   assert.equal(helpers.pipelineSummary(task("x", "Running", "running", { stages: settled })), "1/2 passed");
-  assert.deepEqual(STAGES.map((stage, i) => helpers.stageGlyph(stage, i)), ["✓", "2", "3"]);
-  assert.equal(helpers.stageGlyph({ tone: "failed" }, 0), "✕");
-  assert.equal(helpers.stageGlyph({ tone: "stopped" }, 0), "↺");
 });
 
-test("resting on a stage peeks at its steps, a press pins them, and a press outside lets go", async () => {
+test("the tree fans every stage out into its parallel steps, joined by a rail to the next stage", () => {
+  const { helpers } = loadPanel(sessions);
+  const lines = helpers.pipelineLines(STAGES, 1) as Array<{ kind: string; rail: string; name: string; tone: string; note: string; current: boolean }>;
+  assert.deepEqual(lines.map((line) => [line.kind, line.rail, helpers.toneGlyph(line.tone), line.name, line.note]), [
+    ["stage", "", "✓", "Lint", ""],
+    ["step", "│  └─ ", "✓", "npm run lint", ""],
+    ["stage", "", "⠋", "Review", ""],
+    ["step", "│  ├─ ", "⠋", "Security reviewer", ""],
+    ["step", "│  └─ ", "↺", "Design reviewer", "Carried from round 1"],
+    ["stage", "", "·", "Ship", ""],
+  ]);
+  assert.deepEqual(lines.filter((line) => line.current).map((line) => line.name), ["Review"]);
+  const last = helpers.pipelineLines([{ name: "Ship", tone: "waiting", steps: [{ name: "Prepare PR", tone: "waiting" }, { name: "Open PR", tone: "waiting" }] }], null);
+  assert.deepEqual(last.map((line: { rail: string }) => line.rail), ["", "   ├─ ", "   └─ "], "the last stage's steps hang off no spine");
+});
+
+test("a stage that is its one step is drawn once, with the step's note; an errored step says Error", () => {
+  const { helpers } = loadPanel(sessions);
+  const lines = helpers.pipelineLines([
+    { name: "Intent judge", tone: "failed", steps: [{ name: "Intent judge", tone: "failed", label: "Changes requested" }] },
+    { name: "Checks", tone: "failed", steps: [{ name: "unit tests", tone: "failed", label: "Failed", errored: true }, { name: "lint", tone: "passed", label: "Passed" }] },
+  ], 0);
+  assert.deepEqual(lines.map((line: { kind: string; name: string; note: string }) => [line.kind, line.name, line.note]), [
+    ["stage", "Intent judge", "Changes requested"],
+    ["stage", "Checks", ""],
+    ["step", "unit tests", "Error"],
+    ["step", "lint", ""],
+  ]);
+});
+
+test("the unfolded tree is drawn in the terminal font, a running step's glyph turns natively, and tones use the theme", async () => {
   const p = await open([group("mc", "/w/mc", [runTask("a1", "Failed", "failed")])]);
-  const pop = "stage-pop-a1-1";
-  assert.equal(popoverOpen(p, pop), false);
+  assert.ok(p.trace.some(([name, arg]) => name === "font_family" && arg === "Mono Test"));
   const texts = p.texts();
-  for (const text of ["Stage 2 of 3", "Security reviewer", "Running", "Carried from round 1", "Passed in round 1, so it was not run again."]) {
+  for (const text of ["Lint", "npm run lint", "Review", "Security reviewer", "Design reviewer", "Carried from round 1", "Ship", "│  ├─ "]) {
     assert.ok(texts.includes(text), text);
   }
-  assert.ok(texts.includes("No steps reported for this stage."), "a stage with no steps says so");
-
-  p.hovers.get("stage-a1-1")!(true, p.cx);
-  p.render();
-  assert.equal(popoverOpen(p, pop), true, "a hover peeks");
-  p.hovers.get("stage-a1-1")!(false, p.cx);
-  p.render();
-  assert.equal(popoverOpen(p, pop), false, "leaving ends the peek");
-
-  p.hovers.get("stage-a1-1")!(true, p.cx);
-  p.openChanges.get(pop)!(false, p.cx); // the press on a peeking stage, which the popover reports as a close
-  p.hovers.get("stage-a1-1")!(false, p.cx);
-  p.render();
-  assert.equal(popoverOpen(p, pop), true, "a press pins it past the pointer leaving");
-  p.openChanges.get(pop)!(false, p.cx);
-  p.render();
-  assert.equal(popoverOpen(p, pop), false, "a press outside lets go");
-
-  p.openChanges.get(pop)!(true, p.cx);
-  p.render();
-  assert.equal(popoverOpen(p, pop), true, "a press on a closed stage pins it");
+  const frames = p.trace.filter(([name]) => name === "frames");
+  assert.equal(frames.length, 2, "the running stage and the running step spin");
+  assert.equal((frames[0]![1] as string[]).length, 10);
+  assert.equal(p.intervals.length, 0, "no timer redraws the spinner");
 });
 
-test("a stage overlay's state follows enter, leave, open and close", () => {
-  const { helpers } = loadPanel(sessions);
-  assert.deepEqual(helpers.overlayAfter({ peek: null, pinned: null }, "a", "enter"), { peek: "a", pinned: null });
-  assert.deepEqual(helpers.overlayAfter({ peek: "a", pinned: null }, "a", "close"), { peek: "a", pinned: "a" });
-  assert.deepEqual(helpers.overlayAfter({ peek: "a", pinned: "a" }, "a", "close"), { peek: null, pinned: null }, "a press on a pinned stage closes it");
-  assert.deepEqual(helpers.overlayAfter({ peek: "b", pinned: "a" }, "a", "close"), { peek: "b", pinned: null }, "letting go of one leaves another's peek");
-  assert.deepEqual(helpers.overlayAfter({ peek: "b", pinned: null }, "a", "leave"), { peek: "b", pinned: null });
+test("Board opens the run's board as a pane right of the worker's terminal, and a second click focuses it", async () => {
+  const shared = new Map<string, unknown>();
+  const worker = { pane: "p-worker", terminal: "t7", tab: "tab-1", mod: undefined };
+  const p = await open([group("mc", "/w/mc", [runTask("a1", "Running", "running", { runId: "run-9", sessions: [session("s1", { terminal: "t7" })] })])], { shared });
+  p.setPanes([worker]);
+  p.handlers.get("board-a1")!({}, p.cx);
+  assert.deepEqual(p.ran, [["pane.split", {
+    direction: "right",
+    mod: PANEL_MODS.workflow,
+    pane: "p-worker",
+    props: { runId: "run-9", taskId: "a1", title: "Task a1", terminal: "t7", session: null },
+  }]]);
+
+  shared.set(SHARED.boards, { "run-9": "p-board" });
+  p.setPanes([worker, { pane: "p-board", terminal: null, mod: PANEL_MODS.workflow, tab: "tab-1" }]);
+  p.ran.length = 0;
+  p.handlers.get("board-a1")!({}, p.cx);
+  assert.deepEqual(p.ran, [["pane.focus", { pane: "p-board" }]]);
+
+  p.setPanes([worker]);
+  p.ran.length = 0;
+  p.handlers.get("board-a1")!({}, p.cx);
+  assert.equal(p.ran[0]![0], "pane.split", "a board pane that was closed is opened again");
+});
+
+test("a worker outside this app splits beside the focused pane, and a run the daemon does not name has no Board", async () => {
+  const p = await open([group("mc", "/w/mc", [
+    runTask("a1", "Running", "running", { runId: "run-1", sessions: [session("s1")] }),
+    runTask("a2", "Running", "running", { runId: null }),
+  ])]);
+  p.handlers.get("board-a1")!({}, p.cx);
+  assert.deepEqual(p.ran, [["pane.split", {
+    direction: "right", mod: PANEL_MODS.workflow,
+    props: { runId: "run-1", taskId: "a1", title: "Task a1", terminal: null, session: "s1" },
+  }]]);
+  assert.equal(p.drawn.includes("board-a2"), false);
 });
 
 test("the panel has no heading of its own, since the pane's title already names it", async () => {

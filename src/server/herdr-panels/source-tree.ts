@@ -191,6 +191,8 @@ function buildTree(inbox, sessions, roster, dashboard) {
       line: taskLine(item),
       stages: taskStages(item),
       workflow: (item.run && item.run.slug) || null,
+      // The run's own id, which opens its board; null on a daemon that does not send it.
+      runId: (item.run && typeof item.run.runId === "string" && item.run.runId) || null,
       rounds: taskRounds(item),
       prs: taskPullRequests(item),
       label: label,

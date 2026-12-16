@@ -10,7 +10,7 @@
 
 /** The `herdr` module names every panel mod imports, so the shared helpers can use any of them. */
 export const HERDR_IMPORT =
-  'import { exec, props, theme, notify, playSound, setBadge, run, focused, shared, setShared, appHome, readTextFile, window, openOverlay, closeOverlay, checking, nextCommand, home } from "herdr";';
+  'import { exec, props, theme, notify, playSound, setBadge, run, focused, shared, setShared, appHome, readTextFile, window, openOverlay, closeOverlay, checking, nextCommand, home, settings, panes } from "herdr";';
 
 export const SHARED_JS = String.raw`
 // ---- Names the panels agree on (src/server/herdr-panels/names.ts)
@@ -20,8 +20,10 @@ const KEYS = {
   health: "mission-control.health",
   needs: "mission-control.needs",
   focusRequest: "mission-control.focus-request",
+  boards: "mission-control.boards",
 };
 const NEW_TASK_MOD = "mission-control-new-task";
+const WORKFLOW_MOD = "mission-control-workflow";
 const DAEMON_FILE = "mods/mission-control-panels/daemon.json";
 
 const CALL_TIMEOUT_MS = 30000;
@@ -238,5 +240,114 @@ function treeProblem(t, daemon, state) {
       .child(div().whitespace_normal().text_size(11.5).text_color(t.dim).child(state.error.detail));
   }
   return note(t, "Reading Mission Control…");
+}
+
+// ---- A workflow run's pipeline, drawn as a tree (the Sessions row and the workflow pane)
+//
+//   ✓ Checks
+//   │ ├─ ✓ typecheck
+//   │ └─ ✓ unit tests
+//   ⠹ Review
+//   │ ├─ ⠹ Security reviewer
+//   │ └─ ✕ Test reviewer      Changes requested
+//   · Ship
+//
+// One line per stage and one per parallel step under it. The rail joins a stage to the next, so a
+// stage's steps hang off a spine that ends at the last stage. A stage that is its one step (a
+// single reviewer, a session action) is drawn once.
+
+const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const TONE_GLYPHS = { passed: "✓", failed: "✕", stopped: "↺", waiting: "·", running: SPIN[0] };
+
+// A tone's glyph; a running one is turned natively by the frames it is drawn with.
+const toneGlyph = (tone) => TONE_GLYPHS[tone] || "·";
+
+// A stage or step tone in the theme's colours; waiting and carried are quiet.
+function toneColorOf(t, tone) {
+  return { passed: t.done, running: t.working, failed: t.blocked }[tone] || t.dim;
+}
+
+// The words after a step: what went wrong or why it did not run. Running and passing say it by glyph.
+function stepNote(step) {
+  if (step.errored) return "Error";
+  return step.tone === "failed" || step.tone === "stopped" ? step.label || "" : "";
+}
+
+// The tree's lines, in order. A stage line carries its index, a step line its stage's and its own.
+function pipelineLines(stages, current) {
+  const lines = [];
+  stages.forEach((stage, i) => {
+    const lastStage = i === stages.length - 1;
+    lines.push({ kind: "stage", stage: i, step: null, rail: "", tone: stage.tone, name: stage.name, note: "", current: i === current });
+    const steps = Array.isArray(stage.steps) ? stage.steps : [];
+    if (steps.length === 1 && steps[0].name === stage.name) {
+      lines[lines.length - 1].note = stepNote(steps[0]);
+      lines[lines.length - 1].step = 0;
+      return;
+    }
+    steps.forEach((step, n) => {
+      const rail = (lastStage ? "   " : "│  ") + (n === steps.length - 1 ? "└─ " : "├─ ");
+      lines.push({ kind: "step", stage: i, step: n, rail: rail, tone: step.tone, name: step.name, note: stepNote(step), current: false });
+    });
+  });
+  return lines;
+}
+
+// The person's terminal font, so the rails line up; a monospace one when they have none.
+const monoFont = () => {
+  const s = settings();
+  return (s && s.font_family) || "JetBrains Mono";
+};
+
+// The tree. onLine, when given, makes each line a button: (line, cx) => ...; selected names a line
+// by "stage:step" to mark it.
+function pipelineTree(t, key, stages, current, onLine, selected) {
+  return v_flex().id("tree-" + key).font_family(monoFont()).text_size(11.5)
+    .children(pipelineLines(stages, current).map((line, i) => {
+      const color = toneColorOf(t, line.tone);
+      const id = "line-" + key + "-" + i;
+      const at = line.stage + ":" + (line.step === null ? "" : line.step);
+      return h_flex().id(id).h(19).px(4).gap(0).flex_none().items_center().rounded(4)
+        .when(Boolean(onLine), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onLine(line, cx)))
+        .when(selected === at, (el) => el.bg(t.selected || t.raised))
+        .accessibility_label((line.kind === "stage" ? "Stage " : "Step ") + line.name + ": " + (line.note || line.tone))
+        .when(line.rail !== "", (el) => el.child(div().flex_none().text_color(t.border).child(line.rail)))
+        .child(div().id(id + "-glyph").w(16).flex_none().text_color(color)
+          .when(line.tone === "running", (g) => g.frames(SPIN, 90))
+          .child(toneGlyph(line.tone)))
+        .child(div().flex_1().min_w(0).truncate()
+          .text_color(line.kind === "stage" && (line.current || line.tone === "failed") ? t.foreground : line.tone === "waiting" ? t.dim : t.muted || t.foreground)
+          .when(line.kind === "stage", (el) => el.font_medium())
+          .child(line.name))
+        .when(Boolean(line.note), (el) => el.child(div().flex_none().pl(8).text_color(color).child(line.note)));
+    }));
+}
+
+// "Round 2 of 5", or nothing before the first round.
+function roundOf(current, total) {
+  if (!current || current < 1) return "";
+  return "Round " + current + " of " + Math.max(total || 0, current);
+}
+
+// Where the run is: the stage it is on and its place, else how many stages passed.
+function stageSummary(stages, current) {
+  if (current !== null && current !== undefined && stages[current]) return stages[current].name + " (" + (current + 1) + "/" + stages.length + ")";
+  return stages.filter((stage) => stage.tone === "passed").length + "/" + stages.length + " passed";
+}
+
+// The board pane for a run: the pane already showing it when there is one, else a new one split to
+// the right of the worker's terminal (or of the focused pane when the worker is not in this app).
+function openBoard(target) {
+  const boards = shared(KEYS.boards) || {};
+  const known = boards[target.runId];
+  if (known && panes().some((p) => p.pane === known)) {
+    run("pane.focus", { pane: known });
+    return "focused";
+  }
+  const beside = target.terminal ? panes().find((p) => p.terminal === target.terminal) : null;
+  const args = { direction: "right", mod: WORKFLOW_MOD, props: target };
+  if (beside) args.pane = beside.pane;
+  run("pane.split", args);
+  return "opened";
 }
 `;

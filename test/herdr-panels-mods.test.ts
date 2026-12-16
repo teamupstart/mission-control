@@ -9,9 +9,9 @@ import { PANEL_MODS } from "../src/server/herdr-panels/names.ts";
 import { SHARED_JS } from "../src/server/herdr-panels/source-shared.ts";
 import { tempDir } from "./temp-root.mjs";
 
-test("there are four panel mods, named from names.ts, each a place-none mod with its own main.js", () => {
+test("there are five panel mods, named from names.ts, each a place-none mod with its own main.js", () => {
   const mods = panelMods();
-  assert.deepEqual(mods.map((m) => m.name), [PANEL_MODS.inbox, PANEL_MODS.sessions, PANEL_MODS.status, PANEL_MODS.newTask]);
+  assert.deepEqual(mods.map((m) => m.name), [PANEL_MODS.inbox, PANEL_MODS.sessions, PANEL_MODS.status, PANEL_MODS.newTask, PANEL_MODS.workflow]);
   for (const mod of mods) {
     const parsed = JSON.parse(mod.modJson);
     assert.equal(parsed.place, "none", `${mod.name} is placed only where a layout puts it`);

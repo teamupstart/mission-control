@@ -5,14 +5,16 @@ import test from "node:test";
 
 import { OLD_BOARD_MARK, installHerdrPanels, type HerdrPanelsDeps } from "../src/server/herdr-panels/install.ts";
 import { readDaemonFile } from "../src/server/herdr-panels/daemon.ts";
+import { panelMods } from "../src/server/herdr-panels/mods.ts";
 import { herdrPanelsStatus } from "../src/server/herdr-panels/status.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const fixture = (name: string): string => readFileSync(join(import.meta.dirname, "fixtures", "herdr-app", name), "utf8");
-const FAKE_MODS = ["inbox", "sessions", "status", "new-task"].map((suffix) => ({
-  name: `mission-control-${suffix}`,
-  modJson: `{ "place": "none", "title": "${suffix}" }\n`,
-  main: `// ${suffix}\n`,
+// The real mods' names with stand-in bodies, so the list cannot drift from what Setup checks.
+const FAKE_MODS = panelMods().map(({ name }) => ({
+  name,
+  modJson: `{ "place": "none", "title": "${name}" }\n`,
+  main: `// ${name}\n`,
 }));
 
 /** A Herdr app home as the app ships it: the main layout, sheet-tabs, a keys file and the person's own things. */

@@ -37,7 +37,7 @@ const readText = (path: string): string | null => {
   }
 };
 
-const MODS = [PANEL_MODS.inbox, PANEL_MODS.sessions, PANEL_MODS.status, PANEL_MODS.newTask, PANEL_MODS.tabs] as const;
+const MODS = [PANEL_MODS.inbox, PANEL_MODS.sessions, PANEL_MODS.status, PANEL_MODS.newTask, PANEL_MODS.workflow, PANEL_MODS.tabs] as const;
 
 /**
  * Whether the panels are in the Herdr app's home and current: the five mods, the tab bar patched,

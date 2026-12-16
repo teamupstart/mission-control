@@ -10,6 +10,8 @@ export const PANEL_MODS = {
   sessions: "mission-control-sessions",
   status: "mission-control-status",
   newTask: "mission-control-new-task",
+  /** A run's workflow board, opened as a pane beside the worker's terminal. */
+  workflow: "mission-control-workflow",
   /** The cloned tab bar, with the Inbox and Sessions buttons beside Files and Changes. */
   tabs: "mission-control-tabs",
   /** A folder of shared data, not a mod: it holds `daemon.json`. */
@@ -46,6 +48,8 @@ export const SHARED = {
   health: "mission-control.health",
   needs: "mission-control.needs",
   focusRequest: "mission-control.focus-request",
+  /** Each open workflow board's pane, by run id, so a second open focuses it. */
+  boards: "mission-control.boards",
 } as const;
 
 /** Where `daemon.json` is, under a Herdr app home. */

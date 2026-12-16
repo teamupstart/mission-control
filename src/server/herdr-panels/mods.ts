@@ -5,9 +5,10 @@ import { INBOX_IMPORTS, INBOX_JS } from "./source-inbox.ts";
 import { NEW_TASK_IMPORTS, NEW_TASK_JS } from "./source-new-task.ts";
 import { SESSIONS_FILES, SESSIONS_IMPORTS, SESSIONS_JS } from "./source-sessions.ts";
 import { STATUS_FILES, STATUS_IMPORTS, STATUS_JS } from "./source-status.ts";
+import { WORKFLOW_IMPORTS, WORKFLOW_JS } from "./source-workflow.ts";
 
 /**
- * Mission Control's four Herdr panel mods as the files Setup writes into the Herdr app's home
+ * Mission Control's Herdr panel mods as the files Setup writes into the Herdr app's home
  * (`mods/<name>/mod.json` and `main.js`). They travel as text in the daemon bundle, so they
  * arrive with the daemon they contact. A mod cannot import another, so each `main.js`
  * is its own imports, the shared helpers and its own body, joined here.
@@ -55,6 +56,11 @@ export function panelMods(): PanelMod[] {
       name: PANEL_MODS.newTask,
       modJson: modJson("Mission Control New task"),
       main: compose("Mission Control's New task dialog: files a task as the dashboard's New task does.", NEW_TASK_IMPORTS, NEW_TASK_JS),
+    },
+    {
+      name: PANEL_MODS.workflow,
+      modJson: modJson("Mission Control Workflow"),
+      main: compose("Mission Control's workflow board: a run's rounds, stages and steps, and what can be done about it.", WORKFLOW_IMPORTS, WORKFLOW_JS),
     },
   ];
 }

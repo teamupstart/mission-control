@@ -49,6 +49,10 @@ export interface LoadOptions {
   props?: Record<string, unknown>;
   /** Checks that the mod is not asked to start work. */
   checking?: boolean;
+  /** What `panes()` answers: every pane in every tab. */
+  panes?: Array<Record<string, unknown>>;
+  /** What `settings()` answers. */
+  settings?: Record<string, unknown>;
 }
 
 export const APP_HOME = "/home/herdr-app";
@@ -57,6 +61,7 @@ const PARAMS = [
   "View", "div", "image", "svg", "Popover", "v_flex", "h_flex", "InputState", "Input", "TextareaState", "Textarea", "TextView",
   "exec", "props", "theme", "notify", "playSound", "setBadge", "run", "focused", "shared", "setShared",
   "appHome", "readTextFile", "window", "openOverlay", "closeOverlay", "checking", "nextCommand", "home", "localStorage",
+  "settings", "panes",
 ];
 
 export const settle = async (): Promise<void> => {
@@ -110,6 +115,7 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
   let notifies = 0;
   let visible = options.visible ?? true;
   let cwd = options.cwd ?? null;
+  let panesNow = options.panes ?? [];
 
   const makeField = (placeholder: string | undefined): Field => {
     const on: Record<string, (event: unknown, cx: Cx) => void> = {};
@@ -185,6 +191,8 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
     checking: () => options.checking ?? false,
     nextCommand: () => (pending.length > 0 ? Promise.resolve(pending.shift()!) : new Promise<string>((resolve) => waiters.push(resolve))),
     home: () => "/home/person",
+    settings: () => options.settings ?? { font_family: "Mono Test" },
+    panes: () => panesNow,
     localStorage: { getItem: (k: string) => (store.get(`ls:${k}`) as string | undefined) ?? null, setItem: (k: string, v: string) => void store.set(`ls:${k}`, v) },
   };
 
@@ -207,6 +215,7 @@ export function loadPanel(mod: PanelMod, options: LoadOptions = {}) {
     get notifies() { return notifies; },
     setVisible: (value: boolean) => void (visible = value),
     setCwd: (value: string | null) => void (cwd = value),
+    setPanes: (value: Array<Record<string, unknown>>) => void (panesNow = value),
     /** Deliver a key command to the mod, as Herdr's nextCommand does. */
     sendCommand: (command: string) => (waiters.length > 0 ? waiters.shift()!(command) : void pending.push(command)),
     /** Draw once and say every text child, in order. */

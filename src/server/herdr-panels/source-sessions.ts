@@ -7,26 +7,25 @@
  * the task's terminal (a Herdr app terminal directly, any other through the daemon's focus route),
  * or opens the dashboard when the task has none. Under it, one line per pull
  * request the task opened (a click opens it in the browser), then its after-work run: a folded
- * summary that unfolds into the round meter and a vertical pipeline of stages, each of which peeks
- * at its steps on hover and pins them on a press. The Residents tab lists the running residents
+ * summary that unfolds into a monospace tree of every stage and every parallel step under it, with
+ * a Board button that opens the run's workflow board beside the worker. The Residents tab lists the running residents
  * (with their next run) above the ones available to run, each with a green Run that calls the
  * dashboard's resident launch route. A looping resident carries the dashboard's loop controls:
  * Pause or Resume, and Run now. Rows are ruled apart, and the calls to action sit at the panel's foot.
  * Plain JavaScript in a raw string; no backticks and no template placeholders.
  */
 
-export const SESSIONS_IMPORTS = 'import { View, div, image, svg } from "gpui-kit";\nimport { v_flex, h_flex, Popover } from "gpui-base";';
+export const SESSIONS_IMPORTS = 'import { View, div, image, svg } from "gpui-kit";\nimport { v_flex, h_flex } from "gpui-base";';
 
 /**
  * The icons the mod draws with `svg`, written beside its code: tinted by the text colour, so one
- * file serves every theme. The pull-request marks follow GitHub's shapes; the arrow joins stages.
+ * file serves every theme. The pull-request marks follow GitHub's shapes.
  */
 const ICON = `xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"`;
 export const SESSIONS_FILES: Readonly<Record<string, string>> = {
   "pr-open.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M6 7.5v9"/><path d="M18 16.5V9a3 3 0 0 0-3-3h-4"/><path d="M13 3l-3 3 3 3"/></svg>\n`,
   "pr-merged.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 7.5v9"/><path d="M6 7.5c0 3 2.5 4.5 5.5 4.5h4"/></svg>\n`,
   "pr-closed.svg": `<svg ${ICON}><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M6 7.5v9"/><path d="M18 11v5.5"/><path d="M15.5 3.5l5 5M20.5 3.5l-5 5"/></svg>\n`,
-  "arrow-down.svg": `<svg ${ICON}><path d="M12 4v15"/><path d="M7 14l5 5 5-5"/></svg>\n`,
   "spinner.svg": `<svg ${ICON}><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>\n`,
   "plus.svg": `<svg ${ICON}><path d="M12 5v14"/><path d="M5 12h14"/></svg>\n`,
   "user.svg": `<svg ${ICON}><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>\n`,
@@ -225,45 +224,23 @@ const isWebLink = (url) => /^https?:[/][/]/.test(url || "");
 // A run needs a look when a stage failed or the task waits on the person: its pipeline unfolds.
 const runNeedsLook = (task) => needsYouMark(task) || task.stages.some((stage) => stage.tone === "failed");
 
-// "Round 2 of 15", out of the repair budget, or nothing before the first submission.
-function roundsLabel(rounds) {
-  if (!rounds || rounds.current < 1) return "";
-  return "Round " + rounds.current + " of " + rounds.total;
-}
-
-// Where the run is: the stage it is on and its place, else how many stages passed.
-function stageSummary(stages) {
-  const at = stages.findIndex((stage) => stage.current);
-  if (at >= 0) return stages[at].name + " (" + (at + 1) + "/" + stages.length + ")";
-  return stages.filter((stage) => stage.tone === "passed").length + "/" + stages.length + " passed";
-}
-
 // The folded line: the Workflow, its round and where it is.
 function pipelineSummary(task) {
-  return [task.workflow, roundsLabel(task.rounds), stageSummary(task.stages)].filter(Boolean).join(" · ");
+  const rounds = task.rounds ? roundOf(task.rounds.current, task.rounds.total) : "";
+  const at = task.stages.findIndex((stage) => stage.current);
+  return [task.workflow, rounds, stageSummary(task.stages, at >= 0 ? at : null)].filter(Boolean).join(" · ");
 }
 
-// One pip per round the run may take: those spent, the one it is on, those left.
-function roundPips(rounds) {
-  const pips = [];
-  for (let round = 1; round <= rounds.total; round += 1) {
-    pips.push(round < rounds.current ? "spent" : round === rounds.current ? "current" : "left");
-  }
-  return pips;
-}
-
-// What a stage's circle carries: a tick once passed, a cross where it failed, a loop where it was
-// carried from an earlier round, else its number.
-function stageGlyph(stage, index) {
-  if (stage.tone === "passed") return "✓";
-  if (stage.tone === "failed") return "✕";
-  if (stage.tone === "stopped") return "↺";
-  return String(index + 1);
-}
-
-// A stage or step tone in the theme's colours; waiting and carried are quiet.
-function stageColor(t, tone) {
-  return { passed: t.done, running: t.working, failed: t.blocked }[tone] || t.dim;
+// What the board pane is told: the run, the task's title for its name, and where the worker is.
+function boardTarget(task) {
+  const target = openTarget(task);
+  return {
+    runId: task.runId,
+    taskId: task.id,
+    title: task.title,
+    terminal: target.kind === "focus" ? target.terminal : null,
+    session: target.kind === "daemon" ? target.session : null,
+  };
 }
 
 // A fold is remembered per task and per whether its run needs a look, so a run that starts failing
@@ -283,20 +260,6 @@ function foldsFromStorage(raw) {
     return {};
   }
 }
-
-// The stage overlay: resting the pointer on a stage peeks at it and leaving ends the peek; a press
-// pins it until a press outside or Escape. The popover reports its own changes as "open" and
-// "close", and a press on a stage that is only peeking reads as a close, so that one pins it.
-function overlayAfter(state, key, event) {
-  if (event === "enter") return { peek: key, pinned: state.pinned };
-  if (event === "leave") return { peek: state.peek === key ? null : state.peek, pinned: state.pinned };
-  if (event === "open") return { peek: state.peek, pinned: key };
-  if (state.pinned === key) return { peek: state.peek === key ? null : state.peek, pinned: null };
-  if (state.peek === key) return { peek: state.peek, pinned: key };
-  return state;
-}
-
-const overlayShows = (state, key) => state.pinned === key || state.peek === key;
 
 // ---- The view
 
@@ -332,7 +295,6 @@ export default class MissionControlSessions extends View {
     // The "launch a resident" list that New resident opens in place of the tab's rows.
     this.picking = false;
     this.folds = foldsFromStorage(localStorage.getItem("folds"));
-    this.overlay = { peek: null, pinned: null };
     if (checking()) return;
     cx.spawn(async (cx) => {
       this.daemon = await loadDaemon();
@@ -390,9 +352,8 @@ export default class MissionControlSessions extends View {
     cx.notify();
   }
 
-  overlayEvent(cx, key, event) {
-    this.overlay = overlayAfter(this.overlay, key, event);
-    cx.notify();
+  board(_cx, task) {
+    if (task.runId) openBoard(boardTarget(task));
   }
 
   openPr(pr) {
@@ -409,95 +370,34 @@ export default class MissionControlSessions extends View {
       .on_click(() => this.openPr(pr))
       .child(svg(prIconOf(pr)).size(13).flex_none().text_color(prColor(t, pr.state)))
       .child(div().min_w(0).truncate().text_size(11.5).text_color(t.foreground).child(prLabel(pr)))
-      .when(Boolean(trailing), (el) => el.child(div().flex_none().text_size(11).text_color(stageColor(t, trailing.tone)).child(trailing.text)));
+      .when(Boolean(trailing), (el) => el.child(div().flex_none().text_size(11).text_color(toneColorOf(t, trailing.tone)).child(trailing.text)));
   }
 
-  // The folded line, which a click unfolds into the round meter and the pipeline.
+  // The folded line, which a click unfolds into the tree. A run the daemon names has a Board
+  // button at its end, which opens the run's board beside the worker.
   pipelineHead(t, task, open) {
-    return h_flex().id("fold-" + task.id).h(22).px(4).gap(6).flex_none().items_center().rounded(6).cursor_pointer()
+    const fold = h_flex().id("fold-" + task.id).flex_1().min_w(0).h(22).px(4).gap(6).items_center().rounded(6).cursor_pointer()
       .accessibility_label((open ? "Fold" : "Unfold") + " the after-work pipeline")
       .hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.toggleFold(cx, task))
       .child(div().w(10).flex_none().text_size(10).text_color(t.dim).child(open ? "▾" : "▸"))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(runNeedsLook(task) ? t.blocked : t.dim).child(pipelineSummary(task)));
+    return h_flex().id("run-head-" + task.id).gap(4).flex_none().items_center()
+      .child(fold)
+      .when(Boolean(task.runId), (el) => el.child(
+        h_flex().id("board-" + task.id).h(20).px(7).flex_none().items_center().rounded(5).cursor_pointer()
+          .border_1().border_color(t.input || t.border).text_size(11).text_color(t.foreground)
+          .accessibility_label("Open the workflow board")
+          .hover((s) => s.bg(t.raised || t.hover))
+          .on_click((_e, cx) => this.board(cx, task))
+          .child("Board")));
   }
 
-  // The repair budget: "Round 2 of 3" and a pip per round, spent filled, current ringed, left hollow.
-  roundMeter(t, task) {
-    const ring = runNeedsLook(task) ? t.blocked : t.working;
-    return h_flex().id("rounds-" + task.id).h(20).px(4).gap(8).flex_none().items_center().text_size(11).text_color(t.dim)
-      .child(div().child(roundsLabel(task.rounds)))
-      .child(h_flex().gap(4).items_center().children(roundPips(task.rounds).map((pip, i) =>
-        div().id("pip-" + task.id + "-" + i).size(8).flex_none().rounded(4)
-          .when(pip === "spent", (el) => el.bg(t.dim))
-          .when(pip === "current", (el) => el.border_2().border_color(ring))
-          .when(pip === "left", (el) => el.border_1().border_color(t.border)))));
-  }
-
-  // A stage's circle: filled once it passed or failed, ringed in colour while it runs, hollow ahead.
-  stageCircle(t, stage, index) {
-    const color = stage.tone === "waiting" ? t.border : stageColor(t, stage.tone);
-    const filled = stage.tone === "passed" || stage.tone === "failed";
-    return div().size(22).flex_none().flex().items_center().justify_center().rounded(11).border_2().border_color(color)
-      .bg(filled ? color : t.surface)
-      .text_size(11).font_semibold().text_color(filled ? t.background : stage.tone === "waiting" ? t.dim : color)
-      .child(stageGlyph(stage, index));
-  }
-
-  // The arrow from one stage down to the next, green once the stage above it passed.
-  stageArrow(t, task, above, i) {
-    return h_flex().id("arrow-" + task.id + "-" + i).h(16).flex_none()
-      .child(div().w(22).flex_none().flex().justify_center()
-        .child(svg(ICON_DIR + "arrow-down.svg").size(14).text_color(above.tone === "passed" ? t.done : t.dim)));
-  }
-
-  // What a stage's overlay lists: each step's dot, name and status, and why when it was skipped.
-  stageCard(t, task, stage, i) {
-    const steps = (Array.isArray(stage.steps) ? stage.steps : []).map((step, n) =>
-      h_flex().id("step-" + task.id + "-" + i + "-" + n).gap(8).items_start()
-        .child(div().size(8).mt(5).flex_none().rounded(4).bg(stageColor(t, step.tone)))
-        .child(v_flex().flex_1().min_w(0)
-          .child(h_flex().gap(8).items_start()
-            .child(div().flex_1().min_w(0).whitespace_normal().text_size(12).text_color(t.foreground).child(step.name))
-            .child(div().flex_none().text_size(11).text_color(stageColor(t, step.tone)).child(step.label)))
-          .when(Boolean(step.reason), (el) => el.child(div().whitespace_normal().text_size(11).text_color(t.dim).child(step.reason)))));
-    return v_flex().id("stage-card-" + task.id + "-" + i).w(280).p(12).gap(8).rounded(8).border_1().border_color(t.border)
-      .bg(t.popover || t.raised || t.surface)
-      .child(v_flex().gap(2)
-        .child(div().text_size(11).text_color(t.dim).child("Stage " + (i + 1) + " of " + task.stages.length))
-        .child(div().whitespace_normal().text_size(13).font_medium().text_color(t.foreground).child(stage.name)))
-      .children(steps.length > 0 ? steps : [div().text_size(11.5).text_color(t.dim).child("No steps reported for this stage.")]);
-  }
-
-  // One stage: its circle and name, a trigger for the overlay of its steps.
-  stageRow(t, task, stage, i) {
-    const key = task.id + ":" + i;
-    const trigger = h_flex().id("stage-" + task.id + "-" + i).h(26).pr(6).gap(8).flex_none().items_center().rounded(6).cursor_pointer()
-      .accessibility_label("Stage " + (i + 1) + ", " + stage.name + ": show its steps")
-      .hover((s) => s.bg(t.hover))
-      .on_hover((hovered, cx) => this.overlayEvent(cx, key, hovered ? "enter" : "leave"))
-      .child(this.stageCircle(t, stage, i))
-      .child(div().flex_1().min_w(0).truncate().text_size(12)
-        .when(stage.current, (el) => el.font_medium())
-        .text_color(stage.current ? t.foreground : t.dim).child(stage.name))
-      .when(stage.tone === "stopped", (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("carried")));
-    return Popover.new("stage-pop-" + task.id + "-" + i)
-      .open(overlayShows(this.overlay, key))
-      .on_open_change((open, cx) => this.overlayEvent(cx, key, open ? "open" : "close"))
-      .anchor("top_left")
-      .trigger(trigger)
-      .content(this.stageCard(t, task, stage, i));
-  }
-
-  // The unfolded run: the round meter, then each stage joined to the next by an arrow.
+  // The unfolded run: every stage and every parallel step under it.
   pipeline(t, task) {
-    const items = [];
-    if (task.rounds && task.rounds.current > 0) items.push(this.roundMeter(t, task));
-    task.stages.forEach((stage, i) => {
-      if (i > 0) items.push(this.stageArrow(t, task, task.stages[i - 1], i));
-      items.push(this.stageRow(t, task, stage, i));
-    });
-    return v_flex().id("pipeline-" + task.id).pl(4).pt(2).children(items);
+    const at = task.stages.findIndex((stage) => stage.current);
+    return v_flex().id("pipeline-" + task.id).pl(14).pt(2).pb(2)
+      .child(pipelineTree(t, task.id, task.stages, at >= 0 ? at : null, null, null));
   }
 
   // The harness icon with its state dot at the lower corner, ringed in the panel's colour so it

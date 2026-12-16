@@ -43,6 +43,8 @@ export interface SetupDeps {
     reading?: Promise<import("./checks.ts").HealthReading>;
     modCalls?: import("./types.ts").DoctorCheck;
     installed?: import("./checks.ts").InstalledListing;
+    /** The mod step installed or replaced the mod in this run, so a Claude session already open has not loaded it yet. */
+    modChanged?: boolean;
   };
 }
 

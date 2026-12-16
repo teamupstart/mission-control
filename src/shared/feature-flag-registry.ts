@@ -4,7 +4,6 @@ import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VO
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
-import { TASK_PROPOSAL_CARD_FLAG } from "./task-proposal-card.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -423,14 +422,6 @@ export const FEATURE_FLAGS = [
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   },
   {
-    id: TASK_PROPOSAL_CARD_FLAG,
-    label: "Task proposal card",
-    description: "Show Claude Code's start_dispatch call as a short sentence with the task's kind and title, and not as the raw argument list. Requires Headless mode.",
-    stage: "preview",
-    sessionSetting: "Changes how a dispatch call is drawn in Claude Code. The call itself is unchanged.",
-    keywords: ["headless", "dispatch", "start_dispatch", "tool call", "claude code", "card", "mod"],
-  },
-  {
     id: "task-shaping",
     label: "Task shaping",
     description: "Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.",
@@ -673,4 +664,5 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "modv2-keys",
   "lease-owned-slot-state",
   "pooled-ignored-sweep",
+  "task-proposal-card",
 ] as const;

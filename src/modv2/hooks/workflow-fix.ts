@@ -3,7 +3,6 @@ import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchInbox, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
-import { claimConfirmTarget, registerConfirmTarget } from "./confirm-target.ts";
 import { refreshInbox } from "./inbox-pane.ts";
 import { confirmRefusal, isPersonReply, type SubmittedPrompt } from "./launcher-tool.ts";
 import {
@@ -52,10 +51,10 @@ let pending: PendingFix | null = null;
 let proposals = 0;
 /** Each start or stop makes the work of the one before it stale. */
 let generation = 0;
-// A proposal made by another tool takes the confirmation target: the person's next yes is for that one only.
-registerConfirmTarget("fix", () => {
+/** The operator moved on to a new dispatch request: a fix they declined can no longer be approved by a reply. */
+export function dropPendingWorkflowFix(): void {
   pending = null;
-});
+}
 
 export function startWorkflowFix(next: WorkflowFixWiring): void {
   generation += 1;
@@ -130,7 +129,6 @@ async function proposeFixCall($: EngineInterface, current: WorkflowFixWiring, in
   if ("answer" in proposed) return proposed.answer;
   proposals += 1;
   pending = { code: `mcfix-${proposals}`, offer: proposed.offer, replied: false, approved: false, phraseTyped: false };
-  claimConfirmTarget("fix");
   return fixProposalText(proposed.offer, proposed.fix, pending.code);
 }
 

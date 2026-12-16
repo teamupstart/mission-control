@@ -11,14 +11,20 @@ import {
   HomeDispatchReceiptSchema,
   HomeSessionRegistrationAnswerSchema,
   HomeDispatchFixResultSchema,
+  HomeDispatchLauncherChoicesResponseSchema,
+  HomeDispatchLauncherReposResponseSchema,
   type HomeDispatchAnswerRequest,
   type HomeDispatchFixRequest,
   type HomeDispatchFixResult,
   type HomeDispatchInbox,
+  type HomeDispatchLauncherChoicesResponse,
+  type HomeDispatchLauncherReposResponse,
   type HomeDispatchReceipt,
   type HomeSessionRegistration,
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
+import type { RunRequest } from "@shared/home-dispatch-run.ts";
+import type { TaskKind } from "@shared/types.ts";
 import type { CoreHost, ModFetchInit } from "./host.ts";
 
 /** The client needs only `fetch`, so flows (P11) can pass any host that has it. */
@@ -53,7 +59,7 @@ export type DaemonResult<T> =
    * Any other reply, including one this build cannot read. `message` is the daemon's own `error` text
    * when it sent one, and `code` its machine-readable reason (a workflow fix's `stale`, for one).
    */
-  | { kind: "error"; status: number; message?: string; code?: string };
+  | { kind: "error"; status: number; message?: string; code?: string; fix?: string };
 
 /** What `GET /api/health` says about the flag: the capability is listed only while it is on. */
 export async function checkHealth(host: Fetcher): Promise<DaemonResult<null>> {
@@ -86,22 +92,23 @@ export function isFlagOffAnswer(status: number, body: unknown): boolean {
 }
 
 /** The daemon's refusal text (`{ error }`), so a stale plan or a settled question can be told to the person. */
-function refusalMessage(text: string): { message?: string; code?: string; featureOff?: true } {
+function refusalMessage(text: string): { message?: string; code?: string; fix?: string; featureOff?: true } {
   try {
-    const body = JSON.parse(text) as { error?: unknown; code?: unknown; feature?: unknown };
+    const body = JSON.parse(text) as { error?: unknown; code?: unknown; fix?: unknown; feature?: unknown };
     if (body.feature !== undefined) return { featureOff: true };
     return {
       ...(typeof body.error === "string" && body.error ? { message: body.error } : {}),
       ...(typeof body.code === "string" && body.code ? { code: body.code } : {}),
+      ...(typeof body.fix === "string" && body.fix ? { fix: body.fix } : {}),
     };
   } catch {
     return {};
   }
 }
 
-function messageOf(text: string): { message?: string; code?: string } {
-  const { message, code } = refusalMessage(text);
-  return { ...(message ? { message } : {}), ...(code ? { code } : {}) };
+function messageOf(text: string): { message?: string; code?: string; fix?: string } {
+  const { message, code, fix } = refusalMessage(text);
+  return { ...(message ? { message } : {}), ...(code ? { code } : {}), ...(fix ? { fix } : {}) };
 }
 
 async function call<T>(
@@ -220,5 +227,44 @@ export function postSend(host: Fetcher, taskId: string, body: { sessionId: strin
   return call(host, taskPath(taskId, "send"), { method: "POST", body }, (v) => {
     const parsed = HomeDispatchSendResultSchema.safeParse(v);
     return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `POST /dispatch/launcher/repos`: the Repo step's current repository and its nearby checkouts. */
+export function fetchLauncherRepos(host: Fetcher, body: { sessionId: string; cwd: string }): Promise<DaemonResult<HomeDispatchLauncherReposResponse>> {
+  return call(host, "/dispatch/launcher/repos", { method: "POST", body }, (v) => {
+    const parsed = HomeDispatchLauncherReposResponseSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `POST /dispatch/launcher/choices`: a kind's After work, Model and Effort choices. */
+export function fetchLauncherChoices(host: Fetcher, body: { sessionId: string; kind: TaskKind }): Promise<DaemonResult<HomeDispatchLauncherChoicesResponse>> {
+  return call(host, "/dispatch/launcher/choices", { method: "POST", body }, (v) => {
+    const parsed = HomeDispatchLauncherChoicesResponseSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/**
+ * What the launcher reads of a run's answer: the task's title, and whether it was saved to the backlog.
+ * The full shape is `RunAnswerSchema`; the mod reads these two fields by hand so that schema (the whole
+ * resolved plan) stays out of the bundle, which has a size cap.
+ */
+export interface RunReceipt {
+  title: string;
+  shelved: boolean;
+}
+
+/**
+ * `POST /dispatch/run`: creates the task the way `mctl run` does, attributed to the calling session. A
+ * refusal is an `error` result carrying the daemon's sentence (`message`) and, for a trust refusal, `fix`.
+ */
+export function postRun(host: Fetcher, body: RunRequest, guard?: () => boolean): Promise<DaemonResult<RunReceipt>> {
+  // `guard` is the host's last look before the request leaves: a session that ended while it read its token files nothing.
+  return call(host, "/dispatch/run", { method: "POST", body, ...(guard ? { guard } : {}) }, (v) => {
+    if (v === null || typeof v !== "object") return null;
+    const answer = v as { task?: { title?: unknown }; shelved?: unknown };
+    return { title: typeof answer.task?.title === "string" ? answer.task.title : "", shelved: answer.shelved === true };
   });
 }

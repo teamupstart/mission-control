@@ -8,15 +8,17 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { beSpeaker } from "../fixtures/voice.ts";
 import { downloadSpeakerVoices, openSpokenRepliesSection } from "../fixtures/voice-settings.ts";
 import { enable as enableReplies, test } from "../fixtures/voice-replies.ts";
+import { connect as connectMcp } from "../fixtures/session-control.ts";
 import { requestInputReview } from "../../src/shared/request-input.ts";
 import { titleLine } from "../../src/shared/title.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
- * Verifies that representative Inbox submissions (questions, plan decisions, reports, and filed
- * replies) render descriptive Markdown links as usable clickable external links while neutralizing
- * `javascript:` links without reloading the dashboard and keeping list rows readable. Broader
- * unsafe-scheme blocking (`data:`, `file:`, `vbscript:`) is covered by the focused unit tests.
+ * Verifies that representative Inbox submissions (questions, plan decisions, reports, filed
+ * replies, and session-control requests) render descriptive Markdown links as usable clickable
+ * external links while neutralizing `javascript:` links without reloading the dashboard and
+ * keeping list rows readable. Broader unsafe-scheme blocking (`data:`, `file:`, `vbscript:`) is
+ * covered by the focused unit tests.
  */
 
 const EVIDENCE = artifactsDir("inbox-external-links");
@@ -109,7 +111,7 @@ async function expectBlockedLinkDoesNotReload(page: Page, link: Locator): Promis
   }
 }
 
-test("questions, plan decisions, reports and replies render clickable safe external links in the Inbox", async ({ dashboard: page, daemon }) => {
+test("questions, plan decisions, reports, replies and session-control requests render clickable safe external links in the Inbox", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await page.context().route(/^https:\/\/(?:github\.com\/example|docs\.example\.com|ci\.example\.com)\//, (route) =>
     route.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>External Fixture</title><p>ok</p>" }),
@@ -388,6 +390,53 @@ test("questions, plan decisions, reports and replies render clickable safe exter
   await expect(legacyLink).toHaveAttribute("rel", /noopener/);
   await expect(legacyLink).toHaveAttribute("rel", /noreferrer/);
   await capture(inbox, "05-legacy-question-recovered", page);
+
+  // --- Check 6: Session-control request (`request_session_control`) reason links ---
+  const controlClient = await connectMcp(daemon, session);
+  try {
+    const controlAsked = controlClient.callTool({
+      name: "request_session_control",
+      arguments: {
+        reason: "Need to inspect [Runbook #55](https://docs.example.com/runbook/55) and coordinate [PR #56](https://github.com/example/repo/pull/56); ignore [bad control link](javascript:alert(4)).",
+      },
+    }, undefined, { timeout: 60_000 });
+
+    const controlRow = list
+      .getByRole("group", { name: "Session control requests" })
+      .getByRole("option")
+      .first();
+    await expect(controlRow).toBeVisible({ timeout: 15_000 });
+    await controlRow.click();
+
+    const controlCard = pane.getByRole("region", { name: "Session control request" });
+    await expect(controlCard).toBeVisible();
+    const runbookLink = controlCard.getByRole("link", { name: "Runbook #55" });
+    await expect(runbookLink).toHaveAttribute("href", "https://docs.example.com/runbook/55");
+    await expect(runbookLink).toHaveAttribute("target", "_blank");
+    await expect(runbookLink).toHaveAttribute("rel", /noopener/);
+    await expect(runbookLink).toHaveAttribute("rel", /noreferrer/);
+    const [controlPopup] = await Promise.all([
+      page.waitForEvent("popup"),
+      runbookLink.click(),
+    ]);
+    await expect(controlPopup).toHaveURL("https://docs.example.com/runbook/55");
+    await controlPopup.close();
+
+    await expect(controlCard.getByRole("link", { name: "PR #56" })).toHaveAttribute(
+      "href",
+      "https://github.com/example/repo/pull/56",
+    );
+    await expectBlockedLinkDoesNotReload(page, controlCard.locator("a", { hasText: "bad control link" }));
+    await expect(controlCard.locator('a[href^="javascript:"]')).toHaveCount(0);
+    await capture(inbox, "07-session-control-reason-links", page);
+
+    await controlCard.getByRole("button", { name: "Decline", exact: true }).click();
+    await expect(controlCard).toHaveCount(0);
+    const controlResult = await controlAsked;
+    expect(controlResult.isError).toBe(false);
+  } finally {
+    await controlClient.close();
+  }
   } finally {
     await speaker.exit();
   }

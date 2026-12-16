@@ -7,7 +7,6 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
-[Task proposal card](headless-mode.md#the-task-proposal-card-preview) (`task-proposal-card`),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
@@ -222,12 +221,11 @@ problems. `mctl setup --off` disables the flag without uninstalling the mod. Wit
 has an expandable `mctl setup` sub-menu that checks and fixes the install; see
 [Set up from Settings](headless-mode.md#set-up-from-settings).
 
-`headless-mode` is the only flag for everything headless: the launcher menu and its `start_dispatch`
-tool, the `ctrl+x` keyboard shortcuts, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
+`headless-mode` is the only flag for everything headless: the launcher menu and Claude's own `mctl run`, the `ctrl+x` keyboard shortcuts, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
 transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
-`GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher` and `modv2-keys` previews are
-retired: its id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
+`GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher`, `modv2-keys` and `task-proposal-card` previews are
+retired (the last drew the retired `start_dispatch` call as a sentence): each id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.

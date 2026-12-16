@@ -21,7 +21,7 @@ import { declarationsInRange } from "./local-inspector-edits.ts";
 import { InventoryGap, type Entry } from "./local-inspector-inventory.ts";
 import { openInspectorLedger, digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
 import { contentItem, inspectorPromptJson, type Assignment, type Source, type ReviewCapacity } from "./local-inspector-assignment.ts";
-import { inspectorQueryEvidence, MissingConsumerGap, safeText, verifyInspectorUnit } from "./local-inspector-evidence.ts";
+import { assignedSources, inspectorQueryEvidence, MissingConsumerGap, safeText, verifyInspectorUnit } from "./local-inspector-evidence.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 
 export interface SerialReviewInput {
@@ -348,7 +348,8 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     if (saved?.call_id) {
       accept(saved.call_id, JSON.stringify(JSON.parse(saved.receipt_json).reply), saved.receipt_json);
     } else {
-      // Requeue even the one credential reread. No parent holds a model slot.
+      // The one copied-login reread must share the original step deadline,
+      // including the time it spends requeued for a model slot.
       let stepDeadline: number | undefined;
       while (!accepted) {
         await runtime.schedule(async () => {
@@ -391,7 +392,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
             const missing = gap instanceof MissingConsumerGap ? gap.missing : [];
             const evidence = inspectorQueryEvidence({ unit, call: id, attempt: attemptId, snapshot, audits: store.inspectorAudits(id) });
             const step = evidence instanceof ReviewGap ? undefined
-              : nextStep(error, reason, missing, evidence, candidate, Date.now() >= deadline);
+              : nextStep(error, reason, missing, evidence, candidate, Date.now() >= deadline, assignedSources(items));
             const stop = step && refusalFor(step);
             if (step && !stop && ledger.recover(id, gap, step)) return new Redirect(step);
             const refusal = stop ? new ReviewGap(stop, unit)

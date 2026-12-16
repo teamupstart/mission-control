@@ -258,13 +258,14 @@ async function singlePatch(source: Source, context: 0 | 3, entries: Iterable<Ent
   return { text, sections };
 }
 
-// Edit replay records declarations in byte order on each side. A split
-// assignment can seek directly to its own occurrences, even for a common name.
+// Matches never overlap. Seek by exclusive end so a split between the
+// keyword and the end of the name requires the search in both children.
 export function* declarationsInRange(seeds: Entry["removedDeclarations"], start: number, end: number) {
   let lo = 0, hi = seeds.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
-    if (seeds[mid]!.offset < start) lo = mid + 1;
+    const seed = seeds[mid]!;
+    if ((seed.nameEnd ?? seed.offset + 1) <= start) lo = mid + 1;
     else hi = mid;
   }
   for (; lo < seeds.length && seeds[lo]!.offset < end; lo++) yield seeds[lo]!;
@@ -395,13 +396,14 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
         if (serial && (names[r.side].add(name).size > declarationLimit || seeds.length >= declarationLimit * rangeLimit))
           throw new InventoryGap("quota", entry.id);
         const offset = r.start + match.index;
+        const nameEnd = offset + match[0].length;
         if (serial && r.side === "old" && r.end - r.start > declarationWindowBytes) {
           // The latin1 match indices are byte offsets. Keep the complete name
           // even when a long whitespace run separates it from the keyword.
-          const nameEnd = offset + match[0].length;
           const start = Math.max(r.start, nameEnd - declarationWindowBytes, offset - 64);
-          entry.removedDeclarations.push({ name, offset, window: { start, end: Math.min(r.end, start + declarationWindowBytes) } });
-        } else seeds.push({ name, offset });
+          entry.removedDeclarations.push({ name, offset, nameEnd, window: { start, end: Math.min(r.end, start + declarationWindowBytes) } });
+        } else if (serial) seeds.push({ name, offset, nameEnd });
+        else entry.removedDeclarations.push({ name, offset });
         if (!serial && seeds.length === 32) break;
       }
     }

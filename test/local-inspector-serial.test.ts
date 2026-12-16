@@ -42,7 +42,7 @@ after(async () => { await settleRepositoryArtifacts(); closeDb(); });
 const largeRemoval = "// " + "p".repeat(15_360) + "\nfunction callerAlias() {}\n// " + "q".repeat(15_360) + "\n";
 
 function splitRemoval(scenario: string) {
-  const offset = scenario.endsWith("-crossing") ? 3920 : 256;
+  const offset = scenario === "auto-fit-declaration" ? 4096 - "function ".length : scenario.endsWith("-crossing") ? 3920 : 256;
   const declaration = "function callerAlias() {}\n";
   const prefix = "// " + "p".repeat(offset - 4) + "\n" + declaration +
     (scenario.endsWith("-duplicate") ? "namespace other {\n" + declaration + "}\n" : "");
@@ -62,7 +62,7 @@ function submission(large: boolean, scenario: string) {
   if (scenario === "additional-search" || scenario === "read-exhaustion") return repository({ "consumer.ts": "registerAlias();\n" });
   const crlf = scenario.startsWith("crlf-");
   if (!large && !empty && !crlf && !scenario.startsWith("auto-repeat-") && !scenario.startsWith("auto-vague") && !scenario.startsWith("auto-named") &&
-      scenario !== "auto-fit-512" && !scenario.startsWith("auto-fit-edit-") && !scenario.startsWith("shared-term") && !scenario.startsWith("cross-file-") &&
+      scenario !== "auto-fit-512" && scenario !== "auto-fit-declaration" && !scenario.startsWith("auto-fit-edit-") && !scenario.startsWith("shared-term") && !scenario.startsWith("cross-file-") &&
       !["capacity-raised", "mandatory-hits", "mandatory-overflow"].includes(scenario)) return repository();
   const repo = tempDir("serial-submission-");
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=Test",
@@ -134,12 +134,12 @@ function submission(large: boolean, scenario: string) {
     git("add", ".");
     return submit(base);
   }
-  if (scenario.startsWith("auto-vague") || scenario.startsWith("auto-named")) {
+  if (scenario.startsWith("auto-vague") || scenario.startsWith("auto-named") || scenario === "auto-fit-declaration") {
     const hasDeclaration = scenario.startsWith("auto-named") || ["clarified", "no-proof", "no-read", "zero", "irrelevant"].includes(scenario.slice("auto-vague-".length));
     const distinct = scenario.startsWith("auto-named-distinct");
     const ambiguous = scenario === "auto-named-ambiguous";
     const scopes = (body: string) => ["first", "second"].map(name => `namespace ${name} {\n${body}}\n`).join("");
-    if (scenario.startsWith("auto-named-split")) writeFileSync(join(repo, "submitted.txt"), splitRemoval(scenario) + "change\n");
+    if (scenario.startsWith("auto-named-split") || scenario === "auto-fit-declaration") writeFileSync(join(repo, "submitted.txt"), splitRemoval(scenario) + "change\n");
     else if (scenario.startsWith("auto-named-large")) writeFileSync(join(repo, "submitted.txt"), largeRemoval);
     else if (distinct) writeFileSync(join(repo, "submitted.txt"), "function otherAlias() {}\nunchanged();\nfunction callerAlias() {}\n");
     else if (hasDeclaration) writeFileSync(join(repo, "submitted.txt"), ambiguous
@@ -399,7 +399,7 @@ async function respond(launch: ProviderLaunch, scenario: string, resolve?: Local
       if (!first) verdict.findings.push(issue(path, "Surviving caller"));
     }
     const queries = scenario.startsWith("auto-correction-")
-      ? [...searches, request.accounting.attempt === 1 || scenario === "auto-correction-exact" ? "callerAlias" : "otherAlias"]
+      ? [...searches, first || scenario !== "auto-correction-caller" ? "callerAlias" : "otherAlias"]
       : scenario === "additional-search" ? [...searches, "registerAlias"] : searches;
     for (const [index, query] of queries.entries()) {
       if (scenario.startsWith("auto-named") && scenario.endsWith("-no-search") && assignment.role === "group" &&
@@ -703,7 +703,13 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
         if ((id.startsWith("auto-fit") || id.startsWith("auto-named-split")) &&
             launches.length <= (id === "auto-fit-512" ? 2 : 1)) throw new ProviderFailure("maximum context length");
         const result = await respond(launch, id.startsWith("auto-malformed") && launches.length === 1 ? "malformed" : id, prior);
+        if (id === "auto-missing-findings" && launches.length === 1) {
+          const { findings: _findings, ...verdict } = result.verdict;
+          return { ...result, verdict };
+        }
         if ((id.startsWith("auto-correction-") || id.endsWith("-mixed-switch")) && launches.length === 1) result.verdict.unitId = digest("wrong assignment");
+        if (id === "auto-correction-unassigned" && launches.length === 1)
+          result.verdict.interactions[0]!.source = digest("unassigned source");
         if (id === "auto-off") applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-recovery", enabled: false });
         replies.push(result.verdict);
         if (id === "revoked") allowed = false;
@@ -2374,7 +2380,7 @@ for (const [scenario, expected] of [
   ["three-no-proof", 6], ["three-clean", 4], ["three-once", 6], ["three-twice", 8], ["three-persistent", 8],
   ["vague", 3], ["vague-no-proof", 3], ["vague-clean", 3], ["vague-repeat", 3], ["vague-wrong", 3], ["vague-clarified", 4],
   ["vague-irrelevant", 3], ["vague-no-read", 3], ["vague-zero", 4],
-  ["correction-exact", 2], ["correction-caller", 4], ["fit-large", 7], ["throttle", 3], ["malformed", 2], ["transport", 2], ["off", 1], ["quota", 1], ["fit-floor", 1],
+  ["correction-exact", 2], ["correction-unassigned", 2], ["correction-caller", 4], ["fit-large", 7], ["throttle", 3], ["malformed", 2], ["transport", 2], ["off", 1], ["quota", 1], ["fit-floor", 1],
 ] as const) test("automatic recovery: " + scenario, async () => {
   const start = performance.now();
   const { attempt, store, calls, launches, replies, op, runId, match } = await exercise("auto-" + scenario, scenario.startsWith("three") || scenario === "fit-large");
@@ -2442,9 +2448,14 @@ for (const [scenario, expected] of [
       assert.match(launches[3]!.prompt, /Repeat synthesis/);
     }
   }
-  if (scenario === "correction-exact") {
+  if (scenario === "correction-exact" || scenario === "correction-unassigned") {
     const [first, corrected] = launches;
     assert.match(corrected!.prompt, /Correction required/);
+    if (scenario === "correction-unassigned") {
+      assert.equal(replies[0]!.interactions[0]!.source, digest("unassigned source"));
+      assert.ok(!corrected!.prompt.includes(digest("unassigned source")));
+      assert.equal(replies[1]!.interactions[0]!.source, assignmentFor(corrected!).items[0]!.id);
+    }
     const hit = (request: ProviderLaunch["request"]) => store.inspectorAudits(request.workloadId)
       .flatMap(a => a.handles).find(h => h.path === "consumer.ts")!;
     assert.deepEqual(hit(corrected!).range, hit(first!).range);
@@ -2475,6 +2486,15 @@ for (const [scenario, expected] of [
 function boundaryText(bytes: number) {
   return "a".repeat(128) + "b".repeat(bytes - 129) + "\n";
 }
+
+test("automatic recovery corrects a JSON verdict missing findings once", async () => {
+  const { attempt, launches, calls, match } = await exercise("auto-missing-findings");
+  assert.deepEqual(calls.map(c => c.state), ["failed", "succeeded"]);
+  const workload = openDb().prepare("SELECT error_code FROM workflow_repository_workloads WHERE id=?").get(calls[0]!.id!);
+  assert.equal(workload?.error_code, "invalid_verdict");
+  assert.match(launches[1]!.prompt, /Correction required/);
+  assert.equal(match.kind, "passed", attempt.error ?? "");
+});
 
 test("automatic recovery corrects an invalid verdict by rejection code after diagnostic wording changes", async t => {
   const run = RepositoryReview.prototype.run;
@@ -2559,6 +2579,20 @@ for (const [scenario, name, query] of [
     }
   });
 }
+
+test("automatic recovery requires the caller search on both sides of a split between keyword and name", async () => {
+  const { launches, store, match, attempt } = await exercise("auto-fit-declaration");
+  assert.deepEqual(launches.map(l => l.inspectorUnit!.role), ["single", "content", "content", "integration"]);
+  const children = launches.slice(1, 3);
+  assert.deepEqual(children.map(l => assignmentFor(l).items[0]!.ranges![0]!.slice(0, 3)),
+    [["old", 0, 4096], ["old", 4096, 8192]]);
+  const hash = digest(RepositoryOperationSchemas.search.parse({ query: "callerAlias", caseSensitive: true }));
+  for (const child of children) {
+    assert.ok(assignmentFor(child).items[0]!.searches.includes("callerAlias"));
+    assert.ok(store.inspectorAudits(child.workloadId).some(a => a.operation === "search" && a.inputHash === hash && a.status === "ok"));
+  }
+  assert.equal(match.kind, "passed", attempt.error ?? "");
+});
 
 for (const variant of ["contained", "no-read", "no-search", "crossing", "duplicate"]) {
   test("automatic recovery after subdivision of a deletion with caller proof " + variant, async () => {
@@ -2754,6 +2788,8 @@ test("automatic recovery keeps both seeded defects through divided review and or
   const { attempt, calls, launches, match, store, runId, artifacts } = await exercise("auto-defect", true);
   assert.equal(attempt.state, "completed", attempt.error ?? "");
   assert.equal(match.kind, "none");
+  assert.equal(store.getRun(runId)?.status, "waiting_for_session");
+  assert.equal(store.getRun(runId)?.currentPhase, "persona_feedback");
   assert.equal(calls.length, launches.length);
   assert.equal(store.checkRunsSpent(runId, "inspector", null), 1);
   const retained = artifacts.listForAttempt(attempt.id);

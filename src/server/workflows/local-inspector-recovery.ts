@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { InspectorProgress } from "@shared/workflow.ts";
 import { INSPECTOR_UNIT_SATURATION, type InspectorUnit } from "@shared/inspector-review.ts";
 import type { RepositoryQueryAuditMetadata } from "@shared/repository-access.ts";
-import type { MissingConsumer } from "./local-inspector-evidence.ts";
+import type { assignedSources, MissingConsumer } from "./local-inspector-evidence.ts";
 import { isContextExhaustion, ProviderFailure } from "../llm/provider-failure.ts";
 import { sha256 } from "./repository-artifact/format.ts";
 
@@ -42,7 +42,7 @@ export interface FollowUp {
 }
 
 export function nextStep(error: unknown, code: string, missing: readonly MissingConsumer[], audits: RepositoryQueryAuditMetadata[],
-  raw: InspectorUnit | undefined, expired: boolean): FollowUp | undefined {
+  raw: InspectorUnit | undefined, expired: boolean, sources: ReturnType<typeof assignedSources>): FollowUp | undefined {
   let kind: FollowUp["kind"];
   const gaps = raw?.gaps ?? [];
   if (expired || (error instanceof ProviderFailure && isContextExhaustion(error.message)) || code === "saturation") kind = "split";
@@ -64,7 +64,13 @@ export function nextStep(error: unknown, code: string, missing: readonly Missing
     // link as well as every missing disposition on the same audited handle.
     const owed = missing.filter(m => m.handle === handle.evidenceHandleId);
     if (!links.length && !owed.length) targets.push({ path: handle.path, range: handle.range });
-    for (const { source, edit } of [...links, ...owed]) targets.push({ source, edit, path: handle.path, range: handle.range });
+    for (const { source, edit } of [...links, ...owed]) {
+      // A rejected reply can invent assignment IDs. Retain the audited
+      // coordinates even when the source or edit must be supplied afresh.
+      const leaf = source && sources.get(source);
+      targets.push({ source: leaf ? source : undefined, edit: leaf && edit !== undefined && leaf.edits.has(edit) ? edit : undefined,
+        path: handle.path, range: handle.range });
+    }
     if (targets.length >= INSPECTOR_UNIT_SATURATION || kind === "split") return;
   }
   if ((kind === "correct" || kind === "split") && gaps.length) return;

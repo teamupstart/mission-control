@@ -87,6 +87,25 @@ export function inspectorQueryEvidence(input: QueryJournal): Audit[] | ReviewGap
   return audits;
 }
 
+// Top-level receipts own confirmations and anchors. Only their verified
+// content leaves identify a particular edit for a newly discovered link.
+export function assignedSources(items: readonly Source[]) {
+  const sources = new Map<string, { path: string; edits: Set<number> }>();
+  function indexSource(item: Source) {
+    if (item.sources) {
+      for (const child of item.sources) indexSource(child);
+    } else {
+      if (sources.has(item.id)) throw new ReviewGap("assignment", item.id);
+      if (!item.ranges) return;
+      // An empty or mode-only file has one implicit edit and no byte ranges.
+      const edits = item.ranges.length ? item.ranges.map(range => range[4]) : [0];
+      sources.set(item.id, { path: item.anchor.path, edits: new Set(edits) });
+    }
+  }
+  for (const item of items) indexSource(item);
+  return sources;
+}
+
 export function verifyInspectorUnit(input: QueryJournal & {
   items: Assignment[]; raw: string; changed: ReadonlySet<string>; prior: readonly LocalInspectorFinding[];
 }) {
@@ -149,21 +168,7 @@ export function verifyInspectorUnit(input: QueryJournal & {
   // their hits simply because the daemon did not suggest the search term.
   const discovered = new Set(audits.filter(a => a.operation === "search")
     .flatMap(a => a.handles.map(h => h.evidenceHandleId)));
-  // Top-level receipts own confirmations and anchors. Only their verified
-  // content leaves identify a particular edit for a newly discovered link.
-  const sources = new Map<string, { path: string; edits: Set<number> }>();
-  function indexSource(item: Source) {
-    if (item.sources) {
-      for (const child of item.sources) indexSource(child);
-    } else {
-      if (sources.has(item.id)) throw new ReviewGap("assignment", item.id);
-      if (!item.ranges) return;
-      // An empty or mode-only file has one implicit edit and no byte ranges.
-      const edits = item.ranges.length ? item.ranges.map(range => range[4]) : [0];
-      sources.set(item.id, { path: item.anchor.path, edits: new Set(edits) });
-    }
-  }
-  for (const item of items) indexSource(item);
+  const sources = assignedSources(items);
   const edges = reply.interactions.map(link => {
     const source = sources.get(link.source);
     const query = audits.find(a => a.handles.some(h => h.evidenceHandleId === link.consumer));

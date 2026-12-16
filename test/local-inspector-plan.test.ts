@@ -1346,7 +1346,7 @@ for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as c
       const required = new Set(["api"]);
       for (const [side, start, end] of item.ranges) {
         const seeds = side === "old" ? offsets : entry!.addedDeclarations!;
-        for (const { name, offset } of seeds) if (start <= offset && offset < end) required.add(name);
+        for (const { name, offset, nameEnd } of seeds) if (start < nameEnd! && offset < end) required.add(name);
       }
       assert.deepEqual(item.searches.sort(), [...required].sort());
       for (const name of item.searches) searched.add(name);

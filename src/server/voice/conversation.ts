@@ -349,7 +349,7 @@ export class VoiceConversationCoordinator {
     else filing?.file();
     const admitted = this.say(target, line || FAILURE, key, {
       filing: line ? filing : null, at: line ? stagedAt : Date.now(),
-      unplayed: generation === undefined ? undefined : () => this.work.answerUnplayed(generation),
+      unplayed: generation === undefined ? undefined : this.work.onAnswerUnplayed(generation),
     });
     if (line && !admitted) filing?.file();
     this.forget(id, admitted, generation);
@@ -392,7 +392,7 @@ export class VoiceConversationCoordinator {
       },
       settled: outcome => {
         // Preparation can settle inside open(). Finish recording admission first.
-        if (unplayed) queueMicrotask(() => { if (this.target === target) unplayed?.(); });
+        if (unplayed) queueMicrotask(unplayed);
         cue?.settled?.();
         filing?.settled(outcome);
         report(jobId, outcome);

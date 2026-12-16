@@ -173,13 +173,17 @@ export class ConversationWork {
     this.ports.refresh();
   }
 
-  /** Keep later answers in writing, but restore the neutral outcome if the
-   * admitted answer never reached the listener. Stop may still be ahead. */
-  answerUnplayed(generation: number) {
-    if (this.outcomes.get(this.episodeKey(generation)) !== "final") return;
-    this.outcomes.set(this.episodeKey(generation), "unplayed");
-    const cycle = this.ports.session()?.workCycle;
-    if (cycle && cycle.generation > generation) this.scheduleCompletion(generation, cycle.logicalKey);
+  /** A switch can settle queued audio after detach. Remember the missed
+   * outcome for its original episode, but only schedule speech while attached. */
+  onAnswerUnplayed(generation: number) {
+    const key = this.episodeKey(generation);
+    return () => {
+      if (this.outcomes.get(key) !== "final") return;
+      this.outcomes.set(key, "unplayed");
+      if (this.episodeKey(generation) !== key) return;
+      const cycle = this.ports.session()?.workCycle;
+      if (cycle && cycle.generation > generation) this.scheduleCompletion(generation, cycle.logicalKey);
+    };
   }
 
   /** The generation advance proves completion even when the next turn is

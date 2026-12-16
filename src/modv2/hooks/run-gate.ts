@@ -31,6 +31,9 @@ const FIRST_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:c
 const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
 const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.test(text);
 
+/** A reply that says outright when the task should run: "start it now", "right now", "not the backlog". */
+const STARTS_NOW = /\b(?:(?:start|run|launch|file|dispatch)\s+(?:it|this|that|the task)\s+(?:right\s+)?now|right now|immediately|straight away|instead of (?:the )?backlog|not (?:in )?the backlog|(?:don'?t|do not) (?:queue|save|shelve))\b/i;
+
 /** Forgets everything: a new conversation starts closed. */
 export function resetRunGate(): void {
   open = false;
@@ -59,7 +62,8 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   const matched = dispatchIntentFor(prompt.text);
   // A reply to Claude's question about a backlog request stays a backlog request, whatever run-words it holds:
   // only a prompt of its own, typed with no question pending, can turn it into a task that starts now.
-  const found = clarifying && intent === "backlog" && matched !== null ? "backlog" : matched;
+  // An explicit change to when it runs ("actually, start it now") is honored.
+  const found = clarifying && intent === "backlog" && matched !== null && !STARTS_NOW.test(prompt.text) ? "backlog" : matched;
   // A new request carries a new task's worth of authority; the reply to a question keeps the request's own.
   if (found !== null) {
     intent = found;

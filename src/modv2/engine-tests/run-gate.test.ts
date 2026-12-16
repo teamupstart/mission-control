@@ -340,3 +340,13 @@ test("a reply to a question about a backlog request stays a backlog request", as
   expect(answered(await call($, `${RUN} --shelve`))).toContain(RAN);
   expect(seen.commands).toEqual([`${RUN} --shelve`]);
 });
+
+test("a reply that says to start it now overrides a backlog request", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("add this to the mission control backlog: fix the flaky retry test"));
+  await turnEnds($, clock, "Which repository should it go in?");
+  await $.prompt.submit(typed("Actually, start it now in Mission Control in backend."));
+  expect(answered(await call($, RUN))).toContain(RAN);
+  expect(seen.commands).toEqual([RUN]);
+});

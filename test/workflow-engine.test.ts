@@ -2013,6 +2013,108 @@ const checkCatalog = (
 /** The catalog a machine that has configured nothing projects: the empty built-in slots. */
 const emptyCatalog = () => checkCatalog({});
 
+test("the timed drain finishes a running Command and preserves the same queued attempt for the next daemon", async (t) => {
+  const { LiveRun, liveRun, watchLiveRun } = await import("../src/server/live-run.ts");
+  const duration = 30 * 60_000;
+  let now = 0;
+  let admission = new LiveRun(duration, () => now);
+  t.mock.method(liveRun, "allowsStart", () => admission.allowsStart());
+  t.mock.method(liveRun, "track", () => admission.track());
+  t.mock.timers.enable({ apis: ["setInterval"] });
+
+  const commandGraph: PublishedWorkflowGraph = {
+    nodes: checkGraph.nodes.filter(node => node.id === "session" || node.id === "gate" || node.id === "end"),
+    edges: [
+      { id: "submit", source: "session", sourcePort: "submitted", target: "gate", targetPort: "activate" },
+      { id: "pass", source: "gate", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "fail", source: "gate", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const active = "duration-active-command";
+  const waiting = "duration-queued-command";
+  const store = new WorkflowStore();
+  const release = deferred();
+  const executed: string[] = [];
+  const makeEngine = (store: InstanceType<typeof WorkflowStore>) => new WorkflowEngine(store, () => {}, {
+    checkConcurrency: 1,
+    runnerFor: passingRunner,
+    resolveExecution: passingExecution,
+    workflowPolicy: () => checkPolicy(),
+    workflowCommand: checkCatalog(),
+    checkDeps: ({ runId, attemptId }) => ({
+      checkoutSubpath: async () => null,
+      execute: async () => {
+        executed.push(attemptId);
+        if (runId === `run-${active}`) await release.promise;
+        return { kind: "exited", exitCode: 0, output: "Command passed\n", truncatedBytes: 0 };
+      },
+    }),
+  });
+  const engine = makeEngine(store);
+  const restarted = makeEngine(new WorkflowStore());
+  t.after(async () => {
+    release.resolve();
+    await engine.stop();
+    await restarted.stop();
+    for (const id of [active, waiting]) store.cancelRun(`run-${id}`, "test_cleanup");
+  });
+  const shutdown = t.mock.fn();
+  const log = t.mock.fn();
+  const stopWatching = watchLiveRun(admission, () => engine.hasInFlightWork(), shutdown, log);
+  t.after(stopWatching);
+
+  // The fake executor is the only asynchronous work that needs an explicit release. An
+  // event-loop turn gives the scheduler's queued microtasks time to settle without a sleep.
+  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+  engine.start();
+  seedSubmission(active, commandGraph);
+  engine.activateSubmission(`submission-${active}`);
+  await turn();
+  const activeAttempt = store.latestAttemptForNode(`submission-${active}`, "gate");
+  assert.ok(activeAttempt);
+  assert.deepEqual(executed, [activeAttempt.id], "the first Command reached its executor before expiry");
+  seedSubmission(waiting, commandGraph);
+  engine.activateSubmission(`submission-${waiting}`);
+  await turn();
+  const queued = store.latestAttemptForNode(`submission-${waiting}`, "gate");
+  assert.ok(queued);
+  assert.equal(queued.state, "queued");
+  assert.equal(queued.startedAt, null);
+
+  now = duration - 1;
+  t.mock.timers.tick(100);
+  assert.equal(admission.state, "live");
+  assert.equal(log.mock.callCount(), 0);
+  now = duration;
+  t.mock.timers.tick(100);
+  assert.equal(admission.state, "draining");
+  assert.equal(log.mock.callCount(), 1);
+  assert.equal(shutdown.mock.callCount(), 0, "expiry must wait for the admitted Command");
+  assert.equal(store.getAttempt(activeAttempt.id)?.state, "running");
+
+  release.resolve();
+  await turn();
+  assert.equal(engine.hasInFlightWork(), false);
+  assert.equal(store.getRun(`run-${active}`)?.status, "completed");
+  assert.partialDeepStrictEqual(store.getAttempt(activeAttempt.id)?.output, { status: "passed", exitCode: 0 });
+  assert.deepEqual(executed, [activeAttempt.id], "a freed slot must not launch the queued Command during drain");
+  assert.deepEqual(store.getAttempt(queued.id), queued);
+  assert.equal(store.checkRunsSpent(`run-${waiting}`, "test", null), 0);
+  t.mock.timers.tick(500);
+  assert.equal(shutdown.mock.callCount(), 1);
+  await engine.stop();
+
+  admission = new LiveRun(duration, () => now);
+  restarted.start();
+  await turn();
+  assert.deepEqual(executed, [activeAttempt.id, queued.id]);
+  assert.equal(store.getRun(`run-${waiting}`)?.status, "completed");
+  assert.partialDeepStrictEqual(store.getAttempt(queued.id), {
+    state: "completed", output: { status: "passed", exitCode: 0 },
+  });
+  assert.equal(store.checkRunsSpent(`run-${waiting}`, "test", null), 1);
+});
+
 test("a passing check advances the graph and reaches the End through the Join", async () => {
   const store = seedSubmission("check-pass", checkGraph);
   const engine = new WorkflowEngine(store, () => {}, {

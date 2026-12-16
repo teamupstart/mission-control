@@ -341,18 +341,19 @@ test("a repository the pool cannot identify still runs its claim in the cold fal
 
 for (const pooled of [true, false]) {
   test(`expiry during lease preparation defers the claim and returns the tree (${pooled ? "pool slot" : "cold fallback"})`, async (t) => {
-    const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+    const { LiveRun, liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
     const { clone, sha } = repository(`mission-check-claim-drain-${pooled}-`);
-    let admitting = true;
-    let expireDuringPreparation = true;
+    const deadline = 100;
+    let now = 0;
+    let admission = new LiveRun(deadline, () => now);
     let slotReleases = 0;
     let spawns = 0;
     let disposablePath: string | undefined;
-    t.mock.method(liveRun, "allowsStart", () => admitting);
+    t.mock.method(liveRun, "allowsStart", () => admission.allowsStart());
     const fake = steps(() => ok);
     const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, pooled, {
       treeBlobs: async () => {
-        if (expireDuringPreparation) admitting = false;
+        now = deadline;
         return { ok: true, value: [] };
       },
     });
@@ -360,7 +361,7 @@ for (const pooled of [true, false]) {
     t.mock.method(manager, "claimDisposableTree", async (input: Parameters<typeof claimDisposableTree>[0]) => {
       assert.equal(leaseRows.get(input.owner.key)?.provider, "git", "the fallback has pinned its checkout");
       disposablePath = input.path;
-      if (expireDuringPreparation) admitting = false;
+      now = deadline;
       return claimDisposableTree(input);
     });
     const leases = checkLeases(manager);
@@ -381,8 +382,8 @@ for (const pooled of [true, false]) {
     assert.deepEqual(leases.pinnedPaths(), []);
     assert.ok(manager.store.slots().every(slot => slot.state === "available"));
 
-    expireDuringPreparation = false;
-    admitting = true;
+    // The preparation callbacks still reach the same instant, now the start of a fresh window.
+    admission = new LiveRun(deadline, () => now);
     const retryPath = await leases.acquireForAttempt({ ...ref, repoRoot: clone, headSha: sha });
     assert.equal(fake.ran.length, 1, "the same attempt can run its claim in the next window");
     assert.equal(fake.ran[0]!.cwd, retryPath);

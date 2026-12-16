@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { CONFIRM_TOO_SOON, CONFIRM_UNKNOWN, confirmRefusal, isPersonReply, kindFor } from "../src/modv2/hooks/launcher-tool.ts";
 
-// `start_dispatch` is retired; what remains of its module is the kind a description suggests, who counts
-// as the person replying, and the confirm rule `workflow_fix` shares.
+// The module holds the kind a description suggests, who counts as the person replying, and the confirm
+// rule `workflow_fix` shares.
 
 test("an unknown or missing kind falls back to the recommendation, then the default", () => {
   assert.equal(kindFor("chat", "investigate why the poller stalls"), "scout");

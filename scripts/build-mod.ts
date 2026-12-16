@@ -108,6 +108,8 @@ async function buildRetiredV1(): Promise<void> {
     mainFields: ["module", "main"],
     alias: { "@shared": join(root, "src/shared") },
     define: { __MOD_VERSION__: JSON.stringify(pkg.version) },
+    // Claude Code reads no hooks module over 1 MiB, and this retired bundle only runs in its own engine tests.
+    minify: true,
     logLevel: "warning",
   });
 

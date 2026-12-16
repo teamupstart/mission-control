@@ -26,8 +26,8 @@ declare module "claude-code" {
       /**
        * The "Added by Mission Control" band under a started task's row (hooks/launch-band.ts): the worker
        * session recorded for each tool call, what the daemon said was added at that worker's launch (`null`:
-       * the read failed), and the bands that are open by tool call. Nothing records a worker since
-       * `start_dispatch` was retired, so it stays empty until a later change feeds it from `mctl run`.
+       * the read failed), and the bands that are open by tool call. Nothing records a worker yet,
+       * so it stays empty until a later change feeds it from `mctl run`.
        */
       "launch-band": Shaped<{
         workers: Record<string, string>;

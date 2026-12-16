@@ -3771,6 +3771,10 @@ A full batch or a partial failure schedules an hourly retry, even if only one ru
 Large runs are processed in [small transactions](database-and-migrations.md). If the
 daemon stops or the retention policy changes during cleanup, committed changes remain.
 History can show a partially cleaned run until a later sweep finds it eligible again.
+If resetting a newer binding interrupts legacy deletion, the next sweep can finish
+the recorded deletion even when fewer intact runs remain. Increasing the keep
+limit protects the run until enough newer intact runs exist. Failed compaction,
+unreleased snapshot claims and unsettled reader attempts prevent deletion of the affected evidence.
 The sweep counts a run only when it finishes that stage.
 
 The binding remembers that it has run after its last history entry expires. Later reviews on that binding still require current evidence when the session continues. A compact receipt keeps each accepted manual request ID and external result key after its review expires. Replaying an expired manual request on the original binding resumes retained sibling captures that are eligible for retry, including when the primary checkout had no changes and only sibling repositories received reviews. A retry can resume an interrupted sibling capture even after the expired lead repository is detached. If none can resume, the request reports that the history expired. An external result stays pinned to its original commit. Resetting the binding removes its receipts.

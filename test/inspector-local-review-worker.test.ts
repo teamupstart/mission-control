@@ -424,26 +424,31 @@ test("Shipping awaits a cold workflow veto, blocks a rejected read and merges af
   live();
   yolo();
   const key = adopt(916);
+  const requested: string[] = [];
   writeGithubState();
   matching = new Set(["head-1"]);
   await runOneSweep();
   assert.equal(getInspectorPr(key)?.reviewPosture, "local");
   await runOneSweep(async prKey => {
-    assert.equal(prKey, key);
+    requested.push(prKey);
     await new Promise<void>(resolve => setImmediate(resolve));
     return "pending" as const;
   });
+  assert.deepEqual(requested, [key]);
   assert.deepEqual(github().merges, []);
   assert.equal(getInspectorPr(key)?.mergeBlock, "workflow-gate-pending");
-  let failedReads = 0;
-  await runOneSweep(async () => {
-    failedReads++;
+  await runOneSweep(async prKey => {
+    requested.push(prKey);
     throw new Error("workflow reader exited");
   });
-  assert.equal(failedReads, 1);
+  assert.deepEqual(requested, [key, key]);
   assert.deepEqual(github().merges, [], "a rejected gate read cannot authorize a merge");
   assert.equal(getInspectorPr(key)?.mergeBlock, "workflow-gate-pending");
-  await runOneSweep(async () => "none" as const);
+  await runOneSweep(async prKey => {
+    requested.push(prKey);
+    return "none" as const;
+  });
+  assert.deepEqual(requested, [key, key, key]);
   assert.deepEqual(github().merges, ["head-1"]);
 });
 

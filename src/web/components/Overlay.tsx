@@ -125,6 +125,8 @@ export const OVERLAY_IDS = {
   // turning achievements back on. Centred, dismissible, never opened over a held celebration.
   achievementLevelUp: "achievement-level-up",
   achievementSummary: "achievement-summary",
+  // One-time What's new feature announcements, shown as a centered card deck behind any tour.
+  whatsNew: "whats-new",
 } as const;
 
 export type OverlayId = (typeof OVERLAY_IDS)[keyof typeof OVERLAY_IDS];

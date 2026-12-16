@@ -45,13 +45,20 @@ async function capture(page: Page, name: string) {
 
 const toursAck = "**/api/whats-new/tours/ack";
 const boardAck = "**/api/whats-new/board/ack";
+const bulkAck = "**/api/whats-new/ack";
 
 type CardWindow = Window & { cardStream: EventSource; cardSnapshot: string };
 
-async function openUpgradeWithStream(daemon: DaemonHandle, page: Page) {
+async function openUpgradeWithStream(daemon: DaemonHandle, page: Page, seen: string[] = []) {
   await daemon.shutdown();
-  withDaemonDb(daemon, db => db.exec(`UPDATE app_config
-    SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`));
+  withDaemonDb(daemon, db => {
+    if (seen.length) {
+      db.prepare(`UPDATE app_config SET value = json_set(value, '$.whatsNewSeen', json(?)) WHERE key = 'ui'`)
+        .run(JSON.stringify(seen));
+    } else {
+      db.exec(`UPDATE app_config SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`);
+    }
+  });
   await daemon.restart();
   await page.addInitScript(() => {
     window.EventSource = class extends EventSource {
@@ -67,9 +74,12 @@ async function openUpgradeWithStream(daemon: DaemonHandle, page: Page) {
     };
   });
   await page.goto(daemon.baseURL + "/#/fleet");
-  const board = page.getByRole("article", { name: "Follow work on the Board" });
-  await expect(board).toBeVisible();
-  return board;
+  if (!seen.includes("board")) {
+    const board = page.getByRole("article", { name: "Follow work on the Board" });
+    await expect(board).toBeVisible();
+    return board;
+  }
+  return page.getByRole("dialog", { name: "What's new" });
 }
 
 async function holdShortcut(page: Page, shortcut: Locator, ack: string): Promise<Route> {
@@ -91,10 +101,10 @@ test("fresh installs skip the backlog, including flags enabled later, but leave 
   }
   await page.goto(daemon.baseURL);
   await expect(page.getByText("No agent sessions detected")).toBeVisible();
-  await expect(page.getByRole("region", { name: "What's new" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "What's new" })).toHaveCount(0);
 });
 
-test("an upgrade shows unflagged cards immediately and follows feature and shortcut availability live", async ({ daemon, page, context }) => {
+test("an upgrade shows a centered Tactile Deck modal, reveals the next card on dismiss, and follows flags live", async ({ daemon, page, context }) => {
   // Keep the fixture's preferences but model an installation predating both announcements.
   await daemon.shutdown();
   withDaemonDb(daemon, db => db.exec(`UPDATE app_config
@@ -103,7 +113,7 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   const ack = (id: string) => page.request.post(daemon.baseURL + "/api/whats-new/" + id + "/ack");
   const config = async () => (await (await page.request.get(daemon.baseURL + "/api/ui/config")).json()).config;
   await page.goto(daemon.baseURL);
-  const stack = page.getByRole("region", { name: "What's new" });
+  const stack = page.getByRole("dialog", { name: "What's new" });
   const board = stack.getByRole("article", { name: "Follow work on the Board" });
   const tours = stack.getByRole("article", { name: "Explore guided tours" });
   const prompt = page.getByRole("dialog", { name: "What should sessions call you?" });
@@ -112,13 +122,23 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   const hasNamePrompt = Object.hasOwn(UI_CONFIG_DEFAULTS, "namePromptSeen");
   if (hasNamePrompt) {
     await expectContentClearsBorder(prompt);
+    await expect(stack).toHaveCount(0);
     await capture(page, "name-prompt");
     await prompt.getByRole("button", { name: "Keep Commander" }).click();
     await expect(prompt).toHaveCount(0);
     await expect.poll(async () => (await config()).namePromptSeen).toBe(true);
   }
+  await expect(stack).toBeVisible();
   await expect(board).toBeVisible();
   await expect(stack.getByRole("article")).toHaveCount(1);
+  await expectContentClearsBorder(stack);
+  // Centered horizontally over the viewport, never a full-width header bar.
+  const viewport = page.viewportSize()!;
+  const box = (await stack.boundingBox())!;
+  expect(box.width).toBeLessThanOrEqual(562);
+  expect(Math.abs((box.x + box.width / 2) - viewport.width / 2)).toBeLessThan(8);
+  await expect(stack.locator(".whats-new-deck-layer")).toHaveCount(0);
+  await expect(stack.getByRole("button", { name: /^Dismiss all/ })).toHaveCount(0);
   await capture(page, "automatic");
   for (const id of ["future", "unknown"]) expect((await ack(id)).status()).toBe(404);
 
@@ -131,64 +151,66 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
   await expect(shortcut).toBeVisible();
   await achievements.click();
   await expect(shortcut).toHaveCount(0);
-  const dismiss = board.getByRole("button", { name: "Dismiss" });
+  const dismiss = board.getByRole("button", { name: "Dismiss", exact: true });
   await expect(dismiss).toBeEnabled();
   await expect(dismiss).toHaveAccessibleDescription("Dismiss this card in all windows");
 
+  // Enabling the second card adds a peeking deck layer, progress indicator, and Dismiss all (2).
   const gallery = peer.getByRole("button", { name: /^Guided tours in Setup:/ });
   await gallery.click();
-  await expect(tours).toBeVisible();
-  await gallery.click();
+  await expect(stack.locator(".whats-new-deck-layer.depth-1")).toBeVisible();
+  await expect(stack.getByRole("progressbar", { name: "What's new progress" })).toHaveAttribute("aria-valuenow", "1");
+  await expect(stack.getByRole("progressbar", { name: "What's new progress" })).toHaveAttribute("aria-valuemax", "2");
+  await expect(stack.getByRole("button", { name: "Dismiss all (2)" })).toBeVisible();
+  await expect(board).toBeVisible();
   await expect(tours).toHaveCount(0);
+  // Disabling the second card hides the peeking layer and Dismiss all without touching Board.
   await gallery.click();
-  await expect(tours).toBeVisible();
-  await expect(stack.getByRole("article")).toHaveCount(2);
-  await expect(tours).toContainText("Choose a walkthrough");
+  await expect(stack.locator(".whats-new-deck-layer")).toHaveCount(0);
+  await expect(stack.getByRole("button", { name: /^Dismiss all/ })).toHaveCount(0);
+  await gallery.click();
+  await expect(stack.getByRole("button", { name: "Dismiss all (2)" })).toBeVisible();
   await expect(board.getByText("v1.9.0", { exact: true })).toBeVisible();
-  await expect(tours.getByText("v2.0.0", { exact: true })).toBeVisible();
-  // Board defaults to three work cards with status dots. Tours requests the Setup checklist.
+  // Board defaults to three work cards with status dots, artwork above heading.
   await expect(board.locator("svg g:has(circle.card-art-accent) rect.card-art-tile:visible")).toHaveCount(3);
-  await expect(tours.locator("svg g:has(rect.card-art-accent) path.card-art-check:visible")).toHaveCount(3);
-  for (const card of [board, tours]) {
-    const art = card.locator("svg");
-    await expect(art).toBeVisible();
-    await expect(art).toHaveAttribute("aria-hidden", "true");
-    const illustration = (await art.boundingBox())!;
-    const heading = (await card.getByRole("heading").boundingBox())!;
-    expect(illustration.x + illustration.width).toBeLessThan(heading.x);
-  }
-  await expect(tours.getByRole("button", { name: "Open Setup" })).toBeInViewport({ ratio: 1 });
-  const first = (await board.boundingBox())!;
-  expect((await tours.boundingBox())!.y).toBeGreaterThanOrEqual(first.y + first.height);
-  await expect(peer.getByRole("region", { name: "What's new" })).toHaveCount(0);
+  const boardArt = board.locator("svg");
+  await expect(boardArt).toBeVisible();
+  await expect(boardArt).toHaveAttribute("aria-hidden", "true");
+  const artBox = (await boardArt.boundingBox())!;
+  const headingBox = (await board.getByRole("heading", { level: 3 }).boundingBox())!;
+  expect(artBox.y + artBox.height).toBeLessThan(headingBox.y);
+  await expect(peer.getByRole("dialog", { name: "What's new" })).toHaveCount(0);
   await capture(page, "stack");
-  await test.step("narrow cards place the illustration above the text and keep actions reachable", async () => {
+
+  await test.step("narrow viewports keep modal inset clear and controls reachable", async () => {
     const desktop = page.viewportSize()!;
     await page.setViewportSize({ width: 390, height: 844 });
-    // Read once the narrow layout has settled: a box read in the resize's first frame can still
-    // hold the wide card's geometry.
-    await expect.poll(async () => {
-      const art = (await tours.locator("svg").boundingBox())!;
-      return art.y + art.height < (await tours.getByRole("heading").boundingBox())!.y;
-    }, { message: "the illustration sits above the heading" }).toBe(true);
+    await expectContentClearsBorder(stack);
     expect(await stack.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-    const open = tours.getByRole("button", { name: "Open Setup" });
-    await open.scrollIntoViewIfNeeded();
-    await expect(tours).toBeInViewport({ ratio: 1 });
-    await expect(open).toBeInViewport({ ratio: 1 });
-    await expect(tours.getByRole("button", { name: "Dismiss" })).toBeInViewport({ ratio: 1 });
+    await expect(dismiss).toBeInViewport({ ratio: 1 });
+    await expect(stack.getByRole("button", { name: "Dismiss all (2)" })).toBeInViewport({ ratio: 1 });
     await capture(page, "stack-narrow");
     await page.setViewportSize(desktop);
   });
+
   await peer.goto(daemon.baseURL);
-  const peerStack = peer.getByRole("region", { name: "What's new" });
-  await expect(peerStack.getByRole("article")).toHaveCount(2);
+  const peerStack = peer.getByRole("dialog", { name: "What's new" });
+  await expect(peerStack.getByRole("button", { name: "Dismiss all (2)" })).toBeVisible();
+
+  // Failed dismissal stays on top card with alert; retry pops top card and reveals Tours in both windows.
   await page.route("**/api/whats-new/board/ack", route => route.fulfill({ status: 500 }), { times: 1 });
   await dismiss.click();
   await expect(board.getByRole("alert")).toContainText("Try again");
   await dismiss.click();
   await expect(board).toHaveCount(0);
-  await expect(peerStack.getByRole("article")).toHaveCount(1);
+  await expect(tours).toBeVisible();
+  await expect(tours).toContainText("Choose a walkthrough");
+  await expect(tours.getByText("v2.0.0", { exact: true })).toBeVisible();
+  await expect(tours.locator("svg g:has(rect.card-art-accent) path.card-art-check:visible")).toHaveCount(3);
+  await expect(stack.getByRole("progressbar", { name: "What's new progress" })).toHaveAttribute("aria-valuenow", "2");
+  await expect(stack.getByRole("button", { name: /^Dismiss all/ })).toHaveCount(0);
+  await expect(tours.getByRole("button", { name: "Dismiss", exact: true })).toBeFocused();
+  await expect(peerStack.getByRole("article", { name: "Explore guided tours" })).toBeVisible();
   expect((await ack("board")).ok()).toBeTruthy();
 
   await test.step("restart with one dismissed card and one eligible unread card", async () => {
@@ -198,20 +220,19 @@ test("an upgrade shows unflagged cards immediately and follows feature and short
     await peer.reload();
     await expect(tours).toBeVisible();
     await expect(board).toHaveCount(0);
-    await expect(peerStack.getByRole("article")).toHaveCount(1);
+    await expect(peerStack.getByRole("article", { name: "Explore guided tours" })).toBeVisible();
     const saved = await config();
     expect(saved.whatsNewSeen).toEqual(["board"]);
     if (hasNamePrompt) {
       expect(saved.namePromptSeen).toBe(true);
       await expect(prompt).toHaveCount(0);
-      console.log("After restart, Keep Commander and Board dismissal persist in app_config.ui. Tours is unread.");
     }
   });
 
   await test.step("pending acknowledgment disables both controls until refusal, then retry opens Setup", async () => {
     const fleet = page.url();
     const setup = tours.getByRole("button", { name: "Open Setup" });
-    const dismissTours = tours.getByRole("button", { name: "Dismiss" });
+    const dismissTours = tours.getByRole("button", { name: "Dismiss", exact: true });
     const held = await holdShortcut(page, setup, toursAck);
     try {
       await expect(setup).toBeDisabled();
@@ -251,7 +272,7 @@ test("dismissing before hydration preserves legacy preference adoption", async (
   try {
     await page.goto(daemon.baseURL);
     const board = page.getByRole("article", { name: "Follow work on the Board" });
-    await board.getByRole("button", { name: "Dismiss" }).click();
+    await board.getByRole("button", { name: "Dismiss", exact: true }).click();
     await expect(board).toHaveCount(0);
     expect(await config()).toMatchObject({ configured: false, config: { whatsNewSeen: ["tours", "board"] } });
   } finally {
@@ -262,51 +283,113 @@ test("dismissing before hydration preserves legacy preference adoption", async (
   });
 });
 
-test("Tab and Shift+Tab move between card actions with a session selected", async ({ daemon, page }) => {
+test("modal keyboard focus trap, Escape top-card dismissal, and Cmd/Ctrl+Enter work with a session behind the deck", async ({ daemon, page }) => {
   await daemon.shutdown();
   withDaemonDb(daemon, db => db.exec(`UPDATE app_config
     SET value = json_set(json_remove(value, '$.whatsNewSeen'), '$.layout', 'console') WHERE key = 'ui'`));
   await daemon.restart();
   await dispatch(daemon, "Keyboard navigation");
   await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: { kind: "flag", id: "achievements", enabled: true },
+  })).toBeOK();
+  await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
     data: { kind: "flag", id: "setup-tours", enabled: true },
   })).toBeOK();
   await page.goto(daemon.baseURL);
+
+  const stack = page.getByRole("dialog", { name: "What's new" });
+  const board = stack.getByRole("article", { name: "Follow work on the Board" });
+  const dismissAll = stack.getByRole("button", { name: "Dismiss all (2)" });
+  const openAchievements = board.getByRole("button", { name: "Open Achievements" });
+  const dismiss = board.getByRole("button", { name: "Dismiss", exact: true });
+
+  await expect(board).toBeVisible();
+  // Initial focus lands safely on Dismiss, never on Dismiss all.
+  await expect(dismiss).toBeFocused();
+  // Tab wraps inside the modal without escaping to the background Fleet or sessions.
+  await page.keyboard.press("Tab");
+  await expect(dismissAll).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(openAchievements).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dismiss).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(openAchievements).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(dismissAll).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(dismiss).toBeFocused();
+
+  // Escape dismisses the top card and reveals the next card with focus anchored on its Dismiss button.
+  await page.keyboard.press("Escape");
+  const tours = stack.getByRole("article", { name: "Explore guided tours" });
+  await expect(tours).toBeVisible();
+  const dismissTours = tours.getByRole("button", { name: "Dismiss", exact: true });
+  await expect(dismissTours).toBeFocused();
+
+  // Ctrl+Enter / Meta+Enter invokes the dialog's default Dismiss button on the final card.
+  await page.keyboard.press("Control+Enter");
+  await expect(stack).toHaveCount(0);
+  // Once dismissed, background Fleet is interactive again.
   const session = page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: "Keyboard navigation" });
   await session.click();
-  const reader = page.locator(".cdetail .detail-body");
-  await expect(reader).toBeVisible();
-  const above = page.getByRole("banner").getByRole("button", { name: /Alerts & away mode/ });
-  const first = page.getByRole("article", { name: "Follow work on the Board" }).getByRole("button", { name: "Dismiss" });
-  const tours = page.getByRole("article", { name: "Explore guided tours" });
-  const dismiss = tours.getByRole("button", { name: "Dismiss" });
-  const open = tours.getByRole("button", { name: "Open Setup" });
-  await expect(open).toBeEnabled();
-  await above.focus();
-  await page.keyboard.press("Tab");
-  await expect(first).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(above).toBeFocused();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Tab");
-  await expect(dismiss).toBeFocused();
-  await page.keyboard.press("Tab");
-  await expect(open).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
-  await expect(dismiss).toBeFocused();
-  await session.focus();
-  await page.keyboard.press("Tab");
-  await expect(reader).toBeFocused();
+  await expect(page.locator(".cdetail .detail-body")).toBeVisible();
+});
+
+test("What's new stays behind Tour Picker and active Guided Tour, revealing when the tour is dismissed", async ({ daemon, page }) => {
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => db.exec(`UPDATE app_config
+    SET value = json_set(json_remove(value, '$.whatsNewSeen'), '$.showToursOnStartup', json('true')) WHERE key = 'ui'`));
+  await daemon.restart();
+  await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: { kind: "flag", id: "setup-tours", enabled: true },
+  })).toBeOK();
+
+  await page.goto(daemon.baseURL + "/#/fleet");
+  const tourPicker = page.getByRole("dialog", { name: "Explore Mission Control" });
+  const whatsNewDialog = page.getByRole("dialog", { name: "What's new" });
+  await expect(tourPicker).toBeVisible();
+  await expect(whatsNewDialog).toHaveCount(0);
+  await capture(page, "tour-picker-in-front");
+
+  // Dismissing the Tour Picker reveals the centered What's New stack immediately.
+  await tourPicker.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await expect(tourPicker).toHaveCount(0);
+  await expect(whatsNewDialog).toBeVisible();
+  await expect(whatsNewDialog.getByRole("article", { name: "Follow work on the Board" })).toBeVisible();
+  await expect(whatsNewDialog.getByRole("button", { name: "Dismiss", exact: true })).toBeFocused();
+  await capture(page, "revealed-after-tour-picker");
+
+  // Reload to exercise starting a Fleet Guided Tour ("See the work") from the Tour Picker:
+  // What's New must remain hidden behind the active tour and reveal only after the tour exits.
+  await page.reload();
+  await expect(tourPicker).toBeVisible();
+  await expect(whatsNewDialog).toHaveCount(0);
+  await tourPicker.getByRole("radio", { name: "See the work" }).check();
+  await tourPicker.getByRole("button", { name: "Start this tour" }).click();
+  await expect(tourPicker).toHaveCount(0);
+  const tourPopover = page.locator(".driver-popover.mc-tour");
+  await expect(tourPopover).toBeVisible();
+  await expect(whatsNewDialog).toHaveCount(0);
+  await capture(page, "guided-tour-in-front");
+
+  await tourPopover.getByRole("button", { name: "Exit tour" }).click();
+  await expect(tourPopover).toHaveCount(0);
+  await expect(whatsNewDialog).toBeVisible();
+  await expect(whatsNewDialog.getByRole("article", { name: "Follow work on the Board" })).toBeVisible();
+  await expect(whatsNewDialog.getByRole("button", { name: "Dismiss", exact: true })).toBeFocused();
+  await capture(page, "revealed-after-guided-tour");
 });
 
 test("a stalled card acknowledgment times out and can be retried", async ({ daemon, page }) => {
-  const board = await openUpgradeWithStream(daemon, page);
+  await openUpgradeWithStream(daemon, page, ["board"]);
   await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
     data: { kind: "flag", id: "setup-tours", enabled: true },
   })).toBeOK();
   const tours = page.getByRole("article", { name: "Explore guided tours" });
-  const dismiss = tours.getByRole("button", { name: "Dismiss" });
+  const dismiss = tours.getByRole("button", { name: "Dismiss", exact: true });
   const open = tours.getByRole("button", { name: "Open Setup" });
+  await expect(tours).toBeVisible();
   const held = await holdShortcut(page, open, toursAck);
   try {
     await expect(open).toBeDisabled();
@@ -314,7 +397,6 @@ test("a stalled card acknowledgment times out and can be retried", async ({ daem
     await expect(tours.getByRole("alert")).toContainText("Try again", { timeout: 8_000 });
     await expect(open).toBeEnabled();
     await expect(dismiss).toBeEnabled();
-    await expect(board).toBeVisible();
   } finally {
     await held.abort();
   }
@@ -325,33 +407,32 @@ test("a stalled card acknowledgment times out and can be retried", async ({ daem
 test("a late Open Setup acknowledgment preserves Library and keeps Tours dismissed on Fleet", async ({ daemon, page }) => {
   await daemon.shutdown();
   withDaemonDb(daemon, db => db.exec(`UPDATE app_config
-    SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`));
+    SET value = json_set(value, '$.whatsNewSeen', json('["board"]')) WHERE key = 'ui'`));
   await daemon.restart();
   await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
     data: { kind: "flag", id: "setup-tours", enabled: true },
   })).toBeOK();
   await page.goto(daemon.baseURL);
   const tours = page.getByRole("article", { name: "Explore guided tours" });
-  const pages = page.getByRole("navigation", { name: "Pages" });
   const library = page.getByRole("heading", { name: "Library" });
   const held = await holdShortcut(page, tours.getByRole("button", { name: "Open Setup" }), toursAck);
-  await pages.getByRole("button", { name: /Library/ }).click();
+  await page.evaluate(() => { window.location.hash = "#/library"; });
   await expect(library).toBeVisible();
   const [response] = await Promise.all([page.waitForResponse(toursAck), held.continue()]);
   expect(await response.json()).toMatchObject({ ok: true, availableCategory: "setup" });
   const saved = await page.request.get(daemon.baseURL + "/api/ui/config");
-  expect((await saved.json()).config.whatsNewSeen).toEqual(["tours"]);
+  expect((await saved.json()).config.whatsNewSeen).toEqual(["board", "tours"]);
   await expect(page).toHaveURL(/#\/library$/);
   await expect(library).toBeVisible();
   await capture(page, "library-after-ack");
-  await pages.getByRole("button", { name: /Fleet/ }).click();
-  await expect(page.getByRole("article", { name: "Follow work on the Board" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: /Fleet/ }).click();
+  await expect(page.getByText("No agent sessions detected")).toBeVisible();
   await expect(tours).toHaveCount(0);
   await capture(page, "fleet-after-ack");
 });
 
 test("a Tours disable frame vetoes an already accepted Open Setup shortcut without undoing dismissal", async ({ daemon, page, context }) => {
-  const board = await openUpgradeWithStream(daemon, page);
+  await openUpgradeWithStream(daemon, page, ["board"]);
   const settings = await context.newPage();
   await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
   await expandAdvanced(settings);
@@ -380,14 +461,13 @@ test("a Tours disable frame vetoes an already accepted Open Setup shortcut witho
   const [response] = await Promise.all([page.waitForResponse(toursAck), held.fulfill({ response: accepted })]);
   expect(await response.json()).toMatchObject({ ok: true, availableCategory: "setup" });
   const saved = await page.request.get(daemon.baseURL + "/api/ui/config");
-  expect((await saved.json()).config.whatsNewSeen).toEqual(["tours"]);
+  expect((await saved.json()).config.whatsNewSeen).toEqual(["board", "tours"]);
   await expect(page).toHaveURL(/#\/fleet$/);
-  await expect(board).toBeVisible();
   await capture(page, "fleet-after-tours-disable");
   await gallery.click();
   await expect.poll(() => flags.evaluate(state => state.disabled)).toBe(false);
   await page.reload();
-  await expect(board).toBeVisible();
+  await expect(page.getByText("No agent sessions detected")).toBeVisible();
   await expect(tours).toHaveCount(0);
 });
 
@@ -408,7 +488,7 @@ test("disabling Achievements during acknowledgment dismisses Board without leavi
   await expect(shortcut).toBeDisabled();
   await achievements.click();
   await expect(shortcut).toHaveCount(0);
-  await expect(board.getByRole("button", { name: "Dismiss" })).toBeDisabled();
+  await expect(board.getByRole("button", { name: "Dismiss", exact: true })).toBeDisabled();
   await capture(page, "shortcut-withdrawn");
 
   const [response] = await Promise.all([page.waitForResponse(boardAck), held.continue()]);
@@ -441,12 +521,12 @@ async function toggleFlag(toggle: Locator, enabled: boolean) {
   await expect(toggle).toHaveAttribute("aria-pressed", String(enabled));
 }
 
-for (const { id, title, flag, action, category, ack } of [
-  { id: "tours", title: "Explore guided tours", flag: /^Guided tours in Setup:/, action: "Open Setup", category: "setup", ack: toursAck },
-  { id: "board", title: "Follow work on the Board", flag: /^Achievements:/, action: "Open Achievements", category: "achievements", ack: boardAck },
+for (const { id, title, flag, action, category, ack, seen } of [
+  { id: "tours", title: "Explore guided tours", flag: /^Guided tours in Setup:/, action: "Open Setup", category: "setup", ack: toursAck, seen: ["board"] },
+  { id: "board", title: "Follow work on the Board", flag: /^Achievements:/, action: "Open Achievements", category: "achievements", ack: boardAck, seen: [] },
 ]) {
   test(`losing the stream after ${action} is accepted keeps Fleet open when a peer disables the flag`, async ({ daemon, page, context }) => {
-    await openUpgradeWithStream(daemon, page);
+    await openUpgradeWithStream(daemon, page, seen);
     const settings = await context.newPage();
     await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
     await expandAdvanced(settings);
@@ -463,7 +543,7 @@ for (const { id, title, flag, action, category, ack } of [
     const [reply] = await Promise.all([page.waitForResponse(ack), held.fulfill({ response: accepted })]);
     expect(await reply.json()).toMatchObject({ ok: true, availableCategory: category });
     const saved = await page.request.get(daemon.baseURL + "/api/ui/config");
-    expect((await saved.json()).config.whatsNewSeen).toEqual([id]);
+    expect((await saved.json()).config.whatsNewSeen).toEqual([...seen, id]);
     await expect(page).toHaveURL(/#\/fleet$/);
     await expect(reconnecting).toBeVisible();
     await capture(page, `lost-stream-${id}`);
@@ -481,18 +561,18 @@ test("HTTP dismissal removes Board while the event stream stays disconnected", a
   await capture(page, "disconnected-before");
   const [response] = await Promise.all([
     page.waitForResponse(boardAck),
-    board.getByRole("button", { name: "Dismiss" }).click(),
+    board.getByRole("button", { name: "Dismiss", exact: true }).click(),
   ]);
   expect(await response.json()).toMatchObject({ ok: true });
   await expect(board).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "What's new" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "What's new" })).toHaveCount(0);
   await expect(reconnecting).toBeVisible();
   expect(await page.evaluate(() => (window as CardWindow).cardStream.readyState === EventSource.CLOSED)).toBe(true);
   await capture(page, "disconnected-after");
 });
 
 test("a disconnected Fleet can dismiss Tours after a peer disables its flag and it stays dismissed on re-enable", async ({ daemon, page, context }) => {
-  const board = await openUpgradeWithStream(daemon, page);
+  await openUpgradeWithStream(daemon, page, ["board"]);
   const tours = page.getByRole("article", { name: "Explore guided tours" });
   const settings = await context.newPage();
   await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
@@ -506,30 +586,30 @@ test("a disconnected Fleet can dismiss Tours after a peer disables its flag and 
   await capture(page, "stale-tours");
   const [response] = await Promise.all([
     page.waitForResponse(toursAck),
-    tours.getByRole("button", { name: "Dismiss" }).click(),
+    tours.getByRole("button", { name: "Dismiss", exact: true }).click(),
   ]);
   expect(response.status()).toBe(200);
   expect(await response.json()).toMatchObject({ ok: true, availableCategory: null });
   await expect(tours).toHaveCount(0);
   await expect(reconnecting).toBeVisible();
   const saved = await page.request.get(daemon.baseURL + "/api/ui/config");
-  expect((await saved.json()).config.whatsNewSeen).toEqual(["tours"]);
+  expect((await saved.json()).config.whatsNewSeen).toEqual(["board", "tours"]);
 
   await toggleFlag(gallery, true);
   await page.reload();
-  await expect(board).toBeVisible();
+  await expect(page.getByText("No agent sessions detected")).toBeVisible();
   await expect(tours).toHaveCount(0);
   await capture(page, "tours-dismissed-after-reload");
 });
 
 test("Open Setup waits for a fresh snapshot after reconnect and leaves Tours unread until clicked", async ({ daemon, page }) => {
-  await openUpgradeWithStream(daemon, page);
+  await openUpgradeWithStream(daemon, page, ["board"]);
   await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
     data: { kind: "flag", id: "setup-tours", enabled: true },
   })).toBeOK();
   const tours = page.getByRole("article", { name: "Explore guided tours" });
   const shortcut = tours.getByRole("button", { name: "Open Setup" });
-  const dismiss = tours.getByRole("button", { name: "Dismiss" });
+  const dismiss = tours.getByRole("button", { name: "Dismiss", exact: true });
   await expect(shortcut).toBeEnabled();
   await expect(shortcut).toHaveAccessibleDescription("Open these settings and dismiss this card");
   await shortcut.hover();
@@ -577,7 +657,7 @@ test("disconnected Fleet blocks Open Achievements immediately but still accepts 
   const achievements = settings.getByRole("button", { name: /^Achievements:/ });
   await achievements.click();
   const shortcut = board.getByRole("button", { name: "Open Achievements" });
-  const dismiss = board.getByRole("button", { name: "Dismiss" });
+  const dismiss = board.getByRole("button", { name: "Dismiss", exact: true });
   await expect(shortcut).toBeEnabled();
   const requests: string[] = [];
   page.on("request", request => {
@@ -639,7 +719,7 @@ test("a delayed flag frame cannot restore Board after HTTP dismissal while the s
   ]);
   const [response] = await Promise.all([
     page.waitForResponse(boardAck),
-    board.getByRole("button", { name: "Dismiss" }).click(),
+    board.getByRole("button", { name: "Dismiss", exact: true }).click(),
   ]);
   expect(await response.json()).toMatchObject({ ok: true });
   await expect(board).toHaveCount(0);
@@ -663,7 +743,7 @@ test("a delayed flag frame cannot restore Board after HTTP dismissal while the s
     cardStream.dispatchEvent(new MessageEvent("message", { data: cardSnapshot }));
   });
   await expect(tours).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "What's new" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "What's new" })).toHaveCount(0);
 });
 
 test("a confirmed flag change blocks shortcut navigation before React commits it", async ({ daemon, page }) => {
@@ -742,7 +822,7 @@ test("restoring a settings backup from before dismissal keeps the Board card see
   const board = page.getByRole("article", { name: "Follow work on the Board" });
   await expect(board).toBeVisible();
   await capture(page, "before-restore-dismissal");
-  await board.getByRole("button", { name: "Dismiss" }).click();
+  await board.getByRole("button", { name: "Dismiss", exact: true }).click();
   await expect(board).toHaveCount(0);
 
   // Force the restore to rewrite the UI config row. Unchanged settings skip that write.
@@ -763,17 +843,79 @@ test("restoring a settings backup from before dismissal keeps the Board card see
   await capture(page, "after-settings-restore");
 });
 
+test.describe("multi-card Tactile Deck and Dismiss all", () => {
+  test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle, MC_E2E_THREE_CARDS: "1" } });
+
+  test("three-card deck shows two peeking layers, Dismiss all retries on error, syncs peers, and keeps hidden flagged cards eligible", async ({ daemon, page, context }) => {
+    await daemon.shutdown();
+    withDaemonDb(daemon, db => db.exec(`UPDATE app_config
+      SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`));
+    await daemon.restart();
+
+    await page.goto(daemon.baseURL + "/#/fleet");
+    const stack = page.getByRole("dialog", { name: "What's new" });
+    await expect(stack).toBeVisible();
+    await expectContentClearsBorder(stack);
+    await expect(stack.getByRole("article", { name: "Follow work on the Board" })).toBeVisible();
+    await expect(stack.locator(".whats-new-deck-layer.depth-1")).toBeVisible();
+    await expect(stack.locator(".whats-new-deck-layer.depth-2")).toBeVisible();
+    await expect(stack.getByRole("progressbar", { name: "What's new progress" })).toHaveAttribute("aria-valuenow", "1");
+    await expect(stack.getByRole("progressbar", { name: "What's new progress" })).toHaveAttribute("aria-valuemax", "3");
+    const dismissAll = stack.getByRole("button", { name: "Dismiss all (3)" });
+    await expect(dismissAll).toBeVisible();
+    await capture(page, "tactile-deck-three");
+
+    // Dismissing the top card drops depth-2, reveals Inbox (card 2 of 3), and updates Dismiss all (2).
+    await stack.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect(stack.getByRole("article", { name: "One Inbox in the title bar" })).toBeVisible();
+    await expect(stack.locator(".whats-new-deck-layer.depth-1")).toBeVisible();
+    await expect(stack.locator(".whats-new-deck-layer.depth-2")).toHaveCount(0);
+    await expect(stack.getByRole("progressbar", { name: "What's new progress" })).toHaveAttribute("aria-valuenow", "2");
+    await expect(stack.getByRole("button", { name: "Dismiss all (2)" })).toBeVisible();
+    await capture(page, "tactile-deck-two");
+
+    // Peer window also reflects the remaining 2 cards.
+    const peer = await context.newPage();
+    await peer.goto(daemon.baseURL + "/#/fleet");
+    const peerStack = peer.getByRole("dialog", { name: "What's new" });
+    await expect(peerStack.getByRole("article", { name: "One Inbox in the title bar" })).toBeVisible();
+
+    // Failed Dismiss all shows alert and leaves both cards open; retry clears both across windows.
+    await page.route(bulkAck, route => route.fulfill({ status: 500 }), { times: 1 });
+    await stack.getByRole("button", { name: "Dismiss all (2)" }).click();
+    await expect(stack.getByRole("alert")).toContainText("Try again");
+    await expect(stack.getByRole("article", { name: "One Inbox in the title bar" })).toBeVisible();
+
+    const [bulkResponse] = await Promise.all([
+      page.waitForResponse(bulkAck),
+      stack.getByRole("button", { name: "Dismiss all (2)" }).click(),
+    ]);
+    expect(await bulkResponse.json()).toMatchObject({ ok: true, acknowledgedIds: ["inbox", "voice"] });
+    await expect(stack).toHaveCount(0);
+    await expect(peerStack).toHaveCount(0);
+
+    // The hidden flagged card ("tours") was NOT dismissed by Dismiss all and appears once enabled.
+    const saved = await (await page.request.get(daemon.baseURL + "/api/ui/config")).json();
+    expect(saved.config.whatsNewSeen).toEqual(["board", "inbox", "voice"]);
+    await expect(await page.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: { kind: "flag", id: "setup-tours", enabled: true },
+    })).toBeOK();
+    await expect(stack.getByRole("article", { name: "Explore guided tours" })).toBeVisible();
+    await expect(stack.getByRole("button", { name: /^Dismiss all/ })).toHaveCount(0);
+  });
+});
+
 test.describe("flagged releases only", () => {
   test.use({ daemonEnv: { MC_E2E_FEATURE_FLAGS_BUNDLE: bundle, MC_E2E_FLAGGED_CARDS_ONLY: "1" } });
 
-  test("a card without an action only offers Dismiss and the last flag hides and restores the region", async ({ daemon, page, context }) => {
+  test("a card without an action only offers Dismiss and the last flag hides and restores the dialog", async ({ daemon, page, context }) => {
     await daemon.shutdown();
     withDaemonDb(daemon, db => db.exec(`UPDATE app_config
       SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`));
     await daemon.restart();
     await page.goto(daemon.baseURL);
     await expect(page.getByText("No agent sessions detected")).toBeVisible();
-    const stack = page.getByRole("region", { name: "What's new" });
+    const stack = page.getByRole("dialog", { name: "What's new" });
     const tours = stack.getByRole("article", { name: "Explore guided tours" });
     const settings = await context.newPage();
     await settings.goto(daemon.baseURL + "/#/settings/feature-flags");
@@ -786,7 +928,8 @@ test.describe("flagged releases only", () => {
     const badges = stack.getByRole("article", { name: "Track your achievements" });
     await expect(badges.getByText("Track your achievements", { exact: true })).toBeVisible();
     await expect(badges.getByText("Earn badges as you complete tasks in Mission Control.", { exact: true })).toBeVisible();
-    await expect(badges.getByRole("button")).toHaveCount(1);
+    // With two eligible cards, Badges shows Dismiss all (2) and Dismiss (no shortcut button).
+    await expect(badges.getByRole("button")).toHaveCount(2);
     const dismiss = badges.getByRole("button", { name: "Dismiss", exact: true });
     await expect(dismiss).toBeVisible();
     await capture(page, "no-action");

@@ -12047,11 +12047,16 @@ export class WorkflowStore {
     return (this.db.prepare(
       `SELECT d.payload, d.delivered_at, json_extract(e.payload_json, '$.receiptId') AS receipt_id,
               json_extract(e.payload_json, '$.clientMessageId') AS client_message_id,
-              json_extract(e.payload_json, '$.transcriptPath') AS transcript_path,
+              COALESCE(json_extract(e.payload_json, '$.transcriptPath'),
+                       json_extract(tc.payload_json, '$.transcriptPath'),
+                       json_extract(tp.payload_json, '$.transcriptPath')) AS transcript_path,
               CASE WHEN json_extract(e.payload_json, '$.submitVerified') = 1
                     AND json_type(e.payload_json, '$.receiptId') IS NULL
                     AND json_type(e.payload_json, '$.clientMessageId') IS NULL
                     AND json_type(e.payload_json, '$.transcriptPath') IS NULL
+                    AND json_type(tc.payload_json, '$.transcriptTurn.id') IS NULL
+                    AND json_type(e.payload_json, '$.pendingTurn.offset') IS NULL
+                    AND json_type(tp.payload_json, '$.pendingTurn.offset') IS NULL
                    THEN COALESCE((
                      SELECT sending.ts FROM workflow_events sending
                       WHERE sending.run_id = e.run_id AND sending.id < e.id
@@ -12059,9 +12064,20 @@ export class WorkflowStore {
                         AND json_extract(sending.payload_json, '$.deliveryId') = d.id
                       ORDER BY sending.id DESC LIMIT 1
                    ), d.delivered_at) END AS legacy_start,
-              json_extract(e.payload_json, '$.transcriptTurn.id') AS turn_id,
-              json_extract(e.payload_json, '$.transcriptTurn.fileId') AS turn_file_id,
-              json_extract(e.payload_json, '$.transcriptTurn.ts') AS turn_ts,
+              COALESCE(json_extract(e.payload_json, '$.transcriptTurn.id'),
+                       json_extract(tc.payload_json, '$.transcriptTurn.id')) AS turn_id,
+              COALESCE(json_extract(e.payload_json, '$.transcriptTurn.fileId'),
+                       json_extract(tc.payload_json, '$.transcriptTurn.fileId')) AS turn_file_id,
+              COALESCE(json_extract(e.payload_json, '$.transcriptTurn.ts'),
+                       json_extract(tc.payload_json, '$.transcriptTurn.ts')) AS turn_ts,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.fileId'),
+                       json_extract(e.payload_json, '$.pendingTurn.fileId')) AS pending_turn_file_id,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.offset'),
+                       json_extract(e.payload_json, '$.pendingTurn.offset')) AS pending_turn_offset,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.matchIndex'),
+                       json_extract(e.payload_json, '$.pendingTurn.matchIndex')) AS pending_turn_match_index,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.minTs'),
+                       json_extract(e.payload_json, '$.pendingTurn.minTs')) AS pending_turn_min_ts,
               COALESCE(json_extract(e.payload_json, '$.transcriptStart'),
                        json_extract(e.payload_json, '$.transcriptAnchor')) AS transcript_anchor,
               json_type(e.payload_json, '$.transcriptStart') = 'integer' AS before_send
@@ -12070,13 +12086,24 @@ export class WorkflowStore {
            ON e.run_id = d.run_id
           AND e.event_kind = 'delivery_delivered'
           AND json_extract(e.payload_json, '$.deliveryId') = d.id
+         LEFT JOIN workflow_events tc
+           ON tc.run_id = d.run_id
+          AND tc.event_kind = 'delivery_transcript_turn_confirmed'
+          AND json_extract(tc.payload_json, '$.deliveryId') = d.id
+         LEFT JOIN workflow_events tp
+           ON tp.run_id = d.run_id
+          AND tp.event_kind = 'delivery_transcript_turn_pending'
+          AND json_extract(tp.payload_json, '$.deliveryId') = d.id
         WHERE d.note_key = ? AND d.session_id IN (${sessions.map(() => "?").join(",")})
           AND d.delivered_at IS NOT NULL AND d.payload_pruned_at IS NULL
           AND d.payload <> ''
           AND (json_type(e.payload_json, '$.transcriptStart') = 'integer'
             OR json_type(e.payload_json, '$.transcriptAnchor') = 'integer'
             OR json_type(e.payload_json, '$.clientMessageId') = 'text'
-            OR json_type(e.payload_json, '$.transcriptTurn.id') = 'text')
+            OR json_type(e.payload_json, '$.transcriptTurn.id') = 'text'
+            OR json_type(tc.payload_json, '$.transcriptTurn.id') = 'text'
+            OR json_type(e.payload_json, '$.pendingTurn.offset') = 'integer'
+            OR json_type(tp.payload_json, '$.pendingTurn.offset') = 'integer')
         ORDER BY d.delivered_at DESC, d.id DESC
         LIMIT ?`,
     ).all(noteKey, ...sessions, limit) as Array<{
@@ -12088,6 +12115,10 @@ export class WorkflowStore {
       turn_id: string | null;
       turn_file_id: string | null;
       turn_ts: number | null;
+      pending_turn_file_id: string | null;
+      pending_turn_offset: number | null;
+      pending_turn_match_index: number | null;
+      pending_turn_min_ts: number | null;
       payload: string;
       transcript_anchor: number | null;
       before_send: number | null;
@@ -12098,6 +12129,16 @@ export class WorkflowStore {
       ...(row.transcript_path !== null ? { transcriptPath: row.transcript_path } : {}),
       ...(row.turn_id && row.turn_ts !== null ? { turn: { id: row.turn_id, ts: row.turn_ts,
         ...(row.turn_file_id ? { fileId: row.turn_file_id } : {}) } } : {}),
+      ...(row.pending_turn_offset !== null
+        && row.pending_turn_match_index !== null
+        && row.pending_turn_min_ts !== null ? {
+          pendingDispatchedTurn: {
+            fileId: row.pending_turn_file_id,
+            offset: row.pending_turn_offset,
+            matchIndex: row.pending_turn_match_index,
+            minTs: row.pending_turn_min_ts,
+          },
+        } : {}),
       ...(row.receipt_id ? { receiptId: row.receipt_id } : {}),
       ...(row.client_message_id ? { clientMessageId: row.client_message_id } : {}),
       ...(row.before_send ? { beforeSend: true as const } : {}),
@@ -12344,8 +12385,13 @@ export class WorkflowStore {
     submitVerified: boolean,
     now = Date.now(),
     transcriptStart: number | null = null,
-    attribution?: { clientMessageId?: string; transcriptPath?: string; unusableReceiptId?: string;
-      terminalTurn?: { path: string; fileId: string; id: string; ts: number } | null },
+    attribution?: {
+      clientMessageId?: string;
+      transcriptPath?: string;
+      unusableReceiptId?: string;
+      terminalTurn?: { path: string; fileId: string; id: string; ts: number } | null;
+      pendingTurn?: { path: string | null; fileId: string | null; offset: number; matchIndex: number; minTs: number } | null;
+    },
   ): { delivery: WorkflowDelivery; rearmed: WorkflowCompletionKind | null } | null {
     return this.mutate(() => {
       if (attribution?.unusableReceiptId) this.discardDeliveryReceipt(id, attribution.unusableReceiptId, now);
@@ -12397,6 +12443,15 @@ export class WorkflowStore {
         ...(attribution?.clientMessageId ? { clientMessageId: attribution.clientMessageId, transcriptPath: attribution.transcriptPath } : {}),
         ...(attribution?.terminalTurn ? { transcriptPath: attribution.terminalTurn.path,
           transcriptTurn: { id: attribution.terminalTurn.id, ts: attribution.terminalTurn.ts, fileId: attribution.terminalTurn.fileId } } : {}),
+        ...(!attribution?.clientMessageId && !attribution?.terminalTurn && attribution?.pendingTurn ? {
+          ...(attribution.pendingTurn.path ? { transcriptPath: attribution.pendingTurn.path } : {}),
+          pendingTurn: {
+            fileId: attribution.pendingTurn.fileId,
+            offset: attribution.pendingTurn.offset,
+            matchIndex: attribution.pendingTurn.matchIndex,
+            minTs: attribution.pendingTurn.minTs,
+          },
+        } : {}),
         submitVerified,
       }, now);
       const rearmed = this.rearmCompletionForDelivery(delivery, now);
@@ -12408,6 +12463,83 @@ export class WorkflowStore {
       }
       return { delivery: this.mustDelivery(id), rearmed };
     }, (result) => result ? { kind: "delivery", id, now } : null);
+  }
+
+  /**
+   * Durably record the native transcript turn written by a queued or delayed-flush SDK delivery,
+   * observed directly at the driver's single-turn execution boundary before any later queued turn
+   * can start. Write-once per delivery; also binds any open ledger row so live transcript
+   * attribution and cross-ledger claim tracking agree on the exact turn identity.
+   */
+  recordDeliveryTranscriptTurn(
+    deliveryId: string,
+    turn: { path: string; fileId: string; id: string; ts: number },
+    now = Date.now(),
+  ): boolean {
+    return this.mutate(() => {
+      const delivery = this.getDelivery(deliveryId);
+      if (!delivery || delivery.state !== "delivered" || delivery.deliveredAt === null) return false;
+      const existing = this.db.prepare(
+        `SELECT 1 FROM workflow_events
+          WHERE run_id = ?
+            AND json_extract(payload_json, '$.deliveryId') = ?
+            AND (event_kind = 'delivery_transcript_turn_confirmed'
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.transcriptTurn.id') = 'text'))
+          LIMIT 1`,
+      ).get(delivery.runId, delivery.id);
+      if (existing) return false;
+      this.appendEvent(delivery.runId, "delivery_transcript_turn_confirmed", {
+        deliveryId: delivery.id,
+        transcriptPath: turn.path,
+        transcriptTurn: { id: turn.id, ts: turn.ts, fileId: turn.fileId },
+      }, now);
+      this.db.prepare(
+        `UPDATE workflow_delivery_turns
+            SET message_id = ?, message_ts = ?, contested = 0, transcript_path = COALESCE(transcript_path, ?)
+          WHERE delivery_id = ? AND discarded_at IS NULL AND message_id IS NULL`,
+      ).run(turn.id, turn.ts, turn.path, delivery.id);
+      return true;
+    }, (recorded) => recorded ? { kind: "delivery", id: deliveryId, now } : null);
+  }
+
+  /**
+   * Durably record the exact dispatch boundary of a single-prompt SDK workflow turn whose
+   * USER_INPUT record has not yet flushed (or whose transcript file has not yet appeared).
+   * Write-once for file-bound descriptors (upgrading a file-less descriptor if needed) and
+   * ignored once the native turn id is confirmed.
+   */
+  recordDeliveryPendingTurn(
+    deliveryId: string,
+    pending: { path: string | null; fileId: string | null; offset: number; matchIndex: number; minTs: number },
+    now = Date.now(),
+  ): boolean {
+    return this.mutate(() => {
+      const delivery = this.getDelivery(deliveryId);
+      if (!delivery || delivery.state !== "delivered" || delivery.deliveredAt === null) return false;
+      const existing = this.db.prepare(
+        `SELECT 1 FROM workflow_events
+          WHERE run_id = ?
+            AND json_extract(payload_json, '$.deliveryId') = ?
+            AND (event_kind = 'delivery_transcript_turn_confirmed'
+              OR event_kind = 'delivery_transcript_turn_pending'
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.transcriptTurn.id') = 'text')
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.pendingTurn.fileId') = 'text')
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.pendingTurn.offset') = 'integer' AND ? IS NULL))
+          LIMIT 1`,
+      ).get(delivery.runId, delivery.id, pending.fileId);
+      if (existing) return false;
+      this.appendEvent(delivery.runId, "delivery_transcript_turn_pending", {
+        deliveryId: delivery.id,
+        ...(pending.path ? { transcriptPath: pending.path } : {}),
+        pendingTurn: {
+          fileId: pending.fileId,
+          offset: pending.offset,
+          matchIndex: pending.matchIndex,
+          minTs: pending.minTs,
+        },
+      }, now);
+      return true;
+    }, (recorded) => recorded ? { kind: "delivery", id: deliveryId, now } : null);
   }
 
   /**
@@ -13725,16 +13857,21 @@ export class WorkflowStore {
       this.db.prepare(`SELECT r.id, r.completed_at AS completedAt ${eligible} AND r.completed_at <= ?
         ORDER BY ${after ? "(r.completed_at, r.id) <= (?, ?)," : ""} r.completed_at, r.id LIMIT ?`)
         .all(...eligibilityArgs, cutoff, ...(after ? [after.completedAt, after.id] : []), WORKFLOW_RETENTION_BATCH_SIZE) as FinishedRunCursor[];
-    const compactionCandidates = nextBatch(`${retentionEligibleRuns} AND r.evidence_pruned_at IS NULL`,
+    const compactionCandidates = nextBatch(`${retentionEligibleRuns} AND r.evidence_pruned_at IS NULL AND r.retention_delete_keep IS NULL`,
       input.rawEvidenceBefore, request.compactionCursor);
 
-    // Rank the whole eligible population before rotating through the legacy deletion batch.
+    // Only intact runs count toward the keep floor. A partially deleted run
+    // can resume under its original floor even if a newer binding was reset.
     const deletionCandidates = input.mode === "age-only"
       ? nextBatch(retentionEligibleRuns, input.completedRunsBefore, request.deletionCursor)
       : nextBatch(`FROM (
-          SELECT r.id, r.completed_at, ROW_NUMBER() OVER (ORDER BY r.completed_at DESC, r.id DESC) AS newest_position
+          SELECT r.id, r.completed_at, r.retention_delete_keep,
+            COUNT(*) FILTER (WHERE r.retention_delete_keep IS NULL) OVER (
+              ORDER BY r.completed_at DESC, r.id DESC ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+            ) AS newer
           ${retentionEligibleRuns}
-        ) r WHERE r.newest_position > ?`, input.completedRunsBefore, request.deletionCursor, [input.maxCompletedRuns]);
+        ) r WHERE (r.newer >= ? OR r.retention_delete_keep >= ?)`,
+        input.completedRunsBefore, request.deletionCursor, [input.maxCompletedRuns, input.maxCompletedRuns]);
 
     const blocked = input.mode === "age-only"
       ? this.staleBlockedRuns(input.completedRunsBefore, request.after) : [];
@@ -13745,7 +13882,7 @@ export class WorkflowStore {
   // Count only newer eligible runs, stopping at the configured floor.
   legacyDeletionAllowed({ runId, keep }: LegacyRetentionCheck): boolean {
     return !!this.db.prepare(`SELECT 1 FROM workflow_runs r INDEXED BY idx_workflow_retention_newest
-      WHERE ${retentionEligibility}
+      WHERE ${retentionEligibility} AND r.retention_delete_keep IS NULL
         AND (r.completed_at, r.id) > (SELECT completed_at, id FROM workflow_runs WHERE id = ?)
       ORDER BY r.completed_at DESC, r.id DESC LIMIT 1 OFFSET ?`).get(runId, keep - 1);
   }
@@ -13773,26 +13910,29 @@ export class WorkflowStore {
       const candidates = compact ? compactionCandidates : deletionCandidates;
       const finished = compact ? compactedRunIds : deletedRunIds;
       for (const { id } of candidates) {
+        if (failed.has(id)) continue;
+        let startedHere = false;
         const progress = newCompactionProgress();
         let snapshot: WorkflowRun | null = null;
         let more: boolean;
         do {
           more = false;
+          let floorMet: boolean | undefined = true;
           if (!compact && input.mode === "legacy" && input.maxCompletedRuns > 0) {
             // The daemon is the sole writer. If it wrote while the reader
             // ranked the live population, that snapshot cannot authorize a
             // delete. Retry briefly, then defer this run to a later sweep.
             const changes = this.db.prepare("SELECT total_changes() AS revision");
-            let allowed = false;
+            floorMet = undefined;
             for (let retry = 0; retry < 3; retry++) {
               const revision = changes.get()!.revision;
               const check = yield { kind: "legacyRetention", runId: id, keep: input.maxCompletedRuns };
               if (check === false) return result(false);
               if (revision !== changes.get()!.revision) continue;
-              allowed = check?.allowed === true;
+              floorMet = check?.allowed;
               break;
             }
-            if (!allowed) break;
+            if (floorMet === undefined) break;
           }
           try {
             const outcome = transaction(this.db, () => {
@@ -13805,13 +13945,27 @@ export class WorkflowStore {
                 }
                 return "skip";
               }
-              const eligible = this.db.prepare(`SELECT 1 ${retentionEligibleRuns}
+              const eligible = this.db.prepare(`SELECT r.retention_delete_keep, r.evidence_pruned_at,
+                  r.completed_at <= ? AS compaction_due ${retentionEligibleRuns}
                 AND r.id = ? AND r.status = ? AND r.updated_at = ?
-                AND r.completed_at <= ? ${compact ? "AND r.evidence_pruned_at IS NULL" : ""}`);
-              if (!eligible.get(id, run.status, run.updatedAt, compact ? input.rawEvidenceBefore : input.completedRunsBefore)) return "skip";
-              return compact
-                ? this.compactHistoryPage(run, input.now, progress)
-                : this.deleteHistoryPage(run, input.now);
+                AND r.completed_at <= ? ${compact ? "AND r.evidence_pruned_at IS NULL AND r.retention_delete_keep IS NULL" : ""}`)
+                .get(input.rawEvidenceBefore, id, run.status, run.updatedAt, compact ? input.rawEvidenceBefore : input.completedRunsBefore);
+              if (!eligible) return "skip";
+              if (compact) return this.compactHistoryPage(run, input.now, progress);
+              // A reset during this pass still stops the next page. Only a
+              // subsequent sweep can resume a previously committed deletion.
+              const keep = eligible.retention_delete_keep;
+              if (!floorMet && (startedHere || typeof keep !== "number" || keep < input.maxCompletedRuns)) return "skip";
+              // The two candidate cursors can rotate independently. Never
+              // bypass a due compaction just because it fell off this page.
+              if (keep === null && eligible.compaction_due && eligible.evidence_pruned_at === null) return "skip";
+              const page = this.deleteHistoryPage(run, input.now);
+              if (page === "more" && keep === null) {
+                this.db.prepare("UPDATE workflow_runs SET retention_delete_keep=? WHERE id=?")
+                  .run(input.mode === "legacy" ? input.maxCompletedRuns : 0, id);
+                startedHere = true;
+              }
+              return page;
             });
             if (outcome === "done") finished.push(id);
             more = outcome === "more";
@@ -14061,6 +14215,15 @@ export class WorkflowStore {
       ORDER BY round, segment LIMIT ?`).all(run.id, RETENTION_SUBMISSIONS_PER_STEP);
     if (submissions.length) {
       const ids = JSON.stringify(submissions.map(row => row.id));
+      // A reader can outlive its workload. Check every packet in the page
+      // before removing attempts, receipts or a cascading snapshot claim.
+      const held = this.db.prepare(`SELECT 1 FROM json_each(?) packet
+        WHERE EXISTS (SELECT 1 FROM workflow_repository_snapshot_claims c
+          WHERE c.submission_id=packet.value AND c.state!='released')
+        OR EXISTS (SELECT 1 FROM workflow_node_attempts a
+          WHERE a.submission_id=packet.value AND a.state IN ('queued','running','retry_wait','waiting'))
+        LIMIT 1`).get(ids);
+      if (held) return "skip";
       // Older external submissions rely on attempts as activation proof.
       // Preserve it before deleting even the first page of those attempts.
       const accepted = run.triggerSource === "ensemble"

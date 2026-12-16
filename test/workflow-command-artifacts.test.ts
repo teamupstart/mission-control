@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, truncateSync, writeFileSync, writeSync } from "node:fs";
+import { Dir, existsSync, mkdirSync, rmSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./temp-root.mjs";
@@ -337,6 +337,29 @@ test("command reconciliation yields within 64 indexed file checks and removes on
   }
   assert.ok(!existsSync(join(root, "orphan.log")));
   assert.ok(!existsSync(join(root, "pruned.log")));
+});
+
+test("command cleanup continues to temporary files after a retained directory read fails", async t => {
+  const root = join(home, "failing-read");
+  const retained = join(root, "retained");
+  const temporary = join(root, ".tmp");
+  for (const path of [retained, temporary]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(retained, "first"), "orphan");
+  writeFileSync(join(temporary, "second"), "orphan");
+  const iterate = Dir.prototype[Symbol.asyncIterator];
+  t.mock.method(Dir.prototype, Symbol.asyncIterator, async function* (this: Dir) {
+    for await (const entry of iterate.call(this)) {
+      yield entry;
+      if (this.path === retained) throw Object.assign(new Error("private path"), { code: "EIO" });
+    }
+  });
+  const warn = t.mock.method(console, "warn", () => {});
+  // The constructor already starts one scan. Observe its actual promise.
+  const scan = t.mock.method(WorkflowCommandArtifactService.prototype, "reconcile");
+  new WorkflowCommandArtifactService(db, root);
+  await scan.mock.calls[0]!.result;
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]), ["[workflow] event=cleanup_directory_unreadable error=EIO"]);
+  assert.equal(existsSync(join(temporary, "second")), false);
 });
 
 test("periodic reconciliation preserves files owned by an active capture", async () => {

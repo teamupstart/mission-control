@@ -61,12 +61,17 @@ export async function deliverToDriver(
     // The second guard runs inside the supervisor's per-session serialization. The first
     // catches an already-invalid target without entering its send queue; the second closes
     // the window in which a queued reset or handoff could change the conversation.
+    const sdk = sdkFor(session.agent);
     const turn: SdkTurn = { text };
-    const receiptTarget = sdkFor(session.agent)?.clientMessageIds ? turn : undefined;
+    const receiptTarget = sdk?.clientMessageIds ? turn : undefined;
     const delivery = await supervisor.send(
       session.id,
       turn,
-      beforeSend && (() => beforeSend(undefined, receiptTarget)),
+      beforeSend && (() => {
+        const refused = beforeSend(undefined, receiptTarget);
+        if (refused) return refused;
+        return sdk?.confirmStartedTranscriptTurn ? beforeSend("submit", turn) : null;
+      }),
       origin === "human" ? { prompt: text, noteKey: noteKeyFor(session) } : undefined,
     );
     return { ok: true, pasted: true, submitVerified: true, delivery };

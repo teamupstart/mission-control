@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import {
+  Dir,
   existsSync,
   mkdirSync,
   realpathSync,
@@ -198,6 +199,16 @@ test("orphan counting crosses filesystem batches, honors the limit and preserves
   }
   assert.equal(await workflowEvidenceOrphanCount(store), 150);
   assert.equal(await workflowEvidenceOrphanCount(store, 117), 117);
+  const iterate = Dir.prototype[Symbol.asyncIterator];
+  let visited = 0;
+  t.mock.method(Dir.prototype, Symbol.asyncIterator, async function* (this: Dir) {
+    for await (const entry of iterate.call(this)) {
+      if (this.path === directory) visited++;
+      yield entry;
+    }
+  });
+  assert.equal(await workflowEvidenceOrphanCount(store, 1), 1);
+  assert.equal(visited, 100, "stop reading the directory as soon as the first batch reaches the limit");
   assert.ok(existsSync(join(directory, "image-224.png")));
   assert.ok(existsSync(join(directory, "image-0.png")));
 });

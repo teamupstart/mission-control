@@ -23,7 +23,8 @@ test("workflow lookup indexes upgrade populated databases twice and seek by path
     DROP INDEX idx_workflow_action_pr;
     DROP INDEX idx_workflow_active_binding_page;
     DROP INDEX idx_workflow_open_binding;
-    PRAGMA user_version = 157;
+    ALTER TABLE workflow_runs DROP COLUMN retention_delete_keep;
+    PRAGMA user_version = 158;
     INSERT INTO workflow_submission_images (id, submission_id, staging_id, ordinal, display_name, caption,
       repository_scope, mime_type, bytes, sha256, storage_relative_path, availability, created_at)
     VALUES ('image', 'sub', 'stage', 1, 'image', 'caption', 'repo-01', 'image/png', 1, 'sha', 'retained/shared', 'retained', 1);
@@ -42,6 +43,7 @@ test("workflow lookup indexes upgrade populated databases twice and seek by path
   for (let pass = 0; pass < 2; pass++) {
     upgradeDatabaseToCurrentSchema(db);
     assert.equal(db.prepare("PRAGMA user_version").get()!.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+    assert.ok(db.prepare("SELECT 1 FROM pragma_table_info('workflow_runs') WHERE name='retention_delete_keep'").get());
     assert.ok(db.prepare(retainedImageSql).get("retained/shared"));
     const store = new WorkflowStore(db);
     assert.equal(store.lastPersonaOperationRejection("op")?.raw, "2");

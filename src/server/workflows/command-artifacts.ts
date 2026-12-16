@@ -13,7 +13,7 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
-import { opendir, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { constants as fsConstants } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
@@ -26,6 +26,7 @@ import {
 import { STATE_DIR } from "../config.ts";
 import { openDb } from "../db.ts";
 import { retainedCommandSql } from "./lookup-queries.ts";
+import { cleanupEntries } from "./cleanup-directory.ts";
 
 export const WORKFLOW_COMMAND_OUTPUT_DIR = join(STATE_DIR, "workflow-command-output");
 
@@ -671,10 +672,8 @@ export class WorkflowCommandArtifactService {
     const referenced = this.db.prepare(retainedCommandSql);
     for (const name of ["retained", ".tmp"]) {
       const root = join(this.root, name);
-      const directory = await opendir(root).catch(() => null);
-      if (!directory) continue;
       let checked = 0;
-      for await (const entry of directory) {
+      for await (const entry of cleanupEntries(root)) {
         if (checked === 64) {
           await yieldToEventLoop();
           checked = 0;

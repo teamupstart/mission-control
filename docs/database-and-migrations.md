@@ -17,7 +17,7 @@ The practical implication is that a schema change is not just a new-table change
 also open safely against an operator's existing database. Keep the migration beside the
 schema and create dependent indexes only after the columns exist.
 
-Schema 158 indexes workflow image paths, retained command keys, rejected Persona
+Schema 159 indexes workflow image paths, retained command keys, rejected Persona
 operations, pull request actions and open runs per binding. An index on run ID and event
 time lets the daemon recheck recent activity before cancelling a blocked run.
 Delivery state, attempt state and workload indexes support retention page checks.
@@ -56,7 +56,11 @@ to check for enough newer eligible runs. A binding reset can move a candidate in
 the protected set without changing its timestamp. The daemon compares its connection's
 SQLite change counter across the worker read. It defers the run if three consecutive
 reads overlap writes. A failed count stops deletion and preserves notifications for
-earlier commits.
+earlier commits. The first unfinished deletion page records `retention_delete_keep`
+in the same transaction. A non-null value distinguishes a partial deletion from
+intact history. Partial runs do not count toward the legacy floor. A later sweep
+can finish an interrupted deletion at the same or a lower floor. An increased
+floor requires enough newer intact runs. The age cutoff and reader checks still apply.
 
 The daemon commits at most four submission packets per transaction. It validates
 historical images and text artifacts in pages of 64 per ledger and submission,
@@ -68,7 +72,9 @@ daemon reuses the stored summary and prunes any remaining bodies.
 Other ledgers, including attempts, events and delivery turns, drain in batches of at most
 512 rows per table. Retention validates each packet before cancelling its queued
 readers or releasing its snapshot claim. A malformed later page leaves that claim
-active and the snapshot available. Running and waiting readers keep their claims.
+active and the snapshot available. A failed compaction prevents history deletion.
+Before deleting a page the daemon checks each submission for unreleased snapshot
+claims and queued, running, retrying or waiting attempts, even without a workload.
 The submission ID is the claim primary key, so a transaction can release at most
 four claims. A partial index locates live delivery turns.
 Compaction revisits receipts for previously pruned payloads after interruption.

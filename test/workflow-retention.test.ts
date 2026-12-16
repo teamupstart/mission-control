@@ -638,6 +638,16 @@ test("stage one skips non-evidence contexts and isolates malformed rows by run",
     "pruned",
   );
   assert.equal(store.getRun("c-malformed")?.evidencePrunedAt, null);
+  const expiry = { mode: "age-only", rawEvidenceBefore: 10, completedRunsBefore: 10, maxCompletedRuns: 0, now: 21 } as const;
+  const retry = store.runRetention(expiry);
+  assert.equal(retry.failedRunCount, 1);
+  assert.deepEqual(retry.deletedRunIds, ["a-inspector-only", "b-cancelled-before-capture", "d-valid"]);
+  // Deletion can nominate the failed run again while compaction rotates past it.
+  const candidates = store.retentionCandidates(store.retentionRequest(expiry));
+  const steps = store.applyRetention(expiry, { ...candidates, compactionCandidates: [] });
+  assert.equal(steps.next().done, false);
+  assert.ok(steps.next().done);
+  assert.equal(db.prepare("SELECT context_json FROM workflow_submissions WHERE id='submission-malformed'").get()?.context_json, "{");
 });
 
 test("stage two isolates a malformed run and deletes later eligible families", () => {
@@ -706,6 +716,37 @@ test("retention preserves unconfirmed external workloads and local owners until 
   assert.deepEqual(compact(), [run]);
   assert.equal(claim(), "released");
   assert.deepEqual(sweep(), [run]);
+});
+
+test("deletion rechecks snapshot claims and unsettled attempts after discovery without a workload", () => {
+  insertRun("held", "completed", 1);
+  insertSubmission("packet", "held");
+  const input = { mode: "age-only", rawEvidenceBefore: 0, completedRunsBefore: 10, maxCompletedRuns: 0, now: 11 } as const;
+  const candidates = store.retentionCandidates(store.retentionRequest(input));
+  assert.deepEqual(candidates.deletionCandidates.map(row => row.id), ["held"]);
+  db.exec(`INSERT INTO workflow_repository_artifacts(digest,locator,metadata_json,state,created_at)
+    VALUES('d','location','{}','ready',1);
+    INSERT INTO workflow_repository_snapshot_claims(submission_id,digest,state,created_at)
+    VALUES('packet','d','active',1);
+    INSERT INTO workflow_node_attempts(id,submission_id,node_id,attempt,state,input_fingerprint,created_at,updated_at)
+    VALUES('reader','packet','persona',1,'running','fp',1,1)`);
+  const steps = store.applyRetention(input, candidates);
+  assert.equal(steps.next().done, false);
+  const result = steps.next();
+  assert.ok(result.done);
+  assert.deepEqual(result.value.deletedRunIds, []);
+  assert.equal(db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id='packet'").get()?.state, "active");
+  assert.equal(db.prepare("SELECT state FROM workflow_repository_artifacts WHERE digest='d'").get()?.state, "ready");
+  db.exec("UPDATE workflow_node_attempts SET state='completed' WHERE id='reader'");
+  assert.deepEqual(store.runRetention(input).deletedRunIds, [], "a claim alone prevents deletion");
+  db.exec("UPDATE workflow_repository_snapshot_claims SET state='released', released_at=9 WHERE submission_id='packet'");
+  for (const state of ["queued", "running", "retry_wait", "waiting"]) {
+    db.prepare("UPDATE workflow_node_attempts SET state=? WHERE id='reader'").run(state);
+    assert.deepEqual(store.runRetention(input).deletedRunIds, [], state);
+    assert.equal(db.prepare("SELECT state FROM workflow_node_attempts WHERE id='reader'").get()?.state, state);
+  }
+  db.exec("UPDATE workflow_node_attempts SET state='completed' WHERE id='reader'");
+  assert.deepEqual(store.runRetention(input).deletedRunIds, ["held"]);
 });
 
 test("stage two keeps the newest cap and never deletes failed or uncertain families", () => {
@@ -1282,6 +1323,12 @@ for (const timing of ["during discovery", "during the live count", "between page
     assert.equal(store.getRun("newer-1"), null);
     assert.ok(store.getRun("candidate"));
     assert.equal(remaining(), timing === "between pages" ? 1200 - 512 : 1200);
+    const restart = new WorkflowStore(db);
+    const retry = { mode: "legacy", completedRunsBefore: 2, rawEvidenceBefore: 2, maxCompletedRuns: 1000, now: 3 } as const;
+    assert.deepEqual(restart.runRetention({ ...retry, maxCompletedRuns: 1001 }).deletedRunIds, []);
+    const started = timing === "between pages";
+    assert.deepEqual(restart.runRetention(retry).deletedRunIds, started ? ["candidate"] : []);
+    assert.equal(remaining(), started ? 0 : 1200);
     assert.equal(inline.mock.callCount(), 0);
     assert.equal(manager.status().lastRetentionDeleted, 0);
     assert.equal(manager.status().lastRetentionError, null);
@@ -1591,7 +1638,9 @@ test("compaction preserves historical metadata and holds the snapshot claim unti
   const input = { mode: "age-only", completedRunsBefore: 0, rawEvidenceBefore: 5,
     maxCompletedRuns: 100, now: 6 } as const;
   db.exec("UPDATE workflow_submission_text_artifacts SET content='bad' WHERE id='text-1800'");
-  assert.equal(store.runRetention(input).failedRunCount, 1);
+  const failed = store.runRetention({ ...input, completedRunsBefore: 5 });
+  assert.equal(failed.failedRunCount, 1);
+  assert.deepEqual(failed.deletedRunIds, []);
   assert.deepEqual({ ...snapshot.get() }, { claim: "active", artifact: "ready" });
   assert.equal(db.prepare("SELECT 1 FROM workflow_submission_text_artifacts WHERE availability='pruned'").get(), undefined);
   assert.equal((store.getSubmission("archive")!.context as typeof context).evidence.retention.state, "full");

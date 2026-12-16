@@ -1,5 +1,5 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -54,6 +54,7 @@ import { validateLlmImages } from "../llm/images.ts";
 import { WorkflowImageEvidenceError, withEvidenceItem } from "./evidence-error.ts";
 import { restorePersonaManifest } from "./persona-citations.ts";
 import { workflowLog } from "./log.ts";
+import { cleanupEntries } from "./cleanup-directory.ts";
 import { frozenEvidenceId, legacyLocalReportStagingId, LOCAL_REPORT_STAGING_PREFIX } from "./store.ts";
 import type {
   WorkflowInheritableEvidence,
@@ -1204,8 +1205,8 @@ export async function reconcileWorkflowEvidenceFiles(store: WorkflowStore): Prom
   } catch {
     return;
   }
-  for (const name of await readdir(TEMP_DIR).catch(() => [])) {
-    await rm(join(TEMP_DIR, name), { force: true, recursive: true });
+  for await (const entry of cleanupEntries(TEMP_DIR)) {
+    await rm(join(TEMP_DIR, entry.name), { force: true, recursive: true });
   }
   await store.processWorkflowImageCleanup((storageRelativePath, trashRelativePath) => {
     const retained = resolveEvidenceStoragePath(storageRelativePath);
@@ -1222,18 +1223,19 @@ export async function workflowEvidenceOrphanCount(store: WorkflowStore, limit = 
   const directories = [RETAINED_DIR];
   while (directories.length && count < limit) {
     const directory = directories.pop()!;
-    const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
     const paths: string[] = [];
-    for (const entry of entries) {
+    for await (const entry of cleanupEntries(directory)) {
       if (entry.isSymbolicLink()) continue;
       const path = join(directory, entry.name);
       if (entry.isDirectory()) directories.push(path);
       if (entry.isFile()) paths.push(relative(WORKFLOW_EVIDENCE_DIR, path).split(sep).join("/"));
+      if (paths.length === 100) {
+        count += store.untrackedImageCount(paths.splice(0));
+        if (count >= limit) return limit;
+        await yieldToEventLoop();
+      }
     }
-    for (let i = 0; i < paths.length && count < limit; i += 100) {
-      if (i) await yieldToEventLoop();
-      count += store.untrackedImageCount(paths.slice(i, i + 100));
-    }
+    if (paths.length) count += store.untrackedImageCount(paths);
   }
   return Math.min(count, limit);
 }

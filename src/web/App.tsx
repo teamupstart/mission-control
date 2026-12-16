@@ -124,7 +124,8 @@ import { settingsGearDot } from "./lib/settings-dots.ts";
 import { WORKFLOW_LAUNCH_FIX_DOORS } from "./lib/workflow-fix.ts";
 import type { WorkflowLaunchFix } from "@shared/workflow.ts";
 import type { EnvironmentCheckId } from "@shared/environment-checks.ts";
-import { setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { SETUP_REPOSITORY_ANCHORS, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { setupReportsNoRepositories } from "@shared/setup-banner.ts";
 import { ShipLogPage } from "./components/ShipLogPage.tsx";
 import { ScoutsPage } from "./components/scouts/ScoutsPage.tsx";
 import { LineStageDock, LineStrip, type LineDockProps } from "./components/LineStrip.tsx";
@@ -137,6 +138,7 @@ import { LINE_STAGE_TARGETS } from "./lib/line-targets.ts";
 import { nextLineDrawer, type LineDrawerStage } from "./lib/line-drawer.ts";
 import type { LineStageId } from "@shared/line.ts";
 import { Tooltip } from "./components/Tooltip.tsx";
+import { FirstRunFleetActions } from "./components/FirstRunFleetActions.tsx";
 import { Topbar } from "./components/Topbar.tsx";
 import { ConsoleView } from "./components/layouts/ConsoleView.tsx";
 import { ManagedEpisodeHistory, useManagedEpisodeHistory } from "./components/ManagedEpisodeHistory.tsx";
@@ -456,6 +458,7 @@ export function App(): React.JSX.Element {
     featureFlags,
     whatsNew,
     removeWhatsNewCard,
+    removeWhatsNewCards,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,
@@ -1196,6 +1199,15 @@ export function App(): React.JSX.Element {
     },
     [openSettingsAnchor, refreshSetup],
   );
+  // Re-read for the same reason: the index may have changed since startup.
+  const openRepositorySetup = useCallback((): void => {
+    void refreshSetup();
+    openSettingsAnchor("setup", SETUP_REPOSITORY_ANCHORS.add);
+  }, [openSettingsAnchor, refreshSetup]);
+  // The empty fleet offers Dispatch and repository setup only while Setup's reading says
+  // nothing is indexed, so an install with repositories keeps the fleet it always had.
+  const noRepositories = setup.view ? setupReportsNoRepositories(setup.view.rows) : false;
+  const refreshSetupReading = useCallback((): void => { void refreshSetup(); }, [refreshSetup]);
   const [scoutsTabRequest, setScoutsTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [intentTabRequest, setIntentTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [workflowsTabRequest, setWorkflowsTabRequest] = useState<{
@@ -1626,7 +1638,7 @@ export function App(): React.JSX.Element {
   ): void => {
     if (activeTourRef.current || (fromPalette
       ? !overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
-      : overlaysRef.current.anyOpen)) return;
+      : !overlaysRef.current.onlyOpen(OVERLAY_IDS.whatsNew))) return;
     startupTourHandled.current = true;
     // A palette opened from the document root has no focusable invoker to return to.
     tourPickerOrigin.current = origin.element === document.body
@@ -2008,6 +2020,8 @@ export function App(): React.JSX.Element {
     return true;
   }, [boardOpen, filter, layout, lineDrawer, navigate, route, selectedId, tourStarters]);
 
+  const nonWhatsNewOverlayOpen = !overlays.onlyOpen(OVERLAY_IDS.whatsNew);
+
   useEffect(() => {
     const decision = startupTourDecision({
       handled: startupTourHandled.current,
@@ -2021,7 +2035,7 @@ export function App(): React.JSX.Element {
       // dialog must not open past an opt-out for a debt another window has since settled.
       announcing: owedTourAnnouncement() !== null,
       hasTours: catalog.length > 0,
-      busy: namePromptPending || overlaysRef.current.anyOpen || activeTour !== null,
+      busy: namePromptPending || !overlaysRef.current.onlyOpen(OVERLAY_IDS.whatsNew) || activeTour !== null,
     });
     if (decision === "settle") startupTourHandled.current = true;
     if (decision === "wait") {
@@ -2052,8 +2066,8 @@ export function App(): React.JSX.Element {
     catalog,
     hasSnapshot,
     namePromptPending,
+    nonWhatsNewOverlayOpen,
     openTourPicker,
-    overlays.anyOpen,
     owedTourAnnouncement,
     showToursOnStartup,
     startupRecheck,
@@ -4754,7 +4768,7 @@ export function App(): React.JSX.Element {
       if (
         route.page !== "voice-card" && chord === bindings.settingsSearch &&
         (!typing || chordHasCommandModifier(bindings.settingsSearch)) &&
-        overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
+        overlaysRef.current.openEntries.every((entry) => entry.id === OVERLAY_IDS.palette || entry.id === OVERLAY_IDS.whatsNew)
       ) {
         e.preventDefault();
         setPaletteOpen((open) => {
@@ -5027,8 +5041,8 @@ export function App(): React.JSX.Element {
       // The Console's stage dock is a row of ordinary buttons, so Tab and Shift+Tab move along
       // it natively. Without this they would act as they do on a rail row: Tab dives into the
       // reader and Shift+Tab cycles the selected session's permission mode, so a keyboard could
-      // never get from Intake to Backlog. The achievement ribbon and What's new cards
-      // also rely on native Tab order between their buttons.
+      // never get from Intake to Backlog. The achievement ribbon also relies on native Tab order
+      // between its buttons.
       // In the Idle preview, Tab enters a section's controls and rows natively.
       // Once a row has focus, Tab and Shift+Tab keep their session shortcuts.
       const inIdleSections = Boolean(target?.closest(".has-idle-sections"));
@@ -5039,9 +5053,7 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .whats-new") ||
-        // Let focus reach the first card through the top bar and any intervening banners.
-        target?.closest(":is(.topbar, .app-banner):has(~ .whats-new)") ||
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") ||
         (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
@@ -5889,17 +5901,6 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
-        {route.page === "fleet" && whatsNew.length > 0 && (
-          <WhatsNew
-            cards={whatsNew}
-            shortcutsReady={connected && hasSnapshot}
-            canOpenShortcut={canOpenCardShortcut}
-            onAcknowledged={(card, category) => {
-              removeWhatsNewCard(card.id);
-              if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
-            }}
-          />
-        )}
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice
@@ -6436,6 +6437,13 @@ export function App(): React.JSX.Element {
                 Start a {agentList(visibleAgentTypes(resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, featureFlags)))} session in a terminal pane and it will appear
                 here.
               </p>
+              {noRepositories && (
+                <FirstRunFleetActions
+                  onDispatch={openDispatch}
+                  onSetUpRepositories={openRepositorySetup}
+                  onRepositoriesFound={refreshSetupReading}
+                />
+              )}
               {/* The stream can be reconnecting behind this screen, which looks identical to
                   "nothing is running" - so the way out of a stale view is printed here rather
                   than left for the operator to guess. */}
@@ -6508,8 +6516,27 @@ export function App(): React.JSX.Element {
                 stores={paletteStores}
               />
 
+              {/* Centered What's new deck: sits behind any active tour, tour picker, or higher-priority
+                  dialog, surfacing automatically once that layer closes. */}
+              {route.page === "fleet"
+                && whatsNew.length > 0
+                && !tourPickerOpen
+                && !activeTour
+                && !nonWhatsNewOverlayOpen && (
+                  <WhatsNew
+                    cards={whatsNew}
+                    shortcutsReady={connected && hasSnapshot}
+                    canOpenShortcut={canOpenCardShortcut}
+                    onAcknowledged={(card, category) => {
+                      removeWhatsNewCard(card.id);
+                      if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
+                    }}
+                    onAcknowledgedAll={removeWhatsNewCards}
+                  />
+                )}
+
               <OperatorNamePrompt pending={namePromptPending && !activeTour && !tourPickerOpen
-                && overlays.onlyOpen(OVERLAY_IDS.operatorName)} />
+                && overlays.openEntries.every((entry) => entry.id === OVERLAY_IDS.operatorName || entry.id === OVERLAY_IDS.whatsNew)} />
               {tourPickerOpen && (
                 <TourPicker entries={catalog} featuredId={tourPickerFeatured} enabled={showToursOnStartup}
                   hydrated={tourPreferenceHydrated} saving={tourPreferenceSaving}
@@ -6796,6 +6823,10 @@ export function App(): React.JSX.Element {
           onOpenEnvironmentFix={check => {
             if (followUpRequest?.followUp) requestDispatch({ kind: "repair-follow-up", followUp: followUpRequest.followUp });
             openEnvironmentFix(check);
+          }}
+          onOpenRepositorySetup={() => {
+            if (followUpRequest?.followUp) requestDispatch({ kind: "repair-follow-up", followUp: followUpRequest.followUp });
+            openRepositorySetup();
           }}
           onEnsembleLaunched={openEnsembleRun}
           residentProfiles={residentProfiles}

@@ -49,7 +49,13 @@ const RESIDENT_SESSION = session({
   task: { id: "task-id-2", title: "resident loop", kind: "resident" },
   meta: { model: "GPT-5 Codex" }, lastActivity: NOW - 10 * MINUTE,
 });
-const ADHOC_SESSION = session({ id: "proc:ttys002:200:2", agent: "pi", name: "pi 200", state: "idle", lastActivity: NOW - 3 * 60 * MINUTE });
+// Pi's shipped helper: a built-in resident the daemon classifies as a copilot (see `copilots` below).
+const COPILOT_SESSION = session({
+  id: "sdk:copilot-session-id", agent: "pi", runtime: "sdk", name: "pi 200", state: "idle", lastActivity: NOW - 3 * 60 * MINUTE,
+  task: { id: "task-id-4", title: "helper loop", kind: "resident" },
+});
+// A session Mission Control discovered but did not start: never listed.
+const ADHOC_SESSION = session({ id: "proc:ttys002:200:2", agent: "pi", name: "adhoc-session", state: "idle", lastActivity: NOW - 3 * 60 * MINUTE });
 const ENDED_SESSION = session({
   id: "sdk:ended-id", name: "old-run", state: "exited", repoRoot: "/work/mission-control", gitBranch: "old",
   task: { id: "task-id-3", title: "Finished work", kind: "ship", callSign: "Basalt" }, lastActivity: NOW - 5 * 60 * MINUTE,
@@ -61,6 +67,10 @@ interface Daemon {
   /** Repositories the fake daemon recognises, for `here`. */
   repos?: string[];
   residents?: Record<string, string>;
+  /** Task ids of resident runs the daemon classifies as copilots. */
+  copilots?: string[];
+  /** Tasks with no session yet, listed whenever the request names kind task. */
+  backlog?: SessionRow[];
 }
 
 /** A fake daemon: the real row builder, filter and order over fixtures, behind the `fetch` seam. */
@@ -72,6 +82,7 @@ function fakeDaemon(daemon: Daemon, calls: string[] = []): NonNullable<CliIo["fe
     const q = parsed.searchParams;
     const query = SessionListQuerySchema.parse({
       ...(q.get("all") ? { all: true } : {}),
+      ...(q.getAll("kind").length ? { kind: q.getAll("kind") } : {}),
       ...(q.get("here") ? { here: q.get("here") } : {}),
       ...(q.getAll("repo").length ? { repo: q.getAll("repo") } : {}),
       ...(q.getAll("state").length ? { state: q.getAll("state") } : {}),
@@ -90,7 +101,9 @@ function fakeDaemon(daemon: Daemon, calls: string[] = []): NonNullable<CliIo["fe
       : null;
     const needsYou = new Set(daemon.needsYou ?? []);
     const residentName = (taskId: string) => daemon.residents?.[taskId] ?? null;
-    const rows = daemon.sessions.map((s) => sessionRow(s, { residentName, needsYou }));
+    const residentIsCopilot = (taskId: string) => daemon.copilots?.includes(taskId) === true;
+    const rows = daemon.sessions.map((s) => sessionRow(s, { residentName, residentIsCopilot, needsYou }));
+    if (query.kind?.includes("task")) rows.push(...(daemon.backlog ?? []));
     return Response.json({ sessions: orderRows(filterRows(rows, query, repoFilters, hereRoot)) });
   };
 }
@@ -106,8 +119,9 @@ function harness(fetch: CliIo["fetch"], over: Partial<CliIo> = {}) {
 }
 
 const ALL_THREE: Daemon = {
-  sessions: [ADHOC_SESSION, TASK_SESSION, RESIDENT_SESSION],
-  residents: { "task-id-2": "Dependency Watcher" },
+  sessions: [COPILOT_SESSION, ADHOC_SESSION, TASK_SESSION, RESIDENT_SESSION],
+  residents: { "task-id-2": "Dependency Watcher", "task-id-4": "Helper" },
+  copilots: ["task-id-4"],
   repos: ["/work/mission-control", "/work/other-repo"],
 };
 
@@ -115,23 +129,24 @@ const header = (text: string) => text.split("\n")[0]!;
 
 test("ls prints one row per session with the default columns in order, and exits 0 (criterion 1)", async () => {
   const h = harness(fakeDaemon(ALL_THREE));
-  assert.equal(await runCli(["ls"], h.io), 0);
+  assert.equal(await runCli(["ls", "--all"], h.io), 0);
   const lines = h.text().trimEnd().split("\n");
   assert.equal(lines.length, 4);
   assert.deepEqual(header(h.text()).split(/\s{2,}/).map((c) => c.trim()).filter(Boolean),
-    ["NAME", "STATE", "PROVIDER", "MODEL", "TASK", "REPO@BRANCH", "ACTIVE", "ASK"]);
+    ["NAME", "KIND", "STATE", "PROVIDER", "MODEL", "TASK", "REPO@BRANCH", "ACTIVE", "ASK"]);
   const task = lines.find((l) => l.startsWith("Granite"))!;
-  assert.match(task, /^Granite\s+working\s+Claude Code\s+Opus 4\.8\s+Add the ls command\s+mission-control@feat\/ls\s+2m ago$/);
+  assert.match(task, /^Granite\s+task\s+working\s+Claude Code\s+Opus 4\.8\s+Add the ls command\s+mission-control@feat\/ls\s+2m ago$/);
   const resident = lines.find((l) => l.startsWith("Watcher"))!;
-  assert.match(resident, /^Watcher\s+idle\s+Codex\s+GPT-5 Codex\s+Dependency Watcher\s+other-repo@main\s+10m ago$/);
-  const adhoc = lines.find((l) => l.startsWith("pi 200"))!;
-  assert.match(adhoc, /^pi 200\s+idle\s+Pi\s+-\s+-\s+-\s+3h ago$/);
+  assert.match(resident, /^Watcher\s+resident\s+idle\s+Codex\s+GPT-5 Codex\s+Dependency Watcher\s+other-repo@main\s+10m ago$/);
+  const copilot = lines.find((l) => l.startsWith("pi 200"))!;
+  assert.match(copilot, /^pi 200\s+copilot\s+idle\s+Pi\s+-\s+Helper\s+-\s+3h ago$/);
+  assert.doesNotMatch(h.text(), /adhoc-session/, "an ad-hoc session is never listed");
   assert.deepEqual(h.err, []);
 });
 
 test("a session with an open attention-inbox item shows the marker and sorts first (criterion 2)", async () => {
-  const h = harness(fakeDaemon({ ...ALL_THREE, needsYou: [ADHOC_SESSION.id] }));
-  assert.equal(await runCli(["ls"], h.io), 0);
+  const h = harness(fakeDaemon({ ...ALL_THREE, needsYou: [COPILOT_SESSION.id] }));
+  assert.equal(await runCli(["ls", "--all"], h.io), 0);
   const rows = h.text().trimEnd().split("\n").slice(1);
   assert.match(rows[0]!, /^pi 200\b.*needs you$/);
   assert.match(rows[1]!, /^Granite\b/, "then the working row");
@@ -139,23 +154,23 @@ test("a session with an open attention-inbox item shows the marker and sorts fir
 });
 
 test("rows sort needs-you, then working, then the rest by recent activity", () => {
-  const rows = [ADHOC_SESSION, RESIDENT_SESSION, TASK_SESSION, session({ id: "x1", name: "newest", state: "idle", lastActivity: NOW - 1000 })]
-    .map((s) => sessionRow(s, { residentName: () => null, needsYou: new Set([ADHOC_SESSION.id]) }));
+  const rows = [COPILOT_SESSION, RESIDENT_SESSION, TASK_SESSION, session({ id: "x1", name: "newest", state: "idle", lastActivity: NOW - 1000 })]
+    .map((s) => sessionRow(s, { residentName: () => null, needsYou: new Set([COPILOT_SESSION.id]) }));
   assert.deepEqual(orderRows(rows).map((r) => r.name), ["pi 200", "Granite", "newest", "Watcher"]);
 });
 
 test("PROVIDER shows the harness display name, never the internal value (criterion 3)", async () => {
   const h = harness(fakeDaemon(ALL_THREE));
-  await runCli(["ls"], h.io);
+  await runCli(["ls", "--all"], h.io);
   for (const label of ["Claude Code", "Codex", "Pi"]) assert.match(h.text(), new RegExp(`\\b${label}\\b`));
   for (const raw of ["claude", "codex"]) assert.doesNotMatch(h.text(), new RegExp(`\\b${raw}\\b`));
 });
 
 test("-o wide adds runtime, effort, cost, context, start time and the repository path (criterion 4)", async () => {
   const h = harness(fakeDaemon(ALL_THREE));
-  assert.equal(await runCli(["ls", "-o", "wide"], h.io), 0);
+  assert.equal(await runCli(["ls", "--all", "-o", "wide"], h.io), 0);
   const heads = header(h.text()).split(/\s{2,}/).map((c) => c.trim()).filter(Boolean);
-  assert.deepEqual(heads, ["NAME", "STATE", "PROVIDER", "MODEL", "TASK", "REPO@BRANCH", "ACTIVE",
+  assert.deepEqual(heads, ["NAME", "KIND", "STATE", "PROVIDER", "MODEL", "TASK", "REPO@BRANCH", "ACTIVE",
     "RUNTIME", "EFFORT", "COST", "CONTEXT", "STARTED", "ASK", "REPO PATH"]);
   const task = h.text().split("\n").find((l) => l.startsWith("Granite"))!;
   assert.match(task, /sdk\s+high\s+\$1\.50\s+41%\s+\d{4}-\d\d-\d\d \d\d:\d\d\s+\/work\/mission-control$/);
@@ -163,7 +178,7 @@ test("-o wide adds runtime, effort, cost, context, start time and the repository
 
 test("--json parses against the shared schema, carries session and task ids, and is all of stdout (criterion 4)", async () => {
   const h = harness(fakeDaemon({ ...ALL_THREE, needsYou: [TASK_SESSION.id] }));
-  assert.equal(await runCli(["ls", "--json"], h.io), 0);
+  assert.equal(await runCli(["ls", "--all", "--json"], h.io), 0);
   assert.equal(h.out.length, 1);
   assert.ok(h.text().endsWith("\n"));
   const parsed = SessionListSchema.parse(JSON.parse(h.text()));
@@ -177,10 +192,12 @@ test("--json parses against the shared schema, carries session and task ids, and
   assert.equal(task.needsYou, true);
   assert.equal(task.repoRoot, "/work/mission-control");
   assert.equal(parsed.sessions.find((r) => r.kind === "resident")!.task, "Dependency Watcher");
-  assert.equal(parsed.sessions.find((r) => r.kind === "ad-hoc")!.taskId, undefined);
+  const copilot = parsed.sessions.find((r) => r.kind === "copilot")!;
+  assert.equal(copilot.taskId, "task-id-4", "--json rows carry kind, copilot for the shipped helpers");
+  assert.equal(parsed.sessions.some((r) => r.kind === "ad-hoc"), false);
   // `-o json` is the same output.
   const again = harness(fakeDaemon({ ...ALL_THREE, needsYou: [TASK_SESSION.id] }));
-  await runCli(["ls", "-o", "json"], again.io);
+  await runCli(["ls", "--all", "-o", "json"], again.io);
   assert.equal(again.text(), h.text());
 });
 
@@ -188,7 +205,7 @@ test("filters narrow the list and combine as AND (criterion 5)", async () => {
   const daemon: Daemon = { ...ALL_THREE, sessions: [...ALL_THREE.sessions, ENDED_SESSION] };
   const names = async (...args: string[]) => {
     const h = harness(fakeDaemon(daemon));
-    assert.equal(await runCli(["ls", "--json", ...args], h.io), 0, args.join(" "));
+    assert.equal(await runCli(["ls", "--all", "--json", ...args], h.io), 0, args.join(" "));
     return (JSON.parse(h.text()) as { sessions: SessionRow[] }).sessions.map((r) => r.name).sort();
   };
   assert.deepEqual(await names("--here"), ["Granite"], "cwd is inside mission-control");
@@ -232,19 +249,114 @@ test("an unknown state or provider exits 2 with a did-you-mean and the valid cho
   assert.equal(await runCli(["ls", "--repo"], none.io), 2);
 });
 
-test("without --all ended sessions are absent; with it they appear with their ended state (criterion 6)", async () => {
-  const daemon: Daemon = { ...ALL_THREE, sessions: [...ALL_THREE.sessions, ENDED_SESSION, session({ id: "rec", name: "parked", state: "exited", managedEpisode: { state: "recoverable" } })] };
-  const plain = harness(fakeDaemon(daemon));
-  await runCli(["ls"], plain.io);
-  assert.doesNotMatch(plain.text(), /Basalt|parked/);
+test("--all lists every kind and no longer adds ended sessions; --state ended names them (criterion 1)", async () => {
+  const daemon: Daemon = { ...ALL_THREE, sessions: [...ALL_THREE.sessions, ENDED_SESSION, session({ id: "rec", name: "parked", state: "exited", task: { id: "task-rec", title: "Parked", kind: "ship" }, managedEpisode: { state: "recoverable" } })] };
   const all = harness(fakeDaemon(daemon));
   assert.equal(await runCli(["ls", "--all"], all.io), 0);
-  assert.match(all.text(), /^Basalt\s+ended\s+Claude Code/m);
-  assert.match(all.text(), /^parked\s+recoverable\s/m);
+  assert.doesNotMatch(all.text(), /Basalt|parked/, "--all adds no ended or recoverable session");
   const calls: string[] = [];
-  await runCli(["ls", "--all", "--state", "ended"], harness(fakeDaemon(daemon, calls)).io);
-  assert.match(calls[0]!, /all=1/);
+  const ended = harness(fakeDaemon(daemon, calls));
+  assert.equal(await runCli(["ls", "--state", "ended"], ended.io), 0);
+  assert.match(ended.text(), /^Basalt\s+task\s+ended\s+Claude Code/m);
+  assert.doesNotMatch(calls[0]!, /all=1/, "ls never sends all=1");
   assert.match(calls[0]!, /state=ended/);
+  const recoverable = harness(fakeDaemon(daemon));
+  assert.equal(await runCli(["ls", "--state", "recoverable", "--all"], recoverable.io), 0);
+  assert.match(recoverable.text(), /^parked\s+task\s+recoverable\s/m, "recoverable names itself the same way");
+});
+
+const KIND_DAEMON: Daemon = {
+  sessions: [
+    TASK_SESSION, RESIDENT_SESSION, COPILOT_SESSION, ADHOC_SESSION, ENDED_SESSION,
+    session({ id: "sdk:shepherd", agent: "claude", runtime: "sdk", name: "Shepherd", state: "idle", lastActivity: NOW - 4 * MINUTE,
+      task: { id: "task-shepherd", title: "shepherd loop", kind: "resident" } }),
+    session({ id: "sdk:sidekick", agent: "claude", runtime: "sdk", name: "Sidekick", state: "idle", lastActivity: NOW - 6 * MINUTE,
+      task: { id: "task-sidekick", title: "sidekick loop", kind: "resident" } }),
+    session({ id: "sdk:copilot", agent: "claude", runtime: "sdk", name: "Copilot", state: "idle", lastActivity: NOW - 7 * MINUTE,
+      task: { id: "task-copilot", title: "copilot loop", kind: "resident" } }),
+  ],
+  residents: {
+    "task-id-2": "Dependency Watcher", "task-id-4": "Sidekick", "task-shepherd": "Agent Shepherd",
+    "task-sidekick": "Sidekick", "task-copilot": "Copilot",
+  },
+  copilots: ["task-id-4", "task-sidekick", "task-copilot"],
+  backlog: [{
+    sessionId: "task-backlog", taskId: "task-backlog", kind: "task", name: "Saved idea", state: "backlog", agent: "claude",
+    provider: "Claude Code", task: "Saved idea", needsYou: false,
+  }],
+};
+
+test("kind flags select, and each flag combination sends the expected kind query (criteria 1 and 3)", async () => {
+  const cases: [string[], string[]][] = [
+    [[], ["task"]],
+    [["--tasks"], ["task"]],
+    [["--residents"], ["resident"]],
+    [["--copilot"], ["copilot"]],
+    [["--residents", "--copilot"], ["resident", "copilot"]],
+    [["--tasks", "--residents"], ["task", "resident"]],
+    [["--all"], ["task", "resident", "copilot"]],
+  ];
+  for (const [flags, kinds] of cases) {
+    const calls: string[] = [];
+    const h = harness(fakeDaemon(KIND_DAEMON, calls));
+    assert.equal(await runCli(["ls", "--json", ...flags], h.io), 0, flags.join(" "));
+    const url = new URL(calls[0]!);
+    assert.deepEqual(url.searchParams.getAll("kind"), kinds, flags.join(" ") || "bare");
+    assert.equal(url.searchParams.has("all"), false, "all=1 is never sent");
+    assert.equal(url.searchParams.getAll("kind").includes("ad-hoc"), false);
+  }
+});
+
+test("the kinds list exactly what the spec names, and no mode lists the ad-hoc session (criterion 1)", async () => {
+  const names = async (...args: string[]) => {
+    const h = harness(fakeDaemon(KIND_DAEMON));
+    assert.equal(await runCli(["ls", "--json", ...args], h.io), 0, args.join(" "));
+    return (JSON.parse(h.text()) as { sessions: SessionRow[] }).sessions.map((r) => r.name).sort();
+  };
+  assert.deepEqual(await names(), ["Granite", "Saved idea"], "running and backlog tasks");
+  assert.deepEqual(await names("--residents"), ["Watcher", "Shepherd"].sort());
+  assert.deepEqual(await names("--copilot"), ["Copilot", "Sidekick", "pi 200"].sort());
+  assert.deepEqual(await names("--residents", "--copilot"), ["Copilot", "Shepherd", "Sidekick", "Watcher", "pi 200"]);
+  assert.deepEqual(await names("--all"), ["Copilot", "Granite", "Saved idea", "Shepherd", "Sidekick", "Watcher", "pi 200"]);
+  assert.deepEqual(await names("--state", "ended"), ["Basalt"], "the ended task session, named by state");
+  for (const args of [[], ["--residents"], ["--copilot"], ["--all"], ["--state", "ended"]]) {
+    assert.equal((await names(...args)).includes("adhoc-session"), false, `${args.join(" ") || "bare"} never lists ad-hoc`);
+  }
+});
+
+test("--all with a kind flag exits 2 and says to drop it (criterion 3)", async () => {
+  for (const flag of ["--tasks", "--residents", "--copilot"]) {
+    const calls: string[] = [];
+    const h = harness(fakeDaemon(KIND_DAEMON, calls));
+    assert.equal(await runCli(["ls", "--all", flag], h.io), 2, flag);
+    assert.deepEqual(h.out, []);
+    assert.match(h.err.join(""), new RegExp(`--all already lists every kind; drop ${flag}`));
+    assert.deepEqual(calls, [], "it never reached the daemon");
+  }
+});
+
+test("--here keeps its AND with the kind selection: a resident with no repository is not here (criterion 2)", async () => {
+  const names = async (...args: string[]) => {
+    const h = harness(fakeDaemon({ ...KIND_DAEMON, repos: ["/work/mission-control", "/work/other-repo"] }));
+    assert.equal(await runCli(["ls", "--json", "--here", ...args], h.io), 0, args.join(" "));
+    return (JSON.parse(h.text()) as { sessions: SessionRow[] }).sessions.map((r) => r.name).sort();
+  };
+  assert.deepEqual(await names(), ["Granite"], "running tasks here; the backlog task has no repository");
+  assert.deepEqual(await names("--all"), ["Granite"], "residents and copilots outside the repository are not here");
+  const state = harness(fakeDaemon(KIND_DAEMON));
+  assert.equal(await runCli(["ls", "--json", "--residents", "--state", "idle"], state.io), 0);
+  assert.deepEqual((JSON.parse(state.text()) as { sessions: SessionRow[] }).sessions.map((r) => r.name).sort(), ["Shepherd", "Watcher"]);
+});
+
+test("a backlog task reads task / backlog, and KIND follows NAME in default and wide tables (criterion 4)", async () => {
+  for (const wide of [[], ["-o", "wide"]]) {
+    const h = harness(fakeDaemon(KIND_DAEMON));
+    assert.equal(await runCli(["ls", "--all", ...wide], h.io), 0);
+    const heads = header(h.text()).split(/\s{2,}/).map((c) => c.trim()).filter(Boolean);
+    assert.deepEqual(heads.slice(0, 3), ["NAME", "KIND", "STATE"]);
+    assert.match(h.text(), /^Saved idea\s+task\s+backlog\s/m);
+    assert.match(h.text(), /^Sidekick\s+copilot\s/m);
+  }
 });
 
 test("row state maps the harness state, and a recoverable episode wins over exited", () => {
@@ -266,7 +378,7 @@ test("at 80 columns no line is longer than 80, wide or not, with or without colo
   for (const wide of [[], ["-o", "wide"]]) {
     for (const tty of [false, true]) {
       const h = harness(fakeDaemon(daemon), { columns: 80, stdoutIsTty: tty });
-      assert.equal(await runCli(["ls", ...wide], h.io), 0);
+      assert.equal(await runCli(["ls", "--all", ...wide], h.io), 0);
       for (const line of h.text().trimEnd().split("\n")) {
         assert.ok([...stripAnsi(line)].length <= 80, `${stripAnsi(line).length} wide: ${stripAnsi(line)}`);
       }
@@ -275,7 +387,7 @@ test("at 80 columns no line is longer than 80, wide or not, with or without colo
   }
   // No terminal width, no truncation: a pipe gets whole values.
   const piped = harness(fakeDaemon(daemon));
-  await runCli(["ls"], piped.io);
+  await runCli(["ls", "--all"], piped.io);
   assert.match(piped.text(), /A task title that is much longer than any terminal would want to show/);
 });
 
@@ -283,7 +395,7 @@ test("output has no escape sequence under NO_COLOR, --no-color or a non-terminal
   const daemon: Daemon = { ...ALL_THREE, needsYou: [TASK_SESSION.id] };
   const run = async (over: Partial<CliIo>, args: string[] = []) => {
     const h = harness(fakeDaemon(daemon), over);
-    assert.equal(await runCli(["ls", ...args], h.io), 0);
+    assert.equal(await runCli(["ls", "--all", ...args], h.io), 0);
     return h.text();
   };
   const ESC = String.fromCharCode(27);
@@ -331,16 +443,19 @@ test("no sessions prints one line suggesting the next step and exits 0 (criterio
   assert.equal(none.text(), "No live sessions. Start one with `mctl run`, or from Dispatch in Mission Control.\n");
   const filtered = harness(fakeDaemon(ALL_THREE));
   assert.equal(await runCli(["ls", "--repo", "nowhere", "--state", "idle"], filtered.io), 0);
-  assert.equal(filtered.text(), "No sessions match --repo nowhere --state idle. Drop a filter to see more, or add --all to include ended sessions.\n");
+  assert.equal(filtered.text(), "No sessions match --repo nowhere --state idle. Drop a filter to see more, or use --state ended to include ended sessions.\n");
+  const named = harness(fakeDaemon(ALL_THREE));
+  assert.equal(await runCli(["ls", "--residents", "--repo", "nowhere", "--state", "ended"], named.io), 0);
+  assert.equal(named.text(), "No sessions match --residents --repo nowhere --state ended. Drop a filter to see more.\n", "ended is already named, so no hint to add it");
   const json = harness(fakeDaemon({ sessions: [] }));
-  assert.equal(await runCli(["ls", "--json"], json.io), 0);
+  assert.equal(await runCli(["ls", "--all", "--json"], json.io), 0);
   assert.deepEqual(JSON.parse(json.text()), { sessions: [] });
 });
 
 test("no row is named by an id alone in human output (criterion 10)", async () => {
   const unnamed = session({ id: "sdk:0a1b2c3d", name: "named-by-session", state: "idle", lastActivity: NOW });
   const h = harness(fakeDaemon({ ...ALL_THREE, sessions: [...ALL_THREE.sessions, unnamed] }));
-  await runCli(["ls", "-o", "wide"], h.io);
+  await runCli(["ls", "--all", "-o", "wide"], h.io);
   for (const row of [TASK_SESSION, RESIDENT_SESSION, ADHOC_SESSION, unnamed]) {
     assert.ok(!h.text().includes(row.id), `${row.id} stays in --json`);
     assert.ok(!h.text().includes((row.task as { id?: string } | null)?.id ?? "no-task-id"));
@@ -358,7 +473,7 @@ test("docs/cli.md documents the command and mctl ls --help matches it (criterion
   assert.ok(doc.includes(ls.usage), "the usage line is in the doc");
   assert.ok(doc.includes(ls.summary), "the summary is in the doc");
   assert.match(readFileSync(`${root}docs/README.md`, "utf8"), /\(cli\.md\)/);
-  for (const flag of ["--all", "--here", "--repo", "--state", "--provider", "--json", "-o wide", "--no-color"]) {
+  for (const flag of ["--tasks", "--residents", "--copilot", "--all", "--here", "--repo", "--state", "--provider", "--json", "-o wide", "--no-color"]) {
     assert.ok(doc.includes(flag), `${flag} is documented`);
   }
   assert.doesNotMatch(doc, /\u2014/, "no em dash in project prose");
@@ -417,13 +532,13 @@ test("a relative --repo path is anchored at the caller's directory, segments kep
   assert.deepEqual(new URL(calls[1]!).searchParams.getAll("repo"), ["/home/me/code/x"]);
   // End to end: the relative path now finds the repository's sessions.
   const found = harness(fakeDaemon(ALL_THREE), { cwd: "/work" });
-  await runCli(["ls", "--json", "--repo", "./other-repo"], found.io);
+  await runCli(["ls", "--all", "--json", "--repo", "./other-repo"], found.io);
   assert.deepEqual((JSON.parse(found.text()) as { sessions: SessionRow[] }).sessions.map((r) => r.name), ["Watcher"]);
 });
 
 test("wide output at 80 columns keeps the whole needs-you marker", async () => {
   const h = harness(fakeDaemon({ ...ALL_THREE, sessions: [TASK_SESSION], needsYou: [TASK_SESSION.id] }), { columns: 80 });
-  assert.equal(await runCli(["ls", "-o", "wide"], h.io), 0);
+  assert.equal(await runCli(["ls", "--all", "-o", "wide"], h.io), 0);
   for (const line of h.text().trimEnd().split("\n")) assert.ok([...line].length <= 80, line);
   assert.match(h.text().split("\n")[1]!, /needs you/);
   assert.match(h.text().split("\n")[0]!, /\bASK\b/);
@@ -444,10 +559,10 @@ test("tables measure terminal columns, so double-width text never overflows, and
 test("control characters in a cell never reach the terminal", async () => {
   const ESC = String.fromCharCode(27);
   assert.equal(sanitizeCell("a\nb\tc" + ESC + "[31mred"), "a b c [31mred");
-  const hostile = session({ id: "sdk:h", name: "evil" + ESC + "]0;pwned\u0007\nname", state: "idle", lastActivity: NOW, repoRoot: "/work/x\ty", gitBranch: "b" });
+  const hostile = session({ id: "sdk:h", name: "evil" + ESC + "]0;pwned\u0007\nname", state: "idle", lastActivity: NOW, repoRoot: "/work/x\ty", gitBranch: "b", task: { id: "t-h", title: "t", kind: "ship" } });
   for (const over of [{}, { stdoutIsTty: true, env: { MISSION_API_TOKEN: "t", NO_COLOR: "1" } }]) {
     const h = harness(fakeDaemon({ sessions: [hostile] }), over);
-    assert.equal(await runCli(["ls", "-o", "wide"], h.io), 0);
+    assert.equal(await runCli(["ls", "--all", "-o", "wide"], h.io), 0);
     const lines = h.text().trimEnd().split("\n");
     assert.equal(lines.length, 2, "one header and one row, however the name is spelled");
     for (const char of h.text()) assert.ok(char === "\n" || char.codePointAt(0)! >= 0x20, "no control character but the line feeds");
@@ -455,9 +570,9 @@ test("control characters in a cell never reach the terminal", async () => {
 });
 
 test("wide output that cannot fit leaves extra columns out and says so, instead of cutting every value", async () => {
-  const asking = session({ id: "sdk:a", name: "asker", state: "awaiting_input", runtime: "sdk", lastActivity: NOW, startedAt: NOW - MINUTE, repoRoot: "/work/r", gitBranch: "main", meta: { model: "Opus 4.8" } });
+  const asking = session({ id: "sdk:a", name: "asker", state: "awaiting_input", runtime: "sdk", lastActivity: NOW, startedAt: NOW - MINUTE, repoRoot: "/work/r", gitBranch: "main", meta: { model: "Opus 4.8" }, task: { id: "t-a", title: "ask", kind: "ship" } });
   const h = harness(fakeDaemon({ sessions: [asking], needsYou: [asking.id] }), { columns: 80 });
-  assert.equal(await runCli(["ls", "-o", "wide"], h.io), 0);
+  assert.equal(await runCli(["ls", "--all", "-o", "wide"], h.io), 0);
   const [head, row] = h.text().trimEnd().split("\n");
   for (const line of [head!, row!]) assert.ok([...line].length <= 80, line);
   assert.match(row!, /awaiting input/, "the state keeps its whole value");
@@ -467,7 +582,7 @@ test("wide output that cannot fit leaves extra columns out and says so, instead 
   assert.match(h.err.join(""), /80 columns is too narrow for -o wide; left out .*STARTED/);
   // With room, nothing is dropped and nothing is said.
   const roomy = harness(fakeDaemon({ sessions: [asking] }), { columns: 200 });
-  await runCli(["ls", "-o", "wide"], roomy.io);
+  await runCli(["ls", "--all", "-o", "wide"], roomy.io);
   assert.match(roomy.text(), /STARTED/);
   assert.deepEqual(roomy.err, []);
 });

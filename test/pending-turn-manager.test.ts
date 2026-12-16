@@ -1771,7 +1771,7 @@ test("terminal work keeps timed shutdown draining through a provisional discover
   const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
   t.after(() => f.manager.stop());
   f.manager.submit(f.id, "terminal turn submitted before expiry");
-  await settles(() => f.injected.length === 1 && f.registry.getSession(f.id)?.pendingTurns.length === 0);
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "the verified submission to settle");
   assert.equal(f.manager.hasInFlightTerminalWork(), true);
 
   f.registry.applyDiscovery([]);

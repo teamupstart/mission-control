@@ -486,16 +486,17 @@ test("a prepared Codex form turn participates in live-run admission and drain", 
     schema: renderJsonSchema(voiceFormPatchSchema(snapshot())),
   });
   let admitting = false;
-  let tracked = false;
+  let trackedAtAdmission = false;
   t.mock.method(liveRun, "allowsStart", () => {
-    tracked ||= liveRun.inFlight > 0;
+    if (admitting) trackedAtAdmission ||= liveRun.inFlight > 0;
     return admitting;
   });
   await assert.rejects(run(), LiveRunDraining);
   assert.deepEqual(rig.entries("codex").map(entry => entry.kind), ["probe"]);
+  assert.equal(liveRun.inFlight, 0);
   admitting = true;
   assert.match((await run()).text, /Codex edit/);
-  assert.ok(tracked, "the spawn gate sees an in-flight form turn");
+  assert.ok(trackedAtAdmission, "the admitted spawn gate sees an in-flight form turn");
   assert.equal(liveRun.inFlight, 0);
 });
 

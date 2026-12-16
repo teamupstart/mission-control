@@ -440,6 +440,7 @@ test("terminal turn-one delivery respects expiry and retains submitted prompts a
   let sends = 0;
   let expireOnSend = true;
   let outcomeUnknown = false;
+  let refuseRetry = false;
   let acknowledge!: (accepted: boolean) => void;
   let waits = 0;
   const registry = {
@@ -454,6 +455,10 @@ test("terminal turn-one delivery respects expiry and retains submitted prompts a
   const dispatcher = new Dispatcher(registry, undefined, {
     inject: async () => {
       sends++;
+      if (refuseRetry && sends === 2) {
+        admitting = false;
+        return { ok: false, pasted: false, submitVerified: false, error: "retry refused before writing" };
+      }
       if (expireOnSend) admitting = false;
       return outcomeUnknown
         ? { ok: false, pasted: true, submitVerified: false, error: "paste outcome unknown" }
@@ -469,6 +474,7 @@ test("terminal turn-one delivery respects expiry and retains submitted prompts a
     { expectedAttempts: 1, outcomeUnknown: false },
     { expectedAttempts: 2, outcomeUnknown: false },
     { expectedAttempts: 1, outcomeUnknown: true },
+    { expectedAttempts: 2, outcomeUnknown: false, refuseRetry: true },
   ]) {
     const { expectedAttempts } = scenario;
     sends = 0;
@@ -476,6 +482,7 @@ test("terminal turn-one delivery respects expiry and retains submitted prompts a
     admitting = true;
     expireOnSend = expectedAttempts === 1;
     outcomeUnknown = scenario.outcomeUnknown;
+    refuseRetry = scenario.refuseRetry ?? false;
     let finished = false;
     const delivery = deliver(session.id, "work", CWD, true, mkTask()).then(
       () => { finished = true; },

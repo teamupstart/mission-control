@@ -2026,7 +2026,9 @@ for (const automatic of [false, true]) {
     const resumed = await replay(automatic);
     assert.equal(resumed.kind, "accepted");
     assert.deepEqual(requests.map(request => request.accounting.attempt), [1, 1]);
-    assert.equal(requests[0]!.inspectorUnit?.unitId, requests[1]!.inspectorUnit?.unitId);
+    const unitId = requests[0]!.inspectorUnit?.unitId;
+    assert.ok(unitId, "the refused call must identify the unit being replayed");
+    assert.equal(requests[1]!.inspectorUnit?.unitId, unitId);
     assert.deepEqual({ ...operation() }, { state: "accepted", active_call: null, calls: 1, retries: 0 });
   });
 }

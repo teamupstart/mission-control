@@ -2770,7 +2770,8 @@ export class Dispatcher {
       : null;
     let submitted = false;
     try {
-      await this.retryIntentDelivery(sessionId, intent, cwd, instrumented, task, (sent) => { submitted = sent; });
+      // A refused retry says nothing about an earlier write that can still be picked up.
+      await this.retryIntentDelivery(sessionId, intent, cwd, instrumented, task, (sent) => { submitted ||= sent; });
     } catch (error) {
       if (!submitted || !submission) throw error;
       if (await submission) return;

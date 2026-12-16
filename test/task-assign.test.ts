@@ -2147,6 +2147,7 @@ for (const outcome of ["lands", "is refused", "throws after writing"] as const) 
         beforePaste?.("prepare");
         assert.deepEqual(retained, [], "nothing is retained before the pane write");
         beforePaste?.("write");
+        assert.deepEqual(retained, [{ sessionId, released: false }], "the pane write already has a drain owner");
         if (outcome === "throws after writing") throw new Error("post-paste capture failed");
         return outcome === "lands" ? { ok: true, pasted: true, submitVerified: true }
           : { ok: false, pasted: false, submitVerified: false, error: "pane_blocked" };
@@ -2597,10 +2598,13 @@ test("draining refuses backlog assignment even with pause and disabled overrides
   const { liveRun } = await import("../src/server/live-run.ts");
   t.mock.method(liveRun, "allowsStart", () => false);
   const registry = new Registry();
-  const task = mkTask({ id: "duration-assignment", status: "backlog" });
+  const task = mkTask({ id: "duration-assignment", status: "backlog", enabled: false });
   registry.upsertTask(task);
   const before = registry.getTask(task.id);
-  const manager = new TaskManager(registry);
+  const manager = new TaskManager(registry, {}, undefined, undefined, undefined, {}, undefined, undefined, {
+    launchHoldReason: () => "Launches are held",
+    releaseNow: () => null,
+  });
   t.after(() => manager.stop());
   const result = await manager.assign(task.id, "idle-session", { overridePauseHold: true, overrideDisabled: true });
   assert.equal(result.ok, false);

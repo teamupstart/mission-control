@@ -2184,8 +2184,12 @@ test("SDK startup releases drain ownership even when refused launch cleanup thro
   const fake = withFakeDriver(async (options) => { stateHome = options.stateHome; throw refusal; });
   t.after(fake.restore);
   const originalRm = fs.rmSync;
+  let cleanupThrew = false;
   const rm = t.mock.method(fs, "rmSync", (...args: Parameters<typeof originalRm>) => {
-    if (args[0] === stateHome) throw new Error("state home cleanup unavailable");
+    if (args[0] === stateHome) {
+      cleanupThrew = true;
+      throw new Error("state home cleanup unavailable");
+    }
     originalRm(...args);
   });
   syncBuiltinESMExports();
@@ -2196,6 +2200,7 @@ test("SDK startup releases drain ownership even when refused launch cleanup thro
   });
   const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
   await assert.rejects(supervisor.start(START), error => error === refusal);
+  assert.equal(cleanupThrew, true, "the refusal survived a real cleanup exception");
   assert.equal(supervisor.hasInFlightWork(), false);
 });
 
@@ -5131,6 +5136,32 @@ test("a refused human send preserves an existing capacity recovery marker", asyn
 });
 
 for (const path of ["send", "sendWhenIdle"] as const) {
+  test(`${path}: a drain-refused replacement keeps the interrupted turn's checkout intact`, async t => {
+    const { LiveRun, liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+    let now = 0;
+    const run = new LiveRun(100, () => now);
+    t.mock.method(liveRun, "allowsStart", () => run.allowsStart());
+    const { handle, supervisor, session } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    const refuse = async (_turn: SdkTurn, assertCanSubmit?: () => void) => {
+      // The older turn fails while the new turn owns a provisional slot. The pump does not
+      // schedule a retry because it expects that slot to replace the failed turn.
+      handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+      await drain();
+      now = 100;
+      assertCanSubmit?.();
+      return "started" as const;
+    };
+    handle.send = refuse;
+    handle.sendIfIdle = refuse;
+    await assert.rejects(supervisor[path](session.id, { text: "Replacement" }), LiveRunDraining);
+    assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+    assert.equal(supervisor.hasInFlightWork(), false, "owed recovery must not block timed shutdown");
+    await assert.rejects(supervisor.withIdleCheckout(session.id, async () => {
+      assert.fail("the recovery turn still owns the checkout");
+    }), /turn to finish/);
+  });
+
   test(`${path}: a capacity completion before the new turn acknowledgement keeps its retry`, async t => {
     const { handle, supervisor, session, continuations } = await startWorking(t);
     t.after(() => supervisor.stopAll());

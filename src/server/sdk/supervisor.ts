@@ -1173,7 +1173,9 @@ export class SdkSupervisor {
   /** Wait behind earlier sends and exclude new turns until the checkout is stable. */
   withIdleCheckout<T>(id: string, restore: () => Promise<T>): Promise<T> {
     return this.serialize(id, async () => {
-      if (this.unfinishedTurns.get(id) || this.capacityRetries.has(id)) {
+      // A drain-deferred continuation has no live turn or timer, but can still resume
+      // against this checkout at startup. It owns the checkout without blocking shutdown.
+      if (this.unfinishedTurns.get(id) || this.capacityRetries.has(id) || getSdkSession(id)?.turnInProgress) {
         throw new Error("Wait for the winning SDK turn to finish before retrying.");
       }
       return restore();

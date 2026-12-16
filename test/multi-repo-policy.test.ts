@@ -270,13 +270,12 @@ test("an ordinary primary move on a multi-repo task still saves", async () => {
   assert.deepEqual(saved[0]?.extraRepos.map((e) => e.repoRoot), ["/repo/web"]);
 });
 
-test("repository edits preserve checkouts retained by a drained backlog task", async () => {
+test("repository edits preserve a secondary checkout retained by a drained backlog task", async () => {
   const retained = {
     ...entry("/repo/web"), worktreePath: "/pool/web", provider: "mission" as const, worktreeLeaseId: "lease-web",
   };
   const task = mkTask({
-    id: "retained-repos", status: "backlog", repoRoot: "/repo/api", worktreePath: "/pool/api",
-    provider: "git", homeName: "retained-home", extraRepos: [retained],
+    id: "retained-repos", status: "backlog", repoRoot: "/repo/api", extraRepos: [retained],
   });
   const { manager, saved } = managerOver(task);
 

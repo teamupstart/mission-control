@@ -1759,6 +1759,7 @@ test("a resident compaction refused at the live deadline remains owed without a 
   const loop = f.loop();
   const claims = f.rows().length;
   await loop.runNow("run");
+  assert.equal(f.focuses.length, 1, "the resident reached the compaction boundary");
   assert.equal(f.run().loopState, "waiting");
   assert.equal(openDb().prepare("SELECT compaction_failures FROM resident_runs WHERE id = ?").get("run")?.compaction_failures, 0);
   assert.equal(f.run().pauseReason, null);

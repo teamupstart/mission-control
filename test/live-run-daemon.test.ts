@@ -29,11 +29,17 @@ async function startTimedDaemon(t: TestContext, desktopOwned = false, duration =
   const child = spawn(process.execPath, [...preload, "--import", "tsx", "src/server/index.ts"], {
     env, stdio: ["ignore", "pipe", "pipe"],
   });
-  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); });
+  const closed = once(child, "close");
+  t.after(async () => {
+    // Only failure/timeout can leave a child here. Its graceful shutdown is what the test
+    // exercises, so do not ask a stuck shutdown path to clean up the failed test.
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await closed.catch(() => {}); // A spawn failure is already reported by the main wait.
+  });
   let output = "";
   child.stdout.on("data", chunk => { output += String(chunk); });
   child.stderr.on("data", chunk => { output += String(chunk); });
-  const [code, signal] = await once(child, "close");
+  const [code, signal] = await closed;
   assert.equal(signal, null, output);
   return { code, output };
 }

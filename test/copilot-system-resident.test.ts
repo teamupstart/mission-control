@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import type { CopilotSupervisorDeps } from "../src/server/copilot/supervisor.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -19,7 +20,7 @@ const { ResidentManager, SYSTEM_RESIDENT_LAUNCH_REFUSAL } = await import("../src
 const { residentLoopSettings } = await import("../src/server/residents/settings.ts");
 const { dispatchSetting } = await import("../src/server/settings-dispatcher.ts");
 const store = await import("../src/server/residents/store.ts");
-const { openDb, getTaskSessionClosure } = await import("../src/server/db.ts");
+const { openDb, getTask: getDurableTask, getTaskSessionClosure } = await import("../src/server/db.ts");
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
 const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
@@ -100,8 +101,10 @@ function harness(mode: { current: DispatchMode } = { current: "start" }, availab
   return { registry, tasks, residents, mode };
 }
 
+type SupervisionOverrides = Partial<Pick<CopilotSupervisorDeps, "digestHash" | "stopSession" | "unavailable" | "runtimeStopped">>;
+
 /** A supervisor on the test's clock, with timers the test fires by hand. */
-function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; stopSession?: (sessionId: string) => Promise<void>; unavailable?: () => Promise<string | null> } = {}) {
+function supervise(h: ReturnType<typeof harness>, over: SupervisionOverrides = {}) {
   const timers: { fn: () => void; ms: number; cleared: boolean }[] = [];
   const completed: string[] = [];
   const closures: string[] = [];
@@ -114,7 +117,7 @@ function supervise(h: ReturnType<typeof harness>, over: { digestHash?: string; s
     residents: h.residents,
     loop,
     hasOutstandingTurn: id => reserved.has(id),
-    runtimeStopped: async id => !stopping.has(id),
+    runtimeStopped: over.runtimeStopped ?? (async id => !stopping.has(id)),
     completeTask: async (taskId, outcome, closeSessionId, onClosureCommitted) => {
       const task = closeSessionId
         ? await h.tasks.completeReplacedResident(taskId, outcome, closeSessionId, undefined, onClosureCommitted)
@@ -1045,9 +1048,9 @@ test("a live run launched with other inputs (digest, version or Persona) is rest
   assert.equal(readSystemResidentSupervision(COPILOT_PROFILE_ID)?.runDigestHash, "a-newer-digest");
 });
 
-async function restoredTurn(digestHash: string) {
+async function restoredTurn(digestHash: string, runtimeStopped?: CopilotSupervisorDeps["runtimeStopped"]) {
   const h = harness();
-  const s = supervise(h, { digestHash });
+  const s = supervise(h, { digestHash, runtimeStopped });
   await h.residents.launch(COPILOT_PROFILE_ID, { repoRoot: null, requestId: "copilot:start:previous" }, { systemLaunch: true });
   const run = liveRuns()[0]!;
   const task = h.registry.getTask(store.getResidentRun(run.id)!.run.taskId)!;
@@ -1125,6 +1128,56 @@ test("turning Copilot off retries a failed task write without launching a succes
   assert.equal(h.registry.getTask(task.id)?.status, "done");
   assert.deepEqual(runs(), [{ ...run, ended: true, slot: null }]);
   assert.deepEqual(s.closures, []);
+  assert.equal(s.pending().length, 0);
+});
+
+test("a flag-off listener failure after commit releases the slot and preserves the idle session on re-enable", async () => {
+  const { h, s, run, task, session } = await idleCopilot();
+  let notifications = 0;
+  const listener = (event: import("../src/shared/types.ts").ServerEvent) => {
+    if (event.type === "task_upsert" && event.task.id === task.id && event.task.status === "done") {
+      notifications++;
+      throw new Error("flag-off publication refused before ResidentManager");
+    }
+  };
+  h.registry.prependListener("event", listener);
+  setFlag(false);
+  await s.flagChanged();
+  h.registry.off("event", listener);
+  assert.equal(notifications, 1);
+  const committed = getDurableTask(task.id);
+  assert.equal(committed?.status, "done");
+  assert.equal(committed.outcome, "Copilot was turned off.");
+  assert.deepEqual(runs(), [{ ...run, ended: true, slot: null }]);
+  setFlag(true);
+  await s.flagChanged();
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, run.id);
+  assert.equal(s.pending().length, 0);
+  assert.equal(recordedClosure(task.id), undefined);
+  assert.deepEqual(s.closures, []);
+  assert.equal(h.registry.getSession(session.id)?.state, "idle");
+});
+
+test("an upgrade retries a failed runtime departure check without repeating the predecessor closure", async () => {
+  const probes: string[] = [];
+  const { h, s, run, task, session } = await restoredTurn("upgraded", async id => {
+    probes.push(id);
+    if (probes.length === 1) throw new Error("runtime inspection unavailable");
+    return true;
+  });
+  h.registry.applyDriverEvent(session.id, { kind: "turn_done", usage: null });
+  await settle();
+  assert.deepEqual(probes, [session.id]);
+  assert.equal(recordedClosure(task.id), session.id);
+  assert.deepEqual(liveRuns(), []);
+  assert.equal(s.pending().length, 1);
+  assert.equal(await s.fire(), COPILOT_RELAUNCH_DELAY_MS);
+  assert.deepEqual(probes, [session.id, session.id]);
+  assert.deepEqual(s.closures, [session.id]);
+  assert.equal(s.completed.length, 1);
+  assert.equal(liveRuns().length, 1);
+  assert.notEqual(liveRuns()[0]!.id, run.id);
   assert.equal(s.pending().length, 0);
 });
 

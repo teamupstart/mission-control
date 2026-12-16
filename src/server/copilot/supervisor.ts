@@ -7,6 +7,7 @@ import {
 } from "@shared/residents.ts";
 import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import type { CopilotStatus } from "@shared/copilot.ts";
+import { getTask as getDurableTask } from "../db.ts";
 import type { Registry } from "../registry.ts";
 import type { ResidentLoop } from "../residents/loop.ts";
 import type { ResidentManager } from "../residents/manager.ts";
@@ -27,6 +28,7 @@ import { readSystemResidentSupervision, writeSystemResidentSupervision } from ".
 
 /** Copilot's durable profile id (C1). Append-only, like every built-in id. */
 export const COPILOT_PROFILE_ID = builtinResidentProfileId("copilot");
+const FLAG_OFF_OUTCOME = "Copilot was turned off.";
 
 // Older builds also paused flag-off runs with RESIDENT_RESTART_PAUSE_REASON.
 // Only these task outcomes identify a conversation that was replaced.
@@ -441,7 +443,7 @@ export class CopilotSupervisor {
       const restartOutcome = !completing && !action.stale
         ? COPILOT_RESTART_OUTCOMES.startup
         : COPILOT_RESTART_OUTCOMES.changed;
-      const result = await this.endLiveRun(completing ? "Copilot was turned off." : restartOutcome, target);
+      const result = await this.endLiveRun(completing ? FLAG_OFF_OUTCOME : restartOutcome, target);
       if (result === "waiting") this.waitingForIdle = action;
       if (result === "ended" && !completing) await this.launchNow("restart");
     });
@@ -514,9 +516,13 @@ export class CopilotSupervisor {
       // backoff even for an ordinary flag-off completion with no predecessor.
       console.error("[copilot] could not complete the previous run:", error);
       if (target || !this.deps.enabled()) this.schedule(COPILOT_RELAUNCH_DELAY_MS);
-      // A listener can throw after commit but before ResidentManager sees
-      // the terminal task. Release only that committed run's slot on its behalf.
-      if (closureCommitted && liveSystemResidentRunId(this.profileId) === run.id) {
+      // Ordinary flag-off leaves the session open, so it has no closure callback.
+      // Check the committed task if a listener prevented ResidentManager from
+      // seeing it. A completed flag-off owes no retry that could delay re-enable.
+      const disabledTask = !target && outcome === FLAG_OFF_OUTCOME ? getDurableTask(run.taskId) : undefined;
+      const flagOffCommitted = disabledTask?.status === "done" && disabledTask.outcome === outcome;
+      if (flagOffCommitted) this.cancelTimer();
+      if ((closureCommitted || flagOffCommitted) && liveSystemResidentRunId(this.profileId) === run.id) {
         this.deps.residents.endRun(run.id);
       }
       return "failed";

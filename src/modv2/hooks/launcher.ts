@@ -158,7 +158,7 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   // filing already under way finishes.
   // Steps opened by `/mission-control-dispatch` bypass the flag (it is behind Headless mode alone), so they stay open.
   const bypassed = state.phase === "steps" && state.flow.skipsLauncherFlag === true;
-  if (!toolEnabled && !bypassed && (state.phase === "menu" || state.phase === "chip" || state.phase === "steps")) await launcherEvent($, { type: "ended" });
+  if (!toolEnabled && !bypassed && (state.phase === "menu" || state.phase === "steps")) await launcherEvent($, { type: "ended" });
   // The preview was turned off: a proposal Claude made while it was on can no longer be confirmed.
   if (!toolEnabled) pending = null;
   if (answer.launcherMenu === true && !toolRegistered) {
@@ -183,9 +183,6 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
   state = result.state;
   for (const effect of result.effects) {
     switch (effect.type) {
-      case "file":
-        void fileInBackground($, effect.task, effect.words, effect.draftId);
-        break;
       case "run":
         void runInBackground($, effect.flow, effect.words, effect.when);
         break;
@@ -312,19 +309,6 @@ async function previewState(current: LauncherWiring): Promise<"on" | "off" | "un
   return answer.value.launcherMenu === true ? "on" : "off";
 }
 
-async function fileInBackground($: EngineInterface, task: TaskProposal, words: string, draftId: string | undefined): Promise<void> {
-  if (!wiring) return;
-  const mine = generation;
-  const live = await previewState(wiring);
-  if (mine !== generation || !wiring) return;
-  if (live !== "on" && !(live === "off" && task.skipsLauncherFlag)) {
-    // Nothing is filed: the chip comes back with the reason and the description back in the box.
-    await launcherEvent($, { type: "refused", line: live === "off" ? LAUNCHER_FLAG_OFF : PREVIEW_UNCONFIRMED });
-    return;
-  }
-  await fileAndReport($, wiring.fetcher, wiring.session, task, words, draftId, "chip");
-}
-
 /**
  * Puts a refused description back in the box. Filing leaves the box open for typing, so whatever the
  * person started meanwhile stays: the restored description goes first and their newer text after it.
@@ -368,17 +352,12 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
     if (typed !== "" && typed !== kept) return false;
   }
   let event = decision.event;
-  if (event?.type === "cancel" && state.phase === "chip" && !state.picker && state.from !== undefined) {
-    // Going back keeps the description in the box, and the menu remembers it is there.
-    const text = (await $.prompt.read().catch(() => null))?.text ?? "";
-    if (text.trim() !== "") event = { type: "cancel", draft: text };
-  }
   if (event?.type === "flow" && event.event.type === "back" && state.phase === "steps") {
     // Esc past the first step goes back to Task type: what was typed stays in the box, and the menu remembers it is there.
     const text = (await $.prompt.read().catch(() => null))?.text ?? "";
     if (text.trim() !== "") event = { ...event, draft: text };
   }
-  if (decision.withPromptText && (event?.type === "submit" || event?.type === "submitSteps")) {
+  if (decision.withPromptText && (event?.type === "submitSteps")) {
     const { text } = await $.prompt.read();
     // An attached image cannot travel with a description: the key is taken, the box left as it is.
     if (hasImageChip(text)) {
@@ -419,16 +398,6 @@ export async function cycleChipSlot(_$: EngineInterface, _slot: ChipSlot): Promi
  * happened rather than reading as a failure. Otherwise it is the person chatting.
  */
 export async function launcherSubmit($: EngineInterface, text: string): Promise<{ drop: string } | null> {
-  if (state.phase === "chip" && state.origin === "menu") {
-    // A description is text only: an attachment cannot travel with it, so nothing is filed.
-    if (hasImageChip(text)) return { drop: IMAGE_REFUSED };
-    // `text` is the expanded description; the box still holds the collapsed form, which is what cleanup must match.
-    const composer = (await $.prompt.read().catch(() => null))?.text;
-    await launcherEvent($, { type: "submit", words: text, ...(composer === undefined ? {} : { composer }) });
-    // Read again: the submit moved the state on.
-    const after: LauncherState = state;
-    return { drop: after.phase === "chip" && after.error ? after.error : CHIP_TAKEN };
-  }
   if (state.phase === "steps" && state.flow.at === "prompt") {
     if (hasImageChip(text)) return { drop: IMAGE_REFUSED };
     const composer = (await $.prompt.read().catch(() => null))?.text;

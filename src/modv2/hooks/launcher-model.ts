@@ -1,10 +1,7 @@
-import type { ChipSlot } from "@shared/headless-shortcuts.ts";
 import type { DispatchIntent } from "@shared/home-dispatch.ts";
-import { LAUNCHER_AGENTS } from "@shared/launcher-choices.ts";
 import { launcherMenuRows, type LauncherMenuRow } from "@shared/launcher-menu.ts";
 import { LAUNCHER_BACKLOG_KEY, PROMPT_EMPTY_LINE, savingLine, startingLine } from "@shared/launcher-wording.ts";
 import type { AgentType, TaskKind } from "@shared/types.ts";
-import { DEFAULT_MODEL_VALUE, SLOT_ORDER, cycledValue, cyclableSlots, type SlotView } from "./launcher-slots.ts";
 import { advance, landingStep, openFlow, repoChosen, type StepEvent, type StepFlow, type StepId } from "./launcher-steps.ts";
 
 /**
@@ -46,9 +43,6 @@ export interface TaskProposal {
   skipsLauncherFlag?: boolean;
 }
 
-/** Where the chip's keyboard focus is when it is not in the prompt: a choice slot, or the More button. */
-export type ChipFocus = ChipSlot | "more";
-
 export type LauncherState =
   /** Nothing drawn: not a fresh start, the moment passed, or the work is done. */
   | { phase: "hidden" }
@@ -70,15 +64,6 @@ export type LauncherState =
    * place. A refusal returns to `steps` on the step it concerns, with the words back in the box.
    */
   | { phase: "running"; flow: StepFlow; words: string; when: DispatchIntent; composer?: string; progress: string }
-  /**
-   * The task chip, with the picker card open or not. `error` is the last refusal, shown on the chip.
-   * `from` is the menu row the chip was picked from: Esc goes back to it, as v1's Back does. `draftId`
-   * is a draft the daemon kept after refusing it for its repository, so the retry updates it in place.
-   * `focus` is the slot the arrows change (absent: the keyboard is in the prompt). `modelList` is the
-   * highlighted row of the Model slot's list while it is open. `pickerOn` is the field Task details
-   * opens on: the repository, after the daemon refused for it.
-   */
-  | { phase: "chip"; origin: "menu"; task: TaskProposal; picker: boolean; error?: string; from?: number; draftId?: string; focus?: ChipFocus; modelList?: number; pickerOn?: "repo" }
   /**
    * The draft is being created and confirmed; input waits. `words` is the description sent.
    * `progress` is the step under way once the daemon has the draft (`Starting ...`); absent while
@@ -110,22 +95,8 @@ export type LauncherEvent =
    * `words` (with a kind) goes into the prompt as the description, for the person to send.
    */
   | { type: "summon"; kind?: TaskKind; words?: string; skipsLauncherFlag?: boolean }
-  /** A field changed: in a chip slot, by an arrow or a chord, or in the Task details pane. */
-  | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when" | "agent" | "model">> }
-  /** The keyboard moves to a slot (or More), or back to the prompt. */
-  | { type: "focus"; target: ChipFocus | "prompt" }
-  /** The Model slot's list opens on `highlight`, moves by `delta` over `count` rows, or closes. */
-  | { type: "modelList"; action: "open"; highlight: number }
-  | { type: "modelList"; action: "move"; delta: 1 | -1; count: number }
-  | { type: "modelList"; action: "close" }
-  | { type: "openPicker" }
-  /** Esc: the picker closes first, then the chip (back to the menu, for a chip picked there). */
-  | { type: "cancel"; draft?: string }
-  /**
-   * Enter on the chip. `words` is the description. `composer` is what the box held when it was sent, when
-   * that differs from `words` (a collapsed paste is only expanded on submission): cleanup compares to it.
-   */
-  | { type: "submit"; words: string; composer?: string }
+  /** Esc on the menu: plain chat. */
+  | { type: "cancel" }
   /** The daemon has the draft and is confirming it; `line` says what it is doing now. */
   | { type: "progress"; line: string }
   /** The daemon filed the task; `line` is the receipt the person (and, for a tool filing, Claude) is told. */
@@ -135,8 +106,6 @@ export type LauncherEvent =
    * retry. `repo` says the refusal is about the repository, which opens Task details on it.
    */
   | { type: "refused"; line: string; draftId?: string; repo?: true; step?: StepId }
-  /** The Task details pane could not be placed; `line` says so on the chip. */
-  | { type: "pickerFailed"; line: string }
   /** A key or a daemon answer for the step launcher; `draft` is the box's text, which Esc past the first step leaves in place. */
   | { type: "flow"; event: StepEvent; draft?: string }
   /**
@@ -148,8 +117,6 @@ export type LauncherEvent =
   | { type: "ended" };
 
 export type LauncherEffect =
-  /** Create (or, with `draftId`, update) and confirm the draft. */
-  | { type: "file"; task: TaskProposal; words: string; draftId?: string }
   /** Drop a draft the daemon kept for a retry that will not come. Best effort; it expires anyway. */
   | { type: "dropDraft"; draftId: string }
   /** Put the words back in the prompt, after a refusal took them. */
@@ -185,12 +152,6 @@ export function initialState(freshStart: boolean): LauncherState {
 const stay = (state: LauncherState): Step => ({ state, effects: [] });
 
 const dropping = (draftId: string | undefined): LauncherEffect[] => (draftId === undefined ? [] : [{ type: "dropDraft", draftId }]);
-
-/** What a chip and a filing carry over between them: the menu row to go back to and a kept draft. */
-const carried = (from: number | undefined, draftId: string | undefined) => ({
-  ...(from === undefined ? {} : { from }),
-  ...(draftId === undefined ? {} : { draftId }),
-});
 
 export function step(state: LauncherState, event: LauncherEvent): Step {
   switch (event.type) {
@@ -235,63 +196,8 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       return { state: opened, effects: words === "" ? [] : [{ type: "fillPrompt", text: words }] };
     }
 
-    case "edit": {
-      if (state.phase !== "chip") return stay(state);
-      const task = { ...state.task, ...event.change };
-      // After work belongs to the kind: a different kind falls back to that kind's default.
-      if (event.change.kind !== undefined && event.change.kind !== state.task.kind && event.change.afterWork === undefined) task.afterWork = null;
-      // A model belongs to its agent: a different agent starts again from Default. A different kind keeps both.
-      if (event.change.agent !== undefined && event.change.agent !== state.task.agent && event.change.model === undefined) task.model = null;
-      const { modelList: _closed, ...rest } = state;
-      return stay({ ...rest, task, error: undefined });
-    }
-
-    case "focus": {
-      if (state.phase !== "chip" || state.picker) return stay(state);
-      const { focus: _was, modelList: _list, ...rest } = state;
-      return stay(event.target === "prompt" ? rest : { ...rest, focus: event.target });
-    }
-
-    case "modelList": {
-      if (state.phase !== "chip" || state.picker) return stay(state);
-      if (event.action === "close") {
-        const { modelList: _closed, ...rest } = state;
-        return stay(rest);
-      }
-      if (event.action === "open") return stay({ ...state, focus: "model", modelList: event.highlight });
-      if (state.modelList === undefined || event.count <= 0) return stay(state);
-      return stay({ ...state, modelList: (state.modelList + event.delta + event.count) % event.count });
-    }
-
-    case "openPicker": {
-      if (state.phase !== "chip") return stay(state);
-      // Focus leaves the Model list for More: a list left open would keep promising Enter picks from it.
-      const { modelList: _closed, ...rest } = state;
-      return stay({ ...rest, picker: true, focus: "more" });
-    }
-
     case "cancel":
-      if (state.phase === "chip" && state.picker) {
-        const { pickerOn: _on, ...rest } = state;
-        return stay({ ...rest, picker: false });
-      }
-      // Back: a chip picked from the menu returns to it, on its row, with its choices kept.
-      if (state.phase === "chip" && state.from !== undefined) return { state: { phase: "menu", highlight: state.from, kept: state.task, ...(event.draft ? { draft: event.draft } : {}), ...(state.task.skipsLauncherFlag ? { skipsLauncherFlag: true } : {}) }, effects: dropping(state.draftId) };
-      if (state.phase === "chip") return { state: HIDDEN, effects: dropping(state.draftId) };
-      if (state.phase === "menu") return stay(HIDDEN);
-      return stay(state);
-
-    case "submit": {
-      if (state.phase !== "chip" || state.picker) return stay(state);
-      const words = event.words.trim();
-      if (words === "") return stay({ ...state, error: EMPTY_DESCRIPTION_HINT });
-      const file: LauncherEffect = { type: "file", task: state.task, words, ...carried(undefined, state.draftId) };
-      return {
-        state: { phase: "filing", origin: state.origin, task: state.task, words, ...(event.composer === undefined ? {} : { composer: event.composer }), ...carried(state.from, state.draftId) },
-        // The words came from the prompt, which empties now; a refusal puts them back.
-        effects: [{ type: "clearPrompt", text: event.composer ?? words }, file],
-      };
-    }
+      return state.phase === "menu" ? stay(HIDDEN) : stay(state);
 
     case "flow": {
       if (state.phase !== "steps") return stay(state);
@@ -327,14 +233,8 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
         return { state: HIDDEN, effects: [{ type: "clearPrompt", text: state.composer ?? state.words }, { type: "log", text: event.line }, { type: "toast", text: event.line }] };
       }
       if (state.phase !== "filing") return stay(state);
-      // Claude says a tool filing's receipt; a menu chip's stays in the conversation as a line.
-      return {
-        state: HIDDEN,
-        effects: [
-          ...(state.origin === "menu" ? [{ type: "clearPrompt" as const, text: state.composer ?? state.words }, { type: "log" as const, text: event.line }] : []),
-          { type: "toast", text: event.line },
-        ],
-      };
+      // Claude says a tool filing's receipt.
+      return { state: HIDDEN, effects: [{ type: "toast", text: event.line }] };
 
     case "refused": {
       if (state.phase === "running") {
@@ -342,28 +242,11 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
         const at = event.step === undefined ? "prompt" : landingStep(state.flow, event.step);
         return { state: { phase: "steps", flow: { ...state.flow, at, filter: "", error: event.line } }, effects: [{ type: "fillPrompt", text: state.words }] };
       }
-      if (state.phase !== "filing") return stay(state);
-      // Claude tells the person a tool filing's refusal, which the tool answers; a draft kept for a
-      // retry on the chip has no chip to retry from, so it is dropped.
-      if (state.origin === "tool") return { state: HIDDEN, effects: dropping(event.draftId) };
-      // Back to the chip with the sentence. The words came from the prompt, which the submit
-      // emptied, so they go back there.
-      // A refusal about the repository goes straight to it: Task details opens on Repo.
-      return {
-        state: { phase: "chip", origin: "menu", task: state.task, picker: event.repo === true, error: event.line, ...(event.repo === true ? { pickerOn: "repo" as const, focus: "more" as const } : {}), ...carried(state.from, event.draftId) },
-        effects: [{ type: "fillPrompt", text: state.words }],
-      };
-    }
-
-    case "pickerFailed": {
-      if (state.phase !== "chip") return stay(state);
-      const { pickerOn: _on, ...rest } = state;
-      return stay({ ...rest, picker: false, error: event.line });
+      // Claude tells the person a tool filing's refusal, which the tool answers; a kept draft is dropped.
+      return state.phase === "filing" ? { state: HIDDEN, effects: dropping(event.draftId) } : stay(state);
     }
 
     case "ended":
-      if (state.phase === "steps" || state.phase === "running") return stay(HIDDEN);
-      if (state.phase === "chip") return { state: HIDDEN, effects: dropping(state.draftId) };
       return stay(HIDDEN);
   }
 }
@@ -436,52 +319,6 @@ export function pickerBlockedByDraft(text: string): boolean {
 /** One character typed: a letter, a digit, a mark or a space. */
 const PRINTABLE = /^.$/u;
 
-/** What each choice slot offers, so a key can skip a slot with one choice and cycle the others. */
-export type ChipChoices = Record<ChipSlot, SlotView>;
-
-/** The three slots with one choice each, which Tab skips: what a chip holds before the daemon has said. */
-export const NO_CHOICES: ChipChoices = {
-  agent: { slot: "agent", label: "Agent", choices: [], current: null, shown: "", position: null, cycles: false, reason: null },
-  model: { slot: "model", label: "Model", choices: [], current: null, shown: "", position: null, cycles: false, reason: null },
-  afterWork: { slot: "afterWork", label: "After work", choices: [], current: null, shown: "", position: null, cycles: false, reason: null },
-};
-
-/**
- * The edit for choosing `kind` in Task details. It keeps the Agent and Model on show: an untouched
- * Agent would otherwise follow the new kind's own agent once its options load, and Enter would file on
- * one nobody chose. Only an agent the chip offers is pinned; the kind's own (Pi) stays the kind's.
- */
-export function kindEdit(task: TaskProposal, kind: TaskKind, shownAgent: AgentType | null | undefined): Extract<LauncherEvent, { type: "edit" }>["change"] {
-  const keeps = kind !== task.kind && task.agent == null && shownAgent && (LAUNCHER_AGENTS as readonly string[]).includes(shownAgent);
-  return keeps ? { kind, agent: shownAgent, model: task.model ?? null } : { kind };
-}
-
-/** The edit that makes `value` the standing choice of a slot; `shownAgent` is the agent the chip shows now. */
-export function slotEdit(slot: ChipSlot, value: string, shownAgent: AgentType | null = null): LauncherEvent {
-  switch (slot) {
-    case "agent":
-      return { type: "edit", change: { agent: value as AgentType } };
-    case "model":
-      // A model belongs to the agent whose catalog it was picked from: that agent is pinned with it, so a
-      // later kind change cannot move the model onto a different agent than the chip showed.
-      return { type: "edit", change: { model: value === DEFAULT_MODEL_VALUE ? null : value, ...(value !== DEFAULT_MODEL_VALUE && shownAgent ? { agent: shownAgent } : {}) } };
-    case "afterWork":
-      return { type: "edit", change: { afterWork: value } };
-  }
-}
-
-/** The stop Tab goes to from `from` (absent: the prompt): the next slot with a choice, then More, then the prompt. */
-function tabStop(from: ChipFocus | undefined, choices: ChipChoices): ChipFocus | "prompt" {
-  const stops: Array<ChipFocus | "prompt"> = ["prompt", ...cyclableSlots(choices), "more"];
-  const at = stops.indexOf(from ?? "prompt");
-  // A slot that stopped cycling under the focus (the daemon answered meanwhile) goes on from its place in the order.
-  if (at === -1) return stops.find((stop) => stop !== "prompt" && SLOT_ORDER.indexOf(stop as ChipSlot) > SLOT_ORDER.indexOf(from as ChipSlot)) ?? "more";
-  return stops[(at + 1) % stops.length]!;
-}
-
-/** Keys that hand the keyboard back to the prompt and go on into it: a character, or the edits to one. */
-const returnsToPrompt = (key: string): boolean => PRINTABLE.test(key) || key === "backspace" || key === "delete";
-
 /**
  * The step launcher's keys. Up and down move the highlighted row, left and right the Effort level, Enter
  * accepts the step, Tab jumps to the Prompt and Esc goes back one step. On Repo a typed character filters
@@ -514,7 +351,7 @@ function decideStepKey(flow: StepFlow, e: PromptKey): KeyDecision | null {
   return PRINTABLE.test(e.key) ? { event: null, take: true } : null;
 }
 
-export function decideKey(state: LauncherState, e: PromptKey, rows: readonly LauncherMenuRow[], choices: ChipChoices = NO_CHOICES): KeyDecision | null {
+export function decideKey(state: LauncherState, e: PromptKey, rows: readonly LauncherMenuRow[]): KeyDecision | null {
   if (state.phase === "steps") return decideStepKey(state.flow, e);
   const plain = !e.ctrl && !e.meta;
   if (!plain) return null;
@@ -532,58 +369,12 @@ export function decideKey(state: LauncherState, e: PromptKey, rows: readonly Lau
   }
   if (state.phase === "waiting") return PRINTABLE.test(e.key) ? { event: { type: "typed" }, take: false } : null;
   if (state.phase === "filing" || state.phase === "running") return e.key === "return" || e.key === "tab" ? { event: null, take: true } : null;
-  if (state.phase !== "chip") return null;
-  const submit: KeyDecision = { event: { type: "submit", words: "" }, take: true, withPromptText: true };
-  const focus = state.focus;
-  if (focus === undefined) {
-    if (e.key === "tab" && !e.shift) return { event: { type: "focus", target: tabStop(undefined, choices) }, take: true };
-    if (e.key === "escape") return { event: { type: "cancel" }, take: true };
-    if (e.key !== "return" || e.shift || e.action !== "chat:submit") return null;
-    // The chip's Enter takes the box's text before the engine submits it, so no prompt enters and
-    // none is dropped (a dropped prompt reads as an error in the conversation).
-    return submit;
-  }
-  // The keyboard is on a slot: the prompt keeps its text and its cursor, and gets them back on Esc or a keystroke.
-  if (e.key === "escape") return state.modelList !== undefined ? { event: { type: "modelList", action: "close" }, take: true } : { event: { type: "focus", target: "prompt" }, take: true };
-  if (e.key === "tab" && !e.shift) return { event: { type: "focus", target: tabStop(focus, choices) }, take: true };
-  if (focus === "model" && state.modelList !== undefined) {
-    const count = choices.model.choices.length;
-    if (e.key === "up" || e.key === "down") return { event: { type: "modelList", action: "move", delta: e.key === "down" ? 1 : -1, count }, take: true };
-    // Shift+Enter is the prompt's newline: it goes on into the box, as a typed character does, and picks nothing.
-    if (e.key === "return" && e.shift) return { event: { type: "focus", target: "prompt" }, take: false };
-    if (e.key === "return") {
-      const picked = choices.model.choices[state.modelList];
-      return picked ? { event: slotEdit("model", picked.value, choices.agent.current as AgentType | null), take: true } : { event: { type: "modelList", action: "close" }, take: true };
-    }
-    if (returnsToPrompt(e.key)) return { event: { type: "focus", target: "prompt" }, take: false };
-    return { event: null, take: true };
-  }
-  if (focus === "more") {
-    if (e.key === "right" || e.key === "down") return { event: { type: "openPicker" }, take: true };
-  } else {
-    const view = choices[focus];
-    if ((e.key === "left" || e.key === "right") && view.cycles) {
-      const next = cycledValue(view, e.key === "right" ? 1 : -1);
-      return next === null ? { event: null, take: true } : { event: slotEdit(focus, next, choices.agent.current as AgentType | null), take: true };
-    }
-    // Enter or Down on the Model slot opens its list, at the standing choice.
-    if (focus === "model" && view.cycles && (e.key === "return" || e.key === "down") && !e.shift) {
-      const at = Math.max(0, view.choices.findIndex((choice) => choice.value === view.current));
-      return { event: { type: "modelList", action: "open", highlight: at }, take: true };
-    }
-  }
-  // A Model slot with no list to open (its choices are still loading) takes Enter and does nothing: letting
-  // it through would file the task from a slot that promised a list.
-  if (focus === "model" && !choices.model.cycles && e.key === "return" && !e.shift) return { event: null, take: true };
-  if (returnsToPrompt(e.key)) return { event: { type: "focus", target: "prompt" }, take: false };
-  // Enter files the task from any focus: the slot's own keys above are the only ones that take it.
-  if (e.key === "return" && !e.shift && e.action === "chat:submit") return submit;
   return null;
 }
 
 /** Whether a task being shaped or created holds the keys: the step launcher, or the chip's filing. */
 export function chipOwnsKeys(state: LauncherState): boolean {
-  return state.phase === "chip" || state.phase === "filing" || state.phase === "steps" || state.phase === "running";
+  return state.phase === "filing" || state.phase === "steps" || state.phase === "running";
 }
 
 /** What `openPickerPane` does around the engine's pane, so the order is tested without the engine. */

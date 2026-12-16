@@ -195,7 +195,7 @@
             </div>
 
             <!-- Unified Screen-Zone Preview Map -->
-            <div class="screen-map" role="img" aria-label="Preview map: Send countdown and Errors at Top center floating; Recipient picker at Bottom right inside window above Live transcript.">
+            <div class="screen-map" role="img" aria-label="Preview map: Send countdown and Errors at Top center floating; Recipient picker anchored at Bottom right inside window with Live transcript lifted above it.">
               <div class="sm-menubar">
                 <span>macOS Menu Bar</span>
                 <span class="sm-tray-zone">Tray popover · empty</span>
@@ -307,7 +307,7 @@
 
             <div class="map-notes">
               <div class="map-note is-info">
-                <strong>Stacking &amp; away rules:</strong> Top center stacks active countdowns above compact errors. Bottom right keeps the recipient picker anchored to the corner while Live transcript lifts above it; when Mission Control is unfocused, a desktop notification (or spoken prompt) alerts you without stealing focus.
+                <strong>Stacking &amp; away rules:</strong> Top center stacks active countdowns above compact errors. Bottom right keeps the recipient picker anchored to the corner while Live transcript lifts above it; when Mission Control is unfocused, a silent desktop notification alerts you without stealing focus (and existing Ask-aloud speech still plays when enabled).
               </div>
               <div class="map-note">
                 <strong>Browser fallback:</strong> Without desktop floating windows, Top center renders inside the window below the top bar and Tray popover falls back to Top right.
@@ -358,6 +358,11 @@
                 <div class="sim-pill is-sent">
                   <span style="color:var(--idle); font-weight:700;">✓</span>
                   <span class="sim-pill-text">Sent to <strong style="color:#7ae5b8;">Luna</strong></span>
+                  <span style="font-size:10px; color:var(--dim);">Click to dismiss</span>
+                </div>
+                <div class="sim-pill is-err">
+                  <span style="width:7px; height:7px; border-radius:50%; background:var(--danger); flex:none;" aria-hidden="true"></span>
+                  <span class="sim-pill-text">Not sent. No recipients are running.</span>
                   <span style="font-size:10px; color:var(--dim);">Click to dismiss</span>
                 </div>
               </div>

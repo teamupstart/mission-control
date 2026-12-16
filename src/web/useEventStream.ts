@@ -216,6 +216,7 @@ export interface MissionState {
   featureFlags: FeatureFlagsConfig;
   whatsNew: WhatsNewCard[];
   removeWhatsNewCard: (id: string) => void;
+  removeWhatsNewCards: (ids: readonly string[]) => void;
   /** Observe each confirmed config before React can batch successive stream updates. */
   subscribeFeatureFlags: (listener: (config: FeatureFlagsConfig) => void) => () => void;
   /**
@@ -384,6 +385,17 @@ export function useEventStream(): MissionState {
     if (seenWhatsNew.current.has(id)) return;
     seenWhatsNew.current.add(id);
     setWhatsNew(cards => cards.filter(card => card.id !== id));
+  }, []);
+  const removeWhatsNewCards = useCallback((ids: readonly string[]) => {
+    const added = new Set<string>();
+    for (const id of ids) {
+      if (!seenWhatsNew.current.has(id)) {
+        seenWhatsNew.current.add(id);
+        added.add(id);
+      }
+    }
+    if (!added.size) return;
+    setWhatsNew(cards => cards.filter(card => !added.has(card.id)));
   }, []);
   const [featureFlags, setFeatureFlags] = useState<FeatureFlagsConfig>(FEATURE_FLAGS_DEFAULTS);
   const featureFlagsListeners = useRef(new Set<(config: FeatureFlagsConfig) => void>());
@@ -1259,6 +1271,7 @@ export function useEventStream(): MissionState {
     featureFlags,
     whatsNew,
     removeWhatsNewCard,
+    removeWhatsNewCards,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,

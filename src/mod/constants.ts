@@ -36,10 +36,6 @@ export const MOD_VERSION: string = typeof __MOD_VERSION__ === "string" ? __MOD_V
 /** The command the mod registers (spec 7.11). */
 export const DISPATCH_COMMAND = "mission-dispatch";
 
-/** The tool the mod registers (spec 7.20). Claude Code names a plugin's tool `mcp__{plugin}__{tool}`. */
-export const DISPATCH_TOOL = "start_dispatch";
-export const DISPATCH_TOOL_ID = `mcp__${MOD_NAME}__${DISPATCH_TOOL}`;
-
 /**
  * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. It is on
  * because its merge gate (spike S10 or S11) is met. The dated spike results, with their Commonroom

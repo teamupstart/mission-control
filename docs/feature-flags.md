@@ -226,7 +226,7 @@ has an expandable `mctl setup` sub-menu that checks and fixes the install; see
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
 transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
 `GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher`, `modv2-keys` and `task-proposal-card` previews are
-retired (the last drew the retired `start_dispatch` call as a sentence): each id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
+retired: each id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ignored and dropped on the
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.

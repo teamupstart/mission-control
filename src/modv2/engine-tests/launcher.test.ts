@@ -36,15 +36,6 @@ const INBOX = {
   dashboardOnly: 0,
   foreman: { enabled: true, running: true },
 };
-const DRAFT = {
-  draftId: "d1", repoRoot: "/work/mission-control", kind: "bugfix", kindLabel: "bugfix", afterWork: "Bug Fix Review",
-  afterWorkApplies: true, words: "", context: null, needs: [], brief: "", text: "",
-};
-const OPTIONS = {
-  questions: [{ id: "after-work", header: "After work", question: "What runs after the work?", options: [{ value: "wf-bug", label: "Bug Fix Review", description: "Default for bugfix" }, { value: "none", label: "None" }] }],
-  agents: [{ value: "claude", label: "Claude Code", defaultModel: "Opus 5.5" }, { value: "codex", label: "Codex", defaultModel: "GPT-6.2 Sol" }],
-};
-
 /**
  * What the step launcher's routes answer. `CHOICES` and `REPOS` leave a choice at every step; `solo()` leaves
  * one at each, so the launcher skips to the Prompt. `run` is the answer to `POST /dispatch/run`.
@@ -81,8 +72,6 @@ type Gate = ReturnType<typeof gate>;
 const registrationRefusal: { current: { status: number; body: unknown } | null } = { current: null };
 /** What the daemon answers to `GET /dispatch/workers/{id}/launch-context`, and the paths it was asked for. */
 const workerRead: { current: { status: number; body: unknown } | null; paths: string[] } = { current: null, paths: [] };
-/** When set, the daemon answers every options request with this instead of `OPTIONS`. */
-const optionsOverride: { current: unknown } = { current: null };
 /** The person's keybindings file, as the mod reads it for the chip's chord hint. */
 const KEYBINDINGS = JSON.stringify({ bindings: [{ context: "Chat", bindings: { "ctrl+x a": "command:mission-key-agent", "ctrl+x m": "command:mission-key-model", "ctrl+x w": "command:mission-key-after-work" } }] });
 
@@ -90,7 +79,7 @@ const KEYBINDINGS = JSON.stringify({ bindings: [{ context: "Chat", bindings: { "
  * The engine beneath the mod; `posts` records every POST body by path, `toasts` every toast, `logs`
  * every transcript line. `holds` keeps the daemon's answer to a path until the test releases it.
  */
-function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0, holds: Record<string, Gate> = {}, confirm: unknown = { choice: "start", taskId: "t1", started: true }) {
+function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0, holds: Record<string, Gate> = {}) {
   Object.assign(answers, { choices: CHOICES, repos: REPOS, run: { status: 200, body: RUN_OK }, trust: { status: 200, body: TRUST_OK }, status: { status: 200, body: RUNNING } });
   const clock = mock.clock(on);
   mock.store(on);
@@ -139,10 +128,6 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
     if (path === "/dispatch/launcher/trust") return { value: { status: answers.trust.status, ok: answers.trust.status === 200, headers: {}, text: JSON.stringify(answers.trust.body) } };
     if (path.startsWith("/dispatch/runs/")) return { value: { status: answers.status.status, ok: answers.status.status === 200, headers: {}, text: JSON.stringify(answers.status.body) } };
     if (path === "/dispatch/run") return { value: { status: answers.run.status, ok: answers.run.status === 200, headers: {}, text: JSON.stringify(answers.run.body) } };
-    const refused = confirm === "refused" && path === "/dispatch/drafts/d1/confirm";
-    if (refused) return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: "unknown repository nope" }) } };
-    // A refusal that is not about the repository, so the chip stays as it is and the words come back to the box.
-    if (confirm === "busy" && path === "/dispatch/drafts/d1/confirm") return { value: { status: 409, ok: false, headers: {}, text: JSON.stringify({ error: "Mission Control is busy" }) } };
     if (registrationRefusal.current && path.startsWith("/dispatch/sessions")) {
       return { value: { status: registrationRefusal.current.status, ok: false, headers: {}, text: JSON.stringify(registrationRefusal.current.body) } };
     }
@@ -153,9 +138,6 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
     }
     const body = path.startsWith("/dispatch/sessions") ? registration
       : path.startsWith("/dispatch/inbox") ? INBOX
-      : path.startsWith("/dispatch/dispatch-options") ? (optionsOverride.current ?? OPTIONS)
-      : path === "/dispatch/drafts/d1/confirm" ? confirm
-      : path === "/dispatch/drafts" ? DRAFT
       : { residents: [] };
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } };
   });
@@ -291,7 +273,7 @@ test("a filing empties the prompt at once and shows one progress line until the 
   // The daemon has not answered, and the box is already empty: one line says what is under way.
   expect(prompt.text).toBe("");
   expect(await ui.find({ type: "Text", text: /Starting Fix a bug in mission-control…/ })).toBeDefined();
-  expect(await ui.find({ key: "chip:working" })).toBeDefined();
+  expect(await ui.find({ key: "launcher:working" })).toBeDefined();
   expect(await ui.find({ type: "Text", text: /⏎/ })).toBeUndefined();
   expect(await ui.find({ type: "Text", text: /dropped/ })).toBeUndefined();
   expect(receipts(seen.toasts)).toEqual([]);
@@ -301,7 +283,7 @@ test("a filing empties the prompt at once and shows one progress line until the 
   await clock.settle();
   expect(receipts(seen.logs)).toEqual(["Started: Fix flaky retry test"]);
   expect(seen.toasts).toContain("Started: Fix flaky retry test");
-  expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
+  expect(await ui.find({ key: "launcher:progress" })).toBeUndefined();
   expect(prompt.text).toBe("");
   await ui.unmount();
 });
@@ -336,7 +318,7 @@ test("a refusal shows the daemon's sentence on the launcher and puts the prompt 
   await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
   expect(await ui.find({ type: "Text", text: new RegExp(sentence.replace(/[.]/g, "\\.")) })).toBeDefined();
-  expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
+  expect(await ui.find({ key: "launcher:progress" })).toBeUndefined();
   // The launcher is back on Repo, the step the refusal concerns, and the words are in the box.
   expect(await ui.find({ type: "Text", text: /^  Repo$/ })).toBeDefined();
   expect(prompt.text).toBe("the retry test flakes on CI");

@@ -7,6 +7,7 @@ import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./reposito
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
+import { inspectorProgress } from "./local-inspector-recovery.ts";
 import { assertInspectorDispatch } from "./local-inspector-ledger.ts";
 import type { EvidenceRef, PersonaVerdict, WorkflowJudgeRepairPolicy, WorkflowRetentionMode, WorkflowRunEndedReason } from "@shared/workflow.ts";
 import { WORKFLOW_RUN_ENDED_REASONS } from "@shared/workflow.ts";
@@ -6444,6 +6445,8 @@ export class WorkflowStore {
             triggerKey: String(row.latest_trigger_key),
             continuationNodeAttemptId: typeof row.latest_continuation_node_attempt_id === "string" ? row.latest_continuation_node_attempt_id : null,
           } : null,
+          inspectorNeedsSnapshot: attempts.some(a => a.state === "error" && a.output !== null &&
+            typeof a.output === "object" && !Array.isArray(a.output) && a.output.inspectorCondition === "snapshot"),
           credentialRepairRequired: this.blockedOnProviderAuthentication(run, latestAttempts),
           attempts,
           gate: gateState,
@@ -11302,7 +11305,9 @@ export class WorkflowStore {
       `UPDATE workflow_node_attempts AS a
           SET check_run_slot = NULL
         WHERE a.id = ? AND a.state = 'running' AND a.check_run_slot = ?
-          AND NOT (a.check_run_slot = 'inspector' AND ${inspectorReviewReturned})`,
+          AND NOT (a.check_run_slot = 'inspector' AND (${inspectorReviewReturned} OR EXISTS (
+            SELECT 1 FROM workflow_inspector_recovery p JOIN workflow_inspector_operations o USING(attempt_id)
+              WHERE p.attempt_id=a.id AND o.state='running')))`,
     ).run(attemptId, slot).changes === 1;
   }
 
@@ -11483,6 +11488,36 @@ export class WorkflowStore {
     return attempts.map((attempt) => {
       const commandArtifacts = byAttempt.get(attempt.id);
       return commandArtifacts ? { ...attempt, commandArtifacts } : attempt;
+    });
+  }
+
+  hasInspectorReservation(id: string) {
+    return !!this.db.prepare("SELECT 1 FROM workflow_node_attempts WHERE id=? AND check_run_slot='inspector'").get(id);
+  }
+
+  dueInspectorAttempts(now: number) {
+    return this.db.prepare(`SELECT a.id FROM workflow_inspector_recovery p
+      JOIN workflow_node_attempts a ON a.id=p.attempt_id
+      JOIN workflow_submissions s ON s.id=a.submission_id AND s.status='running'
+      JOIN workflow_runs r ON r.id=s.run_id AND r.status='running'
+      WHERE a.state='running' OR (a.state='retry_wait' AND a.retry_at<=?)`)
+      .all(now).map(row => String(row.id));
+  }
+
+  // Keep the LEFT JOIN. Planning can be interrupted before a recovery row
+  // exists. Only an interruption can resume immediately without a recorded
+  // delay. A crash after the ledger commit must still honor its wake.
+  waitForInspector(id: string, now: number, source: "persisted" | "interruption") {
+    return this.transact(db => {
+      const row = db.prepare(`SELECT p.wake FROM workflow_node_attempts a
+        JOIN workflow_submissions s ON s.id=a.submission_id JOIN workflow_runs r ON r.id=s.run_id
+        LEFT JOIN workflow_inspector_recovery p ON p.attempt_id=a.id
+        WHERE a.id=? AND a.state='running' AND s.status='running' AND r.status='running'`).get(id);
+      if (!row) return "inactive";
+      const retryAt = row.wake === null && source === "interruption" ? now : row.wake;
+      if (typeof retryAt !== "number" || !Number.isSafeInteger(retryAt)) return "missing_wake";
+      this.finishAttempt(id, { state: "retry_wait", retryAt }, now);
+      return "waiting";
     });
   }
 
@@ -11692,6 +11727,13 @@ export class WorkflowStore {
       }
       const errored = [...latestByNode.values()].filter((attempt) => attempt.state === "error");
       for (const attempt of errored) {
+        const inspector = this.db.prepare(`SELECT o.state FROM workflow_inspector_recovery r
+          JOIN workflow_inspector_operations o USING(attempt_id) WHERE r.attempt_id=?`).get(attempt.id);
+        if (inspector) {
+          if (inspector.state === "incomplete") throw new Error("Local Inspector requires a fresh submission");
+          this.finishAttempt(attempt.id, { state: "queued" }, now);
+          continue;
+        }
         this.insertAttempt({
           id: attempt.nodeId === latest.nodeId ? attemptId : randomUUID(),
           submissionId,
@@ -14405,6 +14447,9 @@ export class WorkflowStore {
       };
     }
     return {
+      inspectorProgress: submissions.some(({ evidence }) => evidence && typeof evidence === "object"
+        && !Array.isArray(evidence) && evidence.localInspectorPolicy === "automatic-v1")
+        ? inspectorProgress(this.db, id) : undefined,
       ...(repositoryReview ? { repositoryReview } : {}),
       summary,
       binding,

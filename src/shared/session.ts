@@ -3,11 +3,17 @@
 // never disagree about who "needs you". Keep this in sync conceptually with the
 // card's `stateDisplay` in src/web/lib/format.ts (same attention precedence).
 
-import type { PaneDialog, Session, Task } from "./types.ts";
+import type { PaneDialog, Session, Task, WorkCycleSummary } from "./types.ts";
 import { byBacklogRank } from "./task.ts";
 import { canInterrupt, capabilitiesFor } from "./harness-capabilities.ts";
 import { canWriteTo, innermostPane } from "./pane.ts";
 import { WAITING_ON_ANSWER_REASON, heldBySnoozedPlan, waitingOnOpenQuestion } from "./async-input.ts";
+
+/** Completion advances the generation. A new start keeps the previous
+ * completion visible even if the session never appeared idle. */
+export function lastCompletedWorkGeneration(cycle: WorkCycleSummary): number | null {
+  return cycle.completedAt === null ? null : cycle.generation - 1;
+}
 
 /** The checkout inspected by Files and Diff, with a mixed-version fallback to process cwd. */
 export function sessionWorkspaceRoot(

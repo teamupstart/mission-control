@@ -3,9 +3,9 @@ import { MODEL_CATALOG } from "./model.ts";
 import type { AgentType } from "./types.ts";
 
 /**
- * What the launcher's task chip lets the person pick for the agent and the model, and the one rule
- * that checks a named choice. The chip (modv2), Claude's `start_dispatch` tool and the daemon's draft
- * routes all read this module, so a choice that is valid in one is valid in the others. Browser safe.
+ * What the launcher lets the person pick for the agent and the model, and the one rule
+ * that checks a named choice. The step launcher (modv2) and the daemon's draft routes
+ * read this module, so a choice that is valid in one is valid in the other. Browser safe.
  */
 
 /** The agents the chip offers. Pi and Gemini stay on the dashboard. */

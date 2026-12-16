@@ -9,7 +9,8 @@ import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
 import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
 import { injectionFingerprint } from "../../injections.ts";
 import { transcriptSnapshot } from "../../transcript-boundary.ts";
-import { OPERATOR_INPUT_TOOLS } from "../../ask-channel-prompt.ts";
+import { OPERATOR_INPUT_TOOLS, operatorInputGuidance } from "../../ask-channel-prompt.ts";
+import { appendBeforeRequestLine } from "@shared/voice-direct-answers.ts";
 import { AGY_UPDATE_COMMAND } from "../../agy/version.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import { AppServerClient, AppServerError, AppServerRequestTimeoutError } from "../codex/app-server/client.ts";
@@ -2093,13 +2094,17 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
           throw new Error(`agy's private configuration could not be written, so this session's skill folder cannot reach it: ${why}`, { cause: err });
         }
       }
-      // Standing instructions ride agy's system-prompt append on every session this launch opens
-      // (spike answer 17), so they are never composed into turn one as well.
+      // Shared Mission Control operator-input guidance (when the Mission MCP server is attached)
+      // and standing instructions ride agy's system-prompt append whenever agy advertises append
+      // support (spike answer 17); when append is unavailable, turn one falls back to carrying
+      // them ahead of any trailing request line.
       const standing = opts.standingInstructions.trim();
+      const missionGuidance = opts.mcp ? operatorInputGuidance() : "";
+      const systemPromptAppend = [missionGuidance, standing].filter(Boolean).join("\n\n");
       const launch = prepareGeminiAcpLaunch({
         mcp: opts.mcp,
         extraDirs: opts.extraDirs,
-        standingInstructions: standing,
+        standingInstructions: systemPromptAppend,
         permissionMode: opts.permissionMode,
         geminiDir,
       });
@@ -2193,7 +2198,7 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         imagesAccepted: first.init.agentCapabilities?.promptCapabilities?.image === true,
         mcpServers: [],
         launch,
-        standingInstructions: standing,
+        standingInstructions: systemPromptAppend,
         missionServer,
         autoAllowTools: new Set([...OPERATOR_INPUT_TOOLS, ...(opts.preapprovedMissionTools ?? [])]),
         capabilities: sessionCapabilities(first.init),
@@ -2213,7 +2218,10 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         // sends no intent - the conversation already holds it, and the standing instructions
         // ride the resume's system-prompt append. Only when the append is unavailable is the
         // caller's prose sent: turn one with the block composed in, or the block alone on a resume.
-        const turnOne = standingMechanism === "prompt-prefix" ? opts.standingInstructionsPrompt : opts.prompt;
+        const baseTurnOne = standingMechanism === "prompt-prefix" ? opts.standingInstructionsPrompt : opts.prompt;
+        const turnOne = !appends && missionGuidance && baseTurnOne
+          ? appendBeforeRequestLine(baseTurnOne, missionGuidance)
+          : baseTurnOne;
         if (turnOne) await session.seed(turnOne);
       } catch (err) {
         // Nothing above is durable yet - no row, no card - so the subprocess is all there is.

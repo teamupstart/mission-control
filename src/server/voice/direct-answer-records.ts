@@ -108,6 +108,20 @@ export function workStartHandoffReady(session: Session, identity: string, reques
   return workStartCurrent(requestId) && progress;
 }
 
+/** A live update must still own its native input. An older work receipt alone
+ * is insufficient, even within the same work episode. */
+export function liveWorkRequest(session: Session, identity: string, requestId: string, granted: boolean) {
+  const cycle = session.workCycle;
+  if (!cycle?.active || !session.stateConfirmed || session.state !== "working") return false;
+  const row = openDb().prepare(`SELECT answer_policy, delivered_at FROM operator_request_deliveries
+    WHERE request_id = ? AND session_id = ? AND caller_identity = ? AND staged_at IS NULL
+      AND work_started_at IS NOT NULL AND request_record_id IS NOT NULL AND work_turn_ended_at IS NULL AND ${pendingDelivery}`)
+    .get(requestId, session.id, identity) as { answer_policy: string | null; delivered_at: number } | undefined;
+  if (!row || (row.answer_policy === "conversation" ? !granted :
+    cycle.completedAt !== null && row.delivered_at <= cycle.completedAt)) return false;
+  return workStartHandoffReady(session, identity, requestId);
+}
+
 interface Delivery {
   answer_policy: DirectAnswerPolicy | null;
   request_id: string; session_id: string; caller_identity: string; receipt: string | null; staged_at: number | null;
@@ -121,13 +135,16 @@ const deliveryFields = `answer_policy, request_id, session_id, caller_identity, 
 
 /** Select final-writing instructions from the grant persisted for this delivery. */
 export function stageWrittenReply(sessionId: string, identity: string, input: SpokenReplyInput, transcript?: SessionMessages | null,
-  threadId?: string | null, conversation?: Pick<VoiceConversationCoordinator, "hasGrant" | "requestCorrection">): SpokenReplyOutcome |
+  threadId?: string | null, conversation?: Pick<VoiceConversationCoordinator, "requestCorrection" | "replyEligibility">): SpokenReplyOutcome |
   { needsSummary: true; receipt?: never } | { pending: true; receipt?: never } | { needsWrittenAnswer: true; receipt?: never } | null {
   if (!input.final) return null;
   const d = openDb();
   const delivery = d.prepare(`SELECT ${deliveryFields} FROM operator_request_deliveries WHERE request_id = ?
     AND session_id = ? AND caller_identity = ? AND ${pendingDelivery}`).get(input.requestId, sessionId, identity) as unknown as Delivery | undefined;
   if (!delivery || (input.afterAdditionalInput && delivery.staged_at === null)) return null;
+  const eligibility = delivery.answer_policy === "conversation" ? conversation?.replyEligibility(sessionId, input.requestId) : undefined;
+  if (eligibility?.status === "pending") return { pending: true };
+  if (eligibility?.status === "unconfirmed") return null;
   // The MCP call can arrive before the periodic transcript reader sees the delivered prompt.
   const progress = !delivery.receipt && transcript && scanDelivery(delivery, transcript, threadId);
   // Reading a steer can authorize its start. Its written reply still needs independent evidence.
@@ -135,7 +152,7 @@ export function stageWrittenReply(sessionId: string, identity: string, input: Sp
   if (native === "more" || (input.afterAdditionalInput && native)) return { pending: true };
   // Bind the proposed prose while this is still the turn's only input. A later accepted
   // steer can precede the model's next read, so a plain-final grant must survive that race.
-  const inCall = delivery.answer_policy === "conversation" && conversation?.hasGrant(sessionId, input.requestId);
+  const inCall = eligibility?.status === "eligible";
   const needsProposal = inCall || (native === "single-input" && Object.values(spokenFinalEligibility(delivery.answer_policy, input.kind)).some(Boolean));
   const digest = input.writtenAnswer?.trim() ? hashProse(input.writtenAnswer.trim()) : null;
   if (needsProposal && !digest && !delivery.proposed_final_hash) return { needsWrittenAnswer: true };

@@ -564,8 +564,11 @@ export class VoiceRouter {
   notSent(detail: string, entry: { id?: string; time?: number; text?: string } = {}): void {
     const id = entry.id ?? randomUUID();
     const text = entry.text ?? "";
-    this.heard.record({ id, time: entry.time ?? Date.now(), text, outcome: "failed", matchedName: null,
-      rule: "not-sent", pauseMs: null, detail });
+    const heard: HeardEntry = { id, time: entry.time ?? Date.now(), text, outcome: "failed", matchedName: null,
+      rule: "not-sent", pauseMs: null, detail };
+    this.heard.record(heard);
+    // Words kept from a hold that was not sent are a message nobody received: "send that to Luna" sends them.
+    if (text) this.setMessage(heard, [messagePart(text, null, "failed")]);
     this.publishNotSent(id, detail, text);
   }
 
@@ -700,7 +703,7 @@ export class VoiceRouter {
     const entry: HeardEntry = { id: utterance.id, time: utterance.capturedAt, text: utterance.text, outcome: "queued",
       matchedName: target?.name ?? null, rule: "conversation", pauseMs: null, detail: "Conversation" };
     this.rememberUtterance(utterance.id);
-    this.heard.record(entry, "push-to-talk");
+    this.heard.record(entry, this.state().mode === "listening" ? "always-on" : "push-to-talk");
     const delivery: CardDelivery = { card, entry: new WeakRef(entry), results: [{ outcome: "queued" }], ready: true, routingDetail: "" };
     this.outbox.set(turnId, { delivery, index: 0 });
   }

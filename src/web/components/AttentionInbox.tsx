@@ -453,6 +453,7 @@ export function AttentionInbox({
       role="dialog"
       ariaLabel="Attention inbox"
       ariaModal
+      showVoiceTranscript
     >
       <header className="modal-head">
         <div>
@@ -925,7 +926,7 @@ function InboxItem({
             }
           />
           {dialog ? (
-            <PaneDialogPrompt sessionId={item.session.id} dialog={dialog} note={item.session.note} />
+            <PaneDialogPrompt inInbox sessionId={item.session.id} dialog={dialog} note={item.session.note} />
           ) : (
             <p className="inbox-line">
               {item.prompt ? `Parked on: ${item.prompt}` : "Parked on a menu in its terminal."}

@@ -1,3 +1,5 @@
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isGoalAmendmentReview } from "@shared/goal.ts";
 import { createHash } from "node:crypto";
 import { managedPlanPreview, PLAN_APPROVAL_DECISION, PLAN_APPROVAL_OPTION } from "@shared/managed-plans.ts";
@@ -5,6 +7,7 @@ import type { HomeDispatchDecisionForm, HomeDispatchInboxItem } from "@shared/ho
 import { isActiveTask } from "@shared/task-status.ts";
 import type { PlanDecision, ReviewItem, Task } from "@shared/types.ts";
 import { isStoredIntentCard, openDb } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // Owner: P4. What a pending review looks like to a home session (spec 7.7), and the revision hash
@@ -57,7 +60,11 @@ export type ReviewShape =
  * dashboard`).
  */
 export function reviewShapeOf(review: ReviewItem): ReviewShape {
-  const decisions = review.decisions ?? [];
+  const decisions = restoreRequestInputText(
+    review.kind,
+    review.decisions ?? null,
+    featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
+  ) ?? [];
   if (review.kind === "diff") return { type: "diff" };
   if (review.kind === "plan") return { type: "plan-review" };
   if (review.kind === "plan-decisions") {
@@ -92,7 +99,11 @@ export const DECISION_FORM_BODY_LIMIT = 60_000;
  * shown (title, body and decisions), so a form revised or edited since it was read is refused.
  */
 export function decisionFormOf(review: ReviewItem): HomeDispatchDecisionForm | null {
-  const decisions = review.decisions ?? [];
+  const decisions = restoreRequestInputText(
+    review.kind,
+    review.decisions ?? null,
+    featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
+  ) ?? [];
   if (review.kind !== "plan-decisions" || decisions.length < 2) return null;
   if (decisions.some((d) => d.multiSelect || d.id === PLAN_APPROVAL_DECISION)) return null;
   // Two decisions with one id could not be told apart in an answer, so one reply would settle both.

@@ -1,4 +1,4 @@
-import { DIRECT_ANSWER_FALLBACK, longAnswerLevel, spokenAnswerLine } from "@shared/voice-direct-answers.ts";
+import { type SpokenWorkUpdate, DIRECT_ANSWER_FALLBACK, longAnswerLevel, spokenAnswerLine } from "@shared/voice-direct-answers.ts";
 import type { HeldLineKind } from "@shared/voice-call-holds.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -11,7 +11,7 @@ import type { VoiceConversationCoordinator } from "./conversation.ts";
 import { conversationBlock } from "./conversation-answer.ts";
 import { getVoiceConfig } from "./config.ts";
 import { answerLengthEnabled, spokenFinalEligibility } from "./direct-answer-policy.ts";
-import { recordWorkStart, takeWrittenAnswer, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
+import { liveWorkRequest, recordWorkStart, takeWrittenAnswer, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
 import type { AnnouncementJob } from "./speech.ts";
 import { speakerStore } from "./speakers.ts";
 import { voiceStateStore } from "./state.ts";
@@ -51,12 +51,47 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
 }
 
 export function admitWorkStart(registry: Registry, sessionId: string, identity: string, requestId: string): boolean | "pending" {
+  const call = voiceStateStore.conversation;
+  const eligibility = call?.replyEligibility(sessionId, requestId);
+  if (eligibility?.status === "pending") return "pending";
+  if (eligibility?.status === "unconfirmed") return false;
   const session = registry.getSession(sessionId);
   const receipt = session && recordWorkStart(session, identity, requestId);
   if (receipt === "pending") return "pending";
-  if (receipt && receipt !== "duplicate" && !receipt.conversation) enqueue(registry, sessionId, requestId, receipt, Date.now(), "start", "update",
+  const cycle = session?.workCycle;
+  if (receipt && receipt !== "duplicate" && cycle?.active && call?.current?.sessionId === sessionId &&
+    (!receipt.conversation || (eligibility?.status === "eligible" && eligibility.generation === cycle.generation))) {
+    call.work.start(cycle.generation, () => {
+      if (receipt.conversation) {
+        const liveGrant = call.replyEligibility(sessionId, requestId);
+        if (liveGrant?.status === "pending") return "pending";
+        if (liveGrant?.status !== "eligible" || liveGrant.generation !== cycle.generation) return false;
+      }
+      const live = registry.getSession(sessionId);
+      return !!live && workStartHandoffReady(live, identity, requestId);
+    });
+  } else if (receipt && receipt !== "duplicate" && !receipt.conversation) enqueue(registry, sessionId, requestId, receipt, Date.now(), "start", "update",
     settings => settings.workStarted ? "I’m on it." : null);
   return !!receipt;
+}
+
+/** Shared by every authenticated harness. Only a live call can consume a milestone. */
+export function admitWorkUpdate(registry: Registry, sessionId: string, identity: string, requestId: string,
+  update: SpokenWorkUpdate) {
+  const call = voiceStateStore.conversation;
+  const target = call?.current;
+  if (!call || !target || target.sessionId !== sessionId || target.identity !== identity) return false;
+  const cycle = registry.getSession(sessionId)?.workCycle;
+  const ready = () => {
+    const eligibility = call.replyEligibility(sessionId, requestId);
+    if (eligibility?.status === "pending") return "pending";
+    if (eligibility?.status === "unconfirmed" || !cycle?.active) return false;
+    const session = registry.getSession(sessionId);
+    return call.current === target && !!session && session.workCycle?.generation === cycle.generation &&
+      liveWorkRequest(session, identity, requestId, eligibility?.status === "eligible" && eligibility.generation === cycle.generation);
+  };
+  const result = ready();
+  return result === true && cycle ? call.work.progress(cycle.generation, update, ready) : result;
 }
 
 /** How the Replies owner learns of a confirmed final. Absent, nothing is filed and lines are unchanged. */

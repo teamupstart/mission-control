@@ -134,7 +134,14 @@ export type VoiceSplitChoice = (typeof VOICE_SPLIT_CHOICES)[number];
  *   (`mention`). The target `first` is fixed and is not a choice.
  * - `option`: a loosely worded answer to a card; which of its options it chooses (Phase 13).
  */
+export const VOICE_ENDPOINT_CHOICES = ["complete", "continue"] as const;
+export const VoiceEndpointSchema = z.strictObject({
+  generation: z.uuid(), onsetUs: z.int().positive(), lastVoiceUs: z.int().positive(),
+  text: z.string().trim().min(1).max(240),
+});
+
 export type VoiceQuestion =
+  | { kind: "endpoint"; text: string }
   | { kind: "who"; text: string; candidates: readonly VoiceChoice[] }
   | { kind: "split"; text: string; first: VoiceChoice; second: VoiceChoice; nameOffset?: number }
   | { kind: "option"; text: string; prompt: string; options: readonly VoiceChoice[] };
@@ -142,6 +149,7 @@ export type VoiceQuestion =
 /** The ids a question may be answered with. Anything else is not an answer. */
 export function voiceQuestionChoices(question: VoiceQuestion): readonly string[] {
   switch (question.kind) {
+    case "endpoint": return VOICE_ENDPOINT_CHOICES;
     case "who": return question.candidates.map((candidate) => candidate.id);
     case "split": return VOICE_SPLIT_CHOICES;
     case "option": return question.options.map((option) => option.id);

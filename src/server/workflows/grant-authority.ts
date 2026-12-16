@@ -1,6 +1,7 @@
 import type { PlanDecisionAnswer, ReviewActor, ReviewItem } from "@shared/types.ts";
 import type { WorkflowRunDetail } from "@shared/workflow.ts";
-import { requestInputReview } from "@shared/request-input.ts";
+import { inputReviewFullBody, requestInputReview } from "@shared/request-input.ts";
+import { inputReviewBody } from "@shared/decision-asks.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
 import { recoveryChoicesFor, recoveryKeysIn, sessionActionRedeliveryOffered } from "@shared/workflow-recovery-moves.ts";
 
@@ -41,8 +42,11 @@ function isTheOffersQuestion(review: ReviewItem, ask: { question: string; contex
   options: Array<{ label: string; detail: string; recommended?: boolean }> }): boolean {
   const expected = requestInputReview(ask);
   const shown = review.decisions?.[0]?.options ?? [];
-  return review.title === expected.title && review.body === expected.body
-    && review.decisions?.length === 1 && shown.length === ask.options.length
+  return review.title === expected.title
+    && review.decisions?.length === 1
+    && review.decisions[0]?.question === ask.question
+    && inputReviewFullBody(review) === inputReviewBody(ask.question, ask.context)
+    && shown.length === ask.options.length
     && ask.options.every((option, index) => shown[index]?.label === option.label
       && (shown[index]?.detail ?? "") === option.detail
       && Boolean(shown[index]?.recommended) === Boolean(option.recommended));

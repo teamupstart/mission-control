@@ -4,7 +4,6 @@ import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VO
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
-import { TASK_PROPOSAL_CARD_FLAG } from "./task-proposal-card.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
@@ -24,6 +23,7 @@ export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
  * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
  */
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 
@@ -98,6 +98,11 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
  */
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+/**
+ * Preview flag for direct multiline free-form answers on every request_input and plan decision,
+ * plus the stacked free-text-only request_input composer.
+ */
+export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
@@ -151,6 +156,22 @@ export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 
 export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
 
+/**
+ * The one owner of the backlog-delete source-close preview flag's id. While it is on,
+ * deleting a backlog task linked to a task source offers an optional choice to close or
+ * resolve the upstream item with an optional reason. Off, backlog deletion stays local-only
+ * and the close-on-delete endpoints answer 404. See
+ * `docs/dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task`.
+ */
+export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
+
+/**
+ * The one owner of the Display settings hub preview's id. While on, Settings > Display opens
+ * on the six-card overview hub and drills into focused sub-panels with a sibling tablist. Off,
+ * Display keeps the stacked single-page layout with all saved preferences unchanged.
+ */
+export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
@@ -191,6 +212,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: INBOX_DIRECT_ANSWERS_FLAG_ID,
+    label: "Direct decision answers",
+    description: "Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "decisions", "plan", "request input", "free-form", "other", "textarea"],
   },
   {
     id: ENSEMBLE_LIVE_REVIEW_FLAG_ID,
@@ -327,6 +356,15 @@ export const FEATURE_FLAGS = [
     keywords: ["workflow", "inspector", "review", "repository"],
   },
   {
+    id: INSPECTOR_RECOVERY_FLAG_ID,
+    label: "Automatic Local Inspector recovery",
+    description: "Review large changes in timed steps and retry missing evidence automatically. Requires Local Inspector. Extra provider calls may increase cost.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can authorize additional paid Local Inspector calls.",
+    keywords: ["workflow", "inspector", "review", "large", "recovery", "cost"],
+  },
+  {
     id: BUG_FIX_INSPECTOR_FLAG_ID,
     label: "Bug Fix Inspector",
     description: "Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.",
@@ -382,14 +420,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
-  },
-  {
-    id: TASK_PROPOSAL_CARD_FLAG,
-    label: "Task proposal card",
-    description: "Show Claude Code's start_dispatch call as a short sentence with the task's kind and title, and not as the raw argument list. Requires Headless mode.",
-    stage: "preview",
-    sessionSetting: "Changes how a dispatch call is drawn in Claude Code. The call itself is unchanged.",
-    keywords: ["headless", "dispatch", "start_dispatch", "tool call", "claude code", "card", "mod"],
   },
   {
     id: "task-shaping",
@@ -582,6 +612,23 @@ export const FEATURE_FLAGS = [
     sessionSetting: "Only the operator can turn on trusted folders, which grant repository trust.",
     keywords: ["trust", "folder", "code", "workspace", "allowlist"],
   },
+  {
+    id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,
+    label: "Close source item when deleting backlog tasks",
+    description:
+      "When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable closing external source items when deleting backlog tasks.",
+    keywords: ["backlog", "delete", "task source", "github", "jira", "close", "resolve", "writeback"],
+  },
+  {
+    id: DISPLAY_SETTINGS_HUB_FLAG_ID,
+    label: "Display settings hub",
+    description: "Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
+  },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 
 /** Append-only. Never reuse an id: an old stored choice could gate an unrelated feature. */
@@ -617,4 +664,5 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "modv2-keys",
   "lease-owned-slot-state",
   "pooled-ignored-sweep",
+  "task-proposal-card",
 ] as const;

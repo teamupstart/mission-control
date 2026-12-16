@@ -24,6 +24,8 @@ import { AgentDot } from "./session-bits.tsx";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { ReviewDeliveryNote, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { ReviewTitleText } from "./InlineLinks.tsx";
+import { plainLinkText } from "@shared/inbox-links.ts";
 import { useAgentName } from "../lib/agent-names.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxHead } from "./InboxHead.tsx";
@@ -323,14 +325,14 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
   const { busy, err, wake } = useWake(review.id);
   const subject = useSessionSubject(session);
   return (
-    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${review.title}`}>
+    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${plainLinkText(review.title)}`}>
       <InboxHead
         subject={subject}
         lead={<AgentDot agent={session.agent} />}
         facts={[snoozesPlan(review) ? "Snoozed plan" : "Snoozed question", review.snooze && <SnoozeWhen key="when" until={review.snooze.until} />]}
         actions={<AnswerNowButton busy={busy} onClick={wake} plan={snoozesPlan(review)} />}
       />
-      <p className="inbox-line inbox-snoozed-question">{review.title}</p>
+      <p className="inbox-line inbox-snoozed-question"><ReviewTitleText review={review} preferOriginalQuestion /></p>
       {review.snooze && (
         <p className="inbox-line">Meanwhile: {lowerFirst(snoozeMeanwhileLabel(review, review.snooze))}</p>
       )}
@@ -412,12 +414,12 @@ export function SnoozedReviewCard({
     <div
       className="review-snoozed"
       role="note"
-      aria-label={`Snoozed: ${review.title}`}
+      aria-label={`Snoozed: ${plainLinkText(review.title)}`}
       data-turn-id={delivery?.state === "delivered" ? delivery.turnId : undefined}
     >
       <div className="review-answer-head">
         <span className="review-answer-who review-snoozed-who">Snoozed</span>
-        <span className="review-answer-title">{review.title}</span>
+        <span className="review-answer-title"><ReviewTitleText review={review} preferOriginalQuestion /></span>
         <ConversationTimestamp at={snooze?.at ?? review.createdAt} className="turn-time" />
       </div>
       <div className="review-snoozed-foot">

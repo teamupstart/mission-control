@@ -8,6 +8,12 @@ import { sha256 } from "./repository-artifact/format.ts";
 import { RepositoryGitOutputLimit } from "./persona-workload/git.ts";
 import { InventoryGap, type Inventory, type Pair, type Core, type Entry, type enumerate } from "./local-inspector-inventory.ts";
 
+const rangeLimit = 4096;
+const declarationLimit = 32;
+// One small byte read per declaration leaves room for the anchor, searches
+// and other declarations in the same 24 KiB journal, including base64 framing.
+const declarationWindowBytes = 512;
+
 type Bodies = Record<Core["side"], Buffer>;
 type Source = Awaited<ReturnType<typeof enumerate>>;
 
@@ -117,7 +123,7 @@ async function replay(source: Source, entry: Entry, data: Bodies, patch: string)
     if (!pending) return;
     for (const side of ["old", "new"] as const) {
       if (start[side] === cursor[side]) continue;
-      if (pending.length >= 4096) {
+      if (pending.length >= rangeLimit) {
         pending = null;
         return;
       }
@@ -252,15 +258,35 @@ async function singlePatch(source: Source, context: 0 | 3, entries: Iterable<Ent
   return { text, sections };
 }
 
+// Matches never overlap. Seek by exclusive end so a split between the
+// keyword and the end of the name requires the search in both children.
+export function* declarationsInRange(seeds: Entry["removedDeclarations"], start: number, end: number) {
+  let lo = 0, hi = seeds.length;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const seed = seeds[mid]!;
+    if ((seed.nameEnd ?? seed.offset + 1) <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  for (; lo < seeds.length && seeds[lo]!.offset < end; lo++) yield seeds[lo]!;
+}
+
 export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
   const file = path.split("/").at(-1)!;
-  const searches = new Set([file.replace(/\.[^.]+$/, "") || file]);
+  const terms = new Map<string, Set<number>>([[file.replace(/\.[^.]+$/, "") || file, new Set()]]);
+  const mixed = ranges.some(range => range.edit !== ranges[0]!.edit);
   for (const side of ["old", "new"] as const) {
     const seeds = side === "old" ? entry.removedDeclarations : entry.addedDeclarations ?? [];
-    for (const { name, offset } of seeds)
-      if (ranges.some(r => r.side === side && r.start <= offset && r.end > offset)) searches.add(name);
+    for (const range of ranges) if (range.side === side)
+      for (const { name } of declarationsInRange(seeds, range.start, range.end)) {
+        const edits = terms.get(name) ?? new Set<number>();
+        if (mixed && range.edit !== undefined) edits.add(range.edit);
+        terms.set(name, edits);
+      }
   }
-  return [...searches];
+  // In a mixed assignment a declaration hit belongs to each declaring edit.
+  // A module-only search leaves the choice of responsible edit to the reviewer.
+  return { searches: [...terms.keys()], ...(mixed && { searchEdits: [...terms.values()].map(ids => [...ids]) }) };
 }
 
 // The reader returns one hit per matching line per case-sensitive search.
@@ -283,7 +309,7 @@ async function indexSearchHits(store: Inventory, signal: AbortSignal) {
   for (const entry of store.entries()) {
     signal.throwIfAborted();
     if (!entry.path) throw new InventoryGap("policy", entry.id);
-    for (const query of requiredSearches(entry.path, entry, entry.ranges)) store.seedSearch(query);
+    for (const query of requiredSearches(entry.path, entry, entry.ranges).searches) store.seedSearch(query);
   }
   let scanned = 0;
   for (const entry of store.entries()) {
@@ -349,11 +375,12 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
       if (text === null) replacement(entry, data);
       else await replay(source, entry, data, text);
     }
+    const names = { old: new Set<string>(), new: new Set<string>() };
     const changedBytes = { old: 0, new: 0 };
     for (const r of entry.ranges) {
       if (serial) {
-        // Count unchanged bytes before the block on each verified side. Both
-        // sides of a replacement share this ID, even after packing splits them.
+        // Count unchanged bytes once on the verified ranges, before packing
+        // or subdividing. Both sides of a replacement share this offset.
         r.edit = r.start - changedBytes[r.side];
         changedBytes[r.side] += r.end - r.start;
       }
@@ -361,12 +388,22 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
       if (!serial && (r.side !== "old" || entry.removedDeclarations.length >= 32)) continue;
       const seeds = r.side === "old" ? entry.removedDeclarations : entry.addedDeclarations ??= [];
       const changed = data[r.side].toString("latin1", r.start, r.end);
-      const declaration = /\b(?:class|function|const|let|def|interface|type|enum)\s+([a-zA-Z_$][\w$]{0,127})\b/g;
+      const declaration = /\b(?:class|function|const|let|def|interface|type|enum)\s+([a-zA-Z_$][\w$]{0,127})(?![\w$])/g;
+      // Count distinct terms against the search budget, but retain offsets
+      // until the planner has assigned each occurrence to a unit or split child.
       for (const match of changed.matchAll(declaration)) {
         const name = match[1]!;
-        if (serial && seeds.some(seed => seed.name === name)) continue;
-        if (seeds.length >= 32) throw new InventoryGap("quota", entry.id);
-        seeds.push({ name, offset: r.start + match.index });
+        if (serial && (names[r.side].add(name).size > declarationLimit || seeds.length >= declarationLimit * rangeLimit))
+          throw new InventoryGap("quota", entry.id);
+        const offset = r.start + match.index;
+        const nameEnd = offset + match[0].length;
+        if (serial && r.side === "old" && r.end - r.start > declarationWindowBytes) {
+          // The latin1 match indices are byte offsets. Keep the complete name
+          // even when a long whitespace run separates it from the keyword.
+          const start = Math.max(r.start, nameEnd - declarationWindowBytes, offset - 64);
+          entry.removedDeclarations.push({ name, offset, nameEnd, window: { start, end: Math.min(r.end, start + declarationWindowBytes) } });
+        } else if (serial) seeds.push({ name, offset, nameEnd });
+        else entry.removedDeclarations.push({ name, offset });
         if (!serial && seeds.length === 32) break;
       }
     }

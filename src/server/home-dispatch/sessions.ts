@@ -21,7 +21,6 @@ import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { TASK_PROPOSAL_CARD_FLAG } from "@shared/task-proposal-card.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -351,7 +350,6 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     offerLauncher: offered,
     launcherMenu: featureEnabled(HEADLESS_MODE_FLAG_ID),
     keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
-    dispatchCard: featureEnabled(HEADLESS_MODE_FLAG_ID) && featureEnabled(TASK_PROPOSAL_CARD_FLAG),
     counts,
     global,
     daemonVersion: SERVICE_VERSION,

@@ -7,6 +7,7 @@ import {
   backlogFilterActive,
   matchesBacklogFilter,
   matchesBacklogSearch,
+  matchesHibernatedBacklogFilter,
   searchHighlights,
   taskTextExcerpt,
   EXCERPT_LEAD_ONE_LINE,
@@ -186,4 +187,99 @@ test("the excerpt renders the matched words marked, under a Task text label", ()
     createElement(TaskTextExcerpt, { task, query: "guidance", className: "bl-excerpt" }),
   );
   assert.equal(none, "");
+});
+
+test("hibernated tasks match backlog search fields and are hidden by queued-only facets", () => {
+  const hibernated = mkTask({
+    title: "Migrate billing webhooks",
+    intent: "Move webhook verification to the new signing secret",
+    status: "hibernated",
+    branch: "billing-v2",
+    labels: ["payments"],
+    enabled: true,
+    hibernation: {
+      sessionId: "sdk:h",
+      runtime: "sdk",
+      agentSessionId: "conv",
+      permissionMode: null,
+      checkout: null,
+      noteKey: "conv",
+      hibernatedAt: Date.now() - 3 * 86_400_000,
+      blocker: {
+        kind: "dependency",
+        reason: "Needs the staging Stripe key",
+        waitingOn: "Priya",
+        startedAt: 1,
+      },
+      failure: { reason: "checkout missing", at: 2, launch: null },
+    },
+  });
+
+  for (const query of [
+    "billing",
+    "signing secret",
+    "payments",
+    "hibernated",
+    "billing-v2",
+    "dependency",
+    "Stripe",
+    "Priya",
+    "checkout missing",
+    "3d ago",
+  ]) {
+    assert.equal(matchesBacklogSearch(hibernated, query), true, query);
+    assert.equal(
+      matchesHibernatedBacklogFilter(hibernated, { ...EMPTY_BACKLOG_FILTER, query }),
+      true,
+      `filter keeps hibernated task for "${query}"`,
+    );
+  }
+
+  assert.equal(matchesBacklogSearch(hibernated, "unrelated"), false);
+  assert.equal(
+    matchesHibernatedBacklogFilter(hibernated, { ...EMPTY_BACKLOG_FILTER, query: "unrelated" }),
+    false,
+  );
+  // Hibernated tasks have no autopilot switch and are never scheduled by autopilot.
+  assert.equal(matchesBacklogSearch(hibernated, "autopilot-on"), false);
+  assert.equal(matchesBacklogSearch(hibernated, "autopilot-off"), false);
+  // Queued-only facets hide hibernated tasks so the visible list matches the menu counts.
+  assert.equal(
+    matchesHibernatedBacklogFilter(hibernated, { ...EMPTY_BACKLOG_FILTER, deps: ["ready"] }),
+    false,
+  );
+  assert.equal(
+    matchesHibernatedBacklogFilter(hibernated, { ...EMPTY_BACKLOG_FILTER, autopilot: ["on"] }),
+    false,
+  );
+});
+
+test("hibernated search falls back to updatedAt age rather than createdAt when hibernation record is absent", () => {
+  const withoutRecord = mkTask({
+    title: "Migrate billing webhooks",
+    status: "hibernated",
+    hibernation: null,
+    createdAt: Date.now() - 5 * 86_400_000,
+    updatedAt: Date.now() - 2 * 3_600_000,
+  });
+
+  assert.equal(matchesBacklogSearch(withoutRecord, "2h ago"), true, "falls back to updatedAt age");
+  assert.equal(matchesBacklogSearch(withoutRecord, "5d ago"), false, "does not use queued createdAt age");
+});
+
+test("queued backlog search matches a term unique to the task's branch", () => {
+  const queued = subject("Refresh session cache", {
+    status: "backlog",
+    branch: "feat/queued-branch-only",
+  });
+
+  assert.equal(matchesBacklogSearch(queued.task, "queued-branch-only"), true);
+  assert.equal(
+    matchesBacklogFilter(queued, { ...EMPTY_BACKLOG_FILTER, query: "queued-branch-only" }),
+    true,
+  );
+  assert.equal(
+    matchesBacklogFilter(queued, { ...EMPTY_BACKLOG_FILTER, query: "other-branch" }),
+    false,
+  );
 });

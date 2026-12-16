@@ -5223,6 +5223,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     diffTruncated: boolean;
     coderabbit?: CodeRabbitConfigSnapshot;
     localInspectorEnabled?: boolean;
+    localInspectorPolicy?: "automatic-v1";
     workingTreeDirty: boolean;
     workingTreeStatus: string[];
     workingTreeStatusTruncated: boolean;
@@ -5521,7 +5522,25 @@ export interface WorkflowInspectorGateDetail {
   };
 }
 
+export interface InspectorProgress {
+  total: number;
+  reviewed: number;
+  calls: number;
+  retries: number;
+  synthesis: number;
+  gaps: number;
+  bytes: number;
+  tokenBound: number;
+  costUsd: number | null;
+  retryAt: number | null;
+  deadline: number;
+  elapsedMs: number;
+  stop: string | null;
+  complete: boolean;
+}
+
 export interface WorkflowRunDetail {
+  inspectorProgress?: InspectorProgress;
   repositoryReview?: {
     queries: number;
     bytes: number;

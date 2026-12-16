@@ -47,6 +47,7 @@ export function repositoryProviderError(error: unknown): Extract<PersonaWorkload
   const failure = error instanceof ProviderFailure ? error : new ProviderFailure(
     error instanceof Error ? error.message : "Repository provider worker failed");
   return { status: "failed", code: failure.kind === "authentication" ? "provider_authentication_required" : "provider_unavailable", diagnostic: failure.message,
+    ...(failure.resetAt && { resetAt: failure.resetAt }),
     ...(error instanceof ProviderFailure || failure.kind === "authentication" ? { providerFailure: failure.kind } : {}) };
 }
 

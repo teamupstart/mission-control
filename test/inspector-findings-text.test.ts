@@ -468,6 +468,7 @@ test("the renderer's import graph reaches no database or network module", () => 
   ]);
   // An allowlist, not a denylist: a new package or built-in (`better-sqlite3`, `undici`,
   // `node:http`, ...) fails here until someone decides it is safe for Foreman to load.
-  // `node:string_decoder` cuts UTF-8 on a character boundary; `zod` is the shared schemas'.
-  assert.deepEqual([...external].sort(), ["node:string_decoder", "zod"]);
+  // `mdast-util-from-markdown` is the pure-JS CommonMark inline parser shared by Inbox link
+  // helpers; `node:string_decoder` cuts UTF-8 on a character boundary; `zod` is the shared schemas'.
+  assert.deepEqual([...external].sort(), ["mdast-util-from-markdown", "node:string_decoder", "zod"]);
 });

@@ -1,4 +1,4 @@
-import type { VoiceQuestion } from "@shared/voice-decide.ts";
+import { VOICE_ENDPOINT_CHOICES, type VoiceQuestion } from "@shared/voice-decide.ts";
 
 // What the model step says to a model, in one place for every rung and for the evaluation:
 // the `voice-routing` job's system prompt, user prompt and response schema, and each decision
@@ -24,6 +24,7 @@ export const VOICE_NOT_SURE = "not sure";
  * the same are numbered so neither is lost.
  */
 export function voiceChoiceValues(question: VoiceQuestion): { value: string; id: string; detail: string }[] {
+  if (question.kind === "endpoint") return VOICE_ENDPOINT_CHOICES.map(id => ({ id, value: id, detail: "" }));
   const raw = question.kind === "split"
     ? [
         { value: "split", id: "split", detail: "The later name starts a separate instruction." },
@@ -69,6 +70,8 @@ export function voiceQuestionName(index: number): string {
  */
 export function voiceQuestionInstructions(question: VoiceQuestion): string {
   switch (question.kind) {
+    case "endpoint":
+      return 'Is this spoken thought finished? Choose "complete" only for a clear ending, "continue" for an unfinished thought, or "not sure".';
     case "who":
       return [
         "The speech starts with a name the recognizer heard unclearly. Pick the agent whose name it is,",

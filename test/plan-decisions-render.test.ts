@@ -2,8 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DecisionForm } from "../src/web/components/PlanDecisions.tsx";
+import { DecisionForm, toDecisionAnswers } from "../src/web/components/PlanDecisions.tsx";
 import type { PlanDecision } from "../src/shared/types.ts";
+import { restoreRequestInputText } from "../src/shared/request-input.ts";
+import { GOAL_AMENDMENT_DECISION } from "../src/shared/goal.ts";
 import { tooltipLabels } from "./helpers/markup.ts";
 
 // Rendered rather than driven through a browser: the dashboard's SSE stream holds the
@@ -34,9 +36,9 @@ const decisions: PlanDecision[] = [
   },
 ];
 
-function render(ds: PlanDecision[] = decisions): string {
+function render(ds: PlanDecision[] = decisions, extra: Record<string, unknown> = {}): string {
   return renderToStaticMarkup(
-    createElement(DecisionForm, { decisions: ds, busy: false, onSubmit: () => {} }),
+    createElement(DecisionForm, { decisions: ds, busy: false, onSubmit: () => {}, ...extra }),
   );
 }
 
@@ -65,9 +67,37 @@ test("a recommended option shows the hint and details render", () => {
 });
 
 test("an option's detail is printed once, not repeated in a tooltip", () => {
-  const html = render();
+  const html = render(decisions, { unifiedFreeform: true });
   assert.equal(html.split("one more service to run").length - 1, 1);
-  assert.deepEqual(tooltipLabels(html), ["Answer every decision above first"]);
+  assert.deepEqual(tooltipLabels(html), [
+    "Answer every decision above (pick an option) first",
+  ]);
+  // In a mixed form, 'write an answer' is advertised only once every remaining unanswered decision
+  // accepts free-form text (i.e. after the selection-only store decision is answered).
+  const storeAnswered = renderToStaticMarkup(
+    createElement(DecisionForm, {
+      decisions,
+      busy: false,
+      onSubmit: () => {},
+      unifiedFreeform: true,
+      answers: { store: { selected: ["redis"], other: "", note: "" } },
+    }),
+  );
+  assert.deepEqual(tooltipLabels(storeAnswered), [
+    "Answer every decision above (pick an option or write an answer) first",
+  ]);
+  const providersAnswered = renderToStaticMarkup(
+    createElement(DecisionForm, {
+      decisions,
+      busy: false,
+      onSubmit: () => {},
+      unifiedFreeform: true,
+      answers: { providers: { selected: [], other: "Apple", note: "" } },
+    }),
+  );
+  assert.deepEqual(tooltipLabels(providersAnswered), [
+    "Answer every decision above (pick an option) first",
+  ]);
   assert.match(
     html,
     /<label[^>]*class="decision-option"[^>]*><input[^>]*type="radio"[^>]*\/><span class="decision-option-body">.*?one more service to run/,
@@ -83,27 +113,122 @@ test("a request_input form keeps the chat tooltip and puts none on its options",
       onSubmit: () => {},
       hideQuestions: true,
       allowChat: true,
+      unifiedFreeform: true,
     }),
   );
   const labels = tooltipLabels(html);
   assert.equal(labels.filter((l) => l.startsWith("Skip choosing for now")).length, 1);
+  assert.ok(
+    labels.includes("Answer every decision above (pick an option or move it to chat) first"),
+    "selection-only decision form omits 'write an answer' from the disabled Submit tooltip",
+  );
+  assert.deepEqual(
+    tooltipLabels(render([decisions[0]!], { unifiedFreeform: true })),
+    ["Answer every decision above (pick an option) first"],
+  );
   for (const text of ["one more service to run", "Use Redis", "Postgres table"]) {
     assert.equal(labels.includes(text), false, `a tooltip repeats "${text}"`);
   }
 });
 
-test("allowOther adds a free-text field only where asked", () => {
-  // Exactly one "Other…" input: the providers decision, not the store decision.
-  assert.equal(render().match(/placeholder="Other/g)?.length, 1);
+test("legacy mode (preview off) keeps single-line Other and separate Note box, while preview on renders unified multiline textarea", () => {
+  const legacyHtml = render(decisions, { allowNote: true, unifiedFreeform: false });
+  assert.equal(legacyHtml.match(/<input[^>]*class="decision-other"/g)?.length, 1);
+  assert.equal(legacyHtml.match(/<textarea[^>]*class="decision-note"/g)?.length, 2);
+  assert.equal(legacyHtml.includes("decision-freeform"), false);
+  // In legacy mode, typing only into Note does not satisfy a decision without a pick.
+  assert.deepEqual(
+    toDecisionAnswers(
+      decisions,
+      {
+        store: { selected: [], other: "", note: "Just a note" },
+        providers: { selected: ["google"], other: "", note: "" },
+      },
+      { preferNoteWithChoice: false, unifiedFreeform: false },
+    ),
+    [
+      { decisionId: "store", selected: [], other: null, note: "Just a note" },
+      { decisionId: "providers", selected: ["google"], other: null },
+    ],
+  );
+
+  const html = render(decisions, { unifiedFreeform: true });
+  // Exactly one multiline textarea: the providers decision, not the store decision.
+  assert.equal(html.match(/<textarea[^>]*class="decision-other"/g)?.length, 1);
+  assert.match(html, /rows="3"/);
+  assert.match(html, /aria-label="Your answer: Which providers ship first\?"/);
+  assert.match(html, /placeholder="Type your own answer directly, or pick an option above…"/);
+  assert.match(html, /Answers directly or adds context/);
+  assert.equal(html.includes("decision-note"), false, "no separate duplicate note box");
 });
 
-test("allowNote puts an optional note box under every decision, and only when asked", () => {
-  assert.equal(render().includes("decision-note"), false, "off by default");
+test("unified textarea updates its role label, badge, Clear choice button, and Submit state", () => {
+  const both = decisions.map((d) => ({ ...d, allowOther: true }));
+  // Direct free-form text on store (no option picked), multi-select + context on providers.
   const html = renderToStaticMarkup(
-    createElement(DecisionForm, { decisions, busy: false, onSubmit: () => {}, allowNote: true }),
+    createElement(DecisionForm, {
+      decisions: both,
+      busy: false,
+      onSubmit: () => {},
+      unifiedFreeform: true,
+      preferNoteWithChoice: true,
+      allowChat: true,
+      answers: {
+        store: { selected: [], other: "SQLite behind an interface", note: "" },
+        providers: { selected: ["google", "github"], other: "roll out Google first", note: "" },
+      },
+      onAnswersChange: () => {},
+    }),
   );
-  assert.equal(html.match(/<textarea[^>]*class="decision-note"/g)?.length, decisions.length);
-  assert.match(html, /aria-label="Note to the agent: Where should sessions live\?"/);
+  assert.match(html, /class="decision-other is-answering"/);
+  assert.match(html, /Answers directly<\/span>/);
+  assert.match(html, /Optional context<\/span><span class="decision-freeform-role is-context">With 2 choices<\/span>/);
+  assert.match(html, /Clear choices<\/button>/);
+  // Both decisions are answered (one by free text alone, one by multi-select), so Submit is enabled.
+  assert.doesNotMatch(html, /<button[^>]*disabled[^>]*>Submit<\/button>/);
+  assert.match(html, /<button class="btn btn-approve"[^>]*>Submit<\/button>/);
+
+  // Wire serialization: direct text alone goes in `other`; text alongside a pick on plan-decisions goes in `note`.
+  assert.deepEqual(
+    toDecisionAnswers(
+      both,
+      {
+        store: { selected: [], other: "  SQLite behind an interface  ", note: "" },
+        providers: { selected: ["google", "github"], other: "  roll out Google first  ", note: "" },
+      },
+      { preferNoteWithChoice: true, unifiedFreeform: true },
+    ),
+    [
+      { decisionId: "store", selected: [], other: "SQLite behind an interface" },
+      { decisionId: "providers", selected: ["google", "github"], other: null, note: "roll out Google first" },
+    ],
+  );
+});
+
+test("restoreRequestInputText gates plan-decisions direct answers on the preview flag while keeping selection-only confirmations untouched", () => {
+  const planDecisions = [{ ...decisions[0]!, allowOther: false }, decisions[1]!];
+  // Preview OFF: plan decisions keep their own allowOther setting.
+  assert.equal(restoreRequestInputText("plan-decisions", planDecisions, false)?.[0]?.allowOther, false);
+  // Preview ON: every plan decision enables direct free-form answers.
+  const restoredPlan = restoreRequestInputText("plan-decisions", planDecisions, true);
+  assert.equal(restoredPlan?.every((d) => d.allowOther === true), true);
+
+  const restoredInput = restoreRequestInputText("input", [{ ...decisions[0]!, id: "q", allowOther: false }], true);
+  assert.equal(restoredInput?.[0]?.allowOther, true);
+
+  const productIssue: PlanDecision = {
+    id: "product-issue-publication",
+    question: "Publish this public issue?",
+    options: [{ id: "submit-public-issue", label: "Submit public issue" }],
+  };
+  assert.equal(restoreRequestInputText("input", [productIssue], true)?.[0]?.allowOther, undefined);
+
+  const goalDecision: PlanDecision = {
+    id: GOAL_AMENDMENT_DECISION,
+    question: "Use the proposed Goal?",
+    options: [{ id: "confirm", label: "Confirm amendment" }, { id: "decline", label: "Keep current Goal" }],
+  };
+  assert.equal(restoreRequestInputText("input", [goalDecision], true)?.[0]?.allowOther, undefined);
 });
 
 test("Submit starts disabled so the agent can't unblock on an empty form", () => {
@@ -209,18 +334,20 @@ test("practice mode always omits the name and teaches option B only when availab
 
 test("questions keep fixed commands alongside direct dictation guidance only when Other is available", async () => {
   const { QuestionVoiceHint } = await import("../src/web/components/VoiceAnswerFooter.tsx");
-  const hint = (decision: PlanDecision, mode: "named" | "unnamed", name?: string) =>
-    renderToStaticMarkup(createElement(QuestionVoiceHint, { name, mode, decision }));
+  const hint = (decision: PlanDecision, mode: "named" | "unnamed", name?: string, directAnswers = false) =>
+    renderToStaticMarkup(createElement(QuestionVoiceHint, { name, mode, decision, directAnswers }));
   const checkbox = decisions[1]!;
   const radio = { ...checkbox, multiSelect: false };
   assert.match(hint(radio, "unnamed", "Steve"), /Say <q>pick A<\/q> or <q>select A<\/q>/);
   assert.match(hint(radio, "unnamed", "Steve"), /A call sign starts a message\. Focus the Other field to dictate your answer\./);
+  assert.match(hint(radio, "unnamed", "Steve", true), /A call sign starts a message\. Focus the answer field to dictate your answer\./);
   assert.doesNotMatch(hint(radio, "unnamed", "Steve"), /Steve|own words|A B/);
   assert.match(hint(checkbox, "unnamed"), /<q>A B<\/q> to choose Google and GitHub/);
   assert.match(hint(checkbox, "named", "Steve"), /<q>Steve, my answer is A B<\/q>/);
   assert.match(hint(checkbox, "named"), /<q>reply, A B<\/q>/);
   for (const mode of ["named", "unnamed"] as const) {
     assert.match(hint(checkbox, mode), /Focus the Other field to dictate your answer\./);
+    assert.match(hint(checkbox, mode, undefined, true), /Focus the answer field to dictate your answer\./);
     assert.doesNotMatch(hint({ ...checkbox, allowOther: false }, mode), /dictate your answer/);
   }
   const one = { ...checkbox, options: checkbox.options.slice(0, 1) };
@@ -236,4 +363,34 @@ test("questions keep fixed commands alongside direct dictation guidance only whe
   assert.match(withThird(overLimit), /<q>A C<\/q> to choose options A and C\./);
   const long = { ...checkbox, options: [...checkbox.options, { id: "long", label: "x".repeat(100) }] };
   assert.match(hint(long, "unnamed"), /<q>A C<\/q> to choose options A and C/);
+});
+
+test("toDecisionAnswers preserves legacy Other+Note with a selection and joins them into Other after Clear choice", () => {
+  const d: PlanDecision[] = [{
+    id: "store",
+    question: "Where should the cache live?",
+    options: [{ id: "disk", label: "On disk" }],
+    allowOther: true,
+  }];
+  assert.deepEqual(
+    toDecisionAnswers(d, {
+      store: { selected: ["disk"], other: "or a sidecar sqlite file", note: "cap it at 200 turns" },
+    }, { preferNoteWithChoice: true }),
+    [{
+      decisionId: "store",
+      selected: ["disk"],
+      other: "or a sidecar sqlite file",
+      note: "cap it at 200 turns",
+    }],
+  );
+  assert.deepEqual(
+    toDecisionAnswers(d, {
+      store: { selected: [], other: "or a sidecar sqlite file", note: "cap it at 200 turns" },
+    }, { preferNoteWithChoice: true }),
+    [{
+      decisionId: "store",
+      selected: [],
+      other: "or a sidecar sqlite file\ncap it at 200 turns",
+    }],
+  );
 });

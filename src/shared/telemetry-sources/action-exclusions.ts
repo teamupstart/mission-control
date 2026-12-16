@@ -84,6 +84,7 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/tasks/:id/cancel", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/tasks/:id/complete", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/whats-new/:id/ack", "Acknowledging an announcement records local UI history and does not imply use of the announced feature."],
+  ["POST", "/api/whats-new/ack", "Batch-acknowledging currently eligible announcements records local UI history and does not imply use of the announced features."],
   ["GET", "/api/achievements", "Achievements are private to the operator and never reach telemetry; every achievements route is listed here, reads included."],
   ["POST", "/api/achievements/tour", "Achievements are private to the operator and never reach telemetry: a dashboard's guided-tour signal for the achievements tour window."],
   ["POST", "/api/achievements/batches/:id/ack", "Achievements are private to the operator and never reach telemetry: a dashboard acknowledging the celebration it showed."],

@@ -429,3 +429,226 @@ async function expectMarkInsideLine(row: Locator): Promise<void> {
   expect(mark.x).toBeGreaterThanOrEqual(line.x);
   expect(mark.x + mark.width).toBeLessThanOrEqual(line.x + line.width);
 }
+
+interface LiveSession {
+  id: string;
+  state: string;
+  cwd: string | null;
+  agentSessionId: string | null;
+}
+
+/** Dispatch a real fake-Claude task, wait for it to settle idle, and hibernate it via the route. */
+async function createHibernatedTask(
+  daemon: DaemonHandle,
+  title: string,
+  intent: string,
+): Promise<string> {
+  const before = new Set(
+    ((await (await fetch(`${daemon.baseURL}/api/sessions`)).json()) as LiveSession[]).map((s) => s.id),
+  );
+  const created = await api<{ id: string }>(daemon, "/api/tasks", {
+    repoRoot: daemon.repo,
+    title,
+    intent,
+    backlog: false,
+    workflowId: null,
+  });
+  let sessionId = "";
+  await expect
+    .poll(
+      async () => {
+        const list = (await (await fetch(`${daemon.baseURL}/api/sessions`)).json()) as LiveSession[];
+        const fresh = list.find((s) => !before.has(s.id) && s.state !== "exited");
+        if (fresh?.cwd && fresh.agentSessionId && fresh.state === "idle") {
+          sessionId = fresh.id;
+          return "idle";
+        }
+        return "";
+      },
+      { timeout: 60_000, message: `session for "${title}" settled idle` },
+    )
+    .toBe("idle");
+  await api(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/hibernate`, {});
+  await expect
+    .poll(async () => {
+      const tasks = (await (await fetch(`${daemon.baseURL}/api/tasks`)).json()) as Array<{
+        id: string;
+        status: string;
+      }>;
+      return tasks.find((t) => t.id === created.id)?.status ?? "";
+    })
+    .toBe("hibernated");
+  return created.id;
+}
+
+test("searching the backlog filters hibernated tasks on both the Board and the Line drawer", async ({
+  dashboard,
+  daemon,
+}) => {
+  test.setTimeout(180_000);
+  await createHibernatedTask(
+    daemon,
+    "Migrate billing webhooks",
+    "Rotate the Stripe signing secret before cutover.",
+  );
+  await createHibernatedTask(
+    daemon,
+    "Upgrade Postgres pooler",
+    "Tune connection limits for peak traffic.",
+  );
+  const queuedBilling = await file(daemon, "Audit billing receipts");
+  const queuedDocs = await file(daemon, "Tidy changelog script");
+
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await dashboard.reload();
+
+  const column = dashboard.locator("section.board-backlog");
+  const hibSection = column.getByRole("region", { name: "Hibernated tasks" });
+  const hibCards = hibSection.locator(".bl-hib-card");
+  const queuedCards = column.locator(".bl-card");
+  const count = column.locator(".board-col-n");
+
+  await expect(hibCards).toHaveCount(2);
+  await expect(queuedCards).toHaveCount(2);
+  await expect(count).toHaveText("4");
+  await expect(column.getByRole("heading", { name: "Queued" })).toBeVisible();
+
+  // ---- Search narrows both hibernated and queued tasks ----
+  await column.getByRole("button", { name: "Search the backlog" }).click();
+  const search = column.getByRole("textbox", { name: "Search backlog tasks" });
+  await search.fill("billing");
+  await expect(hibCards).toHaveCount(1);
+  await expect(hibCards.first()).toContainText("Migrate billing webhooks");
+  await expect(hibCards.first().locator(".bl-hib-title mark.bl-hit")).toHaveText("billing");
+  await expect(hibSection.locator(".bl-hib-n")).toHaveText("1");
+  await expect(queuedCards).toHaveCount(1);
+  await expect(queuedCards.first()).toContainText("Audit billing receipts");
+  await expect(count).toHaveText("2 of 4");
+  await expect(column.getByRole("status")).toHaveText("2 tasks hidden by search and filters. Clear");
+  await shoot(column, "board-hibernated-search");
+
+  // ---- A search matching only a hibernated task's intent shows its excerpt and hides Queued ----
+  await search.fill("signing secret");
+  await expect(hibCards).toHaveCount(1);
+  await expect(hibCards.first()).toContainText("Migrate billing webhooks");
+  await expect(hibCards.first().locator(".bl-excerpt")).toContainText("Stripe signing secret");
+  await expect(queuedCards).toHaveCount(0);
+  await expect(column.getByRole("heading", { name: "Queued" })).toHaveCount(0);
+  await expect(count).toHaveText("1 of 4");
+  await expect(column.getByRole("status")).toHaveText("3 tasks hidden by search and filters. Clear");
+
+  // ---- A search matching only queued work hides the Hibernated section ----
+  await search.fill("changelog");
+  await expect(hibSection).toHaveCount(0);
+  await expect(queuedCards).toHaveCount(1);
+  await expect(queuedCards.first()).toContainText("Tidy changelog script");
+  await expect(count).toHaveText("1 of 4");
+
+  // ---- No matches hides everything and reports zero ----
+  await search.fill("nothing matches this");
+  await expect(hibSection).toHaveCount(0);
+  await expect(queuedCards).toHaveCount(0);
+  await expect(count).toHaveText("0 of 4");
+  await expect(column.getByRole("status")).toHaveText("No backlog tasks match. 4 tasks hidden by search and filters. Clear");
+
+  await column.getByRole("status").getByRole("button", { name: "Clear" }).click();
+  await expect(hibCards).toHaveCount(2);
+  await expect(queuedCards).toHaveCount(2);
+  await expect(count).toHaveText("4");
+
+  // ---- Queued-only facets hide hibernated tasks so the count matches the menu ----
+  await column.getByRole("button", { name: /^Filter the backlog/ }).click();
+  const menu = dashboard.getByRole("menu", { name: "Backlog filters" });
+  await menu.getByRole("menuitemcheckbox", { name: /^Ready to start/ }).click();
+  await dashboard.keyboard.press("Escape");
+  await expect(hibSection).toHaveCount(0);
+  await expect(queuedCards).toHaveCount(2);
+  await expect(count).toHaveText("2 of 4");
+  await column.getByRole("button", { name: "Remove filter: Ready to start" }).click();
+  await expect(hibCards).toHaveCount(2);
+
+  // ---- Same search filtering in the Line's Backlog drawer ----
+  await dashboard
+    .getByRole("navigation", { name: "The Line" })
+    .getByRole("button", { name: /^Backlog,/ })
+    .click();
+  const drawer = dashboard.getByRole("region", { name: "Backlog drawer" });
+  const drawerHib = drawer.getByRole("region", { name: "Hibernated tasks" });
+  const drawerCount = drawer.locator(".line-drawer-count");
+  await expect(drawerHib.locator(".bl-hib-card")).toHaveCount(2);
+  await expect(drawer.locator(".line-bl-title")).toHaveCount(2);
+  await expect(drawerCount).toHaveText("2 hibernated · 2 ready");
+
+  await drawer.getByRole("button", { name: "Search the backlog" }).click();
+  const drawerSearch = drawer.getByRole("textbox", { name: "Search backlog tasks" });
+  await drawerSearch.fill("billing");
+  await expect(drawerHib.locator(".bl-hib-card")).toHaveCount(1);
+  await expect(drawerHib.locator(".bl-hib-card .bl-hib-title mark.bl-hit")).toHaveText("billing");
+  await expect(drawer.locator(".line-bl-title")).toHaveCount(1);
+  await expect(drawerCount).toHaveText("2 of 4 shown");
+  await expect(drawer.getByRole("status")).toHaveText("2 tasks hidden by search and filters. Clear");
+  await shoot(drawer, "line-drawer-hibernated-search");
+
+  await drawerSearch.fill("changelog");
+  await expect(drawerHib).toHaveCount(0);
+  await expect(drawer.locator(".line-bl-title")).toHaveCount(1);
+  await expect(drawerCount).toHaveText("1 of 4 shown");
+
+  await drawerSearch.fill("nothing matches this");
+  await expect(drawerHib).toHaveCount(0);
+  await expect(drawer.locator(".line-bl-title")).toHaveCount(0);
+  await expect(drawerCount).toHaveText("0 of 4 shown");
+  await expect(drawer.getByRole("status")).toHaveText("No backlog tasks match. 4 tasks hidden by search and filters. Clear");
+
+  await drawer.getByRole("status").getByRole("button", { name: "Clear" }).click();
+  await expect(drawerHib.locator(".bl-hib-card")).toHaveCount(2);
+  await expect(drawer.locator(".line-bl-title")).toHaveCount(2);
+  // Close drawer before checking hibernated-only backlog.
+  await dashboard.getByRole("navigation", { name: "The Line" }).getByRole("button", { name: /^Backlog,/ }).click();
+
+  // ---- Leaving a facet selected while the last queued task disappears keeps Filter reachable ----
+  await column.getByRole("button", { name: /^Filter the backlog/ }).click();
+  await menu.getByRole("menuitemcheckbox", { name: /^Ready to start/ }).click();
+  await dashboard.keyboard.press("Escape");
+  await expect(hibSection).toHaveCount(0);
+  const activeFilter = column.getByRole("button", { name: "Filter the backlog, 1 active" });
+  await expect(activeFilter).toBeVisible();
+
+  await api(daemon, "/api/tasks/bulk-delete", { taskIds: [queuedBilling.id, queuedDocs.id] });
+  await expect(queuedCards).toHaveCount(0);
+  await expect(hibSection).toHaveCount(0);
+  await expect(activeFilter).toBeVisible();
+  await activeFilter.click();
+  await menu.getByRole("menuitem", { name: "Clear filters" }).click();
+  await expect(menu).toBeHidden();
+  await expect(column.getByRole("button", { name: "Search the backlog" })).toBeFocused();
+  await expect(hibCards).toHaveCount(2);
+  await expect(column.getByRole("button", { name: /^Filter the backlog/ })).toHaveCount(0);
+
+  // ---- A backlog with ONLY hibernated tasks still offers Search ----
+  await expect(column.getByRole("button", { name: "Search the backlog" })).toBeVisible();
+  await column.getByRole("button", { name: "Search the backlog" }).click();
+  await column.getByRole("textbox", { name: "Search backlog tasks" }).fill("pooler");
+  await expect(hibCards).toHaveCount(1);
+  await expect(hibCards.first()).toContainText("Upgrade Postgres pooler");
+  await expect(count).toHaveText("1 of 2");
+  await expect(column.locator(".bl-drop-empty")).toHaveText("Nothing queued");
+  await expect(column.getByRole("status")).toHaveText("1 task hidden by search and filters. Clear");
+
+  // ---- Same hibernated-only search in the Line's Backlog drawer ----
+  await dashboard
+    .getByRole("navigation", { name: "The Line" })
+    .getByRole("button", { name: /^Backlog,/ })
+    .click();
+  await expect(drawerHib.locator(".bl-hib-card")).toHaveCount(2);
+  await expect(drawerCount).toHaveText("2 hibernated");
+  await expect(drawer.getByRole("button", { name: "Search the backlog" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: /^Filter the backlog/ })).toHaveCount(0);
+  await drawer.getByRole("button", { name: "Search the backlog" }).click();
+  await drawer.getByRole("textbox", { name: "Search backlog tasks" }).fill("pooler");
+  await expect(drawerHib.locator(".bl-hib-card")).toHaveCount(1);
+  await expect(drawerHib.locator(".bl-hib-card").first()).toContainText("Upgrade Postgres pooler");
+  await expect(drawerHib.locator(".bl-hib-card .bl-hib-title mark.bl-hit")).toHaveText("pooler");
+  await expect(drawerCount).toHaveText("1 of 2 shown");
+  await expect(drawer.getByRole("status")).toHaveText("1 task hidden by search and filters. Clear");
+});

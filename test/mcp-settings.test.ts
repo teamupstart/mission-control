@@ -110,8 +110,28 @@ async function spokenReplyCaller(t: TestContext, handler: typeof handleRequest) 
     env: { ...process.env, MISSION_HOME: home, MISSION_API_TOKEN: "fixture" } as Record<string, string>,
     stderr: "pipe",
   }));
-  return (requestId: string) => client.callTool({ name: "spoken_reply", arguments: { requestId, kind: "information", final: true } });
+  return (requestId: string, fields: Record<string, unknown> = { kind: "information", final: true }) =>
+    client.callTool({ name: "spoken_reply", arguments: { requestId, ...fields } });
 }
+
+test("spoken_reply validates standalone work updates before sending them to the daemon", async t => {
+  const seen: unknown[] = [];
+  const propose = await spokenReplyCaller(t, async request => {
+    if (!request.url.endsWith("/mcp/spoken-reply")) return Response.json({});
+    seen.push(await request.json());
+    return Response.json({ instruction: "work-update", receipt: null });
+  });
+  const update = { event: "progress", milestone: "compiled", spoken: "<spoken>The build compiled.</spoken>" };
+  const valid = { kind: "work", final: false, update };
+  for (const invalid of [{ kind: "work", update }, { ...valid, final: true }, { ...valid, kind: "information" },
+    { ...valid, writtenAnswer: "Done." }, { ...valid, spokenAnswer: "Done." }, { ...valid, takeaway: "Done." },
+    { ...valid, covers: false }, { ...valid, afterAdditionalInput: true }]) {
+    assert.equal((await propose("q", invalid)).isError, true);
+  }
+  assert.deepEqual(seen, []);
+  assert.ok(!(await propose("q", valid)).isError);
+  assert.deepEqual(seen, [{ requestId: "q", ...valid }]);
+});
 
 test("one spoken_reply tool call waits for matching delivery confirmation and a foreign refusal is final", async t => {
   const seen: string[] = [];

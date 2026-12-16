@@ -8,7 +8,7 @@ import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import type { WhatsNewAcknowledgment } from "@shared/whats-new.ts";
+import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
 import type {
   TrustGrantChanges,
   TrustGrantChangesResult,
@@ -131,6 +131,7 @@ import type {
   SetupInstallerLaunchBody,
   SetupServiceStartBody,
   TaskSourcesConfigPatch,
+  DeleteTaskWithSourceClose,
   ReorderTask,
   UpdateTask,
   BulkUpdateTasksInput,
@@ -207,7 +208,13 @@ import type {
   ScheduleTemplate,
   ScheduleValidationField,
 } from "@shared/schedules.ts";
-import type { SweepReport, TaskSourceRef, TaskSourcesView } from "@shared/task-source.ts";
+import type {
+  SweepReport,
+  TaskSourceCloseInspection,
+  TaskSourceCloseRecovery,
+  TaskSourceRef,
+  TaskSourcesView,
+} from "@shared/task-source.ts";
 import type {
   PipelineActionRequest,
   PipelineActionResult,
@@ -2333,6 +2340,20 @@ export interface PushTaskResult extends ActionResult {
   outcomeUnknown?: boolean;
 }
 
+export interface InspectTaskSourceCloseResult extends ActionResult {
+  inspection?: TaskSourceCloseInspection;
+}
+
+export interface DeleteTaskWithSourceCloseResult extends ActionResult {
+  deleted?: boolean;
+  idempotentReplay?: boolean;
+  alreadyClosed?: boolean;
+  commentPosted?: boolean;
+  detail?: string | null;
+  outcomeUnknown?: boolean;
+  recovery?: TaskSourceCloseRecovery | null;
+}
+
 export interface DispatchInput {
   repoRoot: string;
   /** Secondary repos to attach; the daemon resolves, dedupes and refuses each one. */
@@ -3000,6 +3021,45 @@ export const api = {
       ...(choices.confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
     }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
+  /** Inspect provider-native close options and prior recovery state for a source-linked backlog task. */
+  inspectTaskSourceClose: async (
+    id: string,
+    opts?: { localOnly?: boolean },
+  ): Promise<InspectTaskSourceCloseResult> => {
+    try {
+      const qs = opts?.localOnly ? "?localOnly=1" : "";
+      const r = await fetch(`/api/tasks/${encodeURIComponent(id)}/source-close${qs}`);
+      const text = await r.text();
+      const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      if (!r.ok) {
+        return {
+          ok: false,
+          status: r.status,
+          error: typeof body.error === "string" ? body.error : `HTTP ${r.status}`,
+        };
+      }
+      return { ok: true, status: r.status, inspection: body as unknown as TaskSourceCloseInspection };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not reach Mission Control",
+      };
+    }
+  },
+  /** Close/resolve a task's linked upstream source item and delete the local backlog task. */
+  deleteTaskWithSourceClose: (id: string, body: DeleteTaskWithSourceClose) =>
+    post<DeleteTaskWithSourceCloseResult>(
+      `/api/tasks/${encodeURIComponent(id)}/delete-with-source-close`,
+      body,
+    ),
+  /** Dismiss an incomplete delete-close recovery state and keep the task in the backlog. */
+  dismissTaskSourceClose: (id: string, recoveryRevision?: string) => {
+    const qs = recoveryRevision ? `?recoveryRevision=${encodeURIComponent(recoveryRevision)}` : "";
+    return request<ActionResult & { dismissed?: boolean; recovery?: TaskSourceCloseRecovery | null }>(
+      "DELETE",
+      `/api/tasks/${encodeURIComponent(id)}/source-close${qs}`,
+    );
+  },
   /**
    * The board's bulk edit: one change to several backlog tasks, written to all of them or
    * to none. A refusal names the task that stopped it.
@@ -3281,6 +3341,9 @@ export const api = {
   acknowledgeWhatsNew: (id: string) =>
     post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,
       undefined, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
+  acknowledgeAllWhatsNew: (ids: readonly string[]) =>
+    post<ActionResult & Partial<WhatsNewBulkAcknowledgment>>("/api/whats-new/ack",
+      { ids }, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
 
   // --- First-run setup reminder ---
   dismissSetupBanner: (snapshotToken: string, acknowledged: SetupRowId[]) =>

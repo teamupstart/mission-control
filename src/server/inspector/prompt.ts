@@ -480,10 +480,11 @@ export function buildInspectorUnitPrompt(input: {
     "For each child, confirm each supported edge id exactly once in confirmed. Use [] when there are none. Reopen both ends of disputed links and report any disagreement as a gap.",
     "Use repository read on the worktree at each anchor byte (unit byte, length 1). The anchor is a raw worktree offset, which may differ from the normalized range start. Cite its evidenceHandleId. For absence use verifyAbsence and cite operationId. For empty files use exact glob and cite operationId.",
     "For every listed search use repository search once with caseSensitive true, glob ** and context 0. Give at least one interaction per returned handle with the item id as source and that handle as consumer.",
+    "When searchEdits is present, it parallels searches. For each returned handle report one interaction per listed edit. For an empty list choose the responsible edit.",
     "If a search fails, retry the same query to completion in this call or report a gap. This includes searches you initiate.",
     "Also trace other callers and contracts. Account for each additional search hit. A handle can support multiple edits. Report each distinct source, edit and consumer combination once. Cite fresh worktree read handles for extra interactions. Anchor each defect to the responsible changed path, even for deletions. Include a finding for every defect.",
     "Reconcile every inherited resolution against the prior finding and other changes. These resolutions carry forward automatically. Report a gap if any is disputed or uncertain.",
     "For a new resolution cite a fresh worktree read covering the prior line or an absence operationId. Never reuse a child evidence ID. Preserve unresolved issues.",
-    "Report gaps for missing, conflicting, unsupported or inconclusive evidence, including incomplete searches. Set saturated if output would omit anything. Never assert a parent verdict.",
+    "Report gaps for missing, conflicting, unsupported or inconclusive evidence, including incomplete searches. In gaps.missing give a literal symbol to search when available. Use check surviving-callers only to find callers of a removed declaration. For any other question describe the specific proof needed in check. Set saturated if output would omit anything. Never assert a parent verdict.",
   ].join("\n");
 }

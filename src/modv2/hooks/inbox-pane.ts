@@ -211,6 +211,17 @@ export async function syncInbox($: EngineInterface, show: boolean): Promise<void
   }
 }
 
+/**
+ * Runs a task's retro from a button or the picker. A pick from the full-width picker returns to the
+ * docked list, so the dock width and Esc are the list's again and Esc does not close the pane.
+ */
+export function pickRetro($: EngineInterface, ctl: Pick<InboxController, "picking" | "runRetro">, target: { taskId: string; title: string }): Promise<void> {
+  const wasPicking = ctl.picking();
+  const started = ctl.runRetro(target);
+  if (wasPicking) seat($, false).catch(logFailure($, "returning from the retro picker"));
+  return started;
+}
+
 function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
   return {
     selectTab: (tab) => ctl.selectTab(tab),
@@ -244,7 +255,7 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     setFixPhrase: (text) => ctl.setFixPhrase(text),
     fixRun: (fix, phrase) => ctl.fixRun(fix, phrase),
     dismissNotice: () => ctl.dismissNotice(),
-    runRetro: (target) => ctl.runRetro(target),
+    runRetro: (target) => pickRetro($, ctl, target),
     dismissRetro: (taskId) => ctl.dismissRetro(taskId),
     closeRetroPicker: () => {
       ctl.closeRetroPicker();

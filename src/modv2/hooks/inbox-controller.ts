@@ -323,7 +323,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   }
 
   function regroup(): void {
-    sections = read ? withoutAnswered(groupInbox(read.inbox, read.runs, { launchOrder: shortcuts }), answered) : null;
+    sections = read ? withoutAnswered(groupInbox(read.inbox, read.runs, { launchOrder: shortcuts, retroRows: shortcuts }), answered) : null;
   }
 
   /** Once the daemon stops listing an ask, what was answered or typed for it is let go. */

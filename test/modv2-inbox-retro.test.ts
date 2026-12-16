@@ -290,13 +290,13 @@ test("a result for a finished task with no card is shown at the top of the list"
   assert.ok(note >= 0 && note < rows.findIndex((row) => row.includes("Plain")), "above the cards");
 });
 
-test("the picker says so when no task has a worker, and lists at most 20", async () => {
+test("the picker says so when no task has a worker, and lists every task", async () => {
   const empty = await shown({ inboxes: [inbox([item({ taskId: "q", state: "queued" })])] });
   await empty.ctl.retroCommand();
   assert.ok(nodesOf(empty.ctl).includes("No task has a worker to run a retro from."));
   const many = await shown({ inboxes: [inbox(Array.from({ length: 25 }, (_, i) => item({ taskId: "t" + i, title: "Task " + i })))] });
   await many.ctl.retroCommand();
-  assert.equal(nodesOf(many.ctl).filter((row) => row.startsWith("[Task ")).length, 20);
+  assert.equal(nodesOf(many.ctl).filter((row) => row.startsWith("[Task ")).length, 25);
 });
 
 test("/mission-retro says the list could not be read when the daemon does not answer", async () => {
@@ -342,10 +342,38 @@ test("the person's Esc in the picker goes back to the docked list and starts not
     assert.equal(closeInbox($, "person"), "back");
     await settle();
     assert.equal(opened.at(-1)?.placement, undefined, "the docked list is seated again");
-    assert.deepEqual(retroCalls, []);
     // Esc with no picker and nothing followed is an ordinary close.
     assert.equal(closeInbox($, "person"), "closed");
+    // Picking a task returns to the docked list too, so Esc is the chat's again and not a pane close.
+    assert.deepEqual(await inboxRetro($), { kind: "picker" });
+    assert.equal(opened.at(-1)?.placement, "full");
+    const { pickRetro } = await import("../src/modv2/hooks/inbox-pane.ts");
+    await pickRetro($, { picking: () => true, runRetro: async () => undefined }, { taskId: "a", title: "Nova" });
+    await settle();
+    assert.equal(opened.at(-1)?.placement, undefined, "the pick seats the dock again");
+    assert.equal(opened.at(-1)?.closeOnEscape, undefined);
+    assert.deepEqual(retroCalls, []);
   } finally {
     stopInbox();
   }
+});
+
+test("a task whose retro sits unsent in the prompt box is listed in the picker with why it cannot be picked", async () => {
+  const stuck: HomeDispatchRetroResult = { ok: false, taskId: "a", message: "not submitted", pasted: true };
+  const { ctl } = await shown({ retro: async () => ok(stuck) });
+  await ctl.runRetro({ taskId: "a", title: "Nova" });
+  await ctl.retroCommand();
+  const rows = nodesOf(ctl);
+  assert.equal(rows.some((row) => row.startsWith("[Nova")), false, "not a choice");
+  assert.ok(rows.some((row) => row.startsWith("Nova") && row.includes("not submitted")));
+  assert.ok(rows.some((row) => row.startsWith("[Plain")));
+});
+
+test("with Headless mode off a cached read draws no retro-only row for a finished task", async () => {
+  const { ctl } = await shown({ headless: false, inboxes: [inbox([item({ taskId: "r", title: "Done", state: "ready", retro: OFFER })])] });
+  assert.equal(ctl.snapshot().sections?.sessions.length, 0);
+  ctl.setShortcuts(true);
+  assert.equal(ctl.snapshot().sections?.sessions.length, 1, "turning it on shows the offer at once");
+  ctl.setShortcuts(false);
+  assert.equal(ctl.snapshot().sections?.sessions.length, 0);
 });

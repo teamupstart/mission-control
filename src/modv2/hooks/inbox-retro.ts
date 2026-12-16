@@ -101,9 +101,6 @@ export function retroPickerItems(sections: InboxSections, started: ReadonlySet<s
     );
 }
 
-/** The most tasks the picker lists; the rest are one `/mission-retro` away from a follow. */
-export const PICKER_CAP = 20;
-
 const text = (spans: ReturnType<typeof span>[]): PaneNode => ({ kind: "text", line: { spans } });
 
 /**
@@ -156,7 +153,13 @@ export function retroPickerNodes(sections: InboxSections | null, progress: Retro
   ];
   const items = sections ? retroPickerItems(sections, progress.started) : [];
   if (items.length === 0) out.push(text([span("No task has a worker to run a retro from.", "meta")]));
-  for (const item of items.slice(0, PICKER_CAP)) {
+  // Every task is listed: the pane scrolls, and a cap could cut a ready-to-ship task that has no offer.
+  for (const item of items) {
+    // Its retro text sits in the worker's prompt box unsent: picking it again would type it twice.
+    if (progress.notes.get(item.taskId)?.sticky) {
+      out.push(text([span(clip(plain(item.title), Math.max(8, cardColumns(columns) - 40)), "meta"), span("  retro is in its prompt box, not submitted", "waiting")]));
+      continue;
+    }
     const offered = retroOffer(item, progress.started) !== null;
     out.push({
       kind: "button",

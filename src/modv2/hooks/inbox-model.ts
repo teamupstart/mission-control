@@ -26,6 +26,8 @@ export interface InboxSections {
 /** How Running is ordered: by launch while the keyboard shortcuts number it, else most recently changed first. */
 export interface GroupOptions {
   launchOrder?: boolean;
+  /** Headless mode is on: a finished task the daemon offers a retro for keeps a row on Running. Off, a cached read draws nothing it did not before. */
+  retroRows?: boolean;
 }
 
 /**
@@ -123,7 +125,7 @@ export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">,
   const offered = inbox.items
     .filter((item) => !needing.has(item.taskId) && !item.resident && item.state === "ready" && item.retro !== undefined)
     .sort((a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
-  sessions.push(...offered);
+  if (options.retroRows) sessions.push(...offered);
 
   const backlog = inbox.items
     .filter((item) => !needing.has(item.taskId) && !item.resident && isBacklog(item))

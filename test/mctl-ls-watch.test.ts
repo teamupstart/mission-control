@@ -63,6 +63,8 @@ interface Connection {
 class FakeDaemon {
   sessions: Session[];
   needsYou = new Set<string>();
+  /** Task ids of resident runs the daemon classifies as copilots. */
+  copilots = new Set<string>();
   calls: string[] = [];
   connections: Connection[] = [];
   /** `down` answers like a stopped daemon; a number is an HTTP refusal. */
@@ -71,13 +73,18 @@ class FakeDaemon {
   constructor(sessions: Session[]) { this.sessions = sessions; }
 
   private rows() {
-    return this.sessions.map((s) => sessionRow(s, { residentName: () => null, needsYou: this.needsYou }));
+    return this.sessions.map((s) => sessionRow(s, {
+      residentName: (taskId) => (s.task?.kind === "resident" ? taskId : null),
+      residentIsCopilot: (taskId) => this.copilots.has(taskId),
+      needsYou: this.needsYou,
+    }));
   }
 
   private parseQuery(url: URL): Connection["query"] {
     const q = url.searchParams;
     return SessionListQuerySchema.parse({
       ...(q.get("all") ? { all: true } : {}),
+      ...(q.getAll("kind").length ? { kind: q.getAll("kind") } : {}),
       ...(q.getAll("repo").length ? { repo: q.getAll("repo") } : {}),
       ...(q.getAll("state").length ? { state: q.getAll("state") } : {}),
       ...(q.getAll("provider").length ? { provider: q.getAll("provider") } : {}),
@@ -241,7 +248,7 @@ test("watch draws the table once the snapshot arrives and keeps it until Ctrl-C 
   assert.equal(rig.out[0], `${ESC}[?1049h${ESC}[?25l`, "enters the alternate screen and hides the cursor");
   const lines = screen(rig);
   assert.match(lines[0]!, /^2 sessions {2}filters: none {2}connected$/);
-  assert.match(lines[1]!, /^NAME\s+STATE\s+PROVIDER/);
+  assert.match(lines[1]!, /^NAME\s+KIND\s+STATE\s+PROVIDER/);
   assert.deepEqual(tableNames(lines), ["Granite", "Basalt"]);
   assert.equal(rig.daemon.calls.every((u) => u.includes("/dispatch/sessions/stream")), true);
   assert.equal(await stop(rig), 0);
@@ -258,7 +265,7 @@ test("a session upsert from the stream adds or updates its row without a new lis
 
   rig.daemon.sessions = rig.daemon.sessions.map((s) => (s.id === BASALT.id ? { ...s, state: "working" } as Session : s));
   rig.daemon.publish();
-  await until(() => /Basalt\s+working/.test(screen(rig).join("\n")), "the updated row");
+  await until(() => /Basalt\s+task\s+working/.test(screen(rig).join("\n")), "the updated row");
 
   assert.equal(rig.daemon.calls.filter((u) => new URL(u).pathname === "/dispatch/sessions").length, 0, "no list request");
   assert.equal(rig.daemon.calls.length, 1, "one connection, nothing else");
@@ -270,7 +277,7 @@ test("an exited session stays listed until a removal event arrives, then disappe
   await until(() => rig.out.some((c) => c.includes("Granite")), "the first table");
   rig.daemon.sessions = rig.daemon.sessions.map((s) => (s.id === GRANITE.id ? { ...s, state: "exited" } as Session : s));
   rig.daemon.publish();
-  await until(() => /Granite\s+ended/.test(screen(rig).join("\n")), "the ended row");
+  await until(() => /Granite\s+task\s+ended/.test(screen(rig).join("\n")), "the ended row");
   assert.deepEqual(tableNames(screen(rig)), ["Granite", "Basalt"], "still listed after it ended");
   assert.match(screen(rig)[0]!, /^2 sessions/);
 
@@ -363,8 +370,8 @@ test("with filters set, sessions outside the filter never add rows, and one that
 
   // Outside the filter: a new codex session, a new idle claude session, an update to Basalt.
   const outsiders = [
-    session({ id: "sdk:new-codex", agent: "codex", runtime: "sdk", name: "new-codex", state: "working", lastActivity: NOW }),
-    session({ id: "sdk:new-idle", agent: "claude", runtime: "sdk", name: "new-idle", state: "idle", lastActivity: NOW }),
+    session({ id: "sdk:new-codex", agent: "codex", runtime: "sdk", name: "new-codex", state: "working", lastActivity: NOW, task: { id: "t-nc", title: "nc", kind: "ship" } }),
+    session({ id: "sdk:new-idle", agent: "claude", runtime: "sdk", name: "new-idle", state: "idle", lastActivity: NOW, task: { id: "t-ni", title: "ni", kind: "ship" } }),
   ];
   rig.daemon.sessions = [...rig.daemon.sessions.map((s) => (s.id === BASALT.id ? { ...s, lastActivity: NOW } as Session : s)), ...outsiders];
   const before = rig.out.length;
@@ -381,22 +388,58 @@ test("with filters set, sessions outside the filter never add rows, and one that
   assert.equal(await stop(rig), 0);
 });
 
-test("a stale 'ended' filter: an ended session joins only when --all asks for it", async () => {
-  const ended = session({ id: "sdk:old", agent: "claude", runtime: "sdk", name: "old", state: "exited", lastActivity: NOW - MINUTE });
-  const plain = start(["--watch"], [GRANITE]);
-  await until(() => plain.out.some((c) => c.includes("Granite")), "the table");
-  plain.daemon.sessions = [GRANITE, ended];
-  plain.daemon.publish();
-  await settle();
-  assert.deepEqual(tableNames(screen(plain)), ["Granite"], "an already-ended session is not added");
-  assert.equal(await stop(plain), 0);
+test("an ended session joins only when --state names it; --all adds no ended row", async () => {
+  const ended = session({
+    id: "sdk:old", agent: "claude", runtime: "sdk", name: "old", state: "exited", lastActivity: NOW - MINUTE,
+    task: { id: "task-old", title: "Old", kind: "ship" },
+  });
+  for (const flags of [[], ["--all"]]) {
+    const plain = start(["--watch", ...flags], [GRANITE]);
+    await until(() => plain.out.some((c) => c.includes("Granite")), "the table");
+    plain.daemon.sessions = [GRANITE, ended];
+    plain.daemon.publish();
+    await settle();
+    assert.deepEqual(tableNames(screen(plain)), ["Granite"], `an already-ended session is not added ${flags.join(" ")}`);
+    assert.equal(await stop(plain), 0);
+  }
 
-  const all = start(["--watch", "--all"], [GRANITE]);
-  await until(() => all.out.some((c) => c.includes("Granite")), "the table");
-  all.daemon.sessions = [GRANITE, ended];
-  all.daemon.publish();
-  await until(() => all.out.some((c) => c.includes("old")), "the ended row");
-  assert.equal(await stop(all), 0);
+  const named = start(["--watch", "--state", "ended"], [GRANITE]);
+  await until(() => named.daemon.live.length === 1, "the stream to open");
+  named.daemon.sessions = [GRANITE, ended];
+  named.daemon.publish();
+  await until(() => named.out.some((c) => c.includes("old")), "the ended row");
+  assert.equal(await stop(named), 0);
+});
+
+test("--watch --residents sends kind=resident on the stream, and --watch --copilot adds and removes only copilot rows (criterion 5)", async () => {
+  const resident = session({
+    id: "sdk:res", agent: "claude", runtime: "sdk", name: "Shepherd", state: "idle", lastActivity: NOW - MINUTE,
+    task: { id: "task-res", title: "loop", kind: "resident" },
+  });
+  const copilot = session({
+    id: "sdk:cop", agent: "claude", runtime: "sdk", name: "Sidekick", state: "idle", lastActivity: NOW - MINUTE,
+    task: { id: "task-cop", title: "loop", kind: "resident" },
+  });
+  const residents = start(["--watch", "--residents"], [GRANITE, resident]);
+  await until(() => residents.daemon.live.length === 1, "the stream to open");
+  assert.deepEqual(new URL(residents.daemon.live[0]!.url).searchParams.getAll("kind"), ["resident"]);
+  assert.equal(new URL(residents.daemon.live[0]!.url).searchParams.has("all"), false);
+  assert.equal(await stop(residents), 0);
+
+  const rig = start(["--watch", "--copilot"], [GRANITE, resident]);
+  rig.daemon.copilots.add("task-cop");
+  await until(() => rig.daemon.live.length === 1, "the stream to open");
+  assert.deepEqual(new URL(rig.daemon.live[0]!.url).searchParams.getAll("kind"), ["copilot"]);
+  await settle();
+  assert.deepEqual(tableNames(screen(rig)), [], "no task and no ordinary resident is a copilot");
+  rig.daemon.sessions = [GRANITE, resident, copilot];
+  rig.daemon.publish();
+  await until(() => rig.out.some((c) => c.includes("Sidekick")), "the copilot row joins");
+  assert.deepEqual(tableNames(screen(rig)), ["Sidekick"]);
+  rig.daemon.sessions = [GRANITE, resident];
+  rig.daemon.publish();
+  await until(() => tableNames(screen(rig)).length === 0, "the copilot row leaves");
+  assert.equal(await stop(rig), 0);
 });
 
 test("Ctrl-C restores the cursor and the screen, stops every timer, and exits 0 (criterion 5)", async () => {
@@ -629,13 +672,13 @@ test("status, stale and overflow lines are cut to the terminal width so nothing 
   assert.equal(await stop(rig), 0);
 
   const crowded = start(["--watch"], [GRANITE, BASALT, FLINT]);
-  crowded.watch.columns = 60;
+  crowded.watch.columns = 72;
   crowded.watch.rows = 4;
   await until(() => crowded.out.some((c) => c.includes("NAME")), "the table");
   crowded.watch.tick();
   const lines = screen(crowded);
   assert.equal(lines.length, 4);
-  assert.ok(lines.every((l) => l.length <= 60), JSON.stringify(lines));
+  assert.ok(lines.every((l) => l.length <= 72), JSON.stringify(lines));
   assert.equal(await stop(crowded), 0);
 });
 

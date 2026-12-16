@@ -15,6 +15,7 @@ import {
   type SessionRowState,
   type SessionStreamEvent,
 } from "@shared/home-dispatch-sessions.ts";
+import { isCopilotResident } from "@shared/residents.ts";
 import { sessionEndEligibility } from "@shared/session-end-actions.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { taskHasRepository } from "@shared/task.ts";
@@ -45,6 +46,8 @@ export function sessionRowState(session: Pick<Session, "state" | "managedEpisode
 export interface SessionRowInputs {
   /** The profile name of the resident run behind a task id, when there is one. */
   residentName: (taskId: string) => string | null;
+  /** Whether the resident run behind a task id is a copilot (Copilot or Sidekick). */
+  residentIsCopilot?: (taskId: string) => boolean;
   /** The effort stored on the session's task, if it has one. */
   taskEffort?: Task["effort"];
   /** Ids of sessions holding an open attention-inbox item. */
@@ -55,7 +58,8 @@ export interface SessionRowInputs {
   modelChoices?: readonly ModelChoice[];
 }
 
-function kindOf(session: Session, residentName: string | null): SessionRowKind {
+function kindOf(session: Session, residentName: string | null, copilot: boolean): SessionRowKind {
+  if (copilot) return "copilot";
   if (residentName !== null || session.task?.kind === "resident") return "resident";
   return session.task ? "task" : "ad-hoc";
 }
@@ -74,7 +78,7 @@ function endFields(session: Session, preview: boolean): Pick<SessionRow, "canCom
 export function sessionRow(session: Session, inputs: SessionRowInputs): SessionRow {
   const task = session.task;
   const residentName = task ? inputs.residentName(task.id) : null;
-  const kind = kindOf(session, residentName);
+  const kind = kindOf(session, residentName, task ? inputs.residentIsCopilot?.(task.id) === true : false);
   const callSign = sessionCallSign({ task: task ?? null });
   const reportedLabel = session.meta?.model;
   const modelId = session.meta?.modelId ?? (reportedLabel == null ? session.configuredModel : null);
@@ -156,8 +160,12 @@ export function filterRows(
   repoFilters: { names: readonly string[]; roots: readonly string[] } | null,
   hereRoot: string | null,
 ): SessionRow[] {
+  // A request that names `kind` and also names an ended state asked for those rows, so the live-only
+  // filter yields. A request with no `kind` keeps today's answer, where only `all` lifts it.
+  const namesEnded = query.kind !== undefined && query.state?.some((state) => state === "ended" || state === "recoverable") === true;
   return rows.filter((row) => {
-    if (!query.all && (row.state === "ended" || row.state === "recoverable")) return false;
+    if (!query.all && !namesEnded && (row.state === "ended" || row.state === "recoverable")) return false;
+    if (query.kind && !query.kind.includes(row.kind)) return false;
     if (query.state && !query.state.includes(row.state)) return false;
     if (query.provider && !query.provider.includes(row.agent)) return false;
     if (hereRoot !== null && !sameRoot(row.repoRoot, hereRoot)) return false;
@@ -187,6 +195,7 @@ function queryOf(c: Parameters<Handler>[0]): ReturnType<typeof SessionListQueryS
     ...(c.req.query("tasks") === "1" ? { tasks: true } : {}),
     ...(c.req.query("here") !== undefined ? { here: c.req.query("here") } : {}),
     ...(many("repo") ? { repo: many("repo") } : {}),
+    ...(many("kind") ? { kind: many("kind") } : {}),
     ...(many("state") ? { state: many("state") } : {}),
     ...(many("provider") ? { provider: many("provider") } : {}),
   });
@@ -247,12 +256,19 @@ function allRows(deps: HomeDispatchDeps): SessionRow[] {
     if (!run) return null;
     return registry.getResidentProfile(run.profileId)?.name ?? run.personaName ?? run.profileId;
   };
+  // The profile's current revision first: a run pinned before the category shipped still reads right.
+  const residentIsCopilot = (taskId: string): boolean => {
+    const run = runs.get(taskId);
+    if (!run) return false;
+    const profile = registry.getResidentProfile(run.profileId);
+    return isCopilotResident(profile ?? run);
+  };
   const needsYou = registry.sessionsNeedingYou();
   const managedCompletion = featureEnabled("managed-session-completion");
   const choices = modelChoicesSnapshot(deps);
   return registry.sessionList().map((session) => {
     const taskEffort = session.task ? registry.getTask(session.task.id)?.effort ?? null : null;
-    return sessionRow(session, { residentName, taskEffort, needsYou, managedCompletion, modelChoices: choices[session.agent] });
+    return sessionRow(session, { residentName, residentIsCopilot, taskEffort, needsYou, managedCompletion, modelChoices: choices[session.agent] });
   });
 }
 
@@ -262,16 +278,28 @@ function sessionlessTaskRows(registry: HomeDispatchDeps["registry"], rows: reado
   return registry.listTasks().filter((task) => !seen.has(task.id) && task.kind !== "resident").map(taskRow);
 }
 
-/** `GET /dispatch/sessions?all=&tasks=&here=&repo=&state=&provider=`. */
+/** Whether the request lists tasks that have no session yet: it asked for `tasks`, or for a kind that includes `task`. */
+function wantsSessionlessTasks(filters: SessionListQuery): boolean {
+  return filters.tasks === true || filters.kind?.includes("task") === true;
+}
+
+/** `GET /dispatch/sessions?all=&tasks=&kind=&here=&repo=&state=&provider=`. */
 export const sessionListHandler: HomeDispatchHandler = (deps: HomeDispatchDeps): Handler => async (c) => {
   const resolved = await resolveQuery(c, deps);
   if (!resolved.ok) return resolved.res;
   const { filters, repoFilters, hereRoot } = resolved.query;
   const rows = allRows(deps);
-  if (filters.tasks) rows.push(...sessionlessTaskRows(deps.registry, rows));
+  if (wantsSessionlessTasks(filters)) rows.push(...sessionlessTaskRows(deps.registry, rows));
   const body: SessionList = { sessions: orderRows(filterRows(rows, filters, repoFilters, hereRoot)) };
   return c.json(body);
 };
+
+/** The rows a stream filters: the sessions, plus tasks with no session when the request lists them. */
+function streamRows(deps: HomeDispatchDeps, query: ResolvedQuery): SessionRow[] {
+  const rows = allRows(deps);
+  if (wantsSessionlessTasks(query.filters)) rows.push(...sessionlessTaskRows(deps.registry, rows));
+  return rows;
+}
 
 /** Changes arriving together are shown together: one diff per burst, not one per event. */
 export const SESSION_STREAM_COALESCE_MS = 100;
@@ -282,7 +310,9 @@ export const SESSION_STREAM_COALESCE_MS = 100;
  * reports it only while the `inbox-title-bar` flag is on. Feature flags can change which model
  * choices the snapshot exposes.
  */
-const ROW_EVENTS: ReadonlySet<string> = new Set(["session_upsert", "session_remove", "attention_dismissals_changed", "feature_flags"]);
+const ROW_EVENTS: ReadonlySet<string> = new Set([
+  "session_upsert", "session_remove", "attention_dismissals_changed", "feature_flags", "task_upsert", "task_remove",
+]);
 
 /**
  * What one connection sends next, given what it has sent. Pure, so a test drives it without a
@@ -325,7 +355,7 @@ export function diffSessionStream(
 }
 
 /**
- * `GET /dispatch/sessions/stream?all=&here=&repo=&state=&provider=`: the list, then every change to
+ * `GET /dispatch/sessions/stream?all=&tasks=&kind=&here=&repo=&state=&provider=`: the list, then every change to
  * it as server-sent events (`SessionStreamEventSchema`). The same query, rows and filters as the
  * list, so `mctl ls --watch` keeps no rule of its own. Subscribes before it reads the first
  * snapshot, so no change falls between the two.
@@ -348,7 +378,7 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
     const unsubscribe = (): void => { for (const stop of subscriptions) stop?.(); };
     stream.onAbort(() => { unsubscribe(); wake?.(); });
     try {
-      const first = orderRows(filterRows(allRows(deps), query.filters, query.repoFilters, query.hereRoot));
+      const first = orderRows(filterRows(streamRows(deps, query), query.filters, query.repoFilters, query.hereRoot));
       for (const row of first) sent.set(row.sessionId, JSON.stringify(row));
       await stream.writeSSE({ data: JSON.stringify({ type: "snapshot", sessions: first } satisfies SessionStreamEvent) });
       let nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
@@ -357,7 +387,7 @@ export const sessionStreamHandler: HomeDispatchHandler = (deps: HomeDispatchDeps
           // Let a burst of events settle so one set of frames covers it.
           await new Promise<void>((resolve) => unref(setTimeout(resolve, SESSION_STREAM_COALESCE_MS)));
           dirty = false;
-          for (const event of diffSessionStream(allRows(deps), query, sent)) {
+          for (const event of diffSessionStream(streamRows(deps, query), query, sent)) {
             await stream.writeSSE({ data: JSON.stringify(event) });
             nextPingAt = performance.now() + EVENT_STREAM_HEARTBEAT_MS;
           }

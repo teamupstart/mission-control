@@ -123,7 +123,9 @@ test("mctl ls --json shows launch effort on the first read, prefers reported eff
     id: "s-launch-effort", agent: "codex", state: "starting", repoRoot: repoA, meta: null,
     task: mkTaskSummary({ id: "t-launch-effort", kind: "ship" }),
   });
-  const withoutEffort = mkSession({ id: "s-no-effort", agent: "codex", repoRoot: repoA, meta: null });
+  const withoutEffort = mkSession({
+    id: "s-no-effort", agent: "codex", repoRoot: repoA, meta: null, task: mkTaskSummary({ id: "t-no-effort", kind: "ship" }),
+  });
   registry.upsertTask(mkTask({
     id: "t-launch-effort", agent: "codex", repoRoot: repoA, sessionId: launched.id, status: "running", effort: "low",
   }));
@@ -367,4 +369,125 @@ test("a registered home session reads only its own repository, in the list and i
     seeded.splice(seeded.length - extra.length, extra.length);
     await reader.cancel();
   }
+});
+
+// The kinds model: the daemon classifies each row and `kind` selects, with Copilot and Sidekick read
+// from the built-in registry's category and never from a profile id.
+const { BUILTIN_RESIDENTS, builtinResidentProfileId } = await import("../src/server/residents/builtin-residents.ts");
+
+function kindFixture(t: import("node:test").TestContext) {
+  const profiles = new Map(BUILTIN_RESIDENTS.map((b) => [b.id, { id: b.id, name: b.settings.identity.name, settings: b.settings }]));
+  const residentTask = (id: string) => mkTaskSummary({ id, title: id, kind: "resident" });
+  const sessions: Session[] = [
+    mkSession({ id: "k-task", name: "k-task", state: "working", agent: "claude", repoRoot: repoA, lastActivity: 9000,
+      task: mkTaskSummary({ id: "kt-1", title: "Running task", kind: "ship", callSign: "Runner" }) }),
+    mkSession({ id: "k-user", name: "k-user", state: "idle", agent: "claude", repoRoot: null, lastActivity: 8000, task: residentTask("kt-user") }),
+    mkSession({ id: "k-shepherd", name: "k-shepherd", state: "idle", agent: "claude", repoRoot: null, lastActivity: 7000, task: residentTask("kt-shepherd") }),
+    mkSession({ id: "k-copilot", name: "k-copilot", state: "idle", agent: "claude", repoRoot: null, lastActivity: 6000, task: residentTask("kt-copilot") }),
+    mkSession({ id: "k-sidekick", name: "k-sidekick", state: "idle", agent: "claude", repoRoot: null, lastActivity: 5000, task: residentTask("kt-sidekick") }),
+    mkSession({ id: "k-adhoc", name: "k-adhoc", state: "idle", agent: "claude", repoRoot: repoA, lastActivity: 4000 }),
+    // Foreman has no session of its own today. If it ever ran as one it carries no task, like this.
+    mkSession({ id: "k-foreman", name: "Foreman", state: "working", agent: "claude", repoRoot: null, lastActivity: 3000 }),
+    mkSession({ id: "k-ended", name: "k-ended", state: "exited", agent: "claude", repoRoot: repoA, lastActivity: 2000,
+      task: mkTaskSummary({ id: "kt-ended", title: "Ended task", kind: "ship", callSign: "Spent" }) }),
+  ];
+  const runOf = (taskId: string, profileId: string) => ({ id: "run-" + taskId, taskId, profileId, personaName: null,
+    settings: { identity: { name: taskId } } }) as unknown as ResidentRunSummary;
+  t.mock.method(registry, "sessionList", () => sessions);
+  t.mock.method(registry, "reviewList", () => []);
+  t.mock.method(registry, "getResidentProfile", (id: string) => profiles.get(id));
+  t.mock.method(registry, "listResidentRuns", () => [
+    runOf("kt-user", "operator-profile"),
+    runOf("kt-shepherd", builtinResidentProfileId("agent-shepherd")),
+    runOf("kt-copilot", builtinResidentProfileId("copilot")),
+    runOf("kt-sidekick", builtinResidentProfileId("sidekick")),
+  ]);
+  t.mock.method(registry, "listTasks", () => [mkTask({ id: "kt-backlog", title: "Saved idea", status: "backlog" })]);
+}
+
+test("kind classifies a task, a user resident, Agent Shepherd, Copilot, Sidekick and an ad-hoc session", async (t) => {
+  setFlag(true);
+  kindFixture(t);
+  const kinds = Object.fromEntries((await listed("?all=1")).map((r) => [r.name, r.kind]));
+  assert.equal(kinds["Runner"], "task");
+  assert.equal(kinds["k-user"], "resident", "a user resident is a resident");
+  assert.equal(kinds["k-shepherd"], "resident", "a shipped resident that is not a copilot stays a resident");
+  assert.equal(kinds["k-copilot"], "copilot");
+  assert.equal(kinds["k-sidekick"], "copilot");
+  assert.equal(kinds["k-adhoc"], "ad-hoc");
+});
+
+test("an absent kind returns today's rows, and a present kind narrows them (criterion 6)", async (t) => {
+  setFlag(true);
+  kindFixture(t);
+  const bare = await listed("");
+  assert.deepEqual(bare.map((r) => r.sessionId).sort(), ["k-adhoc", "k-copilot", "k-foreman", "k-shepherd", "k-sidekick", "k-task", "k-user"],
+    "ad-hoc, residents and copilots all stay, with no backlog row and no ended row");
+  const bySession = new Map(bare.map((r) => [r.sessionId, r.kind]));
+  assert.equal(bySession.get("k-copilot"), "copilot");
+  assert.equal(bySession.get("k-sidekick"), "copilot");
+  assert.equal((await listed("?state=ended")).length, 0, "without kind, ended still needs all");
+
+  const ids = async (query: string) => (await listed(query)).map((r) => r.sessionId).sort();
+  assert.deepEqual(await ids("?kind=resident"), ["k-shepherd", "k-user"]);
+  assert.deepEqual(await ids("?kind=copilot"), ["k-copilot", "k-sidekick"]);
+  assert.deepEqual(await ids("?kind=resident&kind=copilot"), ["k-copilot", "k-shepherd", "k-sidekick", "k-user"]);
+  assert.deepEqual(await ids("?kind=task&kind=resident&kind=copilot"),
+    ["k-copilot", "k-shepherd", "k-sidekick", "k-task", "k-user", "kt-backlog"], "no ad-hoc, no Foreman, no ended");
+  assert.equal((await app.request("/dispatch/sessions?kind=nope", { headers: authed })).status, 400, "an unknown kind is refused");
+});
+
+test("kind=task includes backlog tasks, and a kind without task does not", async (t) => {
+  setFlag(true);
+  kindFixture(t);
+  const task = await listed("?kind=task");
+  assert.deepEqual(task.map((r) => r.sessionId).sort(), ["k-task", "kt-backlog"]);
+  const backlog = task.find((r) => r.sessionId === "kt-backlog")!;
+  assert.deepEqual([backlog.kind, backlog.state], ["task", "backlog"]);
+  assert.equal((await listed("?kind=resident")).some((r) => r.state === "backlog"), false);
+});
+
+test("a state that names ended waives the live-only filter for a request with kind", async (t) => {
+  setFlag(true);
+  kindFixture(t);
+  assert.deepEqual((await listed("?kind=task&state=ended")).map((r) => r.sessionId), ["k-ended"]);
+  assert.deepEqual((await listed("?kind=task&kind=resident&kind=copilot&state=ended")).map((r) => r.sessionId), ["k-ended"]);
+  assert.equal((await listed("?kind=task")).some((r) => r.state === "ended"), false, "live only unless named");
+});
+
+test("Foreman and ad-hoc sessions yield no row under any kind a mctl request names", async (t) => {
+  setFlag(true);
+  kindFixture(t);
+  for (const query of ["?kind=task", "?kind=resident", "?kind=copilot", "?kind=task&kind=resident&kind=copilot", "?kind=task&kind=resident&kind=copilot&state=ended"]) {
+    const names = (await listed(query)).map((r) => r.name);
+    assert.equal(names.includes("Foreman"), false, query);
+    assert.equal(names.includes("k-adhoc"), false, query);
+  }
+});
+
+test("the stream applies kind to its snapshot and to later changes", async (t) => {
+  setFlag(true);
+  kindFixture(t);
+  const { SessionStreamEventSchema } = await import("../src/shared/home-dispatch-sessions.ts");
+  const res = await app.request("/dispatch/sessions/stream?kind=copilot", { headers: authed });
+  assert.equal(res.status, 200);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const end = buffer.indexOf("\n\n");
+      if (end !== -1) break;
+      const { value, done } = await reader.read();
+      assert.equal(done, false);
+      buffer += decoder.decode(value, { stream: true });
+    }
+    const data = buffer.slice(0, buffer.indexOf("\n\n")).split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+    const first = SessionStreamEventSchema.parse(JSON.parse(data));
+    assert.ok(first.type === "snapshot");
+    assert.deepEqual(first.sessions.map((r) => r.sessionId).sort(), ["k-copilot", "k-sidekick"]);
+  } finally {
+    await reader.cancel();
+  }
+  assert.equal((await app.request("/dispatch/sessions/stream?kind=nope", { headers: authed })).status, 400);
 });

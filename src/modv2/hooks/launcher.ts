@@ -14,7 +14,7 @@ import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
 import { CHIP_BUSY, CHIP_TAKEN, drawChip, drawMenu, type LauncherElements } from "./launcher-draw.ts";
-import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, hasImageChip, initialState, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
+import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, hasImageChip, initialState, isSlashCommand, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey, type TaskProposal } from "./launcher-model.ts";
 import { EMPTY_CARD_STATE, cardModel, cardStateOf, drawCard, withCall, withProposal, withToggled, type CallRecord, type CardElements, type ProposalRecord } from "./launcher-card.ts";
 import { claimConfirmTarget, registerConfirmTarget } from "./confirm-target.ts";
 import { NEEDS_REPO_TOOL_LINE, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, type Filed, type RefusalAudience } from "./launcher-routes.ts";
@@ -51,6 +51,7 @@ const launcherAtom = atom({ plugin: "mission-controller", key: "launcher" } as c
 const cardAtom = atom({ plugin: "mission-controller", key: "dispatch-card" } as const, EMPTY_CARD_STATE, { shape: "dispatch-card-1" });
 
 /** Said when a chip's description holds an attached image, which Mission Control cannot take. */
+export const PASTE_BACKLOG = "The pasted text is saved to the backlog when you press Enter.";
 export const IMAGE_REFUSED = "A task description is text only. Remove the attached image, then press Enter.";
 /** How long a fresh start waits for the daemon before the menu gives its moment up. */
 export const MENU_WAIT_MS = 1500;
@@ -89,6 +90,8 @@ let toolEnabled = false;
 let cardEnabled = false;
 /** The text the launcher put in the box itself (`/mission-dispatch {kind} {words}`, a restored refusal): Enter files it even when it reads as a slash command. */
 let prefilled: string | null = null;
+/** ctrl+q was pressed over a collapsed paste: the submission that expands it files to the backlog. */
+let backlogIntent = false;
 /** Claude's latest `start_dispatch` proposal, until it is confirmed or replaced. */
 let pending: PendingProposal | null = null;
 let proposals = 0;
@@ -137,6 +140,7 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   stepsLoading = null;
   pending = null;
   prefilled = null;
+  backlogIntent = false;
 }
 
 /** Every registration answer passes here; only the first one a waiting launcher sees decides the menu. */
@@ -152,7 +156,9 @@ export async function launcherRegistered($: EngineInterface, answer: HomeSession
   // The preview was turned off under an open menu or chip: they close, so Enter cannot file a task. The
   // description stays in the box (a chip's draft is dropped, the words are the person's to keep); a
   // filing already under way finishes.
-  if (!toolEnabled && (state.phase === "menu" || state.phase === "chip" || state.phase === "steps")) await launcherEvent($, { type: "ended" });
+  // Steps opened by `/mission-control-dispatch` bypass the flag (it is behind Headless mode alone), so they stay open.
+  const bypassed = state.phase === "steps" && state.flow.skipsLauncherFlag === true;
+  if (!toolEnabled && !bypassed && (state.phase === "menu" || state.phase === "chip" || state.phase === "steps")) await launcherEvent($, { type: "ended" });
   // The preview was turned off: a proposal Claude made while it was on can no longer be confirmed.
   if (!toolEnabled) pending = null;
   if (answer.launcherMenu === true && !toolRegistered) {
@@ -261,7 +267,7 @@ async function runInBackground($: EngineInterface, flow: StepFlow, words: string
     await launcherEvent($, { type: "refused", line: NO_REPOS_LINE, step: "repo" });
     return;
   }
-  const answer = await postRun(wiring.fetcher, request).catch((): DaemonResult<never> => ({ kind: "down" }));
+  const answer = await postRun(wiring.fetcher, request, () => mine === generation).catch((): DaemonResult<never> => ({ kind: "down" }));
   if (mine !== generation) return;
   if (answer.kind === "ok") {
     const title = answer.value.title.trim() || `${launcherKindLabel(flow.kind)} in ${repoChosen(flow)?.name ?? "the repo"}`;
@@ -352,6 +358,8 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
 /** Whether the launcher takes a key pressed at the prompt. Answers within the engine's 50 ms. */
 export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boolean> {
   const decision = decideKey(state, e, rows);
+  // The intent lasts only until the next key that is not a submit key.
+  if (decision?.event?.type !== "submitSteps") backlogIntent = false;
   if (!decision) return false;
   if (decision.whenPromptEmpty) {
     const typed = (await $.prompt.read()).text;
@@ -378,7 +386,15 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
       return true;
     }
     // Text the launcher itself put in the box is the description even if it reads as a command.
-    if (!takesPromptText(text) && text.trim() !== prefilled) return false;
+    if (!takesPromptText(text) && text.trim() !== prefilled) {
+      // Only the submission expands a collapsed paste, so ctrl+q remembers its intent for that submission.
+      if (event.type === "submitSteps" && event.when === "backlog" && !isSlashCommand(text)) {
+        backlogIntent = true;
+        $.ui.toast(PASTE_BACKLOG);
+        return true;
+      }
+      return false;
+    }
     event = { ...event, words: text, composer: text };
   }
   if (event) await launcherEvent($, event);
@@ -416,7 +432,9 @@ export async function launcherSubmit($: EngineInterface, text: string): Promise<
   if (state.phase === "steps" && state.flow.at === "prompt") {
     if (hasImageChip(text)) return { drop: IMAGE_REFUSED };
     const composer = (await $.prompt.read().catch(() => null))?.text;
-    await launcherEvent($, { type: "submitSteps", when: "now", words: text, ...(composer === undefined ? {} : { composer }) });
+    const when = backlogIntent ? "backlog" : "now";
+    backlogIntent = false;
+    await launcherEvent($, { type: "submitSteps", when, words: text, ...(composer === undefined ? {} : { composer }) });
     const after: LauncherState = state;
     return { drop: after.phase === "steps" && after.flow.error ? after.flow.error : CHIP_TAKEN };
   }

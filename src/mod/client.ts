@@ -260,8 +260,9 @@ export interface RunReceipt {
  * `POST /dispatch/run`: creates the task the way `mctl run` does, attributed to the calling session. A
  * refusal is an `error` result carrying the daemon's sentence (`message`) and, for a trust refusal, `fix`.
  */
-export function postRun(host: Fetcher, body: RunRequest): Promise<DaemonResult<RunReceipt>> {
-  return call(host, "/dispatch/run", { method: "POST", body }, (v) => {
+export function postRun(host: Fetcher, body: RunRequest, guard?: () => boolean): Promise<DaemonResult<RunReceipt>> {
+  // `guard` is the host's last look before the request leaves: a session that ended while it read its token files nothing.
+  return call(host, "/dispatch/run", { method: "POST", body, ...(guard ? { guard } : {}) }, (v) => {
     if (v === null || typeof v !== "object") return null;
     const answer = v as { task?: { title?: unknown }; shelved?: unknown };
     return { title: typeof answer.task?.title === "string" ? answer.task.title : "", shelved: answer.shelved === true };

@@ -153,6 +153,8 @@ test("a step with one choice is skipped", () => {
   assert.deepEqual(visibleSteps(loaded(fixed)), ["afterWork", "repo", "prompt"], "one model and one effort is no choice");
   const onlyCurrent = { current: repo("web"), nearby: [], truncated: false };
   assert.deepEqual(visibleSteps(loaded(CHOICES, onlyCurrent)), ["afterWork", "model", "prompt"], "one repository is no choice");
+  const onlyRefused = { current: repo("web", { refusal: "That folder is too broad to trust." }), nearby: [], truncated: false };
+  assert.deepEqual(visibleSteps(loaded(CHOICES, onlyRefused)), ["afterWork", "model", "repo", "prompt"], "a sole repository that is refused stays visible with its reason");
   // Esc skips them too: from the Prompt it goes back to the last step shown.
   const skipping = loaded(oneAfterWork, onlyCurrent);
   assert.equal(skipping.at, "model");

@@ -170,7 +170,9 @@ export function visibleSteps(flow: StepFlow): StepId[] {
   const steps: StepId[] = [];
   if (afterWorkOptions(facts).length > 1) steps.push("afterWork");
   if (modelEntries(facts).length > 1 || (model?.efforts.length ?? 0) > 1) steps.push("model");
-  if (repoEntries(facts).length !== 1) steps.push("repo");
+  // A sole repository is skipped only when it can be used: a refused one stays visible, with its reason.
+  const repos = repoEntries(facts);
+  if (repos.length !== 1 || repos[0]?.refusal) steps.push("repo");
   steps.push("prompt");
   return steps;
 }

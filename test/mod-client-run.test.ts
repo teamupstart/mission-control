@@ -28,6 +28,16 @@ test("postRun posts the body to /dispatch/run and reads the title and shelved fl
   assert.deepEqual(sent[0]?.init.body, body);
 });
 
+test("postRun hands the host the guard that stops a run for a session that ended", async () => {
+  const h = host({ status: 200, text: "{}" });
+  const guard = () => false;
+  await postRun(h, body, guard);
+  await postRun(h, body);
+  const sent = (h as unknown as { sent: { init: { guard?: unknown } }[] }).sent;
+  assert.equal(sent[0]?.init.guard, guard);
+  assert.equal("guard" in (sent[1]?.init ?? {}), false);
+});
+
 test("postRun defaults a malformed answer to an empty title and not shelved", async () => {
   const r = await postRun(host({ status: 200, text: JSON.stringify({ task: { title: 7 }, shelved: "yes" }) }), body);
   assert.deepEqual(r, { kind: "ok", value: { title: "", shelved: false } });

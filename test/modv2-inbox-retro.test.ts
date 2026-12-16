@@ -348,9 +348,14 @@ test("the person's Esc in the picker goes back to the docked list and starts not
     assert.deepEqual(await inboxRetro($), { kind: "picker" });
     assert.equal(opened.at(-1)?.placement, "full");
     const { pickRetro } = await import("../src/modv2/hooks/inbox-pane.ts");
+    // A pick the controller declines (a retro is already on its way) leaves the picker open, full width.
     await pickRetro($, { picking: () => true, runRetro: async () => undefined }, { taskId: "a", title: "Nova" });
     await settle();
-    assert.equal(opened.at(-1)?.placement, undefined, "the pick seats the dock again");
+    assert.equal(opened.at(-1)?.placement, "full", "a declined pick keeps the picker");
+    let picking = true;
+    await pickRetro($, { picking: () => picking, runRetro: async () => void (picking = false) }, { taskId: "a", title: "Nova" });
+    await settle();
+    assert.equal(opened.at(-1)?.placement, undefined, "an accepted pick seats the dock again");
     assert.equal(opened.at(-1)?.closeOnEscape, undefined);
     assert.deepEqual(retroCalls, []);
   } finally {

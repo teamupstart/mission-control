@@ -218,7 +218,8 @@ export async function syncInbox($: EngineInterface, show: boolean): Promise<void
 export function pickRetro($: EngineInterface, ctl: Pick<InboxController, "picking" | "runRetro">, target: { taskId: string; title: string }): Promise<void> {
   const wasPicking = ctl.picking();
   const started = ctl.runRetro(target);
-  if (wasPicking) seat($, false).catch(logFailure($, "returning from the retro picker"));
+  // The controller closes the picker synchronously when it takes the pick and leaves it open when it declines one (a retro is already on its way), so the dock returns only for an accepted pick.
+  if (wasPicking && !ctl.picking()) seat($, false).catch(logFailure($, "returning from the retro picker"));
   return started;
 }
 

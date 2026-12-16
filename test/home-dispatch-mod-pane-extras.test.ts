@@ -6,7 +6,7 @@ import test from "node:test";
 import { CHAT_POLL_MS, createPaneController } from "../src/mod/pane/controller.ts";
 import type { HomeDispatchResident } from "../src/shared/home-dispatch.ts";
 import { FAKE_SESSION_ID } from "./helpers/home-dispatch-fakes.ts";
-import { workflowLines } from "../src/modv2/hooks/inbox-card.ts";
+import { RUNNING_GLYPH, RUNNING_STILL, workflowLines } from "../src/mod/pane/workflow-block.ts";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchInboxItem, HomeDispatchStage } from "../src/shared/home-dispatch.ts";
 import { BLOCKED, NOW, PLAN, QUESTION, RUNNING, all, rig } from "./helpers/pane-rig.ts";
@@ -57,7 +57,7 @@ const NO_MISTAKES: HomeDispatchInboxItem = {
     stages: [
       stage("Checks", "passed", ["typecheck", "passed", "check"], ["lint", "passed", "check"]),
       stage("Intent", "passed", ["intent", "passed", "reviewer"]),
-      stage("Review", "running", ["risk", "passed", "reviewer"], ["design", "running", "reviewer"]),
+      stage("Review", "running", ["risk", "passed", "reviewer"], ["design", "running", "reviewer"], ["quality", "failed", "reviewer"]),
       stage("Evidence", "waiting", ["evidence", "waiting", "reviewer"]),
       stage("Pull request", "waiting", ["pull request", "waiting", "action"]),
     ],
@@ -65,23 +65,54 @@ const NO_MISTAKES: HomeDispatchInboxItem = {
   },
 };
 
+type DrawnSpan = { text: string; role: string };
+const drawnLines = (view: ReturnType<Awaited<ReturnType<typeof rig>>["draw"]>): DrawnSpan[][] =>
+  view.nodes!.flatMap((n) => (n.kind === "text" ? [n.line.spans as DrawnSpan[]] : []));
+
+/** The glyph and name roles of the member row named `name`: its glyph span sits two spans before its name. */
+function memberRoles(lines: DrawnSpan[][], name: string): { glyph: string; glyphRole: string; nameRole: string } {
+  for (const spans of lines) {
+    const at = spans.findIndex((part) => part.text === name);
+    if (at >= 2 && spans[at - 1]!.text === " ") return { glyph: spans[at - 2]!.text, glyphRole: spans[at - 2]!.role, nameRole: spans[at]!.role };
+  }
+  assert.fail(`no member row for ${name}`);
+}
+
 test("Workflows and Tasks draw a No-Mistakes Review run's real stages, as the inbox card does", async () => {
   const r = await rig([NO_MISTAKES]);
   r.draw();
   await r.fake.press("w Workflows");
-  const workflows = all(r.draw("dock", 100));
+  const view = r.draw("dock", 100);
+  const workflows = all(view);
   assert.match(workflows, /no-mistakes-review/);
-  assert.match(workflows, /✓ typecheck/);
-  assert.match(workflows, /● design/, "the card's spinner is its still glyph in static text");
-  assert.match(workflows, /stage 3 · 1 of 2 reviewers in · waiting on design/);
+  assert.match(workflows, /stage 3 · ╳ quality · 1 of 3 reviewers in · waiting on design/);
   assert.doesNotMatch(workflows, /start|merge ◌| > /);
-  // The same lines the card draws, one for one.
-  for (const line of workflowLines(NO_MISTAKES, 96, 100)) {
-    const expected = spansText(line).replaceAll("⠹", "●").trimEnd();
-    assert.ok(workflows.includes(expected), `missing card line: ${expected}`);
+  const lines = drawnLines(view);
+  // The same spans the card builds, text and role, one for one; the pane's running glyph is the still one.
+  for (const line of workflowLines(NO_MISTAKES, 96, 100, RUNNING_STILL)) {
+    assert.ok(
+      lines.some((drawn) => JSON.stringify(drawn.slice(1)) === JSON.stringify(line) && drawn[0]!.text === "  "),
+      `missing card line: ${spansText(line)}`,
+    );
   }
+  // Members in distinct states carry distinct glyphs and roles, so a tone cannot flatten to the default.
+  assert.deepEqual(memberRoles(lines, "typecheck"), { glyph: "✓", glyphRole: "ready", nameRole: "plain" });
+  assert.deepEqual(memberRoles(lines, "design"), { glyph: RUNNING_STILL, glyphRole: "running", nameRole: "plain" });
+  assert.deepEqual(memberRoles(lines, "quality"), { glyph: "✗", glyphRole: "blocked", nameRole: "blocked" });
+  assert.deepEqual(memberRoles(lines, "evidence"), { glyph: "○", glyphRole: "meta", nameRole: "meta" });
+  assert.ok(!lines.flat().some((part) => part.text.includes(RUNNING_GLYPH)), "the card's spinner never reaches the static pane");
   await r.fake.press("t Tasks");
-  assert.match(all(r.draw("dock", 100)), /stage 3 · 1 of 2 reviewers in · waiting on design/);
+  const tasks = r.draw("dock", 100);
+  assert.match(all(tasks), /stage 3 · ╳ quality · 1 of 3 reviewers in · waiting on design/);
+  assert.deepEqual(memberRoles(drawnLines(tasks), "design"), { glyph: RUNNING_STILL, glyphRole: "running", nameRole: "plain" });
+});
+
+test("the card draws its spinner where the pane draws the still glyph, from the same builder", () => {
+  const card = workflowLines(NO_MISTAKES, 96, 100).flat();
+  const pane = workflowLines(NO_MISTAKES, 96, 100, RUNNING_STILL).flat();
+  assert.ok(card.some((part) => part.text === RUNNING_GLYPH && part.role === "running"));
+  assert.ok(pane.some((part) => part.text === RUNNING_STILL && part.role === "running"));
+  assert.equal(card.length, pane.length);
 });
 
 test("Workflows with no run says so", async () => {

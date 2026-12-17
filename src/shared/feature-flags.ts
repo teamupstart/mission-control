@@ -9,6 +9,8 @@ export interface FeatureFlagDefinition {
   readonly stage: "preview" | "default-on";
   /** A preview that Enable all leaves off: only an explicit stored choice turns it on. */
   readonly optIn?: boolean;
+  /** False while a preview's runtime wiring is unreleased and hidden from operators. */
+  readonly released?: boolean;
   readonly keywords: readonly string[];
 }
 export type FeatureFlagId = (typeof FEATURE_FLAGS)[number]["id"];
@@ -27,6 +29,16 @@ export const FeatureFlagIntentSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("flag"), id: FlagIdSchema, enabled: z.boolean() }),
 ]);
 export type FeatureFlagIntent = z.infer<typeof FeatureFlagIntentSchema>;
+
+export function isFeatureFlagReleased(flag: Pick<FeatureFlagDefinition, "released">): boolean {
+  return flag.released !== false;
+}
+
+export function releasedFeatureFlags(
+  definitions: readonly FeatureFlagDefinition[] = FEATURE_FLAGS,
+): readonly FeatureFlagDefinition[] {
+  return definitions.filter(isFeatureFlagReleased);
+}
 
 /** Unknown and retired ids never enable anything on this build. No update-channel input. */
 export function resolveFeatureFlag(

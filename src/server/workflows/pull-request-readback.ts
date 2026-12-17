@@ -7,7 +7,7 @@ const attachment = /^!\[[^\]\r\n]+\]\(https:\/\/github\.com\/user-attachments\/a
 const normalized = (text: string) => text.replaceAll("\r\n", "\n").trimEnd();
 
 export interface PullRequestPublicationSource { branch: string; repository: string; head: string }
-interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["state"] }
+interface PullRequestReadbackObservation { headOid: string; state: PrSnapshot["state"]; baseSha?: string }
 export type PullRequestReadbackResult =
   | (PullRequestReadbackObservation & { kind: "verified"; observedAt: number; headTreeOid?: string })
   | { kind: "unavailable"; detail: string }
@@ -63,7 +63,11 @@ export async function readPullRequestPublication(
   const observedAt = Date.now();
   const pr = result.value;
   if (!result.ok || !pr) return unavailable;
-  const observation = { headOid: pr.headSha, state: pr.state };
+  const observation: PullRequestReadbackObservation = {
+    headOid: pr.headSha,
+    state: pr.state,
+    ...(typeof pr.baseSha === "string" && FULL_SHA.test(pr.baseSha) ? { baseSha: pr.baseSha } : {}),
+  };
   const failed = (detail: string) => ({ kind: "failed", detail, observation } as const);
   if (pr.state === "CLOSED") return failed("The reviewed pull request is closed.");
   const movedHead = source.head !== pr.headSha;
@@ -79,7 +83,12 @@ export async function readPullRequestPublication(
     return failed("The published title or body differs from the reviewed pull request draft.");
   }
   if (treePending) return unavailable;
-  const verified = { kind: "verified", ...observation, observedAt, headTreeOid: pr.headTreeOid } as const;
+  const verified = {
+    kind: "verified",
+    ...observation,
+    observedAt,
+    headTreeOid: pr.headTreeOid,
+  } as const;
   if (candidate.comment === undefined) return verified;
 
   let page = pr.issueComments;

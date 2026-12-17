@@ -71,7 +71,8 @@ export function duplicatePublicationProof(store: WorkflowStore, run: WorkflowRun
   const gate = WorkflowInspectorGateStateSchema.safeParse(prior.run.gateState);
   if (!gate.success || gate.data.prKey !== key || gate.data.targetHeadSha !== ci.headSha
     || gate.data.observedHeadSha !== ci.headSha || gate.data.waitReason || gate.data.failedHeadSha
-    || gate.data.reviewPosture !== "live" || gate.data.findingFingerprints.length || gate.data.grantObservation) return null;
+    || gate.data.reviewPosture !== "live" || gate.data.findingFingerprints.length || gate.data.grantObservation
+    || gate.data.postReviewRepair) return null;
   if (!store.listEvents(prior.run.id).some(event => event.kind === "inspector_gate_clean")) return null;
   const accepted = publishedReview(store, prior.run, binding, key, ci);
   const duplicate = publishedReview(store, run, binding, key, ci);

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { ResidentWorkspaceError } from "../src/server/harness/resident-workspace.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
@@ -22,7 +21,6 @@ process.env.HARNESS_HOME = home;
 
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { residentWorkspaceForTask, residentStateForTask } = await import("../src/server/residents/launch.ts");
 const { dispatchPermissionMode } = await import("../src/server/dispatcher.ts");
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
@@ -63,11 +61,11 @@ const REPO = "/work/mission-control";
 
 const FALLBACK = { agent: "codex", model: "gpt-5.6-terra", effort: "medium" } as const;
 
-function settings(over: { fallback?: object | null; loop?: object; name?: string; authority?: object; mcp?: object } = {}) {
+function settings(over: { execution?: object; fallback?: object | null; loop?: object; name?: string; authority?: object; mcp?: object } = {}) {
   return ResidentProfileRevisionSchema.parse({
     identity: { name: over.name ?? "Groomer" },
     persona: { personaId: PERSONA.id },
-    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "medium", fallback: over.fallback === undefined ? FALLBACK : over.fallback },
+    execution: over.execution ?? { agent: "claude", model: "claude-sonnet-5-5", effort: "medium", fallback: over.fallback === undefined ? FALLBACK : over.fallback },
     authority: over.authority, mcp: over.mcp,
     workspace: { defaultRepoRoot: REPO },
     ...(over.loop ? { loop: over.loop } : {}),
@@ -183,8 +181,6 @@ interface Probe {
   opening?: string;
   noticeFailure?: Error;
   beforeDispatchFailure?: (taskId: string) => void;
-  refreshResidentWorkspace?: (id: string) => Promise<void> | undefined;
-  verifyResidentWorkspace?: Availability["verifyResidentWorkspace"];
   present: boolean;
   signedOut: boolean;
   blockedUntil: number | null;
@@ -197,7 +193,6 @@ interface Probe {
 
 function availability(probe: Probe): Availability {
   return {
-    verifyResidentWorkspace: probe.verifyResidentWorkspace,
     present: async (agent) => probe.present && !probe.missing?.has(agent),
     accountProblem: async () => (probe.signedOut ? "Claude Code is not signed in" : null),
     usageBlockedUntil: async (_agent, _now, exhaustedAt) => {
@@ -224,7 +219,6 @@ function harness(probe: Probe = { present: true, signedOut: false, blockedUntil:
   const tasks = new TaskManager(registry, {}, supervisor as unknown as ConstructorParameters<typeof TaskManager>[2]);
   /** Harnesses whose tasks the dispatcher refuses, after every check before it has passed. */
   const clicks = new Set<string>();
-  const applied = new Set<string>();
   const refuseDispatch = new Set<string>();
   const notices: Array<{ title: string; body: string }> = [];
   (tasks as unknown as { dispatcher: { dispatch(id: string): Promise<void> } }).dispatcher = {
@@ -234,14 +228,6 @@ function harness(probe: Probe = { present: true, signedOut: false, blockedUntil:
       if (refuseDispatch.has(task.agent)) {
         probe.beforeDispatchFailure?.(id);
         registry.upsertTask({ ...task, status: "failed", error: `${task.agent} could not be dispatched`, updatedAt: Date.now() });
-        return;
-      }
-      try {
-        if (await residentWorkspaceForTask(task.agent, id, dispatchPermissionMode(task.agent), {
-          cwd: `/worktrees/${id}`, extraDirs: [], residentStateDir: await residentStateForTask(id),
-        }, probe.verifyResidentWorkspace)) applied.add(`sdk:${id}`);
-      } catch (error) {
-        registry.upsertTask({ ...task, status: "failed", error: String(error), updatedAt: Date.now() });
         return;
       }
       const hold = probe.opening && store.residentOpeningForTask(id, `sdk:${id}`);
@@ -267,22 +253,19 @@ function harness(probe: Probe = { present: true, signedOut: false, blockedUntil:
     persona: (id) => personas.find(persona => persona.id === id) ?? null,
     resolveRepoRoot: async () => ({ ok: true as const, repoRoot: REPO }),
     refreshOpening: key => registry.refreshPendingTurns(key),
-    residentWorkspaceApplied: id => applied.has(id),
-    refreshResidentWorkspace: id => probe.refreshResidentWorkspace?.(id),
     authorizeLaunch: async ({ requestId }) => clicks.delete(requestId),
     launchResponseWaitMs: 5_000,
     availability: availability(probe),
   });
   residents.start();
   managers.push(residents);
-  return { registry, residents, tasks, clicks, stopped, probe, refuseDispatch, applied, notices };
+  return { registry, residents, tasks, clicks, stopped, probe, refuseDispatch, notices };
 }
 
 type Harness = ReturnType<typeof harness>;
 
 function restoreSession(h: Harness, taskId: string, conversation = `native-${taskId}`, cwd = `/worktrees/${taskId}`, id = `sdk:${taskId}`) {
   const task = h.registry.getTask(taskId)!;
-  h.applied.add(id);
   h.registry.registerSdkSession({
     id, taskId, agent: task.agent, name: task.title, initialState: "idle",
     permissionMode: dispatchPermissionMode(task.agent), agentSessionId: conversation, cwd,
@@ -386,17 +369,9 @@ async function until<T>(read: () => T | null | undefined, what: string, ms = 5_0
   }
 }
 
-for (const nativeSources of ["pinned", "all"] as const) test(`launch-time fallback checks both roots and transfers only a clicked read grant with ${nativeSources} MCP`, async t => {
+for (const nativeSources of ["pinned", "all"] as const) test(`launch-time fallback starts on the fallback, transfers a clicked read grant and posts a switch notice with ${nativeSources} MCP`, async t => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const roots: string[] = [];
-  const h = harness({ present: true, signedOut: true, blockedUntil: null, calls: 0,
-    verifyResidentWorkspace: async (agent, input) => {
-      assert.equal(agent, "claude");
-      assert.equal(input.model, "claude-sonnet-5-5");
-      roots.push(input.cwd);
-      return true;
-    },
-  });
+  const h = harness({ present: true, signedOut: true, blockedUntil: null, calls: 0 });
   const { fallback } = fallbackFor(h, sessionsView(h));
   const { parseClaudeServer } = await import("../src/server/residents/mcp-catalog.ts");
   const { runMcpSnapshot } = await import("../src/server/residents/mcp-store.ts");
@@ -416,8 +391,10 @@ for (const nativeSources of ["pinned", "all"] as const) test(`launch-time fallba
   const pinned = runMcpSnapshot(run.id);
   assert.equal(h.residents.mcpLaunchForTask(h.registry.getTask(run.taskId)!)?.nativeSources, nativeSources);
   assert.deepEqual(pinned?.map(server => server.name), nativeSources === "pinned" ? ["portable"] : []);
-  assert.deepEqual(h.notices.map(notice => notice.title), nativeSources === "all" ? ["Groomer switched to Codex"] : []);
-  assert.deepEqual(roots, [REPO, `/worktrees/${run.taskId}`]);
+  assert.deepEqual(h.notices.map(notice => notice.title), ["Groomer switched to Codex"]);
+  assert.match(h.notices[0]!.body, nativeSources === "all"
+    ? /native sandbox, permissions and all native MCP sources/
+    : /native sandbox and permissions\. Command and tool rules may differ/);
   const from = h.registry.getTask(run.taskId)!.sessionId!;
   assert.ok(h.registry.sessionControlEnabled(from, "read"));
   assert.ok(!h.registry.sessionControlEnabled(from, "control"));
@@ -430,16 +407,12 @@ for (const nativeSources of ["pinned", "all"] as const) test(`launch-time fallba
   const to = h.registry.getTask(back.result.run.taskId)!.sessionId!;
   assert.ok(h.registry.sessionControlEnabled(to, "read"));
   assert.ok(!h.registry.sessionControlEnabled(to, "control"));
-  assert.deepEqual(h.notices.map(notice => notice.title), nativeSources === "all"
-    ? ["Groomer switched to Codex", "Groomer switched to Claude Code"] : []);
+  assert.deepEqual(h.notices.map(notice => notice.title), ["Groomer switched to Codex", "Groomer switched to Claude Code"]);
 });
 
 test("a direct all-native fallback posts one switch notice without granting session control absent a click", async t => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const h = harness({
-    present: true, signedOut: true, blockedUntil: null, calls: 0,
-    verifyResidentWorkspace: async () => true,
-  });
+  const h = harness({ present: true, signedOut: true, blockedUntil: null, calls: 0 });
   const p = profile(h, { authority: { inspectOtherSessions: true }, mcp: { nativeSources: "all" } });
   const run = await launched(h, p.id, "untrusted");
   assert.equal(run.executionSlot, "fallback");
@@ -479,62 +452,51 @@ for (const status of ["running", "done"] as const) test(`startup reconciliation 
   assert.equal(run.endedAt === null, status === "running");
   const expected = status === "running" ? [{
     title: "Native switched to Codex",
-    body: "The resident is using all native MCP sources on Codex. Connectors, tools, logins and access may differ from Claude Code.",
+    body: "The resident is using Codex's native sandbox, permissions and all native MCP sources. Command rules, connectors, tools, logins and access may differ from Claude Code.",
   }] : [];
   assert.deepEqual(restarted.notices, expected);
   restarted.residents.reconcilePendingRuns();
   assert.deepEqual(restarted.notices, expected);
 });
 
-for (const failAt of ["repository", "worktree"]) test(`launch-time fallback fails closed at the ${failAt} policy check`, async t => {
-  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const h = harness({ present: true, signedOut: true, blockedUntil: null, calls: 0,
-    verifyResidentWorkspace: async (_, input) => failAt === "worktree" && input.cwd === REPO,
-  });
-  const p = profile(h, { authority: { controlOtherSessions: true }, mcp: { nativeSources: "all" } });
-  h.clicks.add("trusted");
-  const result = await h.residents.launch(p.id, { requestId: "trusted", repoRoot: REPO }, { mayConsumeControlClick: true });
-  assert.ok("result" in result && result.result.state === "failed");
-  assert.match(JSON.stringify(result), /Cannot verify the primary sandbox/);
-  assert.equal(h.applied.size, 0);
-  assert.deepEqual(h.notices, []);
-  if (failAt === "repository") {
-    assert.ok(h.clicks.has("trusted"));
-    assert.equal(h.registry.listTasks().length, 0);
-  }
-});
-
-test("launch-time fallback refuses missing or signed-out primaries without an applied policy", async (t) => {
+test("launch-time fallback succeeds when the primary is missing or signed out and keeps the click if MCP fails", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
-  const p = profile(h, { authority: { controlOtherSessions: true } });
+  const p = profile(h, { authority: { controlOtherSessions: true }, mcp: { nativeSources: "all" } });
   for (const requestId of ["missing", "signed-out"]) {
     h.probe.present = requestId !== "missing";
     h.probe.signedOut = requestId === "signed-out";
     h.clicks.add(requestId);
     const result = await h.residents.launch(p.id, { requestId, repoRoot: null }, { mayConsumeControlClick: true });
-    assert.ok(!result.ok && "error" in result);
-    assert.match(result.error, /Claude Code.*cannot verify.*workspace.*network.*review/i);
-    assert.match(result.error, /install or sign in/i);
-    assert.ok(h.clicks.has(requestId));
-    assert.equal(store.residentRunIdentityByRequest(requestId), null);
-    assert.equal(h.registry.listTasks().length, 0);
+    assert.ok(result.ok && result.result.state === "launched", JSON.stringify(result));
+    assert.equal(result.result.run.executionSlot, "fallback");
+    assert.equal(h.clicks.has(requestId), false);
+    assert.ok(h.registry.sessionControlEnabled(h.registry.getTask(result.result.run.taskId)!.sessionId!));
   }
 
+  h.probe.present = true;
   h.probe.signedOut = false;
   const primary = await launched(h, p.id, "req-available");
   assert.equal(primary.executionSlot, "primary");
   assert.equal(residentRunSummary(primary)?.fallback, null);
 });
 
-test("launch-time fallback refuses an interrupted unverified dispatch at the SDK boundary", async t => {
+test("launch-time fallback refuses dispatch without consuming the click if auto mode turns off during MCP resolution", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const h = harness();
-  const run = await launched(h, profile(h).id, "interrupted");
-  openDb().prepare("UPDATE resident_runs SET execution_slot = 'fallback', launch_state = 'pending' WHERE id = ?").run(run.id);
-  await assert.rejects(residentWorkspaceForTask("codex", run.taskId, "approveForMe"), /Cannot verify the primary sandbox/);
-  openDb().prepare("UPDATE resident_runs SET launch_state = 'launched' WHERE id = ?").run(run.id);
-  assert.equal(await residentWorkspaceForTask("codex", run.taskId, "approveForMe"), true, "preserve existing session restore");
+  const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
+  t.after(() => setHarnessesConfig({ autoModeOnDispatch: true }));
+  const h = harness({ present: true, signedOut: true, blockedUntil: null, calls: 0 });
+  const p = profile(h, { authority: { controlOtherSessions: true }, mcp: { nativeSources: "pinned", inheritDefaults: true } });
+  h.residents.mcpCatalog.read = async () => {
+    setHarnessesConfig({ autoModeOnDispatch: false });
+    return { agent: "claude", problem: null, readAt: Date.now(), servers: [] };
+  };
+  h.clicks.add("toggle-off");
+  const result = await h.residents.launch(p.id, { requestId: "toggle-off", repoRoot: REPO }, { mayConsumeControlClick: true });
+  assert.ok("result" in result && result.result.state === "failed", JSON.stringify(result));
+  assert.match(result.result.error, /Enable auto mode on dispatch/);
+  assert.equal(h.clicks.has("toggle-off"), true);
+  assert.equal(h.registry.listTasks().length, 0);
 });
 
 test("with the flag off, or no harness-unavailable trigger, a stored fallback is ignored at launch", async (t) => {
@@ -1108,7 +1070,7 @@ test("a rejected fallback attempt shows safe daemon log guidance on the survivin
   const log = t.mock.method(console, "error", () => {});
   // Reject the move itself before launch can turn an exception into a failed outcome.
   const rejection = new Error("private handoff details");
-  t.mock.method(h.residents, "refreshMovePermissions", async () => { throw rejection; }, { times: 1 });
+  t.mock.method(h.residents, "movePermissionProblem", () => { throw rejection; }, { times: 1 });
   view.deliverHuman(sessionId, "triage the backlog");
   view.endTurn(sessionId, exhausted);
 
@@ -1299,8 +1261,6 @@ for (const newer of [false, true]) test(newer
   assert.ok(await fallback.returnAtWake(source));
   const back = store.residentRunIdentityByRequest(`resident-return:${source.id}`)!;
   const to = h.registry.getTask(back.taskId)!.sessionId!;
-  assert.equal(await residentWorkspaceForTask("codex", source.taskId, "approveForMe"), true);
-  assert.equal(await residentWorkspaceForTask("claude", back.taskId, "auto"), true);
   await fallback.relaunchOnPrimary(source.id);
   assert.equal(submitted.length, newer ? 0 : 1);
   assert.deepEqual(listPendingTurns(noteKeyFor(h.registry.getSession(to)!)).map(row => row.text),
@@ -2075,7 +2035,7 @@ for (const stage of ["queued", "delivered"]) for (const path of ["live", "restar
     restoreSession(restored, target.taskId);
     active = fallbackFor(restored, sessionsView(restored));
   } else {
-    if (path === "cancel") h.applied.delete(to);
+    if (path === "cancel") view.overrides.set(to, { permissionMode: "fullAccess" });
     view.overrides.delete(from);
   }
   if (path === "cancel") {
@@ -2206,24 +2166,6 @@ for (const changed of [false, true]) test(changed
   assert.equal(second.completed.length, 1);
 });
 
-test("launch-time fallback cannot use a desktop click or a previous session as primary policy evidence", async t => {
-  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const h = harness();
-  const p = profile(h, { authority: { inspectOtherSessions: true } });
-  const existing = await launched(h, p.id, "previous");
-  assert.ok(h.applied.has(h.registry.getTask(existing.taskId)!.sessionId!));
-  h.probe.present = false;
-  h.clicks.add("trusted");
-  for (const requestId of ["trusted", "untrusted"]) {
-    const launch = await h.residents.launch(p.id, { requestId, repoRoot: REPO }, { mayConsumeControlClick: true });
-    assert.ok(!launch.ok && "error" in launch);
-    assert.match(launch.error, /cannot verify/i);
-    assert.equal(store.residentRunIdentityByRequest(requestId), null);
-  }
-  assert.ok(h.clicks.has("trusted"));
-  assert.equal(h.registry.listTasks().length, 1);
-});
-
 test("all-native exhaustion preserves the request and read-only grant through a failed dispatch, retry and return", async t => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
@@ -2234,8 +2176,6 @@ test("all-native exhaustion preserves the request and read-only grant through a 
   assert.ok(start.ok && start.result.state === "launched", JSON.stringify(start));
   const source = start.result.run;
   const from = h.registry.getTask(source.taskId)!.sessionId!;
-  assert.equal(await residentWorkspaceForTask("claude", source.taskId, "auto"), "observe", "restore observes without imposing policy");
-  assert.ok(h.applied.has(from), "the primary's driver was asked to observe");
   assert.equal(h.registry.sessionControlGrant(from)?.scope, "read");
   assert.deepEqual(h.notices, []);
   const view = sessionsView(h);
@@ -2263,7 +2203,7 @@ test("all-native exhaustion preserves the request and read-only grant through a 
   assert.deepEqual(submitted, [{ sessionId: to, text: "still unanswered" }]);
   assert.deepEqual(h.notices, [{
     title: "Native switched to Codex",
-    body: "The resident is using all native MCP sources on Codex. Connectors, tools, logins and access may differ from Claude Code.",
+    body: "The resident is using Codex's native sandbox, permissions and all native MCP sources. Command rules, connectors, tools, logins and access may differ from Claude Code.",
   }]);
 
   // A failed return leaves the wake and grant on Codex. Failure to post the
@@ -2376,138 +2316,92 @@ test("an all-native replacement with a different conversation receives no grant,
   assert.deepEqual(h.notices, []);
 });
 
-test("a target with edit-only approvals cannot stand in for automatic workspace review", async () => {
+test("resident permission policy accepts each harness's autonomous dispatch mode and refuses manually altered modes", async () => {
   const { residentPermissionProblem } = await import("../src/server/residents/fallback.ts");
   assert.equal(residentPermissionProblem("claude", "auto"), null);
   assert.equal(residentPermissionProblem("codex", "approveForMe"), null);
-  assert.match(residentPermissionProblem("gemini", "acceptEdits")!, /automatic review.*workspace command sandbox/);
+  assert.equal(residentPermissionProblem("gemini", "auto"), null);
+  assert.match(residentPermissionProblem("gemini", "acceptEdits")!, /restore auto/);
   for (const mode of ["readOnly", "askForApproval", "fullAccess", null] as const) {
     assert.match(residentPermissionProblem("codex", mode)!, /restore approveForMe/);
   }
+  for (const mode of ["default", "acceptEdits", "plan", "bypassPermissions", null] as const) {
+    assert.match(residentPermissionProblem("claude", mode)!, /restore auto/);
+  }
 });
 
-test("an unexpected workspace refresh rejection gives the primary safe permission guidance and keeps the unanswered request", async t => {
+test("all-native resident with Gemini fallback surfaces the MCP incompatibility clearly instead of a sandbox error", async t => {
+  const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  overrideFeatureFlag(t, GEMINI_INTEGRATION_FLAG_ID, true);
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
   const view = sessionsView(h);
   const { submitted, completed } = fallbackFor(h, view);
-  const run = await launched(h, profile(h).id, "unexpected-refresh-error");
+  const p = profile(h, {
+    mcp: { nativeSources: "all" },
+    execution: {
+      agent: "codex",
+      model: "gpt-6.1-terra",
+      effort: "high",
+      fallback: { agent: "gemini", model: null, effort: null, triggers: ["provider-exhausted"], returnPolicy: "next-wake" },
+    },
+  });
+  const run = await launched(h, p.id, "codex-to-gemini-all-native");
   const from = h.registry.getTask(run.taskId)!.sessionId!;
   t.mock.method(console, "error", () => {});
-  h.probe.refreshResidentWorkspace = async () => { throw new Error("private SDK output"); };
 
   view.deliverHuman(from, "finish the report");
-  view.endTurn(from, { kind: "exhausted", message: "weekly limit" });
+  view.endTurn(from, { kind: "exhausted", message: "usage limit" });
   const primary = await until(() => h.registry.listResidentRuns().find(row => row.id === run.id && row.fallbackProblem),
-    "permission guidance on the unanswered primary");
-  const diagnostic = "Cannot verify the running command sandbox and tool permissions. Check custom permission rules, update the harness and relaunch.";
-  assert.equal(primary.executionSlot, "primary");
-  assert.equal(primary.fallbackProblem, diagnostic);
-  assert.doesNotMatch(primary.fallbackProblem, /private SDK output/);
-  const stored = store.getResidentRun(run.id)!.run;
-  assert.equal(stored.endedAt, null);
-  assert.equal(stored.fallbackProblem, diagnostic);
+    "clear MCP incompatibility warning on the primary");
+  assert.match(primary.fallbackProblem!, /Gemini \(Antigravity\) cannot start a resident on all of its native MCP sources/);
+  assert.doesNotMatch(primary.fallbackProblem!, /sandbox/i);
+  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
   assert.equal(store.returnedResidentMessage(run.id)?.message, "finish the report");
   assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
 });
 
-for (const phase of ["initial check", "takeover"]) test(`an unknown workspace failure at ${phase} never exposes SDK output or marks an already answered turn blocked`, async t => {
-  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const h = harness();
-  const view = sessionsView(h);
-  const { submitted } = fallbackFor(h, view);
-  const run = await launched(h, profile(h).id, "delayed-report");
-  const from = h.registry.getTask(run.taskId)!.sessionId!;
-  const log = t.mock.method(console, "error", () => {});
-  let failReport!: (error: Error) => void;
-  const report = new Promise<void>((_resolve, reject) => { failReport = reject; });
-  let checks = 0;
-  h.probe.refreshResidentWorkspace = id => {
-    if (id !== from) return;
-    checks++;
-    return phase === "takeover" && checks === 1 ? Promise.resolve() : report;
-  };
-  view.deliverHuman(from, "first");
-  view.endTurn(from, { kind: "exhausted", message: "limit" });
-  await until(() => checks === (phase === "takeover" ? 2 : 1), "the delayed source refresh");
-  view.deliverHuman(from, "new request");
-  view.endTurn(from, null);
-  failReport(new Error("private SDK output"));
-  await until(() => log.mock.calls.some(call => String(call.arguments[0]).includes("could not move")), "the stale refusal");
-  assert.doesNotMatch(JSON.stringify(log.mock.calls.map(call => call.arguments)), /private SDK output/);
-  assert.equal(h.registry.listResidentRuns().find(row => row.id === run.id)?.fallbackProblem, undefined);
-  assert.equal(store.getResidentRun(run.id)?.run.fallbackProblem, undefined);
-  assert.equal(store.returnedResidentMessage(run.id), null);
-  assert.deepEqual(submitted, []);
-});
-
-test("a refused takeover warns the primary when a newer request also exhausts and retries only the newer request", async t => {
+test("pinned resident fails over to Gemini and returns to Codex with switch notices", async t => {
+  const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  overrideFeatureFlag(t, GEMINI_INTEGRATION_FLAG_ID, true);
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
   const view = sessionsView(h);
   const { fallback, submitted, completed } = fallbackFor(h, view);
-  const run = await launched(h, profile(h).id, "newer-exhaustion");
-  const from = h.registry.getTask(run.taskId)!.sessionId!;
-  const exhausted = { kind: "exhausted", message: "weekly limit" } as const;
-  const diagnostic = "Claude Code reported no command sandbox.";
-  t.mock.method(console, "error", () => {});
-  let refuse: (() => void) | undefined;
-  let checks = 0;
-  h.probe.refreshResidentWorkspace = id => {
-    if (id !== from) return;
-    checks++;
-    if (checks !== 2) return Promise.resolve();
-    return new Promise<void>((_resolve, reject) => {
-      refuse = () => reject(new ResidentWorkspaceError(diagnostic));
-    });
-  };
-
-  view.deliverHuman(from, "first request");
-  view.endTurn(from, exhausted);
-  const refuseTakeover = await until(() => refuse, "the primary's takeover permission check");
-  const pending = fallback.relaunchOnFallback(run.id, "join");
-  view.deliverHuman(from, "newer request");
-  view.endTurn(from, exhausted);
-  refuseTakeover();
-  const result = await pending;
-  assert.equal("refused" in result && result.refused, diagnostic);
-  const primary = h.registry.listResidentRuns().find(row => row.id === run.id);
-  assert.ok(primary);
-  assert.equal(primary.fallbackProblem, diagnostic);
-  assert.equal(primary.pauseReason, null);
-  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
-  assert.equal(store.returnedResidentMessage(run.id)?.message, "newer request");
-  assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
-
-  view.endTurn(from, exhausted);
-  await until(() => submitted.length, "the saved newer request after a verified retry");
-  assert.deepEqual(submitted.map(row => row.text), ["newer request"]);
+  const p = profile(h, {
+    name: "Sidekick copy",
+    mcp: { nativeSources: "pinned", inheritDefaults: false, selected: [] },
+    execution: {
+      agent: "codex",
+      model: "gpt-6.1-terra",
+      effort: "high",
+      fallback: { agent: "gemini", model: null, effort: null, triggers: ["provider-exhausted"], returnPolicy: "next-wake" },
+    },
+  });
+  const source = await launched(h, p.id, "codex-to-gemini-pinned");
+  const from = h.registry.getTask(source.taskId)!.sessionId!;
+  view.deliverHuman(from, "check the backlog");
+  view.endTurn(from, { kind: "exhausted", message: "usage limit" });
+  const moved = await fallback.relaunchOnFallback(source.id, "Codex usage limit");
+  assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));
+  assert.equal(moved.result.run.settings.execution.agent, "gemini");
+  const to = h.registry.getTask(moved.result.run.taskId)!.sessionId!;
+  assert.deepEqual(submitted, [{ sessionId: to, text: "check the backlog" }]);
   assert.equal(completed.length, 1);
+  assert.deepEqual(h.notices, [{
+    title: "Sidekick copy switched to Gemini (Antigravity)",
+    body: "The resident is using Gemini (Antigravity)'s native sandbox and permissions. Command and tool rules may differ from Codex.",
+  }]);
+  const back = await fallback.relaunchOnPrimary(moved.result.run.id);
+  assert.ok(back.ok && back.result.state === "launched", JSON.stringify(back));
+  assert.equal(back.result.run.settings.execution.agent, "codex");
+  assert.deepEqual(h.notices[1], {
+    title: "Sidekick copy switched to Codex",
+    body: "The resident is using Codex's native sandbox and permissions. Command and tool rules may differ from Gemini (Antigravity).",
+  });
 });
 
-test("a synchronous workspace refresh failure shows the exact diagnostic on the primary and preserves the unanswered request", async t => {
-  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const h = harness();
-  const view = sessionsView(h);
-  const { submitted, completed } = fallbackFor(h, view);
-  const run = await launched(h, profile(h).id, "sync-refresh-failure");
-  const from = h.registry.getTask(run.taskId)!.sessionId!;
-  const diagnostic = "Claude Code tool permissions are inactive. Check managed policy before relaunching.";
-  t.mock.method(console, "error", () => {});
-  h.probe.refreshResidentWorkspace = () => { throw new ResidentWorkspaceError(diagnostic); };
-
-  view.deliverHuman(from, "triage the backlog");
-  view.endTurn(from, { kind: "exhausted", message: "weekly limit" });
-  const primary = await until(() => h.registry.listResidentRuns().find(row => row.id === run.id && row.fallbackProblem),
-    "the synchronous refusal on the live primary");
-  assert.equal(primary.fallbackProblem, diagnostic);
-  assert.equal(primary.executionSlot, "primary");
-  assert.equal(store.getResidentRun(run.id)!.run.endedAt, null);
-  assert.equal(store.returnedResidentMessage(run.id)?.message, "triage the backlog");
-  assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
-});
-
-for (const recovery of ["handoff", "answer"]) test(`a refused workspace refresh preserves the request and reports the cause until ${recovery}`, async t => {
+for (const recovery of ["handoff", "answer"]) test(`a refused permission mode preserves the request and reports the cause until ${recovery}`, async t => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
   const view = sessionsView(h);
@@ -2515,22 +2409,22 @@ for (const recovery of ["handoff", "answer"]) test(`a refused workspace refresh 
   const run = await launched(h, profile(h).id, "blocked");
   const from = h.registry.getTask(run.taskId)!.sessionId!;
   assert.ok(h.registry.setSessionControlEnabled(from, true, "read"));
-  const diagnostic = "Claude Code reported no command sandbox.";
   const failure = { kind: "exhausted", message: "weekly limit" } as const;
   const log = t.mock.method(console, "error", () => {});
-  h.probe.refreshResidentWorkspace = async () => { throw new ResidentWorkspaceError(diagnostic); };
+  view.overrides.set(from, { permissionMode: "plan" });
   view.deliverHuman(from, "keep this");
   view.endTurn(from, failure);
-  await until(() => h.registry.listResidentRuns().find(r => r.id === run.id)?.fallbackProblem, "the refusal on the live run");
-  assert.ok(log.mock.calls.some(call => String(call.arguments[0]).includes(diagnostic)));
+  const problem = await until(() => h.registry.listResidentRuns().find(r => r.id === run.id)?.fallbackProblem, "the refusal on the live run");
+  assert.match(problem, /permission mode plan/);
+  assert.ok(log.mock.calls.some(call => String(call.arguments[0]).includes("permission mode plan")));
   const stored = store.getResidentRun(run.id)!.run;
-  assert.equal(residentRunSummary(stored)?.fallbackProblem, diagnostic);
+  assert.equal(residentRunSummary(stored)?.fallbackProblem, problem);
   assert.equal(stored.fallbackReason, null);
   assert.equal(store.returnedResidentMessage(run.id)?.message, "keep this");
   assert.equal(h.registry.listTasks().length, 1);
   assert.ok(h.registry.sessionControlEnabled(from, "read"));
   assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
-  h.probe.refreshResidentWorkspace = () => Promise.resolve();
+  view.overrides.delete(from);
   if (recovery === "handoff") {
     view.endTurn(from, failure);
     await until(() => submitted.length, "the saved request after a verified retry");
@@ -2540,8 +2434,8 @@ for (const recovery of ["handoff", "answer"]) test(`a refused workspace refresh 
   } else {
     const held = store.returnedResidentMessage(run.id);
     view.endTurn(from, { kind: "capacity", message: "model overloaded" });
-    assert.equal(h.registry.listResidentRuns().find(row => row.id === run.id)?.fallbackProblem, diagnostic);
-    assert.equal(store.getResidentRun(run.id)?.run.fallbackProblem, diagnostic);
+    assert.equal(h.registry.listResidentRuns().find(row => row.id === run.id)?.fallbackProblem, problem);
+    assert.equal(store.getResidentRun(run.id)?.run.fallbackProblem, problem);
     assert.deepEqual(store.returnedResidentMessage(run.id), held);
     assert.deepEqual({ submitted, completed }, { submitted: [], completed: [] });
 
@@ -2562,7 +2456,7 @@ test("a late refusal cannot overwrite or republish an ended primary's fallback w
   t.after(h.registry.subscribe(event => {
     if (event.type === "resident_run_upsert" && event.run.id === run.id) warnings.push(event.run.fallbackProblem);
   }));
-  const original = "Claude Code reported no command sandbox.";
+  const original = "Cannot move with Claude Code permission mode plan.";
   h.residents.reportFallbackProblem(run.id, original);
   assert.deepEqual(warnings, [original]);
 
@@ -2571,7 +2465,7 @@ test("a late refusal cannot overwrite or republish an ended primary's fallback w
   assert.notEqual(ended.endedAt, null);
   assert.equal(ended.fallbackProblem, original);
 
-  h.residents.reportFallbackProblem(run.id, "Claude permissions changed during verification. Retry the move.");
+  h.residents.reportFallbackProblem(run.id, "Another refusal.");
   assert.equal(store.getResidentRun(run.id)!.run.fallbackProblem, original);
   assert.deepEqual(warnings, [original]);
   assert.equal(h.registry.listResidentRuns().some(row => row.id === run.id), false);
@@ -2584,13 +2478,13 @@ test("a scheduled wake leaves the blocked fallback warning and unanswered operat
   fallbackFor(h, view);
   const run = await launched(h, profile(h, { loop: { enabled: true } }).id, "blocked-wake");
   const from = h.registry.getTask(run.taskId)!.sessionId!;
-  const diagnostic = "Claude Code reported no command sandbox.";
   const warning = () => h.registry.listResidentRuns().find(row => row.id === run.id)?.fallbackProblem;
   t.mock.method(console, "error", () => {});
-  h.probe.refreshResidentWorkspace = async () => { throw new ResidentWorkspaceError(diagnostic); };
+  view.overrides.set(from, { permissionMode: "plan" });
   view.deliverHuman(from, "finish the report");
   view.endTurn(from, { kind: "exhausted", message: "weekly limit" });
-  assert.equal(await until(warning, "the blocked warning on the live primary"), diagnostic);
+  const problem = await until(warning, "the blocked warning on the live primary");
+  assert.match(problem, /permission mode plan/);
   const held = store.returnedResidentMessage(run.id);
   assert.equal(held?.message, "finish the report");
 
@@ -2600,66 +2494,13 @@ test("a scheduled wake leaves the blocked fallback warning and unanswered operat
   assert.equal(loopStore.residentTurnOrigin(run.id), "wake");
   view.endTurn(from, null);
 
-  assert.equal(warning(), diagnostic);
-  assert.equal(store.getResidentRun(run.id)!.run.fallbackProblem, diagnostic);
+  assert.equal(warning(), problem);
+  assert.equal(store.getResidentRun(run.id)!.run.fallbackProblem, problem);
   assert.deepEqual(store.returnedResidentMessage(run.id), held);
 });
 
-test("a primary with the expected mode but no applied workspace policy cannot move", async (t) => {
-  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const h = harness();
-  const { fallback, completed, submitted } = fallbackFor(h, sessionsView(h));
-  const launch = await h.residents.launch(profile(h).id, { requestId: "policy", repoRoot: REPO });
-  assert.ok(launch.ok && launch.result.state === "launched");
-  const source = launch.result.run;
-  const from = h.registry.getTask(source.taskId)!.sessionId!;
-  assert.equal(await residentWorkspaceForTask("claude", source.taskId, "auto"), "observe",
-    "enabling fallback must leave the original primary's native network policy intact");
-  assert.ok(h.applied.delete(from), "simulate a native policy that cannot transfer");
-  const result = await fallback.relaunchOnFallback(source.id, "limit", "keep this");
-  assert.ok("refused" in result && result.refused.includes("Cannot verify the running command sandbox"));
-  assert.match(result.refused, /direct network/);
-  assert.equal(store.getResidentRun(source.id)?.run.pauseReason, null);
-  assert.equal(h.registry.listTasks().length, 1);
-  assert.deepEqual({ completed, submitted }, { completed: [], submitted: [] });
-});
-
-for (const direction of ["fallback", "return"]) test(`resident handoff rechecks Claude tool rules at ${direction} takeover before closing or transferring access`, async t => {
-  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-  const h = harness();
-  const source = direction === "fallback" ? await launched(h, profile(h).id, "initial") : await onFallback(h);
-  const from = h.registry.getTask(source.taskId)!.sessionId!;
-  assert.ok(h.registry.setSessionControlEnabled(from, true, "read"));
-  const { fallback, completed, submitted } = fallbackFor(h, sessionsView(h));
-  const checked: string[] = [];
-  h.probe.refreshResidentWorkspace = id => {
-    if (h.registry.getSession(id)?.agent !== "claude") return;
-    checked.push(id);
-    // The initial source check succeeds. The CLI then reports a new deny
-    // rule while the replacement launches, despite the original mode.
-    if (id === from && checked.length === 1) return Promise.resolve();
-    return Promise.reject(new Error("custom tool rule"));
-  };
-  const result = direction === "fallback" ? await fallback.relaunchOnFallback(source.id, "limit", "keep this")
-    : await fallback.relaunchOnPrimary(source.id);
-  assert.ok("refused" in result && /custom permission rules/.test(result.refused), JSON.stringify(result));
-  const request = direction === "fallback" ? residentFallbackRequestId(source.id) : `resident-return:${source.id}`;
-  const target = store.residentRunIdentityByRequest(request)!;
-  const to = h.registry.getTask(target.taskId)!.sessionId!;
-  assert.deepEqual(checked, direction === "fallback" ? [from, from] : [to]);
-  assert.equal(store.getResidentRun(source.id)!.run.pauseReason, null);
-  assert.equal(store.getResidentRun(source.id)!.run.endedAt, null);
-  assert.ok(h.registry.sessionControlEnabled(from, "read"));
-  assert.ok(!h.registry.sessionControlEnabled(to, "read"));
-  assert.deepEqual({ completed, submitted }, { completed: [], submitted: [] });
-  if (direction === "fallback") {
-    assert.equal(store.returnedResidentMessage(source.id)?.message, "keep this");
-    assert.equal(h.registry.listResidentRuns().find(row => row.id === source.id)?.fallbackProblem, result.refused);
-  }
-});
-
-for (const lostPolicy of [false, true]) test(lostPolicy
-  ? "loss of the primary's applied workspace policy during launch cancels takeover despite unchanged mode"
+for (const sourceChanged of [false, true]) test(sourceChanged
+  ? "a source mode change during launch cancels takeover without moving its grant"
   : "a target approval override during launch resumes the predecessor without moving its grant", async (t) => {
   overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
   const h = harness();
@@ -2675,12 +2516,12 @@ for (const lostPolicy of [false, true]) test(lostPolicy
   h.residents.launch = async (...args) => {
     const result = await start(...args);
     assert.ok(result.ok && result.result.state === "launched");
-    if (lostPolicy) h.applied.delete(from);
+    if (sourceChanged) view.overrides.set(from, { permissionMode: "plan" });
     else view.overrides.set(h.registry.getTask(result.result.run.taskId)!.sessionId!, { permissionMode: "fullAccess" });
     return result;
   };
   const result = await fallback.relaunchOnFallback(source.id, "limit", "keep this");
-  assert.ok("refused" in result && result.refused.includes(lostPolicy ? "Cannot verify the running command sandbox" : "restore approveForMe"));
+  assert.ok("refused" in result && result.refused.includes(sourceChanged ? "restore auto" : "restore approveForMe"));
   assert.equal(store.returnedResidentMessage(source.id)?.message, "keep this");
   assert.equal(store.getResidentRun(source.id)?.run.pauseReason, null);
   assert.ok(h.registry.sessionControlEnabled(from));
@@ -2710,7 +2551,7 @@ for (const path of ["wake", "restart", "revoked", "interrupted retry", "refused 
     h.residents.launch = async (...args) => {
       const result = await start(...args);
       assert.ok(result.ok && result.result.state === "launched");
-      h.applied.delete(h.registry.getTask(result.result.run.taskId)!.sessionId!);
+      view.overrides.set(h.registry.getTask(result.result.run.taskId)!.sessionId!, { permissionMode: "plan" });
       return result;
     };
   } else h.refuseDispatch.add("claude");
@@ -2924,7 +2765,7 @@ for (const path of ["read", "revoked", "interrupted", "changed episode"]) test(`
   h.residents.launch = async (...args) => {
     const result = await start(...args);
     assert.ok(result.ok && result.result.state === "launched");
-    h.applied.delete(h.registry.getTask(result.result.run.taskId)!.sessionId!);
+    view.overrides.set(h.registry.getTask(result.result.run.taskId)!.sessionId!, { permissionMode: "fullAccess" });
     return result;
   };
   const exhaust = () => view.endTurn(from, { kind: "exhausted", message: "limit" });
@@ -3433,7 +3274,7 @@ for (const cap of ["iteration", "spend", "below"]) test(`refused takeover counts
     const result = await start(...args);
     assert.ok(result.ok && result.result.state === "launched");
     const to = h.registry.getTask(result.result.run.taskId)!.sessionId!;
-    h.applied.delete(to);
+    view.overrides.set(to, { permissionMode: "fullAccess" });
     openDb().prepare(`INSERT INTO usage_ledger (note_key, session_id, agent, model_id, window_end_ns, ts, spend_kind, cost_usd, cost_known)
       VALUES (?, ?, 'codex', '', ?, ?, 'session', ?, 1)`).run(to, to, to, Date.now(), cap === "spend" ? 1 : 0.6);
     return result;
@@ -3647,7 +3488,7 @@ for (const path of ["takeover", "dispatch failure", "restart", "refused", "befor
         } else newerTurn();
         const to = h.registry.getTask(target.taskId)!.sessionId!;
         if (path === "restart") view.overrides.set(from, { openQuestions: 1 });
-        if (path === "refused" || path === "confirmed refusal") h.applied.delete(to);
+        if (path === "refused" || path === "confirmed refusal") view.overrides.set(to, { permissionMode: "fullAccess" });
         if (path === "superseded") view.deliverHuman(to, "replacement input");
       }
       return outcome;
@@ -3784,7 +3625,7 @@ for (const id of ["builtin:sidekick", "builtin:agent-shepherd", "builtin:copilot
     assert.ok(moved.ok && moved.result.state === "launched", JSON.stringify(moved));
     check(moved.result.run.taskId, "codex", system ? "pinned" : "all");
     if (system) assert.match(moved.result.run.fallbackReason!, /Connectors are disabled/);
-    else assert.match(h.notices[0]!.body, /all native MCP sources on Codex/);
+    else assert.match(h.notices[0]!.body, /native sandbox, permissions and all native MCP sources/);
     const back = await fallback.relaunchOnPrimary(moved.result.run.id);
     assert.ok(back.ok && back.result.state === "launched", JSON.stringify(back));
     check(back.result.run.taskId, "claude", "all");

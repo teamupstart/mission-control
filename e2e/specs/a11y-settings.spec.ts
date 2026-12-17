@@ -78,8 +78,10 @@ test("the Voice On screen rows are reachable by their printed labels", async ({ 
   await openVoiceTab(dashboard, "On screen", daemon.baseURL);
   const transcript = dashboard.getByRole("group", { name: "Live transcript" });
   await expect(transcript.getByRole("checkbox", { name: "Show live transcript" })).toBeVisible();
-  await expect(transcript.getByRole("combobox", { name: "Transcript style" })).toBeVisible();
+  const style = transcript.getByRole("combobox", { name: "Transcript style" });
+  await expect(style).toBeVisible();
   await expect(transcript.getByRole("spinbutton", { name: "Maximum transcript words" })).toBeVisible();
+  await style.selectOption("card");
   await expect(transcript.getByRole("combobox", { name: "Corner card placement" })).toBeVisible();
 });
 

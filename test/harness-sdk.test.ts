@@ -43,7 +43,7 @@ test("every harness declares its runtimes, and one without a terminal has a driv
       assert.notEqual(HARNESSES[agent].sdk, null, `${agent} declares no terminal and has no driver`);
     }
   }
-  assert.deepEqual(AGENT_TYPES.filter((agent) => !capabilitiesFor(agent).runtimes.includes("terminal")), ["gemini"]);
+  assert.deepEqual(AGENT_TYPES.filter((agent) => !capabilitiesFor(agent).runtimes.includes("terminal")), ["gemini", "factory"]);
 });
 
 test("declaring the sdk runtime and having a driver are the same fact", () => {

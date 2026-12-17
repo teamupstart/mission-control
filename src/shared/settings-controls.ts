@@ -188,9 +188,10 @@ const INBOX_WRITTEN_DETAIL_CONTROL: SettingsControl = {
  * agent's card is searchable the moment it exists - the same reason `HarnessesPanel` builds
  * its cards from `AGENT_TYPES`. Each points at that card's `harnesses/<agent>` anchor.
  */
-const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => {
-  const previewFlag = capabilitiesFor(agent).previewFlag;
-  return {
+const HARNESS_CONTROLS = AGENT_TYPES.flatMap<SettingsControl>((agent) => {
+  const { previewFlag, interactiveDispatchOnly } = capabilitiesFor(agent);
+  if (interactiveDispatchOnly) return [];
+  return [{
     id: `harness-${agent}`,
     label: `${AGENT_IDENTITY[agent].label} defaults`,
     description: "What a dispatch of this harness launches with - default model and effort.",
@@ -200,7 +201,7 @@ const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => {
     kind: "jump",
     backup: backupDomains("harnesses"),
     ...(previewFlag ? { featureFlag: previewFlag } : {}),
-  };
+  }];
 });
 
 const FEATURE_FLAG_CONTROLS: SettingsControl[] = (FEATURE_FLAGS as readonly FeatureFlagDefinition[]).map(flag => ({

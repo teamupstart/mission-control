@@ -73,7 +73,7 @@ import type {
  * VALUES (a `z.enum`, a `<select>`), and a union alone cannot produce them - which
  * is how three hand-kept copies of two strings came to exist.
  */
-export const AGENT_TYPES = ["claude", "codex", "pi", "gemini"] as const;
+export const AGENT_TYPES = ["claude", "codex", "pi", "gemini", "factory"] as const;
 
 export type AgentType = (typeof AGENT_TYPES)[number];
 
@@ -4819,7 +4819,14 @@ export interface ToolCall {
    * agent. Display-only: Foreman's window never reads it.
    */
   id?: string;
+  /** Native evidence, when this harness reports more than an invocation. */
+  activity?: ToolActivity;
 }
+
+export type ToolActivity = {
+  state: "invoked" | "running" | "progress" | "output" | "result" | "failed" | "not_run" | "unconfirmed";
+  exitCode?: number;
+};
 
 /** One normalized turn from a Claude/Codex transcript, for the session detail. */
 export interface TranscriptMessage {
@@ -5006,6 +5013,8 @@ type NativeTranscriptFrame =
 
 export type TranscriptStreamMsg =
   | (NativeTranscriptFrame & {
+      /** Replace the transient assistant turn. Null clears it; omission leaves it unchanged. */
+      live?: TranscriptMessage | null;
       /** Native turns are readable while the dashboard retries their spoken attribution. */
       spokenDeferred?: true;
     })

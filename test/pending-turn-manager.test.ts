@@ -280,9 +280,12 @@ for (const outcome of ["pickup timeout", "unknown paste"] as const) test(`timed 
   await enableTerminalDrainHolds(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const name = `outbox-drain-${outcome}`;
-  const f = terminalFixture(name, async () => outcome === "pickup timeout"
-    ? { ok: true, pasted: true, submitVerified: false }
-    : { ok: false, pasted: true, submitVerified: false, error: "write outcome unknown" }, 10_000);
+  const f = terminalFixture(name, async (_text, beforeWrite) => {
+    assert.equal(beforeWrite(), null, "the submission guard ignores only this delivery's own hold");
+    return outcome === "pickup timeout"
+      ? { ok: true, pasted: true, submitVerified: false }
+      : { ok: false, pasted: true, submitVerified: false, error: "write outcome unknown" };
+  }, 10_000);
   t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
   f.manager.submit(f.id, "keep the submitted prompt owned");
   t.mock.timers.tick(1);
@@ -296,6 +299,28 @@ for (const outcome of ["pickup timeout", "unknown paste"] as const) test(`timed 
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
   assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
   assert.equal(f.injected.length, 1);
+});
+
+for (const action of ["retry", "resolve"] as const) test(`explicit ${action} settles only its uncertain terminal attempt's hold`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = terminalFixture(`uncertain-hold-${action}`, async () => ({
+    ok: false, pasted: true, submitVerified: false, error: "write outcome unknown",
+  }));
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "uncertain prompt");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const row = listPendingTurns(f.key)[0]!;
+  assert.equal(row.state, "uncertain");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  const releaseOther = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(releaseOther);
+  assert.ok(f.manager[action](f.id, row.id, row.revision));
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the unrelated submission still holds drain");
+  releaseOther();
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "the settled attempt no longer owns a hold");
+  assert.equal(listPendingTurns(f.key)[0]?.state, action === "retry" ? "queued" : undefined);
 });
 
 async function directTimedTerminal(t: TestContext, name: string) {

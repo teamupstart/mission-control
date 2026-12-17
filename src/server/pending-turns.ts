@@ -228,6 +228,7 @@ interface PickupCandidate {
 
 interface TerminalDrainBoundary {
   sessionId: string;
+  turnId?: string;
   writeBoundaryAt: number;
   activityObservedAt: number | null;
 }
@@ -440,12 +441,12 @@ export class PendingTurnManager {
   }
 
   /** Register before writing and return a release for a confirmed refusal of this paste. */
-  retainTerminalSubmission(sessionId: string, writeBoundaryAt: number): (() => void) | undefined {
+  retainTerminalSubmission(sessionId: string, writeBoundaryAt: number, turnId?: string): (() => void) | undefined {
     if (this.stopped || liveRun.deadline === null) return;
     const session = this.registry.getSession(sessionId);
     if (!session || session.runtime !== "terminal") return;
     const key = noteKeyFor(session);
-    const boundary: TerminalDrainBoundary = { sessionId, writeBoundaryAt, activityObservedAt: null };
+    const boundary: TerminalDrainBoundary = { sessionId, turnId, writeBoundaryAt, activityObservedAt: null };
     this.addTerminalDrainBoundary(key, boundary);
     this.cancelIdleTimer(key);
     return () => {
@@ -907,6 +908,7 @@ export class PendingTurnManager {
     if (!row || row.noteKey !== key) return null;
     const retried = retryPendingTurn(id, revision, this.deps.now());
     if (retried) {
+      this.removeTerminalDrainBoundaries(key, boundary => boundary.sessionId === sessionId && boundary.turnId === id);
       this.registry.refreshPendingTurns(key);
       this.scheduleDrain(key);
     }
@@ -922,6 +924,7 @@ export class PendingTurnManager {
     if (!row || row.noteKey !== key) return false;
     const resolved = resolveUncertainPendingTurn(id, revision, this.deps.now());
     if (resolved) {
+      this.removeTerminalDrainBoundaries(key, boundary => boundary.sessionId === sessionId && boundary.turnId === id);
       if (row.spokenWords !== undefined) this.registry.confirmSpokenDelivery(row.id, "marked-sent");
       this.registry.refreshPendingTurns(key);
       this.scheduleDrain(key);
@@ -1171,10 +1174,11 @@ export class PendingTurnManager {
    * refuse the timer at exactly the moment it is needed, and an embedded session, whose
    * driver events are the only thing that ever pokes its card, would never ask again.
    */
-  private canDrain(session: Session): boolean {
+  private canDrain(session: Session, ownTurnId?: string): boolean {
     return (
       !this.stopped &&
-      !this.terminalDrainBoundaries.has(noteKeyFor(session)) &&
+      !Array.from(this.terminalDrainBoundaries.get(noteKeyFor(session)) ?? [])
+        .some(boundary => !ownTurnId || boundary.turnId !== ownTurnId) &&
       session.stateConfirmed &&
       session.state === "idle" &&
       // `activePaneDialog`, not the raw field, because that helper is where this codebase
@@ -1352,9 +1356,9 @@ export class PendingTurnManager {
     return ahead.length ? Math.min(...ahead) : null;
   }
 
-  private readyToDrain(session: Session): boolean {
+  private readyToDrain(session: Session, ownTurnId?: string): boolean {
     return (
-      this.canDrain(session) &&
+      this.canDrain(session, ownTurnId) &&
       settledIdle(session, this.deps.now(), this.deps.idleSettleMs)
     );
   }
@@ -2237,7 +2241,7 @@ export class PendingTurnManager {
         current.runtime !== "terminal" ||
         noteKeyFor(current) !== turn.noteKey ||
         this.registry.sessionForNoteKey(turn.noteKey)?.id !== session.id ||
-        this.spokenBlocked(current, turn) || !this.readyToDrain(current)
+        this.spokenBlocked(current, turn) || !this.readyToDrain(current, boundaryCrossed ? turn.id : undefined)
       ) {
         return "The agent became busy or opened a dialog before delivery.";
       }
@@ -2259,7 +2263,7 @@ export class PendingTurnManager {
             noteKey: turn.noteKey, cycle: current.workCycle, spokenWords: turn.operatorWords ?? turn.spokenWords, now: this.deps.now(),
           });
         }
-        releaseSubmission = this.retainTerminalSubmission(session.id, this.deps.now());
+        releaseSubmission = this.retainTerminalSubmission(session.id, this.deps.now(), turn.id);
         this.pickup.set(turn.noteKey, {
           sessionId: session.id,
           turn,
@@ -2598,6 +2602,7 @@ export class PendingTurnManager {
     // so only the corresponding idle transition remains.
     this.addTerminalDrainBoundary(turn.noteKey, {
       sessionId,
+      turnId: turn.id,
       writeBoundaryAt: candidate.boundaryAt,
       activityObservedAt: candidate.pickupObservedAt,
     });

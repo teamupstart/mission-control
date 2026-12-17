@@ -7175,7 +7175,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       return null;
     });
-    if (r.pasted === false || r.submitRefused) releaseSubmission?.();
+    if (r.pasted === false || (r.submitRefused && !literalSubmit)) releaseSubmission?.();
     if (r.pasted === false) {
       if (drainRefused && otherSend) withdrawOtherSend(otherSend);
     }

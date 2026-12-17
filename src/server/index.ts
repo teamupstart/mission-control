@@ -493,6 +493,7 @@ const replies = new ReplyManager(registry, {
   speech: () => voiceStateStore.speech,
   speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
   speechParts: () => voiceStateStore.speechParts(),
+  callHolds: () => voiceStateStore.callHolds,
 });
 // Voice intake connects its coordinator when the routes are built below.
 const conversation = () => voiceStateStore.conversation;

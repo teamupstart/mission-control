@@ -8,7 +8,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import type { ReplyFiling } from "../voice-replies.ts";
 import { resolveSpeaker } from "./announcements.ts";
 import type { VoiceConversationCoordinator } from "./conversation.ts";
-import { conversationBlock } from "./conversation-answer.ts";
+import { extractConversationBlock } from "./conversation-answer.ts";
 import { getVoiceConfig } from "./config.ts";
 import { answerLengthEnabled, spokenFinalEligibility } from "./direct-answer-policy.ts";
 import { liveWorkRequest, recordWorkStart, takeWrittenAnswer, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
@@ -16,8 +16,8 @@ import type { AnnouncementJob } from "./speech.ts";
 import { speakerStore } from "./speakers.ts";
 import { voiceStateStore } from "./state.ts";
 
-/** What the final-slot line adds: its longer budget, and for the Replies owner words after the line and its outcome. */
-type FinalHooks = Pick<AnnouncementJob, "budget" | "tail" | "handedOff" | "settled">;
+/** What the final-slot line adds: its longer budget, and for the Replies owner words after the line, held proof and its outcome. */
+type FinalHooks = Pick<AnnouncementJob, "budget" | "tail" | "handedOff" | "settled" | "heldProof" | "onHeld">;
 
 /** Queue one start or final line. True when the speech manager admitted it. */
 function enqueue(registry: Registry, sessionId: string, requestId: string,
@@ -100,8 +100,15 @@ export interface WrittenAnswerReplies {
    * `queuedLine` is the takeaway line Phase 1 kept for the request, the one the final line speaks;
    * `queuedAnswer` the longer spoken answer kept beside it (`voice-answer-length`), or null.
    */
-  confirm(sessionId: string, requestId: string, final: WrittenFinal, evidence: WrittenFinalEvidence, queuedLine: string,
-    queuedAnswer?: string | null): ReplyFiling | null;
+  confirm(
+    sessionId: string,
+    requestId: string,
+    final: WrittenFinal,
+    evidence: WrittenFinalEvidence,
+    queuedLine: string,
+    queuedAnswer?: string | null,
+    options?: { conversation?: boolean; coverageText?: string },
+  ): ReplyFiling | null;
 }
 
 /**
@@ -123,11 +130,17 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
     const call = conversation?.();
     const verified = row.staged_at !== null && Date.now() - row.staged_at < ANNOUNCEMENT_FRESH_MS &&
       evidence !== "turn-only" && evidence !== "unstaged-single-input";
-    // Covers attests only the words actually offered for playback.
-    const summary = verified && call ? conversationBlock(final.text) : null;
-    const filing = replies?.confirm(sessionId, requestId, final, evidence, summary ?? "", null) ?? null;
-    if (!call) return filing?.file();
-    return call.final(sessionId, requestId, row.caller_identity, verified ? final.text : null, filing, row.staged_at ?? undefined);
+    // Covers attests only the words actually offered for playback. Parse the validated <spoken>
+    // transport block once for both written coverage and conversation playback.
+    const parsed = verified && call ? extractConversationBlock(final.text) : null;
+    const summary = parsed?.line ?? null;
+    const coverageText = parsed?.strippedText ?? final.text;
+    const filing = replies?.confirm(sessionId, requestId, final, evidence, summary ?? "", null, {
+      conversation: true,
+      coverageText,
+    }) ?? null;
+    if (!call) return filing?.file("not-admitted");
+    return call.final(sessionId, requestId, row.caller_identity, verified ? final.text : null, filing, row.staged_at ?? undefined, summary);
   }
   const filing = replies?.confirm(sessionId, requestId, final, evidence, line, spokenAnswer) ?? null;
   let admitted = false;
@@ -186,12 +199,14 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
           // The handoff check renders the line just before this, so `rendered` names what was said.
           handedOff: () => filing.handedOff(rendered),
           settled: outcome => filing.settled(outcome),
+          heldProof: renderedLine => filing.heldProof?.(rendered, renderedLine) ?? null,
+          onHeld: (heldLineId, hasProof) => filing.held?.(heldLineId, hasProof),
         }),
       });
   }
   // Not queued (not eligible, playback off, speaker muted, a call, a missing voice, a stale line) or
   // refused at admission: nothing will be heard, so the reply files now.
-  if (!admitted) filing?.file();
+  if (!admitted) filing?.file(evidence === "unstaged-single-input" ? "unstaged" : "not-admitted");
   // Withdrawing the active start promotes the next job immediately. Queue the interactive final first.
   if (row.work_started_at !== null) {
     const speaker = resolveSpeaker(registry, speakerStore, { sessionId });

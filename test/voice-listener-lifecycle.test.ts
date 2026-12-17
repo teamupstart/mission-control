@@ -88,7 +88,9 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
       }
       if (url.pathname.endsWith("/audio")) {
         audioRequests.push(url.pathname);
-        if (serveTimedAudio && url.searchParams.get("timings") === "1") {
+        if (serveTimedAudio) {
+          const skip = alignment === "cpu-only" || url.searchParams.has("part") || (dictationReports.at(-1) ?? 0) > 0;
+          assert.equal(url.searchParams.get("timings"), skip ? null : "1");
           if (timingAtFetch) res.setHeader("X-Mission-Caption-Timing", "1");
           res.end(readFileSync("test/fixtures/voice/steve-check-the-build.wav"));
           return;
@@ -742,6 +744,21 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.equal(peer.drops.length, 1, "no notice for a stale press");
   });
 
+  it("posts a mixed hold once and logs only metadata for the failed phrase", async t => {
+    const peer = await armedPipe(t, "mixed-hold");
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "hold to buffer speech");
+    peer.release(press);
+    await until(() => peer.dictationReports.at(-1) === 0 && peer.posted.length === 1, "recovered hold to settle");
+    assert.deepEqual(peer.posted, [{ text: "first phrase final phrase", revision: `${peer.grant}:${press}` }]);
+    assert.deepEqual(peer.drops, []);
+    assert.deepEqual(peer.dictationReports, [1, 0]);
+    const failures = peer.diagnostics.filter(line => line.includes("reason=decode-failed"));
+    assert.equal(failures.length, 1);
+    assert.match(failures[0]!, /event=phrase-failed .* phraseIndex=2 phrases=3 audioMs=100 errorDomain=NSCocoaErrorDomain errorCode=4864 errorType=(?:NSError|CocoaError)$/u);
+    assert.doesNotMatch(peer.diagnostics.join("\n"), /first phrase|undecodable|final phrase/u);
+  });
+
   for (const [inputDevice, reason, firstPostStatus] of [
     ["undecodable-hold", "decode-failed", 200], ["built-in", "post-failed", 503], ["silent-hold", "no-words", 200],
   ] as const) {
@@ -1063,6 +1080,72 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     apply(await nextPoll("stop"), "fresh-capture", true);
     await nextPoll("fresh-capture");
     assert.deepEqual(events.filter(line => line.startsWith("opened ")), ["opened 1", "opened 2"]);
+  });
+
+  for (const alignment of ["cpu-only", "lookahead"]) it(`skips ${alignment} alignment at fetch and on a later directive without blocking playback`, async t => {
+    const peer = await launch(t, { speechInstance: crypto.randomUUID(), alignment });
+    peer.enableTimingReports();
+    const id = crypto.randomUUID();
+    const speak = { id, kind: "audio", durationMs: 5000, ...(alignment === "lookahead" && { part: 1, last: false }) };
+    const directive = { capture: false, roster: [], inputDevice: "built-in" };
+    (await peer.nextPoll("first")).end(JSON.stringify({ ...directive, revision: "playing", speak }));
+    await until(() => peer.speechEvents.some(event => event.type === "started"), "player to start");
+    const poll = await peer.nextPoll("playing");
+    poll.setHeader("X-Mission-Caption-Timing", "1");
+    poll.end(JSON.stringify({ ...directive, revision: "again", speak }));
+    (await peer.nextPoll("again")).end(JSON.stringify({ ...directive, revision: "stop", speak: { id, stop: true } }));
+    await until(() => peer.speechEvents.some(event => event.type === "ended"), "stop acknowledgement");
+    assert.equal(peer.audioRequests.length, 1);
+    assert.deepEqual(peer.speechEvents.map(event => event.type), ["started", "ended"]);
+    assert.deepEqual(peer.events.filter(event => event.startsWith("alignment ")), []);
+  });
+
+  it("skips alignment for unnumbered audio while a released hold drains and posts it after playback", async t => {
+    const inputDevice = "blocked-decoder";
+    const peer = await armedPipe(t, inputDevice, { speechInstance: crypto.randomUUID() });
+    peer.enableTimingReports();
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio") && peer.dictationReports.at(-1) === 1, "open dictation");
+    peer.release(press);
+    await until(() => peer.events.includes("decode queued hold"), "released hold in the blocked decoder");
+    assert.ok(peer.events.includes("stopped 1"));
+
+    const id = crypto.randomUUID();
+    const directive = { capture: false, roster: [], inputDevice };
+    peer.armedPoll.end(JSON.stringify({ ...directive, revision: "playing", speak: { id, kind: "audio", durationMs: 5000 } }));
+    await until(() => peer.speechEvents.some(event => event.type === "started"), "playback during decode");
+    (await peer.nextPoll("playing")).end(JSON.stringify({ ...directive, revision: "stop", speak: { id, stop: true } }));
+    await until(() => peer.speechEvents.some(event => event.type === "ended"), "stop during decode");
+    assert.deepEqual(peer.speechEvents.map(event => event.type), ["started", "ended"]);
+    assert.equal(peer.audioRequests.length, 1);
+    assert.equal(peer.posted.length, 0);
+    assert.deepEqual(peer.dictationReports, [1]);
+    writeFileSync(join(dir, "decode-" + peer.child.pid), "");
+    await until(() => peer.posted.length === 1 && peer.dictationReports.at(-1) === 0, "released hold to post");
+    assert.equal(peer.posted[0]!.revision, `${peer.grant}:${press}`);
+    assert.match(peer.posted[0]!.text, /^queued hold\b/);
+    assert.deepEqual(peer.events.filter(event => event.startsWith("alignment ")), []);
+    assert.deepEqual(peer.drops, []);
+  });
+
+  it("skips alignment recovery when capture opens during the first pass", async t => {
+    const inputDevice = "capture-during-alignment";
+    const peer = await launch(t, { speechInstance: crypto.randomUUID(), alignment: "busy", initialCapture: false, inputDevice });
+    peer.enableTimingReports();
+    const speak = { id: crypto.randomUUID(), kind: "audio", durationMs: 5000 };
+    (await peer.nextPoll("first")).end(JSON.stringify({ revision: "playing", capture: false, roster: [], inputDevice, speak }));
+    const first = "alignment first " + readFileSync("test/fixtures/voice/steve-check-the-build.wav").length;
+    await until(() => peer.events.includes(first) && peer.speechEvents.some(event => event.type === "started"), "first pass in flight");
+
+    // The player must report the stop and reopen capture before the fixture releases inference.
+    peer.apply(await peer.nextPoll("playing"), "recaptured", true);
+    await until(() => peer.events.includes("empty alignment returned") && peer.posted.length === 1, "fresh capture to post");
+    assert.ok(peer.events.indexOf(first) < peer.events.indexOf("opened 1"));
+    assert.ok(peer.events.indexOf("opened 1") < peer.events.indexOf("empty alignment returned"));
+    assert.deepEqual(peer.events.filter(event => event.startsWith("alignment ")), [first]);
+    assert.deepEqual(peer.speechEvents.map(event => event.type), ["started", "ended"]);
+    assert.equal(peer.speechEvents[1]!.outcome, "stopped");
+    assert.deepEqual(peer.posted, [{ text: "fresh", revision: "recaptured" }]);
   });
 
   for (const alignment of ["partial", "empty", "error"]) it(`recovers a native ${alignment} alignment once on the playing WAV`, async t => {

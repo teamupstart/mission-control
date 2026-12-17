@@ -375,11 +375,17 @@ function deriveConversationKey(
   callerIdentity: string | null,
   residentRunId: string | null | undefined,
   isResident: boolean,
+  episodeCache?: Map<string, string>,
 ): string {
   const tuple = parseReplyIdentityTuple(callerIdentity);
   if (!tuple) return perRequestConversationKey(requestId);
   if (isResident && !residentRunId) return perRequestConversationKey(requestId);
-  const episode = canonicalEpisodeId(sessionId, tuple.agentSessionId, tuple.episodeId);
+  const cacheKey = `${sessionId}\0${tuple.agentSessionId}\0${tuple.episodeId}`;
+  let episode = episodeCache?.get(cacheKey);
+  if (episode === undefined) {
+    episode = canonicalEpisodeId(sessionId, tuple.agentSessionId, tuple.episodeId);
+    episodeCache?.set(cacheKey, episode);
+  }
   const hash = createHash("sha256")
     .update(JSON.stringify(["v1", tuple.agentSessionId, episode, tuple.taskId ?? "", residentRunId ?? ""]))
     .digest("hex")
@@ -399,6 +405,49 @@ function resolveLegacyConversationKey(row: Row): string {
     residentRunId = null;
   }
   return deriveConversationKey(row.session_id, row.request_id, row.caller_identity, residentRunId, isResident);
+}
+
+/** Batch legacy conversation-key resolution for list projections to avoid per-row N+1 delivery and transfer queries. */
+function resolveLegacyConversationKeysBatch(rows: readonly Row[]): Map<string, string> {
+  const legacy = rows.filter(row => row.conversation_key === null);
+  const resolved = new Map<string, string>();
+  if (!legacy.length) return resolved;
+  const residentRuns = new Map<string, string | null>();
+  try {
+    const d = openDb();
+    const chunkSize = 500;
+    for (let i = 0; i < legacy.length; i += chunkSize) {
+      const slice = legacy.slice(i, i + chunkSize);
+      const placeholders = slice.map(() => "?").join(", ");
+      const fetched = d.prepare(
+        `SELECT request_id, resident_run_id FROM operator_request_deliveries WHERE request_id IN (${placeholders})`,
+      ).all(...slice.map(row => row.request_id)) as Array<{ request_id: string; resident_run_id: string | null }>;
+      for (const entry of fetched) residentRuns.set(entry.request_id, entry.resident_run_id ?? null);
+    }
+  } catch {
+    /* Fall back to null residentRunId so per-request deterministic keys stay safe. */
+  }
+  const episodeCache = new Map<string, string>();
+  for (const row of legacy) {
+    resolved.set(
+      row.request_id,
+      deriveConversationKey(
+        row.session_id,
+        row.request_id,
+        row.caller_identity,
+        residentRuns.get(row.request_id) ?? null,
+        row.author_resident_profile_id !== null,
+        episodeCache,
+      ),
+    );
+  }
+  return resolved;
+}
+
+function isRowInvalidatedByDisabledFence(requestId: string, ts: number | null): boolean {
+  const fence = readDisabledReplyFence();
+  if (fence.requestIds.has(requestId)) return true;
+  return fence.beforeAt !== null && ts !== null && ts <= fence.beforeAt;
 }
 
 function validDeliveryReason(reason: string | null | undefined): ReplyDeliveryReason | null {
@@ -461,7 +510,7 @@ function author(row: Row): ReportAuthor {
   };
 }
 
-function item(row: Row): VoiceReplyItem {
+function item(row: Row, resolvedLegacyKey?: string): VoiceReplyItem {
   const focused = focusedInboxEnabled();
   const deliveryReason = focused ? validDeliveryReason(row.delivery_reason) : null;
   return {
@@ -478,9 +527,15 @@ function item(row: Row): VoiceReplyItem {
     playable: replyPlaybackVersion(versionsOf(row), { long: answerLengthEnabled() }) !== null,
     filedAt: Number(row.filed_at),
     followUpTaskId: row.state === "filed" ? row.follow_up_task_id : null,
-    ...(focused && { conversationKey: row.conversation_key ?? resolveLegacyConversationKey(row) }),
+    ...(focused && { conversationKey: row.conversation_key ?? resolvedLegacyKey ?? resolveLegacyConversationKey(row) }),
     ...(focused && deliveryReason !== null && { deliveryReason }),
   };
+}
+
+function items(rows: readonly Row[]): VoiceReplyItem[] {
+  if (!rows.length) return [];
+  const legacyKeys = focusedInboxEnabled() ? resolveLegacyConversationKeysBatch(rows) : undefined;
+  return rows.map(row => item(row, legacyKeys?.get(row.request_id)));
 }
 
 function versionsOf(row: Row) {
@@ -735,6 +790,19 @@ export class ReplyManager {
       .get(requestId, sessionId) as { channel: "voice" | "typed"; resident_run_id: string | null } | undefined;
     const session = this.registry.getSession(sessionId);
     if (!delivery || !session) return { kind: "unavailable" };
+    // Reject any pre-disable staged row whose disable DELETE failed so re-enabling Replies can
+    // never confirm or file it before cleanup runs.
+    const existingStaged = d.prepare("SELECT staged_at, confirmed_at FROM voice_replies WHERE request_id = ? AND state = 'staged'")
+      .get(requestId) as { staged_at: number | null; confirmed_at: number | null } | undefined;
+    if (isRowInvalidatedByDisabledFence(requestId, existingStaged?.confirmed_at ?? existingStaged?.staged_at ?? null)) {
+      try {
+        this.discard(requestId);
+        clearDisabledReplyFence([requestId]);
+      } catch {
+        /* Keep fence intact so startup/retry cleanup finishes deleting the invalidated row. */
+      }
+      return { kind: "dropped" };
+    }
     // Under `voice`, the default, a typed request is out of scope unless it answers a Reply whose own
     // request is in scope now (`inheritsScope`). Under `voice-and-cued` it is in scope only once one
     // of its lines was handed off, decided at filing: the final line's words are said only if it is
@@ -1174,6 +1242,11 @@ export class ReplyManager {
   ): void {
     const row = readRow(requestId);
     if (!row || (row.state !== "staged" && row.state !== "awaiting-outcome") || row.confirmed_at === null) return;
+    if (isRowInvalidatedByDisabledFence(requestId, row.confirmed_at ?? row.staged_at)) {
+      this.discard(requestId);
+      clearDisabledReplyFence([requestId]);
+      return;
+    }
     if (!this.inScope(requestId, row.channel, row.speaker_key)) {
       this.discard(requestId);
       recordDiagnostic(requestId, "out-of-scope", this.now());
@@ -1454,6 +1527,40 @@ export class ReplyManager {
     this.heldClearRetries.set(requestId, { timer, proofGeneration: proofGen });
   }
 
+  private scheduleStartupReconcileRetry(
+    requestId: string,
+    reconcile: () => boolean,
+    generation: number,
+    attempt = 0,
+  ): void {
+    if (!this.enabled || this.generation !== generation) return;
+    const delayMs = STORAGE_RETRY_DELAYS_MS[attempt];
+    if (delayMs === undefined) {
+      this.clearHeldClearRetry(requestId);
+      try { this.fileRow(requestId, { reason: "restart-recovery" }); } catch { /* leave for next startup */ }
+      return;
+    }
+    this.clearHeldClearRetry(requestId);
+    const timer = this.timers.set(() => {
+      const current = this.heldClearRetries.get(requestId);
+      if (!current || !this.enabled || this.generation !== generation) {
+        this.clearHeldClearRetry(requestId);
+        return;
+      }
+      this.heldClearRetries.delete(requestId);
+      try {
+        if (!reconcile()) {
+          // Completion did not qualify or Focused Inbox turned off; resume ordinary filing if unfiled.
+          this.fileRow(requestId, { reason: "restart-recovery" });
+        }
+      } catch (error) {
+        console.warn("[voice-replies] reconcile-held retry failed:", error instanceof Error ? error.message : String(error));
+        this.scheduleStartupReconcileRetry(requestId, reconcile, generation, attempt + 1);
+      }
+    }, delayMs);
+    this.heldClearRetries.set(requestId, { timer, proofGeneration: this.proofGeneration });
+  }
+
   private reconcileVerifiedHeldAtStartup(): Set<string> {
     const deferred = new Set<string>();
     if (!focusedInboxEnabled()) return deferred;
@@ -1464,6 +1571,31 @@ export class ReplyManager {
     const seenRequestIds = new Set<string>();
     for (const { line, proof, finishedAt } of completions) {
       seenRequestIds.add(proof.requestId);
+      const reconcileAttached = (): boolean => {
+        if (!focusedInboxEnabled()) return false;
+        if (proof.filingPolicy !== "unspoken" || !proof.coverageComplete) return false;
+        const row = readRow(proof.requestId);
+        if (!row) return true;
+        if (row.follow_up_task_id !== null || row.reply_request_id !== null) return false;
+        if (!this.proofMatchesRow(row, line, proof)) return false;
+        if ((row.state === "staged" || row.state === "awaiting-outcome") && row.confirmed_at !== null) {
+          if (row.confirmed_at <= cutoff) return false;
+          this.settlePendingHeldPlayback(proof.requestId, proof.conversationKey, finishedAt);
+          return true;
+        }
+        if (
+          row.state === "filed"
+          && row.filed_at !== null
+          && row.filed_at > cutoff
+          && row.filing_policy === "unspoken"
+          && row.coverage_complete === 1
+          && row.held_line_id === line.id
+        ) {
+          this.clearFiledFromHeldPlayback(proof.requestId, proof.conversationKey, line.id, finishedAt, false);
+          return true;
+        }
+        return false;
+      };
       let row: Row | undefined;
       try {
         if (proof.filingPolicy !== "unspoken" || !proof.coverageComplete) continue;
@@ -1473,6 +1605,8 @@ export class ReplyManager {
         if (!this.proofMatchesRow(row, line, proof)) continue;
       } catch (error) {
         console.warn("[voice-replies] reconcile-held read failed:", error instanceof Error ? error.message : String(error));
+        deferred.add(proof.requestId);
+        this.scheduleStartupReconcileRetry(proof.requestId, reconcileAttached, this.generation);
         continue;
       }
 
@@ -1546,11 +1680,40 @@ export class ReplyManager {
     // when a subsequent call started before the Reply clearance retry succeeded).
     for (const entry of detached) {
       if (seenRequestIds.has(entry.requestId)) continue;
+      const reconcileDetached = (): boolean => {
+        if (!focusedInboxEnabled()) return false;
+        const row = readRow(entry.requestId);
+        if (!row || row.state === "handled") {
+          this.options.callHolds?.().clearProofForRequests([entry.requestId]);
+          return true;
+        }
+        if (!row.conversation_key || row.conversation_key !== entry.conversationKey) return false;
+        if (row.follow_up_task_id !== null || row.reply_request_id !== null) return false;
+        if ((row.state === "staged" || row.state === "awaiting-outcome") && row.confirmed_at !== null) {
+          if (row.confirmed_at <= cutoff) return false;
+          this.settlePendingHeldPlayback(entry.requestId, entry.conversationKey, entry.finishedAt);
+          return true;
+        }
+        if (
+          row.state === "filed"
+          && row.filed_at !== null
+          && row.filed_at > cutoff
+          && row.filing_policy === "unspoken"
+          && row.coverage_complete === 1
+          && row.held_line_id === entry.heldLineId
+        ) {
+          this.clearFiledFromHeldPlayback(entry.requestId, entry.conversationKey, entry.heldLineId, entry.finishedAt, false);
+          return true;
+        }
+        return false;
+      };
       let row: Row | undefined;
       try {
         row = readRow(entry.requestId);
       } catch (error) {
         console.warn("[voice-replies] reconcile-detached read failed:", error instanceof Error ? error.message : String(error));
+        deferred.add(entry.requestId);
+        this.scheduleStartupReconcileRetry(entry.requestId, reconcileDetached, this.generation);
         continue;
       }
       if (!row || row.state === "handled") {
@@ -1566,7 +1729,41 @@ export class ReplyManager {
         } catch (error) {
           console.warn("[voice-replies] reconcile-detached settle failed:", error instanceof Error ? error.message : String(error));
           deferred.add(entry.requestId);
-          this.scheduleHeldUnfiledSettleRetry(entry.requestId, entry.conversationKey, entry.finishedAt, this.proofGeneration);
+          const proofGen = this.proofGeneration;
+          const heldFiling: PendingHeldFiling = {
+            heldLineId: entry.heldLineId,
+            filingPolicy: "unspoken",
+            coverageComplete: true,
+            proofGeneration: proofGen,
+            settledAt: entry.finishedAt,
+            settledConversationKey: entry.conversationKey,
+          };
+          this.scheduleStorageRetry(
+            row.request_id,
+            row.session_id,
+            author(row).name,
+            this.generation,
+            this.now() + STORAGE_RETRY_WINDOW_MS,
+            () => {
+              if (
+                heldFiling.settledAt !== null
+                && heldFiling.settledConversationKey
+                && focusedInboxEnabled()
+                && heldFiling.proofGeneration === this.proofGeneration
+              ) {
+                return this.settlePendingHeldPlayback(row.request_id, heldFiling.settledConversationKey, heldFiling.settledAt);
+              }
+              this.fileRow(row.request_id, {
+                reason: "held-during-call",
+                filingPolicy: "unspoken",
+                coverageComplete: true,
+                heldLineId: null,
+              });
+              return true;
+            },
+            0,
+            heldFiling,
+          );
         }
         continue;
       }
@@ -1977,8 +2174,7 @@ export class ReplyManager {
   /** Every filed Reply not yet handled, oldest first. Empty while the feature is off. */
   list(): VoiceReplyItem[] {
     if (!this.enabled) return [];
-    return (openDb().prepare("SELECT * FROM voice_replies WHERE state = 'filed' ORDER BY filed_at, request_id").all() as unknown as Row[])
-      .map(item);
+    return items(openDb().prepare("SELECT * FROM voice_replies WHERE state = 'filed' ORDER BY filed_at, request_id").all() as unknown as Row[]);
   }
 
   /**
@@ -1987,8 +2183,8 @@ export class ReplyManager {
    */
   listedFor(sourceKey: string): VoiceReplyItem[] {
     if (!this.enabled || this.replyMuted(sourceKey)) return [];
-    return (openDb().prepare("SELECT * FROM voice_replies WHERE state = 'filed' AND speaker_key = ? ORDER BY filed_at, request_id")
-      .all(sourceKey) as unknown as Row[]).map(item);
+    return items(openDb().prepare("SELECT * FROM voice_replies WHERE state = 'filed' AND speaker_key = ? ORDER BY filed_at, request_id")
+      .all(sourceKey) as unknown as Row[]);
   }
 
   get(requestId: string): VoiceReplyItem | null {

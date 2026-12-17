@@ -224,7 +224,14 @@ type AppConfigFence = ReturnType<typeof readAppConfigFence>;
 
 function updateAppConfigFence(mutate: (current: AppConfigFence) => AppConfigFence | null): boolean {
   try {
-    const current = readAppConfigFence();
+    // Use a strict read so a SELECT error never falls back to defaults and clobbers existing
+    // invalidations, rollback epochs, or verified completions.
+    const current = getAppConfig(APP_CONFIG_ENTRIES.voiceReplyFence) ?? {
+      proofEpoch: 0,
+      disabledRequestIds: [],
+      disabledBeforeAt: null,
+      completedHeld: [],
+    };
     const next = mutate(current);
     if (next === null) return true;
     setAppConfig(APP_CONFIG_ENTRIES.voiceReplyFence, next);

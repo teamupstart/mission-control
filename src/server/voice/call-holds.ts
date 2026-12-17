@@ -74,8 +74,10 @@ export interface CallHoldStore {
    * `reply_playback_finished_at` in the same row write so playback completion cannot split across
    * a crash or storage failure. Manual `markRead` never sets `reply_playback_finished_at`.
    */
-  markPlayedRead?(id: string, at: number, verifiedProof?: { requestId: string; proofEpoch: number }): void;
+  markPlayedRead?(id: string, at: number, verifiedProof?: { requestId: string; proofEpoch: number }): boolean;
   clear(preserveProofEpoch?: number): void;
+  /** Return which of `ids` currently carry an unsettled verified playback completion in storage. */
+  hasVerifiedCompletionIds?(ids: readonly string[]): ReadonlySet<string>;
   setDropped(count: number): void;
   setProofEpoch?(epoch: number): void;
   /** Durable out-of-band rollback fence used when SQLite rejects writes during rollback. */
@@ -87,7 +89,7 @@ export interface CallHoldStore {
   clearProofForRequests?(requestIds: readonly string[]): void;
   clearAllProof?(beforeEpoch?: number): void;
   /** Persist verified complete playback of a held line so startup can reconcile a failed Reply update. */
-  markPlaybackVerified?(heldLineId: string, requestId: string, at: number, proofEpoch?: number): void;
+  markPlaybackVerified?(heldLineId: string, requestId: string, at: number, proofEpoch?: number): boolean;
   /** Held lines with persisted read_at, intact epoch-valid proof, and verified playback completion (never manual Mark read). */
   verifiedCompletions?(minEpoch?: number): Array<{ line: HeldLine; proof: HeldLineProof; finishedAt: number }>;
   /** Epoch-valid held line and proof currently linked to one request id, if any. */
@@ -261,18 +263,34 @@ export function databaseCallHoldStore(options: {
     },
     markPlayedRead(id, at, verifiedProof) {
       if (verifiedProof) {
-        openDb().prepare(`UPDATE voice_call_holds
+        const updated = openDb().prepare(`UPDATE voice_call_holds
           SET read_at = COALESCE(read_at, ?),
               reply_playback_finished_at = CASE
                 WHEN reply_request_id = ? AND COALESCE(reply_proof_epoch, 0) = ?
                 THEN COALESCE(reply_playback_finished_at, ?)
                 ELSE reply_playback_finished_at
               END
-          WHERE id = ?`)
-          .run(at, verifiedProof.requestId, verifiedProof.proofEpoch, at, id);
-      } else {
-        openDb().prepare("UPDATE voice_call_holds SET read_at = ? WHERE read_at IS NULL AND id = ?").run(at, id);
+          WHERE id = ?
+          RETURNING reply_request_id, reply_proof_epoch, reply_playback_finished_at`)
+          .get(at, verifiedProof.requestId, verifiedProof.proofEpoch, at, id) as
+          | { reply_request_id: string | null; reply_proof_epoch: number | null; reply_playback_finished_at: number | null }
+          | undefined;
+        return Boolean(
+          updated
+          && updated.reply_request_id === verifiedProof.requestId
+          && Number(updated.reply_proof_epoch ?? 0) === verifiedProof.proofEpoch
+          && typeof updated.reply_playback_finished_at === "number",
+        );
       }
+      openDb().prepare("UPDATE voice_call_holds SET read_at = ? WHERE read_at IS NULL AND id = ?").run(at, id);
+      return true;
+    },
+    hasVerifiedCompletionIds(ids) {
+      if (!ids.length) return new Set();
+      const rows = openDb().prepare(`SELECT id FROM voice_call_holds
+        WHERE id IN (${placeholders(ids)}) AND read_at IS NOT NULL AND reply_playback_finished_at IS NOT NULL AND reply_request_id IS NOT NULL`)
+        .all(...ids) as Array<{ id: string }>;
+      return new Set(rows.map(row => row.id));
     },
     clear(preserveProofEpoch) {
       const d = openDb();
@@ -282,10 +300,13 @@ export function databaseCallHoldStore(options: {
       try {
         if (preserveProofEpoch !== undefined) {
           const effective = readEffectiveProofEpoch(d);
+          const rows = d.prepare(`SELECT * FROM voice_call_holds
+            WHERE read_at IS NOT NULL AND reply_playback_finished_at IS NOT NULL AND reply_request_id IS NOT NULL`).all() as unknown as Row[];
+          if (rows.length > 0 && !effective.ok) {
+            throw new Error("Could not verify rollback fence while preserving verified held completion");
+          }
           if (effective.ok) {
             const epoch = Math.max(effective.epoch, preserveProofEpoch);
-            const rows = d.prepare(`SELECT * FROM voice_call_holds
-              WHERE read_at IS NOT NULL AND reply_playback_finished_at IS NOT NULL AND reply_request_id IS NOT NULL`).all() as unknown as Row[];
             const toPreserve: HeldCompletionFenceEntry[] = [];
             for (const row of rows) {
               const proof = proofFromRow(row, epoch);
@@ -379,9 +400,12 @@ export function databaseCallHoldStore(options: {
         WHERE reply_request_id IS NOT NULL OR reply_playback_finished_at IS NOT NULL OR reply_proof_epoch IS NOT NULL`);
     },
     markPlaybackVerified(heldLineId, requestId, at, proofEpoch = 0) {
-      openDb().prepare(`UPDATE voice_call_holds SET reply_playback_finished_at = ?
-        WHERE id = ? AND read_at IS NOT NULL AND reply_request_id = ? AND COALESCE(reply_proof_epoch, 0) = ?`)
-        .run(at, heldLineId, requestId, proofEpoch);
+      const result = openDb().prepare(`UPDATE voice_call_holds
+        SET read_at = COALESCE(read_at, ?),
+            reply_playback_finished_at = COALESCE(reply_playback_finished_at, ?)
+        WHERE id = ? AND reply_request_id = ? AND COALESCE(reply_proof_epoch, 0) = ?`)
+        .run(at, at, heldLineId, requestId, proofEpoch);
+      return result.changes > 0;
     },
     verifiedCompletions(minEpoch) {
       const d = openDb();
@@ -465,15 +489,19 @@ export function memoryCallHoldStore(seed: { lines?: HeldLine[]; proofs?: Readonl
     markRead: (ids, at) => { for (const line of lines) if (line.readAt === null && ids.includes(line.id)) line.readAt = at; },
     markPlayedRead: (id, at, verifiedProof) => {
       const line = lines.find(candidate => candidate.id === id);
-      if (!line) return;
+      if (!line) return false;
       if (line.readAt === null) line.readAt = at;
       if (verifiedProof) {
         const proof = proofs.get(id);
         if (proof?.requestId === verifiedProof.requestId && (proofEpochs.get(id) ?? 0) === verifiedProof.proofEpoch) {
           verifiedAt.set(id, at);
+          return true;
         }
+        return false;
       }
+      return true;
     },
+    hasVerifiedCompletionIds: ids => new Set(ids.filter(id => verifiedAt.has(id))),
     clear: () => { lines = []; proofs.clear(); proofEpochs.clear(); verifiedAt.clear(); dropped = 0; },
     setDropped: count => { dropped = count; },
     setProofEpoch: epoch => { proofEpoch = Math.max(proofEpoch, epoch); },
@@ -504,9 +532,12 @@ export function memoryCallHoldStore(seed: { lines?: HeldLine[]; proofs?: Readonl
     markPlaybackVerified: (heldLineId, requestId, at, epoch = 0) => {
       const line = lines.find(candidate => candidate.id === heldLineId);
       const proof = proofs.get(heldLineId);
-      if (line && line.readAt !== null && proof?.requestId === requestId && (proofEpochs.get(heldLineId) ?? 0) === epoch) {
+      if (line && proof?.requestId === requestId && (proofEpochs.get(heldLineId) ?? 0) === epoch) {
+        if (line.readAt === null) line.readAt = at;
         verifiedAt.set(heldLineId, at);
+        return true;
       }
+      return false;
     },
     verifiedCompletions: (minEpoch) => {
       const epoch = Math.max(proofEpoch, minEpoch ?? 0);
@@ -688,7 +719,20 @@ export class CallHoldQueue {
   private preserveOrDropIds(ids: readonly string[]): { unverified: string[]; removable: string[] } {
     const unverified: string[] = [];
     const removable: string[] = [];
+    let storedVerifiedWhenDisabled: ReadonlySet<string> | null = null;
+    if (this.proofUseDisabled && ids.length) {
+      try {
+        storedVerifiedWhenDisabled = this.deps.store.hasVerifiedCompletionIds?.(ids) ?? new Set();
+      } catch {
+        // Fail closed while fence is unreadable and SQLite cannot report which rows hold verified completions.
+        return { unverified: [], removable: [] };
+      }
+    }
     for (const id of ids) {
+      if (storedVerifiedWhenDisabled?.has(id)) {
+        // Keep the SQLite row intact until the rollback fence becomes readable and reconciliation can run.
+        continue;
+      }
       const verified = !this.proofUseDisabled ? this.verifiedLineCompletions.get(id) : undefined;
       const proof = !this.proofUseDisabled ? this.proofs.get(id) : undefined;
       if (verified && proof && proof.requestId === verified.requestId) {
@@ -843,6 +887,7 @@ export class CallHoldQueue {
     }
     const rowsCleared = this.persist(store => store.clearAllProof?.(beforeEpoch));
     if (!this.unreadableStore && !fenceUnreadable && (dbEpochSaved || fenceEpochSaved)) {
+      this.proofEpoch = targetEpoch;
       this.proofUseDisabled = false;
     }
     return !fenceUnreadable && dbEpochSaved && rowsCleared;
@@ -853,10 +898,12 @@ export class CallHoldQueue {
     this.ensureLoaded();
     if (this.proofUseDisabled) return false;
     const resolvedKey = conversationKey ?? this.proofs.get(heldLineId)?.conversationKey;
-    if (resolvedKey) {
-      this.verifiedLineCompletions.set(heldLineId, { requestId, conversationKey: resolvedKey, finishedAt: at });
+    let dbSaved = false;
+    if (typeof this.deps.store.markPlaybackVerified === "function") {
+      this.persist(store => {
+        dbSaved = store.markPlaybackVerified!(heldLineId, requestId, at, this.proofEpoch);
+      });
     }
-    const dbSaved = this.persist(store => store.markPlaybackVerified?.(heldLineId, requestId, at, this.proofEpoch));
     const fenceSaved = resolvedKey
       ? this.persistHeldCompletionFence({
           heldLineId,
@@ -866,6 +913,9 @@ export class CallHoldQueue {
           proofEpoch: this.proofEpoch,
         })
       : false;
+    if ((dbSaved || fenceSaved) && resolvedKey) {
+      this.verifiedLineCompletions.set(heldLineId, { requestId, conversationKey: resolvedKey, finishedAt: at });
+    }
     return dbSaved || fenceSaved;
   }
 
@@ -938,7 +988,7 @@ export class CallHoldQueue {
    */
   clear(): boolean {
     this.ensureLoaded();
-    try { this.deps.store.clear(this.proofUseDisabled ? undefined : this.proofEpoch); }
+    try { this.deps.store.clear(this.proofEpoch); }
     catch (error) {
       console.warn("[voice] held replies could not be deleted:", error instanceof Error ? error.message : error);
       return false;
@@ -1006,22 +1056,25 @@ export class CallHoldQueue {
           let audioPersisted = true;
           let verificationPersisted = false;
           if (played.readAt === null) {
+            let verifiedSaved = false;
             audioPersisted = this.persist(store => {
               if (store.markPlayedRead) {
-                store.markPlayedRead(
+                verifiedSaved = store.markPlayedRead(
                   line.id,
                   at,
                   shouldVerify ? { requestId: liveProof!.requestId, proofEpoch: this.proofEpoch } : undefined,
                 );
               } else {
                 store.markRead([line.id], at);
-                if (shouldVerify) store.markPlaybackVerified?.(line.id, liveProof!.requestId, at, this.proofEpoch);
+                verifiedSaved = shouldVerify
+                  ? Boolean(store.markPlaybackVerified?.(line.id, liveProof!.requestId, at, this.proofEpoch))
+                  : true;
               }
             });
             if (audioPersisted) {
               played.readAt = at;
-              verificationPersisted = shouldVerify;
-              if (shouldVerify && liveProof) {
+              verificationPersisted = shouldVerify && verifiedSaved;
+              if (verificationPersisted && liveProof) {
                 this.verifiedLineCompletions.set(line.id, {
                   requestId: liveProof.requestId,
                   conversationKey: liveProof.conversationKey,

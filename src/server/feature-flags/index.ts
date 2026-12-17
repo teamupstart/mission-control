@@ -133,12 +133,10 @@ function recordVoiceReplyToggleFence(
     dbHoldEpoch = 0;
   }
   const sidecarFence = readProofEpochFenceStrict();
-  let sidecarEpoch = 0;
-  if (sidecarFence.kind === "ok") {
-    sidecarEpoch = sidecarFence.epoch;
-  } else if (sidecarFence.kind === "error") {
-    console.warn("[feature-flags] could not read voice reply rollback fence sidecar during flag toggle");
+  if (sidecarFence.kind === "error") {
+    throw new Error("Could not read voice reply rollback fence sidecar during flag toggle");
   }
+  const sidecarEpoch = sidecarFence.kind === "ok" ? sidecarFence.epoch : 0;
   const nextEpoch = Math.max(current.proofEpoch, dbHoldEpoch, sidecarEpoch) + 1;
   let disabledRequestIds = [...current.disabledRequestIds];
   let disabledBeforeAt = current.disabledBeforeAt;
@@ -180,11 +178,9 @@ export function reloadFeatureFlags(): FeatureFlagsConfig {
   const prevResolved = store().resolved;
   const next = readConfig();
   const nextResolved = resolveFeatureFlags(next);
-  try {
+  inTransaction(() => {
     recordVoiceReplyToggleFence(prevResolved, nextResolved);
-  } catch {
-    /* Reload may run against a read-only connection; ReplyManager also handles live cleanup. */
-  }
+  });
   return withPreReleaseConfigGate(publish(next));
 }
 export function featureEnabled(id: FeatureFlagId): boolean {

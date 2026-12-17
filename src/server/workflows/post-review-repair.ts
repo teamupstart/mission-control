@@ -9,7 +9,6 @@ import {
   fetchReviewPage,
   fetchThreadPage,
   parsePrUrl,
-  type PrSnapshot,
   type ThreadSnapshot,
 } from "../inspector/github.ts";
 import {
@@ -1515,11 +1514,33 @@ export async function readPostReviewRepairEvidence(
   const threadRead = batch.viewerLogin !== null
     ? await readAllReviewThreads(input.cwd, owner, repo, number, freshResult.value)
     : null;
-  let cleanReviewSnapshot: Pick<PrSnapshot, "reviews" | "reviewsPageInfo"> = freshResult.value;
-  if (threadRead?.paginated) {
-    // Re-confirm live PR identity, checks, and page-1 Inspector threads after reading
-    // additional thread pages. Keep `observedAt` no later than the thread snapshot so a
-    // stale pre-pagination thread count can never be stamped as newer than a later reopen.
+  let reviewPages = 0;
+  let cleanReviewOnHead = false;
+  if (batch.viewerLogin !== null) {
+    const cleanCheck = await cleanReviewExists(
+      {
+        cwd: input.cwd,
+        owner,
+        repo,
+        number,
+        snapshot: freshResult.value,
+        login: batch.viewerLogin,
+        headSha: freshPr.headSha,
+      },
+      async (before) => {
+        if (reviewPages >= MAX_CLEAN_REVIEW_PAGES) {
+          return { ok: false, error: "review history pagination limit reached" };
+        }
+        reviewPages++;
+        return fetchReviewPage(input.cwd, owner, repo, number, before);
+      },
+    );
+    cleanReviewOnHead = cleanCheck.ok && cleanCheck.value === true;
+  }
+  if (threadRead?.paginated || reviewPages > 0) {
+    // Re-confirm live PR identity, checks, and page-1 Inspector threads after any
+    // thread or review pagination await. Keep `observedAt` no later than the thread
+    // snapshot so a pre-pagination thread count can never be stamped as newer than a reopen.
     const postPagination = await fetchPr(input.cwd, owner, repo, number);
     if (!postPagination.ok || !postPagination.value) return null;
     const latestPr = toRemotePr(parsed.key, postPagination.value);
@@ -1538,7 +1559,6 @@ export async function readPostReviewRepairEvidence(
       return null;
     }
     freshPr = latestPr;
-    cleanReviewSnapshot = postPagination.value;
     observedAt = threadReadObservedAt;
   }
   // Confirm branch ref activity did not advance and revert to the same tip during verification.
@@ -1584,29 +1604,6 @@ export async function readPostReviewRepairEvidence(
       if (!first || !isOurs(first, batch.viewerLogin)) continue;
       if (!thread.isResolved) openThreadCount++;
     }
-  }
-  let cleanReviewOnHead = false;
-  if (batch.viewerLogin !== null) {
-    let reviewPages = 0;
-    const cleanCheck = await cleanReviewExists(
-      {
-        cwd: input.cwd,
-        owner,
-        repo,
-        number,
-        snapshot: cleanReviewSnapshot,
-        login: batch.viewerLogin,
-        headSha: freshPr.headSha,
-      },
-      async (before) => {
-        if (reviewPages >= MAX_CLEAN_REVIEW_PAGES) {
-          return { ok: false, error: "review history pagination limit reached" };
-        }
-        reviewPages++;
-        return fetchReviewPage(input.cwd, owner, repo, number, before);
-      },
-    );
-    cleanReviewOnHead = cleanCheck.ok && cleanCheck.value === true;
   }
   return {
     observedAt,

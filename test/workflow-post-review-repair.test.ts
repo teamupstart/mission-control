@@ -7615,15 +7615,15 @@ process.exit(0);
   assert.equal(freshThreads, null, "readFreshInspectorThreadResolutions must reject partial later thread pages");
 });
 
-test("schema version advances to 159 and expectedAdoptionSequence guards createInspectorOnlySubmission against concurrent intent adoption", async () => {
+test("schema version advances to 160 and expectedAdoptionSequence guards createInspectorOnlySubmission against concurrent intent adoption", async () => {
   const {
     CURRENT_DATABASE_SCHEMA_VERSION,
     loadInspectorComments,
     openDb,
     upsertInspectorComment,
   } = await import("../src/server/db.ts");
-  const { recordObservedThreadResolutions } = await import("../src/server/inspector/worker.ts");
-  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 159, "schema version must include migration 159");
+  const { recordFindingUrls, recordObservedThreadResolutions } = await import("../src/server/inspector/worker.ts");
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 160, "schema version must include migration 160");
   assert.equal(
     (openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
     CURRENT_DATABASE_SCHEMA_VERSION,
@@ -7757,6 +7757,81 @@ test("schema version advances to 159 and expectedAdoptionSequence guards createI
     assert.equal(persisted?.status, "resolved", "delayed open observation must never reopen a resolved row");
     assert.equal(persisted?.firstResolvedAt, now - 1_000);
     assert.equal(persisted?.openVerifiedUntil, null, "openVerifiedUntil must stay frozen once firstResolvedAt is set");
+
+    // Delayed page discovering an initially unknown URL must also preserve a concurrently resolved status.
+    const urlRaceUrl = "https://github.com/owner/repo/pull/2491#discussion_r2";
+    upsertInspectorComment({
+      id: "url-race-1",
+      prKey,
+      fingerprint: "fp-url-race",
+      path: "src/b.ts",
+      line: 20,
+      title: "URL race check",
+      body: "Body",
+      severity: "major",
+      round: 1,
+      status: "resolved",
+      replies: 0,
+      answeredCommentId: null,
+      resolutionPending: false,
+      postedAt: now - 5_000,
+      githubUrl: null,
+      createdAt: now - 5_000,
+      updatedAt: now - 1_000,
+      firstResolvedAt: now - 1_000,
+      openVerifiedUntil: null,
+      witnessCommentUrl: null,
+    });
+    const staleNoUrlRow = {
+      id: "url-race-1",
+      prKey,
+      fingerprint: "fp-url-race",
+      path: "src/b.ts",
+      line: 20,
+      title: "URL race check",
+      body: "Body",
+      severity: "major" as const,
+      round: 1,
+      status: "open" as const,
+      replies: 0,
+      answeredCommentId: null,
+      resolutionPending: false,
+      postedAt: now - 5_000,
+      githubUrl: null,
+      createdAt: now - 5_000,
+      updatedAt: now - 5_000,
+      firstResolvedAt: null,
+      openVerifiedUntil: null,
+      witnessCommentUrl: null,
+    };
+    const urlRaceRows = new Map([["fp-url-race", staleNoUrlRow]]);
+    recordFindingUrls(
+      urlRaceRows,
+      {
+        threads: [{
+          id: "thread-url-race-1",
+          isResolved: false,
+          path: "src/b.ts",
+          comments: [{
+            id: "c-url-race-1",
+            databaseId: 2,
+            url: urlRaceUrl,
+            body: `${formatMarker({ id: "url-race-1", fingerprint: "fp-url-race", round: 1 })}\nURL race check`,
+            author: "Jordan7265",
+            createdAt: new Date(now - 5_000).toISOString(),
+            updatedAt: new Date(now - 5_000).toISOString(),
+          }],
+        }],
+        reviews: [],
+        threadsComplete: true,
+        reviewsComplete: true,
+      },
+      "Jordan7265",
+    );
+    const urlPersisted = loadInspectorComments(prKey).find((c) => c.fingerprint === "fp-url-race");
+    assert.equal(urlPersisted?.status, "resolved", "delayed URL discovery must never reopen a concurrently resolved row");
+    assert.equal(urlPersisted?.githubUrl, urlRaceUrl, "delayed URL discovery must still record the newly discovered URL");
+    assert.equal(urlPersisted?.firstResolvedAt, now - 1_000);
   } finally {
     await h.stop();
   }

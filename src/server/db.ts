@@ -522,9 +522,10 @@ let checkpointer: WalCheckpointer | undefined;
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
 // 158: `gemini_recovery_note_evidence`, an additive table persisting Gemini workflow
 //      recovery-note transcript boundaries and native turn identities across daemon restarts.
-// 159: monotonic post-review repair attribution witnesses on `inspector_comments`
+// 159: keep the exact system resident SDK shutdown target across task rebinds and daemon restarts.
+// 160: monotonic post-review repair attribution witnesses on `inspector_comments`
 //      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 159;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 160;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7275,12 +7276,13 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * - `system_resident_supervision`: the supervisor's durable state per system resident - the
  *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
  *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
- *   version and Persona guidance) the live run launched with.
+ *   version and Persona guidance) the live run launched with. Schema 159 adds the SDK session
+ *   whose departure the supervisor must confirm before it can launch a replacement.
  *
- * Additive: an upgraded database gains two empty tables and a NULL column, in one transaction.
+ * All additions are made in one transaction. Existing rows have no recorded shutdown target.
  */
 function migrateSystemResidents(d: DatabaseSync): void {
-  // One transaction, so a fresh database pays one commit for all four statements, not four.
+  // One transaction so a fresh database pays one commit for the whole migration.
   d.exec("BEGIN IMMEDIATE;");
   try {
     d.exec(`
@@ -7302,6 +7304,7 @@ function migrateSystemResidents(d: DatabaseSync): void {
         updated_at      INTEGER NOT NULL
       );
     `);
+    addColumn(d, "system_resident_supervision", "closing_session_id", "TEXT");
     addColumn(d, "resident_runs", "system_live_slot", "TEXT");
     d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
       ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
@@ -8642,6 +8645,17 @@ export function workCycleFor(logicalKey: string): WorkCycleSummary | null {
 
 export function hasDeliveredSpokenHold(logicalKey: string): boolean {
   return !!openDb().prepare("SELECT 1 FROM session_work_cycles WHERE logical_key = ? AND spoken_hold = 1").get(logicalKey);
+}
+
+/** Read both keys without merging their histories during startup recovery. */
+export function workCyclesSettledBy(sessionId: string, nativeId: string, completedAt: number): boolean {
+  if (hasDeliveredSpokenHold(sessionId) || hasDeliveredSpokenHold(nativeId)) return false;
+  const sdk = workCycleFor(sessionId);
+  const native = workCycleFor(nativeId);
+  if (native?.active || (native?.completedAt ?? 0) > completedAt || (sdk?.completedAt ?? 0) > completedAt) return false;
+  // The first prompt can arm the SDK id before the native id binds. Only a
+  // later completion on that bound conversation can settle this launch marker.
+  return !sdk?.active || (sdk.generation === 0 && workStartPredatesCompletion(native, sdk.updatedAt));
 }
 
 /** A first native binding names the same receiving turn. A later /clear uses its own cycle. */
@@ -22087,58 +22101,80 @@ export function upsertInspectorComment(c: InspectorComment): void {
     );
 }
 
+function loadInspectorComment(prKey: string, fingerprint: string): InspectorComment | null {
+  const row = openDb()
+    .prepare("SELECT * FROM inspector_comments WHERE pr_key = ? AND fingerprint = ?")
+    .get(prKey, fingerprint) as unknown as InspectorCommentRow | undefined;
+  return row ? rowToInspectorComment(row) : null;
+}
+
 /**
- * Persist observed GitHub thread witness fields without modifying `status`,
- * `resolution_pending`, or `updated_at`, so a delayed poll observation cannot
- * reopen a row that another path already reconciled as resolved.
+ * Persist observed GitHub thread witness fields through the single `upsertInspectorComment`
+ * writer inside a transaction while preserving SQLite's current `status`, `resolutionPending`,
+ * and `updatedAt`, so a delayed poll observation cannot reopen a concurrently resolved row.
  */
-export function updateInspectorCommentWitness(input: {
+export function recordInspectorCommentWitness(input: {
   prKey: string;
   fingerprint: string;
   githubUrl?: string | null;
   firstResolvedAt?: number | null;
   openVerifiedUntil?: number | null;
   witnessCommentUrl?: string | null;
-}): void {
-  const githubUrl = input.githubUrl ?? null;
-  const firstResolvedAt = input.firstResolvedAt ?? null;
-  const openVerifiedUntil = input.openVerifiedUntil ?? null;
-  const witnessCommentUrl = input.witnessCommentUrl
-    ?? (firstResolvedAt !== null || openVerifiedUntil !== null ? githubUrl : null);
-  openDb()
-    .prepare(
-      `UPDATE inspector_comments
-       SET
-         github_url = COALESCE(?, github_url),
-         first_resolved_at = COALESCE(first_resolved_at, ?),
-         open_verified_until = CASE
-           WHEN first_resolved_at IS NOT NULL THEN open_verified_until
-           WHEN ? IS NULL THEN open_verified_until
-           WHEN open_verified_until IS NULL THEN ?
-           ELSE MAX(open_verified_until, ?)
-         END,
-         witness_comment_url = COALESCE(witness_comment_url, ?, ?)
-       WHERE pr_key = ?
-         AND fingerprint = ?
-         AND (
-           ? IS NULL
-           OR github_url IS NULL
-           OR github_url = ?
-         )`,
-    )
-    .run(
-      githubUrl,
-      firstResolvedAt,
-      openVerifiedUntil,
-      openVerifiedUntil,
-      openVerifiedUntil,
-      witnessCommentUrl,
-      githubUrl,
-      input.prKey,
-      input.fingerprint,
-      githubUrl,
-      githubUrl,
-    );
+}): InspectorComment | null {
+  return inTransaction(() => {
+    const stored = loadInspectorComment(input.prKey, input.fingerprint);
+    if (!stored) return null;
+    const githubUrl = input.githubUrl ?? null;
+    if (githubUrl && stored.githubUrl && stored.githubUrl !== githubUrl) return stored;
+    const nextGithubUrl = stored.githubUrl ?? githubUrl;
+    const nextFirstResolvedAt = stored.firstResolvedAt ?? input.firstResolvedAt ?? null;
+    let nextOpenVerifiedUntil = stored.openVerifiedUntil ?? null;
+    if (stored.firstResolvedAt == null && input.openVerifiedUntil != null) {
+      nextOpenVerifiedUntil = nextOpenVerifiedUntil == null
+        ? input.openVerifiedUntil
+        : Math.max(nextOpenVerifiedUntil, input.openVerifiedUntil);
+    }
+    const nextWitnessUrl = stored.witnessCommentUrl
+      ?? input.witnessCommentUrl
+      ?? (nextFirstResolvedAt !== null || nextOpenVerifiedUntil !== null ? nextGithubUrl : null);
+    const next: InspectorComment = {
+      ...stored,
+      githubUrl: nextGithubUrl,
+      firstResolvedAt: nextFirstResolvedAt,
+      openVerifiedUntil: nextOpenVerifiedUntil,
+      witnessCommentUrl: nextWitnessUrl,
+    };
+    upsertInspectorComment(next);
+    return loadInspectorComment(input.prKey, input.fingerprint) ?? next;
+  });
+}
+
+/**
+ * Persist a discovered GitHub comment URL through the single `upsertInspectorComment` writer
+ * inside a transaction while preserving SQLite's current `status` and `updatedAt`. Preserves
+ * `resolutionPending` and witnesses when filling an initially unknown URL; clears them only
+ * when the stored posting actually moved to a different GitHub comment URL.
+ */
+export function recordInspectorCommentUrl(
+  prKey: string,
+  fingerprint: string,
+  url: string,
+): InspectorComment | null {
+  return inTransaction(() => {
+    const stored = loadInspectorComment(prKey, fingerprint);
+    if (!stored) return null;
+    const postingChanged = (stored.witnessCommentUrl != null && url !== stored.witnessCommentUrl)
+      || (stored.githubUrl != null && url !== stored.githubUrl);
+    const next: InspectorComment = {
+      ...stored,
+      githubUrl: url,
+      ...(postingChanged
+        ? { resolutionPending: false, firstResolvedAt: null, openVerifiedUntil: null, witnessCommentUrl: null }
+        : {}),
+    };
+    upsertInspectorComment(next);
+    return loadInspectorComment(prKey, fingerprint) ?? next;
+  });
 }
 
 /**

@@ -1825,7 +1825,7 @@ protocol SegmentTranscriber {
                 if let current, microphonePermission() == "granted", releasedRevision == current.revision,
                    let time = http.value(forHTTPHeaderField: "x-voice-release-host-ms").flatMap(Int64.init) {
                     current.release(at: time)
-                    draining.append(current)
+                    enqueueDraining(current)
                 } else if let current, !stopListening, current.held, current.heardSpeech, !current.keyReleased, microphonePermission() == "granted" {
                     // The daemon replaced or withdrew this daemon-directed hold's revision while the key was
                     // down. Keep what it heard: end it here and post it, as a direct hold does. A revision

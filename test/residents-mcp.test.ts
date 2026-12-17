@@ -340,8 +340,19 @@ test("Gemini's catalog reads agy's mcp_config.json with comments, carries plain 
   assert.equal(summaries[11]!.unavailable, null);
   assert.ok(read.servers[11]!.transport?.type === "http" && read.servers[11]!.transport.url === "https://mcp.example.com/agy");
   assert.deepEqual(catalog.readGeminiGlobalMcp(join(dir, "missing.json"), 1), { agent: "gemini", servers: [], problem: null, readAt: 1 });
-  writeFileSync(path, "{ not json");
-  assert.match(catalog.readGeminiGlobalMcp(path, 1).problem!, /not valid JSON/);
+  // An empty (0-byte), whitespace-only, BOM-only, or comments-only mcp_config.json means no global servers.
+  for (const empty of ["", "  \r\n\t ", "\uFEFF", "// no servers yet\n/* block */\n"]) {
+    writeFileSync(path, empty);
+    assert.deepEqual(catalog.readGeminiGlobalMcp(path, 1), { agent: "gemini", servers: [], problem: null, readAt: 1 }, JSON.stringify(empty));
+  }
+  writeFileSync(path, "\uFEFF{ \"mcpServers\": { \"bom\": { \"command\": \"srv\" } } }");
+  const withBom = catalog.readGeminiGlobalMcp(path, 1);
+  assert.equal(withBom.problem, null);
+  assert.deepEqual(withBom.servers.map((server) => server.summary.name), ["bom"]);
+  for (const invalid of ["{ not json", "/* unclosed", ",", "{"]) {
+    writeFileSync(path, invalid);
+    assert.match(catalog.readGeminiGlobalMcp(path, 1).problem!, /not valid JSON/, JSON.stringify(invalid));
+  }
 });
 
 test("a Claude global value read from the environment the agent inherits is never snapshotted, in any field", async () => {
@@ -1115,6 +1126,66 @@ test("a Gemini profile is refused while gemini-integration is off and saves once
     assert.ok(saved.ok, JSON.stringify(saved));
   } finally {
     setFlag(false);
+  }
+});
+
+test("a Gemini resident with MCP defaults launches through ResidentManager when ~/.gemini/config/mcp_config.json is empty", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  const setFlag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled });
+  const fixtureHome = mkdtempSync(join(home, "gemini-home-"));
+  const configDir = join(fixtureHome, ".gemini", "config");
+  const configPath = join(configDir, "mcp_config.json");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(configPath, "");
+
+  const previousHome = process.env.HOME;
+  process.env.HOME = fixtureHome;
+  setFlag(true);
+  try {
+    const { registry, residents } = manager((agent) =>
+      agent === "gemini" ? catalog.readGlobalMcp(agent) : catalog.noGlobalMcp(agent),
+    );
+    const created = residents.createProfile(ResidentProfileRevisionSchema.parse({
+      identity: { name: "Gemini Empty MCP" },
+      persona: { personaId: PERSONA.id },
+      execution: { agent: "gemini" },
+      mcp: { nativeSources: "pinned", inheritDefaults: true, selected: [] },
+      loop: { spendCapUsd: null },
+    }));
+    assert.ok(created.ok, JSON.stringify(created));
+
+    // Empty 0-byte mcp_config.json: launch succeeds and catalog reports no problem.
+    const launched = await residents.launch(created.profile.id, { repoRoot: null, requestId: "gemini-empty-mcp" });
+    if (!("result" in launched) || launched.result.state !== "launched") assert.fail(JSON.stringify(launched));
+    const task = registry.getTask(launched.result.taskId)!;
+    assert.equal(residents.mcpLaunchForTask(task)?.nativeSources, "pinned");
+    assert.deepEqual(residents.mcpLaunchForTask(task)?.names, []);
+    assert.deepEqual(mcpStore.runMcpSnapshot(launched.result.run.id), []);
+
+    const refreshed = await residents.mcpServerCatalog(true);
+    const geminiRow = refreshed.harnesses.find((row) => row.agent === "gemini");
+    assert.equal(geminiRow?.problem, null);
+    assert.deepEqual(geminiRow?.servers, []);
+
+    // Comments-only mcp_config.json also launches cleanly.
+    writeFileSync(configPath, "// no global servers configured\n");
+    const commentsLaunched = await residents.launch(created.profile.id, { repoRoot: null, requestId: "gemini-comments-mcp" });
+    if (!("result" in commentsLaunched) || commentsLaunched.result.state !== "launched") assert.fail(JSON.stringify(commentsLaunched));
+
+    // Malformed mcp_config.json still fails the launch with the file path and reason.
+    writeFileSync(configPath, "{ not json");
+    const failed = await residents.launch(created.profile.id, { repoRoot: null, requestId: "gemini-malformed-mcp" });
+    if (!("result" in failed) || failed.result.state !== "failed") assert.fail(JSON.stringify(failed));
+    assert.equal(
+      failed.result.error,
+      `could not read Gemini (Antigravity)'s global MCP servers: ${configPath} is not valid JSON`,
+    );
+    assert.equal(mcpStore.runMcpSnapshot(failed.result.run.id), null);
+  } finally {
+    setFlag(false);
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
   }
 });
 

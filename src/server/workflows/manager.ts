@@ -8437,9 +8437,19 @@ export class WorkflowManager {
         return;
       }
     }
-    // Git reads can yield after readback. Compare the durable observation again before
-    // settling, even when the run's gate state stayed the same.
-    if (this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
+    // Git reads and repair verification can yield before completion. Re-check submission,
+    // intent adoption sequence, and durable PR observation right before transitioning.
+    const latestRunBeforeComplete = this.store.getRun(run.id);
+    if (!latestRunBeforeComplete || this.store.latestSubmissionIdentity(run.id)?.id !== submission.id) return;
+    if (
+      (latestRunBeforeComplete.intentAdoption?.sequence ?? null) !== (run.intentAdoption?.sequence ?? null)
+      || this.adoptionAwaitsFullReview(latestRunBeforeComplete)
+    ) {
+      if (state.targetHeadSha && this.adoptionAwaitsFullReview(latestRunBeforeComplete)) {
+        await this.restartFullForAdoptedIntent(latestRunBeforeComplete, binding, submission, state.targetHeadSha, now);
+      }
+      return;
+    }
     const latestInspection = loadInspectorInspection(state.prKey!);
     if (!latestInspection || latestInspection.state === "closed") return;
     if ((latestInspection.baseRefName ?? null) !== baseAtReadback
@@ -9943,9 +9953,12 @@ export class WorkflowManager {
     let expectation = publication;
     if (publication.kind === "pull_request") {
       let readback: PullRequestReadbackResult | null;
-      let readbackVerifiedBaseSha: string | null = publication.verifiedBaseSha
-        ?? this.adoptionVerifiedBaseSha(run.id, delivery.id, publication.pullRequestKey)
-        ?? null;
+      const earliestAdoptionBaseSha = this.adoptionVerifiedBaseSha(run.id, delivery.id, publication.pullRequestKey);
+      if (earliestAdoptionBaseSha && publication.verifiedBaseSha && publication.verifiedBaseSha !== earliestAdoptionBaseSha) {
+        this.blockSessionAction(attempt.id, "capture_failed", "The pull request base commit changed during publication verification.", now);
+        return;
+      }
+      let readbackVerifiedBaseSha: string | null = earliestAdoptionBaseSha ?? publication.verifiedBaseSha ?? null;
       try {
         const reviewed = this.pullRequestWriting.reviewed(run, binding, submission);
         if (reviewed.kind === "unchanged") {

@@ -11,7 +11,7 @@ import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
 import { InboxHead } from "./InboxHead.tsx";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxAnswer } from "./InboxAnswer.tsx";
-import { PlanView } from "./PlanView.tsx";
+import { InboxWrittenPreview } from "./InboxWrittenPreview.tsx";
 import { InlineLinks } from "./InlineLinks.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -200,7 +200,7 @@ export function ReportCard({
               <InlineLinks text={report.title} />
             </p>
           )}
-          <PlanView markdown={report.body} />
+          <InboxWrittenPreview key={report.id} id={`report-${report.id}`} markdown={report.body} author={author} />
           {reportHref && (
             <p className="agent-report-link">
               <Tooltip label="Open the link the agent attached, in your browser">

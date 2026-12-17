@@ -13,8 +13,9 @@ import {
   inTransaction,
   loadInspectorComments,
   loadOpenInspectorPrs,
+  recordInspectorCommentUrl,
+  recordInspectorCommentWitness,
   revokeInspectorPrStack,
-  updateInspectorCommentWitness,
   updateInspectorPr,
   upsertInspectorComment,
 } from "../db.ts";
@@ -1408,12 +1409,16 @@ async function reviewRound(
 
   // Findings with no thread to close - everything drafted in dry run, and anything
   // demoted into the review body. Never infer absence of an open inline thread when
-  // thread pagination was incomplete or errored.
+  // thread pagination was incomplete or errored; mark `resolutionPending` so the next
+  // sweep resolves the thread on the same head once GitHub returns all thread pages.
   const threadsIncomplete = Boolean(s.threadError || s.threadsPageInfo?.hasNextPage);
   for (const fp of plan.resolveLocal) {
     const row = rows.get(fp);
     if (post && threadsIncomplete && !threads.has(fp) && row?.status === "open" && row.line !== null) {
-      noteFailure(pr, "could not read all review threads before resolving a posted finding", tick);
+      const pending = { ...row, resolutionPending: true };
+      rows.set(fp, pending);
+      upsertInspectorComment(pending);
+      resolutionError ??= "could not read all review threads before resolving a posted finding";
       continue;
     }
     closeRow(rows, fp, now, null, null);
@@ -1728,20 +1733,11 @@ function writeRows(p: RoundPublication, rows: InspectorComment[], patch: Partial
  * change the finding, and the Completion pane's "Last change" and the prompt's ordering
  * both read that field.
  */
-function recordFindingUrls(rows: Map<string, InspectorComment>, sources: LinkSources, login: string): void {
+export function recordFindingUrls(rows: Map<string, InspectorComment>, sources: LinkSources, login: string): void {
   for (const [fp, url] of findingUrls(sources, login, rows.values())) {
     const row = rows.get(fp)!;
-    const postingChanged = (row.witnessCommentUrl != null && url !== row.witnessCommentUrl)
-      || (row.githubUrl != null && url !== row.githubUrl);
-    const next: InspectorComment = {
-      ...row,
-      githubUrl: url,
-      ...(postingChanged
-        ? { resolutionPending: false, firstResolvedAt: null, openVerifiedUntil: null, witnessCommentUrl: null }
-        : {}),
-    };
-    rows.set(fp, next);
-    upsertInspectorComment(next);
+    const saved = recordInspectorCommentUrl(row.prKey, fp, url);
+    if (saved) rows.set(fp, saved);
   }
 }
 
@@ -1773,40 +1769,28 @@ export function recordObservedThreadResolutions(
     const witnessUrl = first.url ?? row.witnessCommentUrl ?? row.githubUrl ?? null;
     if (thread.isResolved) {
       if (row.firstResolvedAt != null && (!witnessUrl || row.witnessCommentUrl === witnessUrl)) continue;
-      const next: InspectorComment = {
-        ...row,
-        ...(first.url ? { githubUrl: first.url } : {}),
-        firstResolvedAt: now,
-        witnessCommentUrl: witnessUrl,
-      };
-      rows.set(fp, next);
-      updateInspectorCommentWitness({
+      const saved = recordInspectorCommentWitness({
         prKey: row.prKey,
         fingerprint: fp,
         githubUrl: first.url ?? null,
         firstResolvedAt: now,
         witnessCommentUrl: witnessUrl,
       });
+      if (saved) rows.set(fp, saved);
     } else if (
       row.status === "open"
       && row.firstResolvedAt == null
       && (row.openVerifiedUntil == null || now > row.openVerifiedUntil || (witnessUrl && row.witnessCommentUrl !== witnessUrl))
     ) {
       const openVerifiedUntil = row.openVerifiedUntil == null ? now : Math.max(row.openVerifiedUntil, now);
-      const next: InspectorComment = {
-        ...row,
-        ...(first.url ? { githubUrl: first.url } : {}),
-        openVerifiedUntil,
-        witnessCommentUrl: witnessUrl,
-      };
-      rows.set(fp, next);
-      updateInspectorCommentWitness({
+      const saved = recordInspectorCommentWitness({
         prKey: row.prKey,
         fingerprint: fp,
         githubUrl: first.url ?? null,
         openVerifiedUntil,
         witnessCommentUrl: witnessUrl,
       });
+      if (saved) rows.set(fp, saved);
     }
   }
 }

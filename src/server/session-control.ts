@@ -18,7 +18,6 @@ import { verifyScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { logEvent } from "./db.ts";
 import { parseBody } from "./http-body.ts";
 import { SESSION_CONTROL_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
-import { operatorRefusal } from "./operator-policy.ts";
 import { sessionControlAuthorization, type AuthorizeSessionControl } from "./session-control-authorization.ts";
 import { SessionControlRequests } from "./session-control-requests.ts";
 
@@ -142,18 +141,16 @@ export function controlRequest(target: string, command: SingleRequestControlActi
 }
 
 /**
- * Why this request cannot carry the operator's session-control authority, or null when it can.
- * A tool, an attributed agent request or a page from another origin never can: the shared
- * machine token and a signed agent credential identify an agent, not the operator. Both doors
- * that consume a desktop click - this route and a resident launch - ask this first.
- */
-/**
  * Whether a request identifies an agent rather than the operator's dashboard: the machine token and
  * a signed agent credential are what an agent carries, and the dashboard's own browser sends
  * neither. The one definition of the line, shared by every route whose answer differs by audience.
  */
 export function isAgentCaller(c: Context): boolean {
-  return operatorRefusal(c) !== null;
+  // Exactly the markers `sessionControlCallerRefusal` has always refused. Deliberately not `operatorRefusal`:
+  // that one also refuses the `foreman` actor, which this door has never refused, and Foreman files intent
+  // mismatches through it. (Foreman carries the machine token, so it is an agent here either way.)
+  return Boolean(c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
+    || c.req.header("x-mission-operation-actor") === "agent");
 }
 
 /**
@@ -176,6 +173,12 @@ export function isOperatorDashboardRequest(c: Context): boolean {
   try { return new URL(origin).host === host; } catch { return false; }
 }
 
+/**
+ * Why this request cannot carry the operator's session-control authority, or null when it can.
+ * A tool, an attributed agent request or a page from another origin never can: the shared
+ * machine token and a signed agent credential identify an agent, not the operator. Both doors
+ * that consume a desktop click - this route and a resident launch - ask this first.
+ */
 export function sessionControlCallerRefusal(c: Context): string | null {
   if (isAgentCaller(c)) return "Only the operator can change session control";
   const origin = c.req.header("origin");

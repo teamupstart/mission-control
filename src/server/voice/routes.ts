@@ -1172,26 +1172,33 @@ export function registerVoiceUtteranceRoutes(
       // (the shell's key-up report came late) is clipped and retried as a release is, so no word said
       // after the key came up is kept. Its words are kept only once a shell report covers the capture's
       // end: one that ended after the latest report waits for the next, a key-up or the heartbeat.
-      if (releaseUs === undefined && voiceStateStore.keyStateFor(submitted, end) === "pending") {
-        await waitForStore(voiceStateStore, () => voiceStateStore.keyStateFor(submitted, end) !== "pending", KEY_STATE_WAIT_MS, c.req.raw.signal);
-        if (c.req.raw.signal.aborted) return c.json({ accepted: false });
-      }
-      const boundary = releaseUs === undefined ? voiceStateStore.withdrawnReleaseBoundary(submitted) : undefined;
-      if (boundary && (!Number.isSafeInteger(end) || end > boundary.at)) {
-        c.header(VOICE_RELEASE_REVISION_HEADER, boundary.revision);
-        c.header(VOICE_RELEASE_TIME_HEADER, String(boundary.at));
-        return c.json({ accepted: false });
-      }
-      if (releaseUs === undefined && voiceStateStore.keyStateFor(submitted, end) !== "settled") {
-        // No report ever said when the key came up: say so, without the words, which could run past it.
-        console.warn(`[voice] declined a push-to-talk utterance stage=key-up-unconfirmed local=false revision=${logToken(submitted)}`);
-        if (!noticed.has(receivedUtterance.id) && !voiceStateStore.spokenBeforeListeningStopped(receivedUtterance.capturedAt)) {
-          noticed.add(receivedUtterance.id);
-          router.notSent(NOT_SENT_KEY_UP_UNCONFIRMED);
+      const waiting = releaseUs === undefined && voiceStateStore.keyStateFor(submitted, end) === "pending";
+      // Its withdrawal record stays until this post is decided, so expiring mid-wait cannot settle it.
+      const unpin = waiting ? voiceStateStore.pinWithdrawal(submitted) : () => {};
+      try {
+        if (waiting) {
+          await waitForStore(voiceStateStore, () => voiceStateStore.keyStateFor(submitted, end) !== "pending", KEY_STATE_WAIT_MS, c.req.raw.signal);
+          if (c.req.raw.signal.aborted) return c.json({ accepted: false });
         }
-        return c.json({ accepted: false });
+        const boundary = releaseUs === undefined ? voiceStateStore.withdrawnReleaseBoundary(submitted) : undefined;
+        if (boundary && (!Number.isSafeInteger(end) || end > boundary.at)) {
+          c.header(VOICE_RELEASE_REVISION_HEADER, boundary.revision);
+          c.header(VOICE_RELEASE_TIME_HEADER, String(boundary.at));
+          return c.json({ accepted: false });
+        }
+        if (releaseUs === undefined && voiceStateStore.keyStateFor(submitted, end) !== "settled") {
+          // No report ever said when the key came up: say so, without the words, which could run past it.
+          console.warn(`[voice] declined a push-to-talk utterance stage=key-up-unconfirmed local=false revision=${logToken(submitted)}`);
+          if (!noticed.has(receivedUtterance.id) && !voiceStateStore.spokenBeforeListeningStopped(receivedUtterance.capturedAt)) {
+            noticed.add(receivedUtterance.id);
+            router.notSent(NOT_SENT_KEY_UP_UNCONFIRMED);
+          }
+          return c.json({ accepted: false });
+        }
+        declined(corrected(), releaseUs, submitted, false, refusedHoldDetail(voiceStateStore.withdrawnHoldCause(submitted)));
+      } finally {
+        unpin();
       }
-      declined(corrected(), releaseUs, submitted, false, refusedHoldDetail(voiceStateStore.withdrawnHoldCause(submitted)));
     }
     if (disposition.kind !== "current" && disposition.kind !== "released") return c.json({ accepted: false });
     admit(receivedUtterance.id);

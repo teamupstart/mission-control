@@ -322,6 +322,8 @@ export class VoiceStateStore {
    * hold's words unrecognizable before they post.
    */
   private withdrawals: VoiceGrantChange[] = [];
+  /** Held revisions whose post waits for the shell's key state, with how many posts wait for each. */
+  private readonly pinnedWithdrawals = new Map<string, number>();
   /**
    * The latest moment (Unix ms, the clock of an utterance's `capturedAt`) the store found Voice muted or
    * off. Speech that began by then was spoken before the operator asked to stop listening, so a post of
@@ -1102,11 +1104,32 @@ export class VoiceStateStore {
   private liveWithdrawals() {
     const now = this.deps.now();
     const window = this.holdPostWindowMs();
+    // A record a waiting post pinned outlives its window until that post is decided.
+    const live = (record: VoiceGrantChange) => now - record.at < window ||
+      (record.held !== undefined && this.pinnedWithdrawals.has(record.held));
     // Only a runaway stream of directive changes could reach the cap, far past any listener's drain.
-    if (this.withdrawals.some(record => now - record.at >= window) || this.withdrawals.length > 4096) {
-      this.withdrawals = this.withdrawals.filter(record => now - record.at < window).slice(-4096);
+    if (this.withdrawals.some(record => !live(record)) || this.withdrawals.length > 4096) {
+      this.withdrawals = this.withdrawals.filter(live).slice(-4096);
     }
     return this.withdrawals;
+  }
+
+  /**
+   * Keep the withdrawal record of the hold `revision` while a post of it waits for the shell to confirm
+   * its key state, however long past its window: an expired record would read as settled and let words
+   * that may follow key-up be kept. Returns the release; a mute or Voice off still clears the record.
+   */
+  pinWithdrawal(revision: string | undefined): () => void {
+    if (revision === undefined) return () => {};
+    this.pinnedWithdrawals.set(revision, (this.pinnedWithdrawals.get(revision) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const count = (this.pinnedWithdrawals.get(revision) ?? 1) - 1;
+      if (count > 0) this.pinnedWithdrawals.set(revision, count);
+      else this.pinnedWithdrawals.delete(revision);
+    };
   }
 
   /** Each withdrawn hold by the revision its press was captured under, with its latest record. */

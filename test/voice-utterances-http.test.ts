@@ -1,6 +1,6 @@
 import { deferred } from "./helpers/deferred.ts";
 import { VOICE_HELLO_LAPSE_MS, VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_KEPT_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS, VOICE_RESEND_INSTRUCTION, VOICE_SHELL_REPORT_LAPSE_MS,
-  VOICE_LISTENER_PROTOCOL_VERSION } from "../src/shared/voice.ts";
+  VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MAX_HOLD_MS } from "../src/shared/voice.ts";
 import type { HeardEntry, VoiceListenerUtterance } from "../src/shared/voice-routing.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import assert from "node:assert/strict";
@@ -754,6 +754,59 @@ for (const outcome of ["key-up at once", "key-up after a second", "still down", 
     }
   });
 }
+
+// The same wait, in dedicated Push-to-talk, where a refusal keeps a message's words, near the end of the
+// withdrawal's retention window: the record would expire while the post waits. It stays until the post is
+// decided, so with no shell report the request still completes without keeping any words.
+test("a replaced hold whose withdrawal would expire while it waits for its key-up still keeps no unconfirmed words", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  let skewMs = 0;
+  const monotonic = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => monotonic() + skewMs);
+  const toggleLocalHolds = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled });
+  const config = (body: object) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify(body) });
+  const previous = voiceStateStore.directive().inputDevice;
+  const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  try {
+    toggleLocalHolds(false);
+    await config({ listeningMode: "push-to-talk" });
+    const shell = { registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+      pushToTalkSession: voiceStateStore.state().pushToTalkSession };
+    await orderedShellReport({ ...shell, pushToTalk: true, pushToTalkPressedAtHostUs: Date.now() * 1000 }, token);
+    t.mock.timers.tick(2);
+    const start = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(voiceStateStore.state().mode, "push-to-talk");
+    assert.equal(held.localHold, undefined, "daemon-directed, in dedicated Push-to-talk");
+    assert.equal(held.capture, true);
+    voiceStateStore.directiveServed(listenerId, held);
+    t.mock.timers.tick(80);
+    assert.equal((await config({ inputDevice: previous === "system-default" ? "built-in" : "system-default" })).status, 200);
+    voiceStateStore.directive();
+    const endedAt = Date.now();
+    assert.equal(voiceStateStore.keyStateFor(held.revision, endedAt), "pending");
+    const pending = app.request(utterancePath(held.revision), { method: "POST", headers: { "content-type": "application/json",
+      "x-harness-token": token, "x-voice-listener-id": listenerId,
+      "x-voice-capture-start-host-us": String(start * 1000), "x-voice-capture-end-host-ms": String(endedAt) },
+      body: JSON.stringify({ ...capture("Steve check the build and this tail", "expires-while-waiting"), capturedAt: start }) });
+    await settle();
+    // The withdrawal's retention window passes while the post waits, and no shell report arrives.
+    skewMs += 2 * VOICE_MAX_HOLD_MS + 60_000;
+    t.mock.timers.tick(VOICE_SHELL_REPORT_LAPSE_MS);
+    const response = await pending;
+    assert.deepEqual(await response.json(), { accepted: false }, "the request completes");
+    assert.equal(response.headers.get("x-voice-release-revision"), null);
+    assert.deepEqual((await readHeard()).filter(entry => entry.id === "expires-while-waiting"), [], "no unconfirmed words are kept");
+    assert.ok(!queued("Steve").some(text => text.includes("check the build")), "nor delivered");
+  } finally {
+    skewMs = 0;
+    toggleLocalHolds(true);
+    await config({ listeningMode: "always-on", inputDevice: previous });
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
 
 // The same input change, but the listener ends the replaced capture at its poll, after the key came up,
 // because the shell's key-up report reached the daemon only later. When that capture posts, the daemon

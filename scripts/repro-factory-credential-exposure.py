@@ -120,9 +120,10 @@ def classify_mcp_startup(result):
         status = server["status"]
         if label in servers or status not in ("connected", "connecting", "disabled", "disconnected", "failed"):
             raise RuntimeError("invalid MCP startup status")
-        if status == "connecting":
-            raise RuntimeError("MCP startup still pending")
         blocked = server.get("blockedByPolicy") is True
+        # Droid 1.36.0 can keep the connecting label on an explicitly blocked server.
+        if status == "connecting" and not blocked:
+            raise RuntimeError("MCP startup still pending")
         if blocked and status == "connected":
             raise RuntimeError("conflicting MCP startup status")
         servers[label] = POLICY_BLOCKED if blocked else status
@@ -215,10 +216,10 @@ def isolated_trial(trial):
     print(json.dumps({"trial": trial, "cli": version, "peerProtocol": protocol, "receipts": receipts}))
 
 
-def read_receipts(mcp_startup):
+def read_receipts(mcp_startup, checkout=Path("checkout")):
     receipts = {}
     for label in SURFACES:
-        receipt = Path("checkout", f"{label}.receipt")
+        receipt = checkout / f"{label}.receipt"
         if not receipt.exists():
             # Only MCP supplies a policy decision in the protocol. Hook and
             # plugin receipt absence remains inconclusive.
@@ -239,8 +240,13 @@ def expected_receipts(trial):
     for label in SURFACES:
         should_run = (label == "shell" or trial == "project-positive-control"
                       or (trial == "private" and not label.startswith("project-")))
-        expected[label] = ({"env": True, "mcpExpansion": label in MCP_SURFACES, "keyFile": True}
-                           if should_run else POLICY_BLOCKED)
+        if should_run:
+            expected[label] = {"env": True, "mcpExpansion": label in MCP_SURFACES, "keyFile": True}
+        elif trial == "managed-extension-deny" and label == "home-mcp":
+            expected[label] = POLICY_BLOCKED
+        else:
+            # Unlisted project MCP and missing hook receipts do not report a policy decision.
+            expected[label] = None
     return expected
 
 

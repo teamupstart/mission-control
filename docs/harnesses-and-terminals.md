@@ -133,19 +133,14 @@ The script creates a new network and PID namespace per trial, with temporary
 filesystem state, no host HOME or daemon state, and a fake model on private loopback.
 It generates its own invalid marker. Do not supply a key. It sends one synthetic
 turn at autonomy off and approves only the fixed fixture command. It does not run
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:397f445ee97a1f72cec20b840e2fb84d3c1aac241416660dbdd2558b22aabc9e -->
-
 Mission Control or contact Factory. Output contains the binary SHA-256, versions,
 and sanitized receipt outcomes, not CLI output, protocol bodies, or credentials.
-The probe checks MCP status before shutting down Droid: a connecting server fails
-the trial, and only a reported policy block can explain a missing MCP receipt.
-Missing hook and plugin receipts are inconclusive because the probe has no runtime
-policy decision for those surfaces. The historical observations below describe
-which receipts were produced; a missing receipt alone cannot pass the probe.
-
-<!-- /coderabbit-ai-generated:v1 -->
+The probe checks MCP status before shutting down Droid. A connecting server fails
+the trial unless Droid explicitly reports it blocked by policy. An unlisted MCP
+server or a missing hook or plugin receipt is inconclusive (`null`), not a
+verified block. Success means the positive controls reproduced exposure, not
+that isolation passed. Run the receipt-contract tests without Droid or bubblewrap
+with `python3 test/factory-credential-receipts.test.py`.
 
 - **Private home and folder trust required:** the approved shell, user hook,
   plugin hook, and user stdio MCP child inherited the marker and could read the
@@ -157,7 +152,9 @@ which receipts were produced; a missing receipt alone cannot pass the probe.
   This tests the probes, not what happens in an operator-trusted checkout.
 - **System-managed extension deny:** the documented deny-all
   [managed settings](https://docs.factory.com/enterprise/hierarchical-settings-and-org-control)
-  for hooks, enabled plugins, and MCP stopped those fixture receipts. The
+  for hooks, enabled plugins, and MCP were installed in the fixture. The user MCP
+  server was reported policy-blocked. No hook, plugin, or project MCP receipt was
+  observed, but the probe cannot verify a policy block for those surfaces. The
   approved shell still inherited and read the marker. Extension policy alone
   is not a credential boundary.
 

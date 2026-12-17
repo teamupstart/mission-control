@@ -19,8 +19,9 @@ export const RunRequestSchema = z.strictObject({
   kind: z.enum(TASK_KINDS).optional(),
   /** A published workflow's id, or null for no After work. Absent follows the kind's default. */
   workflowId: z.string().min(1).nullable().optional(),
-  agent: z.enum(AGENT_TYPES).optional(),
-  /** A catalog model id of the agent that will run the task. */
+  /** An agent by id or label, in any letter case and ignoring spaces and hyphens; the daemon resolves it. */
+  agent: z.string().min(1).optional(),
+  /** A catalog model of the agent that will run the task, by id or label, resolved the same way. */
   model: z.string().min(1).optional(),
   effort: z.string().min(1).optional(),
   /** Resolve and validate, create nothing. */

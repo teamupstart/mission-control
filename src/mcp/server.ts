@@ -103,6 +103,7 @@ import {
   WorkflowMcpActionSchema,
   workflowRunTooLargeResult,
 } from "@shared/workflow-mcp.ts";
+import { RunTaskAnswerSchema, RunTaskPreviewSchema, RunTaskRequestSchema, renderRunTaskPreview } from "@shared/home-dispatch-run-task.ts";
 
 // This runs as a stdio MCP server in one of two provenance modes. An SDK launch carries
 // Mission Control's exact session id and must not also claim an inherited terminal pane,
@@ -1206,6 +1207,66 @@ server.registerTool(
         return textResult(`Could not dispatch task (${res.status}): ${await res.text()}`, true);
       }
       return textResult(JSON.stringify(await res.json(), null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
+  "run_task",
+  {
+    title: "Run a Mission Control task from free text",
+    description:
+      "Start a Mission Control task from the operator's own words, preview first. Use run_task ONLY when the operator's own message names " +
+      "Mission Control as where the work goes (\"run this in Mission Control\", \"hand this to Mission Control\"). Never infer it, " +
+      "and never ask whether they meant it. It is for operators; use create_task for backlog authoring (plan inputs, work units, dependency chains). " +
+      "Always PREVIEW FIRST: call with dryRun true. That creates nothing and returns the fully resolved plan: the exact prompt, repo, kind, " +
+      "agent, model, effort, After work, start now or backlog, trust state, and what Mission Control adds at launch, each marked as set by the " +
+      "operator or a default. Show the operator the WHOLE preview, including the full prompt verbatim, then stop and wait. Make the real call " +
+      "(dryRun false or omitted) only after the operator replies to approve it, with exactly the previewed values: the preview ends with a " +
+      "\"confirm with\" block to pass back unchanged. A value that is no longer valid is refused, never substituted. " +
+      "Write the prompt as a standalone brief, because the worker sees nothing of this conversation: the outcome wanted, the relevant files, and the verification bar. " +
+      "Leave out any secret, token or credential, and tell the operator you did. " +
+      "Agent and model take natural names (\"codex\", \"gpt 6.2 sol\"); case, spaces and hyphens do not matter, and an ambiguous name is refused with the choices. " +
+      "Repo defaults to the repository holding this session's directory; if there is none the preview lists nearby repositories and the real call is refused until the operator names one. " +
+      "If the preview says the repository is not trusted, starting needs trustRepo true, which trusts it for workflows; it is in the confirm block and the operator's approval of the preview covers it. " +
+      "run_task cannot turn on Live delivery; if the After work needs it and it is off, the preview refuses and says where to turn it on. " +
+      "It starts now unless shelve is true (save to the backlog). Name the task to the operator by its title or call sign, never by an id.",
+    inputSchema: {
+      ...RunTaskRequestSchema.omit({ cwd: true }).shape,
+      prompt: z.string().min(1).describe("The task's brief, as a standalone brief for a worker that sees nothing of this conversation. No secrets."),
+      dryRun: z.boolean().optional().describe("true previews and creates nothing. Preview first; omit or false only after the operator approved the preview."),
+    },
+  },
+  async (input) => {
+    try {
+      const res = await http("/dispatch/run-task", "POST", { ...input, cwd: process.cwd() }, false, AbortSignal.timeout(60_000));
+      const text = await res.text();
+      let body: unknown;
+      try { body = JSON.parse(text); } catch { body = null; }
+      if (!res.ok) {
+        const reason = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : text;
+        return textResult(`Mission Control refused: ${reason}${res.status === 404 && /disabled/i.test(text) ? " Turn on Headless mode in Settings > Feature flags." : ""} Nothing was created.`, true);
+      }
+      const preview = RunTaskPreviewSchema.safeParse(body);
+      if (preview.success) {
+        return textResult(
+          renderRunTaskPreview(preview.data) +
+            (preview.data.ready
+              ? "\n\nTo start it, after the operator approves, call run_task again with exactly:\n" + JSON.stringify(preview.data.confirm, null, 2)
+              : "\n\nThe real call will be refused until the blocker above is resolved."),
+        );
+      }
+      const answer = RunTaskAnswerSchema.safeParse(body);
+      if (answer.success && answer.data.task) {
+        const name = answer.data.task.callSign ?? answer.data.task.title;
+        const waiting = answer.data.waitingOn?.length ? ` It waits on ${answer.data.waitingOn.map((task) => task.name).join(", ")}.` : "";
+        return textResult(
+          `${answer.data.shelved ? "Saved to the backlog" : "Started"}: ${name}.${answer.data.trustedRepo ? ` Trusted ${answer.data.plan.repo.name} for workflows.` : ""}${waiting}`,
+        );
+      }
+      return textResult(text);
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

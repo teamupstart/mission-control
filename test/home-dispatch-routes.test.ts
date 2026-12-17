@@ -84,6 +84,7 @@ const FILLED = new Set([
   "/dispatch/open-targets",
   "/dispatch/open-acks/:nonce",
   "/dispatch/run",
+  "/dispatch/run-task",
   "/dispatch/runs/:taskId",
   "/dispatch/runs/:taskId/events",
   "/dispatch/sessions/:id/end-plan",

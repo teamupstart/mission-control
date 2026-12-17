@@ -75,7 +75,7 @@ Concrete triggering conditions:
   busy, and stayed quiet for 30 minutes. Or any daemon restart before Foreman reached it. It
   is never selected again until a new hook arrives.
 - **Cause 4:** an amendment the goal refiner marks `unclear` (see the
-  [stuck-goal recovery plan](docs/plans/foreman-stuck-goal-recovery/plan.md)).
+  [stuck-goal recovery plan](../foreman-stuck-goal-recovery/plan.md)).
 - **Cause 5:** a task description that says "do not open a PR" while bound at Foreman Complete.
 
 ### 2.3 The existing backoff and stuck checks
@@ -201,7 +201,7 @@ check alone, exactly like a chat task with a Dispatch-selected Workflow.
 requiring a fresh hook (`instrumented`). `settledIdle` already trusts a confirmed idle claim. The
 skip "no recent signal from this session" remains only for a session with neither a fresh hook
 nor a confirmed passive state. This mirrors the queue fix in the
-[hook-free idle plan](docs/plans/queue-hook-free-idle/plan.md). The completion claim itself still
+[hook-free idle plan](../queue-hook-free-idle/plan.md). The completion claim itself still
 re-checks idleness inside `claimCompletion` (`manager.ts:5404-5408`), so a stale read cannot
 start a run on a working session.
 

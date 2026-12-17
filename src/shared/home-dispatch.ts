@@ -1141,6 +1141,8 @@ export const HOME_DISPATCH_ROUTES = [
   // (`src/shared/home-dispatch-workflow-band.ts`).
   { method: "GET", path: "/dispatch/workflow-runs", owner: "workflow-band" },
   { method: "GET", path: "/dispatch/workflow-runs/:id", owner: "workflow-band" },
+  // A choice pressed on the Claude Code agent setup row (docs/repo-setup.md); `start` by phase 2.
+  { method: "POST", path: "/dispatch/repo-setup", owner: "repo-setup" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

@@ -583,3 +583,95 @@ test("a fresh interactive v2 session is offered the startup menu with only headl
   assert.equal(answer.offerLauncher, true);
   assert.equal(answer.launcherMenu, true);
 });
+
+/* ------------------------------------------------ the agent setup block (docs/repo-setup.md) */
+
+const setRepoSetup = (enabled: boolean) =>
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "repo-setup", enabled }).ok, true);
+
+/** A checkout with one commit and neither setup file, so its view says `show`. */
+function needsSetup(name: string): string {
+  const dir = join(home, name);
+  mkdirSync(dir);
+  execFileSync("git", ["init", "-q", "-b", "main", dir]);
+  execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "seed"]);
+  return dir;
+}
+
+test("the repoSetup block rides only a created, interactive startup registration before its first prompt", async () => {
+  const dir = needsSetup("needs-setup");
+  setRepoSetup(false);
+  try {
+    const off = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-off", cwd: dir }))).json());
+    assert.equal(off.repoSetup, undefined, "flag off: no block");
+
+    setRepoSetup(true);
+    const on = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-on", cwd: dir }))).json());
+    assert.deepEqual(on.repoSetup, {
+      repoName: "needs-setup",
+      reasons: ["no-agents-md", "no-memory-index"],
+      line: "needs-setup is not set up for agents: no AGENTS.md · no memory index",
+    });
+
+    const again = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-on", cwd: dir }))).json());
+    assert.equal(again.created, false);
+    assert.equal(again.repoSetup, undefined, "a re-registration draws no second row");
+
+    for (const [id, over] of [
+      ["setup-resume", { source: "resume" }],
+      ["setup-clear", { source: "clear" }],
+      ["setup-print", { interactive: false }],
+      ["setup-prompted", { beforeFirstPrompt: false }],
+      ["setup-plain", { cwd: plain }],
+    ] as const) {
+      const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: id, cwd: dir, ...over }))).json());
+      assert.equal(answer.repoSetup, undefined, id);
+    }
+  } finally {
+    setRepoSetup(false);
+  }
+});
+
+test("a repository whose view is hidden carries no block", async () => {
+  const dir = needsSetup("said-never");
+  const { recordRepoSetupChoice } = await import("../src/server/repo-setup/state.ts");
+  recordRepoSetupChoice(dir, "never");
+  setRepoSetup(true);
+  try {
+    const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-never", cwd: dir }))).json());
+    assert.equal(answer.repoSetup, undefined);
+  } finally {
+    setRepoSetup(false);
+  }
+});
+
+test("a setup check slower than 500 ms omits the block, and registration still answers promptly", async () => {
+  const dir = needsSetup("slow-git");
+  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const bin = join(home, "bin-slow");
+  mkdirSync(bin);
+  const { chmodSync, writeFileSync } = await import("node:fs");
+  // Every call forwards to git, except the setup check's tree listing, which hangs for 5 s.
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *" ls-tree "*) exec sleep 5 ;; esac\nexec '${realGit}' "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  const path = process.env.PATH;
+  const override = process.env.MISSION_GIT_BIN;
+  process.env.PATH = `${bin}:${path ?? ""}`;
+  process.env.MISSION_GIT_BIN = join(bin, "git");
+  setRepoSetup(true);
+  try {
+    const started = Date.now();
+    const res = await register(registration({ sessionId: "setup-slow", cwd: dir }));
+    const elapsed = Date.now() - started;
+    assert.equal(res.status, 200);
+    const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await res.json());
+    assert.equal(answer.repoSetup, undefined, "the block is omitted");
+    assert.equal(answer.created, true, "registration itself succeeded");
+    assert.ok(elapsed < 2_500, `registration answered in ${elapsed} ms`);
+  } finally {
+    setRepoSetup(false);
+    process.env.PATH = path;
+    if (override === undefined) delete process.env.MISSION_GIT_BIN;
+    else process.env.MISSION_GIT_BIN = override;
+  }
+});

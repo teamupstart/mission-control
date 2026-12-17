@@ -21,6 +21,12 @@ import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { REPO_SETUP_FLAG_ID, type RepoSetupRegistrationBlock } from "@shared/repo-setup.ts";
+import {
+  REPO_SETUP_REGISTRATION_BUDGET_MS,
+  repoSetupRegistrationBlock,
+  repoSetupViewWithin,
+} from "../repo-setup/state.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -343,6 +349,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
   const trust = autoTrustRepository(repoRoot, undefined, created);
   const counts = sessionCounts(deps, repoRoot, body.sessionId);
   const global = registrationGlobal(deps, repoRoot, body.sessionId);
+  const repoSetup = await registrationRepoSetup(body, repoRoot, created);
   const answer: HomeSessionRegistrationAnswer = {
     sessionId: body.sessionId,
     repoRoot,
@@ -367,6 +374,29 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
         }
       : {}),
     ...(trust ? { trust } : {}),
+    ...(repoSetup ? { repoSetup } : {}),
   };
   return c.json(answer);
 };
+
+/**
+ * The registration answer's `repoSetup` block (`docs/repo-setup.md`), or null. Only while the
+ * `repo-setup` flag is on, for the registration that created the session's row from an
+ * interactive `startup` before its first prompt, and only when the view says `show`. The view has
+ * `REPO_SETUP_REGISTRATION_BUDGET_MS`: the launcher waits for this answer, so a check that takes
+ * longer, or fails, omits the block and never fails registration.
+ */
+async function registrationRepoSetup(
+  body: HomeSessionRegistration,
+  repoRoot: string | null,
+  created: boolean,
+): Promise<RepoSetupRegistrationBlock | null> {
+  if (!repoRoot || !created || body.source !== "startup" || !body.interactive || !body.beforeFirstPrompt) return null;
+  if (!featureEnabled(REPO_SETUP_FLAG_ID)) return null;
+  try {
+    const view = await repoSetupViewWithin(repoRoot, REPO_SETUP_REGISTRATION_BUDGET_MS);
+    return view ? repoSetupRegistrationBlock(view) : null;
+  } catch {
+    return null;
+  }
+}

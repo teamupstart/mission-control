@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { STATE_DIR, envVar } from "./config.ts";
-import { run, type RunResult } from "./util/exec.ts";
+import { run, runUnanswered } from "./util/exec.ts";
 import { bareRepositoryStatus, isBareRepository, mainRepoRoot } from "./util/git.ts";
 import { indexedDirectories } from "./repo-index-config.ts";
 import { z } from "zod";
@@ -988,14 +988,8 @@ export async function insideWorkTree(
   return r.code === 0 && r.stdout.trim() === "true" ? "worktree" : "not-worktree";
 }
 
-/**
- * A git call that never answered: killed, overflowed, no exit code, or no process at all,
- * which is how `run` reports Git failing to start (not found, or refused by the kernel)
- * alongside a `code` of 1. Nothing it printed says anything about the path.
- */
-function unanswered(r: RunResult): boolean {
-  return r.outcomeUnknown || r.overflowed || r.code === null || r.childPid === null;
-}
+/** A git call that never answered (`runUnanswered`): nothing it printed says anything about the path. */
+const unanswered = runUnanswered;
 
 export async function resolveRepoRoot(p: string): Promise<string | null> {
   const probed = await probeRepoRoot(p);

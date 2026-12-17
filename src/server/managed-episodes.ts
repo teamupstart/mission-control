@@ -10,7 +10,7 @@ import { taskCheckoutIdentities } from "./task-resource-generation.ts";
 import { taskRepoRefs, type TaskRepoRef } from "@shared/task-repos.ts";
 import { AGENT_TYPES, managedEndDisposition, type ManagedEpisodeView, type Session, type Task } from "@shared/types.ts";
 import { harnessFor } from "./harness/index.ts";
-import { recordManagedPrObservation, getTask, rebindWorkEpisodeSession, inTransaction, openDb, sessionWorkEpisodeFor, taskWorkEpisodeForTask, upsertTask } from "./db.ts";
+import { SYSTEM_RESIDENT_RUNS_SQL, recordManagedPrObservation, getTask, rebindWorkEpisodeSession, inTransaction, openDb, sessionWorkEpisodeFor, taskWorkEpisodeForTask, upsertTask } from "./db.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
 import { carrySessionRetroCorrection } from "./outcome-ledger/store.ts";
@@ -67,6 +67,55 @@ export function confirmPreviousDaemonRuntimeClosures(readBirth = processBirth,
     WHERE refusal IS NULL AND state IN ('live','recoverable','ending') AND json_extract(source,'$.runtime')='sdk'`).all();
   recoverRetiredSdkDrivers(sessions.map(row => String(row.session_id)),
     AGENT_TYPES.filter(agent => harnessFor(agent).sdk?.runsInDaemon), readBirth, owner);
+}
+/**
+ * Close managed episodes belonging to already-ended system resident runs (Copilot) that an older
+ * build left live or recoverable without a disposition. Runs at startup before `prepareRestore`
+ * so a leaked old Copilot session is not restored as a ghost driver, and transitions those
+ * episodes into `ending` so the startup closure sweep verifies departure and settles them to
+ * `ended` without leaving a Recoverable card in Session history.
+ */
+export function retireEndedSystemResidentEpisodes(): number {
+  const db = openDb();
+  const rows = db.prepare(`SELECT e.id, e.session_id AS sessionId, e.delivery_outcome AS deliveryOutcome
+    FROM managed_episodes e
+    JOIN (${SYSTEM_RESIDENT_RUNS_SQL}) sr ON sr.task_id = e.task_id
+    LEFT JOIN resident_runs u ON u.id = sr.id
+    LEFT JOIN tasks t ON t.id = e.task_id
+    WHERE e.refusal IS NULL AND e.disposition IS NULL AND e.state IN ('live', 'recoverable')
+      AND (u.ended_at IS NOT NULL OR t.status IN ('done', 'cancelled', 'failed'))`).all() as Array<{
+    id: string;
+    sessionId: string;
+    deliveryOutcome: string | null;
+  }>;
+  const now = Date.now();
+  return inTransaction(() => {
+    let retired = 0;
+    for (const row of rows) {
+      const disposition = row.deliveryOutcome ? "Completed" : "Ended without shipping";
+      const changed = db.prepare(`UPDATE managed_episodes
+        SET disposition = ?, ended_at = ?, end_session_id = session_id, state = 'ending',
+            receipt = CASE WHEN claim_state = 'unsubmitted' THEN NULL ELSE receipt END,
+            claim_state = CASE WHEN claim_state = 'unsubmitted' THEN NULL ELSE claim_state END
+        WHERE id = ? AND disposition IS NULL AND state IN ('live', 'recoverable')`).run(disposition, now, row.id);
+      if (changed.changes) {
+        db.prepare("UPDATE managed_episode_checkouts SET end_requested_at = ?, end_session_id = ? WHERE episode_id = ?")
+          .run(now, row.sessionId, row.id);
+        retired += 1;
+      }
+    }
+    // Also retire any live SDK session rows left behind by an ended system resident run (for
+    // example when managed-session-completion was off on an older build) so restore never
+    // relaunches an invisible orphan Copilot driver.
+    db.prepare(`UPDATE sdk_sessions SET status = 'exited', turn_in_progress = 0
+      WHERE status IN ('starting', 'running', 'suspended') AND task_id IN (
+        SELECT sr.task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL}) sr
+        LEFT JOIN resident_runs u ON u.id = sr.id
+        LEFT JOIN tasks t ON t.id = sr.task_id
+        WHERE u.ended_at IS NOT NULL OR t.status IN ('done', 'cancelled', 'failed')
+      )`).run();
+    return retired;
+  });
 }
 export function cancelAbandonedPreparations(): void {
   openDb().prepare(`UPDATE managed_episodes SET receipt=NULL,claim_state=NULL WHERE claim_state='unsubmitted'
@@ -318,8 +367,11 @@ export function episodeEnded(id: string): boolean {
 }
 export function episodeHistory(): ManagedEpisodeView[] {
   const db = openDb();
-  const pending = db.prepare(select + " WHERE refusal IS NULL AND state IN ('ending','recoverable') ORDER BY rowid DESC").all();
-  const closed = db.prepare(select + " WHERE refusal IS NULL AND state='ended' ORDER BY shutdown_at DESC,rowid DESC LIMIT ?")
+  // System residents (Copilot) stay out of fleet surfaces and cannot continue in a terminal,
+  // so their episodes never surface in Session history or displace operator sessions from the window.
+  const nonSystem = `AND (task_id IS NULL OR task_id NOT IN (SELECT task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL})))`;
+  const pending = db.prepare(`${select} WHERE refusal IS NULL AND state IN ('ending','recoverable') ${nonSystem} ORDER BY rowid DESC`).all();
+  const closed = db.prepare(`${select} WHERE refusal IS NULL AND state='ended' ${nonSystem} ORDER BY shutdown_at DESC,rowid DESC LIMIT ?`)
     .all(RECENT_CLOSED_EPISODE_LIMIT);
   return [...pending, ...closed].map(row => episodeView(decodeEpisode(row)));
 }

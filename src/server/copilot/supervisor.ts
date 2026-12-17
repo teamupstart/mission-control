@@ -52,7 +52,7 @@ export interface CopilotSupervisorDeps {
   registry: Pick<Registry, "subscribe" | "getTask" | "getSession">;
   residents: Pick<ResidentManager, "launch" | "endRun" | "resetState">;
   loop: Pick<ResidentLoop, "pause">;
-  /** Complete a task through the ordinary task-complete path. */
+  /** Complete a system resident's task and close its SDK session (and managed episode, if any). */
   completeTask(taskId: string, outcome: string): Promise<unknown>;
   /** Whether the `copilot` flag is on right now. */
   enabled(): boolean;
@@ -75,8 +75,9 @@ export interface CopilotSupervisorDeps {
   /** How long a state reset waits for the ended run's runtime to stop. */
   resetWait?: { attempts: number; intervalMs: number };
   /**
-   * Stop a session's runtime. Completing a task leaves its session open, and a state reset is
-   * refused while any run's session is, so a reset stops the ended run's session first.
+   * Stop a session's runtime. A state reset is refused while any run's session is still open,
+   * so a reset awaits stopping every ended run's session first rather than waiting for the
+   * background closure sweep.
    */
   stopSession?: (sessionId: string) => Promise<void>;
 }
@@ -254,9 +255,9 @@ export class CopilotSupervisor {
       await this.endLiveRun(reason === "reset" ? "Restarted with its state reset." : "Restarted by Mission Control.");
       let resetError: string | null = null;
       if (options.resetState) {
-        // The reset is refused while any run of the profile has a session open, and completing a
-        // task leaves its session open: so stop every ended run's session, not only the one this
-        // restart ended. An earlier run that turning the flag off completed is one.
+        // The reset is refused while any run of the profile still has a live runtime, and the
+        // closure sweep settles asynchronously: await stopping every ended run's session here
+        // before resetting state.
         for (const sessionId of this.endedRunSessions(endingSession)) {
           try {
             await this.deps.stopSession!(sessionId);

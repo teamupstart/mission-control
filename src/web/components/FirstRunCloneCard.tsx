@@ -38,6 +38,7 @@ export function FirstRunCloneCard({
   onDone,
   onOpenSetup,
   onDismissDone,
+  onRepositoriesChanged,
 }: {
   index: RepoIndexState;
   onHolding?: (holding: boolean) => void;
@@ -45,6 +46,11 @@ export function FirstRunCloneCard({
   onOpenSetup?: (code: RepoCloneErrorCode) => void;
   /** Setup lets the done row be put away; Dispatch keeps it until the form closes. */
   onDismissDone?: () => void;
+  /**
+   * The index gained a repository through this card (a folder indexed, or a clone landed), for a
+   * surface that must re-read what depends on it. Apart from `onDone`, which also hands the checkout back.
+   */
+  onRepositoriesChanged?: () => void;
 }): React.JSX.Element {
   const trustedFoldersOn = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
   const { config, error: configError, save, reload } = useCloneConfig(true);
@@ -79,17 +85,20 @@ export function FirstRunCloneCard({
   const job = fresherJob(cloneJobs.byId(started?.id ?? null), started);
 
   // The caller keeps the card while it holds a clone, whatever the index says by then.
+  // Held from the moment Clone is pressed, not only once the daemon has answered: an index change in
+  // between must not unmount the card that has to report the accepted job.
   useEffect(() => {
-    onHolding?.(started !== null);
-  }, [started, onHolding]);
+    onHolding?.(started !== null || starting);
+  }, [started, starting, onHolding]);
 
   // One hand-back per landed clone, however often the jobs are re-read.
   useEffect(() => {
     if (job?.state === "done" && handedBack.current !== job.id) {
       handedBack.current = job.id;
       onDone?.(job);
+      onRepositoriesChanged?.();
     }
-  }, [job, onDone]);
+  }, [job, onDone, onRepositoriesChanged]);
 
   // Which trusted folders exist, for "Covered by the trusted folder X" and for a folder saved here.
   useEffect(() => {
@@ -144,6 +153,10 @@ export function FirstRunCloneCard({
   const box = trustBox({ trustedFoldersOn, resolution, directory, covering, existingCheckout });
   const isTicked = ticked ?? (box?.kind === "offer" ? box.checked : false);
   const destination = resolution?.destination ?? null;
+  // Once the alternative is chosen, the row describes where the clone will go, not the taken name.
+  const previewed: RepoCloneResolution | null = resolution && destination && layout === "owner-name" && destination.alternative
+    ? { ...resolution, destination: { ...destination, path: destination.alternative, collision: null, alternative: null } }
+    : resolution;
   const blockedByOther = destination?.collision === "other" && !resolution?.onDisk && layout === "name";
   const canClone = gate.ready && resolution !== null && !blockedByOther && !starting && job === null;
 
@@ -166,11 +179,16 @@ export function FirstRunCloneCard({
     cloneJobs.refresh();
   }
 
+  /** Which opening of the folder editor is current, so a save finishing late closes only its own. */
+  const folderEdit = useRef(0);
+
   async function saveFolder(path: string): Promise<void> {
+    const mine = folderEdit.current;
     setSavingFolder(true);
     setFolderError(null);
     const refusal = await save(path);
     setSavingFolder(false);
+    if (folderEdit.current !== mine) return;
     if (refusal) {
       setFolderError(refusal);
       return;
@@ -185,6 +203,7 @@ export function FirstRunCloneCard({
     if (await index.addDirectory(path)) {
       setElsewhere("");
       reload();
+      onRepositoriesChanged?.();
     }
   }
 
@@ -215,6 +234,7 @@ export function FirstRunCloneCard({
             setStarted(null);
             setFolderDraft(directory);
             setFolderError(null);
+            folderEdit.current += 1;
             setEditingFolder(true);
           }}
           onDismiss={job.state === "done" ? onDismissDone : undefined}
@@ -274,6 +294,7 @@ export function FirstRunCloneCard({
                     className="btn btn-ghost"
                     type="button"
                     onClick={() => {
+                      folderEdit.current += 1;
                       setEditingFolder(false);
                       setFolderError(null);
                     }}
@@ -306,6 +327,7 @@ export function FirstRunCloneCard({
                       onClick={() => {
                         setFolderDraft(directory);
                         setFolderError(null);
+                        folderEdit.current += 1;
                         setEditingFolder(true);
                       }}
                     >
@@ -329,13 +351,14 @@ export function FirstRunCloneCard({
                 onChangeFolder={() => {
                   setFolderDraft(directory);
                   setFolderError(null);
+                  folderEdit.current += 1;
                   setEditingFolder(true);
                 }}
               />
             </div>
           )}
           {resolution && (
-            <CloneJobRow subject={{ kind: "resolved", resolution }}>
+            <CloneJobRow subject={{ kind: "resolved", resolution: previewed ?? resolution }}>
               {destination?.collision === "other" && destination.alternative && layout === "name" && !resolution.onDisk && (
                 <Tooltip label="Clone under the owner-and-name folder instead, leaving the existing folder untouched">
                   <button type="button" className="btn" onClick={() => setLayout("owner-name")}>

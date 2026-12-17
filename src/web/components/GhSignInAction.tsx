@@ -12,7 +12,9 @@ import { Tooltip } from "./Tooltip.tsx";
  * the Setup row's picker is the place to choose another.
  */
 export function GhSignInAction({ onOpened }: { onOpened?: () => void }): React.JSX.Element {
-  const terminals = useTerminalTargets();
+  // Asking again drops the memo and re-reads, which is what Retry does after a failed discovery.
+  const [discovery, setDiscovery] = useState(0);
+  const terminals = useTerminalTargets(discovery);
   const target = initialTerminalTarget(terminals.targets);
   const [opening, setOpening] = useState(false);
   const [result, setResult] = useState<SetupInstallerLaunchResult | null>(null);
@@ -38,6 +40,16 @@ export function GhSignInAction({ onOpened }: { onOpened?: () => void }): React.J
           {opening ? CLONE_COPY.signInOpening : CLONE_COPY.signIn}
         </button>
       </Tooltip>
+      {terminals.failed && (
+        <span className="cr-note is-error" role="alert">
+          Could not look for a terminal to open the sign-in in.{" "}
+          <Tooltip label="Look for an available terminal again">
+            <button type="button" className="settings-link" onClick={() => setDiscovery((n) => n + 1)}>
+              {CLONE_COPY.retry}
+            </button>
+          </Tooltip>
+        </span>
+      )}
       {unavailable && (
         <span className="cr-note is-error" role="status">
           No terminal can be opened. Sign in from Setup or run <code>gh auth login --web</code> yourself.

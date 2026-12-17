@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { REPOSITORY_CLONE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { IndexedDirectoryView } from "@shared/repo-index.ts";
 import { SETUP_REPOSITORY_ANCHORS } from "@shared/setup-catalog.ts";
@@ -97,14 +97,18 @@ function CloneFolderRow(): React.JSX.Element {
   const [saving, setSaving] = useState(false);
   const saved = config?.source === "saved";
   const managed = config?.indexManagedBy === "environment";
+  /** Which opening of the editor is current, so a save finishing late closes only its own. */
+  const edit = useRef(0);
 
   async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     if (!draft.trim()) return;
+    const mine = edit.current;
     setSaving(true);
     setError(null);
     const refusal = await save(draft.trim());
     setSaving(false);
+    if (edit.current !== mine) return;
     if (refusal) setError(refusal);
     else setEditing(false);
   }
@@ -131,7 +135,7 @@ function CloneFolderRow(): React.JSX.Element {
             </button>
           </Tooltip>
           <Tooltip label="Close this editor without saving">
-            <button className="btn btn-ghost" type="button" onClick={() => { setEditing(false); setError(null); }}>
+            <button className="btn btn-ghost" type="button" onClick={() => { edit.current += 1; setEditing(false); setError(null); }}>
               {CLONE_COPY.folderCancel}
             </button>
           </Tooltip>
@@ -148,7 +152,7 @@ function CloneFolderRow(): React.JSX.Element {
                   className="settings-link"
                   type="button"
                   aria-label="Change clone folder"
-                  onClick={() => { setDraft(config.directory); setError(null); setEditing(true); }}
+                  onClick={() => { edit.current += 1; setDraft(config.directory); setError(null); setEditing(true); }}
                 >
                   {CLONE_COPY.folderChange}
                 </button>
@@ -294,6 +298,8 @@ export function RepositoriesPanel({
             onHolding={setHoldingClone}
             onOpenSetup={openSetupFor}
             onDismissDone={() => setDoneDismissed(true)}
+            // Setup's checks (the "At least one detected repository" row and the banner) re-read.
+            onRepositoriesChanged={onChanged}
           />
         )}
         {environment ? (

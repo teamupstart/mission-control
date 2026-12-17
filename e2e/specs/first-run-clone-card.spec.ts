@@ -119,6 +119,20 @@ async function startEmpty(
   return chosen;
 }
 
+/** Hidden staging folders a clone leaves in `folder` (`.<name>.mission-clone-<id>`); none once it is cancelled or has failed. */
+function stagingLeft(folder: string): string[] {
+  return existsSync(folder) ? readdirSync(folder).filter((entry) => entry.includes(".mission-clone-")) : [];
+}
+
+/**
+ * Wait until the page has had the chance to apply an answer: the response body has been delivered,
+ * and two frames and a beat have passed. A negative assertion after this is not racing the answer.
+ */
+async function applied(page: Page, answered: Promise<unknown>): Promise<void> {
+  await ((await answered) as { finished(): Promise<unknown> }).finished();
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 100)))));
+}
+
 /** Change the clone folder from the card, the way a first run does: **change**, type it, **Save folder**. */
 async function changeFolder(scope: Locator, path: string): Promise<void> {
   await scope.getByRole("button", { name: "change", exact: true }).click();
@@ -257,6 +271,7 @@ test.describe("on an install with no repositories", () => {
     await expect(dialog.getByText("Cancelled", { exact: true })).toBeVisible();
     await expect(dialog.getByText("Nothing was left behind.")).toBeVisible();
     expect(existsSync(join(folder, "widgets"))).toBe(false);
+    expect(stagingLeft(folder)).toEqual([]);
     await shoot(dashboard, "06-cancelled");
 
     // Release the fake and start it again from the row.
@@ -274,6 +289,7 @@ test.describe("on an install with no repositories", () => {
     await expect(dialog.getByText("Could not reach GitHub for ada/widgets. Check the connection and retry.")).toBeVisible();
     await expect(dialog.getByText("Check the connection, then retry.")).toBeVisible();
     expect(existsSync(join(folder, "widgets"))).toBe(false);
+    expect(stagingLeft(folder)).toEqual([]);
     await shoot(dashboard, "07-failed");
 
     writeGhCloneScript(daemon.home, { known: ["ada/widgets"], orgs: ["acme"], bare: makeBare("widgets"), clone: "ok" });
@@ -299,6 +315,7 @@ test.describe("on an install with no repositories", () => {
     await expect(dialog.getByRole("progressbar")).toHaveCount(0);
     await expect(clone).toBeEnabled();
     expect(existsSync(join(folder, "widgets"))).toBe(false);
+    expect(stagingLeft(folder)).toEqual([]);
 
     await dashboard.unroute(isStart, refuse);
     await clone.click();
@@ -442,7 +459,6 @@ test.describe("on an install with no repositories", () => {
     const field = dialog.getByLabel("GitHub repository");
     const resolveRequest = (): Promise<unknown> => dashboard.waitForRequest((r) => r.url().endsWith("/api/repos/clone/resolve"));
     const resolveAnswer = (): Promise<unknown> => dashboard.waitForResponse((r) => r.url().endsWith("/api/repos/clone/resolve"));
-    const settle = (): Promise<unknown> => dashboard.evaluate(() => new Promise((done) => setTimeout(done, 150)));
 
     // Replaced by text that cannot be a repository while GitHub is still being asked.
     const heldA = join(ROOT, "hold-view-a");
@@ -454,8 +470,7 @@ test.describe("on an install with no repositories", () => {
     await field.fill("https://gitlab.com/ada/widgets");
     await expect(dialog.getByText(/That is not a github\.com repository/)).toBeVisible();
     writeFileSync(heldA, "go");
-    await answered;
-    await settle();
+    await applied(dashboard, answered);
     await expect(dialog.getByText(/ada\/widgets · public/)).toHaveCount(0);
     await expect(dialog.getByRole("checkbox")).toHaveCount(0);
     await expect(dialog.getByText(/That is not a github\.com repository/)).toBeVisible();
@@ -470,8 +485,7 @@ test.describe("on an install with no repositories", () => {
     await asked;
     await field.fill("");
     writeFileSync(heldB, "go");
-    await answered;
-    await settle();
+    await applied(dashboard, answered);
     await expect(dialog.getByText(/ada\/widgets · public/)).toHaveCount(0);
     await expect(dialog.getByRole("checkbox")).toHaveCount(0);
     await expect(dialog.getByRole("button", CLONE_BUTTON)).toBeDisabled();
@@ -497,8 +511,7 @@ test.describe("on an install with no repositories", () => {
     await expect(trust).toBeChecked();
 
     writeFileSync(heldWidgets, "go");
-    await widgetsAnswered;
-    await dashboard.evaluate(() => new Promise((done) => setTimeout(done, 150)));
+    await applied(dashboard, widgetsAnswered);
     // The late answer for ada/widgets changed nothing.
     await expect(dialog.getByText(/ada\/gadgets · public/)).toBeVisible();
     await expect(dialog.getByText(/ada\/widgets · public/)).toHaveCount(0);
@@ -560,6 +573,9 @@ test.describe("on an install with no repositories", () => {
 
     await dialog.getByRole("button", { name: `Clone into ${alternative} instead` }).click();
     await expect(clone).toBeEnabled();
+    // The row now describes where the clone will go, not the taken name.
+    await expect(dialog.getByText(`Will be cloned to ${alternative}.`, { exact: true })).toBeVisible();
+    await expect(dialog.getByText(/never overwritten/)).toHaveCount(0);
     await clone.click();
     await expect(dialog.getByText(`Cloned to ${alternative}.`, { exact: true })).toBeVisible();
     expect(existsSync(join(alternative, "README.md"))).toBe(true);
@@ -710,6 +726,7 @@ test.describe("on an install with no repositories", () => {
     await dashboard.evaluate(() => new Promise((done) => setTimeout(done, 400)));
     await expect(dialog.getByText("Cancelled", { exact: true })).toBeVisible();
     expect(existsSync(join(folder, "widgets"))).toBe(false);
+    expect(stagingLeft(folder)).toEqual([]);
   });
 
   test("Setup's Clones list keeps a successful cancel when the list cannot be refreshed", async ({ dashboard, daemon }) => {
@@ -733,6 +750,7 @@ test.describe("on an install with no repositories", () => {
     await dashboard.evaluate(() => new Promise((done) => setTimeout(done, 400)));
     await expect(clones.getByText("Cancelled", { exact: true })).toBeVisible();
     expect(existsSync(join(folder, "widgets"))).toBe(false);
+    expect(stagingLeft(folder)).toEqual([]);
   });
 
   test("Setup's Clones list follows a Retry's new job, and puts the failed attempt away, while the list cannot be refreshed", async ({ dashboard, daemon }) => {
@@ -1203,18 +1221,30 @@ test.describe("on an install with repositories", () => {
     await expect(row.getByText("suggested, not saved yet")).toHaveCount(0);
     expect((await api<{ directory: string; source: string }>(daemon, "/api/repos/clone/config"))).toMatchObject({ directory: chosen, source: "saved" });
 
-    // The settings search finds the same control and lands on it.
-    await dashboard.goto(`${daemon.baseURL}/#/settings/setup?anchor=${encodeURIComponent("setup/repositories-clone-folder")}`);
+    // Settings search finds the control from another category and lands on its row.
+    await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+    await expect(row).toHaveCount(0);
+    await dashboard.keyboard.press("Meta+k");
+    await dashboard.getByRole("combobox", { name: "Search everything" }).fill("clone folder");
+    await dashboard.getByRole("option", { name: /Clone folder/ }).first().click();
+    const rail = dashboard.getByRole("navigation", { name: "Setup families" });
+    await expect(rail.getByRole("button", { name: /^Repositories(:|$)/ })).toHaveAttribute("aria-current", "true");
     await expect(row).toBeVisible();
+    await expect(row).toHaveClass(/settings-flash/);
   });
 
-  test("with the preview off there is no Clone folder row and the gh-auth row has no sign-in button", async ({ dashboard, daemon }) => {
+  test("with the preview off there is no Clone folder row, and a signed-out gh-auth row keeps its guide link and has no sign-in button", async ({ dashboard, daemon }) => {
     await dashboard.setViewportSize({ width: 1440, height: 1100 });
+    // Signed out, so the row has a remedy to show; and the preview explicitly off.
+    script(daemon, { signedOut: true });
+    await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: false }, "PUT");
     await dashboard.goto(`${daemon.baseURL}/#/settings/setup`);
     await openSetupFamily(dashboard, "repositories");
     await expect(dashboard.locator('[data-anchor="setup/repositories-clone-folder"]')).toHaveCount(0);
     await openSetupFamily(dashboard, "github");
     const auth = setupRow(dashboard, "dependency-gh-auth");
+    await expectRowStatus(dashboard, "dependency-gh-auth", "Needs setup");
+    await expect(auth.getByRole("link", { name: /Open GitHub authentication guide/ })).toBeVisible();
     await expect(auth.getByRole("button", { name: "Sign in with gh" })).toHaveCount(0);
   });
 });

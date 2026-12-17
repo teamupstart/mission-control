@@ -141,3 +141,23 @@ test("a failed refresh of an answer already held is not surfaced, because what i
   assert.equal(store.get()?.directory, "/home/ada/code");
   assert.equal(store.getError(), null);
 });
+
+test("when two saves overlap, only the later one is published, whichever answers last", async () => {
+  const slowFirst = deferred<CloneConfigAnswer>();
+  let call = 0;
+  const store = createCloneConfigStore({
+    read: async () => ({ ok: true, value: view("/home/ada/code", "suggested") }),
+    save: (directory) => (++call === 1 ? slowFirst.promise : Promise.resolve({ ok: true, value: view(directory, "saved") })),
+  });
+  const seen = consumers(store);
+
+  const first = store.save("/first");
+  const second = store.save("/second");
+  assert.equal(await second, null);
+  assert.equal(store.get()?.directory, "/second");
+  // The earlier save answers after the later one: it succeeded, but it is not what is shown.
+  slowFirst.resolve({ ok: true, value: view("/first", "saved") });
+  assert.equal(await first, null);
+  assert.equal(store.get()?.directory, "/second");
+  assert.ok(!seen.card.includes("/first") && !seen.row.includes("/first"), "the older save was never published");
+});

@@ -37,6 +37,8 @@ export function createCloneConfigStore(io: {
   /** Advances on every publish and every forget; a request remembers the value it started at. */
   let revision = 0;
   let reading: Promise<void> | null = null;
+  /** Counts saves as they start, so a slower, earlier save never publishes over a later one. */
+  let saveSequence = 0;
   const listeners = new Set<() => void>();
 
   const notify = (): void => {
@@ -86,9 +88,10 @@ export function createCloneConfigStore(io: {
       return pending;
     },
     async save(directory) {
+      const sequence = ++saveSequence;
       const answer = await io.save(directory);
       if (!answer.ok) return answer.error;
-      publish(answer.value);
+      if (sequence === saveSequence) publish(answer.value);
       return null;
     },
     forget() {

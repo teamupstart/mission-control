@@ -852,14 +852,20 @@ if (argv[0] === "--version") {
     for (let i = 10; i <= 80; i += 10) { process.stderr.write("Receiving objects: " + i + "% (" + i + "/100)\\r"); sleep(40); }
   }
   if (mode === "hold") {
+    // A partial checkout is on disk while it is held, so cancelling must remove it.
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(require("node:path").join(dest, ".partial"), "partial");
     process.stderr.write("Receiving objects:  40% (40/100)\\r");
     const until = Date.now() + 60000;
     while (clone.holdFile && !fs.existsSync(clone.holdFile) && Date.now() < until) sleep(50);
+    fs.rmSync(dest, { recursive: true, force: true });
   }
   const git = require("node:child_process").spawnSync("git", ["clone", "--quiet", "--no-hardlinks", clone.bare, dest], { stdio: "inherit" });
   if (git.status !== 0) process.exit(git.status || 1);
   // As gh leaves it: origin is the repository's GitHub address.
   require("node:child_process").spawnSync("git", ["-C", dest, "remote", "set-url", "origin", "https://github.com/" + slug + ".git"]);
+  // And later fetches go to the fixture's bare repository, never to GitHub, so a dispatch into the clone needs no network.
+  require("node:child_process").spawnSync("git", ["-C", dest, "config", "url." + clone.bare + ".insteadOf", "https://github.com/" + slug + ".git"]);
   process.stderr.write("Receiving objects: 100% (2/2), done.\\nResolving deltas: 100% (1/1), done.\\n");
 } else if (command.startsWith("repo view")) {
   preflightRefusal("repository");

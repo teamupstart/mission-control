@@ -6,7 +6,7 @@ import type { WorkflowCheckSlot, WorkflowPolicy } from "@shared/workflow.ts";
 import { DEFAULT_WORKFLOW_POLICY, WORKFLOW_CHECK_SLOTS } from "@shared/workflow.ts";
 import { WorkflowCheckCommandSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { getAppConfig, hasAppConfig, setAppConfig } from "../db.ts";
+import { getAppConfig, hasAppConfig, inTransaction, openDb, setAppConfig } from "../db.ts";
 
 import { InvalidSettingValue } from "../settings-dispatcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -24,8 +24,25 @@ export function liveDeliverySet(): boolean {
   return getAppConfig(LIVE_SET_ENTRY) !== false;
 }
 
+/**
+ * Runs a policy write and the marker write as one commit, so a crash between them cannot leave a
+ * changed Live delivery switch that reads as never set. A caller already inside a transaction (the
+ * legacy PUT route's command catalog save) is covered by its own commit.
+ */
+function commitPolicyAndMarker(write: () => void, recordChoice: boolean): void {
+  if (!recordChoice || openDb().isTransaction) {
+    write();
+    if (recordChoice) markLiveDeliverySet();
+    return;
+  }
+  inTransaction(() => {
+    write();
+    markLiveDeliverySet();
+  });
+}
+
 /** Records that the operator has set Live delivery, on or off. Idempotent. */
-export function markLiveDeliverySet(): void {
+function markLiveDeliverySet(): void {
   if (getAppConfig(LIVE_SET_ENTRY) !== true) setAppConfig(LIVE_SET_ENTRY, true);
 }
 
@@ -177,14 +194,14 @@ export function resolveTaskWorkflowId(
 export function setWorkflowPolicy(input: WorkflowPolicyInput): WorkflowPolicy {
   const priorLive = getWorkflowPolicy().liveEnabled;
   const next = schemasByMode[workflowHistoryMode()].write.parse(keepStoredCommandConsent(input));
-  setAppConfig(CONFIG_ENTRY, {
+  const value = {
     ...next,
     // Store only validated overrides the caller supplied. Reads resolve absent fields by mode.
     retention: retentionOverridesSchema.parse(input.retention ?? {}),
     defaultWorkflowId: taskDefaultWorkflowId("ship", next.kindWorkflowDefaults),
-  });
+  };
   // A full replace always carries the field, so only a change is the operator setting it.
-  if (next.liveEnabled !== priorLive) markLiveDeliverySet();
+  commitPolicyAndMarker(() => setAppConfig(CONFIG_ENTRY, value), next.liveEnabled !== priorLive);
   return next;
 }
 
@@ -192,7 +209,7 @@ export function setWorkflowPolicy(input: WorkflowPolicyInput): WorkflowPolicy {
 export function patchWorkflowPolicy(patch: WorkflowPolicyPatch): WorkflowPolicy {
   const stored = getAppConfig(CONFIG_ENTRY);
   const { retention, kindWorkflowDefaults, ...preferences } = patch;
-  setAppConfig(CONFIG_ENTRY, {
+  const value = {
     // Preserve fresh-install consent as well as the absence that marks a pre-field upgrade.
     ...(stored ?? { checksEnabled: getWorkflowPolicy().checksEnabled }),
     ...preferences,
@@ -204,9 +221,9 @@ export function patchWorkflowPolicy(patch: WorkflowPolicyPatch): WorkflowPolicy 
       kindWorkflowDefaults,
       defaultWorkflowId: taskDefaultWorkflowId("ship", kindWorkflowDefaults),
     }),
-  });
+  };
   // Every path that changes Live delivery lands here, so it records the choice in one place.
-  if (preferences.liveEnabled !== undefined) markLiveDeliverySet();
+  commitPolicyAndMarker(() => setAppConfig(CONFIG_ENTRY, value), preferences.liveEnabled !== undefined);
   return getWorkflowPolicy();
 }
 

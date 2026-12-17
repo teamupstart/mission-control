@@ -137,6 +137,19 @@ test("the first setup turns Live delivery on and records it, and a rerun leaves 
   assert.equal(again.policy.repoAllowlist.includes("/r/b"), true, "the repository is still trusted");
 });
 
+test("a first setup on an install that starts on and already trusted still records the choice, once", () => {
+  // The fresh-install shape: Live delivery on by default, the repository covered by auto-trust.
+  patchWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/r/d"] });
+  neverSet();
+  const first = changeRepositoryTrust({ op: "grant", repo: "/r/d", enableLive: false, firstSetup: true });
+  assert.equal(first.liveFirstSet, true);
+  assert.equal(first.liveChanged, false, "nothing moved");
+  assert.equal(first.repoChanged, false, "nothing moved");
+  assert.equal(liveDeliverySet(), true, "the choice is recorded though no value changed");
+  const second = changeRepositoryTrust({ op: "grant", repo: "/r/d", enableLive: false, firstSetup: true });
+  assert.equal(second.liveFirstSet, false, "the second request sees it as already set");
+});
+
 test("an upgraded install with no marker is never changed by setup, even with Live delivery off", () => {
   patchWorkflowPolicy({ liveEnabled: false });
   deleteAppConfig(ENTRY);

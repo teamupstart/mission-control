@@ -27,7 +27,7 @@ interface Policy {
  * A daemon that applies `POST /api/workflows/trust` to its own current policy, as the real one does,
  * and answers the config read and the legacy PATCH the way the dashboard's route would.
  */
-function fakeDaemon(initial: Policy, options: { status?: number; liveSet?: boolean } = {}) {
+function fakeDaemon(initial: Policy, options: { status?: number; liveSet?: boolean; legacy?: boolean } = {}) {
   // Whether the operator has set Live delivery. Set by default, so only a test about the first run opts out.
   let liveSet = options.liveSet ?? true;
   const policy: Policy = { ...initial, repoAllowlist: [...initial.repoAllowlist] };
@@ -40,6 +40,8 @@ function fakeDaemon(initial: Policy, options: { status?: number; liveSet?: boole
     calls.push({ method, url, token: init.headers?.["x-harness-token"], body });
     const status = options.status ?? 200;
     if (status !== 200) return { ok: false, status, json: async () => ({ error: "refused" }) };
+    // A daemon older than the marker: its strict request schema refuses the field, applying nothing.
+    if (options.legacy && body?.firstSetup !== undefined) return { ok: false, status: 400, json: async () => ({ error: "unrecognized key" }) };
     const view = () => ({ ...policy, retention: {}, checkCommands: [] });
     if (method === "POST" && url.endsWith("/api/workflows/trust")) {
       let liveChanged = false;
@@ -433,6 +435,25 @@ test("the first setup on a repository that is already trusted still reports turn
   const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [repo] }, { liveSet: false });
   const result = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
   assert.equal(result.message, `turned Live delivery on (first setup) and ${repo} is already trusted for workflows`);
+}));
+
+test("setup against a daemon that predates the marker still trusts the repository and leaves Live delivery alone", withRepo(async ({ dir, repo }) => {
+  const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [] }, { legacy: true });
+  const result = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
+  assert.equal(result.status, "ok");
+  assert.deepEqual(daemon.policy.repoAllowlist, [repo]);
+  assert.equal(daemon.policy.liveEnabled, false);
+  assert.deepEqual(daemon.changes().map((c) => c.body), [
+    { op: "grant", repo, enableLive: false, firstSetup: true },
+    { op: "grant", repo, enableLive: false },
+  ]);
+  assert.match(result.message, /Live delivery is off, as you set it/);
+}));
+
+test("setup reports Live delivery as on when it already was and this run did not turn it on", withRepo(async ({ dir, repo }) => {
+  const daemon = fakeDaemon({ liveEnabled: true, repoAllowlist: [] });
+  const result = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
+  assert.equal(result.message, `trusted ${repo} for workflows; Live delivery is on`);
 }));
 
 test("the setup step skips, and never fails, with no directory or outside a repository", async () => {

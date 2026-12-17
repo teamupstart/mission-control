@@ -48,8 +48,15 @@ const CONFIG_PATH = "/api/workflows/config";
 const TRUST_PATH = "/api/workflows/trust";
 const CALL_TIMEOUT_MS = 5000;
 
+/** The daemon answered, with this status. A request it does not understand is 400. */
+class DaemonStatusError extends DaemonAnswerError {
+  constructor(readonly status: number) {
+    super(`the daemon answered HTTP ${status}`);
+  }
+}
+
 async function answer<T extends z.ZodType>(response: Awaited<ReturnType<TrustFetch>>, schema: T): Promise<z.infer<T>> {
-  if (!response.ok) throw new DaemonAnswerError(`the daemon answered HTTP ${response.status}`);
+  if (!response.ok) throw new DaemonStatusError(response.status);
   const parsed = schema.safeParse(await response.json());
   if (!parsed.success) throw new DaemonAnswerError("the daemon returned a workflow configuration this mctl does not understand");
   return parsed.data;
@@ -129,6 +136,8 @@ export interface TrustChange {
   changes: string[];
   /** The repository's own allowlist entry was added by this call. */
   repoChanged: boolean;
+  /** This call was the first time Live delivery was set on this install, and it was turned on. */
+  liveFirstSet: boolean;
   trust: WorkflowTrust;
 }
 
@@ -152,16 +161,25 @@ export interface GrantOptions {
  * touching only what is missing. The daemon applies the change to its current policy.
  */
 export async function grantWorkflowTrust(deps: TrustDeps, repoRoot: string, options: GrantOptions): Promise<TrustChange> {
-  const result = await changeTrust(deps, { op: "grant", repo: repoRoot, enableLive: options.enableLive, ...(options.firstSetup && { firstSetup: true }) });
+  let result: Awaited<ReturnType<typeof changeTrust>>;
+  try {
+    result = await changeTrust(deps, { op: "grant", repo: repoRoot, enableLive: options.enableLive, ...(options.firstSetup && { firstSetup: true }) });
+  } catch (error) {
+    // A daemon older than the marker rejects `firstSetup` before it applies anything. Trusting the
+    // repository must not depend on it, so ask again for the repository alone: Live delivery stays
+    // as that daemon has it, which is the behaviour setup had before the marker.
+    if (!options.firstSetup || !(error instanceof DaemonStatusError) || error.status !== 400) throw error;
+    result = await changeTrust(deps, { op: "grant", repo: repoRoot, enableLive: options.enableLive });
+  }
   // Never claim a grant the daemon's own answer does not hold.
-  if (!repoAllowlisted(repoRoot, repoRoot, result.repoAllowlist) || ((options.enableLive || result.liveFirstSet) && !result.liveEnabled)) {
+  if (!repoAllowlisted(repoRoot, repoRoot, result.repoAllowlist) || ((options.enableLive || result.liveFirstSet === true) && !result.liveEnabled)) {
     throw new DaemonAnswerError(`the daemon did not keep the grant for ${repoRoot}; run the command again`);
   }
   const changes: string[] = [];
   if (result.liveFirstSet) changes.push("turned Live delivery on (first setup)");
   else if (result.liveChanged) changes.push("turned Live delivery on");
   if (result.repoChanged) changes.push(`trusted ${repoRoot} for workflows`);
-  return { changes, repoChanged: result.repoChanged, trust: result };
+  return { changes, repoChanged: result.repoChanged, liveFirstSet: result.liveFirstSet === true, trust: result };
 }
 
 export interface TrustRevoke {

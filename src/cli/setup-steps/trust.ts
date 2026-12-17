@@ -28,10 +28,13 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   try {
     // The daemon's own state directory decides which token and port apply, as the flag step does.
     const env = { ...deps.env, MISSION_HOME: deps.stateDir };
-    const { changes, repoChanged, trust } = await grantWorkflowTrust({ env, fetch: deps.fetch, exec: deps.exec }, repoRoot, { enableLive: false, firstSetup: true });
+    const { changes, repoChanged, liveFirstSet, trust } = await grantWorkflowTrust({ env, fetch: deps.fetch, exec: deps.exec }, repoRoot, { enableLive: false, firstSetup: true });
     const trusted = [...changes, ...(repoChanged ? [] : [`${repoRoot} is already trusted for workflows`])].join(" and ");
-    const liveOff = trust.liveEnabled ? "" : "; Live delivery is off, as you set it, so workflows that deliver are still refused (run `mctl trust grant` to turn it on)";
-    return { id, status: "ok", message: trusted + liveOff };
+    // This run turning it on says so in `trusted`; otherwise report where it stands.
+    const live = trust.liveEnabled
+      ? (liveFirstSet ? "" : "; Live delivery is on")
+      : "; Live delivery is off, as you set it, so workflows that deliver are still refused (run `mctl trust grant` to turn it on)";
+    return { id, status: "ok", message: trusted + live };
   } catch (error) {
     return { id, status: "failed", message: `could not trust ${repoRoot} for workflows: ${error instanceof Error ? error.message : String(error)}` };
   }

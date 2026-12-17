@@ -8,18 +8,16 @@ import type { HomeSessionTrust } from "@shared/home-dispatch.ts";
 import { REPO_ALLOWLIST_MAX, type WorkflowPolicyPatch } from "@shared/protocol.ts";
 import type { WorkflowPolicy } from "@shared/workflow.ts";
 import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
-import { getWorkflowPolicy, liveDeliverySet, markLiveDeliverySet, patchWorkflowPolicy } from "../workflows/config.ts";
+import { getWorkflowPolicy, liveDeliverySet, patchWorkflowPolicy } from "../workflows/config.ts";
 
 export interface TrustPolicyStore {
   read: () => WorkflowPolicy;
   patch: (patch: WorkflowPolicyPatch) => WorkflowPolicy;
   /** Whether the operator has ever set Live delivery. False only on an install no one has set it on yet. */
   liveDeliverySet: () => boolean;
-  /** Records that the operator has set Live delivery. Idempotent. */
-  markLiveDeliverySet: () => void;
 }
 
-const workflowPolicyStore: TrustPolicyStore = { read: getWorkflowPolicy, patch: patchWorkflowPolicy, liveDeliverySet, markLiveDeliverySet };
+const workflowPolicyStore: TrustPolicyStore = { read: getWorkflowPolicy, patch: patchWorkflowPolicy, liveDeliverySet };
 
 /**
  * Trusts `repoRoot` for workflows when auto-trust is on and it is not covered yet, and says where
@@ -111,9 +109,10 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
   if (change.op === "grant") {
     liveFirstSet = change.firstSetup === true && !store.liveDeliverySet();
     liveChosen = change.enableLive || liveFirstSet;
-    if ((change.enableLive || liveFirstSet) && !current.liveEnabled) {
+    if (liveChosen) {
+      // A patch that names `liveEnabled` records the choice, whether or not the value moves.
       patch.liveEnabled = true;
-      liveChanged = true;
+      liveChanged = !current.liveEnabled;
     }
     if (!repoAllowlisted(change.repo, change.repo, current.repoAllowlist)) {
       const broad = existingWriterBroadEntryRefusal(change.repo);
@@ -126,10 +125,8 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
     }
   } else if (change.op === "enable-live") {
     liveChosen = true;
-    if (!current.liveEnabled) {
-      patch.liveEnabled = true;
-      liveChanged = true;
-    }
+    patch.liveEnabled = true;
+    liveChanged = !current.liveEnabled;
   } else {
     const kept = current.repoAllowlist.filter((entry) => stripSlash(entry) !== stripSlash(change.repo));
     if (kept.length !== current.repoAllowlist.length) {
@@ -137,7 +134,6 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
       repoChanged = true;
     }
   }
-  const policy = liveChanged || repoChanged ? store.patch(patch) : current;
-  if (liveChosen) store.markLiveDeliverySet();
+  const policy = liveChosen || repoChanged ? store.patch(patch) : current;
   return { policy, liveChanged, repoChanged, liveFirstSet };
 }

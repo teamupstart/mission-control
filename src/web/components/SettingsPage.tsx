@@ -7,7 +7,9 @@ import { InboxSettingsPanel } from "./InboxSettingsPanel.tsx";
 import { AchievementsSettingsPanel } from "./AchievementsSettingsPanel.tsx";
 import type { ReportMute } from "@shared/reports.ts";
 import type { ReplyMute } from "@shared/voice-replies.ts";
-import { VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
+import { ListeningModeRow, VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
+import { SpeechPlaybackRow } from "./SpokenReplies.tsx";
+import { SavedPracticePreferences, VoiceActivation } from "./VoiceActivation.tsx";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
 import { VOICE_FLAG, type VoiceState } from "@shared/voice.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
@@ -52,10 +54,11 @@ import { ConversationViewPanel } from "./ConversationViewPanel.tsx";
 import { BoardCardPanel } from "./BoardCardPanel.tsx";
 import { TopbarPanel } from "./TopbarPanel.tsx";
 import { AppearancePanel } from "./AppearancePanel.tsx";
+import { DisplaySettingsPanel } from "./DisplaySettingsPanel.tsx";
 import { UpdateSettingsPanel } from "./UpdateSettingsPanel.tsx";
 import { BackgroundServicePanel } from "./BackgroundServicePanel.tsx";
 import { DispatchSettingsPanel } from "./DispatchSettingsPanel.tsx";
-import { SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { DISPLAY_SETTINGS_HUB_FLAG_ID, SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SetupTabs } from "./SetupTabs.tsx";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import { SetupPanel } from "./SetupPanel.tsx";
@@ -75,11 +78,10 @@ import type { StorageHealth } from "@shared/storage-health.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import {
-  visibleSettingsCategories,
+  SETTINGS_CATEGORIES,
   SETTINGS_GROUPS,
   SETTINGS_SCOPES,
   DEFAULT_SETTINGS_CATEGORY,
-  settingsCategoriesIn,
   settingsCategoryAvailable,
   settingsCategory,
   type SettingsCategoryId,
@@ -257,6 +259,7 @@ export function SettingsPage({
   sessions = NO_SESSIONS,
   residentProfiles = NO_RESIDENT_PROFILES,
   tasks = NO_TASKS,
+  onReturnToPractice,
   voiceNavigation,
   jump = null,
 }: {
@@ -360,6 +363,8 @@ export function SettingsPage({
   onOpenForemanProfile?: () => void;
   /** Land on the fleet with a session's Intent tab open (Foreman's Intent changes list). */
   onOpenSessionIntent?: (sessionId: string) => void;
+  onReturnToPractice?: () => void;
+  voiceNavigation?: React.ReactNode;
   /**
    * A control to scroll to and flash, handed down by App when the palette lands on a setting.
    *
@@ -369,7 +374,6 @@ export function SettingsPage({
    * grammar is deliberately category-only - an anchor is a transient pointer at a control,
    * not a location worth a history entry.
    */
-  voiceNavigation?: React.ReactNode;
   jump?: { anchor: string; nonce: number } | null;
 }): React.JSX.Element {
   // A category this build does not offer (Conductor, while the ai-conductor integration is
@@ -378,7 +382,13 @@ export function SettingsPage({
   // appears and disappears here the moment it changes in any window.
   const flags = useContext(FeatureFlagsContext);
   const setupTours = resolveFeatureFlag(SETUP_TOURS_FLAG_ID, flags);
-  const shown = settingsCategoryAvailable(category, flags) ? category : DEFAULT_SETTINGS_CATEGORY;
+  const displaySettingsHub = resolveFeatureFlag(DISPLAY_SETTINGS_HUB_FLAG_ID, flags);
+  // Only a practice detour can expose the two read-only rows with Voice off. Keep the
+  // full settings panel and its live API readers behind the actual flag.
+  const voiceActivation = onReturnToPractice && !resolveFeatureFlag(VOICE_FLAG, flags) ? featureFlagsSettings : undefined;
+  const categories = SETTINGS_CATEGORIES.filter(({ id }) =>
+    settingsCategoryAvailable(id, flags) || (id === "voice" && voiceActivation));
+  const shown = categories.some(c => c.id === category) ? category : DEFAULT_SETTINGS_CATEGORY;
   // The Setup rail row, for the tour that teaches where Setup is. One row of the same
   // registry-driven loop below, so it is registered from that loop's ref callback rather
   // than by lifting Setup out of the list it belongs to.
@@ -453,9 +463,22 @@ export function SettingsPage({
     },
     [onNavigate, requestFlash],
   );
+  // Replay the requested preference when activation replaces the read-only rows with
+  // the tabbed panel, so the operator can edit the same control immediately.
+  const previewingPreference = !!voiceActivation && !!jump?.anchor.startsWith("voice/");
   useEffect(() => {
     if (jump) requestFlash(jump.anchor);
-  }, [jump, requestFlash]);
+  }, [jump, requestFlash, previewingPreference]);
+  // Replay a Display deep link if the display-settings-hub preview flag hydrates while
+  // the operator is on Display after the initial stacked render already consumed it.
+  const prevDisplaySettingsHub = useRef(displaySettingsHub);
+  useEffect(() => {
+    const hydrated = !prevDisplaySettingsHub.current && displaySettingsHub;
+    prevDisplaySettingsHub.current = displaySettingsHub;
+    if (hydrated && shown === "display" && jump?.anchor.startsWith("display/")) {
+      requestFlash(jump.anchor);
+    }
+  }, [displaySettingsHub, shown, jump, requestFlash]);
   useEffect(() => {
     // Consumed once, tracked in a ref so recording it cannot re-render and cancel the run it
     // is recording.
@@ -592,7 +615,7 @@ export function SettingsPage({
   // order (see `SETTINGS_CATEGORIES`) - otherwise Down moves the selection somewhere the
   // eye is not. The stopPropagation keeps these keys inside the rail.
   function onTablistKey(e: React.KeyboardEvent<HTMLButtonElement>): void {
-    const walk = visibleSettingsCategories(flags);
+    const walk = categories;
     const last = walk.length - 1;
     const idx = walk.findIndex((c) => c.id === shown);
     let next: number;
@@ -631,31 +654,22 @@ export function SettingsPage({
   function renderCategory(id: SettingsCategoryId): React.JSX.Element {
     switch (id) {
       case "display":
-        // Layout, the Line, Conversation and Appearance stacked, not four rail peers: all
-        // of them are one browser's preference about this screen, and a category holding a
-        // single checkbox sat as a visual equal of the one that merges pull requests.
-        // Stacked outside in: how sessions are arranged, how the strip ABOVE every
-        // arrangement is drawn, how a conversation is read, how the messages inside it are
-        // formatted.
-        return (
+        return displaySettingsHub ? (
+          <DisplaySettingsPanel
+            layout={layout}
+            onLayoutChange={onLayoutChange}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
+          />
+        ) : (
           <>
             <LayoutPanel layout={layout} onLayoutChange={onLayoutChange} />
-            {/* Beside Layout: where residents are drawn is part of how sessions are arranged. */}
             <ResidentPlacementPanel />
             <BlockedPlacementPanel />
             <ConversationViewPanel />
             <AppearancePanel />
-            {/* Last, and inside out like the three above it: having chosen an arrangement,
-                a rendering and a format, this is what an individual card inside that
-                arrangement states. It is also the tallest panel here, because it carries a
-                live card, so it belongs at the bottom of the scroll rather than pushing
-                the three one-line choices below the fold. */}
             <BoardCardPanel />
-            {/* Beside the card panel: which pause controls those cards and the console draw,
-                each with its own preview. */}
             <PauseControlsPanel />
-            {/* After the card, because it is the one panel here about the chrome around every
-                page rather than about sessions - and it carries a whole bar as its preview. */}
             <TopbarPanel />
           </>
         );
@@ -677,6 +691,7 @@ export function SettingsPage({
             <SetupPanel
               state={setup}
               voice={voice}
+              voiceActivation={voiceActivation}
               jumpAnchor={unhandledJump?.anchor ?? null}
               jumpRequestId={unhandledJump?.id ?? null}
             />
@@ -719,6 +734,21 @@ export function SettingsPage({
       case "standing-instructions":
         return <StandingInstructionsPanel state={standingInstructions} />;
       case "voice":
+        if (voiceActivation) return (
+          <section className="settings-section">
+            <VoiceActivation activation={voiceActivation}>
+              Turn on Voice for all windows to edit these preferences, or return to practice to keep your saved choices.
+            </VoiceActivation>
+            <SavedPracticePreferences>
+              {saved => (
+                <div className="settings-group" role="group" aria-label="Saved Voice preferences">
+                  <ListeningModeRow mode={saved.listeningMode} />
+                  <SpeechPlaybackRow playback={saved.playback} />
+                </div>
+              )}
+            </SavedPracticePreferences>
+          </section>
+        );
         return (
           <VoiceSettingsPanel
             state={voiceConfig}
@@ -832,6 +862,11 @@ export function SettingsPage({
             </button>
           </Tooltip>
         </div>
+        {onReturnToPractice && (
+          <Tooltip label="Go back to where you left voice practice">
+            <button type="button" className="btn" onClick={onReturnToPractice}>Return to voice practice</button>
+          </Tooltip>
+        )}
         {/* Phase 1 deliberately shipped no rail box - a dead one would lie. This is that box,
             showing the current chord so it doubles as the shortcut's discovery point. It
             opens the app-wide palette rather than a settings-only one: the same input, from
@@ -868,7 +903,7 @@ export function SettingsPage({
                 {group.label}
                 <ScopeBadge scope={group.scope} />
               </p>
-              {settingsCategoriesIn(group.id, flags).map((c) => (
+              {categories.filter(c => c.group === group.id).map((c) => (
                 <Tooltip key={c.id} label={c.blurb}>
                   <button
                     id={tabDomId(c.id)}

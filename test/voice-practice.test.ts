@@ -216,6 +216,15 @@ test("cancel needs a spoken cancel and a cancelled message to the agent", () => 
   assert.match(!late.passed ? late.waiting ?? "" : "", /sent before the cancel/);
 });
 
+test("when capture is unavailable the cancel and focus prompts ask for typed input", () => {
+  const countdown = checkPracticeStep("cancel", observe([toEcho({ outcome: "pending" })]), "typing");
+  assert.equal(countdown.passed ? null : countdown.waiting, "Now type cancel.");
+  const late = checkPracticeStep("cancel", observe([toEcho()]), "typing");
+  assert.match(late.passed ? "" : late.waiting ?? "", /type cancel/);
+  const draft = checkPracticeStep("focus", observe([], { focusedAt: 60 }), "typing");
+  assert.match(draft.passed ? "" : draft.waiting ?? "", /Type a short draft/);
+});
+
 test("focus passes when the practice box took a voice focus and a draft was sent from it afterwards", () => {
   assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 60 })).passed, false);
   assert.equal(checkPracticeStep("focus", observe([], { focusedAt: 60, draftSentAt: 55 })).passed, false);

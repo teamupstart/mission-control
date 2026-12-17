@@ -8,6 +8,7 @@
 
 import { isGoalAmendmentReview } from "./goal.ts";
 import { isIntentProposalReview } from "./intent.ts";
+import { inputReviewFullBody } from "./request-input.ts";
 import { reviewToolResult } from "./review-item.ts";
 import type { ReviewItem, ReviewKind, Session } from "./types.ts";
 
@@ -196,7 +197,7 @@ export function asyncInputAnswer(review: ReviewItem, now = Date.now()): string {
   const seconds = Math.max(0, Math.floor((now - review.createdAt) / 1000));
   return [
     `Mission Control answer to question ${review.id} (asked ${seconds} seconds ago):`,
-    `Question and context:\n${review.body || review.decisions?.[0]?.question || review.title}`,
+    `Question and context:\n${inputReviewFullBody(review) || review.decisions?.[0]?.question || review.title}`,
     `You said you would do meanwhile: ${review.meanwhile || "No meanwhile plan was supplied."}`,
     reviewToolResult(review).text,
     review.status === "dismissed"

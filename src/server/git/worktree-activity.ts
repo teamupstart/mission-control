@@ -5,6 +5,7 @@ import { lstat, readlink, realpath } from "node:fs/promises";
 import { sep } from "node:path";
 import { taskRepoRefs, type TaskRepoRef, type TaskRepoSource } from "@shared/task-repos.ts";
 import { locateExecutable } from "../executables/locator.ts";
+import { applyBackgroundQos } from "../platform/background-qos.ts";
 
 // "Has anything Git can SEE changed in this checkout since the last time we looked?"
 //
@@ -304,7 +305,8 @@ export async function gitStream(
       finish({ code: null, overflowed, died: true });
     });
     try {
-      child = spawn(executable.path, gitArgs(args), {
+      const launch = applyBackgroundQos(executable.path, gitArgs(args));
+      child = spawn(launch.command, launch.args, {
         cwd,
         stdio: ["ignore", "pipe", "pipe"],
         // The same refusal as `--no-optional-locks`, through the environment, so any helper

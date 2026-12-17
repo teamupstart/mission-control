@@ -10,6 +10,7 @@ import type {
   TranscriptSince,
   TranscriptStreamRead,
   TranscriptWindow,
+  TranscriptWindowOptions,
 } from "./harness/types.ts";
 import { prepareHandoffBoundaries, transcriptBoundary, transcriptSnapshot } from "./transcript-boundary.ts";
 import { statSync } from "node:fs";
@@ -137,6 +138,366 @@ function nextRecordEnd(path: TranscriptSource, from: number, size: number, requi
   let step = scan.next();
   while (!step.done) step = scan.next();
   return step.value;
+}
+
+const MAX_TOP_LEVEL_SCAN_DEPTH = 1024;
+const MAX_TOP_LEVEL_CAPTURE_BYTES = 160;
+const MAX_JSON_PRIMITIVE_BYTES = 64;
+const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+type JsonFrame =
+  | { kind: "obj"; state: "key_or_end" | "colon" | "value" | "comma_or_end"; allowEnd: boolean }
+  | { kind: "arr"; state: "value_or_end" | "comma_or_end"; allowEnd: boolean };
+
+function createTopLevelJsonLineScanner(wantedFields: ReadonlySet<string>) {
+  const fields: Record<string, string | null> = {};
+  const stack: JsonFrame[] = [];
+  let rootStarted = false;
+  let rootClosed = false;
+  let inString = false;
+  let escaped = false;
+  let unicodeRemaining = 0;
+  let inPrimitive = false;
+  let primitiveBuf = "";
+  let capturing: "key" | "value" | null = null;
+  let captured: number[] = [];
+  let captureTooLong = false;
+  let currentKey: string | null = null;
+
+  const isWs = (b: number): boolean => b === 0x20 || b === 0x09 || b === 0x0d;
+  const isHexDigit = (b: number): boolean =>
+    (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66);
+  const isValidEscape = (b: number): boolean =>
+    b === 0x22 || b === 0x5c || b === 0x2f || b === 0x62 || b === 0x66 || b === 0x6e || b === 0x72 || b === 0x74 || b === 0x75;
+  const isValidPrimitive = (token: string): boolean =>
+    token === "true" || token === "false" || token === "null" || JSON_NUMBER_RE.test(token);
+
+  const finishValue = (frame: JsonFrame): void => {
+    frame.state = "comma_or_end";
+  };
+
+  const closeContainer = (): void => {
+    stack.pop();
+    if (stack.length === 0) {
+      rootClosed = true;
+    } else {
+      finishValue(stack[stack.length - 1]!);
+    }
+  };
+
+  const feed = (buf: Buffer, chunkStart: number): { kind: "continue" } | { kind: "invalid" } | { kind: "done"; end: number; fields: Record<string, string | null> } => {
+    let i = 0;
+    while (i < buf.length) {
+      if (inString) {
+        if (!capturing || captureTooLong) {
+          while (i < buf.length) {
+            const b = buf[i]!;
+            i += 1;
+            if (unicodeRemaining > 0) {
+              if (!isHexDigit(b)) return { kind: "invalid" };
+              unicodeRemaining -= 1;
+              continue;
+            }
+            if (escaped) {
+              if (!isValidEscape(b)) return { kind: "invalid" };
+              escaped = false;
+              if (b === 0x75) unicodeRemaining = 4;
+              continue;
+            }
+            if (b < 0x20) return { kind: "invalid" };
+            if (b === 0x5c) {
+              escaped = true;
+              continue;
+            }
+            if (b === 0x22) {
+              inString = false;
+              const top = stack[stack.length - 1]!;
+              if (capturing === "key") {
+                currentKey = null;
+                top.state = "colon";
+              } else if (capturing === "value") {
+                if (currentKey !== null) fields[currentKey] = null;
+                currentKey = null;
+                finishValue(top);
+              } else if (top.kind === "obj" && top.state === "key_or_end") {
+                top.state = "colon";
+              } else {
+                if (stack.length === 1) currentKey = null;
+                finishValue(top);
+              }
+              capturing = null;
+              captureTooLong = false;
+              break;
+            }
+          }
+          continue;
+        }
+        const b = buf[i]!;
+        if (b < 0x20) return { kind: "invalid" };
+        i += 1;
+        if (unicodeRemaining > 0) {
+          if (!isHexDigit(b)) return { kind: "invalid" };
+          unicodeRemaining -= 1;
+          if (captured.length < MAX_TOP_LEVEL_CAPTURE_BYTES) captured.push(b);
+          else captureTooLong = true;
+          continue;
+        }
+        if (escaped) {
+          if (!isValidEscape(b)) return { kind: "invalid" };
+          escaped = false;
+          if (b === 0x75) unicodeRemaining = 4;
+          if (captured.length < MAX_TOP_LEVEL_CAPTURE_BYTES) captured.push(b);
+          else captureTooLong = true;
+          continue;
+        }
+        if (b === 0x5c) {
+          escaped = true;
+          if (captured.length < MAX_TOP_LEVEL_CAPTURE_BYTES) captured.push(b);
+          else captureTooLong = true;
+          continue;
+        }
+        if (b === 0x22) {
+          inString = false;
+          const parsed = JSON.parse(`"${Buffer.from(captured).toString("utf8")}"`) as string;
+          const top = stack[stack.length - 1]!;
+          if (capturing === "key") {
+            currentKey = parsed;
+            top.state = "colon";
+          } else {
+            if (currentKey !== null) fields[currentKey] = parsed;
+            currentKey = null;
+            finishValue(top);
+          }
+          capturing = null;
+          captured = [];
+          continue;
+        }
+        if (captured.length < MAX_TOP_LEVEL_CAPTURE_BYTES) captured.push(b);
+        else captureTooLong = true;
+        continue;
+      }
+
+      const b = buf[i]!;
+      if (inPrimitive) {
+        if (isWs(b) || b === 0x2c || b === 0x7d || b === 0x5d || b === NL) {
+          if (!isValidPrimitive(primitiveBuf)) return { kind: "invalid" };
+          inPrimitive = false;
+          primitiveBuf = "";
+          finishValue(stack[stack.length - 1]!);
+          // Re-process delimiter byte `b` in the container state below.
+          continue;
+        }
+        if (primitiveBuf.length >= MAX_JSON_PRIMITIVE_BYTES) return { kind: "invalid" };
+        primitiveBuf += String.fromCharCode(b);
+        i += 1;
+        continue;
+      }
+
+      if (b === NL) {
+        return rootClosed
+          ? { kind: "done", end: chunkStart + i + 1, fields }
+          : { kind: "invalid" };
+      }
+
+      if (rootClosed) {
+        if (!isWs(b)) return { kind: "invalid" };
+        i += 1;
+        continue;
+      }
+
+      if (!rootStarted) {
+        if (isWs(b)) {
+          i += 1;
+          continue;
+        }
+        if (b !== 0x7b) return { kind: "invalid" };
+        rootStarted = true;
+        stack.push({ kind: "obj", state: "key_or_end", allowEnd: true });
+        i += 1;
+        continue;
+      }
+
+      if (isWs(b)) {
+        i += 1;
+        continue;
+      }
+
+      const top = stack[stack.length - 1]!;
+
+      if (top.kind === "obj") {
+        if (top.state === "key_or_end") {
+          if (b === 0x7d) {
+            if (!top.allowEnd) return { kind: "invalid" };
+            closeContainer();
+          } else if (b === 0x22) {
+            inString = true;
+            capturing = stack.length === 1 ? "key" : null;
+            captured = [];
+            captureTooLong = false;
+          } else {
+            return { kind: "invalid" };
+          }
+          i += 1;
+          continue;
+        }
+        if (top.state === "colon") {
+          if (b !== 0x3a) return { kind: "invalid" };
+          top.state = "value";
+          i += 1;
+          continue;
+        }
+        if (top.state === "comma_or_end") {
+          if (b === 0x2c) {
+            top.state = "key_or_end";
+            top.allowEnd = false;
+          } else if (b === 0x7d) {
+            closeContainer();
+          } else {
+            return { kind: "invalid" };
+          }
+          i += 1;
+          continue;
+        }
+        // top.state === "value"
+        const recordNonString = (): void => {
+          if (stack.length === 1 && currentKey !== null && wantedFields.has(currentKey)) {
+            fields[currentKey] = null;
+          }
+          if (stack.length === 1) currentKey = null;
+        };
+        if (b === 0x22) {
+          inString = true;
+          capturing = stack.length === 1 && currentKey !== null && wantedFields.has(currentKey) ? "value" : null;
+          captured = [];
+          captureTooLong = false;
+        } else if (b === 0x7b) {
+          recordNonString();
+          if (stack.length >= MAX_TOP_LEVEL_SCAN_DEPTH) return { kind: "invalid" };
+          stack.push({ kind: "obj", state: "key_or_end", allowEnd: true });
+        } else if (b === 0x5b) {
+          recordNonString();
+          if (stack.length >= MAX_TOP_LEVEL_SCAN_DEPTH) return { kind: "invalid" };
+          stack.push({ kind: "arr", state: "value_or_end", allowEnd: true });
+        } else if (b === 0x74 || b === 0x66 || b === 0x6e || b === 0x2d || (b >= 0x30 && b <= 0x39)) {
+          recordNonString();
+          inPrimitive = true;
+          primitiveBuf = String.fromCharCode(b);
+        } else {
+          return { kind: "invalid" };
+        }
+        i += 1;
+        continue;
+      }
+
+      // top.kind === "arr"
+      if (top.state === "comma_or_end") {
+        if (b === 0x2c) {
+          top.state = "value_or_end";
+          top.allowEnd = false;
+        } else if (b === 0x5d) {
+          closeContainer();
+        } else {
+          return { kind: "invalid" };
+        }
+        i += 1;
+        continue;
+      }
+      // top.state === "value_or_end"
+      if (b === 0x5d) {
+        if (!top.allowEnd) return { kind: "invalid" };
+        closeContainer();
+      } else if (b === 0x22) {
+        inString = true;
+        capturing = null;
+        captureTooLong = false;
+      } else if (b === 0x7b) {
+        if (stack.length >= MAX_TOP_LEVEL_SCAN_DEPTH) return { kind: "invalid" };
+        stack.push({ kind: "obj", state: "key_or_end", allowEnd: true });
+      } else if (b === 0x5b) {
+        if (stack.length >= MAX_TOP_LEVEL_SCAN_DEPTH) return { kind: "invalid" };
+        stack.push({ kind: "arr", state: "value_or_end", allowEnd: true });
+      } else if (b === 0x74 || b === 0x66 || b === 0x6e || b === 0x2d || (b >= 0x30 && b <= 0x39)) {
+        inPrimitive = true;
+        primitiveBuf = String.fromCharCode(b);
+      } else {
+        return { kind: "invalid" };
+      }
+      i += 1;
+    }
+    return { kind: "continue" };
+  };
+
+  return { feed };
+}
+
+/**
+ * Streamingly inspect one complete JSONL object line starting at `start` using fixed 64 KiB
+ * chunks (never allocating the full oversized record), returning the byte offset right after
+ * its terminating newline and the last top-level string value observed for each requested field
+ * (`null` when a requested field was present with a non-string or >160-byte value).
+ *
+ * Returns null (fail-closed) if the line is incomplete, not a single well-formed JSON object,
+ * or unreadable.
+ */
+export function inspectJsonlLineTopLevelFields(
+  path: TranscriptSource,
+  start: number,
+  size: number,
+  wantedFields: ReadonlySet<string>,
+  requireReadable = true,
+): { end: number; fields: Record<string, string | null> } | null {
+  if (start < 0 || start >= size) return null;
+  const scanner = createTopLevelJsonLineScanner(wantedFields);
+  try {
+    let cursor = start;
+    while (cursor < size) {
+      const chunkEnd = Math.min(size, cursor + BOUNDARY_SCAN_BYTES);
+      const buf = readRange(path, cursor, chunkEnd);
+      if (requireReadable && buf.length !== chunkEnd - cursor) return null;
+      if (buf.length === 0) return null;
+      const step = scanner.feed(buf, cursor);
+      if (step.kind === "done") return { end: step.end, fields: step.fields };
+      if (step.kind === "invalid") return null;
+      cursor = chunkEnd;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Cooperative async counterpart of `inspectJsonlLineTopLevelFields` that yields to the daemon
+ * event loop between fixed 64 KiB chunks so inspecting an oversized record never blocks.
+ */
+export async function inspectJsonlLineTopLevelFieldsAsync(
+  path: TranscriptSource,
+  start: number,
+  size: number,
+  wantedFields: ReadonlySet<string>,
+  shouldAbort?: () => boolean,
+  requireReadable = true,
+): Promise<{ end: number; fields: Record<string, string | null> } | null> {
+  if (start < 0 || start >= size) return null;
+  const scanner = createTopLevelJsonLineScanner(wantedFields);
+  try {
+    let cursor = start;
+    while (cursor < size) {
+      if (shouldAbort?.()) return null;
+      const chunkEnd = Math.min(size, cursor + BOUNDARY_SCAN_BYTES);
+      const buf = readRange(path, cursor, chunkEnd);
+      if (requireReadable && buf.length !== chunkEnd - cursor) return null;
+      if (buf.length === 0) return null;
+      const step = scanner.feed(buf, cursor);
+      if (step.kind === "done") return { end: step.end, fields: step.fields };
+      if (step.kind === "invalid") return null;
+      cursor = chunkEnd;
+      if (cursor < size) await yieldToDaemon();
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -355,52 +716,80 @@ export function jsonlMessages(spec: JsonlMessagesSpec): TranscriptMessages {
    * synthesizes one per BATCH (see `parseSeq` in the Codex parser), so two overlapping
    * reads de-dupe against nothing and the same turn arrives twice.
    */
-  const window = (path: TranscriptSource, headTurns = 12, tailTurns = 48, through?: number): TranscriptWindow => {
+  const window = (
+    path: TranscriptSource,
+    headTurns = 12,
+    tailTurns = 48,
+    through?: number,
+    options?: TranscriptWindowOptions,
+  ): TranscriptWindow => {
+    const filter = options?.filter;
+    const applyFilter = (messages: TranscriptMessage[]): TranscriptMessage[] =>
+      filter ? messages.filter(filter) : messages;
+    const wantHead = Math.max(0, headTurns);
+    const wantTail = Math.max(0, tailTurns);
+    const sliceFull = (rawAll: TranscriptMessage[]): TranscriptWindow => {
+      const all = options?.filterWhole ? options.filterWhole(rawAll) : rawAll;
+      if (all.length <= wantHead + wantTail) {
+        return { messages: all, truncated: false, headCount: 0 };
+      }
+      const head = wantHead > 0 ? all.slice(0, wantHead) : [];
+      const tail = wantTail > 0 ? all.slice(-wantTail) : [];
+      return { messages: [...head, ...tail], truncated: true, headCount: head.length };
+    };
     let size: number;
     try {
       size = through ?? sourceSize(path);
     } catch {
       return { messages: [], truncated: false, headCount: 0 };
     }
-    // Small enough to read whole: no head/tail split, no truncation.
+    // Small enough to read in one pass, while still honoring the requested turn budget.
     if (size <= WINDOW_HEAD_BYTES + WINDOW_TAIL_BYTES) {
-      const all = parseMany(completeLines(readRange(path, 0, size), false, false));
-      return { messages: all, truncated: false, headCount: 0 };
+      const all = applyFilter(parseMany(completeLines(readRange(path, 0, size), false, false)));
+      return sliceFull(all);
     }
     // Tail begins mid-file (drop the partial first line) but ends at EOF (keep the last
-    // line - parseLines drops it only if it isn't valid JSON).
+    // line - parseLines drops it only if it isn't valid JSON). Skip tail reads when wantTail === 0.
     let tailStart = size;
-    const tail = grow(size, tailTurns, WINDOW_TAIL_BYTES, (bytes) => {
-      const anchor = size - bytes;
-      const buf = readRange(path, anchor, size);
-      let from = 0;
-      if (anchor > 0) {
-        const nl = buf.indexOf(NL);
-        from = nl >= 0 ? nl + 1 : buf.length;
-      }
-      const start = anchor + from;
-      const parsed = parseMany(completeLines(buf.subarray(from), false, false));
-      const repaired = repairLeadingBatch(path, start, parsed);
-      tailStart = repaired.start;
-      return repaired.messages;
-    });
-    if (tailStart === 0) {
+    const tail = wantTail > 0
+      ? grow(size, wantTail, WINDOW_TAIL_BYTES, (bytes) => {
+          const anchor = size - bytes;
+          const buf = readRange(path, anchor, size);
+          let from = 0;
+          if (anchor > 0) {
+            const nl = buf.indexOf(NL);
+            from = nl >= 0 ? nl + 1 : buf.length;
+          }
+          const start = anchor + from;
+          const parsed = parseMany(completeLines(buf.subarray(from), false, false));
+          const repaired = repairLeadingBatch(path, start, parsed);
+          tailStart = repaired.start;
+          return applyFilter(repaired.messages);
+        })
+      : { messages: [] as TranscriptMessage[], bytes: 0 };
+    if (wantTail > 0 && tailStart === 0) {
       // The tail grew to the whole file, so head and tail come out of ONE parse - which
       // is what makes ids comparable, and what lets this report honestly that nothing
       // was elided when the conversation is short enough to fit.
-      const all = tail.messages;
-      if (all.length <= headTurns + tailTurns) return { messages: all, truncated: false, headCount: 0 };
-      const head = all.slice(0, headTurns);
-      return { messages: [...head, ...all.slice(-tailTurns)], truncated: true, headCount: head.length };
+      return sliceFull(tail.messages);
     }
     // Head begins at byte 0 (first line is whole) but ends mid-file (drop the partial
     // last line), and stops short of wherever the tail began.
     const headLimit = tailStart;
-    const head = grow(headLimit, headTurns, WINDOW_HEAD_BYTES, (bytes) =>
-      parseMany(completeLines(readRange(path, 0, bytes), false, true)),
-    ).messages.slice(0, headTurns);
+    const headRead = wantHead > 0
+      ? grow(headLimit, wantHead, WINDOW_HEAD_BYTES, (bytes) =>
+          applyFilter(parseMany(completeLines(readRange(path, 0, bytes), false, bytes < size))),
+        )
+      : { messages: [] as TranscriptMessage[], bytes: 0 };
+    if (headRead.bytes >= headLimit) {
+      // Head reached the exact seam where tail began, so together they hold the entire
+      // non-overlapping conversation with no unread middle gap.
+      return sliceFull([...headRead.messages, ...tail.messages]);
+    }
+    const head = wantHead > 0 ? headRead.messages.slice(0, wantHead) : [];
+    const tailSlice = wantTail > 0 ? tail.messages.slice(-wantTail) : [];
     return {
-      messages: [...head, ...tail.messages.slice(-tailTurns)],
+      messages: [...head, ...tailSlice],
       truncated: true,
       headCount: head.length,
     };

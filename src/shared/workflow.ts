@@ -184,6 +184,7 @@ export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
+  transcriptTurns: 100,
   verdictJsonBytes: 12_000,
   personaRejectionBytes: 64_000,
   verdictSummary: 2_000,
@@ -5222,6 +5223,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     diffTruncated: boolean;
     coderabbit?: CodeRabbitConfigSnapshot;
     localInspectorEnabled?: boolean;
+    localInspectorPolicy?: "automatic-v1";
     workingTreeDirty: boolean;
     workingTreeStatus: string[];
     workingTreeStatusTruncated: boolean;
@@ -5520,7 +5522,25 @@ export interface WorkflowInspectorGateDetail {
   };
 }
 
+export interface InspectorProgress {
+  total: number;
+  reviewed: number;
+  calls: number;
+  retries: number;
+  synthesis: number;
+  gaps: number;
+  bytes: number;
+  tokenBound: number;
+  costUsd: number | null;
+  retryAt: number | null;
+  deadline: number;
+  elapsedMs: number;
+  stop: string | null;
+  complete: boolean;
+}
+
 export interface WorkflowRunDetail {
+  inspectorProgress?: InspectorProgress;
   repositoryReview?: {
     queries: number;
     bytes: number;

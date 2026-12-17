@@ -9,8 +9,8 @@ import { resolveAgentBin } from "../harness/index.ts";
 import { resolveDispatchModel, resolveTaskAgent } from "../harnesses.ts";
 import { resolveBinPath } from "../util/exec.ts";
 
-// The agents the launcher chip offers for a kind and the one rule that checks a draft's pick. The
-// chip, Claude's `start_dispatch` tool and the draft routes share `@shared/launcher-choices.ts`;
+// The agents the launcher offers for a kind and the one rule that checks a draft's pick. The
+// launcher and the draft routes share `@shared/launcher-choices.ts`;
 // what only the daemon can say is which agents can run on this machine right now.
 
 /**

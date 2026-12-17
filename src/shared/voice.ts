@@ -19,7 +19,7 @@ import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 import { StoredVoiceCustomWordsSchema, VoiceCustomWordListSchema, VoiceListenerVocabularySchema } from "./voice-custom-words.ts";
 
-/** The preview flag for Push-to-talk conversations. */
+/** The preview flag for conversations. */
 export const VOICE_CONVERSATION_FLAG = "voice-conversation" as const;
 export const ConversationMutationSchema = z.object({
   generation: z.uuid(),
@@ -30,7 +30,7 @@ export type ConversationMutation = z.infer<typeof ConversationMutationSchema>;
 
 export interface VoiceConversation {
   generation: string;
-  mode: "push-to-talk";
+  mode: "push-to-talk" | "always-on";
   status: "idle" | "connected";
   target: { sessionId: string; name: string } | null;
   unavailable: string | null;
@@ -456,6 +456,11 @@ export function voiceCaptures(mode: VoiceMode): boolean {
   return mode === "listening" || mode === "push-to-talk";
 }
 
+/** Older snapshots omit the listener's permission. Only an explicit report can block speech here. */
+export function listenerMicrophoneBlocked(state: Pick<VoiceState, "listenerMicrophone"> | null): boolean {
+  return state?.listenerMicrophone !== undefined && state.listenerMicrophone !== "granted";
+}
+
 /**
  * Whether the shortcut may open the listener's microphone over the private pipe. Only dedicated
  * Push-to-talk publishes a policy, and a hold there captures during a call, as a daemon-directed
@@ -474,11 +479,14 @@ export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPoli
 export const VOICE_HOLD_BLOCKS = ["grant", "speaker", "listener", "microphone"] as const;
 export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
 
-/** What the indicator says during such a hold (`now`), and what Recently heard says after it (`notSent`). */
+/**
+ * What the indicator says during such a hold (`now`), and what Recently heard says after it
+ * (`notSent`). Both end in the same instruction, so the notice repeats what the indicator said.
+ */
 export const VOICE_HOLD_BLOCK_TEXT: Record<VoiceHoldBlock, { now: string; notSent: string }> = {
   grant: {
-    now: "Voice capture changed during this hold. Release and press again.",
-    notSent: "Not sent: voice capture changed during this hold, so it was not heard. Say it again.",
+    now: "Voice capture changed during this hold. Release, then say it again.",
+    notSent: "Not sent: voice capture changed during this hold. Say it again.",
   },
   speaker: {
     now: "Waiting for the spoken reply to stop.",
@@ -526,7 +534,24 @@ export function voiceCardsShowCallSigns(state: Pick<VoiceState, "mode" | "pushTo
 
 export const VoiceHoldLimitMsSchema = z.int32().positive();
 
+// Consecutive parts can share one capture grant. Each physical start still identifies the audible part.
+export const ConversationPlaybackSchema = z.strictObject({
+  generation: z.uuid(), grant: z.uuid(), part: z.int().positive(), startedUs: z.int().positive(),
+});
+export const ConversationFinishSchema = ConversationPlaybackSchema.extend({ finishedUs: z.int().positive() });
+export type ConversationFinish = z.infer<typeof ConversationFinishSchema>;
+export const ConversationInterruptionSchema = ConversationPlaybackSchema.extend({
+  onsetUs: z.int().positive(), stoppedUs: z.int().positive(),
+});
+export type ConversationPlayback = z.infer<typeof ConversationPlaybackSchema>;
+export type ConversationInterruption = z.infer<typeof ConversationInterruptionSchema>;
+
 export const VoiceListenerDirectiveSchema = z.object({
+  conversation: z.strictObject({
+    generation: z.uuid(), overlap: z.strictObject({ job: z.string().min(1), part: z.int().positive(), grant: z.uuid() }).optional(),
+    // Only unconfirmed samples from this ordinary grant may cross the speaker pause.
+    leadIn: z.strictObject({ job: z.string().min(1), from: z.uuid() }).optional(),
+  }).optional(),
   localHold: z.object({ session: z.uuid(), grant: z.uuid(), holdLimitMs: VoiceHoldLimitMsSchema.optional() }).optional(),
   speak: SpeakDirectiveSchema.nullable().default(null),
   capture: z.boolean(),
@@ -693,6 +718,8 @@ export interface VoiceState {
   modeVersion?: VoiceRevision;
   /** Every reason that holds, in `VOICE_UNAVAILABLE_REASONS` order. Empty unless `unavailable`. */
   reasons: VoiceUnavailableReason[];
+  /** Capture requires a grant from the listener itself, even if the shell has permission. */
+  listenerMicrophone?: VoiceMicrophonePermission;
   /** From the latest shell report, plus the daemon's own reading of `listener`. */
   capabilities: VoiceCapabilities;
   /** The persisted shortcut, observed in the same snapshot as the shell's registration. */
@@ -833,6 +860,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.pushToTalkBlocked,
     state.planFormsByVoice ?? true,
     state.reasons,
+    state.listenerMicrophone,
     capabilities,
     state.configuredHotkey,
     state.pendingHotkey,
@@ -889,7 +917,8 @@ export const VOICE_LISTENER_PROTOCOL_MAJOR = 4;
 // FluidAudio listener reports 4.3 when it has the local hold pipe, so that minor stays its own.
 // 4.4 adds the directive's custom `vocabulary`, sent only to a hello that sets `boostsVocabulary`
 // because the FluidAudio listener's minor already names its hold pipe.
-export const VOICE_LISTENER_PROTOCOL_VERSION = `${VOICE_LISTENER_PROTOCOL_MAJOR}.4`;
+// 4.5 negotiates local interruption separately from the hold pipe.
+export const VOICE_LISTENER_PROTOCOL_VERSION = `${VOICE_LISTENER_PROTOCOL_MAJOR}.5`;
 export const VOICE_RECORDING_ID_HEADER = "x-voice-recording-id";
 export const VOICE_LISTENER_ID_HEADER = "x-voice-listener-id";
 /** A capture-only listener's process and the byte it must lock before opening the microphone. */
@@ -904,6 +933,11 @@ export const VOICE_SPEECH_START_HEADER = "x-voice-speech-start-host-us";
 export const VOICE_FOCUS_UNCONFIRMED_HEADER = "x-voice-focus-unconfirmed";
 export const VOICE_HELD_REVISION_HEADER = "x-voice-held-revision";
 export const VOICE_DRAINING_REVISIONS_HEADER = "x-voice-draining-revisions";
+/**
+ * Directive response header, `1` while the operator has muted or turned Voice off: the listener
+ * discards every released capture not in `x-voice-draining-revisions`, direct holds included.
+ */
+export const VOICE_STOP_LISTENING_HEADER = "x-voice-stop-listening";
 /** Directive request header: how many captures still hold dictation the daemon has not received. */
 export const VOICE_DICTATION_OPEN_HEADER = "x-voice-dictation-open";
 /** Directive request header: the sequence of that observation, so an older one never replaces a newer. */
@@ -943,6 +977,8 @@ export const VoiceListenerHelloSchema = z.object({
   reconcilesDirectOnsets: z.literal(true).optional(),
   /** The listener favors the directive's custom `vocabulary` while it decodes (protocol 4.4). */
   boostsVocabulary: z.literal(true).optional(),
+  /** Only near-end-v1 qualifies. A route change invalidates the call, even on the same listener. */
+  interruption: z.strictObject({ method: z.string().max(48), inputDevice: z.string().max(256), route: z.uuid() }).optional(),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS),
 });
 export type VoiceListenerHello = z.infer<typeof VoiceListenerHelloSchema>;

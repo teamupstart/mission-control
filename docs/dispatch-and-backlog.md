@@ -605,6 +605,21 @@ on screen, and a window that was disconnected at the time, which catches up when
 so no picker offers a repository from a directory you just removed. The field reads **indexing workspace…** only when the window holds
 no list and no scan has answered yet.
 
+When the index has answered and holds no repository - a new install with nothing cloned into an
+indexed directory - the field reads **0 repos found** and says **No repositories on this machine
+yet.** under it, with **Set up repositories**, which closes the form (the draft survives) and opens
+the Repositories family at its add-directory control. A GitHub repository typed or pasted where a
+checkout goes - `owner/name`, a `github.com` address (a copied `/tree/main/...` link included) or
+a `git@github.com:` clone address - is explained before submit, even while the picker lists checkouts it matches:
+**That is a GitHub repository. Mission Control dispatches into a checkout on this machine.**, with
+the same door. The one exception is text that is exactly an indexed checkout, surrounding spaces
+aside: that is a checkout, so it gets no note. Taking a checkout from the list ends the note the
+same way. Nothing changes on submit, so the daemon still refuses a path that is not a
+checkout. A disabled **Dispatch now** or **Add to backlog** says what it is waiting for on hover
+and focus: **Choose a repository first**, then **Describe the task first**. The empty fleet,
+while Setup reports no repository, offers **Dispatch your first agent** and **Set up
+repositories** under its usual sentences.
+
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,
 **Standing instructions**, and **Task sources**. **Settings → Trust** has its own list, with the
@@ -1010,9 +1025,9 @@ applies. A failed base freeze still provisions nothing and can be retried manual
 
 A task whose agent you [hibernated](sessions.md#hibernate-a-task-and-resume-it-later) leaves the
 board and waits in a **Hibernated** section above the queued cards, in the Board's Backlog column
-and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not backlog work:
-they are never ordered, selected, filtered by the column's own search or taken by the backlog
-autopilot. The column's count includes them, and the fleet filter narrows them like any card.
+and in the Line's **Backlog** drawer. Each row has **Resume**. These rows are not queued work:
+they are never ordered, selected, or taken by the backlog autopilot. The column's count includes
+them, and both the fleet filter and the backlog's own search narrow them like any card.
 
 ### Search and filter the backlog
 
@@ -1020,18 +1035,21 @@ The Board's Backlog column and the Line's **Backlog** drawer both carry a search
 **Filter** menu in their header.
 
 - **Search** opens a field that matches every word you type against a task's title, task text,
-  labels, and repository name, ignoring case. Matching words are highlighted in each title.
+  labels, and repository name (plus branch, blocker, and resume-failure details on hibernated
+  tasks), ignoring case. Both queued and hibernated tasks are narrowed by the search, and matching
+  words are highlighted in each title.
   A task whose title lacks a word the search found in its task text shows that text around the
   match, under **Task text**. A match in another field, such as a label past the card's third,
   shows no excerpt. In the Line's drawer the excerpt takes the place of the kind, agent and age
-  line.
+  line on queued rows.
   `Esc` in the field, or the search button again, clears the search and hides the field.
 - **Filter** opens a menu with two groups. **Dependencies** offers **Ready to start** (no unmet
   dependency) and **Blocked** (at least one). **Autopilot** offers **Autopilot on** and
   **Autopilot off**, read from each task's own [autopilot switch](#hold-a-backlog-item-back).
   Values in one group widen the view, the two groups narrow each other, and each row's count is
-  how many tasks it would show with the search and the other group applied. **Ready to start**
-  with **Autopilot on** is the list autopilot schedules from.
+  how many queued tasks it would show with the search and the other group applied. **Ready to start**
+  with **Autopilot on** is the list autopilot schedules from; selecting either group hides
+  hibernated tasks because those facets apply only to queued items.
 
 While anything is filtered, the header count reads `3 of 23`, each active filter shows as a chip
 you can click to remove, and a line says how many tasks are hidden with a **Clear** link. The
@@ -2323,6 +2341,59 @@ Delete would be a snooze button that doesn't even snooze.
 The way back is deliberate: **Forget seen items** on that source clears its ledger, and the
 next sweep files everything again. Removing a source clears it too, so re-adding one
 doesn't leave it permanently silent.
+
+### Close a source item when deleting a backlog task
+
+Turn on the **Close source item when deleting backlog tasks** preview flag (`backlog-delete-close-source`)
+in **Settings > Feature flags** to offer an optional upstream close/resolve step whenever you
+delete a single source-linked backlog task from the Backlog editor or Sitrep.
+
+- **Local-only by default.** The confirmation dialog identifies the local task, its configured
+  task source, the upstream destination, and the consequence. The option to close the upstream
+  item always starts unchecked, even if source-wide automatic completion write-back is enabled.
+  Deleting without checking that option deletes only the local backlog task and never contacts
+  the upstream tracker. Bulk delete in the Backlog column also stays local-only and leaves
+  linked source items open.
+- **Explicit one-time authorization.** Checking the option authorizes one close/resolve action
+  for that task only. The upstream item is closed or resolved, never deleted. Source-wide
+  automatic write-back settings neither silently opt a task in nor block an explicitly chosen
+  one-time close when the provider and credentials support it.
+- **Optional free-text reason.** Entering a reason posts it as a comment on the upstream item
+  without leaking internal Mission Control task IDs or local paths. Leaving the reason blank
+  closes or resolves the item without posting any comment. Completed operation records scrub
+  the free-text reason after deletion.
+- **Provider-native transitions and read-only sources.**
+  - **GitHub Issues** closes the issue first (as *Not planned* by default, or *Completed*), then
+    posts the optional comment. Already-closed issues preserve their existing upstream closure,
+    still post an operator-supplied reason once (with recoverable status if posting fails or its
+    outcome is unknown), and post no comment when the reason is left blank.
+  - **Jira** inspects the live issue status and available workflow transitions instead of
+    assuming every project has a universal `Done` transition. Already-closed issues keep their
+    current Jira status while still recording an operator-supplied reason comment when one is
+    entered. For Atlassian CLI (`acli`) sources
+    whose version does not enumerate transitions, Mission Control asks for the exact target
+    status rather than guessing. Read-only UpstartClaw Jira sources, removed sources, and
+    unsupported providers explain why upstream closure is unavailable while still allowing local
+    backlog deletion.
+- **Failure, unknown outcome, and retry safety.** If closing or commenting fails with a known
+  provider refusal, Mission Control keeps the local task in the backlog with a recoverable
+  status notice and holds it out of backlog autopilot. Reopening recovery lets you retry only
+  the failed step without duplicating an already-posted comment or repeating an
+  already-completed close, choose **Delete local task only**, or choose **Keep task** to
+  dismiss the recovery notice.
+  - **When the outcome is unknown** (the provider timed out or terminated without answering,
+    returning HTTP 504), Mission Control cannot confirm whether the upstream write landed.
+    Check the upstream item in GitHub or Jira first before retrying:
+    - If the write is already visible upstream, use the recovery action that skips repeating
+      it: **Delete local task only** when no remaining upstream step is needed, **Post reason &
+      delete** when the issue is already closed and only the comment remains, or **Close
+      without re-commenting** when the comment already landed and only the close or transition
+      remains.
+    - If the write did not happen upstream, click **Retry after checking** to run the pending
+      step, or **Keep task** to leave the task in your backlog.
+  Deduplication (`task_source_seen`) is recorded before deleting the local task so subsequent
+  sweeps do not re-import the deleted item, and repeat HTTP requests with the same
+  `operationKey` replay idempotently without contacting the provider again.
 
 ### Keeping imported backlog tasks updated
 

@@ -11,7 +11,7 @@ import { workflowRunWaitsOnOperator, type WorkflowRunSummary } from "./workflow.
  * Pure rules behind the headless-mode inbox (spec 7.7, 7.8, 7.24). The daemon builds the inbox
  * with them, and the pane, the band, the status entry and `mctl` read the same answers, so
  * every surface agrees. Browser safe: no `node:` imports. Phase 4 owns this file; a change to
- * `workflowStages` or `residentLoopLabel` is asked of that owner.
+ * `residentLoopLabel` is asked of that owner.
  */
 
 /** A task that finished or published a plan stays `ready` for this long (7.7). */
@@ -102,50 +102,6 @@ export function needsYouOrder(items: readonly NeedsYouFields[]): string[] {
   const waiting = items.filter((i) => i.state === "waiting").sort(byAge);
   const blocked = items.filter((i) => i.state === "blocked").sort(byAge);
   return [...waiting, ...blocked].map((i) => i.taskId);
-}
-
-export const WORKFLOW_STAGE_IDS = ["start", "work", "review", "pr", "merge"] as const;
-export type WorkflowStageId = (typeof WORKFLOW_STAGE_IDS)[number];
-export type WorkflowStageState = "done" | "running" | "blocked" | "pending";
-export type WorkflowStages = Record<WorkflowStageId, WorkflowStageState>;
-
-type StageFields = Pick<HomeDispatchInboxItem, "state" | "pr"> & {
-  run?: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "status"> & { blockedReason?: string | null };
-};
-
-/**
- * The strip the Workflows tab draws for one item: `start`, `work`, `review`, `pr`, `merge`.
- * Derived from `state`, `run` and `pr` only, so the pane never re-derives it.
- */
-export function workflowStages(item: StageFields): WorkflowStages {
-  const stages: WorkflowStages = { start: "pending", work: "pending", review: "pending", pr: "pending", merge: "pending" };
-  if (item.state === "queued" || item.state === "shelved") return stages;
-  stages.start = "done";
-  const runStatus = item.run?.status;
-  // `blockedReason` is set exactly when a person owes the run something (`runBlockedReason`), so the
-  // strip never draws a self-clearing wait as a stop.
-  const runBlocked = item.run?.blockedReason != null;
-  const hasRun = runStatus !== undefined;
-
-  // A failed task stopped at `work`, but review and the pull request below still show how far it got
-  // before it failed, so only `work` is overridden and the rest is derived as for any other item.
-  if (item.state === "failed" || item.state === "waiting") stages.work = "blocked";
-  else if (item.state === "running" && !hasRun) stages.work = "running";
-  else stages.work = "done";
-
-  if (hasRun) {
-    // `WorkflowStageState` has no failure value, so a failed run reads as `blocked` (stopped, and the
-    // person should look) and a cancelled one as `pending` (the review did not happen). Neither is
-    // `running`, which is only for a run still in progress.
-    stages.review = runBlocked || runStatus === "failed" ? "blocked"
-      : runStatus === "completed" ? "done"
-        : runStatus === "cancelled" ? "pending"
-          : "running";
-  } else if (item.state === "ready") {
-    stages.review = "done";
-  }
-  if (item.pr) stages.pr = "done";
-  return stages;
 }
 
 /** A resident's loop line as the Residents tab draws it (7.24); the dashboard's words are the same. */

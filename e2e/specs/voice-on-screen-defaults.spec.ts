@@ -121,13 +121,13 @@ test.describe("fresh install on-screen defaults", () => {
   });
 });
 
-test("pre-154 existing settings migrate once while preserving unrelated preferences, stay idempotent, and keep later user edits", async ({ dashboard: page, daemon }) => {
+test("pre-159 existing settings migrate once while preserving unrelated preferences, stay idempotent, and keep later user edits", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
 
-  // Seed a pre-154 database with different on-screen settings and unrelated preferences.
+  // Seed a pre-159 database with different on-screen settings and unrelated preferences.
   await daemon.shutdown();
   withDaemonDb(daemon, db => {
-    db.exec("PRAGMA user_version = 153;");
+    db.exec("PRAGMA user_version = 158;");
     db.prepare("INSERT INTO app_config (key, value) VALUES ('voice', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
       .run(JSON.stringify({
         listeningMode: "push-to-talk",

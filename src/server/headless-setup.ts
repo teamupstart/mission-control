@@ -127,6 +127,7 @@ const CHECK_LABELS: Record<string, string> = {
   "mod-enabled": "Mod installed and enabled",
   "mod-current": "Mod is the current build",
   "retro-skill": "Retro skill on",
+  "run-permission": "Claude can run mctl without asking",
 };
 
 /** Doctor checks the app answers by being the daemon, so readiness never shows them as rows. */

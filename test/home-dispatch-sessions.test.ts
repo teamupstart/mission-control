@@ -60,6 +60,16 @@ const registration = (over: Record<string, unknown> = {}) => ({
 const register = (body: unknown) =>
   app.request("/dispatch/sessions", { method: "POST", headers, body: JSON.stringify(body) });
 
+test("dispatchIntentFor reads ship and scout as orders, never as questions", () => {
+  const f = shared.dispatchIntentFor;
+  assert.equal(f("Ship this in Mission Control: fix the retry test"), "now");
+  assert.equal(f("Scout this in Mission Control: why the test flakes"), "now");
+  assert.equal(f("What happens when I ship a change in Mission Control?"), null);
+  assert.equal(f("How does Mission Control ship a change?"), null);
+  assert.equal(f("Can I ship this in Mission Control?"), null);
+  assert.equal(f("Does Mission Control scout before it ships?"), null);
+});
+
 test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule word wins", () => {
   const f = shared.dispatchIntentFor;
   assert.equal(f("run this in Mission Control"), "now");
@@ -85,7 +95,7 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   const f = shared.dispatchIntentFor;
   assert.equal(f("users run a retro in headless mode like in the Mission Control Electron app"), null, "too far apart");
   assert.equal(f("Please run the tests. Mission Control is the app we are building."), null, "two unrelated sentences");
-  assert.equal(f("Explain how start_dispatch interferes with my prompts in Mission Control"), null);
+  assert.equal(f("Explain how the intent matcher interferes with my prompts in Mission Control"), null);
   assert.equal(f("```\nrun this in Mission Control\n```"), null, "fenced code");
   assert.equal(f("> run this in Mission Control"), null, "quoted line");
   assert.equal(f("the docs say `run this in Mission Control`"), null, "inline code");
@@ -423,7 +433,7 @@ test("a session bound to a task while the repository lookup was awaited is refus
   }
 });
 
-test("task rules: a home session sees its repository, the cli names one and answers only mctl tasks", () => {
+test("task rules: the narrow read rule scopes the worker route and the cli; a home session follows and messages any task", () => {
   const home1 = { surface: "home-session" as const, sessionId: "s", repoRoot: repo };
   const cli = { surface: "cli" as const, repoRoot: repo };
   const own = { originSurface: "home-session" as const, originRepo: repo };
@@ -431,6 +441,7 @@ test("task rules: a home session sees its repository, the cli names one and answ
   const mctl = { originSurface: "mctl" as const, originRepo: repo };
   const dashboard = { originSurface: null, originRepo: null };
 
+  // The narrow rule, kept for the worker-id launch-context route and the command line.
   assert.equal(sessions.canReadTask(home1, own), null);
   assert.equal(sessions.canReadTask(home1, mctl), null);
   assert.equal(sessions.canReadTask(home1, other)?.status, 403);
@@ -440,15 +451,21 @@ test("task rules: a home session sees its repository, the cli names one and answ
   assert.equal(sessions.canReadTask(home1, other, { residentVisible: true }), null, "a resident run the session can see");
   assert.equal(sessions.canAnswerTask(home1, own), null);
 
+  // The follow and message rule: the inbox is global, so a home session reaches every origin.
+  for (const task of [own, other, mctl, dashboard]) {
+    assert.equal(sessions.canFollowTask(home1, task), null);
+    assert.equal(sessions.canMessageTask(home1, task), null);
+  }
+
   assert.equal(sessions.canReadTask(cli, own), null, "the cli reads home-session tasks of the named repository");
   assert.equal(sessions.canReadTask(cli, mctl), null);
   assert.equal(sessions.canReadTask(cli, other)?.status, 403);
   assert.equal(sessions.canReadTask(cli, dashboard)?.status, 403);
+  assert.equal(sessions.canFollowTask(cli, dashboard)?.status, 403, "the cli follow rule is its read rule");
+  assert.equal(sessions.canFollowTask(cli, other)?.status, 403);
   assert.equal(sessions.canAnswerTask(cli, mctl), null);
   assert.equal(sessions.canAnswerTask(cli, own)?.status, 403, "the cli never answers a home session's task");
   assert.equal(sessions.canMessageTask(cli, mctl)?.status, 403, "the cli never messages a session");
-  assert.equal(sessions.canMessageTask(home1, own), null);
-  assert.equal(sessions.canMessageTask(home1, other)?.status, 403);
 });
 
 test("task rules: a session outside a repository reads its own tasks and not another such session's", () => {
@@ -460,6 +477,7 @@ test("task rules: a session outside a repository reads its own tasks and not ano
   assert.equal(sessions.canMessageTask(bare, mine), null);
   assert.equal(sessions.canReadTask(bare, theirs)?.status, 403);
   assert.match(sessions.canReadTask(bare, theirs)?.reason ?? "", /outside a repository/);
+  assert.equal(sessions.canFollowTask(bare, theirs), null, "a session outside a repository still follows the global inbox");
   assert.equal(sessions.canReadTask(bare, { originSurface: "home-session", originRepo: repo, originSessionId: "s-other" })?.status, 403,
     "another session's repository task is not read from outside a repository");
   assert.equal(sessions.canReadTask(bare, { originSurface: "home-session", originRepo: repo, originSessionId: "s-bare" }), null,
@@ -564,17 +582,4 @@ test("a fresh interactive v2 session is offered the startup menu with only headl
   );
   assert.equal(answer.offerLauncher, true);
   assert.equal(answer.launcherMenu, true);
-});
-
-test("registration offers the task proposal card only with its own preview and headless-mode both on", async () => {
-  const setCard = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "task-proposal-card", enabled }).ok, true);
-  const answerFor = async (sessionId: string) => shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId }))).json());
-  try {
-    assert.equal((await answerFor("card-default")).dispatchCard, false, "the preview defaults off");
-    setCard(true);
-    assert.equal((await answerFor("card-on")).dispatchCard, true);
-  } finally {
-    setCard(false);
-  }
-  assert.equal((await answerFor("card-off-again")).dispatchCard, false);
 });

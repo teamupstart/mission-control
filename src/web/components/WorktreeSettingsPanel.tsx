@@ -1,4 +1,4 @@
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEASE_OWNED_SLOT_STATE_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID, POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, LEFTOVER_CHECKOUTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { RECOVERY_DIFF_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
@@ -223,18 +223,17 @@ function CapacityLegend({ geometry }: { geometry: CapacityGeometry }): React.JSX
  * rebuilt in the background, or waits for its task's archive. A manual lease is the exception:
  * its operator returns it before anything is rebuilt.
  */
-function QuarantineDetail({ slot, reason, leaseOwned }: {
+function QuarantineDetail({ slot, reason }: {
   slot: NativeWorktreeSlotView;
   reason: string;
-  leaseOwned: boolean;
 }): React.JSX.Element {
   const at = slot.quarantinedAt;
   const outlook = slot.quarantineRecoverable === null
     ? null
     : slot.quarantineRecoverable
       ? "Reconcile returns it once re-proven"
-      : leaseOwned && slot.rebuildOutlook === "rebuild" ? "Rebuilt automatically in the background"
-        : leaseOwned && slot.rebuildOutlook === "task" ? "Rebuilt once its task ends and its archive is saved"
+      : slot.rebuildOutlook === "rebuild" ? "Rebuilt automatically in the background"
+        : slot.rebuildOutlook === "task" ? "Rebuilt once its task ends and its archive is saved"
           : "Needs operator action";
   return (
     <div className="wt-quarantine">
@@ -303,7 +302,6 @@ function SlotCard({
 }): React.JSX.Element {
   const copy = useCopyFeedback({ resetOn: slot.path });
   const terminals = useTerminalTargets();
-  const leaseOwned = useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID);
   const [openError, setOpenError] = useState<string | null>(null);
   const [terminalId, setTerminalId] = useState<TerminalBackendId | null>(null);
   const terminal = terminals.targets?.find((target) => target.id === terminalId && target.unavailable === null)
@@ -366,11 +364,11 @@ function SlotCard({
         <div><dt>Disk</dt><dd>{bytes(slot.diskBytes)}</dd></div>
       </dl>
       {slot.owner && <p className="wt-owner"><span>{slot.owner.kind}</span> {slot.owner.label}</p>}
-      {leaseOwned && <PreparedLayer slot={slot} />}
+      <PreparedLayer slot={slot} />
       {slot.owner?.cleanupDueAt != null && <p className="wt-diagnostic">Automatic cleanup due: <time dateTime={new Date(slot.owner.cleanupDueAt).toISOString()}>{new Date(slot.owner.cleanupDueAt).toLocaleString()}</time></p>}
       {slot.processes.reason && <p className="wt-diagnostic">{slot.processes.reason}</p>}
       {slot.quarantineReason
-        ? <QuarantineDetail slot={slot} reason={slot.quarantineReason} leaseOwned={leaseOwned} />
+        ? <QuarantineDetail slot={slot} reason={slot.quarantineReason} />
         : slot.diagnostic && <p className="wt-diagnostic">{slot.diagnostic}</p>}
       {slot.orphaned && (
         <p className="wt-diagnostic">
@@ -410,7 +408,7 @@ function SlotCard({
             <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "recover", slotId: slot.id }, event.currentTarget)}>Recover</button>
           </Tooltip>
         )}
-        {!pending && leaseOwned && slot.actions.includes("rebuildLayer") && (
+        {!pending && slot.actions.includes("rebuildLayer") && (
           <Tooltip label="Preview clearing this slot's prepared layer while keeping saved preservation paths">
             <button className="btn btn-ghost" type="button" onClick={(event) => onAction({ action: "rebuildLayer", slotId: slot.id }, event.currentTarget)}>
               Rebuild layer
@@ -459,9 +457,6 @@ function PoolRow({
   onAction: (request: WorktreeActionRequest, trigger: HTMLButtonElement) => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
-  const leaseOwned = useFeatureFlag(LEASE_OWNED_SLOT_STATE_FLAG_ID);
-  const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
-  const returnCleanupPending = repo.slots.some(slot => slot.returnCleanupPending);
   const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
   const [paths, setPaths] = useState(savedPaths);
   useEffect(() => setPaths(savedPaths), [savedPaths]);
@@ -544,12 +539,10 @@ function PoolRow({
           <Tooltip label="Remove this repository's overrides, including its preserved paths and setup argv">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
-          {(leaseOwned || sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
-            <legend>{leaseOwned ? "Prepared layer" : "Ignored file sweep"}</legend>
+          <fieldset className="wt-argv">
+            <legend>Prepared layer</legend>
             <p className="settings-hint">
-              {leaseOwned
-                ? "Save paths to keep in the prepared layer. Env files copied from the main checkout leave with the lease, even when a rule matches. Other ignored files outside the layer are deleted when a lease returns."
-                : "When a slot is not leased, other ignored output moves to the pool’s evidence folder and the setup argv runs again at the slot’s next lease. List paths here only to keep tools warm across resets."}
+              Save paths to keep in the prepared layer. Env files copied from the main checkout leave with the lease, even when a rule matches. Other ignored files outside the layer are deleted when a lease returns.
             </p>
             <label>Preserved dependency paths (one glob per line)
               <textarea className="field-input" value={paths} onChange={(event) => setPaths(event.target.value)} />
@@ -559,9 +552,9 @@ function PoolRow({
               <button type="button" className="btn btn-secondary" disabled={!validPaths || paths === savedPaths}
                 onClick={() => void updateConfig(repoPatch({ preservePaths }))}>Save paths</button>
             </Tooltip>
-          </fieldset>}
+          </fieldset>
           <fieldset className="wt-argv">
-            <legend>{leaseOwned ? "Setup argv for new slots and layer rebuilds" : "Setup argv for new and swept slots"}</legend>
+            <legend>Setup argv for new slots and layer rebuilds</legend>
             {setup.map((arg, index) => (
               <div className="wt-argv-row" key={index}>
                 <label htmlFor={`wt-setup-${repo.id}-${index}`}>Argument {index + 1}</label>
@@ -580,7 +573,7 @@ function PoolRow({
               <Tooltip label="Add one setup command argument">
                 <button type="button" className="btn btn-ghost" disabled={setup.length >= 32} onClick={() => setSetup((current) => [...current, ""])}>Add argument</button>
               </Tooltip>
-              <Tooltip label={leaseOwned ? "Save this exact setup argument vector for the prepared layer" : "Save this exact setup argument vector for new slots and slots whose setup output was swept"}>
+              <Tooltip label="Save this exact setup argument vector for the prepared layer">
                 <button type="button" className="btn btn-secondary" disabled={setup.some((arg) => !arg)} onClick={() => void updateConfig(repoPatch({ setupArgv: setup.length ? setup : null }))}>Save argv</button>
               </Tooltip>
             </div>

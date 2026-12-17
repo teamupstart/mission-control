@@ -65,6 +65,7 @@ function harness(overrides: Partial<InboxControllerDeps> = {}) {
       calls.push(`resident:${runId}:${action}`);
       return ok({ ok: true });
     },
+    retro: async () => ({ kind: "error", status: 404 }),
     fix: async (request) => {
       calls.push(`fix:${JSON.stringify(request)}`);
       return ok({ ok: true as const, fixId: request.fixId, runId: request.runId, idempotent: false, status: "running" as const, phase: "review" });
@@ -173,6 +174,26 @@ test("A conversation whose session ended stays readable and stops polling", asyn
   await settle();
   assert.equal(ctl.snapshot().chat?.ended, true);
   assert.equal(live().length, 1, "only the list keeps polling");
+});
+
+test("A refused read is final: polling stops and the daemon's reason shows", async () => {
+  const { ctl, live } = harness({ transcript: async () => ({ kind: "error", status: 403, message: "the task belongs to a different repository" }) });
+  ctl.setShown(true);
+  ctl.follow({ taskId: "a", title: "Fix auth" });
+  await settle();
+  assert.equal(ctl.snapshot().chat?.ended, true);
+  assert.equal(ctl.snapshot().chat?.error, "the task belongs to a different repository");
+  assert.equal(live().length, 1, "only the list keeps polling");
+});
+
+test("A transient read failure keeps retrying", async () => {
+  const { ctl, live } = harness({ transcript: async () => ({ kind: "error", status: 500 }) });
+  ctl.setShown(true);
+  ctl.follow({ taskId: "a", title: "Fix auth" });
+  await settle();
+  assert.equal(ctl.snapshot().chat?.ended, false);
+  assert.equal(ctl.snapshot().chat?.error, "Couldn't read the conversation. Retrying…");
+  assert.equal(live().length, 2, "the chat loop is still polling");
 });
 
 test("A send clears only what was sent; a refused send keeps the draft", async () => {

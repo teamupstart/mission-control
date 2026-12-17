@@ -44,6 +44,12 @@ export const RESIDENT_RESTART_PAUSE_REASON = "Restarting on new profile";
  * exact spelling, so it is never reworded.
  */
 export const RESIDENT_NEEDS_YOU_PAUSE_REASON = "needs-you";
+/**
+ * The pause reason the loop records when the provider refused a resident's turn as larger than
+ * its model's context window, so the next wake is not refused the same way. The session's card
+ * and the inbox carry the plain explanation (`Session.contextNotice`).
+ */
+export const RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON = "Paused: its last turn did not fit the model's context window";
 
 /**
  * The harnesses a resident may run on, in picker order.
@@ -111,9 +117,16 @@ export const ResidentIdentitySectionSchema = z.object({
    * strips it, so no operator profile can claim it. Read through `isSystemResident`.
    */
   system: z.boolean().optional(),
+  /**
+   * A copilot: a shipped, in-built helper (Copilot and Sidekick) that `mctl ls --copilot` lists
+   * apart from residents. A category of its own, not `system`: that one carries launch and relaunch
+   * semantics, and Sidekick is not a system resident. Only a shipped built-in states it; every
+   * request schema strips it. Read through `isCopilotResident`.
+   */
+  copilot: z.boolean().optional(),
 });
-/** Identity as a request may carry it: `system` is the shipped built-ins' alone. */
-const ResidentIdentityRequestSchema = ResidentIdentitySectionSchema.omit({ system: true });
+/** Identity as a request may carry it: `system` and `copilot` are the shipped built-ins' alone. */
+const ResidentIdentityRequestSchema = ResidentIdentitySectionSchema.omit({ system: true, copilot: true });
 
 /**
  * The Library Persona whose guidance becomes the resident's standing role, or `""` for none: a
@@ -794,6 +807,21 @@ export type ResidentSystemSubject =
 export function isSystemResident(subject: ResidentSystemSubject): boolean {
   const id = subject.profileId ?? (subject as { id: string }).id;
   return isBuiltinResidentProfileId(id) && subject.settings.identity.system === true;
+}
+
+/** Anything `isCopilotResident` reads: a profile, a run or a run summary, like `ResidentSystemSubject`. */
+export type ResidentCopilotSubject =
+  | { id: string; profileId?: undefined; settings: { identity: { copilot?: boolean } } }
+  | { profileId: string; settings: { identity: { copilot?: boolean } } };
+
+/**
+ * Whether this is a copilot: a shipped built-in whose identity says `copilot`. The one test for it,
+ * so a listing never compares a profile id. Both halves are required, so an operator profile
+ * restored from a crafted snapshot can never become one.
+ */
+export function isCopilotResident(subject: ResidentCopilotSubject): boolean {
+  const id = subject.profileId ?? (subject as { id: string }).id;
+  return isBuiltinResidentProfileId(id) && subject.settings.identity.copilot === true;
 }
 
 /**

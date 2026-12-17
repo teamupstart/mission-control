@@ -187,6 +187,8 @@ function sampleFor(schema: unknown): unknown {
       return Array.from({ length: min }, () => sampleFor(item));
     }
     case "string":
+      if (schema.format === "uuid") return "00000000-0000-4000-8000-000000000000";
+      if (schema.pattern === "^[a-f0-9]{64}$") return "a".repeat(64);
       return "x";
     case "integer":
     case "number": {

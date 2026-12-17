@@ -1,9 +1,12 @@
+import { DISPLAY_SETTINGS_HUB_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { RESIDENT_PLACEMENTS, type ResidentPlacement } from "@shared/protocol.ts";
+import { DISPLAY_ANCHORS } from "@shared/session-settings-metadata.ts";
 import { updateUiConfig, useUiConfig } from "../lib/uiConfig.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** The two answers, in the words the setting is asked in. */
-const PLACEMENT_COPY: Record<ResidentPlacement, { label: string; description: string }> = {
+export const RESIDENT_PLACEMENT_COPY: Record<ResidentPlacement, { label: string; description: string }> = {
   drawer: {
     label: "Drawer",
     description:
@@ -37,23 +40,23 @@ export function ResidentPlacementPanel(): React.JSX.Element {
         className="layout-picker"
         role="radiogroup"
         aria-label="Where residents live"
-        data-anchor="display/residents"
+        data-anchor={DISPLAY_ANCHORS.residents}
       >
         {RESIDENT_PLACEMENTS.map((id) => (
           <label key={id} className={`layout-option${residentPlacement === id ? " is-on" : ""}`}>
-            <Tooltip label={PLACEMENT_COPY[id].description}>
+            <Tooltip label={RESIDENT_PLACEMENT_COPY[id].description}>
               <input
                 type="radio"
                 name="resident-placement"
                 value={id}
-                aria-label={PLACEMENT_COPY[id].label}
+                aria-label={RESIDENT_PLACEMENT_COPY[id].label}
                 checked={residentPlacement === id}
                 onChange={() => void updateUiConfig({ residentPlacement: id })}
               />
             </Tooltip>
             <span className="layout-option-text">
-              <span className="layout-option-label">{PLACEMENT_COPY[id].label}</span>
-              <span className="layout-option-desc">{PLACEMENT_COPY[id].description}</span>
+              <span className="layout-option-label">{RESIDENT_PLACEMENT_COPY[id].label}</span>
+              <span className="layout-option-desc">{RESIDENT_PLACEMENT_COPY[id].description}</span>
             </span>
           </label>
         ))}
@@ -73,13 +76,17 @@ export function ResidentPlacementPanel(): React.JSX.Element {
  */
 export function ResidentDrawerInertNote({ what }: { what: string }): React.JSX.Element | null {
   const { residentPlacement } = useUiConfig();
+  const displaySettingsHub = useFeatureFlag(DISPLAY_SETTINGS_HUB_FLAG_ID);
   if (residentPlacement !== "drawer") return null;
+  const residentPath = displaySettingsHub
+    ? "Settings → Display → Placement → Where residents live"
+    : "Settings → Display → Residents";
   return (
     // A span drawn as a block, so it can sit inside a toggle's inline description as well as
     // under a fieldset.
     <span className="resident-inert-note" role="note">
-      {what} applies only when residents live on the Board and Console (Settings → Display →
-      Residents). In the drawer there is no Board card or rail row for it to act on.
+      {what} applies only when residents live on the Board and Console ({residentPath}). In the
+      drawer there is no Board card or rail row for it to act on.
     </span>
   );
 }

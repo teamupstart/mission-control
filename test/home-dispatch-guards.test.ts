@@ -247,12 +247,14 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `backlog-delete-close-source` off.
   // POST /api/whats-new/:id/ack refuses unknown cards; POST /api/whats-new/ack validates batch ids.
   // The voice shell's holders-only message adds POST /voice/shell-holders, which answers 404 with Voice off.
-  const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // The repository clone preview adds GET and PUT /api/repos/clone/config, POST /api/repos/clone/resolve,
   // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
   // with `repository-clone` off.
+  // Independent voice surface placement adds PUT /api/voice/placements, which answers 404 while
+  // `voice` or `voice-surface-placement` is off.
+  const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
-  assert.equal(others.length, 627);
+  assert.equal(others.length, 628);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -269,7 +271,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "ff93ec961556d6ddcb968a4dc36a7a4d9609895169c09227fd298a6b7bf54d23");
+    "fbeb0bf41acb0d7c62ac820cac229087148b1732a39f0cf9ee945a752ab10ae4");
 });
 
 function sourceFiles(dir: string): string[] {

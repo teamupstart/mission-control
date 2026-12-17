@@ -1264,7 +1264,7 @@ test("an interrupt drops the steers Pi keeps across an abort before it reports t
 });
 
 test("an interrupt clears the queue of the session it aborted, not a replacement a clear installed meanwhile", async () => {
-  const { handle, sdk } = await launch({ prompt: "" });
+  const { handle, sdk, events } = await launch({ prompt: "" });
   const first = sdk.runtime.session;
   try {
     assert.equal(await handle.send({ text: "running turn" }), "started");
@@ -1278,12 +1278,119 @@ test("an interrupt clears the queue of the session it aborted, not a replacement
     const second = sdk.runtime.session;
     assert.notEqual(second, first);
     assert.equal(await handle.send({ text: "turn on the replacement" }), "started");
-    assert.equal(await handle.send({ text: "steer on the replacement" }), "steered");
+    const trace: string[] = [];
+    assert.equal(
+      await handle.send({
+        text: "steer on the replacement",
+        turnLifecycle: { onSettled: (phase, delivered) => trace.push(`${phase}:${delivered}`) },
+      }),
+      "steered",
+    );
+    const turnsDone = events.filter((e) => e.kind === "turn_done").length;
 
     gate.resolve();
     await interrupting;
     await settle();
+    // The old session's interrupt neither drops the replacement's steer in Pi nor settles the
+    // replacement's turn or reports its steer: that steer is accepted when Pi flushes it.
     assert.deepEqual(second.queuedSteers, ["steer on the replacement"]);
+    assert.equal(events.filter((e) => e.kind === "turn_done").length, turnsDone);
+    assert.deepEqual(trace, []);
+    second.emit({ type: "message_end", assistant: null, user: true });
+    second.emit({ type: "message_end", assistant: null, user: true });
+    await settle();
+    assert.deepEqual(trace, ["accepted:true"]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a second interrupt waits for the first to clear Pi's queue before any steer is reported undelivered", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    const reports: Array<number> = [];
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    assert.equal(
+      await handle.send({
+        text: "queued packet",
+        turnLifecycle: {
+          onSettled: (phase, delivered) => {
+            if (phase === "finished" && delivered === false) reports.push(session.queuedSteers.length);
+          },
+        },
+      }),
+      "steered",
+    );
+    const gate = deferred();
+    session.abortGate = gate.promise;
+    const first = handle.interrupt();
+    await settle();
+    // Pi already reads idle, so without the wait this call would skip the abort and report now.
+    const second = handle.interrupt();
+    await settle();
+    assert.deepEqual(reports, []);
+
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.deepEqual(reports, [0]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a prompt that starts after a clear replaced its session leaves the replacement's turn state alone", async () => {
+  const { handle, sdk, events } = await launch({ prompt: "" });
+  const first = sdk.runtime.session;
+  try {
+    const gate = deferred();
+    first.preflightGate = gate.promise;
+    const trace: string[] = [];
+    const sending = handle.send({
+      text: "late packet",
+      turnLifecycle: { onSettled: (phase, delivered) => trace.push(`${phase}:${delivered}`) },
+    });
+    await settle();
+
+    await handle.clearContext!();
+    const second = sdk.runtime.session;
+    assert.notEqual(second, first);
+    const states = () => events.filter((e) => e.kind === "state");
+    const before = states().length;
+
+    gate.resolve();
+    await sending;
+    await settle();
+
+    // The stale start never marks the replacement working, and the send still completes.
+    assert.equal(states().length, before);
+    assert.equal(states().at(-1)?.state, "idle");
+    assert.equal(second.streaming, false);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an input Pi handled without queueing never takes the acceptance meant for the next steer", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    const trace: string[] = [];
+    const lifecycle = (label: string) => ({
+      onSettled: (phase?: string, delivered?: boolean) => trace.push(`${label}:${phase}:${delivered}`),
+    });
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+
+    // A hook handles this one mid-run: Pi writes no user record for it and queues nothing.
+    session.handleNext = true;
+    await handle.send({ text: "handled input", turnLifecycle: lifecycle("handled") });
+    assert.deepEqual(trace, ["handled:finished:false"]);
+
+    assert.equal(await handle.send({ text: "real steer", turnLifecycle: lifecycle("steer") }), "steered");
+    session.emit({ type: "message_end", assistant: null, user: true });
+    session.emit({ type: "message_end", assistant: null, user: true });
+    await settle();
+    assert.deepEqual(trace, ["handled:finished:false", "steer:accepted:true"]);
   } finally {
     await handle.stop();
   }

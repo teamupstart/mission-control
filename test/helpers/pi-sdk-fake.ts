@@ -58,6 +58,10 @@ export class FakePiSession implements PiSession {
   queuedSteers: string[] = [];
   /** Holds the NEXT `abort()` from resolving until it settles, so a test can act mid-abort. */
   abortGate: Promise<void> | null = null;
+  /** Holds the NEXT `prompt()` before Pi reports anything, as input hooks and auth checks do. */
+  preflightGate: Promise<void> | null = null;
+  /** Makes the NEXT `prompt()` end as Pi's `handled`: an input hook or extension command took it. */
+  handleNext = false;
   /** Set to make the NEXT prompt fail its preflight, the way a missing credential does. */
   refusal: Error | null = null;
   /** Set to make the next `setModel` reject, as Pi does for an unauthorized provider. */
@@ -104,6 +108,11 @@ export class FakePiSession implements PiSession {
       preflightResult(accepted: boolean, outcome?: PiPromptOutcome): void;
     },
   ): Promise<void> {
+    const gate = this.preflightGate;
+    if (gate) {
+      this.preflightGate = null;
+      return gate.then(() => this.prompt(text, options));
+    }
     const steered = this.streaming;
     return new Promise<void>((resolve, reject) => {
       this.deliveries.push({
@@ -131,6 +140,13 @@ export class FakePiSession implements PiSession {
             "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
           ),
         );
+        return;
+      }
+      if (this.handleNext) {
+        this.handleNext = false;
+        this.deliveries.pop();
+        options.preflightResult(true, "handled");
+        resolve();
         return;
       }
       if (steered) {

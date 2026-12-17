@@ -165,9 +165,12 @@ class PiSdkSession implements SdkSessionHandle {
   /** `agent_settled` count, so a delivery can tell whether ITS run produced a completion. */
   private settled = 0;
   private turnActive = false;
-  private aborting = false;
+  /** The session an `interrupt()` is aborting, so only ITS settle is deferred to that interrupt. */
+  private abortingSession: PiSession | null = null;
   /** Pi settled while `interrupt()` was still aborting, so completing the turn is `interrupt()`'s. */
   private settledDuringAbort = false;
+  /** The interrupt in progress; a second one waits for it rather than racing its queue clear. */
+  private interrupting: Promise<void> | null = null;
   private activeUserMessageSeen = false;
   private activeTurnLifecycle: ((delivered: boolean) => void) | null = null;
   private readonly steeredQueue: Array<{
@@ -414,6 +417,20 @@ class PiSdkSession implements SdkSessionHandle {
             // `streaming` is already true for an idle start. `handled` and an absent outcome
             // keep reading `streaming`, which is right for both (nothing started either way).
             steered = outcome === "started" ? false : outcome === "queued" ? true : session.streaming;
+            if (this.session !== session) {
+              // A clear replaced this conversation while the prompt was still preparing, so the
+              // replacement's turn state is not this send's to change. A steer returns early
+              // below, so it is finished here; the `.then` finishes anything else.
+              if (steered) notifyFinished(true);
+              resolve();
+              return;
+            }
+            if (outcome === "handled") {
+              // An input hook or extension command took it: it is not a transcript turn and no
+              // user record will arrive for it, so it must neither count nor wait to be accepted.
+              decrementCount();
+              notifyFinished(false);
+            }
             if (!steered) {
               this.turnActive = true;
               this.activeUserMessageSeen = false;
@@ -421,7 +438,7 @@ class PiSdkSession implements SdkSessionHandle {
               this.activity = null;
               this.publish("working");
               notifyAccepted();
-            } else {
+            } else if (outcome !== "handled") {
               this.steeredQueue.push({
                 fingerprint,
                 onAccepted: notifyAccepted,
@@ -496,14 +513,27 @@ class PiSdkSession implements SdkSessionHandle {
     // Nothing running is not a failure: Escape into an idle pane is a no-op too, and a
     // caller interrupting a session that just finished must not see an error for being late.
     if (this.stopped) return;
+    // The session reads idle as soon as Pi starts aborting, so a second interrupt would skip the
+    // abort and complete the turn before the first has cleared Pi's queue. It waits instead.
+    if (this.interrupting) return this.interrupting;
+    const running = this.abortRun();
+    this.interrupting = running;
+    try {
+      await running;
+    } finally {
+      this.interrupting = null;
+    }
+  }
+
+  private async abortRun(): Promise<void> {
     // Cancellation resumes extension code. Refuse chained questions until abort has
     // drained the accepted turn, or that continuation can block abort on a fresh ask.
     this.ui.suspend();
-    this.aborting = true;
+    // Held across the abort: a clear can replace `this.session` while it is awaited, and the
+    // replacement's turn and steers are not this interrupt's to settle or drop.
+    const aborted = this.session;
+    this.abortingSession = aborted;
     try {
-      // Held across the abort: a clear can replace `this.session` while it is awaited, and the
-      // replacement's steers are not this interrupt's to drop.
-      const aborted = this.session;
       if (!aborted.idle) {
         await aborted.abort();
         // Abort ends the run but Pi KEEPS its queued steers and follow-ups and drains them at
@@ -511,13 +541,14 @@ class PiSdkSession implements SdkSessionHandle {
         // would still land later with no attribution.
         aborted.clearQueue();
       }
-      this.completeTurn(true);
+      // A clear that replaced the session already settled the aborted one's lifecycles.
+      if (this.session === aborted) this.completeTurn(true);
     } finally {
-      this.aborting = false;
+      this.abortingSession = null;
       // `abort()` threw after Pi had settled: no later event will complete the turn.
       if (this.settledDuringAbort) {
         this.settledDuringAbort = false;
-        this.completeTurn(true);
+        if (this.session === aborted) this.completeTurn(true);
       }
       this.ui.resume();
     }
@@ -704,7 +735,7 @@ class PiSdkSession implements SdkSessionHandle {
         // Pi emits this BEFORE `abort()` resolves, while it still holds the queued steers. An
         // interrupt completes the turn itself once it has cleared them, so the steers are not
         // reported undelivered while Pi could still deliver them.
-        if (this.aborting) this.settledDuringAbort = true;
+        if (this.abortingSession === this.session) this.settledDuringAbort = true;
         else this.completeTurn(false);
         return;
       case "thinking_level_changed":

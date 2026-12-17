@@ -260,7 +260,7 @@ test("a later Enter refusal does not erase an earlier possible submission", asyn
   const { deps } = harness(99, exec => async (bin, args, options) => {
     if (/send-keys .* -- Enter$/.test(args.join(" "))) {
       entersSent++;
-      if (entersSent === 2) return { ...stubRun({ code: 1, stderr: "later Enter refused" }), outcomeUnknown: false };
+      if (entersSent === 2) return { ...stubRun({ code: 1, stdout: "", stderr: "later Enter refused" }), outcomeUnknown: false };
     }
     return exec(bin, args, options);
   });

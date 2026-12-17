@@ -7,7 +7,7 @@ import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { InjectResult } from "../src/server/actions.ts";
 import type { BoundPane } from "../src/server/terminal/registry.ts";
 import type { PasteResult } from "../src/server/terminal/types.ts";
-import type { PaneDialog, SessionState, TranscriptMessage } from "../src/shared/types.ts";
+import type { PaneDialog, Session, SessionState, TranscriptMessage } from "../src/shared/types.ts";
 import type { TranscriptMessages } from "../src/server/harness/types.ts";
 import type { SessionMessages } from "../src/server/harness/index.ts";
 import type { AnnouncementJob } from "../src/server/voice/speech.ts";

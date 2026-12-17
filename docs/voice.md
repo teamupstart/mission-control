@@ -497,8 +497,8 @@ key-up header, and logs `event=hold-ended reason=directive-change`. The daemon r
 the words in a **Not sent** row, in any listening mode. That includes the mode moving off Push-to-talk
 while the shell still reports the same key down, such as a call ending during a call auto-mute hold: the
 new directive carries no press, but the daemon records the old revision against the press still down
-(`changed=mode:listening`). The listener keeps at most eight ended holds decoding, whatever ended them: a
-ninth evicts the oldest, reported as not sent, or as unconfirmed when its upload was already in flight. When the new revision still captures, such
+(`changed=mode:listening`). The listener keeps at most eight ended holds decoding, whatever ended them, a
+key-up included: a ninth evicts the oldest, reported as not sent, or as unconfirmed when its upload was already in flight. When the new revision still captures, such
 as after an input change, the listener opens the microphone again under it, so the rest of the
 hold is heard and delivered at key-up as usual.
 
@@ -506,13 +506,36 @@ A released hold the daemon can no longer deliver, because its release was withdr
 transcript posted (a spoken name passing to another agent, an input change, a lapsed shell lease),
 keeps its words too, direct or daemon-directed and in any listening mode. The daemon logs
 `push-to-talk released hold withdrawn`, keeps listing the revision in `x-voice-draining-revisions` so
-the listener finishes decoding and posts it, for as long as such a post could arrive (the hold limit
+the listener finishes decoding and posts it, and keeps sending its key-up in `x-voice-release-revision`
+and `x-voice-release-host-ms` when the listener polls for it, so a release withdrawn before that poll
+still ends its capture at key-up and none of the audio after it reaches the words, for as long as such a post could arrive (the hold limit
 plus the dictation wait), then refuses the post into a **Not sent** row: “Not sent:
-voice capture changed before this message could be delivered. Say it again.” A mute or turning Voice
+voice capture changed before this message could be delivered. Say “send that to” and a name to
+resend it.” The same key-up reaches the
+listener for a daemon-directed revision an input change replaced while the key was down, when the key
+comes up before the listener polls again: that poll carries the key-up for the replaced revision too.
+When the shell's key-up report reaches the daemon only after the listener ended that capture, its post
+gets the same release headers and is clipped and retried before any words are kept. Its words are
+kept only once a shell report covers the capture's end (`keyStateFor` in
+`src/server/voice/state.ts`). A post that ended after the latest shell report, while the key still
+reads down, waits for the next report, for as long as the shell's lease
+(`VOICE_SHELL_REPORT_LAPSE_MS`). Its withdrawal record stays until the post is decided, even past the
+record's own retention window, so expiring mid-wait cannot let the words through unconfirmed:
+- A key-up, however late, clips it as above. Sending the listener back to clip restarts the record's
+  retention window, so the clipped retry still finds the key-up and still counts as push-to-talk.
+- The heartbeat still saying the key is down means the capture ended before key-up, so its words are
+  kept whole.
+- If no report arrives in that time, nothing says when the key came up. The notice reads “Not sent:
+  Mission Control could not confirm when the talk key came up. Say it again.” and keeps no words,
+  since some of them could have been spoken after it.
+
+A mute or turning Voice
 off is a request to stop listening: those still discard a released hold that has not posted, including
 one already withdrawn and still decoding, which leaves the draining list at once. Every withdrawal the
 daemon recorded goes with them, for holds still held as well as released ones, so a post that arrives
-after an unmute is an ordinary refusal that keeps no words. While muted or off,
+after an unmute is an ordinary refusal that keeps no words. The daemon also remembers when listening
+last stopped: any speech that began by then keeps no words when its post arrives after listening
+resumed, a direct hold with its key-up header included, so it is neither delivered nor kept. While muted or off,
 every directive carries `x-voice-stop-listening: 1`, so the listener discards a released direct hold not
 in `x-voice-draining-revisions` too, and a hold still open is discarded instead of being ended and
 posted; the daemon keeps no words from a post that arrives anyway.
@@ -2586,6 +2609,7 @@ adds "More is in your inbox." after the budget check, the way it adds the call s
 line. With the preview off every line is unchanged.
 
 **Settings.** **Settings > Voice > Spoken replies > Inbox replies** holds three settings, above the **Muted replies** list.
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length** independent of **Written detail**.
 `mission_settings` can find and read them, and only the dashboard changes them, because they
 decide what operator reply text is stored and for how long.
 
@@ -4737,9 +4761,13 @@ Every hold that ends without a message now says so in Recently heard, with the r
 - **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, capture
   length, mode, microphone permission or speech-model change, or a spoken name passing to another
   agent) or a reply held the speaker. The indicator switches to **Not listening** with “Voice capture
-  changed during this hold. Release, then say it again.” while the key is down. Words the listener
+  changed during this hold. Release, then press and hold again.” while the key is down: after release a
+  dedicated hold waits for the key, so the next attempt starts with a new press. Words the listener
   already heard are kept: the Recently heard row and its notice show them under “Not sent: voice
-  capture changed during this hold. Say it again.”, and “send that to Luna” sends them. There are
+  capture changed during this hold. Say “send that to” and a name to resend it.”, and “send that to
+  Luna” sends them. When a spoken reply took the speaker it reads “Not sent: a spoken reply started
+  during this hold. Say “send that to” and a name to resend it.” A hold that kept nothing still ends
+  “Say it again.” (`VOICE_HOLD_KEPT_TEXT` and `VOICE_HOLD_BLOCK_TEXT` in `src/shared/voice.ts`). There are
   two exceptions. Losing microphone permission: the listener stops processing audio at once,
   discards the hold, including a released one still being transcribed, and exits. The hold's row
   says the microphone was not available, without words. And a mute or Voice turned off, which is
@@ -4765,7 +4793,10 @@ Every hold that ends without a message now says so in Recently heard, with the r
   that comes back under its own owner ends that absence, so a later absence is timed afresh. A new
   name that sounds like a bound one (Steven beside Steve) is a rebound too when it reaches a different
   agent: the router prefers an exact name, so it could take an address that reached the bound agent by
-  sound. Steve's own task renamed Steven keeps the hold, since both spellings reach that one agent. None of this applies in a
+  sound. Steve's own task renamed Steven keeps the hold, since both spellings reach that one agent. So
+  is an exact name leaving while a name that sounds like it stays (Steve's task removed while Steven
+  runs): "Steve, ..." would now reach Steven by sound, so the hold is withdrawn and the words wait in
+  Recently heard for a resend. None of this applies in a
   connected Push-to-talk conversation: its holds go to the conversation, which binds a spoken switch to
   the roster at onset and says “I couldn’t switch.” when the call sign moved. Before
   this, any roster change withdrew a hold's grant, and the listener discarded the words already
@@ -4786,7 +4817,8 @@ Every hold that ends without a message now says so in Recently heard, with the r
 - **No dictation field could be confirmed.** A direct hold the daemon refuses because the dashboard
   could not confirm where to type it (two windows each report a focused field, or a window does not
   answer the focus probe within 3 seconds) keeps its words in a row that reads “Not sent: Mission
-  Control could not confirm which field to type this into. Say it again.” A poster other than the
+  Control could not confirm which field to type this into. Say “send that to” and a name to
+  resend it.” A poster other than the
   native listener may retry the same utterance and gets the `x-voice-focus-unconfirmed` header alone.
 
 Dictation into a focused dashboard field is typed into that field and is not a Recently heard row.
@@ -4811,7 +4843,7 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   wait has expired, or by an older daemon) needs the speaker, so the microphone closes: a hold that
   heard speech ends there and posts its words (`event=hold-ended reason=speech-to-play`), and the
   daemon keeps them in a **Not sent** row that reads “Not sent: a spoken reply started during this
-  hold. Say it again.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
+  hold. Say “send that to” and a name to resend it.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
   it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
@@ -4823,7 +4855,9 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   treated as heard while speaking, even when clock skew dates its first frame a moment before the end.
 - **What cannot be sent says why.** A hold the listener discards, or a push-to-talk message the
   daemon declines (including one heard while a reply played), shows a **Not sent** notice and a Recently heard row with the rule `not-sent`
-  (“not sent”) and the reason. A declined message keeps its words. A released hold keeps decoding
+  (“not sent”) and the reason. A declined message keeps its words, so a refusal the daemon decides
+  ends “Say “send that to” and a name to resend it.” (`refusedHoldDetail` in
+  `src/server/voice/routes.ts`); a hold that kept nothing ends “Say it again.” A released hold keeps decoding
   and posting through a grant change or a reply, because its audio is already captured. A hold
   past the hold limit gets the capture-limit notice, as Always-on speech past the capture limit
   does.

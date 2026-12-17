@@ -475,14 +475,43 @@ export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPoli
 export const VOICE_HOLD_BLOCKS = ["grant", "speaker", "listener", "microphone"] as const;
 export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
 
+/** How to send words Recently heard kept from a hold that was not sent: the spoken resend command. */
+export const VOICE_RESEND_INSTRUCTION = "Say “send that to” and a name to resend it.";
+
+/** How to try again when nothing of a hold was kept. */
+export const VOICE_SAY_IT_AGAIN = "Say it again.";
+
 /**
- * What the indicator says during such a hold (`now`), and what Recently heard says after it
- * (`notSent`). Both end in the same instruction, so the notice repeats what the indicator said.
+ * Why a hold a change ended was not sent, one sentence per cause: `speaker` a spoken reply taking the
+ * speaker while the key was down, `grant` any other change while it was down, and `released` a change
+ * after key-up, before the words could be delivered. Each notice is its stem and one instruction, so
+ * the same event reads the same way whether or not its words were kept.
+ */
+export const VOICE_HOLD_NOT_SENT_STEM = {
+  grant: "Not sent: voice capture changed during this hold.",
+  speaker: "Not sent: a spoken reply started during this hold.",
+  released: "Not sent: voice capture changed before this message could be delivered.",
+} as const;
+
+/**
+ * What Recently heard says for such a hold when the listener posted the words it had heard: they are
+ * kept, so the notice points to the resend command, not to saying them again.
+ */
+export const VOICE_HOLD_KEPT_TEXT = {
+  grant: `${VOICE_HOLD_NOT_SENT_STEM.grant} ${VOICE_RESEND_INSTRUCTION}`,
+  speaker: `${VOICE_HOLD_NOT_SENT_STEM.speaker} ${VOICE_RESEND_INSTRUCTION}`,
+  released: `${VOICE_HOLD_NOT_SENT_STEM.released} ${VOICE_RESEND_INSTRUCTION}`,
+} as const;
+
+/**
+ * What the indicator says during such a hold (`now`), and what Recently heard says after it when
+ * nothing of the hold was kept (`notSent`). The indicator says how to try again: a dedicated hold waits
+ * for the key after release, so it says to press and hold again.
  */
 export const VOICE_HOLD_BLOCK_TEXT: Record<VoiceHoldBlock, { now: string; notSent: string }> = {
   grant: {
-    now: "Voice capture changed during this hold. Release, then say it again.",
-    notSent: "Not sent: voice capture changed during this hold. Say it again.",
+    now: "Voice capture changed during this hold. Release, then press and hold again.",
+    notSent: `${VOICE_HOLD_NOT_SENT_STEM.grant} ${VOICE_SAY_IT_AGAIN}`,
   },
   speaker: {
     now: "Waiting for the spoken reply to stop.",

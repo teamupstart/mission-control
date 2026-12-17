@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { launchEffortLevels } from "@shared/harness-capabilities.ts";
+import { launchEffortLevels, normalizeHarnessModelSelection } from "@shared/harness-capabilities.ts";
 import { splitAgyModelId } from "@shared/model.ts";
 import type { LlmRunOptions } from "@shared/llm.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
@@ -497,9 +497,11 @@ export async function runAgyOneShot(
         ? asRecord(session.models)!.currentModelId as string
         : "";
       const available = offeredModels(session);
-      const normalized = opts.model ? splitAgyModelId(opts.model) : null;
-      const requestedModel = normalized && available.has(normalized.baseId)
-        ? normalized.baseId
+      const normalized = opts.model
+        ? normalizeHarnessModelSelection("gemini", opts.model, opts.effort ?? null)
+        : { model: null, effort: opts.effort ?? null };
+      const requestedModel = normalized.model && available.has(normalized.model)
+        ? normalized.model
         : opts.model && available.has(opts.model)
           ? opts.model
           : null;
@@ -513,11 +515,12 @@ export async function runAgyOneShot(
         }
         modelId = requestedModel;
       }
+      const effectiveEffort = requestedModel ? normalized.effort : opts.effort ?? null;
       const level = thoughtLevel(
         latestConfigOptions,
         modelId,
         requestedModel !== null,
-        opts.effort ? opts : normalized?.effort ? { ...opts, effort: normalized.effort } : opts,
+        effectiveEffort ? { ...opts, effort: effectiveEffort } : opts,
       );
       if (level) {
         await step("session/set_config_option", { sessionId, configId: "thought_level", value: level }, "session/set_config_option");

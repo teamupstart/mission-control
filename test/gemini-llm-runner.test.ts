@@ -348,9 +348,15 @@ test("a model and effort agy offers are set; a Gemini CLI model id runs on agy's
     rmSync(join(RECORD_DIR, "fake-agy-state.json"), { force: true });
   }
 
-  // Switching from Neon (offers xhigh) to Carbon (no xhigh) leaves out the unsupported xhigh write.
+  // Switching from Neon (offers xhigh) to Carbon (no xhigh) leaves out the unsupported xhigh write,
+  // whether xhigh arrived as an explicit option or via a legacy suffixed model id.
   clearRecording();
   await runner.run("pick", { model: "gemini-4-carbon", effort: "xhigh", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-carbon"]);
+  assert.deepEqual(acpRequests("session/set_config_option"), []);
+
+  clearRecording();
+  await runner.run("pick", { model: "gemini-4-carbon-xhigh", timeoutMs: 30_000 });
   assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-carbon"]);
   assert.deepEqual(acpRequests("session/set_config_option"), []);
 

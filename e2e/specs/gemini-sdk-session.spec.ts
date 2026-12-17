@@ -1096,7 +1096,7 @@ test("without an effort override the header and next prompt use the destination 
   await page.getByRole("menu", { name: "Session model" }).getByRole("menuitemradio")
     .filter({ hasText: "Gemini 4 Carbon" }).first().click();
   await expect(model).toHaveAccessibleName(/carbon/i);
-  // The header must reflect the switch before any new response can update it.
+  // agy's config_option_update reports the destination model's default before the next prompt.
   await expect(effort).toHaveAccessibleName(/effort: medium\./);
   const composer = detail.getByPlaceholder(/^Reply to this session/);
   await composer.fill("AGY_EFFORT after switch");
@@ -1105,6 +1105,31 @@ test("without an effort override the header and next prompt use the destination 
   await expect(effort).toHaveAccessibleName(/effort: medium\./);
   expect(acp(daemon, "session/set_config_option").filter(p => p.configId === "thought_level")).toEqual([]);
   await shoot(page, "model-default-effort");
+});
+
+test("a silent agy model switch clears the stale effort from the header before the next prompt", async ({ dashboard: page, daemon }) => {
+  // Without a post-selection config_option_update, a base model id carries no effort suffix, so
+  // the header must clear the previous model's reported effort (`low`) to `unknown` instead of
+  // keeping a stale level while the next prompt runs at the destination model's own default.
+  writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ silentModelReset: true }));
+  const { task } = await enableAndDispatch(page, daemon, "AGY_EFFORT first");
+  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+  const detail = page.locator(".console-detail");
+  const effort = detail.getByRole("button", { name: /^Reasoning effort:/ });
+  const model = detail.getByRole("button", { name: /^Model:/ });
+  await expect(detail.getByText(/agy effort: low on gemini-4-neon/).first()).toBeVisible();
+  await expect(effort).toHaveAccessibleName(/effort: low\./);
+
+  await model.click();
+  await page.getByRole("menu", { name: "Session model" }).getByRole("menuitemradio")
+    .filter({ hasText: "Gemini 4 Carbon" }).first().click();
+  await expect(model).toHaveAccessibleName(/carbon/i);
+  await expect(effort).toHaveAccessibleName(/effort: unknown\./);
+  const composer = detail.getByPlaceholder(/^Reply to this session/);
+  await composer.fill("AGY_EFFORT after silent switch");
+  await composer.press("Enter");
+  await expect(detail.getByText("agy effort: medium on gemini-4-carbon", { exact: true }).first()).toBeVisible();
+  expect(acp(daemon, "session/set_config_option").filter(p => p.configId === "thought_level")).toEqual([]);
 });
 
 test("a rejected agy model restoration explains how to recover before the next prompt", async ({ dashboard: page, daemon }) => {

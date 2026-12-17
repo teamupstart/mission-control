@@ -116,6 +116,21 @@ test("an undiscovered child agent cannot claim its parent's card, by pid or by c
   assert.equal(idOf(registry, 571), "parent-conversation");
 });
 
+test("when the walk finds no agent, the reported pid itself binds a same-agent root and nothing else", () => {
+  // An in-process caller (the Pi extension) whose title the detector does not classify, and a
+  // pid the table cannot read at all: neither yields an origin, so the direct comparison runs.
+  for (const rows of [{ 581: [1, "node /opt/tool"] } as Record<number, [number, string]>, {}]) {
+    table(rows);
+    const registry = new Registry();
+    registry.applyDiscovery([paneless(581, "pi"), paneless(582)]);
+    assert.equal(registry.findSessionByEnv({ agentPid: 581 }, null, null, null, { agent: "pi" })?.pid, 581);
+    assert.equal(registry.findSessionByEnv({ agentPid: 581 }, null, null, null, { agent: "claude" }), undefined, "another agent's root does not bind");
+    assert.equal(registry.findSessionByEnv({ agentPid: 581 }, null, null)?.pid, 581, "no agent named: the pid alone decides");
+    registry.applyHook(hook(581, "pi-conversation", "pi"));
+    assert.equal(idOf(registry, 581), "pi-conversation");
+  }
+});
+
 test("the origin is the nearest agent process; shells and non-agents are stepped over", () => {
   table({ 10: [11, "sh -c hook"], 11: [12, "-zsh"], 12: [13, "claude"], 13: [1, "claude"] });
   assert.deepEqual(originatingAgent(10), { pid: 12, agent: "claude" });

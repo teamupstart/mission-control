@@ -229,6 +229,7 @@ interface PickupCandidate {
 interface TerminalDrainBoundary {
   sessionId: string;
   turnId?: string;
+  retryAuthorized?: boolean;
   writeBoundaryAt: number;
   activityObservedAt: number | null;
 }
@@ -908,7 +909,10 @@ export class PendingTurnManager {
     if (!row || row.noteKey !== key) return null;
     const retried = retryPendingTurn(id, revision, this.deps.now());
     if (retried) {
-      this.removeTerminalDrainBoundaries(key, boundary => boundary.sessionId === sessionId && boundary.turnId === id);
+      // Retry authorizes another idle delivery, not a claim that the earlier turn finished.
+      for (const boundary of this.terminalDrainBoundaries.get(key) ?? []) {
+        if (boundary.sessionId === sessionId && boundary.turnId === id) boundary.retryAuthorized = true;
+      }
       this.registry.refreshPendingTurns(key);
       this.scheduleDrain(key);
     }
@@ -924,7 +928,7 @@ export class PendingTurnManager {
     if (!row || row.noteKey !== key) return false;
     const resolved = resolveUncertainPendingTurn(id, revision, this.deps.now());
     if (resolved) {
-      this.removeTerminalDrainBoundaries(key, boundary => boundary.sessionId === sessionId && boundary.turnId === id);
+      // Mark sent prevents replay but is not evidence that the submitted turn completed.
       if (row.spokenWords !== undefined) this.registry.confirmSpokenDelivery(row.id, "marked-sent");
       this.registry.refreshPendingTurns(key);
       this.scheduleDrain(key);
@@ -1174,11 +1178,16 @@ export class PendingTurnManager {
    * refuse the timer at exactly the moment it is needed, and an embedded session, whose
    * driver events are the only thing that ever pokes its card, would never ask again.
    */
+  private terminalRetryAuthorized(session: Session, boundary: TerminalDrainBoundary): boolean {
+    return boundary.retryAuthorized === true && boundary.sessionId === session.id &&
+      session.pendingTurns.some(turn => turn.id === boundary.turnId && (turn.state === "queued" || turn.state === "sending"));
+  }
+
   private canDrain(session: Session, ownTurnId?: string): boolean {
     return (
       !this.stopped &&
       !Array.from(this.terminalDrainBoundaries.get(noteKeyFor(session)) ?? [])
-        .some(boundary => !ownTurnId || boundary.turnId !== ownTurnId) &&
+        .some(boundary => !this.terminalRetryAuthorized(session, boundary) && (!ownTurnId || boundary.turnId !== ownTurnId)) &&
       session.stateConfirmed &&
       session.state === "idle" &&
       // `activePaneDialog`, not the raw field, because that helper is where this codebase
@@ -1224,6 +1233,7 @@ export class PendingTurnManager {
     // whose submissions all have pickup evidence can steer or interrupt beforehand.
     const key = noteKeyFor(session);
     for (const boundary of this.terminalDrainBoundaries.get(key) ?? []) {
+      if (session.state === "idle" && this.terminalRetryAuthorized(session, boundary)) continue;
       if (session.state !== "working" || boundary.sessionId !== session.id || boundary.activityObservedAt === null) return false;
     }
     return !this.stopped && !this.interruptHolds.has(session.id) && session.stateConfirmed &&

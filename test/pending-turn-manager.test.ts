@@ -301,7 +301,7 @@ for (const outcome of ["pickup timeout", "unknown paste"] as const) test(`timed 
   assert.equal(f.injected.length, 1);
 });
 
-for (const action of ["retry", "resolve"] as const) test(`explicit ${action} settles only its uncertain terminal attempt's hold`, async t => {
+for (const action of ["retry", "resolve"] as const) test(`explicit ${action} preserves drain ownership of the earlier uncertain terminal attempt`, async t => {
   await enableTerminalDrainHolds(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = terminalFixture(`uncertain-hold-${action}`, async () => ({
@@ -319,8 +319,18 @@ for (const action of ["retry", "resolve"] as const) test(`explicit ${action} set
   assert.ok(f.manager[action](f.id, row.id, row.revision));
   assert.equal(f.manager.hasInFlightTerminalWork(), true, "the unrelated submission still holds drain");
   releaseOther();
-  assert.equal(f.manager.hasInFlightTerminalWork(), false, "the settled attempt no longer owns a hold");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "operator resolution is not completion evidence");
   assert.equal(listPendingTurns(f.key)[0]?.state, action === "retry" ? "queued" : undefined);
+  if (action === "retry") {
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(f.injected.length, 2, "the explicit retry is not blocked by its earlier hold");
+    assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "both possible submissions remain owned");
+  }
+  userPromptHook(f.registry, `uncertain-hold-${action}`);
+  stopHook(f.registry, `uncertain-hold-${action}`);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "only observed completion releases the original turn");
 });
 
 async function directTimedTerminal(t: TestContext, name: string) {

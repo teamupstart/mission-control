@@ -54,7 +54,7 @@ const mcpServer = (list) => ({
 });
 function mcpServers() {
   if (!mcp || mode === "mcp-never") return [];
-  if (mode === "mcp-failed") return [mcpServer({ status: "failed" })];
+  if (mode === "mcp-failed" || existsSync("fail-mcp")) return [mcpServer({ status: "failed" })];
   if (mode === "mcp-connecting-forever") return [mcpServer({ status: "connecting" })];
   if (mode === "mcp-shadow") return [mcpServer({ source: "user" })];
   mcp.polls++;

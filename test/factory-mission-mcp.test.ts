@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, copyFile, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -141,6 +141,16 @@ test("registers the scoped server, waits for Droid to list its tools, and attrib
   assert.deepEqual((await approvedCall(env, resumed)).isError ?? false, false);
   assert.equal(env.requests.at(-1)?.caller, "credential-two");
   assert.equal(env.requests.length, 2);
+});
+
+test("a resume whose tools are refused sends no turn and keeps the conversation's home", async (t) => {
+  const env = await fixture(t, "mcp");
+  const first = await env.launch();
+  await first.handle.stop();
+  await writeFile(join(env.cwd, "fail-mcp"), "");
+  await assert.rejects(env.launch({ resume: first.id }), /refused or lost/);
+  assert.equal((await env.calls()).some((call) => call.method === "droid.add_user_message"), false);
+  await stat(join(env.stateDir, `factory-droid-${first.id}`));
 });
 
 test("a call without a readable session credential is refused before it reaches the daemon", async (t) => {

@@ -11,6 +11,14 @@ const diagnostics = {
   "turn-timeout": "The Factory turn timed out without a confirmed result. The session was stopped without replaying work.",
 } as const;
 
+/** The built bundle's own handshake could not vouch for the tools. A restore may retry when the cause is transient. */
+export class FactoryMissionToolsError extends Error {
+  constructor(message: string, readonly retryable: boolean) {
+    super(message);
+    this.name = "FactoryMissionToolsError";
+  }
+}
+
 export class FactoryDiagnostic extends Error {
   constructor(readonly code: keyof typeof diagnostics) {
     super(diagnostics[code]);

@@ -3,6 +3,7 @@ import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
 import { factoryDispatchEnabled } from "../harness/factory.ts";
 import { dispatchHarnessUnavailable } from "../harness/dispatch-availability.ts";
 import { ResumeDeferred } from "../harness/restore-deferred.ts";
+import { FactoryDiagnostic, FactoryMissionToolsError } from "../factory-droid/diagnostics.ts";
 import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
@@ -2255,7 +2256,10 @@ export class SdkSupervisor {
         });
       } catch (error) {
         restoreFixed();
-        throw error;
+        // A slow or unreachable tool server says nothing about the saved conversation: retry the restore.
+        const transient = (error instanceof FactoryDiagnostic && error.code === "mission-tools-delayed")
+          || (error instanceof FactoryMissionToolsError && error.retryable);
+        throw scopedMcp && transient ? new ResumeDeferred(error.message) : error;
       }
       launched = handle;
       // A signal can arrive while a provider handshake is in flight. The handle is now ours,

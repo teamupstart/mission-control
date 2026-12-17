@@ -11,7 +11,7 @@ import { FactoryStartupError, factoryConnection } from "./startup.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { EventStream } from "../sdk/event-stream.ts";
 import type { LaunchedSdkSession, SdkLaunchOptions, SdkSpec, SdkTurn, SdkUsage, SessionRequestAnswer } from "../harness/types.ts";
-import { FactoryDiagnostic } from "./diagnostics.ts";
+import { FactoryDiagnostic, FactoryMissionToolsError } from "./diagnostics.ts";
 import { FactoryEvidence } from "./evidence.ts";
 import { FactoryInbox, type FactoryMissionTools } from "./inbox.ts";
 import { openFactoryTranscript } from "./transcript.ts";
@@ -64,7 +64,7 @@ async function missionLaunch(opts: SdkLaunchOptions, apiKey: string, config: Fac
   }
   const tools = [...new Set(calls.map((call) => call.split(":")[0]!))];
   const checked = await (config.verifyMissionTools ?? mission.verifyMissionMcpTools)(tools as MissionMcpTool[], descriptor);
-  if (!checked.ok) throw new Error(checked.reason);
+  if (!checked.ok) throw new FactoryMissionToolsError(checked.reason, checked.cause !== "missing-tools");
   return {
     registration: {
       server: {

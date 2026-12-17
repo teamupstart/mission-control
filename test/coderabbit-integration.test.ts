@@ -701,3 +701,42 @@ test("a session read never follows a link: the stream is opened once, without fo
   }
  }
 });
+
+test("a session's findings pages are served from the bytes that were checked, not from a second read of the file", async () => {
+ const { openSync, writeSync, closeSync, constants } = await import("node:fs");
+ const db = openDb();
+ const root = join(home, "bodies-checked");
+ const verified = JSON.stringify({ type: "finding", comment: "Synthetic verified one" }) + "\n";
+ const second = JSON.stringify({ type: "finding", comment: "Synthetic verified two" }) + "\n";
+ const hidden = JSON.stringify({ type: "unverified_finding", comment: "Synthetic hidden comment" }) + "\n";
+ // The same length as the verified range, so a write cannot be told apart by the byte count.
+ const tamper = "X".repeat(Buffer.byteLength(verified) - 1) + "\n";
+ // A service that rewrites the retained file in place at the one point between the check and the first page.
+ let tamperPath = "";
+ class Hostile extends WorkflowCommandArtifactService {
+  protected override afterSessionBodyChecked(): void {
+   if (!tamperPath) return;
+   const fd = openSync(tamperPath, constants.O_WRONLY);
+   writeSync(fd, tamper, 0);
+   closeSync(fd);
+  }
+ }
+ const service = new Hostile(db, root);
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES ('attempt-checked', 'sub-checked', 'n', 1, 'completed', 'fp', 1, 1, '{}', 'coderabbit')`).run();
+ const ids = { runId: "run-checked", submissionId: "sub-checked", attemptId: "attempt-checked" };
+ service.beginCapture({ ...ids, semanticBytes: 4 * 1024 * 1024 }).finalize(true);
+ const findings = service.publishFindings(ids, Buffer.from(verified + second + hidden), true);
+ const key = (db.prepare("SELECT storage_key FROM workflow_command_artifacts WHERE id = ?").get(findings.id) as { storage_key: string }).storage_key;
+ const read = (cursor: string | null = null) => service.read({ ...ids, artifactId: findings.id, cursor }, "session");
+
+ // Before any tampering the session sees the two verified rows and not the hidden one.
+ assert.equal(read().text, verified + second);
+ // With the file rewritten in place between the check and the page, the page is still the CHECKED bytes.
+ tamperPath = join(root, "retained", key);
+ const served = read();
+ assert.equal(served.text, verified + second, "the tampered bytes are never served");
+ assert.doesNotMatch(served.text, /XXXX/);
+ // The operator's read is a plain read of the retained file and is not the subject of the invariant.
+ assert.match(service.read({ ...ids, artifactId: findings.id }, "operator").text, /XXXX/);
+});

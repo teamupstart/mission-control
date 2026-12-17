@@ -607,6 +607,15 @@ for (const { name, script, warning, chip, shotName } of [
   await expect(dashboard.getByRole("link", { name: "Settings > Setup" })).toHaveCount(0);
   const card = main.locator(".wf-run-check").filter({ hasText: "Command · coderabbit" });
   await expect(card.locator(".workflow-chip").first()).toHaveText(chip);
+  // The detail agrees with the exit code recorded for the attempt and shown beside it: the CLI exited non-zero
+  // and the verified findings, not that code, decided the pass.
+  await expect(main.getByText("exit " + output.exitCode, { exact: true }).first()).toBeVisible();
+  const detailSentence = card.locator(".wf-run-check-sentence");
+  await expect(detailSentence).toContainText("exited with code " + output.exitCode);
+  await expect(detailSentence).toContainText("verified findings, not the exit code, decided this result");
+  await expect(detailSentence).not.toContainText("exited zero");
+  await detailSentence.scrollIntoViewIfNeeded();
+  await shotUnverified(dashboard, shotName + "-exit-code");
   await expect(card.getByRole("status").filter({ hasText: warning })).toBeVisible();
   const group = card.getByRole("group", { name: "Unverified CodeRabbit findings" });
   await expect(group).toContainText("unverified, may be wrong");

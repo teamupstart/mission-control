@@ -578,6 +578,13 @@ export class WorkflowCommandArtifactService {
     return attempt?.check_run_slot === "coderabbit";
   }
 
+  /**
+   * Runs once a session's view of a retained body has been checked and before any byte is served. Does
+   * nothing; it exists so a test can change the open file at exactly that point and prove that what is
+   * served is what was checked.
+   */
+  protected afterSessionBodyChecked(): void {}
+
   read(input: {
     runId: string; attemptId: string; artifactId: string;
     cursor?: string | null; limit?: number;
@@ -611,14 +618,21 @@ export class WorkflowCommandArtifactService {
       // it is not served at all, and the findings stream ends where the unverified rows begin. The
       // operator's dashboard route reads everything. Messages say only that the output is the operator's.
       let end = row.retained_bytes;
-      let projectedBody: Buffer | null = null;
+      let servedBody: Buffer | null = null;
       if (audience === "session") {
         if (row.kind === "stdout" && this.mayCarryUnverified(row, wholeBody)) {
           throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
         }
         // The CodeRabbit findings stream is cut at its first row that is not a verified finding (a body of
         // verified rows only is returned whole). Other findings (Local Inspector's) are not CodeRabbit's.
-        if (row.kind === "findings" && this.isCodeRabbitStream(row)) end = codeRabbitVerifiedFindingsEnd(wholeBody());
+        // The pages are served from THIS buffer, the one the cut was computed on: re-reading the file for them
+        // would let a write to the open file between the check and the page put unchecked bytes inside the
+        // range that was verified.
+        if (row.kind === "findings" && this.isCodeRabbitStream(row)) {
+          const checked = wholeBody();
+          end = codeRabbitVerifiedFindingsEnd(checked);
+          servedBody = checked;
+        }
         // CodeRabbit's stderr is the vendor's own prose, which nothing here can vouch for: operator-only.
         if (row.kind === "stderr" && this.isCodeRabbitStream(row)) {
           throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
@@ -628,10 +642,11 @@ export class WorkflowCommandArtifactService {
         // projected text (the cursor counts projected bytes). The operator's retained copy is untouched.
         if (row.kind === "stdout" && this.isCodeRabbitStream(row)) {
           const projected = codeRabbitSessionOutput(wholeBody().toString("utf8"));
-          projectedBody = Buffer.from(projected ? projected + "\n" : "");
-          end = projectedBody.length;
+          servedBody = Buffer.from(projected ? projected + "\n" : "");
+          end = servedBody.length;
         }
       }
+      this.afterSessionBodyChecked();
       const cursor = decodeCursor(input.cursor);
       if (!cursor) throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is invalid", 400);
       if (input.cursor && (cursor.id !== row.id || cursor.sha256 !== row.sha256)) {
@@ -647,8 +662,8 @@ export class WorkflowCommandArtifactService {
       ));
       let available: Buffer;
       let bytes: number;
-      if (projectedBody) {
-        available = projectedBody.subarray(position, position + Math.min(limit, end - position));
+      if (servedBody) {
+        available = servedBody.subarray(position, position + Math.min(limit, end - position));
         bytes = available.length;
       } else {
         const data = Buffer.alloc(Math.min(limit, end - position));

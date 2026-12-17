@@ -68,6 +68,8 @@ export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as
  */
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
+
 /**
  * The one owner of the Automatic worktree cleanup preview's id: the background sweep over
  * finished task checkouts, idle pool leases, check residue and leftovers, its holding area, its
@@ -250,6 +252,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can enable Live workflow handoffs to winning sessions.",
     keywords: ["dispatch", "ensemble", "workflow", "winner", "foreman"],
+  },
+  {
+    id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,
+    label: "Failed task history in Sitrep",
+    description: "Find and delete failed tasks without a session from Recent outcomes.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["sitrep", "failed tasks", "history", "cleanup"],
   },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,

@@ -79,9 +79,11 @@ test("binds one owned native Droid, acknowledges before completion, interrupts a
   });
   assert.equal((await next("state")).state, "idle");
   assert.ok(bound.transcriptPath);
-  assert.deepEqual(factoryMessages.initial(bound.transcriptPath).messages.map(({ role, text }) => [role, text]), [
+  const messages = factoryMessages.initial(bound.transcriptPath).messages;
+  assert.deepEqual(messages.map(({ role, text }) => [role, text]), [
     ["user", "hold"], ["assistant", "reply partial"], ["user", "again"], ["assistant", "reply again"],
   ]);
+  assert.equal(messages[1]?.tools[0]?.activity?.state, "unconfirmed");
   assert.equal(await handle.send({ text: "error" }), "started");
   assert.equal((await next("state")).state, "working");
   assert.equal((await next("turn_done")).usage, null);
@@ -106,12 +108,27 @@ test("binds the selected model and verifies the saved model and effort before re
   assert.equal(first.bound.modelId, selection.model);
   const resume = first.bound.agentSessionId;
   await first.handle.stop();
-  await assert.rejects(launch({ ...selection, resume, effort: "low" }), { code: "startup" });
-  await assert.rejects(launch({ model: "other", prompt: "never" }), { code: "startup" });
+  await assert.rejects(launch({ ...selection, resume, effort: "low" }), /did not confirm the requested Factory model settings/);
+  await assert.rejects(launch({ model: "other", prompt: "never" }), /selected Factory model is unavailable/);
   const restored = await launch({ ...selection, resume });
   assert.equal(restored.bound.modelId, selection.model);
   await restored.handle.stop();
   assert.equal((await calls()).some((call) => call.method === "droid.add_user_message"), false);
+});
+
+test("failed startup-home removal has a safe diagnostic and does not mask startup refusal", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root bypasses directory mode");
+  const { config, launch, owned } = await fixture(t, "cleanup-denied");
+  const warning = t.mock.method(console, "warn", () => {});
+  try {
+    await assert.rejects(launch(), { code: "startup" });
+    assert.equal(owned.size, 0);
+    const diagnostics = warning.mock.calls.map((call) => String(call.arguments[0])).join("\n");
+    assert.match(diagnostics, /could not remove failed startup home.*factory-droid-/i);
+    assert.doesNotMatch(diagnostics, /synthetic-droid-test/);
+  } finally {
+    await chmod(config.stateDir, 0o700);
+  }
 });
 
 test("completion cannot release the turn before the interrupt acknowledgement", async (t) => {
@@ -169,6 +186,66 @@ test("a lost turn exits without a false completion and flushes partial text", as
   assert.ok(bound.transcriptPath);
   assert.deepEqual(factoryMessages.initial(bound.transcriptPath).messages.map((entry) => entry.text), ["crash", "reply partial"]);
   await assert.rejects(handle.send({ text: "orphan" }), /closed/);
+});
+
+test("the owned turn exposes pre-ack evidence only after acceptance and confirms neither approval nor progress", { timeout: 15_000 }, async (t) => {
+  const { launch, opts } = await fixture(t);
+  const { handle, next, bound } = await launch();
+  await next("state");
+  const path = bound.transcriptPath!;
+  const sent = handle.send({ text: "permission-activity" });
+  const marker = (file: string) => join(opts.cwd, file);
+  try {
+    await t.waitFor(() => stat(marker("early-sent")), { timeout: 5000 });
+    assert.equal(factoryMessages.live(path), null);
+    assert.deepEqual(factoryMessages.initial(path).messages, []);
+    await writeFile(marker("release-ack"), "");
+    assert.equal(await sent, "started");
+    await next("state");
+    const { request } = await next("request");
+    const preview = factoryMessages.live(path)!;
+    assert.equal(preview.text, "Waiting for permission. ");
+    assert.deepEqual(preview.tools.map(t => t.activity?.state), ["invoked", "invoked"]);
+    await handle.answer(request.id, { kind: "option", number: 1, label: "Allow once" });
+    await t.waitFor(() => stat(marker("approval-answered")), { timeout: 5000 });
+    assert.strictEqual(factoryMessages.live(path), preview);
+    await writeFile(marker("release-result"), "");
+    await t.waitFor(() => assert.equal(factoryMessages.live(path)?.tools[0]?.activity?.state, "output"), { timeout: 5000 });
+    assert.equal(factoryMessages.live(path)?.tools[1]?.activity?.state, "invoked");
+    assert.equal(factoryMessages.initial(path).messages.length, 1);
+    await writeFile(marker("release-completion"), "");
+    await next("request_resolved");
+    await next("turn_done");
+    const settled = factoryMessages.initial(path).messages[1]!;
+    assert.equal(settled.id, preview.id);
+    assert.deepEqual(settled.tools.map(t => t.activity), [{ state: "failed", exitCode: 7 }, { state: "result" }]);
+    assert.doesNotMatch(await readFile(path, "utf8"), /fixture output|do not record|approval-action|other-action/);
+    assert.equal(factoryMessages.live(path), null);
+  } finally {
+    for (const release of ["release-ack", "release-result", "release-completion"]) await writeFile(marker(release), "");
+    await sent.catch(() => {});
+  }
+});
+
+test("disconnect preserves the partial as unconfirmed and resume rejects its stale tool result", async (t) => {
+  const { launch, calls } = await fixture(t);
+  const first = await launch({ prompt: "disconnect" });
+  await first.next("state");
+  await first.next("exited");
+  const path = first.bound.transcriptPath!;
+  const partial = factoryMessages.initial(path).messages[1]!;
+  assert.equal(partial.text, "reply partial");
+  assert.equal(partial.tools[0]?.activity?.state, "unconfirmed");
+  const second = await launch({ resume: first.bound.agentSessionId });
+  await second.next("state");
+  await second.handle.send({ text: "after disconnect" });
+  await second.next("state");
+  await second.next("turn_done");
+  const messages = factoryMessages.initial(path).messages;
+  assert.equal(messages.length, 4);
+  assert.deepEqual(messages[1], partial);
+  assert.deepEqual(messages[3]?.tools.map(t => [t.name, t.activity?.state]), [["Read", "result"]]);
+  assert.deepEqual((await calls()).flatMap(call => call.text ?? []), ["disconnect", "after disconnect"]);
 });
 
 test("stop aborts an accepted turn and an idle child exit releases the driver", async (t) => {

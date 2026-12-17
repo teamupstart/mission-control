@@ -253,20 +253,14 @@ function refusalOf(refused: Refused): RunRefusal {
 export const UNKNOWN_CALLING_SESSION = "the calling session is not a live Mission Control home session";
 
 /**
- * How long a registered home session may stay unknown to the registry before it counts as ended.
- * Registration comes from the session's start hook and can precede terminal discovery, so a fresh
- * registration is accepted; one the registry never found, or has since evicted, is not live.
+ * The registered home session that is asking, else null: unregistered, or a worker.
+ * Liveness is deliberately not checked. The registry does not bind every terminal session to its
+ * Claude session id, so "known to the registry" cannot tell a live session from an undiscovered
+ * one, and the launcher re-registers immediately before it files a run.
  */
-export const HOME_DISCOVERY_GRACE_MS = 2 * 60_000;
-
-/** The registered home session when it is live, else null: exited, evicted, or never discovered past the grace. */
-function callingSession(deps: HomeDispatchDeps, sessionId: string, now: number = Date.now()): HomeSessionRow | null {
+function callingSession(deps: HomeDispatchDeps, sessionId: string): HomeSessionRow | null {
   const home = requireHomeSession(deps, sessionId);
-  if (!home.ok) return null;
-  const known =
-    deps.registry.getSession(sessionId) ?? deps.registry.sessionList().find((s) => s.agentSessionId === sessionId);
-  if (known) return known.state === "exited" ? null : home.session;
-  return now - home.session.startedAt < HOME_DISCOVERY_GRACE_MS ? home.session : null;
+  return home.ok ? home.session : null;
 }
 
 export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => async (c) => {
@@ -274,7 +268,7 @@ export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => 
   if (!parsed.ok) return parsed.res;
   const request = parsed.data;
 
-  // Before anything is resolved or created: a run that names a session must name a live home session.
+  // Before anything is resolved or created: a run that names a session must name a registered home session.
   let caller: HomeSessionRow | null = null;
   if (request.sessionId !== undefined) {
     caller = callingSession(deps, request.sessionId);

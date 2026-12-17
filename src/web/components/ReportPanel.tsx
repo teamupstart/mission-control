@@ -1,4 +1,7 @@
 import { SessionTransfers } from "./SessionTransfers.tsx";
+import { SessionlessFailedTasks } from "./SessionlessFailedTasks.tsx";
+import { SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { hasOpenAsks } from "../lib/async-questions.ts";
 import type { SessionTransferPage } from "@shared/session-transfer.ts";
 import { featureAction } from "../lib/experience.ts";
@@ -48,7 +51,6 @@ import { BacklogDeleteModal } from "./BacklogDeleteModal.tsx";
 import { RepositoryName } from "./RepositoryName.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { DeleteButton } from "./DeleteButton.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 
 function BacklogReportRow({
   task,
@@ -281,6 +283,9 @@ export function ReportPanel({
   // and Reschedule side by side, and arming one must not arm the other.
   const [confirmReschedule, setConfirmReschedule] = useState<string | null>(null);
   const [rescheduleError, setRescheduleError] = useState<{ id: string; text: string } | null>(null);
+  const failedTaskHistoryEnabled = useFeatureFlag(SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID);
+  const [failedTaskHistoryOpen, setFailedTaskHistoryOpen] = useState(false);
+  const showFailedTasks = failedTaskHistoryEnabled && failedTaskHistoryOpen;
 
   // Escape is handled by the Overlay this panel renders into, NOT by App - App
   // suppresses the app's global session keys while any overlay is up, so the overlay layer
@@ -652,8 +657,20 @@ export function ReportPanel({
           ))}
         </Section>
 
-        <Section title="Recent outcomes" tone="neutral" count={recent.length} empty="No finished tasks yet.">
-          {recent.map((t) => (
+        <Section
+          title="Recent outcomes"
+          tone="neutral"
+          count={showFailedTasks ? undefined : recent.length}
+          empty="No finished tasks yet."
+          action={failedTaskHistoryEnabled && (
+            <Tooltip label="Browse failed tasks without an attached session">
+              <button className="btn" aria-pressed={showFailedTasks} onClick={() => setFailedTaskHistoryOpen((open) => !open)}>
+                Failed tasks without a session
+              </button>
+            </Tooltip>
+          )}
+        >
+          {showFailedTasks ? <SessionlessFailedTasks /> : recent.map((t) => (
             <div className="report-row" key={t.id}>
               <div className="report-row-main">
                 <span className="report-name">{t.title}</span>
@@ -817,7 +834,7 @@ function Section({
 }: {
   title: string;
   tone: string;
-  count: number;
+  count?: number;
   empty: string;
   className?: string;
   /** A control for the whole section, pinned to the heading's trailing edge. */
@@ -830,7 +847,7 @@ function Section({
           the heading's accessible name. */}
       <div className="report-section-head">
         <h3 className={`report-section-title tone-${tone}`}>
-          {title} <span className="report-count">{count}</span>
+          {title}{count !== undefined && <> <span className="report-count">{count}</span></>}
         </h3>
         {action}
       </div>

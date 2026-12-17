@@ -37,8 +37,13 @@ export function createCloneConfigStore(io: {
   /** Advances on every publish and every forget; a request remembers the value it started at. */
   let revision = 0;
   let reading: Promise<void> | null = null;
-  /** Counts saves as they start, so a slower, earlier save never publishes over a later one. */
-  let saveSequence = 0;
+  /**
+   * The tail of the saves so far. A save starts only when the one before it has settled, so the
+   * daemon applies them in the order they were made and the last one made is the one it keeps.
+   * Letting them overlap would leave "what the daemon kept" up to which request it handled last,
+   * and no choice of which response to show could be right.
+   */
+  let saving: Promise<unknown> = Promise.resolve();
   const listeners = new Set<() => void>();
 
   const notify = (): void => {
@@ -88,10 +93,11 @@ export function createCloneConfigStore(io: {
       return pending;
     },
     async save(directory) {
-      const sequence = ++saveSequence;
-      const answer = await io.save(directory);
+      const run = saving.then(() => io.save(directory));
+      saving = run.then(() => undefined, () => undefined);
+      const answer = await run;
       if (!answer.ok) return answer.error;
-      if (sequence === saveSequence) publish(answer.value);
+      publish(answer.value);
       return null;
     },
     forget() {

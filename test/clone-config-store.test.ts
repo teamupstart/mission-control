@@ -142,22 +142,56 @@ test("a failed refresh of an answer already held is not surfaced, because what i
   assert.equal(store.getError(), null);
 });
 
-test("when two saves overlap, only the later one is published, whichever answers last", async () => {
-  const slowFirst = deferred<CloneConfigAnswer>();
-  let call = 0;
+test("overlapping saves reach the daemon in the order they were made, so the displayed folder is the persisted one", async () => {
+  // The daemon, modelled: it keeps whichever folder it was last asked to save.
+  let persisted = "/home/ada/code";
+  const firstGate = deferred<void>();
+  const started: string[] = [];
   const store = createCloneConfigStore({
-    read: async () => ({ ok: true, value: view("/home/ada/code", "suggested") }),
-    save: (directory) => (++call === 1 ? slowFirst.promise : Promise.resolve({ ok: true, value: view(directory, "saved") })),
+    read: async () => ({ ok: true, value: view(persisted, "saved") }),
+    save: async (directory) => {
+      started.push(directory);
+      // The first request is slow to be handled; a second one that overtook it would be applied first.
+      if (directory === "/first") await firstGate.promise;
+      persisted = directory;
+      return { ok: true, value: view(persisted, "saved") };
+    },
   });
   const seen = consumers(store);
 
   const first = store.save("/first");
   const second = store.save("/second");
-  assert.equal(await second, null);
-  assert.equal(store.get()?.directory, "/second");
-  // The earlier save answers after the later one: it succeeded, but it is not what is shown.
-  slowFirst.resolve({ ok: true, value: view("/first", "saved") });
+  await Promise.resolve();
+  // The second save has not been sent while the first is still being handled.
+  assert.deepEqual(started, ["/first"]);
+  firstGate.resolve();
   assert.equal(await first, null);
+  assert.equal(await second, null);
+
+  assert.deepEqual(started, ["/first", "/second"]);
+  assert.equal(persisted, "/second", "the daemon kept the later save");
+  assert.equal(store.get()?.directory, persisted, "what is shown is what the daemon kept");
+  assert.equal(seen.card.at(-1), persisted);
+  assert.equal(seen.row.at(-1), persisted);
+  // A reload agrees with what was shown.
+  await store.load();
   assert.equal(store.get()?.directory, "/second");
-  assert.ok(!seen.card.includes("/first") && !seen.row.includes("/first"), "the older save was never published");
+});
+
+test("a refused save does not hold up the saves queued behind it", async () => {
+  let persisted = "/home/ada/code";
+  const store = createCloneConfigStore({
+    read: async () => ({ ok: true, value: view(persisted, "saved") }),
+    save: async (directory) => {
+      if (directory === "/bad") return { ok: false, error: "Not a usable folder." };
+      persisted = directory;
+      return { ok: true, value: view(persisted, "saved") };
+    },
+  });
+  const bad = store.save("/bad");
+  const good = store.save("/good");
+  assert.equal(await bad, "Not a usable folder.");
+  assert.equal(await good, null);
+  assert.equal(store.get()?.directory, "/good");
+  assert.equal(persisted, "/good");
 });

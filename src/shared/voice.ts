@@ -1002,9 +1002,10 @@ export const VOICE_CALL_APP_CHARS = 100;
  * reports, and the daemon applies it again where the report arrives.
  */
 export function micAppNames(names: readonly string[]): string[] {
-  return names.slice(0, VOICE_CALL_APPS_MAX)
+  // Distinct names: two processes of one app are one holder, and the set is what a change is read from.
+  return [...new Set(names.slice(0, VOICE_CALL_APPS_MAX)
     .map(name => name.replace(/[^\w.\- ]/gu, "?").slice(0, VOICE_CALL_APP_CHARS).trim())
-    .filter(name => name.length > 0);
+    .filter(name => name.length > 0))];
 }
 
 /**

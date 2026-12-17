@@ -14,7 +14,7 @@ before(() => ensureNativeStateLockAddon());
 
 const flush = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
 
-function harness(t: test.TestContext, options: { now?: () => number; conversation?: () => string | undefined; failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null;
+function harness(t: test.TestContext, options: { now?: () => number; callDetected?: () => boolean; conversation?: () => string | undefined; failFirst?: number; hold?: () => boolean; runTimers?: boolean; callSign?: (speaker: string) => string | null;
   dictation?: () => { open: boolean; openCount: number; draining: number } } = {}) {
   const home = tempDir("speech-announcements-");
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -31,7 +31,7 @@ function harness(t: test.TestContext, options: { now?: () => number; conversatio
   const manager = new VoiceSpeechManager({
     directory: join(home, "voice"), now: options.now ?? Date.now, changed() {},
     ...(!options.runTimers && { setTimer: () => 0, clearTimer() {} }), claims, holdAnnouncements: options.hold, callSign: options.callSign,
-    dictation: options.dictation, conversation: options.conversation,
+    dictation: options.dictation, conversation: options.conversation, callDetected: options.callDetected,
     target: (purpose, voice) => purpose === "announcement" || purpose === "reply"
       ? voice && ready.has(voice.id) ? { instance, voice } : null
       : { instance, voice: { engine: "neural", id: VOICE_SPEECH_DEFAULT_NEURAL } },
@@ -899,3 +899,25 @@ test("the playback line tells a synthesis failure, a listener failure, a start t
   assert.match(dropped, /outcome=dropped cause=no-longer-valid handedOff=no heard=no /u, dropped);
 });
 
+
+test("a start recovered from the end receipt is marked, keeps the receipt's start time, and reports the call state at the receipt", async t => {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  t.after(() => { console.warn = original; });
+  let call = true;
+  const { manager, instance, finishSynthesis } = harness(t, { callDetected: () => call });
+  const opened = manager.open("announcement", "", null, job("question:recovered-during-call", SPEAKER_VOICE_IDS[0]!))!;
+  await finishSynthesis();
+  assert.ok(manager.audio(opened.id, instance));
+  // The line started during the call and the start report was lost; the call clears before the end receipt arrives.
+  call = false;
+  manager.event(opened.id, instance, "ended", "finished", false, undefined, { finished: () => ({ endedUs: 4_500_000, recoveredStartUs: 1_000_000 }) });
+  Object.assign(console, { warn: original });
+  const started = lines.find(line => line.startsWith("[voice] speech started "))!;
+  assert.match(started, / recovered=yes startUs=1000000 callAtReceipt=no job=/u, started);
+  assert.ok(!/ call=/u.test(started), "a recovered start does not claim the call state at the start: " + started);
+  // A live start still reports call= as before.
+  const handed = lines.find(line => line.startsWith("[voice] speech handed "))!;
+  assert.match(handed, / call=yes job=/u);
+});

@@ -1468,3 +1468,26 @@ test("the confirmed field keeps the latest report's own uncertainty: last-known 
   await flush();
   assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=com.example.notes"), lines.join("\n"));
 });
+
+test("a newer active report that omits the holder list reads as unknown, and the call still ends naming the last identified holder", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  setVoiceConfig({ spokenReplies: { holdDuringCalls: true } });
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true, callApps: ["us.zoom.xos"], reportedAtHostUs: base }));
+  await flush();
+  // The next report omits the optional field altogether (an older shell, or one the schema discarded).
+  voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true, reportedAtHostUs: base + 5_000 }));
+  setVoiceConfig({ spokenReplies: { holdDuringCalls: false } });
+  voice.publish();
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call hold ended")).at(-1)!.endsWith(" apps=unknown"),
+    "the hold line does not present the older report's holder as the current one:\n" + lines.join("\n"));
+
+  voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: false, callApps: [], reportedAtHostUs: base + 10_000 }));
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=us.zoom.xos"),
+    "the end line keeps the historical fallback:\n" + lines.join("\n"));
+});

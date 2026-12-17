@@ -90,6 +90,14 @@ test("native CoreAudio process query", { skip: process.platform !== "darwin" }, 
     assert.deepEqual(read.holders, ["sleep"], "the process name stands in for the failed bundle name, and nothing else does");
   });
 
+  await t.test("two processes of one app are one name, and do not use up a slot", () => {
+    delete process.env.MC_TEST_MIC_ACTIVITY;
+    process.env.MC_TEST_MIC_OTHER_RUNNING = "1";
+    process.env.MC_TEST_MIC_ACTIVITY = "duplicate";
+    const sample = (activity as unknown as { sample(pid: number): { running: boolean; holders: string[] } }).sample;
+    assert.deepEqual(sample(listenerPid), { running: true, holders: ["test.other.app"] });
+  });
+
   await t.test("a holder whose two name lookups both fail is counted but left out of the names, not named", () => {
     delete process.env.MC_TEST_MIC_ACTIVITY;
     process.env.MC_TEST_MIC_OTHER_RUNNING = "1";
@@ -290,6 +298,15 @@ test("the same holders listed in another order are no change in who holds the mi
   t.mock.timers.tick(500);
   assert.deepEqual(lines, ["Voice call detected apps=us.zoom.xos,com.example.dictation"], "a reversed sample logs no change");
   assert.deepEqual(holders, [], "and sends no holders message");
+
+  // Two processes of one app are one holder: one of them letting go while the other keeps the microphone is no change.
+  fake.state.holders = ["com.example.dictation", "us.zoom.xos", "us.zoom.xos"];
+  t.mock.timers.tick(500);
+  fake.state.holders = ["com.example.dictation", "us.zoom.xos"];
+  t.mock.timers.tick(500);
+  assert.deepEqual(lines, ["Voice call detected apps=us.zoom.xos,com.example.dictation"], "a duplicate disappearing logs no change");
+  assert.deepEqual(holders, [], "and sends no holders message");
+  assert.deepEqual(hardware.report().callApps, ["us.zoom.xos", "com.example.dictation"]);
 
   fake.state.holders = ["com.example.dictation", "com.example.notes"];
   t.mock.timers.tick(500);

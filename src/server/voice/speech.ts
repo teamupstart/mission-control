@@ -1060,7 +1060,7 @@ export class VoiceSpeechManager {
         const receipt = end?.(pending);
         if (receipt?.recoveredStartUs !== undefined) {
           // The listener did start the line; its start never reached the daemon, only this receipt did.
-          this.markStarted(item);
+          this.markStarted(item, receipt.recoveredStartUs);
           // The daemon's clock says nothing about how long it played: only the receipt's two times do.
           const interval = (receipt.endedUs - receipt.recoveredStartUs) / 1000;
           item.recoveredMs = interval >= 0 ? interval : null;
@@ -1094,10 +1094,10 @@ export class VoiceSpeechManager {
   }
 
   /** The listener's first start for this line, whether it arrived as a start or in the end receipt that recovered it. */
-  private markStarted(item: Playback) {
+  private markStarted(item: Playback, recoveredStartUs?: number) {
     if (item.startedAt !== undefined) return;
     item.startedAt = this.deps.now();
-    this.logSpeech("started", item);
+    this.logSpeech("started", item, recoveredStartUs);
   }
 
   private recordStart(item: Playback, startedUs?: number) {
@@ -1185,14 +1185,18 @@ export class VoiceSpeechManager {
    * record what the daemon did and what the listener reported, never which words were audible. Counts and
    * identifiers only.
    */
-  private logSpeech(event: "handed" | "started", item: Playback) {
+  private logSpeech(event: "handed" | "started", item: Playback, recoveredStartUs?: number) {
     const { job, announcement } = item;
+    // A recovered start is logged when the end receipt arrives, which can be after the call cleared, so `call`
+    // there says what the daemon saw at the receipt, not at the start. The receipt's own start time is kept.
+    const call = this.deps.callDetected?.() ? "yes" : "no";
+    const callField = recoveredStartUs === undefined ? `call=${call}` : `recovered=yes startUs=${recoveredStartUs} callAtReceipt=${call}`;
     const fields = [
       `purpose=${job.purpose}`, `part=${item.part ?? 1}/${item.parts?.length ?? 1}`, `voice=${job.voice?.id ?? "-"}`,
       `durationMs=${job.durationMs === null ? "-" : Math.round(job.durationMs)}`,
       `textChars=${job.text.length}`, `nameChars=${item.callSign?.length ?? 0}`,
       ...(announcement ? [`kind=${announcement.kind ?? "-"}`, `speaker=${announcement.speaker}`] : []),
-      `call=${this.deps.callDetected?.() ? "yes" : "no"}`, `job=${job.id}`,
+      callField, `job=${job.id}`,
     ];
     console.warn(`[voice] speech ${event} ${fields.join(" ")}`);
   }

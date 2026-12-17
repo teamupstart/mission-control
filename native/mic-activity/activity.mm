@@ -2,6 +2,7 @@
 #include <node_api.h>
 #include <libproc.h>
 #include <unistd.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -68,7 +69,9 @@ static OSStatus scan(int32_t listener, bool *busy, std::vector<std::string> *app
     *busy = true;
     if (apps && apps->size() < kMaxApps) {
       std::string name = appName(objects[i], pid);
-      if (!name.empty()) apps->push_back(name);
+      // Distinct names: two processes of one app share an identifier and are one holder, so a second one
+      // neither repeats the name nor uses up one of the slots that another app could take.
+      if (!name.empty() && std::find(apps->begin(), apps->end(), name) == apps->end()) apps->push_back(name);
     }
   }
   return noErr;

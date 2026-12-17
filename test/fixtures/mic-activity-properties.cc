@@ -38,7 +38,8 @@ OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObjectPrope
   if (address->mSelector == kAudioProcessPropertyBundleID) {
     if (*bytes != sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
     if (object == other && (scenario("bundle-error") || scenario("unresolved"))) return kAudioHardwareIllegalOperationError;
-    *static_cast<CFStringRef*>(output) = object == other ? CFSTR("test.other.app") : CFSTR("test.own.app");
+    // "duplicate": a second process of the same app, running input too.
+    *static_cast<CFStringRef*>(output) = object == other || (object == changing && scenario("duplicate")) ? CFSTR("test.other.app") : CFSTR("test.own.app");
     return noErr;
   }
   if (*bytes != sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
@@ -57,7 +58,8 @@ OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObjectPrope
     if (object == changing && scenario("vanished-input")) return kAudioHardwareBadObjectError;
     if (object == changing && scenario("input-error")) return kAudioHardwareIllegalOperationError;
     *static_cast<UInt32*>(output) = object == shell || object == listener ||
-      (object == other && std::getenv("MC_TEST_MIC_OTHER_RUNNING"));
+      (object == other && std::getenv("MC_TEST_MIC_OTHER_RUNNING")) ||
+      (object == changing && scenario("duplicate") && std::getenv("MC_TEST_MIC_OTHER_RUNNING"));
     return noErr;
   }
   return kAudioHardwareUnknownPropertyError;

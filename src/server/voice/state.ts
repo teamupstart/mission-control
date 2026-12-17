@@ -1901,9 +1901,9 @@ export class VoiceStateStore {
     // the daemon's own reading when it carried none. A report that starts a call is where that call begins.
     const sampleUs = report.reportedAtHostUs ?? this.hostNowUs();
     if (report.callActive && !this.callActive()) this.callFloorUs = sampleUs;
-    if (report.callApps !== undefined) {
-      this.addHolderSample(report.callApps, sampleUs, report.capabilities["call-detection"]?.available === false);
-    }
+    // A report that omits the list (an older shell, or a field the schema discarded) read nobody: it is a reading
+    // like any other, so the current holder is `unknown` and the end lines still fall back to the last identified one.
+    this.addHolderSample(report.callApps ?? [], sampleUs, report.capabilities["call-detection"]?.available === false);
     this.reportSampleUs = sampleUs;
     const pushToTalk = report.pushToTalk && order !== undefined;
     const lastChange = this.report?.keyChangedHostUs ?? null;

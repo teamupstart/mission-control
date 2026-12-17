@@ -670,11 +670,15 @@ test("a later part stopped before it starts is told apart from one stopped after
   await player.start();
   const outcomes: AnnouncementOutcome[] = [];
   const kinds = (lines: string[]) => lines.map(line => line.split(" ")[2] + ":" + (line.match(/ part=(\d+)\/\d+/u)?.[1] ?? "?"));
+  // Every record of one answer, whatever its part, carries the opened job's id, so they can be correlated.
+  let openedId = "";
+  const sameJob = (lines: string[]) => lines.every(line => line.endsWith(" job=" + openedId));
 
   // Part 1 starts and ends; part 2 is handed over and the answer is stopped before the listener starts it.
   const before = await speechLines(async () => {
     const job = store.speech.open("announcement", "", null, answer(outcomes));
     assert.ok(job);
+    openedId = job.id;
     await flush();
     assert.equal((await player.audio(job.id, "1")).status, 200);
     assert.equal((await player.event(job.id, { type: "started", part: 1 })).status, 200);
@@ -689,12 +693,14 @@ test("a later part stopped before it starts is told apart from one stopped after
     await flush();
   });
   assert.deepEqual(kinds(before), ["handed:1", "started:1", "handed:2", "playback:2"], before.join("\n"));
+  assert.ok(sameJob(before), "every record, for both parts, carries the opened job's id (" + openedId + "):\n" + before.join("\n"));
   assert.match(before.at(-1)!, / heard=no sinceStartMs=0 .* part=2\/3 /u, "part 2 never started, whatever part 1 did:\n" + before.at(-1));
 
   // The same answer, stopped after part 2 started: the line says so, with that part's own elapsed time.
   const after = await speechLines(async () => {
     const job = store.speech.open("announcement", "", null, answer(outcomes));
     assert.ok(job);
+    openedId = job.id;
     await flush();
     assert.equal((await player.audio(job.id, "1")).status, 200);
     assert.equal((await player.event(job.id, { type: "started", part: 1 })).status, 200);
@@ -710,5 +716,6 @@ test("a later part stopped before it starts is told apart from one stopped after
     await flush();
   });
   assert.deepEqual(kinds(after), ["handed:1", "started:1", "handed:2", "started:2", "playback:2"], after.join("\n"));
+  assert.ok(sameJob(after), "every record, for both parts, carries the opened job's id (" + openedId + "):\n" + after.join("\n"));
   assert.match(after.at(-1)!, / heard=yes sinceStartMs=15 .* part=2\/3 /u, "the elapsed time is part 2's, not part 1's:\n" + after.at(-1));
 });

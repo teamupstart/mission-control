@@ -49,6 +49,7 @@ import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } fr
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
+import { actionPullRequestKey, activeBindingRunOrder, hasRejection, openRunStatusPredicate, rejectedOperation } from "./workflows/lookup-queries.ts";
 import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
 import { assertTestStateIsolation } from "./state/isolation.ts";
@@ -534,7 +535,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      original filing policy, coverage verdict, bounded delivery reason and held-line link on
 //      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
 //      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 163;
+// 164: index workflow lookups and remember the keep limit when paged deletion starts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 164;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1901,6 +1903,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at            INTEGER NOT NULL,
       completed_at          INTEGER,
       evidence_pruned_at    INTEGER,
+      retention_delete_keep INTEGER,
       publication_handoff_generation INTEGER,
       publication_ci_generation INTEGER,
       disabled_nodes_json   TEXT,
@@ -5384,6 +5387,7 @@ function migrate(d: DatabaseSync): void {
   // evidence and delivery payloads. The sweep fills them only after its transaction
   // has appended the durable audit event and compacted that exact run family.
   addColumn(d, "workflow_runs", "evidence_pruned_at", "INTEGER");
+  addColumn(d, "workflow_runs", "retention_delete_keep", "INTEGER");
   addColumn(d, "workflow_runs", "publication_handoff_generation", "INTEGER");
   addColumn(d, "workflow_runs", "publication_ci_generation", "INTEGER");
   addColumn(d, "workflow_runs", "ended_reason", "TEXT");
@@ -5686,6 +5690,48 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "local_inspector_comparison_json", "TEXT");
   addColumn(d, "workflow_submissions", "coderabbit_json", "TEXT");
   addColumn(d, "workflow_node_attempts", "review_rejections_json", "TEXT");
+  // Schema 164. All indexed columns now exist, including those just added to
+  // older databases. Build the indexes together so we only sync the WAL once.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE INDEX IF NOT EXISTS idx_workflow_pending_turns
+        ON workflow_delivery_turns(delivery_id) WHERE discarded_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_pruned_receipts
+        ON workflow_deliveries(run_id, id) WHERE has_transcript_receipt = 1 AND payload_pruned_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_images_path
+        ON workflow_submission_images(storage_relative_path, availability, submission_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retained_command_key
+        ON workflow_command_artifacts(storage_key) WHERE availability = 'retained';
+      CREATE INDEX IF NOT EXISTS idx_workflow_events_run_ts
+        ON workflow_events(run_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_newest
+        ON workflow_runs(completed_at DESC, id DESC)
+        WHERE status IN ('completed', 'cancelled') AND completed_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_delivery
+        ON workflow_deliveries(run_id, state, payload_pruned_at);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_attempt
+        ON workflow_node_attempts(submission_id, state, node_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_workload
+        ON workflow_repository_workloads(attempt_id);
+      -- The JSON expressions guard malformed historical payloads.
+      CREATE INDEX IF NOT EXISTS idx_workflow_rejected_operation
+        ON workflow_node_attempts(${rejectedOperation}, attempt DESC, created_at DESC, id DESC)
+        WHERE ${hasRejection};
+      CREATE INDEX IF NOT EXISTS idx_workflow_action_pr
+        ON workflow_node_attempts(${actionPullRequestKey}, submission_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_active_binding_page
+        ON workflow_bindings(state) WHERE state = 'active';
+      CREATE INDEX IF NOT EXISTS idx_workflow_open_binding
+        ON workflow_runs(binding_id, ${activeBindingRunOrder}) WHERE ${openRunStatusPredicate};
+    `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
 
   // Where an imported Persona was read from, so an upstream edit can be SEEN rather than
   // silently adopted. Nullable with no default because a Persona authored in the editor

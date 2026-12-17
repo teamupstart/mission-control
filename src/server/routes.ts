@@ -3238,7 +3238,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Read-only advisory telemetry over events the engine already appended, on a literal
   // path registered before `/api/workflows/:id` so the id route cannot swallow it.
-  app.get("/api/workflows/test-evidence-audit", (c) => {
+  app.get("/api/workflows/test-evidence-audit", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const raw = c.req.query("limit");
@@ -3248,7 +3248,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         error: `limit must be an integer from 1 through ${TEST_EVIDENCE_AUDIT_SCAN_LIMIT}`,
       }, 400);
     }
-    return c.json(manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
+    return c.json(await manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
   });
   app.put("/api/workflows/config", async (c) => {
     const parsed = await parseBody(c, WorkflowConfigWriteSchema);
@@ -3703,7 +3703,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   };
   app.use("/api/workflow-runs", agentRunView);
   app.use("/api/workflow-runs/*", agentRunView);
-  app.get("/api/workflow-runs", (c) => {
+  app.get("/api/workflow-runs", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const rawLimit = c.req.query("limit");
@@ -3726,7 +3726,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if ((workflowId?.length ?? 0) > 200 || (session?.length ?? 0) > 200) {
       return c.json({ error: "filter is too long" }, 400);
     }
-    return c.json(manager.runPage({
+    return c.json(await manager.runPage({
       limit,
       cursor,
       status: rawStatus as (typeof WORKFLOW_RUN_STATUSES)[number] | undefined,

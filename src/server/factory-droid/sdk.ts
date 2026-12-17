@@ -21,6 +21,8 @@ function validateLaunch(opts: SdkLaunchOptions): void {
   if (opts.permissionMode !== null || opts.advisorModel != null
     || opts.scriptedAgent || opts.namedEnvironment || opts.residentStateDir != null || opts.residentCompaction
     || opts.builtinTools || opts.systemSandbox || opts.contextPreflight || opts.deferResidentOpening
+    // The base retired this launch field; keep refusing it if a legacy caller still supplies it.
+    || ("residentWorkspace" in opts && opts.residentWorkspace)
     || opts.mcp || opts.residentMcp || opts.missionToolCaller || opts.missionToolsRequired
     || opts.preapprovedMissionTools?.length || opts.extraDirs.length || opts.sessionSkillsDir != null
     || opts.standingInstructions || opts.standingInstructionsPrompt) {
@@ -190,7 +192,7 @@ class FactoryDriver implements LaunchedSdkSession {
   }
 }
 
-/** Adapt the managed native conversation to the supervisor-owned lifecycle. */
+/** Adapt the managed native conversation; Dispatch remains gated on the credential boundary (#2393). */
 export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
   return {
     answersRequests: true,
@@ -234,8 +236,7 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
             }
           }
           reject(error instanceof FactorySelectionError || error instanceof FactoryDiagnostic
-            ? error
-            : new FactoryStartupError("startup"));
+            ? error : new FactoryStartupError("startup"));
         }).finally(() => driver?.exited());
       });
     },

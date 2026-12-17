@@ -1,10 +1,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, truncateSync, writeFileSync, writeSync } from "node:fs";
+import { Dir, existsSync, mkdirSync, rmSync, truncateSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tempDir } from "./temp-root.mjs";
+import { retainedCommandSql } from "../src/server/workflows/lookup-queries.ts";
 
 const home = tempDir("mission-command-artifacts-");
 process.env.MISSION_HOME = home;
@@ -213,10 +214,12 @@ test("the reader rejects a retained body that ends before its recorded byte coun
   );
 });
 
-test("an obstructed output root starts and reports later capture as unavailable", () => {
+test("an obstructed output root starts and reports later capture as unavailable", async t => {
   const outputRoot = join(home, "obstructed-output-root");
   writeFileSync(outputRoot, "not a directory");
+  const scan = t.mock.method(WorkflowCommandArtifactService.prototype, "reconcile");
   const obstructedService = new WorkflowCommandArtifactService(db, outputRoot);
+  await scan.mock.calls[0]!.result;
   const output = obstructedService.beginCapture({
     runId: "run-obstructed-root",
     submissionId: "submission-obstructed-root",
@@ -233,13 +236,23 @@ test("an obstructed output root starts and reports later capture as unavailable"
   );
 });
 
-test("orphan cleanup failure does not prevent startup or later capture", () => {
+test("orphan cleanup logs a path-free removal failure and continues to temporary files and later capture", async t => {
   const outputRoot = join(home, "orphan-cleanup-failure");
   const orphan = join(outputRoot, "retained", "orphan-directory");
   mkdirSync(orphan, { recursive: true });
   writeFileSync(join(orphan, "child"), "cannot be removed as a file");
 
+  const temporary = join(outputRoot, ".tmp", "remove-me");
+  mkdirSync(join(outputRoot, ".tmp"), { recursive: true });
+  writeFileSync(temporary, "temporary");
+  const warn = t.mock.method(console, "warn", () => {});
+  const scan = t.mock.method(WorkflowCommandArtifactService.prototype, "reconcile");
   const recoveredService = new WorkflowCommandArtifactService(db, outputRoot);
+  await scan.mock.calls[0]!.result;
+  assert.equal(existsSync(orphan), true);
+  assert.equal(existsSync(temporary), false);
+  assert.ok(warn.mock.calls.some(call =>
+    /^\[workflow\] event=cleanup_entry_removal_failed error=\w+$/.test(String(call.arguments[0]))));
   const output = recoveredService.beginCapture({
     runId: "run-orphan-cleanup",
     submissionId: "submission-orphan-cleanup",
@@ -304,11 +317,70 @@ test("retention caps bytes without changing observed byte accounting", () => {
   assert.equal(stdout.droppedBytes, 17);
 });
 
-test("periodic reconciliation preserves files owned by an active capture", () => {
+test("command reconciliation yields within 64 indexed file checks and removes only unretained bodies", async t => {
+  const root = join(bodies, "retained");
+  const insert = db.prepare(`INSERT INTO workflow_command_artifacts
+    (id, run_id, submission_id, attempt_id, kind, retained_bytes, observed_bytes,
+     dropped_bytes, sha256, capture_state, availability, storage_key, created_at, finalized_at)
+    VALUES (?, 'batch', 'sub', ?, 'stdout', 1, 1, 0, ?, 'complete', ?, ?, 1, 1)`);
+  const keys = Array.from({ length: 150 }, (_, i) => `batch-${i}.log`);
+  for (const key of [...keys, "pruned.log"]) {
+    insert.run(key, key, "a".repeat(64), key === "pruned.log" ? "pruned" : "retained", key);
+    writeFileSync(join(root, key), "x");
+  }
+  writeFileSync(join(root, "orphan.log"), "x");
+
+  const lookup = db.prepare(retainedCommandSql);
+  const get = lookup.get.bind(lookup);
+  const checked = new Set<string>();
+  let beforeYield = 0;
+  t.mock.method(lookup, "get", (key: string) => {
+    if (!checked.size) setImmediate(() => { beforeYield = checked.size; });
+    checked.add(key);
+    return get(key);
+  });
+  const prepare = db.prepare.bind(db);
+  t.mock.method(db, "prepare", (sql: string) => sql === retainedCommandSql ? lookup : prepare(sql));
+  await service.reconcile();
+  assert.ok(beforeYield > 0 && beforeYield <= 64);
+  for (const key of keys) {
+    assert.ok(checked.has(key));
+    assert.ok(existsSync(join(root, key)));
+  }
+  assert.ok(!existsSync(join(root, "orphan.log")));
+  assert.ok(!existsSync(join(root, "pruned.log")));
+});
+
+test("command cleanup continues to temporary files after a retained directory read fails", async t => {
+  const root = join(home, "failing-read");
+  const retained = join(root, "retained");
+  const temporary = join(root, ".tmp");
+  for (const path of [retained, temporary]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(retained, "first"), "orphan");
+  writeFileSync(join(temporary, "second"), "orphan");
+  const iterate = Dir.prototype[Symbol.asyncIterator];
+  // Node's method mock does not restore this symbol-keyed iterator.
+  t.after(() => { Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: iterate }); });
+  Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: async function* (this: Dir) {
+    for await (const entry of iterate.call(this)) {
+      yield entry;
+      if (this.path === retained) throw Object.assign(new Error("private path"), { code: "EIO" });
+    }
+  } });
+  const warn = t.mock.method(console, "warn", () => {});
+  // The constructor already starts one scan. Observe its actual promise.
+  const scan = t.mock.method(WorkflowCommandArtifactService.prototype, "reconcile");
+  new WorkflowCommandArtifactService(db, root);
+  await scan.mock.calls[0]!.result;
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]), ["[workflow] event=cleanup_directory_unreadable error=EIO"]);
+  assert.equal(existsSync(join(temporary, "second")), false);
+});
+
+test("periodic reconciliation preserves files owned by an active capture", async () => {
   const output = capture("attempt-active-reconcile", "run-active-reconcile");
   output.push("stdout", Buffer.from("before reconciliation\n"));
 
-  service.reconcile();
+  await service.reconcile();
 
   output.push("stdout", Buffer.from("after reconciliation\n"));
   const stdout = output.finalize(true).find((artifact) => artifact.kind === "stdout")!;
@@ -392,7 +464,7 @@ test("empty, partial, storage-failed and interrupted captures stay distinguishab
     artifact.availability === "unavailable" && artifact.captureState === "partial"), true);
 });
 
-test("reader binds ownership and cursor identity and reports pruning", () => {
+test("reader binds ownership and cursor identity and reports pruning", async () => {
   const output = capture("attempt-owned", "run-owned");
   output.push("stdout", Buffer.from("abcdef"));
   const artifact = output.finalize(true).find((item) => item.kind === "stdout")!;
@@ -416,7 +488,7 @@ test("reader binds ownership and cursor identity and reports pruning", () => {
   db.prepare(
     `UPDATE workflow_command_artifacts SET availability = 'pruned', pruned_at = 2 WHERE id = ?`,
   ).run(artifact.id);
-  service.reconcile();
+  await service.reconcile();
   assert.throws(
     () => service.read({ runId: "run-owned", attemptId: "attempt-owned", artifactId: artifact.id }),
     (error: unknown) => error instanceof CommandArtifactReadError && error.status === 410,

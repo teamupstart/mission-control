@@ -8069,10 +8069,8 @@ const WorkflowContextSnapshotFields = z.object({
       fingerprint: z.string().min(1).max(200),
     })).max(200),
     standardsTruncated: z.boolean(),
-    images: z.array(WorkflowEvidenceImageSchema).max(WORKFLOW_IMAGE_LIMITS.maxCount).default([]),
-    artifacts: z.array(WorkflowEvidenceTextArtifactSchema)
-      .max(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount)
-      .default([]),
+    images: z.array(WorkflowEvidenceImageSchema).default([]),
+    artifacts: z.array(WorkflowEvidenceTextArtifactSchema).default([]),
     stagedImageGeneration: z.number().int().nonnegative().default(0),
     retention: z.discriminatedUnion("state", [
       z.object({ state: z.literal("full") }),
@@ -8090,6 +8088,18 @@ const WorkflowContextSnapshotFields = z.object({
       }),
     ]).prefault({ state: "full" }),
   }).superRefine((evidence, ctx) => {
+    // Historical ledgers can exceed today's intake limits. Only a fully
+    // pruned manifest may describe more items or bytes than a fresh capture.
+    // The enclosing snapshot's serialized byte ceiling still applies.
+    if (evidence.retention.state === "pruned"
+      && evidence.images.every(image => image.availability === "pruned")
+      && evidence.artifacts.every(artifact => artifact.availability === "pruned")) return;
+    if (evidence.images.length > WORKFLOW_IMAGE_LIMITS.maxCount) {
+      ctx.addIssue({ code: "custom", path: ["images"], message: "Workflow image count exceeds the intake limit" });
+    }
+    if (evidence.artifacts.length > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount) {
+      ctx.addIssue({ code: "custom", path: ["artifacts"], message: "Workflow text artifact count exceeds the intake limit" });
+    }
     const artifactBytes = evidence.artifacts.reduce((sum, artifact) => sum + artifact.bytes, 0);
     if (artifactBytes > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes) {
       ctx.addIssue({

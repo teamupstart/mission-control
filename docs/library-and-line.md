@@ -380,5 +380,7 @@ editor as the machine-wide default or for an individual repository under reposit
 Either a root `.coderabbit.yaml` or `.coderabbit.config.ts` enables it, unless the YAML
 turns it off with `reviews.auto_review.enabled: false`. The editor previews the committed-review
 command. Enabled unavailability blocks, and exhausted allowance warns and skips. The initial
-allowance is ten executions shared across nodes per workflow run. See
+allowance is ten executions shared across nodes per workflow run. A review that finishes but could
+not verify some findings passes with a warning unless a verified finding is at or above the
+threshold. See
 [local CodeRabbit Command](workflows.md#local-coderabbit-command) for scope and retained findings.

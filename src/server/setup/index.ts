@@ -1,4 +1,5 @@
 import { MACOS_TERMINAL_ID } from "@shared/terminal.ts";
+import { GH_MINIMUM_VERSION, ghVersionAtLeast } from "@shared/gh-version.ts";
 import { mcpTrustStatus } from "./mcp-trust.ts";
 import { codeRabbitAuthReading, codeRabbitVersionReading, CODERABBIT_MANAGED_ENV, type CodeRabbitVersionReading } from "../workflows/coderabbit.ts";
 import { shellCommand } from "../terminal/shell.ts";
@@ -133,22 +134,6 @@ async function terminalStatus(id: TerminalBackendId, deps: SetupDeps): Promise<S
   }
   const path = await deps.installedBackend(id);
   return path ? { state: "satisfied", evidence: path } : { state: "missing" };
-}
-
-/** Mission Control depends on GitHub CLI behavior only present from this release onward. */
-const GH_MINIMUM_VERSION = "2.100.0";
-
-/** Parse only stable `gh version X.Y.Z` output and compare numeric components. */
-function ghVersionAtLeast(versionOutput: string, minimum: string): boolean | null {
-  const match = /^gh version (\d+)\.(\d+)\.(\d+)(?:\s|$)/m.exec(versionOutput);
-  if (!match) return null;
-  const installed = match.slice(1, 4).map(Number);
-  const required = minimum.split(".").map(Number);
-  for (let index = 0; index < required.length; index++) {
-    if (installed[index]! > required[index]!) return true;
-    if (installed[index]! < required[index]!) return false;
-  }
-  return true;
 }
 
 async function ghCliStatus(deps: SetupDeps): Promise<SetupStatus> {

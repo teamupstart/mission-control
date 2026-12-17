@@ -1404,9 +1404,10 @@ async function readPostReportGuidance(): Promise<string> {
   try {
     const res = await http("/mcp/reports/guidance", "GET", undefined, false, AbortSignal.timeout(1_500));
     if (!res.ok) return REPORT_GUIDANCE;
-    const body = (await res.json()) as { guidance?: unknown };
+    const body = (await res.json()) as { guidance?: unknown; style?: unknown };
     const guidance = typeof body.guidance === "string" ? body.guidance.slice(0, REPORT_GUIDANCE_LIMIT) : null;
-    return postReportGuidance(guidance);
+    const style = typeof body.style === "string" ? body.style.slice(0, REPORT_GUIDANCE_LIMIT) : null;
+    return postReportGuidance(guidance, style);
   } catch {
     return REPORT_GUIDANCE;
   }
@@ -1418,7 +1419,7 @@ server.registerTool(
   {
     title: "Identify the final reply to a delivered operator message",
     description:
-      "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one. " +
+      "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Set covers to true only when your spoken version carries every result, exception, remaining action and verification detail the operator needs. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one. " +
       EXTERNAL_LINK_RULE,
     inputSchema: SpokenReplyInputSchema,
   },

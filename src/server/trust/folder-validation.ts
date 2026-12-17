@@ -20,7 +20,7 @@ import { repositoryAtPath } from "../repos.ts";
 import { sameOrInsideAny } from "../util/path-identity.ts";
 
 /** Mission Control's own roots, each with the name a refusal reads it by. */
-function missionControlRoots(): { path: string; name: string }[] {
+export function missionControlRoots(): { path: string; name: string }[] {
   return [
     { path: STATE_DIR, name: "Mission Control's state directory" },
     { path: WORKTREES_DIR, name: "Mission Control's worktrees" },

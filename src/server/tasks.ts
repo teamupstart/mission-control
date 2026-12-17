@@ -219,6 +219,7 @@ import { gitInfo } from "./util/git.ts";
 import {
   grillFirstMissionMcpTools,
   kindMissionMcpRequirement,
+  assignmentKindMissionMcpTools,
   missionMcpDescriptor,
   verifyMissionMcpToolsForRunningSession,
 } from "./mission-mcp.ts";
@@ -228,7 +229,6 @@ import { grillAction, grillFirstDispatchBlock, grillFirstForSession } from "./gr
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { discardTerminalReceipt, pruneTerminalReceipts, restoredTerminalInactive } from "./terminal/dispatch-observation.ts";
 import { cleanupAgentSubprocessEnv } from "./agent-subprocess-env.ts";
-import { SUBMIT_SCOUT_ARTIFACTS_TOOL } from "./scouts/submission-tool.ts";
 import { SUBMIT_WORKFLOW_EVIDENCE_TOOL } from "./workflows/evidence-tool.ts";
 import {
   discardScoutPromptBoundary,
@@ -859,6 +859,8 @@ interface CompletionInput {
    * agent nothing will ever revisit. See `completeTaskWithSessionClosure`.
    */
   closeSessionId?: string | null;
+  /** Called after the closure commits and before synchronous task listeners can run. */
+  onClosureCommitted?: (sessionId: string) => void;
   /**
    * A stated completion: the operator (or a caller acting for them) concluded this task, so
    * any same-session stacked pull request still open is resolved by that decision rather than
@@ -1381,6 +1383,9 @@ export class TaskManager {
   private workflowEvidenceEnabledForTask: (
     task: Pick<Task, "kind" | "workflowId">,
   ) => boolean = () => false;
+  private workflowPullRequestDraftEnabledForTask?: (
+    task: Pick<Task, "kind" | "workflowId">,
+  ) => boolean;
   /** The resident launch composer, installed by the daemon once `ResidentManager` exists. */
   private residentLaunch?: NonNullable<TaskDispatcherDeps["residentLaunch"]>;
   /** The Library's Persona reader, installed by the daemon once `PersonaManager` exists. */
@@ -1446,6 +1451,7 @@ export class TaskManager {
     this.dispatcher = new Dispatcher(registry, undefined, {
       supervisor,
       workflowEvidenceEnabled: (task) => this.workflowEvidenceEnabledForTask(task),
+      workflowPullRequestDraftEnabled: (task) => this.workflowPullRequestDraftEnabledForTask?.(task),
       workflowName: (workflowId) => this.workflowNameFor(workflowId),
       worktrees: this.worktrees,
       legacy: this.legacyWorktrees,
@@ -2009,6 +2015,13 @@ export class TaskManager {
     resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
   ): void {
     this.workflowEvidenceEnabledForTask = resolve;
+  }
+
+  /** Install the daemon's immutable workflow PR draft eligibility reader after both owners exist. */
+  registerWorkflowPullRequestDraftEligibility(
+    resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
+  ): void {
+    this.workflowPullRequestDraftEnabledForTask = resolve;
   }
 
   /**
@@ -5989,11 +6002,23 @@ export class TaskManager {
     // with the checkout intact rather than after it was reset.
     const workflowEvidence = this.workflowEvidenceEnabledForTask(t);
     const grillsFirst = taskGrillsFirst(t);
-    const requiresSubmissionTool = t.kind === "scout" || workflowEvidence || !!t.planInputs?.length || grillsFirst;
-    const mcpDescriptor = requiresSubmissionTool
+    const kindTools = assignmentKindMissionMcpTools(t.kind);
+    const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
+    const usesInstalledExtension = capabilitiesFor(s.agent).missionTools?.mechanism === "installed-extension";
+    if (requiresSubmissionTool && usesInstalledExtension) {
+      const tools = await (this.startupDeps.missionTools ?? missionToolsAvailability)(s.agent);
+      if (!tools.available) {
+        return {
+          ok: false,
+          error: tools.reason ?? "Required Mission Control tools are unavailable.",
+          scope: "task",
+        };
+      }
+    }
+    const mcpDescriptor = requiresSubmissionTool && !usesInstalledExtension
       ? await (opts.missionMcpDescriptor ?? missionMcpDescriptor)(s.cwd ?? undefined)
       : null;
-    if (requiresSubmissionTool && !mcpDescriptor) {
+    if (requiresSubmissionTool && !usesInstalledExtension && !mcpDescriptor) {
       return {
         ok: false,
         error: t.kind === "scout"
@@ -6003,6 +6028,10 @@ export class TaskManager {
           : grillsFirst && !workflowEvidence
             ? "this task starts with Grill me first, but Mission Control's MCP server is not built on this "
               + "machine, so the agent could not ask its questions"
+          : kindTools.length > 0
+            ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
+              + "and Mission Control's MCP server is not built on this machine, so the agent could not "
+              + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
           : "this workflow accepts image evidence, but Mission Control's MCP server is not built on this machine",
         scope: "task",
       };
@@ -6019,7 +6048,7 @@ export class TaskManager {
     // MCP server is a child it spawned at launch, so the file on disk only speaks for it while
     // the two are the same build - see `verifyMissionMcpToolsForRunningSession`. Interrogating
     // the current file after a rebuild would report on a process this agent is not using.
-    if (requiresSubmissionTool) {
+    if (requiresSubmissionTool && !usesInstalledExtension) {
       // Handed the descriptor resolved just above rather than a second resolution of it, so
       // this reports on the very bundle the check above admitted - and asked about EVERY tool
       // this assignment needs rather than one of them. The two requirements are independent:
@@ -6033,7 +6062,7 @@ export class TaskManager {
           opts.verifyMissionMcpToolsForRunningSession ?? verifyMissionMcpToolsForRunningSession
         )(
           [
-            ...(t.kind === "scout" ? [SUBMIT_SCOUT_ARTIFACTS_TOOL] : []),
+            ...kindTools,
             ...(t.planInputs?.length ? ["read_plan" as const] : []),
             ...(workflowEvidence ? [SUBMIT_WORKFLOW_EVIDENCE_TOOL] : []),
             ...grillFirstMissionMcpTools(t),
@@ -6047,15 +6076,19 @@ export class TaskManager {
       if (!published.ok) {
         return {
           ok: false,
-          // Names what this assignment needed, so a scout that also carries a workflow does
-          // not report only half of why it was refused.
+          // Names what this assignment needed, so a scout or bugfix task that also carries a workflow
+          // does not report only half of why it was refused.
           error: t.kind === "scout"
             ? `this is a scout${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
               + `and ${published.reason}, so the agent could not hand over what the task needs to finish`
             : grillsFirst && !workflowEvidence
               ? `this task starts with Grill me first, and ${published.reason}`
+            : kindTools.length > 0
+              ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
+                + `and ${published.reason}, so the agent could not `
+                + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
               : `this workflow accepts image evidence, and ${published.reason}`,
-          scope: "task",
+          scope: published.cause === "stale-session" ? "session" : "task",
         };
       }
     }
@@ -6285,6 +6318,7 @@ export class TaskManager {
       planSkills: planSkills?.ok ? planSkills.commands : null,
       grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
       workflowEvidence,
+      workflowPullRequestDraft: this.workflowPullRequestDraftEnabledForTask?.(ready),
     });
     // Task shaping on the handover, the second call site beside `Dispatcher.dispatch`: the same
     // input builder and section helper, awaited before the turn is typed. The repository is the
@@ -6851,12 +6885,35 @@ export class TaskManager {
   }
 
   /** A resident without worktrees still owes a durable stop of this exact SDK session. */
-  completeReplacedResident(id: string, outcome: string, sessionId: string, joinCompletion: NonNullable<CompletionInput["joinCompletion"]>): Promise<Task | null> {
+  completeReplacedResident(
+    id: string, outcome: string, sessionId: string,
+    joinCompletion?: CompletionInput["joinCompletion"],
+    onClosureCommitted?: CompletionInput["onClosureCommitted"],
+  ): Promise<Task | null> {
     const task = this.registry.getTask(id);
     if (task?.kind !== "resident" || task.sessionId !== sessionId || task.status !== "running") return Promise.resolve(null);
     return this.runCompletion(id, {
-      outcome, closeSessionId: sessionId, joinCompletion,
+      outcome, closeSessionId: sessionId, joinCompletion, onClosureCommitted,
       satisfyDependents: false, requireStopped: false, confirmIncompleteScout: false, inferredFrom: null,
+    });
+  }
+
+  /**
+   * Complete a system resident's task and close its SDK session (and managed episode, if any).
+   * A system resident has no worktrees and never surfaces in Session history for manual
+   * completion, so ending its run must close its session and end its managed episode in the
+   * same transaction instead of leaving an orphan session or a Recoverable history card.
+   */
+  completeSystemResident(id: string, outcome: string): Promise<Task | null> {
+    const task = this.registry.getTask(id);
+    if (!task || task.kind !== "resident" || !task.systemResident) return Promise.resolve(null);
+    return this.runCompletion(id, {
+      outcome,
+      closeSessionId: task.sessionId,
+      satisfyDependents: false,
+      requireStopped: false,
+      confirmIncompleteScout: false,
+      inferredFrom: null,
     });
   }
 
@@ -7126,7 +7183,6 @@ export class TaskManager {
         requestedAt: now,
         deadlineAt: now + MISSION_SESSION_CLOSURE_DEADLINE_MS,
       } : null, join?.persist);
-      this.registry.publishPersistedTask(updated, displaced);
       // Armed HERE, beside the write, and that placement is the invariant: a closure row is
       // never committed without something scheduled to settle it.
       //
@@ -7140,6 +7196,8 @@ export class TaskManager {
       // The ordinary path pays one extra pass, which costs a stop attempt against a session
       // that is usually already exiting and refused by the guard at the top of the settle.
       this.scheduleMissionSessionClosureSweep(0);
+      if (closeSessionId) input.onClosureCommitted?.(closeSessionId);
+      this.registry.publishPersistedTask(updated, displaced);
     } else if (episode || join) {
       const displaced = inTransaction(() => {
         if (episode) {
@@ -7151,8 +7209,11 @@ export class TaskManager {
         if (episode && input.closeSessionId === episode.sessionId) endManagedEpisodeInTransaction(episode.id);
         return displaced;
       });
+      if (episode && input.closeSessionId === episode.sessionId) {
+        this.scheduleMissionSessionClosureSweep(0);
+        input.onClosureCommitted?.(episode.sessionId);
+      }
       this.registry.publishPersistedTask(updated, displaced);
-      if (episode && input.closeSessionId === episode.sessionId) this.scheduleMissionSessionClosureSweep(0);
     } else {
       this.registry.upsertTask(updated);
     }

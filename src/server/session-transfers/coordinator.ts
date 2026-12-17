@@ -419,7 +419,7 @@ export class SessionTransferCoordinator {
           if (this.registry.listTasks().some((t) => isActiveTask(t.status) && t.sessionId === live.id && t.id !== transfer!.taskId)) {
             return this.recovery(transfer, "The terminal already owns another task; automatic adoption is held");
           }
-          this.registry.workEpisodeForSession(live.id);
+          const successorEpisodeId = this.registry.workEpisodeForSession(live.id)?.episodeId ?? null;
           let persisted: { task: Task; displaced: string[] } | null = null;
           let requests: ReviewItem[] = [];
           const {adopted, dependents} = inTransaction(() => {
@@ -435,7 +435,7 @@ export class SessionTransferCoordinator {
             speakerStore.adoptSession(latest.sourceSessionId, live.id);
             const adopted = updateSessionTransfer(latest, { state: "adopted", successorSessionId: live.id,
               reason: "Conversation, task and pinned workflows continued in terminal",
-              facts: { ...latest.facts, home, canEnd: false } });
+              facts: { ...latest.facts, home, canEnd: false, ...(successorEpisodeId ? { successorEpisodeId } : {}) } });
             return {adopted, dependents};
           });
           this.options.reviews?.publishRuntimeTransfer?.(requests);

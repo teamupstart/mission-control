@@ -51,6 +51,7 @@ export const WORKFLOW_PHASE_RECOVERY = {
   preflight_refinement_exhausted: "resume",
   pull_request_draft_preflight: "resume",
   pull_request_draft_preflight_exhausted: "resume",
+  pull_request_draft_capture: "resume",
   reattached_resubmit_required: "resume",
   resumption_failed: "resume",
   round_limit: "dismiss",

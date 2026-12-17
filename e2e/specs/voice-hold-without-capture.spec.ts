@@ -1,9 +1,9 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import type { HeardEntry } from "../../src/shared/voice-routing.ts";
 import { voiceHostTimeUs } from "../../src/server/voice/host-clock.ts";
-import { VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS } from "../../src/shared/voice.ts";
+import { VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_KEPT_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS } from "../../src/shared/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { runningAgent, setupCards } from "../fixtures/voice-cards.ts";
@@ -183,18 +183,48 @@ test("words said before an input change ends a hold are kept in Recently heard a
     expect(text!.x + text!.width).toBeLessThanOrEqual(line!.x + line!.width - 12);
     expect(text!.height).toBeLessThanOrEqual(line!.height);
     await capture(status, "input-change-not-listening-640");
+    if (process.env.MC_E2E_EVIDENCE) {
+      writeFileSync(join(artifactsDir("voice-hold-without-capture"), "live-instruction-layout.json"),
+        JSON.stringify({ viewport: [640, 720], statusLine: line, instruction: text }, null, 2) + "\n");
+    }
     await page.setViewportSize({ width: 1280, height: 720 });
     const words = "Luna, check the build.";
     // It ends the capture at the change, while the key is still down.
     expect(await postDirectHold(daemon, grant, words, { press, release: voiceHostTimeUs() })).toEqual({ accepted: false });
-    const notice = page.getByRole("status").filter({ hasText: VOICE_HOLD_BLOCK_TEXT.grant.notSent });
+    const notice = page.getByRole("status").filter({ hasText: VOICE_HOLD_KEPT_TEXT.grant });
     await expect(notice).toContainText(words);
     await capture(notice, "input-change-words-kept");
+    // The longer kept-words sentence wraps inside the notice at either width, and the Recently heard
+    // link stays visible inside it. The measurements are kept with the screenshots.
+    const layout: object[] = [];
+    for (const width of [1280, 640]) {
+      await page.setViewportSize({ width, height: 720 });
+      const link = notice.getByRole("button", { name: "Recently heard" });
+      await expect(link).toBeVisible();
+      const detail = notice.getByText(VOICE_HOLD_KEPT_TEXT.grant, { exact: true });
+      const [card, button, sentence, lineHeight] = await Promise.all([notice.boundingBox(), link.boundingBox(), detail.boundingBox(),
+        detail.evaluate(element => parseFloat(getComputedStyle(element).lineHeight))]);
+      expect(button!.x).toBeGreaterThanOrEqual(card!.x);
+      expect(button!.x + button!.width).toBeLessThanOrEqual(card!.x + card!.width);
+      expect(button!.y + button!.height).toBeLessThanOrEqual(card!.y + card!.height);
+      expect(sentence!.x + sentence!.width).toBeLessThanOrEqual(card!.x + card!.width);
+      layout.push({ viewport: [width, 720], notice: card, sentence, sentenceLines: Math.round(sentence!.height / lineHeight), recentlyHeardLink: button });
+      if (width === 640) await capture(notice, "input-change-words-kept-640");
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    if (process.env.MC_E2E_EVIDENCE) {
+      writeFileSync(join(artifactsDir("voice-hold-without-capture"), "kept-notice-layout.json"), JSON.stringify(layout, null, 2) + "\n");
+    }
     // The log names what changed and both revisions, never the words.
     const log = daemon.readLog();
     expect(log).toContain(`[voice] push-to-talk grant withdrawn changed=input heldPressUs=${press} grant=${grant} next=none revision=`);
     expect(log).toContain(`[voice] push-to-talk hold has no capture reason=grant pressUs=${press} changed=input grant=${grant} next=none nextRevision=`);
     expect(log).not.toMatch(/check the build/iu);
+    if (process.env.MC_E2E_EVIDENCE) {
+      // The daemon's own lines for this withdrawal, kept with the screenshots: they carry no words.
+      const lines = log.split("\n").filter(line => line.includes("[voice] push-to-talk") || line.includes("[voice] declined"));
+      writeFileSync(join(artifactsDir("voice-hold-without-capture"), "input-change-log.txt"), lines.join("\n") + "\n");
+    }
 
     await shortcut.set(false);
     await expect(status).toContainText("Waiting for hotkey");
@@ -202,7 +232,7 @@ test("words said before an input change ends a hold are kept in Recently heard a
     await page.waitForTimeout(VOICE_HOLD_NOT_SENT_GRACE_MS + 500);
     const { entries } = await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json() as { entries: HeardEntry[] };
     expect(entries.filter(entry => entry.rule === "not-sent").map(entry => [entry.text, entry.detail])).toEqual(
-      [[words, VOICE_HOLD_BLOCK_TEXT.grant.notSent]]);
+      [[words, VOICE_HOLD_KEPT_TEXT.grant]]);
 
     // The kept words reach Luna with the ordinary resend command, said in the next hold.
     const next = (await listenerDirective(daemon)).localHold!.grant;

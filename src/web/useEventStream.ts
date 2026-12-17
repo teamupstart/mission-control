@@ -1,7 +1,12 @@
 import { invalidateSettingsConfig } from "./lib/settings-config-refresh.ts";
 import { dispatchCopilotSession } from "./copilot/store.ts";
 import type { ReportItem, ReportMute } from "@shared/reports.ts";
-import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
+import type { ReplyMute, VoiceReplyDeliveryFailure, VoiceReplyItem } from "@shared/voice-replies.ts";
+import {
+  preserveReplyDraftIfActive,
+  reconcilePreservedReplyDrafts,
+  restorePreservedReplyDraftIfReturned,
+} from "./lib/reportDrafts.ts";
 import { withReportUpserted } from "./lib/report-state.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
@@ -57,6 +62,37 @@ import { dropHistory } from "./lib/transcript-history.ts";
 import { dropRunActions } from "./workflows/run-action-store.ts";
 import { fetchVoiceCardTime, forgetCachedRepos, noteRepoIndexIdentity } from "./lib/api.ts";
 import { applyVoiceIndicatorSelection, refreshUiPreferences, refreshUiSkin } from "./lib/uiConfig.ts";
+
+/** Parse an incoming SSE `data` frame and apply module-level store updates (`review-drafts`, `uiConfig`). */
+export function processEventStreamFrame(rawData: string): ServerEvent | null {
+  let msg: ServerEvent;
+  try {
+    msg = JSON.parse(rawData) as ServerEvent;
+  } catch {
+    return null;
+  }
+  // A review resolved anywhere takes its parked draft with it; see `settleReviewDrafts`.
+  settleReviewDrafts(msg);
+  if (msg.type === "snapshot") {
+    if (msg.voiceIndicators) {
+      applyVoiceIndicatorSelection(
+        msg.voiceIndicators,
+        msg.voiceIndicatorVersion,
+        msg.voiceConfirmation,
+        msg.voicePlacements,
+      );
+    }
+  } else if (msg.type === "voice_indicators") {
+    applyVoiceIndicatorSelection(
+      msg.indicators,
+      msg.voiceIndicatorVersion,
+      msg.confirmation,
+      msg.placements,
+      msg.writeId,
+    );
+  }
+  return msg;
+}
 import { invalidateSessionSettingsAccess } from "./lib/session-settings-access.ts";
 import type { SettingsRestoredEvent } from "@shared/settings-backups.ts";
 import {
@@ -115,6 +151,8 @@ export interface MissionState {
   voiceReplies: VoiceReplyItem[];
   /** Speakers whose Replies are muted: the snapshot's, replaced whole by `reply_mutes`. */
   replyMutes: ReplyMute[];
+  /** Content-free Reply storage failure notices (bounded to 32). Never holds reply text. */
+  voiceReplyDeliveryFailures: VoiceReplyDeliveryFailure[];
   tasks: Task[];
   personas: PersonaView[];
   /** The SessionAction catalog, archived rows included so a node can always name its source. */
@@ -294,6 +332,12 @@ export interface MissionState {
   /** Content-free invalidation counter for the backup config Settings > Storage edits. */
   storageConfigRevision: number;
   /**
+   * Content-free invalidation counter for repository clone jobs (`GET /api/repos/clones`). Bumped
+   * on every `repo_clone_changed` and on every (re)connect: jobs ride no snapshot, so one that
+   * moved while the channel was down is otherwise missed.
+   */
+  repoCloneRevision: number;
+  /**
    * Content-free invalidation counter for the attention-inbox dismissals
    * (`GET /api/attention/dismissals`). Bumped on every (re)connect as well as on
    * `attention_dismissals_changed`, because the set rides no snapshot: a row dismissed in
@@ -348,6 +392,7 @@ export function useEventStream(): MissionState {
   const [reportMutes, setReportMutes] = useState<ReportMute[]>([]);
   const [voiceReplies, setVoiceReplies] = useState<ReadonlyMap<string, VoiceReplyItem>>(new Map());
   const [replyMutes, setReplyMutes] = useState<ReplyMute[]>([]);
+  const [voiceReplyDeliveryFailures, setVoiceReplyDeliveryFailures] = useState<ReadonlyMap<string, VoiceReplyDeliveryFailure>>(new Map());
   const [tasks, setTasks] = useState<Map<string, Task>>(new Map());
   const [personas, setPersonas] = useState<Map<string, PersonaView>>(new Map());
   const [sessionActions, setSessionActions] = useState<Map<string, SessionAction>>(new Map());
@@ -488,6 +533,7 @@ export function useEventStream(): MissionState {
   const [harnessesRevision, setHarnessesRevision] = useState(0);
   const [worktreesRevision, setWorktreesRevision] = useState(0);
   const [storageConfigRevision, setStorageConfigRevision] = useState(0);
+  const [repoCloneRevision, setRepoCloneRevision] = useState(0);
   const [attentionDismissalsRevision, setAttentionDismissalsRevision] = useState(0);
   const [archivesRevision, setArchivesRevision] = useState(0);
   const [settingsRestoreNotice, setSettingsRestoreNotice] = useState<SettingsRestoredEvent | null>(null);
@@ -561,6 +607,7 @@ export function useEventStream(): MissionState {
       setHarnessesRevision((n) => n + 1);
       setWorktreesRevision((n) => n + 1);
       setStorageConfigRevision((n) => n + 1);
+      setRepoCloneRevision((n) => n + 1);
       setAttentionDismissalsRevision((n) => n + 1);
       // Same rule for the archive library, which rides no snapshot at all: bundles can be
       // reconciled, refused, or pruned while the channel is down, and a mounted Archives page
@@ -605,14 +652,8 @@ export function useEventStream(): MissionState {
       // owned stream may update state, or an older commission frame can overwrite recovery
       // completion that the retained stream already delivered.
       if (esRef.current !== es) return;
-      let msg: ServerEvent;
-      try {
-        msg = JSON.parse(ev.data) as ServerEvent;
-      } catch {
-        return;
-      }
-      // A review resolved anywhere takes its parked draft with it; see `settleReviewDrafts`.
-      settleReviewDrafts(msg);
+      const msg = processEventStreamFrame(ev.data);
+      if (!msg) return;
       switch (msg.type) {
         case "session_transfers":
           setSessionTransfers(msg.page);
@@ -641,8 +682,13 @@ export function useEventStream(): MissionState {
           setReports(new Map((msg.reports ?? []).map((report) => [report.id, report])));
           setReportMutes(msg.reportMutes ?? []);
           // Absent from a daemon that predates Replies, which is none at all.
-          setVoiceReplies(new Map((msg.voiceReplies ?? []).map((reply) => [reply.id, reply])));
+          const snapshotReplies = msg.voiceReplies ?? [];
+          setVoiceReplies(new Map(snapshotReplies.map((reply) => [reply.id, reply])));
+          reconcilePreservedReplyDrafts(new Set(snapshotReplies.map((reply) => reply.id)));
           setReplyMutes(msg.replyMutes ?? []);
+          setVoiceReplyDeliveryFailures(
+            new Map((msg.voiceReplyDeliveryFailures ?? []).map((failure) => [failure.id, failure])),
+          );
           setTasks(new Map(msg.tasks.map((t) => [t.id, t])));
           setPersonas(new Map(msg.personas.map((persona) => [persona.id, persona])));
           setSessionActions(new Map(msg.sessionActions.map((action) => [action.id, action])));
@@ -724,7 +770,7 @@ export function useEventStream(): MissionState {
             setVoiceCards(new Map());
           }
           setVoice(current => withNewerVoiceMode(msg.voice ?? null, current));
-          if (msg.voiceIndicators) applyVoiceIndicatorSelection(msg.voiceIndicators, msg.voiceIndicatorVersion, msg.voiceConfirmation);
+          // Voice indicator/placement selection on snapshot is applied in processEventStreamFrame above.
           // Same reasoning for the settings dots: seed them from the snapshot so they are
           // right on the first render instead of blank until the next config write.
           setSettingsStatus(hydrateSettingsStatus(msg.settingsStatus));
@@ -808,10 +854,23 @@ export function useEventStream(): MissionState {
           setReportMutes(msg.mutes);
           break;
         case "voice_reply_upsert":
+          restorePreservedReplyDraftIfReturned(msg.reply.id);
           setVoiceReplies((prev) => new Map(prev).set(msg.reply.id, msg.reply));
           break;
         case "voice_reply_remove":
+          preserveReplyDraftIfActive(msg.id, msg.reason ?? null);
           setVoiceReplies((prev) => {
+            if (!prev.has(msg.id)) return prev;
+            const next = new Map(prev);
+            next.delete(msg.id);
+            return next;
+          });
+          break;
+        case "voice_reply_delivery_failure_upsert":
+          setVoiceReplyDeliveryFailures((prev) => new Map(prev).set(msg.failure.id, msg.failure));
+          break;
+        case "voice_reply_delivery_failure_remove":
+          setVoiceReplyDeliveryFailures((prev) => {
             if (!prev.has(msg.id)) return prev;
             const next = new Map(prev);
             next.delete(msg.id);
@@ -1015,7 +1074,7 @@ export function useEventStream(): MissionState {
           }
           break;
         case "voice_indicators":
-          applyVoiceIndicatorSelection(msg.indicators, msg.voiceIndicatorVersion, msg.confirmation);
+          // Applied in processEventStreamFrame above; kept in the exhaustive switch.
           break;
         case "voice_form_fill":
         case "voice_form_submit":
@@ -1122,6 +1181,10 @@ export function useEventStream(): MissionState {
         case "repo_index_changed":
           noteRepoIndexIdentity(msg.identity);
           break;
+        // Counted: the frame names only the job, and the hook holding the list re-reads the route.
+        case "repo_clone_changed":
+          setRepoCloneRevision((n) => n + 1);
+          break;
         // Counted: the frame carries no rows, and the hook holding them re-reads the route.
         case "attention_dismissals_changed":
           setAttentionDismissalsRevision((n) => n + 1);
@@ -1148,6 +1211,7 @@ export function useEventStream(): MissionState {
           break;
         case "settings_restored":
           void refreshUiSkin();
+          void refreshUiPreferences();
           // A restore can replace the indexed directories along with everything else.
           forgetCachedRepos();
           latestSettingsRestoreRequestIdRef.current = msg.requestId;
@@ -1202,6 +1266,10 @@ export function useEventStream(): MissionState {
   const reviewsList = useMemo(() => [...reviews.values()], [reviews]);
   const reportsList = useMemo(() => [...reports.values()], [reports]);
   const voiceRepliesList = useMemo(() => [...voiceReplies.values()], [voiceReplies]);
+  const voiceReplyDeliveryFailuresList = useMemo(
+    () => [...voiceReplyDeliveryFailures.values()],
+    [voiceReplyDeliveryFailures],
+  );
   const tasksList = useMemo(() => [...tasks.values()], [tasks]);
   const personasList = useMemo(() => [...personas.values()], [personas]);
   const sessionActionsList = useMemo(() => [...sessionActions.values()], [sessionActions]);
@@ -1250,6 +1318,7 @@ export function useEventStream(): MissionState {
     reportMutes,
     voiceReplies: voiceRepliesList,
     replyMutes,
+    voiceReplyDeliveryFailures: voiceReplyDeliveryFailuresList,
     tasks: tasksList,
     personas: personasList,
     sessionActions: sessionActionsList,
@@ -1288,6 +1357,7 @@ export function useEventStream(): MissionState {
     harnessesRevision,
     worktreesRevision,
     storageConfigRevision,
+    repoCloneRevision,
     attentionDismissalsRevision,
     archivesRevision,
     settingsRestoreNotice,

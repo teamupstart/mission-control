@@ -140,6 +140,8 @@ export const INBOX_ACTIONS = [
   // A voice Reply's mute: hides that agent's Replies without marking any read, as a dismissal
   // hides a row. Unmute lives in Settings > Voice > Spoken replies.
   { id: "mute-replies", label: "Mute replies", spoken: null, clickOnly: "dismissal" },
+  // Expand or collapse a Reply or Report preview to read its full retained Markdown.
+  { id: "toggle-full-text", label: "Show full text", spoken: null, clickOnly: "disclosure" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

@@ -7,6 +7,7 @@ import { FactoryStartupError, factoryConnection } from "./startup.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { EventStream } from "../sdk/event-stream.ts";
 import type { LaunchedSdkSession, SdkLaunchOptions, SdkSpec, SdkTurn, SdkUsage, SessionRequestAnswer } from "../harness/types.ts";
+import { FactoryDiagnostic } from "./diagnostics.ts";
 import { FactoryInbox } from "./inbox.ts";
 import { openFactoryTranscript } from "./transcript.ts";
 
@@ -19,7 +20,7 @@ interface FactorySdkConfig {
 function validateLaunch(opts: SdkLaunchOptions): void {
   if (opts.permissionMode !== null || opts.advisorModel != null
     || opts.scriptedAgent || opts.namedEnvironment || opts.residentStateDir != null || opts.residentCompaction
-    || opts.builtinTools || opts.systemSandbox || opts.residentWorkspace || opts.contextPreflight || opts.deferResidentOpening
+    || opts.builtinTools || opts.systemSandbox || opts.contextPreflight || opts.deferResidentOpening
     || opts.mcp || opts.residentMcp || opts.missionToolCaller || opts.missionToolsRequired
     || opts.preapprovedMissionTools?.length || opts.extraDirs.length || opts.sessionSkillsDir != null
     || opts.standingInstructions || opts.standingInstructionsPrompt) {
@@ -107,6 +108,7 @@ class FactoryDriver implements LaunchedSdkSession {
     let early: Array<Parameters<Transcript["assistant"]>[0]> | null = [];
     let bytes = 0;
     let usage: SdkUsage | null = null;
+    let failure: string | null = null;
     void this.session.sendText(turn.text, {
       signal: current.abort.signal,
       inbox: current.inbox,
@@ -124,6 +126,7 @@ class FactoryDriver implements LaunchedSdkSession {
         if (bytes > 1024 * 1024) throw new Error("Factory sent too much text before acceptance.");
         early.push(delta);
       },
+      onFailure: (diagnosis) => { failure = diagnosis; },
       onUsage: (tokens) => {
         usage = {
           input: tokens.inputTokens, output: tokens.outputTokens, cacheRead: tokens.cacheReadTokens,
@@ -139,12 +142,12 @@ class FactoryDriver implements LaunchedSdkSession {
       this.transcript.finish();
       this.active = null;
       this.events.emit({ kind: "turn_done", usage });
-      const activity = outcome === "failed" ? "Factory turn failed" : outcome === "interrupted" ? "Interrupted" : null;
+      const activity = outcome === "failed" ? failure : outcome === "interrupted" ? "Interrupted" : null;
       this.events.emit({ kind: "state", state: "idle", activity });
-    }).catch(() => {
+    }).catch((error: unknown) => {
       // Never manufacture turn_done after a lost connection. The supervisor
       // needs the unfinished turn on restore. A prior acceptance stays valid.
-      reject(new Error("Factory did not acknowledge the message."));
+      reject(error instanceof FactoryDiagnostic ? error : new Error("Factory did not acknowledge the message."));
       this.release();
     });
     return accepted;
@@ -174,7 +177,9 @@ class FactoryDriver implements LaunchedSdkSession {
   }
 
   exited(): void {
-    let reason = this.stopping ? "Factory Droid stopped." : "Factory Droid ended unexpectedly.";
+    const diagnostic = this.session.signal.reason;
+    let reason = this.stopping ? "Factory Droid stopped."
+      : diagnostic instanceof FactoryDiagnostic ? diagnostic.message : "Factory Droid ended unexpectedly.";
     try {
       this.transcript.close();
     } catch {
@@ -228,7 +233,9 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
               });
             }
           }
-          reject(error instanceof FactorySelectionError ? error : new FactoryStartupError("startup"));
+          reject(error instanceof FactorySelectionError || error instanceof FactoryDiagnostic
+            ? error
+            : new FactoryStartupError("startup"));
         }).finally(() => driver?.exited());
       });
     },

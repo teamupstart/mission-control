@@ -63,6 +63,7 @@ const GEMINI_PRICING_ALIASES: Readonly<Record<string, string>> = {
   // level changes how many tokens a turn spends, never the per-token rate, so each id the agy
   // catalog lists maps to its base model. Listed one by one: no suffix is stripped by pattern.
   // agy 1.5.30's API-key catalog opens on 3.1 Pro Low and also offers High.
+  "gemini-3.1-pro": "gemini-3.1-pro-preview",
   "gemini-3.1-pro-low": "gemini-3.1-pro-preview",
   "gemini-3.1-pro-high": "gemini-3.1-pro-preview",
   "gemini-4-neon-low": "gemini-4-neon",

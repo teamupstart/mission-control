@@ -23,28 +23,118 @@ head saying the pull request is safe to merge.
 
 An Inspector completion gate waits for the exact commit the workflow reviewed and every
 Inspector finding to be resolved. Captured short commit IDs are resolved in the bound repository
-before comparison with GitHub's full ID. A genuinely different PR head requires a fresh workflow
-submission; the gate shows both expected and observed commits instead of implying a review is
-still running. Existing waiting gates use the same normalization after restart.
+before comparison with GitHub's full ID. A genuinely different PR head without accepted
+post-review repair proof requires a fresh workflow submission; the gate shows both expected and
+observed commits instead of implying a review is still running. Existing waiting gates use the
+same normalization after restart.
 
 If the session has lost its PR association, the gate and **Check again** use the completed
 Pull Request action's recorded PR. The gate pins it when the Inspector ledger still shows
 it open in the same repository at the exact submitted commit. A stacked base is eligible.
 The gate then waits for a fresh Inspector observation and the required review.
 
-When a PR action publishes repairs made after review, the gate reports `reviewed_tree_changed`
-if the published tree matches the captured shipping result but differs from the reviewed tree.
-It shows the reviewed and published commits and trees. **Review pushed head** captures the
-current checkout and starts a fresh full review, spending one repair round. It does not require
-another edit or push, and passes earned before this review cannot be reused. Missing publication
-proof, unpublished deliverables, and missing retained artifact evidence still hold publication.
-The fresh-review requirement survives disabling Inspector or exhausting the repair budget.
-The earlier review never approves the changed tree. If Inspector has reviewed that published
-head and has unresolved posted findings, the gate prepares its repair packet and Live delivery sends
-it to the owning session even while full review is still owed. The packet asks the agent to
-address the GitHub threads, including evidence-only replies. This case always returns through
-full workflow review, including under an Inspector-only findings policy. Resolving a thread
-without changing the head does not waive that review, and earlier passes cannot be reused.
+When a PR action publishes edits made after review, the Persona pass applies only to the original
+reviewed tree. Under an `inspector_only` completion policy (such as No-Mistakes Review),
+publication handoff and the final Inspector gate can accept and record attributable post-review
+repairs without another full Persona round - including repairs pushed before the Pull Request
+action returns, and even while CI or GitHub Inspector is still pending or failing - when fresh
+remote proof establishes all of the following:
+
+- the first PR push for that review matched the original Persona-reviewed tree (for a newly opened
+  PR, proving the reviewed head was still current when the PR opened);
+- every subsequent push up to the current head is attributable to a real GitHub CI failure
+  with a proven start time strictly after the superseded push's 1-second timestamp window and
+  completion strictly before the repair push, choosing the proof rule by workflow event first:
+  for PR-scoped workflow events, both an unambiguous, non-truncated single-PR association in the
+  pinned PR repository across `OPEN`, `CLOSED`, and `MERGED` matching pull requests and verified
+  originating workflow-run pull request identity from GitHub's workflow-run endpoint (excluding
+  foreign-PR, closed-competing-PR, and ambiguous multi-PR runs); the exact source push repository
+  (`checkSuite.push.repository`), branch, and ref update (`before -> after`, allowing a null or
+  all-zero `before` SHA when the superseded update was branch creation) for branch-triggered `push`
+  events even when `matchingPullRequests` lists the pinned PR (excluding foreign-branch, wrong-repo,
+  and mismatched-transition runs); and, for check runs with no workflow event (such as non-Actions
+  checks), the exact source push rule whenever any push linkage is present or the unambiguous
+  single-PR association in the pinned repository otherwise (while always rejecting other workflow
+  events as well as cancelled, stale, legacy `StatusContext`, missing-start, or earlier historical
+  runs on a re-pushed commit, and paginating commit check contexts with truncated context pages held
+  as missing proof); or a posted GitHub Inspector finding bound to that exact superseded
+  commit SHA and originating GitHub comment URL (so one open finding cannot excuse additional
+  unexplained pushes on later heads, and a recurring fingerprint cannot transfer witnesses across
+  different comments); and
+- the pinned PR is open on the verified expected source repository (holding as missing proof if the
+  source repository cannot be resolved), branch, head, and unchanged base (checking both
+  base branch name and base commit OID across publication snapshots, the initial readback
+  observation, any moved-head readback retry, and repair-proof reads, carrying the verified base
+  commit from publication into the final gate for both unchanged and repaired handoffs, and
+  preserving `verifiedBaseSha` across attempts and temporary proof outages).
+
+Recording `postReviewRepair` establishes repair attribution and preserves Persona provenance on the
+original reviewed tree; it does not complete the final gate on its own. While CI is still pending
+or failing or Inspector has open findings, the gate keeps open findings actionable under
+`inspector_only` and waits on the repaired head. The final gate completes on that repaired head
+only when fresh remote proof additionally confirms:
+
+- the pinned PR remains open on the verified head and unchanged base;
+- GitHub CI is green (`passing`) on the current head; and
+- GitHub Inspector is clean on the current head (with verified complete paginated GitHub
+  review-thread state, zero open Inspector threads, and a confirmed Live clean review when Live;
+  human-resolved GitHub threads on the exact posting are reconciled individually on both unchanged
+  and repaired heads while keeping any still-open findings actionable).
+
+For Inspector finding attribution, Mission Control stores monotonic per-posting witness timestamps
+(`first_resolved_at`, `open_verified_until`, and `witness_comment_url`) in its Inspector ledger.
+Any resolution observed before the end of the push's 1-second timestamp window permanently blocks
+attribution even if the thread is later reopened. Positive attribution requires a finding posted
+before the push whose observed open witness (`open_verified_until`, recorded when Inspector sees
+the thread open on GitHub during a poll or before resolving it) falls at or after the end of the
+push's 1-second timestamp window, with no earlier observed resolution or clean review before that
+window ends. Neither a first-observed external resolution (`first_resolved_at` without a post-push
+open witness), bare GitHub `isResolved: false` readbacks, local-only closures without a GitHub
+thread operation, workflow `inspector_gate_clean` events, nor clean reviews posted after a push can
+manufacture an attribution witness. When a human resolves a thread externally before Mission
+Control observes it after a push, the gate still reconciles the finding as resolved, while holding
+the push unless independent attribution (such as a CI failure or an observed post-push open
+witness) is available. Because GitHub's `PullRequestReviewThread` API exposes only current
+`isResolved` state with no resolve/unresolve event history, this implementation cannot distinguish
+an unobserved external resolve-then-reopen between polls from a continuously open thread at the
+next poll.
+
+Open Inspector findings on an attributable post-review repair head stay actionable under
+`inspector_only` rather than inheriting `restart_workflow`, and the gate verifies the newly pushed
+repaired head again against the same fresh PR, head, base, green CI, and clean Inspector proof.
+The gate records `postReviewRepair` provenance separately from the Persona-reviewed tree and never
+claims later edits received Persona review (and Local Inspector never matches a changed tree). This
+intentionally accepts the Persona coverage gap on attributable CI and Inspector repairs.
+
+When a changed tree has no verified post-review repair provenance, unproven initial matches,
+unexplained edits, `restart_workflow` policies, and missing or stale attribution proof hold as
+`reviewed_tree_changed`. Once a repair head has already been verified (`postReviewRepair` is
+recorded), a proof outage (`stale_or_missing_proof`) or transient base, CI, thread, or readback
+mismatch while rechecking that verified head preserves the verified repair provenance (including
+its pinned `verifiedBaseSha`) and keeps the gate waiting for fresh readback
+(`awaiting_fresh_observation`) rather than collapsing into `reviewed_tree_changed`, so fresh green
+proof can resume and complete the gate without **Review pushed head**. If the observed PR head
+moves away from the currently verified head and attribution proof is still pending or temporarily
+unavailable (`stale_or_missing_proof`, including when GitHub branch activity lags behind the newly
+observed head, when check-context or workflow-run attribution reads are incomplete, or when GitHub
+shows the exact open Inspector thread before the Inspector worker records its post-push open-thread
+observation), the gate preserves any
+existing provenance and waits for fresh readback (`awaiting_fresh_observation`) until proof arrives;
+other unattributed head moves without a definitive rejection remain in a `head_mismatch` wait until
+reconciled. A later `unexplained_edit` or `unproven_initial_match` drops that repair provenance and
+holds as `reviewed_tree_changed`. When held as
+`reviewed_tree_changed`, the gate shows the reviewed and published commits and trees.
+**Review pushed head** captures the current checkout and starts a fresh full review,
+spending one repair round. It does not require another edit or push, and passes earned before this
+review cannot be reused. Missing publication proof, unpublished deliverables, and missing retained
+artifact evidence still hold publication. The fresh-review requirement survives disabling Inspector
+or exhausting the repair budget. The earlier review never approves an unattributed changed tree. If
+Inspector has reviewed that published head and has unresolved posted findings, the gate prepares its
+repair packet and Live delivery sends it to the owning session even while full review is still owed.
+The packet asks the agent to address the GitHub threads, including evidence-only replies. That held
+case returns through full workflow review, including under an Inspector-only findings policy.
+Resolving a thread without changing the head does not waive that review, and earlier passes cannot
+be reused.
 
 If an older binding lacks a repository root, normalization uses the pinned adopted PR's
 repository provenance. Missing provenance still blocks the gate.

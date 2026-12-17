@@ -1,5 +1,3 @@
-import { RESIDENT_MODEL_FALLBACK_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { isSystemResident, residentLoops, type ResidentRun } from "@shared/residents.ts";
 import { COPILOT_DIGEST } from "../copilot/knowledge.generated.ts";
@@ -7,9 +5,8 @@ import { COPILOT_BUILTIN_TOOLS } from "@shared/copilot.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { SERVICE_VERSION } from "../version.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
-import type { AgentType, PermissionMode, SessionContextNotice, SessionRuntime, Task } from "@shared/types.ts";
+import type { AgentType, SessionContextNotice, SessionRuntime, Task } from "@shared/types.ts";
 import { taskRepoManifest } from "../repo-manifest.ts";
-import type { ResidentHarnessAvailability } from "./fallback.ts";
 import type { ResidentMcpLaunch, SdkContextPreflight } from "../harness/types.ts";
 import { estimateRequestFit, preflightOutcome, withOpening, type ContextFit, type ContextFixPlace } from "@shared/context-fit.ts";
 import { appendStandingSections } from "../instructions/compose.ts";
@@ -230,52 +227,6 @@ export function residentStandingRestatement(run: ResidentRun, task?: Task): stri
     ...(manifest ? [manifest] : []),
     "---",
   ].join("\n\n");
-}
-
-type WorkspaceVerifier = NonNullable<ResidentHarnessAvailability["verifyResidentWorkspace"]>;
-type LaunchWorkspace = Omit<Parameters<WorkspaceVerifier>[1], "model" | "residentStateDir"> & { residentStateDir?: string };
-
-/** Check the pinned primary without starting a turn or borrowing another run's policy. */
-export async function verifyInitialFallback(run: ResidentRun, workspace?: LaunchWorkspace, verify?: WorkspaceVerifier): Promise<void> {
-  const { residentProfileRevision } = await import("./store.ts");
-  const { defaultResidentHarnessAvailability, residentPermissionProblem } = await import("./fallback.ts");
-  const primary = residentProfileRevision(run.profileId, run.profileRevision)?.execution;
-  const inspect = verify ?? defaultResidentHarnessAvailability.verifyResidentWorkspace;
-  if (!primary || primary.fallback?.agent !== run.settings.execution.agent
-    || !workspace || workspace.residentStateDir !== residentStateDir(run.profileId)
-    || !await inspect?.(primary.agent, { ...workspace, residentStateDir: workspace.residentStateDir, model: primary.model ?? null })) {
-    throw new Error("Cannot verify the primary sandbox for this fallback. Restore the primary and sign in, or configure automatic review, workspace-only writes and no direct network access on the primary.");
-  }
-  const problem = residentPermissionProblem(primary.agent) ?? residentPermissionProblem(run.settings.execution.agent);
-  if (problem) throw new Error(problem);
-}
-
-/** Recheck at the driver boundary, including a restore between launch and settlement. */
-export async function residentWorkspaceForTask(agent: AgentType, taskId: string | null, mode: PermissionMode | null, workspace?: LaunchWorkspace, verify?: WorkspaceVerifier): Promise<true | "observe" | undefined> {
-  if (!taskId) return undefined;
-  const { residentRunForTask, residentMove } = await import("./store.ts");
-  const run = residentRunForTask(taskId)?.run;
-  if (!run || isSystemResident(run)) return undefined;
-  const move = residentMove(run.id);
-  // An interrupted pre-upgrade dispatch can reach the driver without a new
-  // reservation. Leave already launched sessions on their restore path.
-  if (run.launchState === "pending" && run.executionSlot === "fallback" && !move) {
-    if (run.settings.execution.agent !== agent) throw new Error("The fallback harness changed before dispatch.");
-    await verifyInitialFallback(run, workspace, verify);
-  }
-  const required = capabilitiesFor(agent).permissionModes?.residentWorkspaceMode;
-  if (!move && run.executionSlot !== "fallback") {
-    // Fallback eligibility must never change a primary's own command policy.
-    // Inspect its native settings on launch and restore, fail only the move.
-    const fallback = run.settings.execution.fallback;
-    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID)
-      || !required || mode !== required || !capabilitiesFor(fallback.agent).permissionModes?.residentWorkspaceMode) return undefined;
-    return "observe";
-  }
-  if (!required || mode !== required) {
-    throw new Error(`Cannot enforce the resident workspace sandbox with ${mode ?? "unknown"} permissions. Restore ${required ?? "a supported automatic review mode"} and relaunch.`);
-  }
-  return true;
 }
 
 /** Both fresh launch and SDK restore use the same pinned contributor list. */

@@ -15,6 +15,7 @@ import {
 } from "@shared/protocol.ts";
 import { isSkinId, type SkinId } from "@shared/skins.ts";
 import { VOICE_UI_DEFAULTS, VoiceUiConfigSchema } from "@shared/voice.ts";
+import { isInboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigSchema } from "@shared/copilot-console.ts";
 import type {
   ConversationView,
@@ -229,7 +230,12 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     },
     // Every category on unless the cache stored an explicit `false`: a cache from before a
     // category existed reads it on, exactly as the daemon's schema does.
-    inbox: { categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, ...booleansOf(raw?.inbox?.categories) } },
+    inbox: {
+      categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, ...booleansOf(raw?.inbox?.categories) },
+      writtenDetail: isInboxWrittenDetail(raw?.inbox?.writtenDetail)
+        ? raw.inbox.writtenDetail
+        : UI_CONFIG_DEFAULTS.inbox.writtenDetail,
+    },
     inboxCategoriesSeeded: raw?.inboxCategoriesSeeded === true,
     richText: raw?.richText ?? UI_CONFIG_DEFAULTS.richText,
     keybindingHints: raw?.keybindingHints ?? UI_CONFIG_DEFAULTS.keybindingHints,
@@ -299,10 +305,11 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     // Only a stored `false` turns either off: a miss is the shipped default, which is on.
     achievementsEnabled: raw?.achievementsEnabled !== false,
     achievementsChime: raw?.achievementsChime !== false,
-    // Read through the daemon's own schema, so an unknown placement is the pill and a miss is
-    // the shipped status line, exactly as `UiConfigSchema` reads them. `safeParse`, and the
-    // defaults for this field alone on a failure: a cached value this build cannot read (a newer
-    // build's longer indicator list, say) must not throw away every other cached preference.
+    // Read through the daemon's own schema, so an unknown placement is the default toast and a
+    // miss is the shipped status line and edge light, exactly as `UiConfigSchema` reads them.
+    // `safeParse`, and the defaults for this field alone on a failure: a cached value this build
+    // cannot read (a newer build's longer indicator list, say) must not throw away every other
+    // cached preference.
     voice: parseCachedVoice(raw?.voice),
     copilot: parseCachedCopilot(raw?.copilot),
   };

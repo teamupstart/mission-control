@@ -522,7 +522,19 @@ let checkpointer: WalCheckpointer | undefined;
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
 // 158: `gemini_recovery_note_evidence`, an additive table persisting Gemini workflow
 //      recovery-note transcript boundaries and native turn identities across daemon restarts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
+// 159: keep the exact system resident SDK shutdown target across task rebinds and daemon restarts.
+// 160: one-time rollout of Voice > On-screen defaults (`transcriptStyle: "capsule"`,
+//      `transcriptWords: 50`, `ui.voice.confirmation: "toast"`, and `status-line` + `edge`
+//      indicators enabled) onto existing stored `voice` and `ui` records. Later changes stick.
+// 161: monotonic post-review repair attribution witnesses on `inspector_comments`
+//      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
+// 162: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
+//      runs so automatic pull request draft capture repair resumes without scanning generic capture errors.
+// 163: Focused Inbox Phase 2 verified speech and held playback: nullable conversation identity,
+//      original filing policy, coverage verdict, bounded delivery reason and held-line link on
+//      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
+//      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 163;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -791,6 +803,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
+  migrateVoiceOnScreenDefaults(d);
   migrateLessonsBeforeApprovalKeys(d);
   migrateActiveTaskDecisionOwnership(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -3142,7 +3155,12 @@ function createSchemaObjects(d: DatabaseSync): void {
       outcome_deadline           INTEGER,
       filed_at                   INTEGER,
       handled_at                 INTEGER,
-      handled_by                 TEXT
+      handled_by                 TEXT,
+      conversation_key           TEXT,
+      filing_policy              TEXT,
+      coverage_complete          INTEGER,
+      delivery_reason            TEXT,
+      held_line_id               TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
     CREATE TABLE IF NOT EXISTS reply_mutes (
@@ -3172,8 +3190,11 @@ function createSchemaObjects(d: DatabaseSync): void {
       replies             INTEGER NOT NULL DEFAULT 0,
       answered_comment_id INTEGER,           -- newest foreign comment we've answered
       created_at          INTEGER NOT NULL,
-      resolution_pending INTEGER NOT NULL DEFAULT 0,
-      updated_at          INTEGER NOT NULL
+      resolution_pending  INTEGER NOT NULL DEFAULT 0,
+      updated_at          INTEGER NOT NULL,
+      first_resolved_at   INTEGER,
+      open_verified_until INTEGER,
+      witness_comment_url TEXT
     );
     -- No index on (pr_key) alone: it is the leftmost prefix of the unique index below,
     -- so it can serve no query that one cannot, and it costs a write per row.
@@ -4535,6 +4556,132 @@ function migrateCodeRabbitFollowUp(d: DatabaseSync): void {
 }
 
 /**
+ * Schema 160 migration for stored `voice` and `ui.voice` rows.
+ *
+ * Validation stays frozen to the historical fields this migration modifies so future schema
+ * changes to unrelated settings cannot skip schema 160.
+ */
+export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  if (databaseSchemaVersion(d) >= 160) return;
+  const targetTranscriptStyle = "capsule";
+  const targetTranscriptWords = 50;
+  const targetConfirmation = "toast";
+  const targetIndicators = ["status-line", "edge"] as const;
+  const pre160IndicatorsMax = 32;
+  const isValidHistoricalTranscriptStyle = (value: unknown): boolean =>
+    value === undefined || value === "card" || value === "capsule";
+  const isValidHistoricalTranscriptWords = (value: unknown): boolean =>
+    value === undefined || (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100);
+  const isValidHistoricalConfirmation = (value: unknown): boolean =>
+    value === undefined || value === "pill" || value === "toast" || value === "popover";
+  const isValidHistoricalIndicators = (value: unknown): value is string[] | undefined =>
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length <= pre160IndicatorsMax &&
+      value.every((item) => typeof item === "string" && item.length >= 1 && item.length <= 64));
+
+  const voiceEntry = APP_CONFIG_ENTRIES.voice;
+  const voiceRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(voiceEntry.key) as
+    | { value: string }
+    | undefined;
+  let nextVoiceJson: string | null = null;
+  if (voiceRow) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(voiceRow.value);
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (
+        isValidHistoricalTranscriptStyle(record.transcriptStyle) &&
+        isValidHistoricalTranscriptWords(record.transcriptWords)
+      ) {
+        const styleNeedsUpdate =
+          record.transcriptStyle !== undefined && record.transcriptStyle !== targetTranscriptStyle;
+        const wordsNeedsUpdate =
+          record.transcriptWords !== undefined && record.transcriptWords !== targetTranscriptWords;
+        if (styleNeedsUpdate || wordsNeedsUpdate) {
+          const next: Record<string, unknown> = { ...record };
+          if (styleNeedsUpdate) next.transcriptStyle = targetTranscriptStyle;
+          if (wordsNeedsUpdate) next.transcriptWords = targetTranscriptWords;
+          try {
+            nextVoiceJson = JSON.stringify(next);
+          } catch {
+            // Leave excessively nested blobs untouched rather than aborting startup.
+          }
+        }
+      }
+    }
+  }
+
+  const uiEntry = APP_CONFIG_ENTRIES.ui;
+  const uiRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(uiEntry.key) as
+    | { value: string }
+    | undefined;
+  let nextUiJson: string | null = null;
+  if (uiRow) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(uiRow.value);
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const rawVoice = record.voice;
+      if (typeof rawVoice === "object" && rawVoice !== null && !Array.isArray(rawVoice)) {
+        const voiceRecord = rawVoice as Record<string, unknown>;
+        if (
+          isValidHistoricalConfirmation(voiceRecord.confirmation) &&
+          isValidHistoricalIndicators(voiceRecord.indicators)
+        ) {
+          const confirmationNeedsUpdate =
+            voiceRecord.confirmation !== undefined && voiceRecord.confirmation !== targetConfirmation;
+          const storedIndicators = voiceRecord.indicators;
+          let updatedIndicators: string[] | null = null;
+          if (storedIndicators) {
+            const missingIndicators = targetIndicators.filter((id) => !storedIndicators.includes(id));
+            if (missingIndicators.length > 0) {
+              updatedIndicators = [...storedIndicators, ...missingIndicators];
+            }
+          }
+          if (confirmationNeedsUpdate || updatedIndicators) {
+            const nextVoice: Record<string, unknown> = { ...voiceRecord };
+            if (confirmationNeedsUpdate) nextVoice.confirmation = targetConfirmation;
+            if (updatedIndicators) nextVoice.indicators = updatedIndicators;
+            try {
+              nextUiJson = JSON.stringify({ ...record, voice: nextVoice });
+            } catch {
+              // Leave excessively nested blobs untouched rather than aborting startup.
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (nextVoiceJson === null && nextUiJson === null) return;
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    if (nextVoiceJson !== null) {
+      d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextVoiceJson, voiceEntry.key);
+    }
+    if (nextUiJson !== null) {
+      d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextUiJson, uiEntry.key);
+    }
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
+}
+
+/**
  * Replace one top-level member's literal value in a JSON object's text, without recursion.
  *
  * A single pass tracks nesting depth and string escapes, so it is safe at any depth. The last
@@ -4684,6 +4831,13 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
     addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
+    // Schema 163: content-free reply delivery diagnostic outcome (e.g. playback-finished, filed,
+    // storage-failed) and durable failure-notice author/dismissal metadata, recorded without
+    // retaining discarded reply text.
+    addColumn(d, "operator_request_deliveries", "reply_outcome", "TEXT");
+    addColumn(d, "operator_request_deliveries", "reply_outcome_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "reply_failure_author", "TEXT");
+    addColumn(d, "operator_request_deliveries", "reply_failure_dismissed_at", "INTEGER");
     // The answer length a direct-answer candidate was given while `voice-answer-length` was on
     // (`brief`, `detailed` or `extended`), decided when it was queued and carried to its delivery.
     // Nullable, no backfill: a row without it reads as Brief.
@@ -5341,7 +5495,8 @@ function migrate(d: DatabaseSync): void {
   d.exec(`CREATE INDEX IF NOT EXISTS ${RESUMPTION_INDEX.name}
     ON workflow_runs(updated_at DESC, id DESC) WHERE ${RESUMPTION_INDEX.predicate};
     DROP INDEX IF EXISTS idx_workflow_runs_resumption;
-    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79`);
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79;
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v80`);
   // A parked run's streak ends with the parked state, in the same write that ends it, whoever
   // makes that write. Without this, a run that left `waiting_for_session` and came back before
   // the sweep next looked would carry its old count into the new parked state.
@@ -6480,6 +6635,14 @@ function migrate(d: DatabaseSync): void {
   // No index: nothing selects on either column.
   addColumn(d, "inspector_comments", "post_refusals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "inspector_comments", "last_post_error", "TEXT");
+  // Monotonic witnesses for post-review repair attribution, bound to `witness_comment_url`
+  // so a recurring fingerprint posted on a new GitHub comment never inherits witnesses from
+  // an earlier posting. `first_resolved_at` is written once per posting and never cleared or
+  // moved forward on reopen or later reconciliation; `open_verified_until` freezes once
+  // `first_resolved_at` is recorded for that posting.
+  addColumn(d, "inspector_comments", "first_resolved_at", "INTEGER");
+  addColumn(d, "inspector_comments", "open_verified_until", "INTEGER");
+  addColumn(d, "inspector_comments", "witness_comment_url", "TEXT");
   // The adopting session's agent id (its note key), written once at adoption like
   // `session_id`. The session id re-mints on every restart and the agent id does not, so
   // Foreman also matches adopted pull requests on this. NULL when the agent id was not yet
@@ -6934,15 +7097,34 @@ function migrate(d: DatabaseSync): void {
       text          TEXT NOT NULL,
       spoken_level  TEXT,
       estimated_ms  INTEGER NOT NULL,
-      read_at       INTEGER
+      read_at       INTEGER,
+      reply_request_id          TEXT,
+      reply_conversation_key    TEXT,
+      reply_spoken_version      TEXT,
+      reply_coverage_complete   INTEGER,
+      reply_filing_policy       TEXT,
+      reply_render_fingerprint  TEXT,
+      reply_playback_finished_at INTEGER,
+      reply_proof_epoch         INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_voice_call_holds_held ON voice_call_holds(held_at, id);
     CREATE TABLE IF NOT EXISTS voice_call_hold_state (
-      id       INTEGER PRIMARY KEY CHECK (id = 1),
-      dropped  INTEGER NOT NULL
+      id          INTEGER PRIMARY KEY CHECK (id = 1),
+      dropped     INTEGER NOT NULL,
+      proof_epoch INTEGER NOT NULL DEFAULT 0
     );
   `);
     addColumn(d, "voice_call_holds", "spoken_level", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_request_id", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_conversation_key", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_spoken_version", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_coverage_complete", "INTEGER");
+    addColumn(d, "voice_call_holds", "reply_filing_policy", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_render_fingerprint", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_playback_finished_at", "INTEGER");
+    addColumn(d, "voice_call_holds", "reply_proof_epoch", "INTEGER");
+    addColumn(d, "voice_call_hold_state", "proof_epoch", "INTEGER");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_call_holds_reply_request ON voice_call_holds(reply_request_id) WHERE reply_request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }
@@ -7028,6 +7210,14 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "reply_request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
+    // Schema 163: Focused Inbox Phase 2 identity, coverage verdict, original policy, delivery reason
+    // and held-line proof reference. All nullable with no retroactive backfill.
+    addColumn(d, "voice_replies", "conversation_key", "TEXT");
+    addColumn(d, "voice_replies", "filing_policy", "TEXT");
+    addColumn(d, "voice_replies", "coverage_complete", "INTEGER");
+    addColumn(d, "voice_replies", "delivery_reason", "TEXT");
+    addColumn(d, "voice_replies", "held_line_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -7262,12 +7452,13 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * - `system_resident_supervision`: the supervisor's durable state per system resident - the
  *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
  *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
- *   version and Persona guidance) the live run launched with.
+ *   version and Persona guidance) the live run launched with. Schema 159 adds the SDK session
+ *   whose departure the supervisor must confirm before it can launch a replacement.
  *
- * Additive: an upgraded database gains two empty tables and a NULL column, in one transaction.
+ * All additions are made in one transaction. Existing rows have no recorded shutdown target.
  */
 function migrateSystemResidents(d: DatabaseSync): void {
-  // One transaction, so a fresh database pays one commit for all four statements, not four.
+  // One transaction so a fresh database pays one commit for the whole migration.
   d.exec("BEGIN IMMEDIATE;");
   try {
     d.exec(`
@@ -7289,6 +7480,7 @@ function migrateSystemResidents(d: DatabaseSync): void {
         updated_at      INTEGER NOT NULL
       );
     `);
+    addColumn(d, "system_resident_supervision", "closing_session_id", "TEXT");
     addColumn(d, "resident_runs", "system_live_slot", "TEXT");
     d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
       ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
@@ -8629,6 +8821,17 @@ export function workCycleFor(logicalKey: string): WorkCycleSummary | null {
 
 export function hasDeliveredSpokenHold(logicalKey: string): boolean {
   return !!openDb().prepare("SELECT 1 FROM session_work_cycles WHERE logical_key = ? AND spoken_hold = 1").get(logicalKey);
+}
+
+/** Read both keys without merging their histories during startup recovery. */
+export function workCyclesSettledBy(sessionId: string, nativeId: string, completedAt: number): boolean {
+  if (hasDeliveredSpokenHold(sessionId) || hasDeliveredSpokenHold(nativeId)) return false;
+  const sdk = workCycleFor(sessionId);
+  const native = workCycleFor(nativeId);
+  if (native?.active || (native?.completedAt ?? 0) > completedAt || (sdk?.completedAt ?? 0) > completedAt) return false;
+  // The first prompt can arm the SDK id before the native id binds. Only a
+  // later completion on that bound conversation can settle this launch marker.
+  return !sdk?.active || (sdk.generation === 0 && workStartPredatesCompletion(native, sdk.updatedAt));
 }
 
 /** A first native binding names the same receiving turn. A later /clear uses its own cycle. */
@@ -21935,6 +22138,9 @@ interface InspectorCommentRow {
   legacy_posted: string | null;
   post_refusals: number;
   last_post_error: string | null;
+  first_resolved_at: number | null;
+  open_verified_until: number | null;
+  witness_comment_url: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -21959,6 +22165,9 @@ function rowToInspectorComment(r: InspectorCommentRow): InspectorComment {
     legacyPosted: isInspectorLegacyPosted(r.legacy_posted) ? r.legacy_posted : null,
     postRefusals: r.post_refusals,
     lastPostError: r.last_post_error,
+    firstResolvedAt: r.first_resolved_at,
+    openVerifiedUntil: r.open_verified_until,
+    witnessCommentUrl: r.witness_comment_url,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -21983,13 +22192,18 @@ function rowToInspectorComment(r: InspectorCommentRow): InspectorComment {
  * writer that forgot to carry the refusal record cannot reset a draft's count toward the cap.
  */
 export function upsertInspectorComment(c: InspectorComment): void {
+  const firstResolvedAt = c.firstResolvedAt ?? null;
+  const openVerifiedUntil = c.openVerifiedUntil ?? null;
+  const witnessCommentUrl = c.witnessCommentUrl
+    ?? (firstResolvedAt !== null || openVerifiedUntil !== null ? (c.githubUrl ?? null) : null);
   openDb()
     .prepare(
       `INSERT INTO inspector_comments
          (id, pr_key, fingerprint, path, line, title, body, severity,
           round, status, replies, answered_comment_id, resolution_pending, posted_at, github_url,
-          created_at, updated_at, post_refusals, last_post_error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?18, 0), ?19)
+          created_at, updated_at, post_refusals, last_post_error, first_resolved_at, open_verified_until,
+          witness_comment_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?18, 0), ?19, ?20, ?21, ?22)
        ON CONFLICT(pr_key, fingerprint) DO UPDATE SET
          path = excluded.path,
          line = excluded.line,
@@ -22005,6 +22219,36 @@ export function upsertInspectorComment(c: InspectorComment): void {
          github_url = COALESCE(excluded.github_url, inspector_comments.github_url),
          post_refusals = COALESCE(?18, inspector_comments.post_refusals),
          last_post_error = CASE WHEN ?18 IS NULL THEN inspector_comments.last_post_error ELSE ?19 END,
+         first_resolved_at = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.first_resolved_at
+           ELSE COALESCE(inspector_comments.first_resolved_at, excluded.first_resolved_at)
+         END,
+         open_verified_until = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.open_verified_until
+           WHEN inspector_comments.first_resolved_at IS NOT NULL THEN inspector_comments.open_verified_until
+           WHEN excluded.open_verified_until IS NULL THEN inspector_comments.open_verified_until
+           WHEN inspector_comments.open_verified_until IS NULL THEN excluded.open_verified_until
+           ELSE MAX(inspector_comments.open_verified_until, excluded.open_verified_until)
+         END,
+         witness_comment_url = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.witness_comment_url
+           ELSE COALESCE(inspector_comments.witness_comment_url, excluded.witness_comment_url, excluded.github_url)
+         END,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -22027,7 +22271,86 @@ export function upsertInspectorComment(c: InspectorComment): void {
       c.updatedAt,
       c.postRefusals ?? null,
       c.postRefusals === undefined ? null : (c.lastPostError ?? null),
+      firstResolvedAt,
+      openVerifiedUntil,
+      witnessCommentUrl,
     );
+}
+
+function loadInspectorComment(prKey: string, fingerprint: string): InspectorComment | null {
+  const row = openDb()
+    .prepare("SELECT * FROM inspector_comments WHERE pr_key = ? AND fingerprint = ?")
+    .get(prKey, fingerprint) as unknown as InspectorCommentRow | undefined;
+  return row ? rowToInspectorComment(row) : null;
+}
+
+/**
+ * Persist observed GitHub thread witness fields through the single `upsertInspectorComment`
+ * writer inside a transaction while preserving SQLite's current `status`, `resolutionPending`,
+ * and `updatedAt`, so a delayed poll observation cannot reopen a concurrently resolved row.
+ */
+export function recordInspectorCommentWitness(input: {
+  prKey: string;
+  fingerprint: string;
+  githubUrl?: string | null;
+  firstResolvedAt?: number | null;
+  openVerifiedUntil?: number | null;
+  witnessCommentUrl?: string | null;
+}): InspectorComment | null {
+  return inTransaction(() => {
+    const stored = loadInspectorComment(input.prKey, input.fingerprint);
+    if (!stored) return null;
+    const githubUrl = input.githubUrl ?? null;
+    if (githubUrl && stored.githubUrl && stored.githubUrl !== githubUrl) return stored;
+    const nextGithubUrl = stored.githubUrl ?? githubUrl;
+    const nextFirstResolvedAt = stored.firstResolvedAt ?? input.firstResolvedAt ?? null;
+    let nextOpenVerifiedUntil = stored.openVerifiedUntil ?? null;
+    if (stored.firstResolvedAt == null && input.openVerifiedUntil != null) {
+      nextOpenVerifiedUntil = nextOpenVerifiedUntil == null
+        ? input.openVerifiedUntil
+        : Math.max(nextOpenVerifiedUntil, input.openVerifiedUntil);
+    }
+    const nextWitnessUrl = stored.witnessCommentUrl
+      ?? input.witnessCommentUrl
+      ?? (nextFirstResolvedAt !== null || nextOpenVerifiedUntil !== null ? nextGithubUrl : null);
+    const next: InspectorComment = {
+      ...stored,
+      githubUrl: nextGithubUrl,
+      firstResolvedAt: nextFirstResolvedAt,
+      openVerifiedUntil: nextOpenVerifiedUntil,
+      witnessCommentUrl: nextWitnessUrl,
+    };
+    upsertInspectorComment(next);
+    return loadInspectorComment(input.prKey, input.fingerprint) ?? next;
+  });
+}
+
+/**
+ * Persist a discovered GitHub comment URL through the single `upsertInspectorComment` writer
+ * inside a transaction while preserving SQLite's current `status` and `updatedAt`. Preserves
+ * `resolutionPending` and witnesses when filling an initially unknown URL; clears them only
+ * when the stored posting actually moved to a different GitHub comment URL.
+ */
+export function recordInspectorCommentUrl(
+  prKey: string,
+  fingerprint: string,
+  url: string,
+): InspectorComment | null {
+  return inTransaction(() => {
+    const stored = loadInspectorComment(prKey, fingerprint);
+    if (!stored) return null;
+    const postingChanged = (stored.witnessCommentUrl != null && url !== stored.witnessCommentUrl)
+      || (stored.githubUrl != null && url !== stored.githubUrl);
+    const next: InspectorComment = {
+      ...stored,
+      githubUrl: url,
+      ...(postingChanged
+        ? { resolutionPending: false, firstResolvedAt: null, openVerifiedUntil: null, witnessCommentUrl: null }
+        : {}),
+    };
+    upsertInspectorComment(next);
+    return loadInspectorComment(prKey, fingerprint) ?? next;
+  });
 }
 
 /**

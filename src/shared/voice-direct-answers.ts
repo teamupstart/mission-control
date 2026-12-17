@@ -134,7 +134,7 @@ export function requestLine(requestId: string, candidate: RequestCandidate | nul
   return `[mission-control:spoken-reply request=${requestId}] ${asked} Before your final reply, call ${SPOKEN_REPLY_TOOL} ` +
     "with this request id, what kind of message this is, and a takeaway of at most two short sentences and 25 words. " +
     (candidate.level ? spokenAnswerGuidance(candidate.level) : "") +
-    (candidate.covers ? COVERS_GUIDANCE : "") + "Write your full reply as usual.";
+    (candidate.covers === "strict" ? STRICT_COVERS_GUIDANCE : candidate.covers ? COVERS_GUIDANCE : "") + "Write your full reply as usual.";
 }
 
 const LEVEL_SENTENCES: Record<LongAnswerLevel, string> = { detailed: "up to five sentences", extended: "eight to ten sentences" };
@@ -152,7 +152,7 @@ function spokenAnswerGuidance(level: LongAnswerLevel): string {
  */
 export interface RequestCandidate {
   explicit: boolean;
-  covers?: boolean;
+  covers?: boolean | "strict";
   /** While `voice-answer-length` is on, a Detailed or Extended answer also asks for `spokenAnswer`. */
   level?: LongAnswerLevel;
 }
@@ -164,13 +164,14 @@ export function longAnswerLevel(level: string | null | undefined): LongAnswerLev
 }
 
 const COVERS_GUIDANCE = "Set covers to true only if your spoken version carries the whole reply. ";
+const STRICT_COVERS_GUIDANCE = "Set covers to true only if your spoken version carries every result, exception, remaining action and verification detail the operator needs. ";
 /**
  * Each optional candidate field and the values `requestLine` reads it with (absent included).
  * Required by the type for every optional field, so a new field fails to compile until it is
  * listed here, and `parseRequestLine` then recognizes every line `requestLine` can write.
  */
 const OPTIONAL_CANDIDATE_VALUES: { [K in Exclude<keyof RequestCandidate, "explicit">]-?: readonly (RequestCandidate[K] | undefined)[] } = {
-  covers: [undefined, true],
+  covers: [undefined, true, "strict"],
   level: [undefined, ...SPOKEN_ANSWER_LEVELS.flatMap(level => longAnswerLevel(level) ?? [])],
 };
 
@@ -249,7 +250,7 @@ export const SpokenReplyInputSchema = z.object({
   /** Whether this is the agent's final reply to the request, rather than an interim note. */
   final: z.boolean().default(true),
   takeaway: z.string().optional().describe("Short spoken takeaway (at most two short sentences and 25 words), written for listening: natural speech with no links, URLs, paths or code."),
-  covers: z.boolean().optional().describe("Set true only when your spoken version carries the whole reply, so nothing more needs reading. Leave it out otherwise."),
+  covers: z.boolean().optional().describe("Set true only when your spoken version carries every result, exception, remaining action and verification detail the operator needs, so nothing more needs reading. Leave it out otherwise."),
   spokenAnswer: z.string().optional().describe("Only when the request asks for one: your answer written for listening, within the sentences and words it names, with no links, URLs, paths or code."),
 }).strict().refine(({ requestId: _id, kind, final, update, ...extra }) =>
   !update || (kind === "work" && !final && Object.keys(extra).length === 0),

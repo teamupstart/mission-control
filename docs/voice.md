@@ -2581,13 +2581,48 @@ call sign, with the age and the written reply. See
 [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
 
 **When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
-`covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
+`covers: true` when the spoken version carries the whole reply, and the request line asks for it
 only while this preview is on. The daemon then vetoes that attestation when the written final holds
 a link (with or without a scheme), a path, inline code, a fenced block, a Markdown table or an
-image. A reply is fully spoken only when `covers` was attested, the line that played was that
-takeaway rather than the generic cue, nothing was vetoed, and the line played to its end. One
-function decides this from the written text alone (`replyComplete` in
-`src/shared/voice-replies.ts`), so a restarted daemon decides the same way.
+image. A reply is fully spoken only when `covers` was attested, the line that played was the
+longest version supplied rather than a shorter fallback or the generic cue, nothing was vetoed, and
+the line played to its end. One pure function decides this (`replyComplete` /
+`evaluateReplyCoverage` in `src/shared/voice-replies.ts`), evaluated on the full written final
+before the 64 KiB storage limit.
+
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, the
+request marker and Push-to-talk conversation guidance ask for `covers: true` only when the spoken
+version carries every result, exception, remaining action and verification detail the operator
+needs. Strict coverage evaluation narrows only the standalone conjunction "and/or" while keeping
+unfamiliar slash tokens vetoed, strips only a single validated `<spoken>` transport paragraph in
+conversation mode, and conservatively files the written reply on unmatched numbers, polarity or
+negation contradictions, unspoken caveats or remaining steps, verification references, or uncertain
+paraphrases. Speech completion proves playback finished on a listener, never that a person heard it.
+Under **Every reply** (`always`), speech never suppresses new confirmed in-scope finals (except when
+a held answer was already verified under `unspoken` before you switched to **Every reply**; see
+**Held playback and duplicate clearing** below); if saving or filing fails transiently, storage
+recovery and delivery-failure notices apply as described under **Changes while a line waits**.
+
+**Held playback and duplicate clearing.** When a call holds a spoken direct answer under
+`focused-inbox`, Mission Control attempts to file the written fallback right away (scheduling
+bounded storage recovery if that write fails) and binds server-only proof (request reference,
+opaque conversation identity, spoken version, full-final coverage verdict, hold-time filing policy
+and render fingerprint) to the held record. Proof fields are never sent to the browser. Later, when
+**Play** or **Play all** finishes that held line completely, Mission Control clears only that
+matching filed written Reply (or settles a matching confirmed unfiled Reply whose filing write
+failed so storage recovery cannot create an unread duplicate, handled as `held-playback`) if the
+filing policy is `unspoken` at both hold time and verified playback time, the preview and
+generation remain live, the Reply is unexpired, the render fingerprint and stored version match,
+and no follow-up task or sent reply conflicts. Once verified playback has been recorded under
+`unspoken`, a later change to **Every reply** before retry or restart recovery still settles that
+already-verified completion. **Clear all**, **Mark read** on held audio, queue eviction,
+interrupted replay and ordinary Reply **Play** never clear written Replies. If verified playback is
+still awaiting Reply settlement and its completion record cannot be preserved outside
+`voice_call_holds`, **Clear all** fails and leaves the held audio in place rather than erasing that
+proof. Listeners without
+`audioParts` cannot play multi-part long answers from the held list and retain the written
+fallback. Turning off `focused-inbox` invalidates held proofs immediately while keeping held audio
+lines playable and existing filed Replies intact.
 
 | Request outcome (in scope) | Filed? |
 | --- | --- |
@@ -2660,15 +2695,32 @@ and the request its reply became (`follow_up_task_id`, `reply_request_id`), so b
 restart.
 
 **Report replacement.** When a session posts a report while it has exactly one open operator
-request from the last day, the report is bound to that request. A bound request files no Reply,
-and a Reply already filed for it leaves the inbox. With two or more open requests nothing binds and
-both stand.
+request from the last day, the report records that candidate request ID. With `focused-inbox` off,
+a bound request files no Reply and a Reply already filed for it leaves the inbox. With
+`focused-inbox` on, the candidate binding is preserved for later correlation without discarding or
+handling an eligible written Reply, so caveats and failed playbacks remain visible beside the
+report. With two or more open requests nothing binds and both stand. A report alone never creates a
+Reply.
 
-**Changes while a line waits.** Where the final line points is read when it speaks. If **Which
-requests** narrows to spoken requests while a typed request's line waits, that request files nothing
-and its line says the reply is in the conversation. `covers` counts only for the takeaway the line
-speaks: if the agent's first staging call came while the preview was off and a retry attested a
-different takeaway, the one spoken is treated as not complete, so its Reply files.
+**Changes while a line waits.** Where the final line points is read at every render and handoff. If
+**Which requests** narrows to spoken requests while a typed request's line waits, that request
+files nothing and its line says the reply is in the conversation. Under `focused-inbox`, hiding the
+**Replies** category or muting that speaker also switches the spoken cue away from promising an
+inbox Reply while filing continues. If saving a confirmed final to SQLite fails transiently, Mission Control stops promising inbox
+delivery, attempts to record a content-free failure marker (in SQLite or, if SQLite rejects the
+write, in a fallback file) without logging reply text, and runs bounded retries: initial
+confirm-time saves retry within the original outcome deadline, while any failed filing write
+retries until the later of the original outcome deadline and a separate bounded storage recovery
+window measured from the write failure. Recovery resolves that marker. Mission Control surfaces a content-free failure notice in the
+inbox if retries are exhausted during normal operation, if the bounded retry queue evicts a
+pending save, if an initial-save retry finds the delivery or session unavailable, or if the daemon
+restarts while an initial save or failed filing write remains unresolved with an undismissed
+failure marker retained in SQLite or in the fallback file. The notice offers **Open conversation**
+and **Dismiss** while that conversation is live; once the conversation has ended, it explains that
+the conversation is no longer open and still offers **Dismiss**. If Mission Control cannot save the
+dismissal, the notice stays visible so you can try again. `covers` counts only for the version the line speaks: if the agent's first
+staging call came while the preview was off and a retry attested a different version, the one
+spoken is treated as not complete, so its Reply files.
 
 **Stored, and for how long.** Mission Control stores the written reply (at most 64 KiB; a longer
 one keeps its start and says the rest is in the conversation) and the agent's takeaway in

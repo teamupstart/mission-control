@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import { probeFactorySession } from "../factory-sdk.ts";
 import { resolveBinPath } from "../util/exec.ts";
 import { readFactoryApiKey } from "./credentials.ts";
+import { FactoryDiagnostic } from "./diagnostics.ts";
 
 const STARTUP_ERRORS = {
   disabled: "Factory Droid preview is off.",
@@ -42,7 +43,8 @@ export async function runFactoryStartupCheck(options: FactoryStartupOptions): Pr
   const connection = await factoryConnection(options);
   try {
     await probeFactorySession({ ...connection, home: options.home, cwd: options.cwd });
-  } catch {
+  } catch (error) {
+    if (error instanceof FactoryDiagnostic) throw error;
     throw new FactoryStartupError("startup");
   }
 }

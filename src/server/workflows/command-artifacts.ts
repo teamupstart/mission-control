@@ -4,18 +4,17 @@ import { canonicalJson } from "@shared/shaping.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
-  existsSync,
   ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
-  readdirSync,
   renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { constants as fsConstants } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -26,6 +25,8 @@ import {
 } from "@shared/workflow.ts";
 import { STATE_DIR } from "../config.ts";
 import { openDb } from "../db.ts";
+import { retainedCommandSql } from "./lookup-queries.ts";
+import { cleanupEntries, removeCleanupEntry } from "./cleanup-directory.ts";
 
 export const WORKFLOW_COMMAND_OUTPUT_DIR = join(STATE_DIR, "workflow-command-output");
 
@@ -306,7 +307,7 @@ export class WorkflowCommandArtifactService {
       // A later capture publishes explicit unavailable descriptors. Storage must not stop startup.
     }
     this.recoverInterrupted();
-    this.reconcile();
+    void this.reconcile().catch(() => { /* The next maintenance sweep retries cleanup. */ });
   }
 
   beginCapture(input: { runId: string; submissionId: string; attemptId: string; semanticBytes?: number }): WorkflowCommandOutputCapture {
@@ -762,38 +763,22 @@ export class WorkflowCommandArtifactService {
     ).run(now);
   }
 
-  reconcile(): void {
-    const referenced = new Set((this.db.prepare(
-      `SELECT storage_key FROM workflow_command_artifacts
-        WHERE availability = 'retained' AND storage_key IS NOT NULL`,
-    ).all() as Array<{ storage_key: string }>).map((row) => row.storage_key));
-    const retained = join(this.root, "retained");
-    if (existsSync(retained)) {
-      let names: string[] = [];
-      try { names = readdirSync(retained); } catch {
-        // An obstructed startup path is reported unavailable by the next capture.
-      }
-      for (const name of names) {
-        if (!referenced.has(name)) {
-          try { rmSync(join(retained, name), { force: true }); } catch {
-            // Cleanup is retried later; an orphan must not keep the daemon from supervising Commands.
-          }
+  async reconcile(): Promise<void> {
+    // A capture has a unique key. Check it after seeing the file so a
+    // concurrent publication is protected without loading the whole ledger.
+    const referenced = this.db.prepare(retainedCommandSql);
+    for (const name of ["retained", ".tmp"]) {
+      const root = join(this.root, name);
+      let checked = 0;
+      for await (const entry of cleanupEntries(root)) {
+        if (checked === 64) {
+          await yieldToEventLoop();
+          checked = 0;
         }
-      }
-    }
-    const temp = join(this.root, ".tmp");
-    if (existsSync(temp)) {
-      let names: string[] = [];
-      try { names = readdirSync(temp); } catch {
-        // An obstructed startup path is reported unavailable by the next capture.
-      }
-      for (const name of names) {
-        const path = join(temp, name);
-        if (!this.activeTempPaths.has(path)) {
-          try { rmSync(path, { force: true }); } catch {
-            // Cleanup is retried later; an orphan must not keep the daemon from supervising Commands.
-          }
-        }
+        checked++;
+        const path = join(root, entry.name);
+        if (name === "retained" ? referenced.get(entry.name) : this.activeTempPaths.has(path)) continue;
+        await removeCleanupEntry(path);
       }
     }
   }

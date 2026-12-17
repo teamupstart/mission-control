@@ -111,7 +111,7 @@ export function modelChoicesSnapshot(deps: Pick<HomeDispatchDeps, "modelCatalogs
  * dashboard does.
  */
 export async function liveModelChoices(deps: Pick<HomeDispatchDeps, "modelCatalogs">): Promise<Record<AgentType, readonly ModelChoice[]>> {
-  const choices: Record<AgentType, readonly ModelChoice[]> = { claude: [], codex: [], pi: [], gemini: [] };
+  const choices: Record<AgentType, readonly ModelChoice[]> = { claude: [], codex: [], pi: [], gemini: [], factory: [] };
   let live: Awaited<ReturnType<NonNullable<HomeDispatchDeps["modelCatalogs"]>["getCatalogs"]>> | null = null;
   try {
     live = (await deps.modelCatalogs?.getCatalogs()) ?? null;

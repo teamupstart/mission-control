@@ -18,6 +18,11 @@ import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import type {
+  SessionlessFailedTask,
+  SessionlessFailedTaskCursor,
+  SessionlessFailedTaskPage,
+} from "@shared/sessionless-failed-tasks.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
@@ -49,6 +54,7 @@ import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } fr
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
+import { actionPullRequestKey, activeBindingRunOrder, hasRejection, openRunStatusPredicate, rejectedOperation } from "./workflows/lookup-queries.ts";
 import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
 import { assertTestStateIsolation } from "./state/isolation.ts";
@@ -530,7 +536,13 @@ let checkpointer: WalCheckpointer | undefined;
 //      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
 // 162: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
 //      runs so automatic pull request draft capture repair resumes without scanning generic capture errors.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 162;
+// 163: Focused Inbox Phase 2 verified speech and held playback: nullable conversation identity,
+//      original filing policy, coverage verdict, bounded delivery reason and held-line link on
+//      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
+//      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
+// 164: index workflow lookups and remember the keep limit when paged deletion starts.
+// 165: a partial index for ordered, paged sessionless failed-task history.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 165;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -998,6 +1010,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_status   ON tasks(status);
     CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_path);
+    -- Lead with status so the planner can seek this index and read in page order.
+    CREATE INDEX IF NOT EXISTS idx_tasks_sessionless_failed_history
+      ON tasks(status, created_at DESC, id DESC) WHERE status = 'failed' AND session_id IS NULL;
 
     -- The SECONDARY repositories attached to a multi-repo task, one row each. The primary
     -- is never in here - it stays on the tasks row above - so a single-repo task has zero
@@ -1897,6 +1912,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at            INTEGER NOT NULL,
       completed_at          INTEGER,
       evidence_pruned_at    INTEGER,
+      retention_delete_keep INTEGER,
       publication_handoff_generation INTEGER,
       publication_ci_generation INTEGER,
       disabled_nodes_json   TEXT,
@@ -3151,7 +3167,12 @@ function createSchemaObjects(d: DatabaseSync): void {
       outcome_deadline           INTEGER,
       filed_at                   INTEGER,
       handled_at                 INTEGER,
-      handled_by                 TEXT
+      handled_by                 TEXT,
+      conversation_key           TEXT,
+      filing_policy              TEXT,
+      coverage_complete          INTEGER,
+      delivery_reason            TEXT,
+      held_line_id               TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
     CREATE TABLE IF NOT EXISTS reply_mutes (
@@ -4822,6 +4843,13 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
     addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
+    // Schema 163: content-free reply delivery diagnostic outcome (e.g. playback-finished, filed,
+    // storage-failed) and durable failure-notice author/dismissal metadata, recorded without
+    // retaining discarded reply text.
+    addColumn(d, "operator_request_deliveries", "reply_outcome", "TEXT");
+    addColumn(d, "operator_request_deliveries", "reply_outcome_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "reply_failure_author", "TEXT");
+    addColumn(d, "operator_request_deliveries", "reply_failure_dismissed_at", "INTEGER");
     // The answer length a direct-answer candidate was given while `voice-answer-length` was on
     // (`brief`, `detailed` or `extended`), decided when it was queued and carried to its delivery.
     // Nullable, no backfill: a row without it reads as Brief.
@@ -5368,6 +5396,7 @@ function migrate(d: DatabaseSync): void {
   // evidence and delivery payloads. The sweep fills them only after its transaction
   // has appended the durable audit event and compacted that exact run family.
   addColumn(d, "workflow_runs", "evidence_pruned_at", "INTEGER");
+  addColumn(d, "workflow_runs", "retention_delete_keep", "INTEGER");
   addColumn(d, "workflow_runs", "publication_handoff_generation", "INTEGER");
   addColumn(d, "workflow_runs", "publication_ci_generation", "INTEGER");
   addColumn(d, "workflow_runs", "ended_reason", "TEXT");
@@ -5670,6 +5699,48 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "local_inspector_comparison_json", "TEXT");
   addColumn(d, "workflow_submissions", "coderabbit_json", "TEXT");
   addColumn(d, "workflow_node_attempts", "review_rejections_json", "TEXT");
+  // Schema 164. All indexed columns now exist, including those just added to
+  // older databases. Build the indexes together so we only sync the WAL once.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE INDEX IF NOT EXISTS idx_workflow_pending_turns
+        ON workflow_delivery_turns(delivery_id) WHERE discarded_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_pruned_receipts
+        ON workflow_deliveries(run_id, id) WHERE has_transcript_receipt = 1 AND payload_pruned_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_images_path
+        ON workflow_submission_images(storage_relative_path, availability, submission_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retained_command_key
+        ON workflow_command_artifacts(storage_key) WHERE availability = 'retained';
+      CREATE INDEX IF NOT EXISTS idx_workflow_events_run_ts
+        ON workflow_events(run_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_newest
+        ON workflow_runs(completed_at DESC, id DESC)
+        WHERE status IN ('completed', 'cancelled') AND completed_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_delivery
+        ON workflow_deliveries(run_id, state, payload_pruned_at);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_attempt
+        ON workflow_node_attempts(submission_id, state, node_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_workload
+        ON workflow_repository_workloads(attempt_id);
+      -- The JSON expressions guard malformed historical payloads.
+      CREATE INDEX IF NOT EXISTS idx_workflow_rejected_operation
+        ON workflow_node_attempts(${rejectedOperation}, attempt DESC, created_at DESC, id DESC)
+        WHERE ${hasRejection};
+      CREATE INDEX IF NOT EXISTS idx_workflow_action_pr
+        ON workflow_node_attempts(${actionPullRequestKey}, submission_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_active_binding_page
+        ON workflow_bindings(state) WHERE state = 'active';
+      CREATE INDEX IF NOT EXISTS idx_workflow_open_binding
+        ON workflow_runs(binding_id, ${activeBindingRunOrder}) WHERE ${openRunStatusPredicate};
+    `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
 
   // Where an imported Persona was read from, so an upstream edit can be SEEN rather than
   // silently adopted. Nullable with no default because a Persona authored in the editor
@@ -7081,15 +7152,34 @@ function migrate(d: DatabaseSync): void {
       text          TEXT NOT NULL,
       spoken_level  TEXT,
       estimated_ms  INTEGER NOT NULL,
-      read_at       INTEGER
+      read_at       INTEGER,
+      reply_request_id          TEXT,
+      reply_conversation_key    TEXT,
+      reply_spoken_version      TEXT,
+      reply_coverage_complete   INTEGER,
+      reply_filing_policy       TEXT,
+      reply_render_fingerprint  TEXT,
+      reply_playback_finished_at INTEGER,
+      reply_proof_epoch         INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_voice_call_holds_held ON voice_call_holds(held_at, id);
     CREATE TABLE IF NOT EXISTS voice_call_hold_state (
-      id       INTEGER PRIMARY KEY CHECK (id = 1),
-      dropped  INTEGER NOT NULL
+      id          INTEGER PRIMARY KEY CHECK (id = 1),
+      dropped     INTEGER NOT NULL,
+      proof_epoch INTEGER NOT NULL DEFAULT 0
     );
   `);
     addColumn(d, "voice_call_holds", "spoken_level", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_request_id", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_conversation_key", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_spoken_version", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_coverage_complete", "INTEGER");
+    addColumn(d, "voice_call_holds", "reply_filing_policy", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_render_fingerprint", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_playback_finished_at", "INTEGER");
+    addColumn(d, "voice_call_holds", "reply_proof_epoch", "INTEGER");
+    addColumn(d, "voice_call_hold_state", "proof_epoch", "INTEGER");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_call_holds_reply_request ON voice_call_holds(reply_request_id) WHERE reply_request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }
@@ -7175,6 +7265,14 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "reply_request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
+    // Schema 163: Focused Inbox Phase 2 identity, coverage verdict, original policy, delivery reason
+    // and held-line proof reference. All nullable with no retroactive backfill.
+    addColumn(d, "voice_replies", "conversation_key", "TEXT");
+    addColumn(d, "voice_replies", "filing_policy", "TEXT");
+    addColumn(d, "voice_replies", "coverage_complete", "INTEGER");
+    addColumn(d, "voice_replies", "delivery_reason", "TEXT");
+    addColumn(d, "voice_replies", "held_line_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -12626,6 +12724,24 @@ export function listTasks(): Task[] {
     .prepare(`SELECT * FROM tasks ORDER BY created_at DESC`)
     .all() as unknown as TaskRow[];
   return rowsToTasks(rows);
+}
+
+/** Sitrep history is paged from SQLite so finished tasks can age out of SSE snapshots. */
+export function sessionlessFailedTaskPage(before: SessionlessFailedTaskCursor | null): SessionlessFailedTaskPage {
+  const limit = 20;
+  const bindings = before ? [before.createdAt, before.id, limit + 1] : [limit + 1];
+  const rows = openDb().prepare(`
+    SELECT id, title, error, created_at AS createdAt FROM tasks
+    WHERE status = 'failed' AND session_id IS NULL
+      ${before ? "AND (created_at, id) < (?, ?)" : ""}
+    ORDER BY created_at DESC, id DESC LIMIT ?
+  `).all(...bindings) as unknown as SessionlessFailedTask[];
+  const tasks = rows.slice(0, limit);
+  const last = tasks.at(-1);
+  return {
+    tasks,
+    nextCursor: rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null,
+  };
 }
 
 /** Source-linked backlog tasks with no recorded execution, including legacy imports. */

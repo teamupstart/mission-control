@@ -24,6 +24,7 @@ import {
 } from "../src/web/lib/settings-search.ts";
 import { ACTIONS } from "../src/web/lib/keybindings.ts";
 import { AGENT_TYPES } from "../src/shared/types.ts";
+import { capabilitiesFor } from "../src/shared/harness-capabilities.ts";
 
 // Every preview on: a control behind a flag is a Settings control all the same.
 const SETTINGS_CONTROLS = settingsControls({ enableAll: true, overrides: {} });
@@ -174,6 +175,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "ui",
       // Voice settings, edited in Settings > Voice. `muted` is operational and never restored.
       "voice",
+      // Durable content-free voice Reply rollback epoch, held-completion, and toggle fences.
+      // `operational` with NO backup domain: it tracks this daemon's local database rows.
+      "voice.replyFence",
       "workflows",
       "worktrees",
       // Automatic worktree cleanup's run history, last-day totals, restored paths and notice
@@ -337,8 +341,9 @@ test("generated Settings controls inherit backup coverage in their generators", 
     assert.deepEqual(control?.backup, { kind: "domain", domains: ["ui"] });
   }
   for (const agent of AGENT_TYPES) {
-    const control = SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
-    assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
+    const control = ALL_SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
+    if (capabilitiesFor(agent).interactiveDispatchOnly) assert.equal(control, undefined);
+    else assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
   }
 });
 

@@ -277,6 +277,7 @@ test("managed Pipeline hosts are capability-derived and preserve native Engineer
         eligible: true,
         prompt: `Activate the engineer skill and follow it now. ${intent}`,
       },
+      { agent: "factory", eligible: false, prompt: null },
     ],
   );
   assert.equal(supportsSdkSkillInvocation("pi", PIPELINE_ENGINEER_SKILL), true);

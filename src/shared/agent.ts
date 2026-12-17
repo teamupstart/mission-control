@@ -47,6 +47,7 @@ export const AGENT_IDENTITY: Record<AgentType, AgentIdentity> = {
   // Google Gemini, run on Google's Antigravity CLI (`agy acp`). Cyan-teal, distinct from
   // Claude, Codex, Pi, and Foreman.
   gemini: { label: "Gemini (Antigravity)", speaker: "gemini", accent: "#06b6d4" },
+  factory: { label: "Factory Droid", speaker: "droid", accent: "#ea8a32" },
 };
 
 /**

@@ -334,8 +334,8 @@ test("the predicates: sessionDelivery reads the flag and slot only; globalDelive
     }
     for (const agent of UNSLOTTED) {
       assert.equal(delivery.sessionDelivery(agent, deps(true, sw)), false, agent);
-      // No per-session mechanism yet: links stay for them whatever the flag says.
-      assert.equal(delivery.globalDelivery(agent, deps(true, sw)), true, agent);
+      // Only harnesses with a global skills directory can retain links without a session mechanism.
+      assert.equal(delivery.globalDelivery(agent, deps(true, sw)), HARNESS_CAPABILITIES[agent].skills !== null, agent);
     }
   }
   assert.equal(delivery.globalDelivery("claude", deps(false, false)), true);

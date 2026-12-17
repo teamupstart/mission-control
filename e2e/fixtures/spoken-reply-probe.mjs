@@ -64,7 +64,7 @@ export async function probeFinal(prompt, connect, waitForInput) {
   // While Replies are filed in the inbox the request line asks whether the takeaway carries the
   // whole reply. The single-sentence probe answer equals its takeaway; the multi-sentence variant
   // leaves extra details in the written text so covers is false.
-  const covers = prompt.includes("Set covers to true only if your spoken version carries the whole reply.")
+  const covers = prompt.includes("Set covers to true only if your spoken version carries")
     ? !multiSentenceWritten
     : undefined;
   // While Spoken answer length asks for a Detailed or Extended answer, the probe writes one for listening.

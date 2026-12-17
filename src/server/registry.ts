@@ -21,7 +21,13 @@ import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
-import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
+import {
+  MAX_REPLY_DELIVERY_FAILURES,
+  type ReplyMute,
+  type ReplyRemovalReason,
+  type VoiceReplyDeliveryFailure,
+  type VoiceReplyItem,
+} from "@shared/voice-replies.ts";
 import { agentKeepsWorking, heldBySnoozedPlan, isFiledGate, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
@@ -823,6 +829,8 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // `restoring_session_upsert` / `restoring_session_remove` are DELIBERATELY absent. A
   // provisional row has no driver and is excluded from every fleet execution count; these
   // frames move only its inert Board presentation, so a Line refold could not change.
+  // `voice_reply_delivery_failure_upsert` / `voice_reply_delivery_failure_remove` are DELIBERATELY
+  // absent: content-free storage failures do not alter fleet execution counts or attention totals.
 ]);
 /** Hook overlays older than this are ignored/pruned (a session went quiet). */
 const OVERLAY_TTL_MS = 30 * 60 * 1000;
@@ -1230,8 +1238,36 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
   }
 }
 
+/** Registry values are replaced on update. Track Shipping inputs at the
+ * mutation boundary, including negative polls that emit no session event. */
+class ObservationMap<T> extends Map<string, T> {
+  revision = 0;
+
+  constructor(private readonly changed: (prior: T | undefined, next: T) => boolean) {
+    super();
+  }
+
+  override set(id: string, value: T): this {
+    if (this.changed(this.get(id), value)) this.revision++;
+    return super.set(id, value);
+  }
+
+  override delete(id: string): boolean {
+    if (!super.delete(id)) return false;
+    this.revision++;
+    return true;
+  }
+
+  override clear(): void {
+    if (this.size) this.revision++;
+    super.clear();
+  }
+}
+
 export class Registry extends EventEmitter {
-  private sessions = new Map<string, Session>();
+  private readonly sessions = new ObservationMap<Session>((prior, next) =>
+    prior?.prUrl !== next.prUrl || prior?.prState !== next.prState ||
+    (prior?.state === "exited") !== (next.state === "exited"));
   /** A successful partial lookup (null) is checked again when the wrapper home appears. */
   private readonly checkedWarningHomes = new Map<string, string | null>();
   /** Accepted steers the agent has not read yet, by note key. See `recordSteeredTurn`. */
@@ -1247,7 +1283,12 @@ export class Registry extends EventEmitter {
   private managedPipelineCallers = new Map<string, ManagedPipelineCaller>();
   /** Transient provider reservations that cancellation may need to name before host launch. */
   private pipelineEngineerReservations = new Map<string, PipelineEngineerReservationBoundary>();
-  private prObservations = new Map<string, PrObservation | null>();
+  private readonly prObservations = new ObservationMap<PrObservation | null>((prior, next) => prior !== next);
+
+  get shippingObservationRevision(): number {
+    return this.sessions.revision + this.prObservations.revision;
+  }
+
   /**
    * Pull requests each session has already been announced as the author of.
    *
@@ -1289,6 +1330,11 @@ export class Registry extends EventEmitter {
   private voiceReplies = new Map<string, VoiceReplyItem>();
   /** Muted Reply speakers: a cache and a notifier for `ReplyManager`, which owns `reply_mutes`. */
   private replyMutes: ReplyMute[] = [];
+  /**
+   * Bounded content-free storage failures (`MAX_REPLY_DELIVERY_FAILURES` = 32), owned by
+   * `ReplyManager`. Never carries written or spoken text.
+   */
+  private voiceReplyDeliveryFailures = new Map<string, VoiceReplyDeliveryFailure>();
   private tasks = new Map<string, Task>();
   /** Reusable workflow Personas, including archived rows for durable history links. */
   private personas = new Map<string, PersonaView>();
@@ -1990,6 +2036,7 @@ export class Registry extends EventEmitter {
     reportMutes?: ReportMute[];
     voiceReplies?: VoiceReplyItem[];
     replyMutes?: ReplyMute[];
+    voiceReplyDeliveryFailures?: VoiceReplyDeliveryFailure[];
     tasks: Task[];
     personas: PersonaView[];
     sessionActions: SessionAction[];
@@ -2035,6 +2082,7 @@ export class Registry extends EventEmitter {
       reportMutes: this.listReportMutes(),
       voiceReplies: this.voiceRepliesNow(),
       replyMutes: this.listReplyMutes(),
+      voiceReplyDeliveryFailures: this.voiceReplyDeliveryFailuresNow(),
       tasks: this.taskListForReads(),
       personas: [...this.personas.values()],
       sessionActions: [...this.sessionActions.values()],
@@ -9205,15 +9253,43 @@ export class Registry extends EventEmitter {
   }
 
   /** A Reply left the inbox (handled or expired): tell every window. Only `ReplyManager` calls it. */
-  removeVoiceReply(id: string): void {
+  removeVoiceReply(id: string, reason?: ReplyRemovalReason): void {
     this.voiceReplies.delete(id);
-    this.emitEvent({ type: "voice_reply_remove", id });
+    this.emitEvent(reason ? { type: "voice_reply_remove", id, reason } : { type: "voice_reply_remove", id });
+  }
+
+  /** Publish a bounded content-free Reply storage failure. Only `ReplyManager` calls it. */
+  upsertVoiceReplyFailure(failure: VoiceReplyDeliveryFailure): void {
+    if (!this.voiceReplyDeliveryFailures.has(failure.id) && this.voiceReplyDeliveryFailures.size >= MAX_REPLY_DELIVERY_FAILURES) {
+      const oldest = this.voiceReplyDeliveryFailures.keys().next().value;
+      if (oldest !== undefined) this.removeVoiceReplyFailure(oldest);
+    }
+    this.voiceReplyDeliveryFailures.set(failure.id, failure);
+    this.emitEvent({ type: "voice_reply_delivery_failure_upsert", failure });
+  }
+
+  /** Clear one Reply storage failure notice. Only `ReplyManager` calls it. */
+  removeVoiceReplyFailure(id: string): boolean {
+    if (!this.voiceReplyDeliveryFailures.delete(id)) return false;
+    this.emitEvent({ type: "voice_reply_delivery_failure_remove", id });
+    return true;
+  }
+
+  /** Clear every Reply storage failure notice. Only `ReplyManager` calls it. */
+  clearVoiceReplyFailures(): void {
+    for (const id of this.voiceReplyDeliveryFailures.keys()) this.removeVoiceReplyFailure(id);
+  }
+
+  /** Current content-free Reply storage failures, oldest first. */
+  voiceReplyDeliveryFailuresNow(): VoiceReplyDeliveryFailure[] {
+    return [...this.voiceReplyDeliveryFailures.values()];
   }
 
   /** The feature turned off: every listed Reply leaves every window, and the mutes with them. */
   clearVoiceReplies(): void {
     // Deleting the entry being visited is safe while iterating a Map.
-    for (const id of this.voiceReplies.keys()) this.removeVoiceReply(id);
+    for (const id of this.voiceReplies.keys()) this.removeVoiceReply(id, "disabled");
+    this.clearVoiceReplyFailures();
     if (this.replyMutes.length) this.setReplyMutes([]);
   }
 

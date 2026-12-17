@@ -1,9 +1,7 @@
-import { launchAgentEnvironment } from "../agent-environment.ts";
 import { withResidentLoopSchedule, type ResidentLoopScheduleEdit } from "@shared/resident-loop-schedule.ts";
 import { ensureResidentState, removeResidentState, residentStateDir } from "./state.ts";
 import { residentSpokenNameRefusal } from "@shared/voice-practice-names.ts";
 import { normalizeSpokenName } from "@shared/voice-names.ts";
-import { ResidentWorkspaceError } from "../harness/resident-workspace.ts";
 import { residentProfileTasks, setResidentFallbackProblem } from "./store.ts";
 import { residentSpendProblem } from "./spend.ts";
 import { residentSkillIndex } from "./skill-index.ts";
@@ -80,7 +78,7 @@ import { residentLaunchAuthorization, type AuthorizeResidentLaunch } from "../se
 import type { CreateTaskInput, InternalCreateOptions } from "../tasks.ts";
 import { createResidentWorkspace, removeResidentWorkspace, residentWorkspaceDir } from "./workspace.ts";
 import { taskHasRepository } from "@shared/task.ts";
-import { composeResidentLaunch, systemResidentHarnessProblem, verifyInitialFallback } from "./launch.ts";
+import { composeResidentLaunch, systemResidentHarnessProblem } from "./launch.ts";
 import { BUILTIN_RESIDENTS } from "./builtin-residents.ts";
 import {
   coupleExecutionOverride,
@@ -229,8 +227,6 @@ export interface ResidentManagerDeps {
   sessionRowsForTask?: (taskId: string) => string[];
   /** The supervisor may still own a handle after an exited row or forced Registry retirement. */
   hasLiveDriver?: (sessionId: string) => boolean;
-  residentWorkspaceApplied?: (sessionId: string) => boolean;
-  refreshResidentWorkspace?: (sessionId: string) => Promise<void> | undefined;
   /** Owned filesystem removal, injectable to exercise in-flight cleanup and shutdown. */
   removeWorkspace?: typeof removeResidentWorkspace;
   /** A task as SQLite holds it, for startup reconciliation of rows the board did not load. */
@@ -920,13 +916,9 @@ export class ResidentManager {
     }
     const settings = execution.slot === "fallback" ? this.fallbackSettings(pinned) : pinned;
     if (!isSystemResident(profile) && (execution.slot === "fallback" || execution.move)) {
-      if (!execution.move && !this.availability.verifyResidentWorkspace) {
-        const label = AGENT_IDENTITY[pinned.execution.agent].label;
-        return { ok: false, status: 409, code: "conflict",
-          error: `${execution.reason ?? label}. Cannot verify ${label}'s workspace writes, network limits and automatic review before it starts. Install or sign in to ${label} and launch again, or explicitly choose the other harness as primary.` };
-      }
       const incompatible = residentPermissionProblem(settings.execution.agent)
-        ?? residentPermissionProblem(pinned.execution.agent);
+        ?? residentPermissionProblem(pinned.execution.agent)
+        ?? residentNativeMcpProblem(settings);
       if (incompatible) return { ok: false, status: 400, code: "invalid", error: incompatible };
     }
     const problem = this.settingsProblem(settings, execution.slot);
@@ -1133,12 +1125,8 @@ export class ResidentManager {
         }
       }
       if (run.workspaceDir) createResidentWorkspace(run.id, run.workspaceDir);
-      if (!move && run.executionSlot === "fallback" && !isSystemResident(run)) {
-        await verifyInitialFallback(run, {
-          cwd: run.workspaceDir ?? request.repoRoot!, extraDirs: request.additionalRepoRoots,
-          residentStateDir: ensureResidentState(run.profileId), namedEnvironment: await launchAgentEnvironment(true),
-        }, this.availability.verifyResidentWorkspace);
-        if (deferredClick && residentGrantScope(run.settings.authority)) await this.consumeLaunchClick(run);
+      if (!move && run.executionSlot === "fallback" && !isSystemResident(run) && deferredClick && residentGrantScope(run.settings.authority)) {
+        await this.consumeLaunchClick(run);
       }
       if (mcp.returnServers) writeRunMcpSnapshot(run.id, mcp.returnServers, this.now(), true);
       else if (mcp.servers) writeRunMcpSnapshot(run.id, mcp.servers, this.now());
@@ -1191,23 +1179,30 @@ export class ResidentManager {
     const endedAt = !task || isTerminalTask(task.status) ? at : null;
     // Handoffs report after takeover commits. An initial fallback has no predecessor to settle.
     if (markResidentRunLaunched(run.id, endedAt, at) && endedAt === null
-      && run.executionSlot === "fallback" && run.settings.mcp.nativeSources === "all" && !residentMove(run.id)) {
+      && run.executionSlot === "fallback" && !residentMove(run.id)) {
       const primary = residentProfileRevision(run.profileId, run.profileRevision);
-      if (primary) this.postNativeMcpNotice(run, primary.execution.agent);
+      if (primary) this.postHarnessSwitchNotice(run, primary.execution.agent);
     }
   }
 
-  private postNativeMcpNotice(target: ResidentRun, source: ResidentProfileRevision["execution"]["agent"]): void {
-    if (target.settings.mcp.nativeSources !== "all") return;
+  private postHarnessSwitchNotice(target: ResidentRun, source: ResidentProfileRevision["execution"]["agent"]): void {
+    const nativeMcp = target.settings.mcp.nativeSources === "all";
+    const system = isSystemResident(target);
+    if (system && !nativeMcp) return;
     const from = AGENT_IDENTITY[source].label;
     const to = AGENT_IDENTITY[target.settings.execution.agent].label;
+    const body = system
+      ? `The resident is using all native MCP sources on ${to}. Connectors, tools, logins and access may differ from ${from}.`
+      : nativeMcp
+        ? `The resident is using ${to}'s native sandbox, permissions and all native MCP sources. Command rules, connectors, tools, logins and access may differ from ${from}.`
+        : `The resident is using ${to}'s native sandbox and permissions. Command and tool rules may differ from ${from}.`;
     try {
       this.deps.postNotice?.({
         title: `${target.settings.identity.name} switched to ${to}`,
-        body: `The resident is using all native MCP sources on ${to}. Connectors, tools, logins and access may differ from ${from}.`,
+        body,
       });
     } catch (error) {
-      console.error(`[residents] could not post the native MCP notice for run ${target.id}:`, error);
+      console.error(`[residents] could not post the harness switch notice for run ${target.id}:`, error);
     }
   }
 
@@ -1697,23 +1692,9 @@ export class ResidentManager {
     if (setResidentFallbackProblem(runId, problem)) this.publishRun(runId);
   }
 
-  refreshMovePermissions(sessionId: string): Promise<string | null> | undefined {
-    // The driver invalidates its attestation before reading mutable rules.
-    // The synchronous check below uses the current handle after all awaits.
-    const failure = (error: unknown) => error instanceof ResidentWorkspaceError ? error.message
-      : "Cannot verify the running command sandbox and tool permissions. Check custom permission rules, update the harness and relaunch.";
-    try {
-      return this.deps.refreshResidentWorkspace?.(sessionId)?.then(() => null, failure);
-    } catch (error) {
-      return Promise.resolve(failure(error));
-    }
-  }
-
   movePermissionProblem(run: ResidentRun, session: Session): string | null {
     if (isSystemResident(run)) return null;
-    return residentPermissionProblem(run.settings.execution.agent, session.permissionMode)
-      ?? (this.deps.residentWorkspaceApplied?.(session.id) ? null
-        : "Cannot verify the running command sandbox and automatic review. Automatic handoff requires workspace-only writes and no direct network access on both harnesses. Check custom tool permission rules, update the harness and relaunch with a compatible sandbox and automatic review.");
+    return residentPermissionProblem(run.settings.execution.agent, session.permissionMode);
   }
 
   moveAuthority(sessionId: string) {
@@ -1764,7 +1745,7 @@ export class ResidentManager {
         }
         // Publish the committed opening only after deciding the live grant.
         if (move.opening) this.deps.refreshOpening?.(next.conversationId);
-        this.postNativeMcpNotice(target, source.settings.execution.agent);
+        this.postHarnessSwitchNotice(target, source.settings.execution.agent);
       },
     };
   }

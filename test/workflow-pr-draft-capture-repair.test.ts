@@ -31,7 +31,6 @@ const {
   waitFor,
   WorkflowContextSnapshotSchema,
 } = await import("./helpers/session-action-harness.ts");
-const { openDb } = await import("../src/server/db.ts");
 const { submissionCoverageSelection } = await import("../src/server/workflows/coverage-selection.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const {
@@ -406,7 +405,17 @@ test("stale PR draft on repair round (retry) repairs automatically while preserv
   await h.manager.sweepResumptions(SETTLED());
   assert.equal(h.store.listSubmissions(runId).length, countBeforeRestage);
 
-  // Agent reaffirms/restages draft for the updated checkout and settles idle.
+  // Even if the checkout is restored to match the earlier draft's tree without restaging,
+  // the unchanged stagedRevision <= priorStagedRevision guard MUST still prevent reservation.
+  writeFileSync(join(checkout, "README.md"), "# Fixture\n");
+  h.contentTree.oid = (await captureWorktreeTree(checkout)).treeOid;
+  h.reportIdle();
+  await h.manager.sweepResumptions(SETTLED());
+  assert.equal(h.store.listSubmissions(runId).length, countBeforeRestage);
+
+  // Restore round-2 checkout edits, then reaffirm/restage draft for the updated checkout and settle idle.
+  writeFileSync(join(checkout, "README.md"), "# Fixture updated for round 2\n");
+  h.contentTree.oid = (await captureWorktreeTree(checkout)).treeOid;
   await stageDraftForSlot(h, "repo-01", {
     title: "fix: initial attempt",
     body: "## Summary\n\nUpdated for round 2.\n\n## Verification\n\nTests.",
@@ -616,15 +625,56 @@ test("bounded retries exhaust cleanly, idle sessions stall cleanly, and restart 
     deliveryMode: "live",
   });
   assert.ok(restartBound.ok);
-  await hRestart.manager.submit(restartBound.value.id, { requestId: "restart-pending-start" });
-  const restartRunId = hRestart.store.activeRunForBinding(restartBound.value.id)!.id;
-  await hRestart.settle();
-  // Simulate a daemon crash right after failEvidencePreparation (before any repair delivery persisted).
-  openDb().prepare("DELETE FROM workflow_deliveries WHERE run_id = ?").run(restartRunId);
+  // Seed the pending pull_request_draft_capture failure before any delivery starts
+  // (modeling a daemon crash between failEvidencePreparation and preparePullRequestDraftCaptureRepair).
+  const restartRunId = randomUUID();
+  const restartSubId = randomUUID();
+  const restartNow = Date.now();
+  const restartTrigger = `manual:${restartBound.value.id}:restart-pending-start`;
+  const [seeded] = hRestart.store.reserveManualSubmissionGroup([{
+    run: {
+      id: restartRunId,
+      binding: restartBound.value,
+      triggerSource: "manual",
+      triggerKey: restartTrigger,
+      now: restartNow,
+      intent: {
+        rawGoal: "Stage PR draft and complete review.",
+        refinedGoal: "Stage PR draft and complete review.",
+        sourceNoteKey: restartBound.value.noteKey,
+        decisions: [],
+        frozenAt: restartNow,
+      },
+    },
+    submission: {
+      id: restartSubId,
+      triggerSource: "manual",
+      triggerKey: restartTrigger,
+      evidenceGroupKey: `manual:${restartBound.value.noteKey}:restart-pending-start`,
+      context: {},
+      evidence: {},
+      now: restartNow,
+    },
+  }]);
+  assert.ok(seeded && !seeded.active && !("expired" in seeded.reservation));
+  hRestart.store.failEvidencePreparation({
+    submissionId: restartSubId,
+    kind: "pr_draft",
+    detail: {
+      error: "Prepare and stage the pull request draft for repo-01 before review using get_pull_request_writing and stage_pull_request_draft.",
+      code: PULL_REQUEST_DRAFT_MISSING_CODE,
+      repoSlot: "repo-01",
+      priorStagedRevision: 0,
+    },
+    now: restartNow,
+    automatic: true,
+  });
+  assert.equal(hRestart.injected.length, 0);
   assert.equal(hRestart.store.listDeliveries(restartRunId).length, 0);
 
   await hRestart.restartWorkflowManager();
   await hRestart.settle();
+  assert.equal(hRestart.injected.length, 1);
   assert.equal(
     hRestart.store.listDeliveries(restartRunId).filter((d) =>
       d.kind === "pull_request_draft_capture_repair" && d.state === "delivered").length,
@@ -633,6 +683,7 @@ test("bounded retries exhaust cleanly, idle sessions stall cleanly, and restart 
   // A second restart stays idempotent and sends no duplicate repair packet.
   await hRestart.restartWorkflowManager();
   await hRestart.settle();
+  assert.equal(hRestart.injected.length, 1);
   assert.equal(
     hRestart.store.listDeliveries(restartRunId).filter((d) =>
       d.kind === "pull_request_draft_capture_repair").length,
@@ -960,7 +1011,8 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
   await hPreviewDelivery.manager.sweepResumptions(SETTLED());
   assert.deepEqual(hPreviewDelivery.store.listDeliveries(runPreview.id), []);
 
-  // 4. Manual resubmit after delivery_refused/delivery_blocked following PR draft capture failure also preserves reserved evidence.
+  // 4. Manual resubmit after real delivery_refused and delivery_blocked paths following PR draft capture failure
+  // preserves reserved evidence.
   for (const deliveryPhase of ["delivery_refused", "delivery_blocked"] as const) {
     const hDel = await harness(`pr-draft-${deliveryPhase}`, {
       pullRequest: true,
@@ -971,6 +1023,7 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
       assessPullRequestDraft: async () => ({ kind: "ok", value: { verdict: "pass", summary: "OK." } }),
     });
     t.after(() => hDel.stop());
+    const savedPolicy = getWorkflowPolicy();
     hDel.reportIdle();
     const bDel = hDel.manager.createBinding({
       workflowVersionId: hDel.versionId,
@@ -978,6 +1031,12 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
       deliveryMode: "live",
     });
     assert.ok(bDel.ok);
+    if (deliveryPhase === "delivery_blocked") {
+      // Disabling live delivery authorization after binding triggers the real pre-send deliveryBlock
+      // ("live_not_authorized") so the repair packet transitions the run to blocked / delivery_blocked.
+      setWorkflowPolicy({ liveEnabled: false });
+      t.after(() => setWorkflowPolicy(savedPolicy));
+    }
     const delOut = `ok 1 - ${deliveryPhase} proof\n`;
     hDel.store.stageWorkflowEvidence(bDel.value.noteKey, [{
       id: `cmd-${deliveryPhase}`,
@@ -998,18 +1057,16 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
     const init = await hDel.manager.submit(bDel.value.id, { requestId: `init-${deliveryPhase}` });
     assert.equal(init.ok, false);
     const delRun = hDel.store.activeRunForBinding(bDel.value.id)!;
-    if (deliveryPhase === "delivery_refused") {
-      await waitFor(
-        () => hDel.store.getRun(delRun.id)?.currentPhase === "delivery_refused",
-        "Refused repair delivery should move the run to delivery_refused",
-      );
-    } else {
-      openDb().prepare("UPDATE workflow_runs SET status = 'blocked', current_phase = 'delivery_blocked', gate_state_json = ? WHERE id = ?").run(
-        JSON.stringify({ error: "Simulated delivery_blocked" }),
-        delRun.id,
-      );
+    await waitFor(
+      () => hDel.store.getRun(delRun.id)?.currentPhase === deliveryPhase,
+      `Repair delivery failure should move the run to ${deliveryPhase}`,
+    );
+    await hDel.settle();
+    if (deliveryPhase === "delivery_blocked") {
+      setWorkflowPolicy(savedPolicy);
     }
     await stageDraftForSlot(hDel, "repo-01", { title: `fix: ${deliveryPhase}`, body: "## Summary\n\nRecovered." });
+    assert.equal(hDel.store.getRun(delRun.id)?.currentPhase, deliveryPhase);
     const recovered = await hDel.manager.resubmit(delRun.id, { requestId: `resubmit-${deliveryPhase}` });
     assert.ok(recovered.ok, JSON.stringify(recovered));
     assert.deepEqual(

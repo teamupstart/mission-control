@@ -2528,8 +2528,11 @@ export class SdkSupervisor {
               // refusal must not restore recovery for the conversation just replaced.
               acceptance.recoverySettled = true;
             }
-            this.unfinishedTurns.set(id, 0);
-            this.recordTurnInProgress(id, false);
+            // The clear settles the older conversation, not a new send awaiting its
+            // acceptance. Keep that send's own provisional slot until its disposition.
+            const provisional = acceptance ? 1 : 0;
+            this.unfinishedTurns.set(id, provisional);
+            this.recordTurnInProgress(id, provisional > 0);
           }
         }
         if (evt.kind === "state" && evt.state === "working") {

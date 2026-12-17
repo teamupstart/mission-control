@@ -5393,7 +5393,7 @@ for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a refusal c
     handle.push({ kind: "bound", cleared: true, agentSessionId: "after-clear", transcriptPath: null, modelId: null, pid: null });
     await drain();
     assert.equal(getSdkSession(id)?.agentSessionId, "after-clear");
-    assert.equal(getSdkSession(id)?.turnInProgress, false);
+    assert.equal(getSdkSession(id)?.turnInProgress, true, "the pending send still owns its provisional slot");
   };
   const replacement = "not accepted in the replacement conversation";
   if (path === "send") {
@@ -5404,6 +5404,36 @@ for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a refusal c
     assert.equal(await supervisor.sendWhenIdle(id, { text: replacement }), null);
   }
   assert.equal(getSdkSession(id)?.turnInProgress, false, "rollback must not revive the older conversation's recovery");
+});
+
+for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a delayed clear binding keeps the new accepted turn owned`, async t => {
+  const handle = Object.assign(fakeHandle(), { clearContext: async () => {} });
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  const id = session.id;
+  handle.push({ kind: "bound", agentSessionId: "accepted-before-clear", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  setSdkSessionTurnInProgress(id, true);
+  assert.equal(await supervisor.clearContext(id), true);
+  const accept = async () => {
+    handle.push({ kind: "bound", cleared: true, agentSessionId: "accepted-after-clear", transcriptPath: null, modelId: null, pid: null });
+    await drain();
+    assert.equal(getSdkSession(id)?.turnInProgress, true, "the new send retains its durable provisional slot");
+    return "started" as const;
+  };
+  handle.send = accept;
+  handle.sendIfIdle = accept;
+  assert.equal(await supervisor[path](id, { text: "accepted in the new conversation" }), "started");
+  assert.equal(supervisor.hasInFlightWork(), true, "drain cannot exit between acceptance and the first driver frame");
+  handle.push({ kind: "state", state: "working", activity: null });
+  handle.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(getSdkSession(id)?.turnInProgress, false);
+  assert.equal(supervisor.hasInFlightWork(), false);
 });
 
 test("a successful active SDK turn persists completion after live expiry before shutdown", async (t) => {

@@ -1296,7 +1296,7 @@ for (const [managed, scenario] of [
     await s.supervisor.stop();
     await h.residents.stop();
     if (scenario === "rebound before upgrade") {
-      // Before schema 158, only the run and closure record survive a rebind.
+      // Before schema 159, only the run and closure record survive a rebind.
       writeSystemResidentSupervision(COPILOT_PROFILE_ID, { closingSessionId: null }, clock);
     }
 

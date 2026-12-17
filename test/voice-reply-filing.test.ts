@@ -146,6 +146,17 @@ test("deleted Reply text leaves the write-ahead log: one checkpoint follows dele
   assert.ok(startup);
   startup.cleared = true;
   startup.fn();
+  // Under load that checkpoint can come back busy (the database's checkpoint worker holds a read),
+  // and its 30 s retry would then rightly absorb the deletes below instead of a fresh 1 s timer.
+  // Settle it first, so the deletes are what schedule the checkpoint this test counts.
+  const retries = () => f.timers.filter(timer => timer.ms === 30_000 && !timer.cleared);
+  for (let attempt = 0; retries().length > 0 && attempt < 50; attempt++) {
+    const retry = retries()[0]!;
+    retry.cleared = true;
+    await new Promise(resolve => setTimeout(resolve, 20));
+    retry.fn();
+  }
+  assert.equal(retries().length, 0, "the startup checkpoint ran before the deletes");
   request(f, "spoken-1", { takeaway: "CI passed on the branch.", covers: true });
   request(f, "spoken-2", { takeaway: "CI passed on the branch.", covers: true });
   play(f.jobs[0]!, "finished");
@@ -160,7 +171,6 @@ test("deleted Reply text leaves the write-ahead log: one checkpoint follows dele
   // TRUNCATE can come back busy; the manager then schedules its 30 s retry. Run that retry once the
   // worker lets go. Each size check follows a checkpoint with no yield in between, so unrelated
   // writes cannot refill the log first.
-  const retries = () => f.timers.filter(timer => timer.ms === 30_000 && !timer.cleared);
   for (let attempt = 0; retries().length > 0 && attempt < 50; attempt++) {
     const retry = retries()[0]!;
     retry.cleared = true;

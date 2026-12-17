@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Page } from "@playwright/test";
+import { WHATS_NEW_CARDS } from "../../src/server/whats-new-registry.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { bundleWhatsNewReleaseDaemon } from "../fixtures/feature-flags-build.ts";
@@ -97,9 +98,11 @@ test("an untouched install has voice on and inert: Settings, Setup and spoken re
 });
 
 test("an upgraded operator sees the voice card, its shortcut opens Setup, and switching voice off hides it", async ({ context, daemon, dashboard }) => {
+  const otherCards = WHATS_NEW_CARDS.filter(c => c.id !== "voice-on-by-default").map(c => c.id);
   await daemon.shutdown();
-  withDaemonDb(daemon, db => db.exec(`UPDATE app_config
-    SET value = json_remove(value, '$.whatsNewSeen') WHERE key = 'ui'`));
+  withDaemonDb(daemon, db => db.prepare(
+    `UPDATE app_config SET value = json_set(value, '$.whatsNewSeen', json(?)) WHERE key = 'ui'`,
+  ).run(JSON.stringify(otherCards)));
   await daemon.restart();
 
   await dashboard.goto(daemon.baseURL + "/#/fleet");

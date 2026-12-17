@@ -1321,6 +1321,8 @@ export interface PaneDialog {
    * folder-trust check. A driver is told which.
    */
   kind?: "permission" | "question" | "plan" | "approval" | "trust";
+  /** Collect a human answer in the attention inbox only, bound to this exact request. */
+  operatorInboxOnly?: true;
   /**
    * The questions of a multi-question form; absent for a pane dialog and for a driver
    * request that asks one thing. See `SessionRequestQuestion`.
@@ -4692,6 +4694,13 @@ export type ServerEvent =
    * offering a repository from a removed directory.
    */
   | { type: "repo_index_changed"; identity: string }
+  /**
+   * A repository clone job (`/api/repos/clones`) started, moved, ended or was swept after a
+   * restart. Content-free: only the job's id, never its repository or path. Every open window
+   * re-reads `GET /api/repos/clones`, so progress is a counted revision and not a stream of rows.
+   * A clone that lands also moves the repository index, announced by `repo_index_changed`.
+   */
+  | { type: "repo_clone_changed"; id: string }
   /**
    * The operator dismissed attention-inbox rows. An invalidation signal: each open dashboard
    * re-reads `GET /api/attention/dismissals`, so a row dismissed in one window leaves the

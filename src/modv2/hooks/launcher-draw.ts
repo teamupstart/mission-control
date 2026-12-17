@@ -1,10 +1,7 @@
-import { launcherKindLabel, type LauncherMenuRow } from "@shared/launcher-menu.ts";
-import type { TaskKind } from "@shared/types.ts";
-import type { LauncherState } from "./launcher-model.ts";
+import type { LauncherMenuRow } from "@shared/launcher-menu.ts";
 
 /**
- * The launcher's first menu and the line Claude's confirmed task shows while it files, drawn in the
- * band under the banner. The step launcher draws itself in `launcher-steps-draw.ts`. Pure: the elements
+ * The launcher's first menu and the progress line, drawn in the band under the banner. The step launcher draws itself in `launcher-steps-draw.ts`. Pure: the elements
  * and the callbacks come in, so the markup is tested with a recorder. Every colour is a theme key, and
  * a glyph or a word carries each meaning too.
  */
@@ -22,8 +19,6 @@ export interface LauncherElements {
 
 export const MENU_TITLE = "Mission Control · What's next?";
 export const MENU_HINT = "↑↓ choose · ⏎ select · or hit esc or just start typing to dismiss";
-/** The progress line while a confirmed task is on its way to the daemon. */
-export const CHIP_FILING = "Sending to Mission Control…";
 /**
  * The reason the launcher gives when a submission reaches `prompt.submit` (a collapsed paste) and it
  * takes the text from there. The engine prints it after `Prompt dropped by a hook:`.
@@ -61,28 +56,6 @@ export function drawMenu(ui: LauncherElements, rows: readonly LauncherMenuRow[],
   return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: drawn });
 }
 
-const baseName = (path: string): string => path.split("/").filter(Boolean).at(-1) ?? path;
-
-/** The filing line's first part: the kind and the repository, which is the session's own unless the task names one. */
-export function filingSummary(task: { kind: TaskKind; repo: string | null }, repoName: string | null): string {
-  return [launcherKindLabel(task.kind), task.repo === null ? (repoName ?? "choose a repo") : baseName(task.repo)].join(" · ");
-}
-
-/**
- * Claude's confirmed task while it files: what it is, the title Claude gave it and the words sent, then
- * the progress line. Nothing to press, so no key hint.
- */
-export function drawChip(ui: LauncherElements, state: Extract<LauncherState, { phase: "filing" }>, repoName: string | null): unknown {
-  const task = state.task;
-  const lines: unknown[] = [
-    ui.Text({ key: "chip:summary", children: [ui.Text({ key: "chip:dot", color: "claude", children: "● " }), ui.Text({ key: "chip:what", bold: true, children: filingSummary(task, repoName) })] }),
-  ];
-  if (state.origin === "tool" && task.title) lines.push(ui.Text({ key: "chip:title", bold: true, children: `  ${task.title}` }));
-  if (state.words !== "") lines.push(ui.Text({ key: "chip:words", dimColor: true, wrap: "truncate-end", children: `  "${state.words}"` }));
-  lines.push(drawProgress(ui, state.progress ?? CHIP_FILING));
-  return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
-}
-
 /**
  * A progress line, as Claude Code shows its own work after a prompt: its working glyph, turning where
  * the surface runs a module (still `✻` where it cannot), then what is under way. The engine reads
@@ -90,11 +63,11 @@ export function drawChip(ui: LauncherElements, state: Extract<LauncherState, { p
  */
 export function drawProgress(ui: LauncherElements, text: string): unknown {
   const glyph = ui.Client
-    ? ui.Client({ key: "chip:working", module: "./working-glyph.js", props: {} })
-    : ui.Text({ key: "chip:working", color: "claude", children: WORKING_STILL });
+    ? ui.Client({ key: "launcher:working", module: "./working-glyph.js", props: {} })
+    : ui.Text({ key: "launcher:working", color: "claude", children: WORKING_STILL });
   return ui.Box({
-    key: "chip:progress",
+    key: "launcher:progress",
     flexDirection: "row",
-    children: [ui.Text({ key: "chip:progress:pad", children: "  " }), glyph, ui.Text({ key: "chip:progress:text", children: ` ${text}` })],
+    children: [ui.Text({ key: "launcher:progress:pad", children: "  " }), glyph, ui.Text({ key: "launcher:progress:text", children: ` ${text}` })],
   });
 }

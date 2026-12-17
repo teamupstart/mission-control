@@ -10,6 +10,15 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     body: "See which sessions need your attention and which are ready for review.",
     action: { label: "Open Achievements", target: "settings/achievements" },
   },
+  ...(process.env.MC_E2E_THREE_CARDS === "1" ? [{
+    id: "inbox", introducedIn: "2.0.0", title: "One Inbox in the title bar",
+    body: "Review pending questions and reports from a single Inbox control.",
+    illustration: "review" as const,
+  }, {
+    id: "voice", introducedIn: "2.0.0", title: "Talk to your agents by name",
+    body: "Use Push-to-talk to address any running session hands-free.",
+    illustration: "voice" as const,
+  }] : []),
   {
     id: "tours", introducedIn: "2.0.0", featureFlag: "setup-tours", title: "Explore guided tours",
     body: "Choose a walkthrough in Setup to practice a workflow on your own dashboard.",

@@ -237,6 +237,18 @@ test("the title bar under the preview: the mark is the last control, and the thr
   assert.doesNotMatch(off, /class="inbox-mark/);
   for (const word of [">to answer<", ">snoozed<", ">to read<"]) assert.doesNotMatch(on, new RegExp(word), word);
   assert.match(on, /need you/);
+  // `need you` is an interactive button in both modes, while `sessions` and `working` stay plain readouts.
+  for (const [mode, html] of [["on", on], ["off", off]] as const) {
+    const buttons = [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)];
+    const needYou = buttons.find(([, , inner]) => inner!.includes("need you"));
+    assert.ok(needYou, `need you renders as a button with the preview ${mode}`);
+    assert.match(needYou[1]!, /\btype="button"/);
+    assert.match(needYou[1]!, /\baria-describedby="[^"]+"/);
+    assert.match(needYou[2]!, /\b2\b/);
+    assert.equal(buttons.some(([, , inner]) => inner!.includes("sessions")), false, `sessions is not a button (${mode})`);
+    assert.equal(buttons.some(([, , inner]) => inner!.includes("working")), false, `working is not a button (${mode})`);
+  }
+  assert.match(off, /2 sessions are waiting on you\. Open the inbox/, "fallback need you tooltip states that it opens the inbox");
   assert.match(on, /aria-label="Inbox, 3 to answer, 3 blocking, 0 still working, 2 unread reports, 1 snoozed"/);
   // The last control in the action cluster, after the tools group.
   const actions = on.slice(on.indexOf('class="topbar-actions"'));

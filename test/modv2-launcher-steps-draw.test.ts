@@ -207,10 +207,10 @@ test("a running task draws one progress line behind the working glyph, and no ke
     assertNothingCut(tree);
     assert.ok(texts(tree).includes(` ${startingLine("ship", "mission-control")}`));
     assert.equal(all(tree).includes("⏎"), false, "nothing to press while it is created");
-    assert.equal(walk(tree).filter((el) => el.props.key === "chip:progress").length, 1, "one progress line");
+    assert.equal(walk(tree).filter((el) => el.props.key === "launcher:progress").length, 1, "one progress line");
   }
   const turning = drawSteps({ ...UI, Client: record("Client") }, running, 80);
-  assert.equal(walk(turning).find((el) => el.props.key === "chip:working")?.type, "Client");
+  assert.equal(walk(turning).find((el) => el.props.key === "launcher:working")?.type, "Client");
 });
 
 test("the Live delivery question draws two rows, opens on going back, and a press answers by row", () => {
@@ -223,7 +223,7 @@ test("the Live delivery question draws two rows, opens on going back, and a pres
     assert.ok(lines.includes(`  ${LIVE_ASK.question}`));
     assert.ok(lines.includes(LIVE_ASK.yes) && lines.includes(LIVE_ASK.back));
     assert.ok(lines.includes(`  ${LIVE_ASK.keys}`));
-    assert.equal(walk(tree).filter((el) => el.props.key === "chip:progress").length, 0, "the question replaces the progress line");
+    assert.equal(walk(tree).filter((el) => el.props.key === "launcher:progress").length, 0, "the question replaces the progress line");
     const marks = walk(tree).filter((el) => typeof el.props.key === "string" && /^step:live:\d:mark$/u.test(el.props.key));
     assert.deepEqual(marks.map((mark) => mark.props.children), ["  ", "› "], "the highlight is on going back");
   }

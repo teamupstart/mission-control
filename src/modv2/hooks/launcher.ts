@@ -9,29 +9,29 @@ import { launcherKindLabel } from "@shared/launcher-menu.ts";
 import { NO_REPOS_LINE, MAY_HAVE_LANDED, failedNotice, liveFailedLine, runningNotice, savedLine, savingLine, startedLine, startingLine, stillStartingNotice, trustedLine } from "@shared/launcher-wording.ts";
 import { drawNotice, drawSteps } from "./launcher-steps-draw.ts";
 import { afterWorkNeedsLive, concernedStep, needsLiveAsk, repoChosen, runRequest, type StepFlow, type StepId } from "./launcher-steps.ts";
-import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
+import type { FlowSession } from "../../mod/flows/routes.ts";
 import { createDaemonFetcher, type DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
-import { CHIP_BUSY, CHIP_TAKEN, drawChip, drawMenu, type LauncherElements } from "./launcher-draw.ts";
+import { CHIP_BUSY, CHIP_TAKEN, drawMenu, type LauncherElements } from "./launcher-draw.ts";
 import { HIDDEN, chipOwnsKeys, decideKey, hasImageChip, initialState, isSlashCommand, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
 
 /**
  * The launcher's wiring: the state machine in `launcher-model.ts` driven by engine events, its
  * effects carried out against the daemon and the engine, and its trees from `launcher-draw.ts`
- * placed in the band and the picker pane. `register.ts` calls these from its hooks.
+ * placed in the band. `register.ts` calls these from its hooks.
  *
  * Every function handed `$` is declared at the top of the module, as the engine requires.
  */
 
-/** Bumped on every change, so the band and the picker redraw. */
+/** Bumped on every change, so the band redraws. */
 const launcherAtom = atom({ plugin: "mission-controller", key: "launcher" } as const, 0, { shape: "launcher-1" });
 
-/** Said when a chip's description holds an attached image, which Mission Control cannot take. */
+/** Said when a task's description holds an attached image, which Mission Control cannot take. */
 export const PASTE_BACKLOG = "The pasted text is saved to the backlog when you press Enter.";
 export const IMAGE_REFUSED = "A task description is text only. Remove the attached image, then press Enter.";
 /** How long a fresh start waits for the daemon before the menu gives its moment up. */
 export const MENU_WAIT_MS = 1500;
-/** The chip's line when the daemon could not say whether the preview is still on, so nothing was filed. */
+/** The line when the daemon could not say whether the preview is still on, so nothing was filed. */
 const PREVIEW_UNCONFIRMED = "Mission Control could not confirm the launcher is still on, so nothing was filed. Press Enter to try again.";
 
 export interface LauncherWiring {
@@ -43,8 +43,6 @@ export interface LauncherWiring {
 
 let wiring: LauncherWiring | null = null;
 let state: LauncherState = HIDDEN;
-/** The repository the daemon resolved for this session, by its folder name. */
-let repoName: string | null = null;
 /** The menu's rows: fixed for the life of the mod, since they are the offered kinds and Just chat. */
 const rows = launcherMenuRows();
 /** The daemon's latest answer: Headless mode is on. */
@@ -83,7 +81,7 @@ let generation = 0;
 let stepsLoading: string | null = null;
 /** Said on the first step when the daemon could not list a kind's choices or the nearby repositories. */
 export const STEPS_UNAVAILABLE = "Mission Control could not list the choices for this task. Press Esc, then pick it again in a moment.";
-/** Said when a chord that cycled the chip's slots is pressed over the step launcher, which has arrow keys on those steps. */
+/** Said when a chord that cycled the old slots is pressed over the step launcher, which has arrow keys on those steps. */
 export const CHORD_IN_STEPS = "Model and After work are steps of the launcher now: use the arrow keys on them.";
 
 function redraw($: EngineInterface): Promise<unknown> {
@@ -114,7 +112,6 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   waitTimer = null;
   wiring = null;
   state = HIDDEN;
-  repoName = null;
   stepsLoading = null;
   registered = false;
   headlessOn = false;
@@ -126,13 +123,12 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
 export async function launcherRegistered($: EngineInterface, answer: HomeSessionRegistrationAnswer): Promise<void> {
   if (!wiring || answer.sessionId !== wiring.session.sessionId) return;
   registered = true;
-  repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
   const wasEnabled = headlessOn;
   headlessOn = answer.launcherMenu === true;
   // A row already on screen redraws, so a band read earlier goes away when Headless mode is turned off.
   if (wasEnabled !== headlessOn) $.ui.invalidate("ui.render");
-  // The preview was turned off under an open menu or chip: they close, so Enter cannot file a task. The
-  // description stays in the box (a chip's draft is dropped, the words are the person's to keep); a
+  // The preview was turned off under an open menu or steps: they close, so Enter cannot file a task. The
+  // description stays in the box (the words are the person's to keep); a
   // filing already under way finishes.
   // What `/mission-control-dispatch` opened bypasses the flag (it is behind Headless mode alone), so it stays open:
   // the steps, and the menu (Task type) it opens. Filing still checks the flag itself.
@@ -160,12 +156,9 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
       case "run":
         void runInBackground($, effect.flow, effect.words, effect.when, effect.resume);
         break;
-      case "dropDraft":
-        if (wiring) void confirmDraft(wiring.fetcher, wiring.session, effect.draftId, "cancel").catch(() => undefined);
-        break;
       case "fillPrompt":
         prefilled = effect.text.trim();
-        // Awaited: a refusal about the repository opens Task details at once, which lifts the box's text out.
+        // Awaited, so the words are back in the box before the next key is read.
         await restorePrompt($, effect.text);
         break;
       case "clearPrompt":
@@ -240,7 +233,7 @@ const RUNNING_POLL_LIMIT_MS = 120_000;
 
 /**
  * Creates the task from the choices on screen through the route `mctl run` uses, attributed to this
- * session, and reports how it went. The preview flag is asked for first, as the chip's filing did,
+ * session, and reports how it went. The preview flag is asked for first,
  * because flags apply live. Before anything is created the chosen repository is checked: an untrusted
  * one is trusted for that repository only, and a guarded folder returns to Repo with the guard's reason.
  * When After work needs Live delivery and it is off, the person is asked once; Live delivery is turned
@@ -395,8 +388,6 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
   } else if (state.phase === "menu") {
     const highlight = Math.min(state.highlight, rows.length - 1);
     launcher = drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
-  } else if (state.phase === "filing") {
-    launcher = drawChip(ui, state, repoName) as RenderElement;
   }
   if (notices.length === 0) return launcher;
   // Notices stay visible beside a launcher opened while a task was starting, so their 30 s are all seen.
@@ -413,7 +404,7 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
   if (!decision) return false;
   if (decision.whenPromptEmpty) {
     const typed = (await $.prompt.read()).text;
-    // Back from a chip leaves its description in the box: the menu's keys still work over exactly that.
+    // Back from the steps leaves its description in the box: the menu's keys still work over exactly that.
     const kept = state.phase === "menu" ? state.draft : undefined;
     if (typed !== "" && typed !== kept) return false;
   }
@@ -447,19 +438,19 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
 }
 
 /**
- * The `ctrl+x a`, `ctrl+x m` and `ctrl+x w` chords cycled the old chip's slots. The step launcher has no
+ * The `ctrl+x a`, `ctrl+x m` and `ctrl+x w` chords cycled the old slots. The step launcher has no
  * slot row: Model (with its Effort) and After work are steps, changed with the arrow keys, so a chord
  * only says where those keys are. The chords themselves go with the shortcut table's own cleanup.
  */
 export async function cycleChipSlot(_$: EngineInterface, _slot: ChipSlot): Promise<string | null> {
   if (state.phase === "steps") return CHORD_IN_STEPS;
-  return state.phase === "filing" || state.phase === "running" ? LAUNCHER_BUSY : "Open a task first: ctrl+x d, then pick a kind.";
+  return state.phase === "running" ? LAUNCHER_BUSY : "Open a task first: ctrl+x d, then pick a kind.";
 }
 
 /**
- * A prompt submitted while the launcher is up. A menu chip's Enter is taken at the key, before any
+ * A prompt submitted while the launcher is up. The menu's Enter is taken at the key, before any
  * submission, so this is the rest: a collapsed paste, which only the submission expands, or a submit
- * that did not come from Enter. The chip takes it as the task's description and the prompt does not
+ * that did not come from Enter. The launcher takes it as the task's description and the prompt does not
  * enter; the engine shows the answer's line after `Prompt dropped by a hook:`, so it says what
  * happened rather than reading as a failure. Otherwise it is the person chatting.
  */
@@ -473,7 +464,7 @@ export async function launcherSubmit($: EngineInterface, text: string): Promise<
     const after: LauncherState = state;
     return { drop: after.phase === "steps" && after.flow.error ? after.flow.error : CHIP_TAKEN };
   }
-  if (state.phase === "filing" || state.phase === "running") return { drop: CHIP_BUSY };
+  if (state.phase === "running") return { drop: CHIP_BUSY };
   if (state.phase === "menu" || state.phase === "waiting") await launcherEvent($, { type: "typed" });
   return null;
 }
@@ -492,7 +483,7 @@ export async function headlessRefusal(): Promise<string | null> {
 }
 
 /**
- * `/mission-dispatch` opening the menu, or a kind's chip, at any point in the session. The flag is
+ * `/mission-dispatch` opening the menu, or a kind's steps, at any point in the session. The flag is
  * read fresh from a registration first, because flags apply live: with Headless mode off the
  * person is told so and nothing is drawn. Returns the line to show, or `null` once the launcher is up.
  */
@@ -509,7 +500,7 @@ export async function summonLauncher(
   if (mine !== generation) return LAUNCHER_UNAVAILABLE;
   if (answer.kind !== "ok") return registrationFailedLine(answer);
   if (options.requireLauncherFlag !== false && answer.value.launcherMenu !== true) return LAUNCHER_FLAG_OFF;
-  // The registration took a moment: Claude may have opened a chip meanwhile.
+  // The registration took a moment: the person may have opened the steps meanwhile.
   if (chipOwnsKeys(state)) return LAUNCHER_BUSY;
   await launcherEvent($, { type: "summon", kind: request.kind, words: request.words, skipsLauncherFlag: options.requireLauncherFlag === false });
   return null;
@@ -517,7 +508,7 @@ export async function summonLauncher(
 
 /**
  * The `ctrl+x d` shortcut: the menu while it is not up, and closed again while it is up untouched,
- * as typing closes it for Just chat. A chip already holds the person's choices, so it is left for
+ * as typing closes it for Just chat. The steps already hold the person's choices, so it is left for
  * Esc, and `summonLauncher` says the launcher is busy.
  */
 export async function toggleLauncher($: EngineInterface): Promise<string | null> {

@@ -1539,8 +1539,9 @@ export class ReplyManager {
     if (!this.enabled || this.generation !== generation) return;
     const delayMs = STORAGE_RETRY_DELAYS_MS[attempt];
     if (delayMs === undefined) {
+      // Do not file on retry exhaustion: a failed reconciliation does not establish ineligibility,
+      // so retain the durable completion for the next startup pass instead of risking a duplicate.
       this.clearHeldClearRetry(requestId);
-      try { this.fileRow(requestId, { reason: "restart-recovery" }); } catch { /* leave for next startup */ }
       return;
     }
     this.clearHeldClearRetry(requestId);
@@ -2582,15 +2583,8 @@ export class ReplyManager {
       this.storageRetries.clear();
       for (const retry of this.failurePersistRetries.values()) this.timers.clear(retry.timer);
       this.failurePersistRetries.clear();
-      const deferredStartupIds: string[] = [];
-      for (const [reqId, retry] of this.heldClearRetries) {
-        this.timers.clear(retry.timer);
-        if (retry.fileFallbackOnRollback) deferredStartupIds.push(reqId);
-      }
+      for (const retry of this.heldClearRetries.values()) this.timers.clear(retry.timer);
       this.heldClearRetries.clear();
-      for (const reqId of deferredStartupIds) {
-        this.guard("file", () => this.fileRow(reqId, { reason: "restart-recovery", heldLineId: null }));
-      }
       for (const retry of this.discardRetries.values()) this.timers.clear(retry.timer);
       this.discardRetries.clear();
       const cleared = this.options.callHolds?.().clearAllProof();
@@ -2640,7 +2634,31 @@ export class ReplyManager {
       }
       this.heldClearRetries.clear();
       for (const reqId of deferredStartupIds) {
-        this.guard("file", () => this.fileRow(reqId, { reason: "restart-recovery", heldLineId: null }));
+        try {
+          this.fileRow(reqId, { reason: "restart-recovery", heldLineId: null });
+        } catch (error) {
+          console.warn("[voice-replies] rollback deferred file failed:", error instanceof Error ? error.message : String(error));
+          let sessionId = "";
+          let authorName = STORED_AUTHOR_NAME_FALLBACK;
+          try {
+            const row = readRow(reqId);
+            if (row) {
+              sessionId = row.session_id;
+              authorName = author(row).name;
+            }
+          } catch { /* fall back to default author metadata if SQLite is unreadable */ }
+          this.scheduleStorageRetry(
+            reqId,
+            sessionId,
+            authorName,
+            this.generation,
+            this.now() + STORAGE_RETRY_WINDOW_MS,
+            () => {
+              this.fileRow(reqId, { reason: "restart-recovery", heldLineId: null });
+              return true;
+            },
+          );
+        }
       }
       this.registry.clearVoiceReplyFailures();
       const cleared = this.options.callHolds?.().clearAllProof();

@@ -2225,6 +2225,7 @@ export class PendingTurnManager {
     const personSend = announced.personSend;
     const outboxSend = recordOutboxSend(session, turn);
     let boundaryCrossed = false;
+    let releaseSubmission: (() => void) | undefined;
     let spokenRefusal: string | null = null;
     let spokenEcho: HumanEchoTicket | null = null;
     const beforeWrite = (): string | null => {
@@ -2258,6 +2259,7 @@ export class PendingTurnManager {
             noteKey: turn.noteKey, cycle: current.workCycle, spokenWords: turn.operatorWords ?? turn.spokenWords, now: this.deps.now(),
           });
         }
+        releaseSubmission = this.retainTerminalSubmission(session.id, this.deps.now());
         this.pickup.set(turn.noteKey, {
           sessionId: session.id,
           turn,
@@ -2288,6 +2290,7 @@ export class PendingTurnManager {
       };
     }
 
+    if (result.pasted === false || result.submitRefused) releaseSubmission?.();
     if (spokenEcho) {
       if (result.ok || result.pasted) confirmHumanEcho(spokenEcho, { now: this.deps.now() });
       else releaseHumanEcho(spokenEcho, this.deps.now());
@@ -2474,9 +2477,6 @@ export class PendingTurnManager {
     };
     const blocked = guard();
     if (blocked) throw new Error(blocked);
-    if (!recordPendingTurnInterrupt(turn.id, turn.revision, this.deps.now())) {
-      throw new Error("This message already attempted interruption.");
-    }
     const boundary = this.deps.now();
     await new Promise<void>((resolve, reject) => {
       let acknowledged = false;
@@ -2525,6 +2525,10 @@ export class PendingTurnManager {
             const current = this.registry.getSession(session.id)!;
             if (current.workCycle?.generation !== session.workCycle?.generation) {
               return "The active turn changed before interruption. This message remains queued.";
+            }
+            // Stamp only at the serialized handoff, after every positive non-delivery guard.
+            if (!recordPendingTurnInterrupt(turn.id, turn.revision, this.deps.now())) {
+              return "This message already attempted interruption.";
             }
             return null;
           };

@@ -7175,8 +7175,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       return null;
     });
+    if (r.pasted === false || r.submitRefused) releaseSubmission?.();
     if (r.pasted === false) {
-      releaseSubmission?.();
       if (drainRefused && otherSend) withdrawOtherSend(otherSend);
     }
     // Refused before anything reached the pane (no handle, the pane lock held, a guard): the

@@ -5201,6 +5201,30 @@ for (const path of ["send", "sendWhenIdle"] as const) {
   });
 }
 
+for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: late refusal cannot resurrect a driver whose event stream ended`, async t => {
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, prompt: "" });
+  const refuse = async () => {
+    handle.push({ kind: "state", state: "working", activity: null });
+    await drain();
+    handle.end();
+    await drain();
+    assert.equal(supervisor.handleFor(session.id), null);
+    assert.equal(supervisor.hasInFlightWork(), false);
+    throw new Error("ended driver refused");
+  };
+  handle.send = refuse;
+  handle.sendIfIdle = refuse;
+  await assert.rejects(supervisor[path](session.id, { text: "not accepted" }), /ended driver refused/);
+  assert.equal(supervisor.hasInFlightWork(), false, "an ended handle cannot reacquire live drain ownership");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true, "the observed turn remains recoverable");
+});
+
 test("a refused send cannot revive recovery already completed by a driver turn", async t => {
   const { handle, supervisor, session } = await startWorking(t);
   t.after(() => supervisor.stopAll());

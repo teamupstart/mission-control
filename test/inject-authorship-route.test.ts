@@ -270,6 +270,44 @@ test("terminal sends refuse to submit during drain, including literal newlines",
   assert.deepEqual(writes, ["single-line draft", "admitted before expiry", "enter"]);
 });
 
+for (const outcomeUnknown of [false, true]) test(`send retains only an unknown terminal Enter (${outcomeUnknown})`, async t => {
+  const { defaultPaneDeps } = await import("../src/server/actions.ts");
+  const registry = new Registry();
+  const session = mkSession({ id: `terminal:send-enter-${outcomeUnknown}` });
+  t.mock.method(registry, "getSession", () => session);
+  t.mock.method(liveRun, "allowsStart", () => true);
+  let retained = 0;
+  let released = 0;
+  const pendingTurns = { retainTerminalSubmission: () => {
+    retained++;
+    return () => { released++; };
+  } } as unknown as NonNullable<Parameters<typeof buildApp>[0]["pendingTurns"]>;
+  const app = buildApp({ registry, reviews: new ReviewManager(registry), tasks: {} as TaskManager,
+    queues: {} as QueueManager, pendingTurns });
+  const pane: BoundPane = {
+    kind: "multiplexer", backend: "tmux", label: "tmux", token: `send-enter-${outcomeUnknown}`,
+    capture: null, mode: null,
+    write: {
+      paste: async () => assert.fail("send uses literal typing"),
+      text: async () => ({ ok: true, outcomeUnknown: false }),
+      keys: async () => {
+        assert.equal(retained, 1, "submission already has a drain owner");
+        return { ok: false, outcomeUnknown, error: "Enter refused" };
+      },
+    },
+  };
+  t.mock.method(defaultPaneDeps, "pane", () => pane);
+  const response = await app.request(`/api/sessions/${session.id}/send`, {
+    method: "POST", headers: HEADERS, body: JSON.stringify({ text: "a prompt", submit: true, origin: "workflow" }),
+  });
+  const result = await response.json();
+  assert.equal(result.ok, false);
+  assert.notEqual(result.pasted, false, "the typed draft must not be reported as never written");
+  assert.equal(result.submitRefused, outcomeUnknown ? undefined : true);
+  assert.equal(retained, 1);
+  assert.equal(released, outcomeUnknown ? 0 : 1);
+});
+
 test("a human's own turn is never claimed, whatever the route does with it", async () => {
   // The boundary the whole guard rests on. Text the operator typed must reach the Goal, so
   // the route must not attribute it - and it must not reserve one either, or a released

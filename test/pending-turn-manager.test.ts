@@ -262,6 +262,42 @@ async function enableTerminalDrainHolds(t: TestContext) {
   return liveRun;
 }
 
+test("an unconfirmed terminal display state does not hold drain without a work cycle", () => {
+  const registry = new Registry();
+  const name = "presumed-working-drain";
+  registry.applyDiscovery([discovered(name)]);
+  const session = registry.snapshot().sessions[0]!;
+  assert.equal(session.stateConfirmed, false);
+  assert.equal(session.state, "working");
+  assert.equal(registry.hasInFlightTerminalWork(), false);
+  userPromptHook(registry, name);
+  assert.equal(registry.hasInFlightTerminalWork(), true);
+  stopHook(registry, name);
+  assert.equal(registry.hasInFlightTerminalWork(), false);
+});
+
+for (const outcome of ["pickup timeout", "unknown paste"] as const) test(`timed ownership survives an outbox ${outcome}`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const name = `outbox-drain-${outcome}`;
+  const f = terminalFixture(name, async () => outcome === "pickup timeout"
+    ? { ok: true, pasted: true, submitVerified: false }
+    : { ok: false, pasted: true, submitVerified: false, error: "write outcome unknown" }, 10_000);
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "keep the submitted prompt owned");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.injected.length, 1, "the pane write reached its scripted result");
+  if (outcome === "pickup timeout") t.mock.timers.tick(10_000);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain", "uncertain without replay");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+  assert.equal(listPendingTurns(f.key)[0]?.state, "uncertain");
+  assert.equal(f.injected.length, 1);
+});
+
 async function directTimedTerminal(t: TestContext, name: string) {
   const liveRun = await enableTerminalDrainHolds(t);
   const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
@@ -460,6 +496,9 @@ test("a rekeyed terminal can release its hold while another terminal owns pickup
 
   finishInjection();
   await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "the original pickup to settle");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "releasing the sibling cannot remove the original write boundary");
+  userPromptHook(f.registry, owner);
+  stopHook(f.registry, owner);
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
@@ -3802,6 +3841,7 @@ test("a serialized interruption refused at live expiry leaves the replacement qu
   assert.equal(f.interrupts(), 0);
   assert.deepEqual(f.sends, []);
   assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.id, row.id);
+  assert.equal(listPendingTurns(row.noteKey)[0]?.interruptAttemptedAt, null, "no interrupt was sent");
 });
 
 test("a serialized interruption that outlives its watchdog cannot stop a later turn", async () => {

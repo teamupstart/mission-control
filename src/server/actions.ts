@@ -422,8 +422,8 @@ export async function sendText(
   deps: PaneDeps = defaultPaneDeps,
   beforeWrite?: PromptWriteGuard,
   lockOwner?: PaneLockToken,
-): Promise<ActionResult> {
-  return withPaneLock<ActionResult>(
+): Promise<ActionResult & Pick<InjectResult, "submitRefused">> {
+  return withPaneLock<ActionResult & Pick<InjectResult, "submitRefused">>(
     session,
     () => ({ ok: false, error: PANE_BUSY, pasted: false }),
     () => sendTextLocked(session, text, submit, deps, phase => writeHold(session) ?? beforeWrite?.(phase) ?? null),
@@ -806,7 +806,7 @@ async function sendTextLocked(
   submit: boolean,
   deps: PaneDeps,
   beforeWrite?: PromptWriteGuard,
-): Promise<ActionResult> {
+): Promise<ActionResult & Pick<InjectResult, "submitRefused">> {
   const pane = deps.pane(session);
   if (!pane) return { ok: false, error: NO_HANDLE, pasted: false };
   const typed = await writeText(pane, text, undefined, () => beforeWrite?.("preflight") ?? null);
@@ -814,7 +814,8 @@ async function sendTextLocked(
   // Re-probed rather than covered by the check above, exactly as the two `send-keys` calls
   // this replaced were: the mode can be entered between them, and the Enter is the half
   // that commits.
-  return sendKeys(pane, ["enter"], undefined, () => beforeWrite?.("submit") ?? null);
+  const { outcomeUnknown, ...result } = await sendKeysWithOutcome(pane, ["enter"], undefined, () => beforeWrite?.("submit") ?? null);
+  return { ...result, ...(!result.ok && !outcomeUnknown ? { submitRefused: true as const } : {}) };
 }
 
 /**

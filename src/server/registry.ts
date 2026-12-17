@@ -7945,7 +7945,8 @@ export class Registry extends EventEmitter {
   hasInFlightTerminalWork(): boolean {
     for (const session of this.sessions.values()) {
       if (session.runtime === "terminal" &&
-        (session.state === "working" || session.state === "starting" || session.workCycle?.active === true)) return true;
+        ((session.stateConfirmed && (session.state === "working" || session.state === "starting"))
+          || session.workCycle?.active === true)) return true;
     }
     return false;
   }

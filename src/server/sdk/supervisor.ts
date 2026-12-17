@@ -1649,6 +1649,7 @@ export class SdkSupervisor {
    * which an unexpected exit leaves bound to it, carries on with it.
    */
   async reopenAfterExit(id: string): Promise<Session> {
+    using _operation = liveRun.track();
     if (this.shuttingDown) throw new Error("Mission Control is shutting down");
     if (this.handles.has(id)) throw new Error("its agent is already running");
     if (this.reopening(id)) throw new Error("it is already resuming");
@@ -2694,6 +2695,9 @@ export class SdkSupervisor {
     acceptance: TurnAcceptance,
     preserveDeferredRecovery = false,
   ): void {
+    // The ended driver's pump already released live ownership and preserved its durable
+    // recovery state. A late refusal must not alter it, or a replacement handle's state.
+    if (this.handles.get(id) !== handle) return;
     // A working event observed during a refused send belongs to a turn already in
     // flight. The pump cannot add a slot while the provisional reservation is present.
     const remaining = Math.max(acceptance.observedWorking ? 1 : 0, (this.unfinishedTurns.get(id) ?? 1) - 1);

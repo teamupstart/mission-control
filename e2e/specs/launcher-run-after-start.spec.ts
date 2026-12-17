@@ -3,6 +3,11 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { api } from "../fixtures/round-limited-run.ts";
 import { loadModv2Inbox } from "../fixtures/modv2-inbox.ts";
 import { token } from "../fixtures/inbox-pane-stand.ts";
+import type { registerSession as RegisterSession } from "../../src/mod/client.ts";
+import type { StepFacts, StepFlow } from "../../src/modv2/hooks/launcher-steps.ts";
+
+type Host = Parameters<typeof RegisterSession>[0];
+type Registration = Parameters<typeof RegisterSession>[1];
 
 /**
  * What is at stake: the launcher files a task from a Claude Code session that has been open for a
@@ -23,8 +28,8 @@ test("the launcher files a run from a session that registered long ago", async (
   test.setTimeout(120_000);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true }, "PUT");
   const { postRun, registerSession, openFlow, runRequest } = await loadModv2Inbox();
-  const host = {
-    fetch: async (path: string, init?: { method?: "GET" | "POST"; body?: unknown }) => {
+  const host: Host = {
+    fetch: async (path, init) => {
       const response = await fetch(`${daemon.baseURL}${path}`, {
         method: init?.method ?? "GET",
         headers: { "content-type": "application/json", "x-harness-token": token(daemon), "x-harness-surface": "mod" },
@@ -33,10 +38,11 @@ test("the launcher files a run from a session that registered long ago", async (
       return { status: response.status, text: await response.text() };
     },
   };
-  await registerSession(host as never, {
+  const registration: Registration = {
     sessionId: SESSION, harness: "claude", cwd: daemon.repo, clientVersion: "1.0.0", source: "startup", entrypoint: "cli",
     interactive: true, beforeFirstPrompt: false, launcherDisabled: false,
-  } as never);
+  };
+  await registerSession(host, registration);
 
   // The session started an hour ago, and the registry never discovered it.
   await daemon.shutdown();
@@ -46,18 +52,15 @@ test("the launcher files a run from a session that registered long ago", async (
   await daemon.restart();
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true }, "PUT");
 
-  const flow = {
-    ...openFlow("scout"),
-    at: "prompt" as const,
-    facts: {
-      choices: { afterWorkApplies: false, afterWork: [], agents: [] },
-      repos: { current: { path: daemon.repo, name: "repo", refusal: null, trusted: true }, nearby: [] },
-    },
+  const facts: StepFacts = {
+    choices: { afterWorkApplies: false, afterWork: [], agents: [] },
+    repos: { current: { path: daemon.repo, name: "repo", refusal: null, trusted: true }, nearby: [] },
   };
-  const request = runRequest(flow as never, PROMPT, "backlog", SESSION);
+  const flow: StepFlow = { ...openFlow("scout"), at: "prompt", facts };
+  const request = runRequest(flow, PROMPT, "backlog", SESSION);
   expect(request?.sessionId).toBe(SESSION);
 
-  const answer = await postRun(host as never, request!);
+  const answer = await postRun(host, request!);
 
   if (answer.kind !== "ok") throw new Error(`the run was refused: ${JSON.stringify(answer)}`);
   expect(answer.value.shelved).toBe(true);

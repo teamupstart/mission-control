@@ -402,6 +402,31 @@ test("a run naming an unregistered session is refused and creates nothing", asyn
   assert.equal(registry.listTasks().length, before);
 });
 
+test("a session the registry knows has exited is refused, found by its id or its agent session id", async () => {
+  const before = registry.listTasks().length;
+  registerHome("home-ended", repo);
+  registry.applyDiscovery([
+    { syntheticId: "home-ended", agent: "claude", name: "home-ended", nameSource: "process", cwd: repo, gitBranch: "main", gitRoot: repo, repoRoot: repo, pid: 4242, tty: null, terminals: [], startedAt: 0 },
+  ]);
+  // The next sweep no longer sees it: the daemon marks it exited.
+  registry.applyDiscovery([]);
+  assert.equal(registry.getSession("home-ended")?.state, "exited");
+  const ended = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, sessionId: "home-ended" });
+  assert.equal(ended.status, 400);
+  assert.match(shared.RunRefusalSchema.parse(await ended.json()).error, /not a live Mission Control home session/);
+
+  registerHome("home-by-agent-id", repo);
+  registry.applyDiscovery([
+    { syntheticId: "home-by-agent-pane", agent: "claude", name: "home-by-agent-pane", nameSource: "process", cwd: join(home, "wt-by-agent"), gitBranch: "main", gitRoot: repo, repoRoot: repo, pid: 4243, tty: null, terminals: [], startedAt: 0 },
+  ]);
+  registry.applyHook({ agent: "claude", event: "Stop", sessionId: "home-by-agent-id", cwd: join(home, "wt-by-agent"), transcriptPath: null, env: {} });
+  registry.applyDiscovery([]);
+  assert.equal(registry.sessionList().find((s) => s.agentSessionId === "home-by-agent-id")?.state, "exited");
+  const byAgent = await post("/dispatch/run", { prompt: "x", repo, kind: "scout", workflowId: null, sessionId: "home-by-agent-id" });
+  assert.equal(byAgent.status, 400);
+  assert.equal(registry.listTasks().length, before);
+});
+
 test("a run naming a worker session is refused and creates nothing", async () => {
   const before = registry.listTasks().length;
   registerHome("sdk:run-worker", repo);

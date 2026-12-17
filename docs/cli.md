@@ -341,7 +341,7 @@ When the daemon refuses a description written in the editor, nothing is lost: `m
 | `--repo <name\|path>` | The repository: its short name, or a path inside it. Repeatable: the first is primary and the rest are attached, so each repository that changes gets its own pull request, as in the dashboard. |
 | `--here` | Make the repository holding the working directory primary. Every `--repo` is then attached. |
 | `--shelve` | Save the task to the backlog instead of starting it. The summary says it was saved and the command does not wait. |
-| `--session <id>` | The Claude Code home session that is asking. The task is attributed to it, so its banner, notices and finished cards return to that session. An unregistered session, or a worker, is refused and nothing is created. A registered session is not checked for liveness. Without it the task's origin stays `mctl`. |
+| `--session <id>` | The Claude Code home session that is asking. The task is attributed to it, so its banner, notices and finished cards return to that session. An unregistered session, a worker, or a session Mission Control has marked exited is refused and nothing is created. A registered session the registry never matched is accepted. Without it the task's origin stays `mctl`. |
 | `--depends-on <task>` | A task this one waits on, by call sign, title, session name or id. Repeatable. Backlog tasks resolve too. See Dependencies below. |
 | `--priority <priority>` | The task's priority: `low`, `med`, `high` or `blocker`, or the names Low, Medium, High and Blocker. |
 | `--label <label>` | A label. Repeatable. Labels are trimmed, de-duplicated without regard to case and capped, as in the dashboard. |

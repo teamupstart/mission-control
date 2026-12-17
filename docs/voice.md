@@ -521,7 +521,8 @@ kept only once a shell report covers the capture's end (`keyStateFor` in
 reads down, waits for the next report, for as long as the shell's lease
 (`VOICE_SHELL_REPORT_LAPSE_MS`). Its withdrawal record stays until the post is decided, even past the
 record's own retention window, so expiring mid-wait cannot let the words through unconfirmed:
-- A key-up, however late, clips it as above.
+- A key-up, however late, clips it as above. Sending the listener back to clip restarts the record's
+  retention window, so the clipped retry still finds the key-up and still counts as push-to-talk.
 - The heartbeat still saying the key is down means the capture ended before key-up, so its words are
   kept whole.
 - If no report arrives in that time, nothing says when the key came up. The notice reads “Not sent:

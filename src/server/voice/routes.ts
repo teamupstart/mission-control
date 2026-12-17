@@ -1182,6 +1182,8 @@ export function registerVoiceUtteranceRoutes(
         }
         const boundary = releaseUs === undefined ? voiceStateStore.withdrawnReleaseBoundary(submitted) : undefined;
         if (boundary && (!Number.isSafeInteger(end) || end > boundary.at)) {
+          // The clipped retry comes next: its record must still be there, with the cutoff, when it does.
+          voiceStateStore.renewWithdrawal(submitted);
           c.header(VOICE_RELEASE_REVISION_HEADER, boundary.revision);
           c.header(VOICE_RELEASE_TIME_HEADER, String(boundary.at));
           return c.json({ accepted: false });

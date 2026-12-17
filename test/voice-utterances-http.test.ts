@@ -1,6 +1,6 @@
 import { deferred } from "./helpers/deferred.ts";
 import { VOICE_HELLO_LAPSE_MS, VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_KEPT_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS, VOICE_RESEND_INSTRUCTION, VOICE_SHELL_REPORT_LAPSE_MS,
-  VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MAX_HOLD_MS } from "../src/shared/voice.ts";
+  VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MAX_HOLD_MS, VOICE_LEGACY_HOLD_MS, VOICE_DICTATION_HANDOFF_GRACE_MS } from "../src/shared/voice.ts";
 import type { HeardEntry, VoiceListenerUtterance } from "../src/shared/voice-routing.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import assert from "node:assert/strict";
@@ -807,6 +807,92 @@ test("a replaced hold whose withdrawal would expire while it waits for its key-u
     await orderedShellReport({ callActive: false, pushToTalk: false }, token);
   }
 });
+
+// The same wait during an Always-on call auto-mute, where only the withdrawal record says the upload was
+// push-to-talk. Its retention window passes while it waits, and then:
+// - the key-up arrives: the post is sent back to clip, the record is renewed for that retry, and the
+//   clipped retry keeps only the words before key-up, once;
+// - the listener's request is aborted: nothing is kept or delivered, and the record is no longer pinned,
+//   so it expires as any other would.
+// This harness's listener has the legacy 120 s hold limit: a record lasts the hold limit plus the dictation
+// wait (the hold limit and its 30 s grace), 270 s.
+const WINDOW_MS = 2 * VOICE_LEGACY_HOLD_MS + VOICE_DICTATION_HANDOFF_GRACE_MS;
+for (const ending of ["key-up after expiry", "aborted"] as const) {
+  test(`a replaced call auto-mute hold waiting past its withdrawal window: ${ending}`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+    t.mock.method(console, "warn", () => {});
+    let skewMs = 0;
+    const monotonic = performance.now.bind(performance);
+    t.mock.method(performance, "now", () => monotonic() + skewMs);
+    const config = (inputDevice: string) => app.request("/api/voice/config", { method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ inputDevice }) });
+    const previous = voiceStateStore.directive().inputDevice;
+    const id = "past-window-" + ending.replaceAll(" ", "-");
+    const submit = (revision: string, text: string, startMs: number, endMs: number, signal?: AbortSignal) =>
+      app.request(utterancePath(revision), { method: "POST", signal, headers: { "content-type": "application/json",
+        "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String(startMs * 1000), "x-voice-capture-end-host-ms": String(endMs) },
+        body: JSON.stringify({ ...capture(text, id), capturedAt: startMs }) });
+    const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
+    const rows = async () => (await readHeard()).filter(entry => entry.id === id);
+    try {
+      await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+      t.mock.timers.tick(2);
+      const start = Date.now();
+      const held = voiceStateStore.directive();
+      assert.equal(held.localHold, undefined, "daemon-directed");
+      voiceStateStore.directiveServed(listenerId, held);
+      assert.equal((await config(previous === "system-default" ? "built-in" : "system-default")).status, 200);
+      voiceStateStore.directive();
+      // A long hold: its withdrawal record (window 270 s for this listener's 120 s hold limit) is near its
+      // end, while the shell's heartbeats keep its key-down report fresh.
+      // The listener's hello and the desktop's heartbeat keep coming, as they do every few seconds.
+      const hello = () => post("/voice/listener/hello", { backend: "fluidaudio", version: VOICE_LISTENER_PROTOCOL_VERSION,
+        devices: [], microphone: "granted", modelLoaded: true }, token);
+      for (let elapsed = 0; elapsed < WINDOW_MS - 10_000; elapsed += 10_000) {
+        skewMs += 10_000;
+        await hello();
+        await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+      }
+      assert.equal(voiceStateStore.withdrawnHoldCause(held.revision)?.whileHeld, true, "the record is still in its window");
+      t.mock.timers.tick(40);
+      const keyUp = Date.now();
+      t.mock.timers.tick(40);
+      const endedAt = Date.now();
+      assert.equal(voiceStateStore.keyStateFor(held.revision, endedAt), "pending");
+      const abort = new AbortController();
+      const pending = submit(held.revision, "Steve check the build and this tail", start, endedAt, abort.signal);
+      await settle();
+      // The record's window passes while the post waits; the shell's report, 12 s old, is still fresh.
+      skewMs += 12_000;
+      await hello();
+      if (ending === "key-up after expiry") {
+        await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: keyUp * 1000 }, token);
+        const past = await pending;
+        assert.deepEqual(await past.json(), { accepted: false });
+        assert.equal(past.headers.get("x-voice-release-revision"), held.revision, "clip and retry");
+        assert.equal(past.headers.get("x-voice-release-host-ms"), String(keyUp), "at the key-up");
+        assert.deepEqual(await rows(), [], "nothing past key-up is kept");
+        // The listener re-decodes up to key-up and retries: the record is still there for it.
+        assert.deepEqual(await (await submit(held.revision, "Steve check the build", start, keyUp)).json(), { accepted: false });
+        assert.deepEqual((await rows()).map(row => [row.rule, row.text, row.detail]),
+          [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "only the words before key-up, once");
+      } else {
+        abort.abort();
+        const aborted = await pending;
+        assert.deepEqual(await aborted.json(), { accepted: false }, "the request completes");
+        assert.equal(aborted.headers.get("x-voice-release-revision"), null);
+        assert.deepEqual(await rows(), [], "no words are kept");
+        assert.ok(!queued("Steve").some(text => text.includes("check the build")), "nor delivered");
+        assert.equal(voiceStateStore.withdrawnHoldCause(held.revision), undefined, "the record is no longer pinned and has expired");
+      }
+    } finally {
+      skewMs = 0;
+      await config(previous);
+      await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+    }
+  });
+}
 
 // The same input change, but the listener ends the replaced capture at its poll, after the key came up,
 // because the shell's key-up report reached the daemon only later. When that capture posts, the daemon

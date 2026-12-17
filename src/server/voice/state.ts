@@ -1115,6 +1115,16 @@ export class VoiceStateStore {
   }
 
   /**
+   * Restart the retention window of the hold `revision`'s withdrawal record: the daemon just sent its
+   * listener back to clip at the key-up, and the clipped retry must still find the record, with its
+   * cutoff and the proof that it was a push-to-talk hold, however late in the old window it was asked.
+   */
+  renewWithdrawal(revision: string | undefined) {
+    const now = this.deps.now();
+    for (const record of this.liveWithdrawals()) if (record.held === revision) record.at = now;
+  }
+
+  /**
    * Keep the withdrawal record of the hold `revision` while a post of it waits for the shell to confirm
    * its key state, however long past its window: an expired record would read as settled and let words
    * that may follow key-up be kept. Returns the release; a mute or Voice off still clears the record.

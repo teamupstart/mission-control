@@ -53,6 +53,9 @@ follow the dashboard's feature and build gates.
 | `voice-mode` | 3 | Status and actions | Voice runtime readiness, mute and push-to-talk. Capture and setup have operator/device authority. |
 | `voice-roster` | 3 | Status | Voice address roster derived from residents and session call signs |
 | `voice-confirmation` | 3 | Read/write | `ui.voice.confirmation` uses the same placement owner as the dashboard. |
+| `voice-placement-countdown` | 3 | Read/write | `ui.voice.placements.countdown` reads and writes the saved placement preference for send countdowns and receipts when `voice` and `voice-surface-placement` are both enabled. |
+| `voice-placement-notices` | 3 | Read/write | `ui.voice.placements.notices` reads and writes the saved placement preference for errors and small notices when `voice` and `voice-surface-placement` are both enabled. |
+| `voice-placement-picker` | 3 | Read/write | `ui.voice.placements.picker` reads and writes the saved placement preference for recipient pickers and larger cards when `voice` and `voice-surface-placement` are both enabled. |
 | `voice-indicators` | 3 | Read/write | `ui.voice.indicators` exposes one selection intent per registered indicator. |
 | `voice-heard` | 3 | Protected status | Voice's heard text, in memory and in the heard log, may be private |
 | `voice-input-device` | 3 | Read/write | `voice.inputDevice` selects the built-in, system or currently reported input device. |

@@ -4399,6 +4399,7 @@ export type ServerEvent =
       voice?: import("./voice.ts").VoiceState;
       /** Current indicator selection on connect or reconnect, only while voice is enabled. */
       voiceConfirmation?: import("./voice.ts").VoiceConfirmationPlacement;
+      voicePlacements?: import("./voice.ts").VoiceSurfacePlacements;
       voiceIndicators?: string[];
       voiceIndicatorVersion?: import("./voice.ts").VoiceRevision;
       /** Cards still awaiting delivery or a pick when this window connects. */
@@ -4656,7 +4657,7 @@ export type ServerEvent =
   | { type: "ui_skin_changed" }
   | { type: "settings_config_changed"; domain: import("./session-settings-metadata.ts").SettingsRefreshDomain }
   | { type: "session_settings_access_changed" }
-  | { type: "voice_indicators"; confirmation?: import("./voice.ts").VoiceConfirmationPlacement; indicators: string[]; voiceIndicatorVersion?: import("./voice.ts").VoiceRevision }
+  | { type: "voice_indicators"; confirmation?: import("./voice.ts").VoiceConfirmationPlacement; placements?: import("./voice.ts").VoiceSurfacePlacements; indicators: string[]; voiceIndicatorVersion?: import("./voice.ts").VoiceRevision; writeId?: string }
   /**
    * Who can be addressed changed: a resident profile or run, a task's call sign, or a session
    * started or stopped (contract C of the voice plan). Carries the whole roster, which replaces

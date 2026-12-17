@@ -62,6 +62,37 @@ import { dropHistory } from "./lib/transcript-history.ts";
 import { dropRunActions } from "./workflows/run-action-store.ts";
 import { fetchVoiceCardTime, forgetCachedRepos, noteRepoIndexIdentity } from "./lib/api.ts";
 import { applyVoiceIndicatorSelection, refreshUiPreferences, refreshUiSkin } from "./lib/uiConfig.ts";
+
+/** Parse an incoming SSE `data` frame and apply module-level store updates (`review-drafts`, `uiConfig`). */
+export function processEventStreamFrame(rawData: string): ServerEvent | null {
+  let msg: ServerEvent;
+  try {
+    msg = JSON.parse(rawData) as ServerEvent;
+  } catch {
+    return null;
+  }
+  // A review resolved anywhere takes its parked draft with it; see `settleReviewDrafts`.
+  settleReviewDrafts(msg);
+  if (msg.type === "snapshot") {
+    if (msg.voiceIndicators) {
+      applyVoiceIndicatorSelection(
+        msg.voiceIndicators,
+        msg.voiceIndicatorVersion,
+        msg.voiceConfirmation,
+        msg.voicePlacements,
+      );
+    }
+  } else if (msg.type === "voice_indicators") {
+    applyVoiceIndicatorSelection(
+      msg.indicators,
+      msg.voiceIndicatorVersion,
+      msg.confirmation,
+      msg.placements,
+      msg.writeId,
+    );
+  }
+  return msg;
+}
 import { invalidateSessionSettingsAccess } from "./lib/session-settings-access.ts";
 import type { SettingsRestoredEvent } from "@shared/settings-backups.ts";
 import {
@@ -621,14 +652,8 @@ export function useEventStream(): MissionState {
       // owned stream may update state, or an older commission frame can overwrite recovery
       // completion that the retained stream already delivered.
       if (esRef.current !== es) return;
-      let msg: ServerEvent;
-      try {
-        msg = JSON.parse(ev.data) as ServerEvent;
-      } catch {
-        return;
-      }
-      // A review resolved anywhere takes its parked draft with it; see `settleReviewDrafts`.
-      settleReviewDrafts(msg);
+      const msg = processEventStreamFrame(ev.data);
+      if (!msg) return;
       switch (msg.type) {
         case "session_transfers":
           setSessionTransfers(msg.page);
@@ -745,7 +770,7 @@ export function useEventStream(): MissionState {
             setVoiceCards(new Map());
           }
           setVoice(current => withNewerVoiceMode(msg.voice ?? null, current));
-          if (msg.voiceIndicators) applyVoiceIndicatorSelection(msg.voiceIndicators, msg.voiceIndicatorVersion, msg.voiceConfirmation);
+          // Voice indicator/placement selection on snapshot is applied in processEventStreamFrame above.
           // Same reasoning for the settings dots: seed them from the snapshot so they are
           // right on the first render instead of blank until the next config write.
           setSettingsStatus(hydrateSettingsStatus(msg.settingsStatus));
@@ -1049,7 +1074,7 @@ export function useEventStream(): MissionState {
           }
           break;
         case "voice_indicators":
-          applyVoiceIndicatorSelection(msg.indicators, msg.voiceIndicatorVersion, msg.confirmation);
+          // Applied in processEventStreamFrame above; kept in the exhaustive switch.
           break;
         case "voice_form_fill":
         case "voice_form_submit":

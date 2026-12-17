@@ -15,7 +15,6 @@ import type {
   PromptedRecoveryClaim,
 } from "@shared/protocol.ts";
 import {
-  INTENT_MAX,
   PROMPTED_DECISION_GAPS_MAX,
   PROMPTED_DECISION_GAP_DETAIL_MAX,
   PROMPTED_DECISION_GAP_ID_MAX,
@@ -152,7 +151,7 @@ import { automaticWrapupBlock, diffChangedPaths as changedPaths, diffReviewPaths
 import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
-import { draftProposedIntent } from "./intent-draft.ts";
+import { draftProposedIntent, intentDraftFallback } from "./intent-draft.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { IntentMismatchTrigger } from "@shared/intent.ts";
@@ -1419,15 +1418,19 @@ async function fileIntentMismatchCard(
   if (drafted.kind === "failed") {
     log(`${session.name}: could not draft a replacement intent (${drafted.reason}); with no new wording to offer, the daemon files no card`);
   }
+  // The fallback for a failed draft is the current intent, for which the daemon files no card.
+  const proposedIntent = drafted.kind === "draft" ? drafted.proposedIntent : intentDraftFallback(intent.objective);
+  if (proposedIntent === null) {
+    log(`${session.name}: intent mismatch card not filed (the current intent cut to fit would lift the operator's handoff hold)`);
+    return "not-asked";
+  }
   const filing = await client.fileIntentMismatch(session.id, {
     expectedIntent: intent,
     trigger,
     // The filing refuses a blank reason or gap line, so a verdict that left one blank still files.
     reason: oneLine(reason, 2_000) || "Foreman's verifier found the work and the intent apart.",
     gaps: gaps.filter((line) => line.trim() !== "").slice(0, 10),
-    // The fallback is the current intent, cut to what the card's box and Accept can hold. The daemon
-    // files no card for it: wording that is the current intent's changes nothing.
-    proposedIntent: drafted.kind === "draft" ? drafted.proposedIntent : intent.objective.trim().slice(0, INTENT_MAX),
+    proposedIntent,
   });
   if (filing.kind === "filed") {
     log(`${session.name}: asked the operator whether the intent is out of date (${trigger}, review ${filing.reviewId})`);

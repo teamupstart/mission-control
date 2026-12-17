@@ -882,7 +882,7 @@ export function VoiceSettingsPanel({
         <span className="kb-row-text kb-row-label">Transcript style</span>
         <span className="kb-row-controls">
           <Tooltip label="Choose a wrapping corner card or a bottom-center capsule">
-            <select className="settings-select" id="voice-transcript-style" disabled={!config} value={config?.transcriptStyle ?? "card"}
+            <select className="settings-select" id="voice-transcript-style" disabled={!config} value={config?.transcriptStyle ?? VOICE_CONFIG_DEFAULTS.transcriptStyle}
               onChange={e => void update({ transcriptStyle: e.target.value === "capsule" ? "capsule" : "card" })}>
               <option value="card">Corner card</option><option value="capsule">Floating capsule</option>
             </select>
@@ -894,14 +894,14 @@ export function VoiceSettingsPanel({
         <span className="kb-row-controls sc-number">
           <Tooltip label={`Show the latest 1 to ${TRANSCRIPT_WORD_LIMIT} words`}>
             <input type="number" id="voice-transcript-words" disabled={!config} min={1} max={TRANSCRIPT_WORD_LIMIT} step={1} required key={config?.transcriptWords}
-              defaultValue={config?.transcriptWords ?? 20} onBlur={e => {
+              defaultValue={config?.transcriptWords ?? VOICE_CONFIG_DEFAULTS.transcriptWords} onBlur={e => {
                 if (e.target.validity.valid) void update({ transcriptWords: e.target.valueAsNumber });
-                else e.target.value = String(config?.transcriptWords ?? 20);
+                else e.target.value = String(config?.transcriptWords ?? VOICE_CONFIG_DEFAULTS.transcriptWords);
               }} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
           </Tooltip>
         </span>
       </label>
-      {config?.transcriptStyle !== "capsule" && <label className="kb-row" htmlFor="voice-transcript-corner">
+      {(config?.transcriptStyle ?? VOICE_CONFIG_DEFAULTS.transcriptStyle) !== "capsule" && <label className="kb-row" htmlFor="voice-transcript-corner">
         <span className="kb-row-text kb-row-label">Corner card placement</span>
         <span className="kb-row-controls">
           <Tooltip label="Choose which bottom corner shows the transcript">

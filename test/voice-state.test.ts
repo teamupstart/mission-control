@@ -89,7 +89,7 @@ test("the config schema holds every contract A field with its default", () => {
     captureSeconds: 300,
     endOfSpeechMs: 2000,
     separatorWord: "bagel",
-    showTranscript: true, transcriptWords: 20, transcriptStyle: "card", transcriptCorner: "bottom-right",
+    showTranscript: true, transcriptWords: 50, transcriptStyle: "capsule", transcriptCorner: "bottom-right",
     cancelWindow: { enabled: true, seconds: 4 },
     whenUnsure: "show", speech: { voice: null, playback: true, speedIncrease: 25 },
     spokenReplies: { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" },

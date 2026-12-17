@@ -507,7 +507,10 @@ let checkpointer: WalCheckpointer | undefined;
 //      result. Only `replaced` is written (a rebind cancelled it). Runs that ended before this
 //      column existed stay NULL, and no reason is ever inferred for them.
 // 153: remember the spoken answer level for held replies. Existing lines use the brief budget.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 153;
+// 154: one-time rollout of Voice > On-screen defaults (`transcriptStyle: "capsule"`,
+//      `transcriptWords: 50`, `ui.voice.confirmation: "toast"`, and `status-line` + `edge`
+//      indicators enabled) onto existing stored `voice` and `ui` records. Later changes stick.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 154;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -776,6 +779,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
+  migrateVoiceOnScreenDefaults(d);
   migrateLessonsBeforeApprovalKeys(d);
   migrateActiveTaskDecisionOwnership(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -4453,6 +4457,132 @@ function migrateCodeRabbitFollowUp(d: DatabaseSync): void {
   const next = withTopLevelLiteral(row.value, "codeRabbitAutoResolve", "false", "true");
   if (next === null) return;
   d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(next, entry.key);
+}
+
+/**
+ * Schema 154 migration for stored `voice` and `ui.voice` rows.
+ *
+ * Validation stays frozen to the historical fields this migration modifies so future schema
+ * changes to unrelated settings cannot skip schema 154.
+ */
+export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  if (databaseSchemaVersion(d) >= 154) return;
+  const targetTranscriptStyle = "capsule";
+  const targetTranscriptWords = 50;
+  const targetConfirmation = "toast";
+  const targetIndicators = ["status-line", "edge"] as const;
+  const pre154IndicatorsMax = 32;
+  const isValidHistoricalTranscriptStyle = (value: unknown): boolean =>
+    value === undefined || value === "card" || value === "capsule";
+  const isValidHistoricalTranscriptWords = (value: unknown): boolean =>
+    value === undefined || (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100);
+  const isValidHistoricalConfirmation = (value: unknown): boolean =>
+    value === undefined || value === "pill" || value === "toast" || value === "popover";
+  const isValidHistoricalIndicators = (value: unknown): value is string[] | undefined =>
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length <= pre154IndicatorsMax &&
+      value.every((item) => typeof item === "string" && item.length >= 1 && item.length <= 64));
+
+  const voiceEntry = APP_CONFIG_ENTRIES.voice;
+  const voiceRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(voiceEntry.key) as
+    | { value: string }
+    | undefined;
+  let nextVoiceJson: string | null = null;
+  if (voiceRow) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(voiceRow.value);
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (
+        isValidHistoricalTranscriptStyle(record.transcriptStyle) &&
+        isValidHistoricalTranscriptWords(record.transcriptWords)
+      ) {
+        const styleNeedsUpdate =
+          record.transcriptStyle !== undefined && record.transcriptStyle !== targetTranscriptStyle;
+        const wordsNeedsUpdate =
+          record.transcriptWords !== undefined && record.transcriptWords !== targetTranscriptWords;
+        if (styleNeedsUpdate || wordsNeedsUpdate) {
+          const next: Record<string, unknown> = { ...record };
+          if (styleNeedsUpdate) next.transcriptStyle = targetTranscriptStyle;
+          if (wordsNeedsUpdate) next.transcriptWords = targetTranscriptWords;
+          try {
+            nextVoiceJson = JSON.stringify(next);
+          } catch {
+            // Leave excessively nested blobs untouched rather than aborting startup.
+          }
+        }
+      }
+    }
+  }
+
+  const uiEntry = APP_CONFIG_ENTRIES.ui;
+  const uiRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(uiEntry.key) as
+    | { value: string }
+    | undefined;
+  let nextUiJson: string | null = null;
+  if (uiRow) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(uiRow.value);
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const rawVoice = record.voice;
+      if (typeof rawVoice === "object" && rawVoice !== null && !Array.isArray(rawVoice)) {
+        const voiceRecord = rawVoice as Record<string, unknown>;
+        if (
+          isValidHistoricalConfirmation(voiceRecord.confirmation) &&
+          isValidHistoricalIndicators(voiceRecord.indicators)
+        ) {
+          const confirmationNeedsUpdate =
+            voiceRecord.confirmation !== undefined && voiceRecord.confirmation !== targetConfirmation;
+          const storedIndicators = voiceRecord.indicators;
+          let updatedIndicators: string[] | null = null;
+          if (storedIndicators) {
+            const missingIndicators = targetIndicators.filter((id) => !storedIndicators.includes(id));
+            if (missingIndicators.length > 0) {
+              updatedIndicators = [...storedIndicators, ...missingIndicators];
+            }
+          }
+          if (confirmationNeedsUpdate || updatedIndicators) {
+            const nextVoice: Record<string, unknown> = { ...voiceRecord };
+            if (confirmationNeedsUpdate) nextVoice.confirmation = targetConfirmation;
+            if (updatedIndicators) nextVoice.indicators = updatedIndicators;
+            try {
+              nextUiJson = JSON.stringify({ ...record, voice: nextVoice });
+            } catch {
+              // Leave excessively nested blobs untouched rather than aborting startup.
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (nextVoiceJson === null && nextUiJson === null) return;
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    if (nextVoiceJson !== null) {
+      d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextVoiceJson, voiceEntry.key);
+    }
+    if (nextUiJson !== null) {
+      d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextUiJson, uiEntry.key);
+    }
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
 }
 
 /**

@@ -1887,15 +1887,16 @@ never wrote needs no migration.
 | `inputDevice` | `built-in` | `built-in`, `system-default`, or a device id from a listener |
 | `decisionProvider` | `null` | Null for automatic, or `off`, `openai`, `jev` |
 | `showTranscript` | `true` | Show the live transcript during capture |
-| `transcriptStyle` | `card` | `card` or `capsule` |
+| `transcriptStyle` | `capsule` | `card` or `capsule` |
 | `transcriptCorner` | `bottom-right` | `bottom-left` or `bottom-right` |
-| `transcriptWords` | `20` | Whole number from 1 to 100 |
+| `transcriptWords` | `50` | Whole number from 1 to 100 |
 | `backend` | `auto` | `auto`, `fluidaudio` or `sherpa-onnx` |
 
 The settings snapshot backs them up under the `voice` domain, except `muted`.
 
 The dashboard's half is `ui.voice` in the UI config: `confirmation` (`pill`, `toast` or
-`popover`, default `pill`) and `indicators` (a list of indicator ids, default `["status-line"]`).
+`popover`, default `toast`) and `indicators` (a list of indicator ids, default `["status-line", "edge"]`).
+Upgrading from before schema 154 updates eligible saved `transcriptStyle`, `transcriptWords`, `ui.voice.confirmation`, and `ui.voice.indicators` fields once to these on-screen defaults while preserving unrelated preferences; omitted fields resolve through the current defaults, any row that cannot be read, validated against the historical field bounds, or rewritten safely is left untouched, and any changes saved afterward are kept.
 The indicators are configured under **Settings > Voice > On screen > In the window**. Select any combination of the status line, top-bar segment, floating button, edge light and composer microphone, or clear all five. Each checkbox sends its own `{ id, enabled }` to `PUT /api/voice/indicators`, so edits to different indicators in different windows are kept. The save response, config read, reconnect snapshot and live indicator event carry the same daemon-scoped `voiceIndicatorVersion` for a given selection. Windows ignore older revisions. In Always-on, click any indicator to mute or unmute. In Push-to-talk, the floating indicator and status line display the hold hint while waiting and “Release to finish” during capture. Hover over or focus a compact indicator to read the same guidance. When voice is unavailable, the control opens Setup. A shortcut appears only while the shell reports a working hotkey.
 
 If an indicator save takes over five seconds, Settings reports that the change is unconfirmed. You can use the checkboxes again while the dashboard refreshes the saved selection. If the write commits after that refresh, the daemon sends the final selection to every connected window. Reconnecting windows receive it in their snapshot.
@@ -4327,7 +4328,7 @@ never replayed to a reconnecting window.
 
 ### Live transcript
 
-With the Voice preview enabled, Settings > Voice lets you show the live transcript as a wrapping corner card or a bottom-center capsule. The card starts at the bottom right and can move to the bottom left. The overlay starts enabled and displays up to 20 recognized words. Set **Maximum transcript words** to any whole number from 1 to 100.
+With Voice enabled, Settings > Voice lets you show the live transcript as a bottom-center floating capsule or a wrapping corner card. When using the corner card, you can place it at the bottom right or bottom left. Set **Maximum transcript words** to any whole number from 1 to 100. See [Voice configuration](#voice-configuration) for the shipped defaults.
 
 Both styles appear when the listener recognizes words and hide five seconds after the last new word. New words extend that time or reopen a hidden overlay. The microphone can keep listening while the overlay is hidden. Screen readers still announce microphone readiness, audio detection, and transcription. Muting voice or losing capture hides it immediately. Partial words are for display only. Addressing uses the completed phrase.
 

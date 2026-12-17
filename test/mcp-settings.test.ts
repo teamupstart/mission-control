@@ -515,14 +515,14 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       await call(claude, { ...get, key }, "protected", "Manage this setting in Settings > Voice.");
     }
     await call(claude, { ...set, key: "voice.inputDevice", value: "fixture-unavailable-device" }, "invalid_value");
-    await call(claude, { ...set, key: "voice.transcriptStyle", value: "capsule" });
-    assert.equal(getVoiceConfig().transcriptStyle, "capsule");
+    await call(claude, { ...set, key: "voice.transcriptStyle", value: "card" });
+    assert.equal(getVoiceConfig().transcriptStyle, "card");
     assert.equal(getVoiceConfig().showTranscript, before.showTranscript);
-    await call(claude, { ...set, key: "ui.voice", value: { confirmation: "toast" } }, "unknown_key");
-    await call(claude, { ...set, key: "ui.voice.confirmation", value: "toast" });
-    await call(claude, { ...set, key: "ui.voice.indicators.edge", value: true });
-    assert.equal(getUiConfig().voice.confirmation, "toast");
-    assert.ok(getUiConfig().voice.indicators.includes("edge"));
+    await call(claude, { ...set, key: "ui.voice", value: { confirmation: "pill" } }, "unknown_key");
+    await call(claude, { ...set, key: "ui.voice.confirmation", value: "pill" });
+    await call(claude, { ...set, key: "ui.voice.indicators.edge", value: false });
+    assert.equal(getUiConfig().voice.confirmation, "pill");
+    assert.equal(getUiConfig().voice.indicators.includes("edge"), false);
     await call(claude, { ...get, key: "pipelines.launchRuntime" }, "unknown_key");
   });
 

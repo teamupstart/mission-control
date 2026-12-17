@@ -62,7 +62,7 @@ for (const style of ["capsule", "card"] as const) {
       await expect(overlay.locator("span")).toHaveText("hello");
       await capture(page, style + "-wordless-final");
       await expect(overlay).toHaveCount(0, { timeout: 6500 });
-      await expect(page.getByRole("button", { name: "Voice: listening. Mute" })).toBeVisible();
+      await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
     } finally { listener.stop(); }
   });
 
@@ -71,10 +71,10 @@ for (const style of ["capsule", "card"] as const) {
     await openVoiceTab(page, "On screen", daemon.baseURL);
     await page.getByLabel("Transcript style").selectOption(style);
     const overlay = page.getByRole("complementary", { name: "Live voice transcript" });
-    const listening = page.getByRole("button", { name: "Voice: listening. Mute" });
+    const listening = page.locator("button.vi-status-line");
     const listener = await beListener(daemon);
     try {
-      await expect(listening).toBeVisible();
+      await expect(listening).toHaveAccessibleName("Voice: listening. Mute");
       await expect(overlay).toHaveCount(0);
       const partial = { phase: "words" as const, onset: 1, text: "turn on" };
       expect(await transcriptSample(daemon, partial)).toBe(true);
@@ -116,9 +116,9 @@ test("live capture shows rolling words in the saved overlay", async ({ dashboard
   const corner = page.getByLabel("Corner card placement");
   const limit = page.getByLabel("Maximum transcript words");
   await expect(show).toBeChecked();
-  await expect(style).toHaveValue("card");
-  await expect(corner).toHaveValue("bottom-right");
-  await expect(limit).toHaveValue("20");
+  await expect(style).toHaveValue("capsule");
+  await expect(corner).toHaveCount(0);
+  await expect(limit).toHaveValue("50");
   await style.hover();
   await expect(page.locator(".tooltip").filter({ hasText: "Choose a wrapping corner card or a bottom-center capsule" })).toBeVisible();
   await page.mouse.move(1, 1);
@@ -126,7 +126,8 @@ test("live capture shows rolling words in the saved overlay", async ({ dashboard
   const listener = await beListener(daemon);
   try {
     const onset = 1;
-    await expect(page.getByRole("button", { name: "Voice: listening. Mute" })).toBeVisible();
+    const statusIndicator = page.locator("button.vi-status-line");
+    await expect(statusIndicator).toHaveAccessibleName("Voice: listening. Mute");
     await expect(overlay).toHaveCount(0);
     await expect(status).toBeEmpty();
     expect(await transcriptSample(daemon, { phase: "ready" })).toBe(true);
@@ -137,16 +138,23 @@ test("live capture shows rolling words in the saved overlay", async ({ dashboard
     await expect(overlay).toHaveCount(0);
     await expect(status).toHaveText("Audio detected");
     await capture(page, "audio");
-    const words = "a few ordinary words from the microphone before any name matches are already visible in this corner as the speaker continues talking".split(" ");
+    const words = Array.from({ length: 55 }, (_, i) => `word${i + 1}`);
     const phrase = (n: number, phraseOnset = onset) => transcriptSample(daemon, { phase: "words", onset: phraseOnset, text: words.slice(0, n).join(" ") });
     expect(await phrase(3)).toBe(true);
-    await expect(overlay.locator("span")).toHaveText("a few ordinary");
+    await expect(overlay.locator("span")).toHaveText("word1 word2 word3");
     await expect(status).toHaveText("Transcribing");
     expect(await phrase(words.length)).toBe(true);
-    await expect(overlay.locator("span")).toHaveText(words.slice(-20).join(" "));
+    await expect(overlay.locator("span")).toHaveText(words.slice(-50).join(" "));
     await expect(overlay.locator("strong")).toHaveText("Transcribing");
     await expect(status).toHaveText("Transcribing");
     const viewport = page.viewportSize()!;
+    await expect.poll(async () => {
+      const box = await overlay.boundingBox();
+      return box && Math.round(box.x + box.width / 2);
+    }).toBe(Math.round(viewport.width / 2));
+    await capture(page, "capsule");
+    await style.selectOption("card");
+    await expect(corner).toHaveValue("bottom-right");
     const right = (await overlay.boundingBox())!;
     expect(right.x + right.width).toBeCloseTo(viewport.width - 16);
     expect((await overlay.locator("span").boundingBox())!.height).toBeGreaterThan(32);
@@ -162,7 +170,6 @@ test("live capture shows rolling words in the saved overlay", async ({ dashboard
       const box = await overlay.boundingBox();
       return box && Math.round(box.x + box.width / 2);
     }).toBe(Math.round(viewport.width / 2));
-    await capture(page, "capsule");
     await show.uncheck();
     await expect(overlay).toHaveCount(0);
     await page.reload();
@@ -175,16 +182,17 @@ test("live capture shows rolling words in the saved overlay", async ({ dashboard
     await show.check();
     await expect.poll(() => phrase(3, onset + 1)).toBe(true);
     await expect(overlay).toBeVisible();
-    await page.getByRole("button", { name: "Voice: listening. Mute" }).click();
+    await statusIndicator.click();
     await expect(overlay).toHaveCount(0);
     expect(await phrase(3)).toBe(false);
     await capture(page, "muted");
-    await page.getByRole("button", { name: "Voice: muted. Unmute" }).click();
+    await expect(statusIndicator).toHaveAccessibleName("Voice: muted. Unmute");
+    await statusIndicator.click();
     await expect.poll(() => phrase(4)).toBe(true);
-    await expect(overlay.locator("span")).toHaveText("a few ordinary words");
+    await expect(overlay.locator("span")).toHaveText("word1 word2 word3 word4");
     listener.stop();
     await sendHello(daemon, { microphone: "denied" });
-    await expect(page.getByRole("button", { name: "Voice: not listening. Open Setup" })).toBeVisible();
+    await expect(statusIndicator).toHaveAccessibleName("Voice: not listening. Open Setup");
     await expect(overlay).toHaveCount(0);
     await expect(status).toBeEmpty();
     const disabled = await page.request.put(daemon.baseURL + "/api/feature-flags", {
@@ -238,6 +246,7 @@ test("live transcript controls use the same typography as the other settings row
   const reference = await page.getByText("Listening mode", { exact: true }).evaluate(font);
   const selectFont = await page.getByLabel("Listening mode", { exact: true }).evaluate(font);
   await openVoiceTab(page, "On screen");
+  await group.getByLabel("Transcript style").selectOption("card");
   for (const name of ["Show live transcript", "Transcript style", "Maximum transcript words", "Corner card placement"]) {
     expect(await group.getByText(name, { exact: true }).first().evaluate(font), name).toEqual(reference);
   }

@@ -858,6 +858,8 @@ interface CompletionInput {
    * agent nothing will ever revisit. See `completeTaskWithSessionClosure`.
    */
   closeSessionId?: string | null;
+  /** Called after the closure commits and before synchronous task listeners can run. */
+  onClosureCommitted?: (sessionId: string) => void;
   /**
    * A stated completion: the operator (or a caller acting for them) concluded this task, so
    * any same-session stacked pull request still open is resolved by that decision rather than
@@ -6836,11 +6838,15 @@ export class TaskManager {
   }
 
   /** A resident without worktrees still owes a durable stop of this exact SDK session. */
-  completeReplacedResident(id: string, outcome: string, sessionId: string, joinCompletion: NonNullable<CompletionInput["joinCompletion"]>): Promise<Task | null> {
+  completeReplacedResident(
+    id: string, outcome: string, sessionId: string,
+    joinCompletion?: CompletionInput["joinCompletion"],
+    onClosureCommitted?: CompletionInput["onClosureCommitted"],
+  ): Promise<Task | null> {
     const task = this.registry.getTask(id);
     if (task?.kind !== "resident" || task.sessionId !== sessionId || task.status !== "running") return Promise.resolve(null);
     return this.runCompletion(id, {
-      outcome, closeSessionId: sessionId, joinCompletion,
+      outcome, closeSessionId: sessionId, joinCompletion, onClosureCommitted,
       satisfyDependents: false, requireStopped: false, confirmIncompleteScout: false, inferredFrom: null,
     });
   }
@@ -7111,7 +7117,6 @@ export class TaskManager {
         requestedAt: now,
         deadlineAt: now + MISSION_SESSION_CLOSURE_DEADLINE_MS,
       } : null, join?.persist);
-      this.registry.publishPersistedTask(updated, displaced);
       // Armed HERE, beside the write, and that placement is the invariant: a closure row is
       // never committed without something scheduled to settle it.
       //
@@ -7125,6 +7130,8 @@ export class TaskManager {
       // The ordinary path pays one extra pass, which costs a stop attempt against a session
       // that is usually already exiting and refused by the guard at the top of the settle.
       this.scheduleMissionSessionClosureSweep(0);
+      if (closeSessionId) input.onClosureCommitted?.(closeSessionId);
+      this.registry.publishPersistedTask(updated, displaced);
     } else if (episode || join) {
       const displaced = inTransaction(() => {
         if (episode) {
@@ -7136,8 +7143,11 @@ export class TaskManager {
         if (episode && input.closeSessionId === episode.sessionId) endManagedEpisodeInTransaction(episode.id);
         return displaced;
       });
+      if (episode && input.closeSessionId === episode.sessionId) {
+        this.scheduleMissionSessionClosureSweep(0);
+        input.onClosureCommitted?.(episode.sessionId);
+      }
       this.registry.publishPersistedTask(updated, displaced);
-      if (episode && input.closeSessionId === episode.sessionId) this.scheduleMissionSessionClosureSweep(0);
     } else {
       this.registry.upsertTask(updated);
     }

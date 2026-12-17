@@ -12,6 +12,7 @@ export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as 
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
 export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
@@ -35,6 +36,7 @@ export const COPILOT_FLAG_ID = "copilot" as const;
 export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
+export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 

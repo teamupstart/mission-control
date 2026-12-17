@@ -341,7 +341,7 @@ test("preview: the need you tooltip names each cause of a gap, and never a repor
   assert.equal(off.figures.asks, 0);
   assert.equal(off.bubbles.needYou, 1);
   assert.deepEqual([...off.gaps.categories], [["parkedMenus", 1]]);
-  assert.equal(off.tip, "1 session in Needs you across the whole fleet. 1 is parked on a menu, which your Inbox categories leave out");
+  assert.equal(off.tip, "1 session in Needs you across the whole fleet. 1 is parked on a menu, which your Inbox categories leave out. Open the inbox");
 
   // Pipelines off, worded as the plan names it.
   const pipelines = preview({
@@ -354,7 +354,7 @@ test("preview: the need you tooltip names each cause of a gap, and never a repor
   const snoozes = new Map([["stuck:s-stuck", { rule: "silent-working", until: NOW + 60_000 }]]) as AttentionInput["snoozes"];
   const snoozed = preview({ sessions: [amberStuck()], reviews: [], ensembles: [], stalls: [stuck("s-stuck")], snoozes });
   assert.equal(snoozed.figures.asks, 0);
-  assert.equal(snoozed.tip, "1 session in Needs you across the whole fleet. 1 has only a snoozed item");
+  assert.equal(snoozed.tip, "1 session in Needs you across the whole fleet. 1 has only a snoozed item. Open the inbox");
 
   // A snoozed question names the same cause.
   const snoozedQuestion = preview({ sessions: [amberStuck()], reviews: [], ensembles: [], stalls: [stuck("s-stuck")], snoozes }, new Set(["s-stuck"]));
@@ -367,7 +367,7 @@ test("preview: the need you tooltip names each cause of a gap, and never a repor
     dismissed: new Map([[rule.itemId, rule.occurrence]]),
   });
   assert.equal(dismissed.figures.asks, 0);
-  assert.equal(dismissed.tip, "1 session in Needs you across the whole fleet. 1 has only a dismissed item");
+  assert.equal(dismissed.tip, "1 session in Needs you across the whole fleet. 1 has only a dismissed item. Open the inbox");
 
   // A report is never a cause: Reports off leaves the session's Waiting on you row and action.
   const reports = preview({
@@ -377,13 +377,13 @@ test("preview: the need you tooltip names each cause of a gap, and never a repor
   assert.equal(reports.figures.asks, 1);
   assert.equal(reports.figures.unreadReports, 0);
   assert.equal(reports.gaps, NO_NEED_YOU_GAPS);
-  assert.equal(reports.tip, "1 session in Needs you across the whole fleet");
+  assert.equal(reports.tip, "1 session in Needs you across the whole fleet. Open the inbox");
   assert.doesNotMatch(reports.tip, /report/);
 
   // A Board search adds that the Board is filtered, and nothing else changes.
   assert.equal(
     needYouTooltip({ needYou: 2, filtered: true, held: false, gaps: NO_NEED_YOU_GAPS }),
-    "2 sessions in Needs you across the whole fleet (the Board is filtered)",
+    "2 sessions in Needs you across the whole fleet (the Board is filtered). Open the inbox",
   );
 });
 
@@ -400,7 +400,7 @@ test("preview: while held, asks is the held fold's control requests and the tool
   const bubbles = titleBarBubbles(sessions);
   assert.ok(bubbles.needYouIds.includes("s-ask"), "the question's session still counts in need you");
   const tip = needYouTooltip({ needYou: bubbles.needYou, filtered: false, held: true, gaps: NO_NEED_YOU_GAPS });
-  assert.ok(tip.endsWith(NEED_YOU_HELD_SENTENCE), tip);
+  assert.equal(tip, `1 session in Needs you across the whole fleet. ${NEED_YOU_HELD_SENTENCE}. Open the inbox`);
   assert.doesNotMatch(tip, /snoozed|dismissed|categories/);
 
   // The question alone: a held asks of 0, against 1 over known dismissals.

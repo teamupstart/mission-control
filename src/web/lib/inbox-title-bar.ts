@@ -239,9 +239,9 @@ const CATEGORY_GAP_PHRASE: Record<Exclude<InboxCategory, "reports" | "replies">,
 export const NEED_YOU_HELD_SENTENCE = "Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet";
 
 /**
- * The `need you` bubble's tooltip: what it counts, that the Board is filtered when it is, and
- * then why any of those sessions adds nothing to the Inbox badge. While the Inbox is held the
- * hold is the one cause named.
+ * The `need you` bubble's tooltip: what it counts, that the Board is filtered when it is,
+ * why any of those sessions adds nothing to the Inbox badge, and that clicking it opens the
+ * Inbox. While the Inbox is held the hold is the one cause named.
  */
 export function needYouTooltip({
   needYou,
@@ -268,5 +268,6 @@ export function needYouTooltip({
     if (gaps.snoozed > 0) sentences.push(`${gaps.snoozed} ${gaps.snoozed === 1 ? "has" : "have"} only a snoozed item`);
     if (gaps.dismissed > 0) sentences.push(`${gaps.dismissed} ${gaps.dismissed === 1 ? "has" : "have"} only a dismissed item`);
   }
+  sentences.push("Open the inbox");
   return sentences.join(". ");
 }

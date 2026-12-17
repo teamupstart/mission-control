@@ -9,7 +9,7 @@ import {
   type RepoCloneJob,
   type RepoCloneResolution,
 } from "../src/shared/repo-clone.ts";
-import { SETUP_REPOSITORY_ANCHORS } from "../src/shared/setup-catalog.ts";
+import { GH_AUTH_SIGN_IN_REMEDY, SETUP_REPOSITORY_ANCHORS } from "../src/shared/setup-catalog.ts";
 import { ALL_SETTINGS_CONTROLS } from "../src/shared/settings-controls.ts";
 import type { TrustedFolderView } from "../src/shared/trusted-folders.ts";
 import {
@@ -204,6 +204,12 @@ test("a daemon sentence draws its backtick spans as code and leaves plain text a
 test("a retry lands in the layout the first try used", () => {
   assert.equal(layoutOfJob(job()), "name");
   assert.equal(layoutOfJob(job({ destination: "/home/ada/code/ada-widgets" })), "owner-name");
+  assert.equal(layoutOfJob(job({ destination: "/home/ada/code/Ada-Widgets/" })), "owner-name");
+});
+
+test("the sign-in button has one name, on the Setup remedy and in the clone card", () => {
+  assert.equal(GH_AUTH_SIGN_IN_REMEDY.kind === "command" && GH_AUTH_SIGN_IN_REMEDY.actionLabel, CLONE_COPY.signIn);
+  assert.equal(CLONE_COPY.signIn, "Sign in with gh");
 });
 
 test("the Clone folder control's anchor is the one Setup draws", () => {
@@ -258,6 +264,11 @@ test("a done row says what was trusted and lists every agent-config file it carr
   const covered = row({ state: "done", trust: "none", trusted: true }, { coveredBy: "~/code" });
   assert.match(covered, /Covered by the trusted folder ~\/code/);
   assert.match(covered, /carries no agent configuration/);
+  // Where the covering folder is not known (Setup's Clones list), the line does not name one:
+  // the clone folder is not necessarily the trusted folder, since a trusted ancestor covers it too.
+  const unknown = row({ state: "done", trust: "none", trusted: true, directory: "/home/ada/code/clones" });
+  assert.match(unknown, />Covered by a trusted folder</);
+  assert.doesNotMatch(unknown, /Covered by the trusted folder/);
 
   assert.match(row({ state: "done", trust: "folder", trusted: false, trustError: "folder is too broad" }), /trust was not applied: folder is too broad/);
   assert.match(row({ state: "done", trust: "none", trusted: false }), /Not trusted/);

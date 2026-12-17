@@ -300,7 +300,7 @@ export type SetupCommandPurpose = "install" | "sign-in";
 
 export type SetupRemedy =
   | { kind: "link"; url: string; label: string }
-  | { kind: "command"; purpose: SetupCommandPurpose; argv: readonly string[]; note: string }
+  | { kind: "command"; purpose: SetupCommandPurpose; argv: readonly string[]; note: string; actionLabel?: string }
   | { kind: "provider-installer"; provider: PipelineProviderId }
   | { kind: "skill"; command: string }
   // The one remedy that is not an installation. It carries no argv for the same reason
@@ -793,10 +793,14 @@ export function setupDependencyFlagOn(
  * `gh auth login --web` in a visible terminal. The catalog's own remedy stays the guide link, so
  * with the flag off nothing about the row differs.
  */
+export const SIGN_IN_WITH_GH_LABEL = "Sign in with gh";
+
 export const GH_AUTH_SIGN_IN_REMEDY: SetupRemedy = {
   kind: "command",
   purpose: "sign-in",
   argv: ["gh", "auth", "login", "--web", "--hostname", "github.com"],
+  // What the button is called, here and in the clone card's Sign in action (`CLONE_COPY.signIn`).
+  actionLabel: SIGN_IN_WITH_GH_LABEL,
   note: "Sign the GitHub CLI in to github.com through your browser, then press Re-check.",
 };
 

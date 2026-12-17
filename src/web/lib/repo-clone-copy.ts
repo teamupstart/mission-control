@@ -2,6 +2,7 @@
 // row and (in later phases) the Repo field's resolve row, the GitHub group and `mctl clone` all read
 // from here, so the same failure is worded once. A `Record` over the error codes means a code the
 // daemon learns to report fails the typecheck here until it has words.
+import { SIGN_IN_WITH_GH_LABEL } from "@shared/setup-catalog.ts";
 import {
   type RepoCloneAgentConfig,
   type RepoCloneErrorCode,
@@ -105,7 +106,7 @@ export const CLONE_COPY = {
   retryInFolder: "Retry in this folder",
   retryUntrusted: "Retry without trusting",
   retryFolderTrustNote: "You chose to trust the previous folder. Trusting this one is a separate choice, and it is not made for you.",
-  signIn: "Sign in with gh",
+  signIn: SIGN_IN_WITH_GH_LABEL,
   signInOpening: "Opening...",
   openSetup: "Open Setup",
   authorize: "Authorize on GitHub",
@@ -121,6 +122,7 @@ export const CLONE_COPY = {
   trustHint: "Trust lets Foreman, Workflows and GitHub Inspector act in it. It never turns on YOLO merges.",
   trustedFor: "Trusted for Foreman, Workflows and GitHub Inspector",
   trustedByFolder: (folder: string): string => `Covered by the trusted folder ${folder}`,
+  trustedByAFolder: "Covered by a trusted folder",
   notTrusted: "Not trusted. Trust it from Trust when you are ready.",
   trustFailed: (reason: string): string => `The clone landed, but trust was not applied: ${reason}`,
   agentConfigHeading: "This repository configures agents. Read these before the first dispatch:",

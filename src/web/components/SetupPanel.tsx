@@ -208,12 +208,15 @@ function CommandRemedy({
   purpose,
   argv,
   note,
+  actionLabel,
 }: {
   id: SetupDependencyId;
   label: string;
   purpose: SetupCommandPurpose;
   argv: readonly string[];
   note: string;
+  /** What the run button says, when the remedy names it. */
+  actionLabel?: string;
 }): React.JSX.Element {
   const terminal = useTerminalChoice();
   const [opening, setOpening] = useState(false);
@@ -240,8 +243,7 @@ function CommandRemedy({
           opening={opening}
           onClick={() => void launch()}
           purpose={purpose}
-          // The GitHub CLI's sign-in is the one the first-run clone card also offers, by this name.
-          label={id === "gh-auth" ? "Sign in with gh" : undefined}
+          label={actionLabel}
         />
       </div>
       <LaunchNotice result={result} purpose={purpose} />
@@ -674,7 +676,7 @@ function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }):
   }
   if (remedy.kind === "command") {
     return row.rowId.source === "dependency"
-      ? <CommandRemedy id={row.rowId.id} label={row.label} purpose={remedy.purpose} argv={remedy.argv} note={remedy.note} />
+      ? <CommandRemedy id={row.rowId.id} label={row.label} purpose={remedy.purpose} argv={remedy.argv} note={remedy.note} actionLabel={remedy.actionLabel} />
       : <CopyCommand argv={remedy.argv} note={remedy.note} />;
   }
   if (remedy.kind === "provider-installer") {

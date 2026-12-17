@@ -33,7 +33,13 @@ export function InlineCode({ text }: { text: string }): React.JSX.Element {
   return <>{parts.map((part, index) => (index % 2 === 1 ? <code key={index}>{part}</code> : part))}</>;
 }
 
-/** The layout a job landed in, read from where it landed: the `<owner>-<name>` folder, else `<name>`. */
+/**
+ * The layout a job was started with, read from where it landed: the `<owner>-<name>` folder, else
+ * `<name>`. `RepoCloneJob` carries no layout, and the shared Phase 2 contract changes by the
+ * operator's decision rather than here, so this relies on the daemon building the destination from
+ * `directory` with exactly these two folder names (`destinationFolderName`). A third layout would
+ * need a field on the job.
+ */
 export function layoutOfJob(job: Pick<RepoCloneJob, "owner" | "name" | "destination">): RepoCloneLayout {
   const folder = job.destination.replace(/\/+$/, "").split("/").pop() ?? "";
   return folder.toLowerCase() === `${job.owner}-${job.name}`.toLowerCase() ? REPO_CLONE_LAYOUTS[1] : REPO_CLONE_LAYOUTS[0];
@@ -42,7 +48,8 @@ export function layoutOfJob(job: Pick<RepoCloneJob, "owner" | "name" | "destinat
 /**
  * A job that ended at a checkout this machine already had: it landed somewhere other than a
  * folder directly inside the clone folder (an indexed checkout the daemon found by its GitHub
- * origin), so nothing was downloaded.
+ * origin), so nothing was downloaded. Both paths come from the daemon, `directory` validated
+ * through symlinks and the destination built from it, and are compared as strings.
  */
 export function reusedCheckout(job: Pick<RepoCloneJob, "directory" | "destination">): boolean {
   const parent = job.destination.replace(/\/+$/, "").split("/").slice(0, -1).join("/");
@@ -386,7 +393,9 @@ export function CloneRefusal({
 function DoneDetail({ job, coveredBy, note }: { job: RepoCloneJob; coveredBy: string | null; note?: React.ReactNode }): React.JSX.Element {
   const trustLine = job.trusted
     ? job.trust === "none"
-      ? CLONE_COPY.trustedByFolder(coveredBy ?? job.directory)
+      // Without the covering folder's name the line says only that one covers it: the clone folder
+      // is not necessarily the trusted one, since a trusted ancestor covers it too.
+      ? (coveredBy ? CLONE_COPY.trustedByFolder(coveredBy) : CLONE_COPY.trustedByAFolder)
       : CLONE_COPY.trustedFor
     : job.trustError
       ? CLONE_COPY.trustFailed(job.trustError)

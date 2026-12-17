@@ -103,6 +103,7 @@ import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
   registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
 } from "./session-control.ts";
+import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
 import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
 import type { ReplyManager } from "./voice-replies.ts";
@@ -167,7 +168,7 @@ import { dismissAttentionItems, listAttentionDismissals } from "./attention-dism
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
-import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -5212,6 +5213,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }, 413),
     }),
     async (c) => {
+    const refusal = operatorRefusal(c);
+    if (refusal) {
+      return c.json({ error: "forbidden", message: "Only the operator can restore settings snapshots" }, 403);
+    }
     if (!settingsBackups) return backupUnavailable(c);
     const id = SettingsBackupIdSchema.safeParse(c.req.param("id"));
     if (!id.success) return c.json({ status: "not_found", reason: "Snapshot was not found" }, 404);
@@ -10132,8 +10137,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.voice !== undefined && !featureEnabled(VOICE_FLAG)) {
       return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
     }
+    // `ui.inbox.writtenDetail` shapes future agents' Report guidance, so only the operator can
+    // write it, and only while `focused-inbox` is enabled.
+    if (parsed.data.inbox?.writtenDetail !== undefined) {
+      if (operatorRefusal(c)) {
+        return c.json({ error: "Only the operator can change Inbox written detail." }, 403);
+      }
+      if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) {
+        return c.json({ error: "This feature is disabled.", feature: FOCUSED_INBOX_FLAG_ID }, 404);
+      }
+    }
     setUiConfig(parsed.data);
-    if (parsed.data.operatorName !== undefined) registry.emitSettingsConfigChanged("ui");
+    if (parsed.data.operatorName !== undefined || parsed.data.inbox !== undefined || parsed.data.alerts !== undefined) {
+      registry.emitSettingsConfigChanged("ui");
+    }
     return c.json(uiConfigView());
   });
 

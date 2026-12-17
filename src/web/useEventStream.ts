@@ -1160,6 +1160,7 @@ export function useEventStream(): MissionState {
           break;
         case "settings_restored":
           void refreshUiSkin();
+          void refreshUiPreferences();
           // A restore can replace the indexed directories along with everything else.
           forgetCachedRepos();
           latestSettingsRestoreRequestIdRef.current = msg.requestId;

@@ -1085,3 +1085,12 @@ timed rotation. The default enables recursive file-change tracking on macOS.
 `MISSION_STORAGE_WATCH=on` explicitly enables it on another platform, including
 for small test fixtures. On Linux Node implements recursive watching by
 traversing directories.
+
+## Focused Inbox preference
+
+With the `focused-inbox` preview enabled, `ui.inbox.writtenDetail` (`concise` by default, or
+`detailed`) is stored per machine inside the `ui` app-config record and backed up with the `ui`
+settings backup domain. Partial updates to `inbox.categories` and `inbox.writtenDetail` preserve
+sibling values. See the [session settings inventory](session-settings-inventory.md) for session
+read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) for
+dashboard behavior.

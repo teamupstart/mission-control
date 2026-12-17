@@ -2,11 +2,12 @@ import {
   DIRECT_ANSWER_SCOPE_LABELS, DIRECT_ANSWER_INTENT_LABELS, SPOKEN_ANSWER_LEVEL_LABELS,
   type DirectAnswerScope, type DirectAnswerIntent, type SpokenAnswerLevel,
 } from "@shared/voice-direct-answers.ts";
-import { useContext, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { VOICE_SPEECH_SPEED_CONTROL } from "@shared/settings-controls.ts";
 import { REPLY_RETENTION_DAYS, VOICE_CONFIG_DEFAULTS, type ReplyFilingMode, type ReplyScope, type VoiceConfigPatch, type VoiceState } from "@shared/voice.ts";
 import type { ReplyMute } from "@shared/voice-replies.ts";
 import { SPEAKER_OVERLAY_FLAGS, SPOKEN_REPLIES_PRIVACY_NOTE, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import { FeatureFlagsContext, useFeatureFlag } from "../useFeatureFlag.ts";
 import { OperatorName } from "./OperatorName.tsx";
@@ -23,7 +24,7 @@ const neural = VOICE_SPEECH_NEURAL_VOICES;
 const licence = VOICE_SPEECH_MODELS["supertonic-3"].sources.map(source => source.license).join(", ");
 
 type Config = VoiceConfigState["config"];
-type Update = (patch: VoiceConfigPatch) => Promise<unknown>;
+type Update = VoiceConfigState["update"];
 type ReplyPatch = NonNullable<VoiceConfigPatch["spokenReplies"]>;
 
 function voiceName(choice: VoiceSpeechVoice, catalog: VoiceSpeechCatalog): string {
@@ -209,65 +210,152 @@ function optionValue(choice: VoiceSpeechVoice | null): string {
   return choice ? `${choice.engine}:${choice.id}` : "";
 }
 
-const REPLY_FILING_LABELS: Record<ReplyFilingMode, string> = {
+export const REPLY_FILING_LABELS: Record<ReplyFilingMode, string> = {
   unspoken: "Only when not fully spoken",
   always: "Every reply",
 };
-const REPLY_SCOPE_LABELS: Record<ReplyScope, string> = {
+export const REPLY_SCOPE_LABELS: Record<ReplyScope, string> = {
   voice: "Spoken requests",
   "voice-and-cued": "Spoken requests and typed ones that got a spoken cue",
   all: "All operator requests",
 };
 
 /**
- * Inbox replies (`voice-inbox-replies`): when the written reply to a voice request is filed in the
- * inbox's Replies section, for which requests, and for how long its text is kept, with the
- * speakers whose Replies are muted and their Unmute.
+ * Shared Inbox replies editor (`voice-inbox-replies`), reused by both Settings > Voice >
+ * Spoken replies and Settings > Inbox so both surfaces drive the same validated config and
+ * mutation effects.
  */
-function RepliesInInbox({ config, update, mutes }: {
-  config: Config; update: Update; mutes: readonly ReplyMute[];
+export function RepliesInInboxEditor({
+  config,
+  update,
+  mutes,
+  idPrefix = "",
+  anchor,
+  focusedInbox = false,
+  saveError = null,
+}: {
+  config: Config;
+  update: Update;
+  mutes: readonly ReplyMute[];
+  idPrefix?: string;
+  anchor?: string;
+  focusedInbox?: boolean;
+  saveError?: string | null;
 }): React.JSX.Element {
   const replies = config?.spokenReplies ?? VOICE_CONFIG_DEFAULTS.spokenReplies;
   const [error, setError] = useState<string | null>(null);
   const [days, setDays] = useState<string | null>(null);
+  const [pendingShorten, setPendingShorten] = useState<number | null>(null);
+  // A pending shortening target is only valid while it remains strictly below the live daemon value.
+  // If another window lowers retention to or below the target, retire the deletion warning immediately.
+  const activeShorten = pendingShorten !== null && pendingShorten < replies.replyRetentionDays ? pendingShorten : null;
+  useEffect(() => {
+    if (pendingShorten !== null && pendingShorten >= replies.replyRetentionDays) {
+      setPendingShorten(null);
+    }
+  }, [pendingShorten, replies.replyRetentionDays]);
   const set = (patch: ReplyPatch) => void update({ spokenReplies: patch });
+  const commitRetention = (value: number, expectedRetentionDays: number) => {
+    if (!focusedInbox) {
+      set({ replyRetentionDays: value });
+      return;
+    }
+    void update(
+      { spokenReplies: { replyRetentionDays: value } },
+      undefined,
+      {
+        expectedRetentionDays,
+        onRetentionConflict: (liveDays) => {
+          setError(null);
+          if (value < liveDays) setPendingShorten(value);
+        },
+      },
+    );
+  };
   const saveDays = () => {
     if (days === null) return;
     const value = Number(days);
     setDays(null);
-    if (Number.isInteger(value) && value >= REPLY_RETENTION_DAYS.min && value <= REPLY_RETENTION_DAYS.max) set({ replyRetentionDays: value });
-    else setError(`Keep replies for a whole number of days from ${REPLY_RETENTION_DAYS.min} to ${REPLY_RETENTION_DAYS.max}.`);
+    if (!Number.isInteger(value) || value < REPLY_RETENTION_DAYS.min || value > REPLY_RETENTION_DAYS.max) {
+      setPendingShorten(null);
+      setError(`Keep replies for a whole number of days from ${REPLY_RETENTION_DAYS.min} to ${REPLY_RETENTION_DAYS.max}.`);
+      return;
+    }
+    if (focusedInbox && value < replies.replyRetentionDays) {
+      setError(null);
+      setPendingShorten(value);
+      return;
+    }
+    setPendingShorten(null);
+    commitRetention(value, replies.replyRetentionDays);
   };
-  return <div data-anchor="voice/replies-in-inbox">
+  const confirmShorten = () => {
+    if (activeShorten === null) {
+      setPendingShorten(null);
+      return;
+    }
+    const target = activeShorten;
+    setPendingShorten(null);
+    commitRetention(target, replies.replyRetentionDays);
+  };
+  return <div data-anchor={anchor}>
     <p className="settings-hint" role="note">
       When a reply is not fully spoken, its written text is filed under Replies in the inbox, where you can play it,
       mark it read or mute its agent. Mission Control stores the written reply and the agent's spoken version, never
       audio, and deletes both {replies.replyRetentionDays} {replies.replyRetentionDays === 1 ? "day" : "days"} after
       filing, read or not. Full database recovery points keep deleted text until they rotate.
     </p>
-    <SelectRow id="reply-filing" label="When to file" value={replies.replyFiling} choices={REPLY_FILING_LABELS}
-      description="File only the replies that were not fully spoken, or every reply."
+    <SelectRow id={`${idPrefix}reply-filing`} label="When to file" value={replies.replyFiling} choices={REPLY_FILING_LABELS}
+      description={focusedInbox
+        ? "File only the replies that were not fully spoken, or keep every eligible reply in the Inbox even after complete speech."
+        : "File only the replies that were not fully spoken, or every reply."}
       disabled={!config} tooltip="Choose when a reply to a voice request is filed in the inbox"
       onChange={(replyFiling: ReplyFilingMode) => set({ replyFiling })} />
-    <SelectRow id="reply-scope" label="Which requests" value={replies.replyScope} choices={REPLY_SCOPE_LABELS}
-      description="Which of your requests can file their reply here."
+    <SelectRow id={`${idPrefix}reply-scope`} label="Which requests" value={replies.replyScope} choices={REPLY_SCOPE_LABELS}
+      description={focusedInbox
+        ? "Which of your requests can file their reply here. Typed follow-ups from a retained Inbox Reply inherit its scope."
+        : "Which of your requests can file their reply here."}
       disabled={!config} tooltip="Choose which requests can file a reply in the inbox"
       onChange={(replyScope: ReplyScope) => set({ replyScope })} />
     <div className="kb-row">
       <div className="kb-row-text">
-        <label className="kb-row-label" htmlFor="reply-retention">Keep replies for (days)</label>
-        <span className="kb-row-desc" id="reply-retention-desc">{`From ${REPLY_RETENTION_DAYS.min} to ${REPLY_RETENTION_DAYS.max} days after filing, read or not.`}</span>
+        <label className="kb-row-label" htmlFor={`${idPrefix}reply-retention`}>Keep replies for (days)</label>
+        <span className="kb-row-desc" id={`${idPrefix}reply-retention-desc`}>
+          {`From ${REPLY_RETENTION_DAYS.min} to ${REPLY_RETENTION_DAYS.max} days after filing, read or not.`}
+          {focusedInbox ? " Shortening this window expires older stored replies immediately." : ""}
+        </span>
       </div>
       <div className="kb-row-controls sc-number"><Tooltip label={`Delete a reply's stored text this many days after it was filed, from ${REPLY_RETENTION_DAYS.min} to ${REPLY_RETENTION_DAYS.max}`}>
-        <input id="reply-retention" type="number" inputMode="numeric" aria-describedby="reply-retention-desc"
+        <input id={`${idPrefix}reply-retention`} type="number" inputMode="numeric" aria-describedby={`${idPrefix}reply-retention-desc`}
           min={REPLY_RETENTION_DAYS.min} max={REPLY_RETENTION_DAYS.max} step={1} disabled={!config}
-          value={days ?? String(replies.replyRetentionDays)}
-          onChange={e => { setError(null); setDays(e.target.value); }} onBlur={saveDays}
+          value={days ?? String(activeShorten ?? replies.replyRetentionDays)}
+          onChange={e => { setError(null); setPendingShorten(null); setDays(e.target.value); }} onBlur={saveDays}
           onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
       </Tooltip></div>
     </div>
+    {activeShorten !== null && (
+      <div className="inbox-retention-warn" role="alert">
+        <p>
+          Shortening retention from {replies.replyRetentionDays} to {activeShorten} {activeShorten === 1 ? "day" : "days"} immediately
+          expires and deletes stored Replies older than {activeShorten} {activeShorten === 1 ? "day" : "days"}. This cannot be undone.
+        </p>
+        <div className="si-actions">
+          <Tooltip label="Confirm shortening reply retention and immediately expire older stored replies">
+            <button type="button" className="btn" onClick={confirmShorten}>Shorten retention</button>
+          </Tooltip>
+          <Tooltip label="Keep the current reply retention period">
+            <button type="button" className="btn btn-ghost" onClick={() => setPendingShorten(null)}>Cancel</button>
+          </Tooltip>
+        </div>
+      </div>
+    )}
     <div className="kb-row"><div className="kb-row-text">
       <span className="kb-row-label">Muted replies</span>
+      {focusedInbox && (
+        <span className="kb-row-desc">
+          Muting an agent&apos;s replies hides them from Inbox lists and counts while filing and retention continue. Spoken source mute is separate.
+        </span>
+      )}
       {mutes.length === 0
         ? <span className="kb-row-desc">No agent's replies are muted. Mute one from a reply in the inbox.</span>
         : <ul className="reports-muted-list voice-replies-muted" aria-label="Muted replies">{mutes.map(mute => <li key={mute.sourceKey} className="reports-muted-row">
@@ -280,8 +368,18 @@ function RepliesInInbox({ config, update, mutes }: {
           </Tooltip>
         </li>)}</ul>}
     </div></div>
-    {error && <p role="alert" className="settings-error">{error}</p>}
+    {(() => {
+      const displayedError = error ?? (activeShorten === null ? saveError : null);
+      return displayedError ? <p role="alert" className="settings-error">{displayedError}</p> : null;
+    })()}
   </div>;
+}
+
+function RepliesInInbox({ config, update, mutes }: {
+  config: Config; update: Update; mutes: readonly ReplyMute[];
+}): React.JSX.Element {
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  return <RepliesInInboxEditor config={config} update={update} mutes={mutes} anchor="voice/replies-in-inbox" focusedInbox={focusedInbox} />;
 }
 
 /**

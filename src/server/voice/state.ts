@@ -1493,16 +1493,21 @@ export class VoiceStateStore {
   }
 
   /**
-   * Whether the refused post of a daemon-directed revision a directive replaced while its key was down
-   * may run past a key-up the shell has not reported yet: the capture ended (`endMs`, host ms) after the
-   * latest shell report, which still says that press is down. Its words must wait for that report.
+   * What the shell has confirmed about the key of a refused daemon-directed revision a directive
+   * replaced while that key was down, for a capture that ended at `endMs` (host ms):
+   * - `settled`: its key-up is known (the post is clipped at it), or a shell report dated at or after the
+   *   capture's end still says that press is down, so none of it can follow key-up. Any other post too.
+   * - `pending`: the latest report, which still says that press is down, is older than the capture's
+   *   end. The next report decides: a key-up, or the heartbeat saying the key is still down.
+   * - `unknown`: no fresh report covers it (the shell's lease lapsed, or the key moved without a key-up
+   *   for that press). Its words could include speech after key-up, so they must not be kept.
    */
-  keyUpPendingFor(revision: string | undefined, endMs: number): boolean {
+  keyStateFor(revision: string | undefined, endMs: number): "settled" | "pending" | "unknown" {
     const record = this.withdrawnRecord(revision);
-    if (!record || record.held !== record.from || record.released || record.releaseAt !== undefined || record.press === null) return false;
+    if (!record || record.held !== record.from || record.released || record.releaseAt !== undefined || record.press === null) return "settled";
     const report = this.report;
-    if (!report?.report.pushToTalk || report.keyChangedHostUs !== record.press || !this.freshReport()) return false;
-    return !Number.isSafeInteger(endMs) || this.lastReportHostUs < endMs * 1000;
+    if (!report || !this.freshReport() || !report.report.pushToTalk || report.keyChangedHostUs !== record.press) return "unknown";
+    return Number.isSafeInteger(endMs) && this.lastReportHostUs >= endMs * 1000 ? "settled" : "pending";
   }
 
   /**

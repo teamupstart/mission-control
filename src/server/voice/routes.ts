@@ -54,6 +54,7 @@ import {
   VOICE_HOLD_NOT_SENT_STEM,
   VOICE_RESEND_INSTRUCTION,
   VOICE_SAY_IT_AGAIN,
+  VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_ID_HEADER,
   VOICE_RELEASE_REVISION_HEADER,
@@ -151,10 +152,14 @@ async function waitForPlaybackChange(store: VoiceStateStore, revision: number, s
 }
 
 /**
- * How long a refused post waits for a key-up the shell may not have reported yet. Key edges are sent as
- * they happen, so one that has not arrived by then is taken as not having happened: the key is still down.
+ * How long a refused post waits for the shell to confirm its key state. The shell sends each key edge as
+ * it happens and a heartbeat every few seconds, so a report arrives well inside its lease; past that, the
+ * report has lapsed and the key state is unknown.
  */
-const KEY_UP_REPORT_WAIT_MS = 1000;
+const KEY_STATE_WAIT_MS = VOICE_SHELL_REPORT_LAPSE_MS;
+
+/** A refused hold whose key-up the shell never confirmed: its words are not kept, since some may follow it. */
+const NOT_SENT_KEY_UP_UNCONFIRMED = `Not sent: Mission Control could not confirm when the talk key came up. ${VOICE_SAY_IT_AGAIN}`;
 
 /** Resolve once `settled` holds after a store change, at `timeoutMs`, or when `signal` aborts. */
 function waitForStore(store: VoiceStateStore, settled: () => boolean, timeoutMs: number, signal: AbortSignal): Promise<void> {
@@ -1165,16 +1170,25 @@ export function registerVoiceUtteranceRoutes(
     if (disposition.kind === "rejected") {
       // A withdrawn daemon-directed hold the listener ended past a key-up the daemon has since learned
       // (the shell's key-up report came late) is clipped and retried as a release is, so no word said
-      // after the key came up is kept. One that ended after the latest shell report first waits a
-      // moment for a key-up still on its way: the shell sends each key edge as it happens.
-      if (releaseUs === undefined && voiceStateStore.keyUpPendingFor(submitted, end)) {
-        await waitForStore(voiceStateStore, () => !voiceStateStore.keyUpPendingFor(submitted, end), KEY_UP_REPORT_WAIT_MS, c.req.raw.signal);
+      // after the key came up is kept. Its words are kept only once a shell report covers the capture's
+      // end: one that ended after the latest report waits for the next, a key-up or the heartbeat.
+      if (releaseUs === undefined && voiceStateStore.keyStateFor(submitted, end) === "pending") {
+        await waitForStore(voiceStateStore, () => voiceStateStore.keyStateFor(submitted, end) !== "pending", KEY_STATE_WAIT_MS, c.req.raw.signal);
         if (c.req.raw.signal.aborted) return c.json({ accepted: false });
       }
       const boundary = releaseUs === undefined ? voiceStateStore.withdrawnReleaseBoundary(submitted) : undefined;
       if (boundary && (!Number.isSafeInteger(end) || end > boundary.at)) {
         c.header(VOICE_RELEASE_REVISION_HEADER, boundary.revision);
         c.header(VOICE_RELEASE_TIME_HEADER, String(boundary.at));
+        return c.json({ accepted: false });
+      }
+      if (releaseUs === undefined && voiceStateStore.keyStateFor(submitted, end) !== "settled") {
+        // No report ever said when the key came up: say so, without the words, which could run past it.
+        console.warn(`[voice] declined a push-to-talk utterance stage=key-up-unconfirmed local=false revision=${logToken(submitted)}`);
+        if (!noticed.has(receivedUtterance.id) && !voiceStateStore.spokenBeforeListeningStopped(receivedUtterance.capturedAt)) {
+          noticed.add(receivedUtterance.id);
+          router.notSent(NOT_SENT_KEY_UP_UNCONFIRMED);
+        }
         return c.json({ accepted: false });
       }
       declined(corrected(), releaseUs, submitted, false, refusedHoldDetail(voiceStateStore.withdrawnHoldCause(submitted)));

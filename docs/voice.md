@@ -515,10 +515,19 @@ resend it.” The same key-up reaches the
 listener for a daemon-directed revision an input change replaced while the key was down, when the key
 comes up before the listener polls again: that poll carries the key-up for the replaced revision too.
 When the shell's key-up report reaches the daemon only after the listener ended that capture, its post
-gets the same release headers and is clipped and retried before any words are kept. A post that
-ended after the latest shell report, while the key still reads down, first waits up to 1 second
-(`KEY_UP_REPORT_WAIT_MS` in `src/server/voice/routes.ts`) for a key-up still on its way. The shell
-sends each key edge as it happens, so after that wait the key is taken to be still down. A mute or turning Voice
+gets the same release headers and is clipped and retried before any words are kept. Its words are
+kept only once a shell report covers the capture's end (`keyStateFor` in
+`src/server/voice/state.ts`). A post that ended after the latest shell report, while the key still
+reads down, waits for the next report, for as long as the shell's lease
+(`VOICE_SHELL_REPORT_LAPSE_MS`):
+- A key-up, however late, clips it as above.
+- The heartbeat still saying the key is down means the capture ended before key-up, so its words are
+  kept whole.
+- If no report arrives in that time, nothing says when the key came up. The notice reads “Not sent:
+  Mission Control could not confirm when the talk key came up. Say it again.” and keeps no words,
+  since some of them could have been spoken after it.
+
+A mute or turning Voice
 off is a request to stop listening: those still discard a released hold that has not posted, including
 one already withdrawn and still decoding, which leaves the draining list at once. Every withdrawal the
 daemon recorded goes with them, for holds still held as well as released ones, so a post that arrives

@@ -154,7 +154,7 @@ test("a detected call and its end are written to the daemon log once each, namin
   await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=failing apps=unknown/u);
 });
 
-test("a hold switched off right after the microphone changed hands names the new holder in the daemon log", async ({ daemon }) => {
+test("a hold switched off right after the microphone changed hands names the new holder, marked unattached, in the daemon log", async ({ daemon }) => {
   await enableVoice(daemon);
   await setFeatureFlag(daemon.baseURL, "voice-spoken-replies", true);
   expect(await sendHello(daemon)).toBe(200);
@@ -173,7 +173,7 @@ test("a hold switched off right after the microphone changed hands names the new
     method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ spokenReplies: { holdDuringCalls: false } }),
   });
   expect(saved.ok, await saved.text()).toBe(true);
-  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ apps=com\.example\.dictation/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
 });
 
 test("a holders message that arrives before the call-start report still names the holder in the daemon log", async ({ daemon }) => {

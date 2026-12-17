@@ -126,6 +126,10 @@ their fields are in [Reading a call from the log](../../voice.md#reading-a-call-
 - **Ordering.** A holder reading carries the shell's sample time. A call reads the samples inside it, from
   the report that started it to the report that ended it, so a message that arrives late or early still
   lands on the right call. A call that lapses with no end report is bounded by its last report.
+  A hold line written while a call goes on marks a holder newer than the latest report as `unattached:` and
+  writes the holder that report confirms beside it, because it cannot yet be told from the next call's. The
+  daemon keeps the newest 32 readings plus the newest identified one it dropped, so a long call keeps its last
+  identified holder for its end lines.
 - **Privacy limit.** Only a bundle identifier or process name is logged, at most eight a reading, each cut
   to letters, digits, `_`, `.`, `-` and space. Never audio, a window title, a spoken word, a call sign or a
   transcript. The log is private to the account (mode 0600), and names are logged only when they change.

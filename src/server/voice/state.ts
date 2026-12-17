@@ -357,6 +357,12 @@ export class VoiceStateStore {
    * A call reads the samples inside it: from the report that started it to its own end.
    */
   private holderSamples: { apps: string[]; sampledUs: number; unconfirmed: boolean }[] = [];
+  /**
+   * The newest identified reading pushed out of `holderSamples`, so a call that outlasts the 32 it keeps (a long
+   * run of unresolved readings after a named one) still has its last identified holder for its end lines. One
+   * entry, so it is bounded; a later call never reads it, because its start is after that sample.
+   */
+  private evictedHolder: { apps: string[]; sampledUs: number } | undefined;
   /** Where the call in force began on the shell's clock: the sample time of the report that started it. */
   private callFloorUs: number | undefined;
   /** The sample time of the latest accepted report: its own, or the daemon's reading when it carried none. */
@@ -658,11 +664,11 @@ export class VoiceStateStore {
     const reason = before ? changed.join("+") || "other" : "startup";
     if (holding) {
       this.holdSince = at;
-      console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} apps=${this.appsNow()}`);
+      console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} ${this.holdApps(now.call, !!before?.call)}`);
     } else {
       // While the call goes on the current holder is the answer; once it has ended, the last one.
       console.warn(`[voice] call hold ended reason=${reason} durationMs=${Math.round(at - this.holdSince)} ` +
-        `unread=${this.callHolds.summary().unread} apps=${now.call ? this.appsNow() : this.appsLast()}`);
+        `unread=${this.callHolds.summary().unread} ${this.holdApps(now.call, !!before?.call)}`);
     }
   }
 
@@ -685,7 +691,12 @@ export class VoiceStateStore {
     let at = samples.length;
     while (at > 0 && samples[at - 1]!.sampledUs > sampledUs) at--;
     samples.splice(at, 0, { apps: [...apps], sampledUs, unconfirmed });
-    if (samples.length > 32) samples.shift();
+    if (samples.length > 32) {
+      const oldest = samples.shift()!;
+      if (oldest.apps.length && oldest.sampledUs > (this.evictedHolder?.sampledUs ?? -Infinity)) {
+        this.evictedHolder = { apps: oldest.apps, sampledUs: oldest.sampledUs };
+      }
+    }
   }
 
   /**
@@ -716,7 +727,23 @@ export class VoiceStateStore {
       if (sample.sampledUs < floor) break;
       if (sample.apps.length) return sample.apps.join(",");
     }
-    return "unknown";
+    const evicted = this.evictedHolder;
+    return evicted && evicted.sampledUs >= floor && evicted.sampledUs <= boundaryUs ? evicted.apps.join(",") : "unknown";
+  }
+
+  /**
+   * The holder fields of a hold line. While the call goes on, a holders message sampled after the latest report
+   * cannot be told from one the next call sent while this call's end report is still in flight, so it is named
+   * `unattached:` and the holder the latest report confirms is written beside it. A report that covers it makes it
+   * the plain answer again.
+   */
+  private holdApps(callOn: boolean, callWasOn: boolean): string {
+    const latest = this.holderSamples.at(-1);
+    const unattached = callOn && callWasOn && !!this.report?.report.callActive && !!latest &&
+      latest.sampledUs > (this.reportSampleUs ?? Infinity);
+    if (!unattached) return `apps=${callOn ? this.appsNow() : this.appsLast()}`;
+    const named = latest.sampledUs >= (this.callFloorUs ?? -Infinity) && latest.apps.length;
+    return `confirmed=${this.appsLast()} apps=${named ? "unattached:" + latest.apps.join(",") : "unknown"}`;
   }
 
   private callActive(): boolean {
@@ -2262,6 +2289,7 @@ export class VoiceStateStore {
     this.heldJob = undefined;
     this.holdingCall = false;
     this.holderSamples = [];
+    this.evictedHolder = undefined;
     this.callFloorUs = undefined;
     this.reportSampleUs = undefined;
     this.pushToTalkSession = undefined;

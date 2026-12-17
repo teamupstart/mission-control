@@ -934,8 +934,8 @@ test("a hold transition names the holder the shell sent after its last report, w
   await flush();
   const ended = lines.filter(line => line.startsWith("[voice] call hold ended"));
   assert.equal(ended.length, 1, lines.join("\n"));
-  assert.match(ended[0]!, /^\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ apps=com\.example\.dictation$/u,
-    "the line names who held the microphone then, not the report before it");
+  assert.match(ended[0]!, /^\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u,
+    "the line names who held the microphone then, marked as not yet tied to the call by a report, beside the report's holder");
   // And the call ends naming that holder too.
   call(false);
   await flush();
@@ -994,7 +994,7 @@ test("POST /voice/shell-holders takes names only, keeps them to a name's charact
   voice.publish();
   await flush();
   const ended = lines.filter(line => line.startsWith("[voice] call hold ended")).at(-1)!;
-  assert.match(ended, / apps=com\.example\.dictation\?\?voice\? call cleared forged$/u);
+  assert.match(ended, / apps=unattached:com\.example\.dictation\?\?voice\? call cleared forged$/u);
   assert.ok(!lines.some(line => line.startsWith("[voice] call cleared")), "a name cannot start a line of its own");
 });
 
@@ -1019,7 +1019,8 @@ test("the lines that end a call and its hold name the newest holder even when an
   await flush();
   const ends = lines.filter(line => line.startsWith("[voice] call hold ended") || line.startsWith("[voice] call cleared"));
   assert.equal(ends.length, 2, lines.join("\n"));
-  assert.ok(ends.every(line => line.endsWith(" apps=com.example.dictation")), "both end lines name the newest holder:\n" + ends.join("\n"));
+  assert.match(ends[0]!, / confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u, "the hold line, with no report yet covering the message, marks it");
+  assert.ok(ends[1]!.endsWith(" apps=com.example.dictation"), "the call's own end line names the newest holder:\n" + ends.join("\n"));
 });
 
 test("a holders message older than the last report's names never replaces them on the end lines", async t => {
@@ -1349,9 +1350,69 @@ test("the last-known label comes from the sample that supplied the names, not fr
   // A successful scan identifies another app and its message arrives before the recovery report.
   voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.dictation"], reportedAtHostUs: base + 5_000 }));
   hold(false);
-  assert.match(lines.filter(line => line.startsWith("[voice] call hold ended")).at(-1)!, / apps=com\.example\.dictation$/u,
-    "a holders message comes from a successful scan: it is confirmed, whatever the older report said");
+  assert.match(lines.filter(line => line.startsWith("[voice] call hold ended")).at(-1)!, / apps=unattached:com\.example\.dictation$/u,
+    "a holders message comes from a successful scan, so it is never marked last-known, whatever the older report said");
   hold(true);
-  assert.match(lines.filter(line => line.startsWith("[voice] call hold started")).at(-1)!, / apps=com\.example\.dictation$/u);
+  assert.match(lines.filter(line => line.startsWith("[voice] call hold started")).at(-1)!, / apps=unattached:com\.example\.dictation$/u);
 });
 
+
+test("a hold switched off while the next call's holder is in and this call's end report is delayed does not name that holder as this call's", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  const lifecycle: string[] = [];
+  const queue = voice.callHolds;
+  const started = queue.callStarted.bind(queue);
+  const ended = queue.callEnded.bind(queue);
+  queue.callStarted = () => { lifecycle.push("started"); started(); };
+  queue.callEnded = () => { lifecycle.push("ended"); ended(); };
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+  report(true, ["us.zoom.xos"], base);
+  await flush();
+  // Call B's holder reaches the daemon first: it still believes call A is on, and A's end report is in flight.
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.dictation"], reportedAtHostUs: base + 30_000 }));
+  setVoiceConfig({ spokenReplies: { holdDuringCalls: false } });
+  voice.publish();
+  await flush();
+  const hold = lines.filter(line => line.startsWith("[voice] call hold ended")).at(-1)!;
+  assert.match(hold, / confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u,
+    "the holder that cannot yet be tied to this call is marked, and the one a report confirms is written beside it:\n" + hold);
+  assert.deepEqual(lifecycle, ["started", "ended"], "the hold lifecycle is the same as before the marking");
+
+  // A's delayed end report then arrives: its own end line is bounded by it and names A's holder.
+  report(false, [], base + 10_000);
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=us.zoom.xos"));
+  assert.deepEqual(lifecycle, ["started", "ended"]);
+});
+
+test("a holder identified early in a long call is still named at its end after more than 32 unresolved readings, and not by the next call", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  voice.publish();
+  const base = voice.hostNowUs() - 90_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs }));
+  report(true, ["us.zoom.xos"], base);
+  // Input stays active but the shell cannot name the holder, once per heartbeat, far past what the daemon keeps.
+  for (let at = 1; at <= 40; at++) report(true, [], base + at * 1_000);
+  await flush();
+  report(false, [], base + 50_000);
+  await flush();
+  const ends = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
+  assert.equal(ends.length, 2, lines.join("\n"));
+  assert.ok(ends.every(line => line.endsWith(" apps=us.zoom.xos")), "the end lines keep the last identified holder:\n" + ends.join("\n"));
+
+  // The next call, naming nobody, does not inherit it.
+  report(true, [], base + 60_000);
+  for (let at = 1; at <= 40; at++) report(true, [], base + 60_000 + at * 100);
+  report(false, [], base + 70_000);
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=unknown"),
+    "the next call does not inherit the evicted name:\n" + lines.join("\n"));
+});

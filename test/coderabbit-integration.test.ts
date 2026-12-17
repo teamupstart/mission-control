@@ -98,7 +98,7 @@ test("CodeRabbit reuse requires an exact comparison and respects --fresh", async
         titles: ["Fresh major finding"],
       };
       const execute = caseTest.mock.fn<NonNullable<CheckRunDeps["execute"]>>(async () => ({
-        kind: "exited", exitCode: 2, output: "fresh review output", truncatedBytes: 0, review,
+        kind: "exited", exitCode: 2, output: '{"type":"finding","severity":"major","comment":"fresh review output"}', truncatedBytes: 0, review,
       }));
       const result = await runCheck(i, { codeRabbitProbe: probe, execute });
 
@@ -114,7 +114,7 @@ test("CodeRabbit reuse requires an exact comparison and respects --fresh", async
         assert.equal(request.command.includes("--fresh"), current.command?.includes("--fresh") ?? false);
         assert.equal(result.outcome.status, "failed");
         assert.equal(result.outcome.exitCode, 2);
-        assert.equal(result.outcome.output, "fresh review output");
+        assert.equal(result.outcome.output, '{"type":"finding","severity":"major","comment":"fresh review output"}');
         assert.deepEqual(result.outcome.review, { ...review, remainingRuns: 9 });
       }
     });
@@ -405,4 +405,263 @@ test("an incomplete review cannot skip the gate when a competing node consumes t
   assert.match(r.reason,/raise the run allowance in Library > Commands, then submit a new round/);
   assert.equal(r.setup,undefined);
  }
+});
+
+// A gate-incomplete review (unverified findings): verified findings decide the outcome, never the
+// exit code, and unverified findings only ever add a warning.
+const unverifiedReview = (counts: Partial<typeof summary.counts>, unverified: number) => ({
+ ...summary, counts: { ...summary.counts, minor: 0, ...counts }, titles: [],
+ unverified, unverifiedTitles: Array.from({ length: Math.min(unverified, 8) }, (_, i) => `unverified, may be wrong: Synthetic note ${i + 1} (src/b.ts:${i + 1})`),
+ diagnostic: "Complete CodeRabbit review: synthetic",
+});
+async function unverifiedOutcome(review: ReturnType<typeof unverifiedReview>, exitCode: number) {
+ const d = deps(); d.execute = async () => ({ kind: "exited", exitCode, output: "", truncatedBytes: 0, review });
+ const r = await runCheck(input(), d);
+ assert.equal(r.kind, "outcome");
+ if (r.kind !== "outcome") throw new Error("expected an outcome");
+ assert.ok(WorkflowCheckOutcomeSchema.safeParse(r.outcome).success, "the recorded outcome must stay schema-valid");
+ return r.outcome;
+}
+test("a gate-incomplete review with verified blocking findings fails whatever its exit code was", async () => {
+ for (const exitCode of [1, 2]) {
+  const outcome = await unverifiedOutcome(unverifiedReview({ major: 1 }, 2), exitCode);
+  assert.equal(outcome.status, "failed", `exit ${exitCode}`);
+  assert.doesNotMatch(outcome.note, /unverified|could not be verified/i, "the note reaches the session and reviewers");
+  assert.match(outcome.warning ?? "", /2 findings could not be verified by CodeRabbit and were not counted toward the gate/);
+ }
+});
+test("a gate-incomplete review with only advisory verified findings passes with a warning and spends one run", async () => {
+ const outcome = await unverifiedOutcome(unverifiedReview({ minor: 1 }, 1), 1);
+ assert.equal(outcome.status, "passed");
+ assert.match(outcome.warning ?? "", /1 finding could not be verified by CodeRabbit and was not counted toward the gate/);
+ assert.equal(outcome.review!.remainingRuns, 9);
+ assert.equal(outcome.review!.unverified, 1);
+});
+test("a review that verified nothing passes with the stronger warning", async () => {
+ const outcome = await unverifiedOutcome(unverifiedReview({}, 3), 1);
+ assert.equal(outcome.status, "passed");
+ assert.match(outcome.warning ?? "", /could not verify any of its 3 findings, so nothing in this review was verified/);
+});
+test("a clean review carries no warning", async () => {
+ const d = deps(); d.execute = async () => ({ kind: "exited", exitCode: 0, output: "", truncatedBytes: 0, review: cleanReview });
+ const r = await runCheck(input(), d);
+ assert.equal(r.kind, "outcome");
+ if (r.kind === "outcome") { assert.equal(r.outcome.status, "passed"); assert.equal(r.outcome.warning, undefined); }
+});
+test("only a review with nothing verified or unverified is clean enough to reuse", async () => {
+ const { codeRabbitReviewIsClean } = await import("../src/shared/workflow.ts");
+ assert.equal(codeRabbitReviewIsClean(cleanReview), true);
+ assert.equal(codeRabbitReviewIsClean({ ...cleanReview, unverified: 0 }), true);
+ assert.equal(codeRabbitReviewIsClean({ ...cleanReview, unverified: 2 }), false, "a warning is not a clean pass");
+ assert.equal(codeRabbitReviewIsClean(summary), false);
+ assert.equal(codeRabbitReviewIsClean({ ...cleanReview, status: "incomplete" }), false);
+});
+test("an incomplete review names its real cause and still blocks without a Setup link", async () => {
+ const d = deps();
+ d.execute = async () => ({ kind: "exited", exitCode: 1, output: "", truncatedBytes: 0, review: { ...summary, status: "incomplete", diagnostic: "CodeRabbit reported 3 unverified findings but sent 2" } });
+ const r = await runCheck(input(), d);
+ assert.equal(r.kind, "action_required");
+ if (r.kind === "action_required") {
+  assert.match(r.reason, /CodeRabbit reported 3 unverified findings but sent 2\. Inspect this attempt's retained CodeRabbit output\./);
+  assert.equal(r.setup, undefined);
+ }
+});
+test("exit 2 alone never fails a review that has unverified findings, but still fails one that has none", async () => {
+ const withUnverified = await unverifiedOutcome(unverifiedReview({ minor: 1 }, 1), 2);
+ assert.equal(withUnverified.status, "passed", "only verified findings may decide a gate-incomplete review");
+ const d = deps(); d.execute = async () => ({ kind: "exited", exitCode: 2, output: "", truncatedBytes: 0, review: cleanReview });
+ const r = await runCheck(input(), d);
+ assert.equal(r.kind, "outcome");
+ if (r.kind === "outcome") assert.equal(r.outcome.status, "failed", "the CLI's own gate-blocked code still fails a review with nothing unverified");
+});
+
+test("the output tail a session reads is the CLI's structured records only", async () => {
+ const { codeRabbitSessionOutput } = await import("../src/server/workflows/coderabbit.ts");
+ const finding = JSON.stringify({ type: "finding", severity: "major", fileName: "a.ts", title: "Synthetic title", comment: "Synthetic verified", codegenInstructions: "Synthetic instructions", startLine: 1, endLine: 2 });
+ // The same finding as the CLI prints it, with vendor prose in a property nobody approved, a nested object and its suggestions.
+ const noisyFinding = JSON.stringify({ type: "finding", severity: "major", fileName: "a.ts", title: "Synthetic title", comment: "Synthetic verified", codegenInstructions: "Synthetic instructions",
+   startLine: 1, endLine: 2, suggestions: ["Synthetic suggestion prose"], extra: "Synthetic extra prose", nested: { deep: { note: "Synthetic nested prose" } } });
+ const unverified = JSON.stringify({ type: "unverified_finding", verificationUnavailable: true, fileName: "b.ts", startLine: 1, endLine: 1, comment: "Synthetic unverified" });
+ const complete = JSON.stringify({ type: "complete", status: "review_completed", message: "Synthetic vendor prose", unverifiedFindings: 2, reviewedFiles: ["Synthetic/path.ts"], summary: { prose: "Synthetic summary prose" }, gate: { threshold: "major", status: "incomplete", blockingFindings: 1, hint: "Synthetic gate prose" } });
+ const unknownEvents = [JSON.stringify({ type: "review_context", expectedDuration: "Synthetic duration prose" }), JSON.stringify({ type: "status", phase: "x", message: "Synthetic status prose" }),
+   JSON.stringify({ type: "future_event", body: { text: "Synthetic future prose" } }), JSON.stringify([{ type: "finding", comment: "Synthetic array prose" }]), JSON.stringify("Synthetic bare string")];
+ const output = ["CodeRabbit diagnostic: Synthetic stderr chatter", noisyFinding, unverified, "not json mentioning unverified_finding", ...unknownEvents, unverified, complete].join("\n");
+ const stripped = JSON.stringify({ type: "complete", status: "review_completed", gate: { threshold: "major", status: "incomplete", blockingFindings: 1 } });
+ assert.equal(codeRabbitSessionOutput(output), [finding, stripped].join("\n"));
+ assert.equal(codeRabbitSessionOutput(finding), finding, "a finding and its own comment are what a repair needs");
+ assert.doesNotMatch(codeRabbitSessionOutput(output), /prose|chatter|unverified|suggestion|extra|nested|reviewedFiles/i);
+ const d = deps(); d.execute = async () => ({ kind: "exited", exitCode: 1, output, truncatedBytes: 0, review: unverifiedReview({ major: 1 }, 2) });
+ const r = await runCheck(input(), d);
+ assert.equal(r.kind, "outcome");
+ if (r.kind === "outcome") {
+  assert.doesNotMatch(r.outcome.output, /Synthetic unverified|Synthetic vendor prose|Synthetic stderr chatter|unverifiedFindings/);
+  assert.match(r.outcome.output, /Synthetic verified/);
+ }
+});
+
+test("a session reads the verified findings only; the operator reads everything", () => {
+ const db = openDb();
+ const service = new WorkflowCommandArtifactService(db, join(home, "bodies-audience"));
+ const input = { runId: "run-aud", submissionId: "sub-aud", attemptId: "attempt-aud" };
+ // The attempt's recorded outcome says its review carried unverified findings.
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES (?, ?, 'cr', 1, 'completed', 'fp', 1, 1, ?, 'coderabbit')`).run(input.attemptId, input.submissionId, JSON.stringify({ review: { unverified: 2 } }));
+ const capture = service.beginCapture({ ...input, semanticBytes: 4 * 1024 * 1024 });
+ capture.push("stdout", Buffer.from('{"type":"finding"}\n{"type":"unverified_finding","comment":"Synthetic unverified"}\n'));
+ const artifacts = capture.finalize(true);
+ const verified = '{"type":"finding","comment":"Synthetic verified"}\n';
+ const unverifiedRows = '{"type":"unverified_finding","comment":"Synthetic unverified one"}\n{"type":"unverified_finding","comment":"Synthetic unverified two"}\n';
+ const findings = service.publishFindings(input, Buffer.from(verified + unverifiedRows), true);
+ const stdout = artifacts.find(a => a.kind === "stdout")!;
+ const read = (artifactId: string, audience: "operator" | "session", extra: { cursor?: string | null; limit?: number } = {}) =>
+  service.read({ runId: input.runId, attemptId: input.attemptId, artifactId, ...extra }, audience);
+
+ // Operator: everything, as before.
+ assert.match(read(findings.id, "operator").text, /Synthetic unverified two/);
+ assert.match(read(stdout.id, "operator").text, /Synthetic unverified/);
+ // Session: the findings stream ends where the unverified rows begin, however it is paged.
+ const whole = read(findings.id, "session");
+ assert.equal(whole.text, verified);
+ assert.equal(whole.nextCursor, null);
+ assert.equal(whole.artifact.retainedBytes, Buffer.byteLength(verified));
+ let text = ""; let cursor: string | null = null;
+ do { const page = read(findings.id, "session", { cursor, limit: 16 }); text += page.text; cursor = page.nextCursor; } while (cursor);
+ assert.equal(text, verified);
+ assert.doesNotMatch(JSON.stringify(whole), /unverified/i);
+ // Session: the raw stream interleaves them, so it is not served, and the refusal does not say why.
+ assert.throws(() => read(stdout.id, "session"), (error: Error) => /available to the operator only/.test(error.message) && !/unverified|verify/i.test(error.message));
+ // The guard does not depend on the parsed count: a record the parser REJECTED (a bad line range) is
+ // in the raw stream and in no count, and the attempt that rejected it is the one to keep from a session.
+ db.prepare("UPDATE workflow_node_attempts SET output_json = ? WHERE id = ?").run(JSON.stringify({ review: { status: "incomplete", diagnostic: "Invalid CodeRabbit line range" } }), input.attemptId);
+ assert.throws(() => read(stdout.id, "session"), /available to the operator only/);
+ assert.match(read(stdout.id, "operator").text, /Synthetic unverified/);
+ assert.equal(read(findings.id, "session").text, verified);
+ // The guard reads JSON the way the parser does, and fails closed on anything it cannot establish as safe: a
+ // record whose type is JSON-escaped decodes to an unverified finding but defeats a byte search, and a line
+ // that is not a record at all cannot be shown to be harmless.
+ const streams: Array<[string, string]> = [
+  ["a JSON-escaped record type", '{"type":"finding","comment":"Synthetic ok"}\n{"type":"unverified_f\\u0069nding","comment":"Synthetic hidden"}\n'],
+  ["a line that is not a record", '{"type":"finding","comment":"Synthetic ok"}\nnot json at all\n'],
+  ["a bare JSON value", '{"type":"finding","comment":"Synthetic ok"}\n"just a string"\n'],
+  ["a truncated record", '{"type":"finding","comment":"Synthetic ok"}\n{"type":"unverified_f'],
+  ["a completion that counts unverified findings but sent no records", '{"type":"finding","comment":"Synthetic ok"}\n{"type":"complete","status":"review_completed","unverifiedFindings":3,"gate":{"threshold":"major","status":"incomplete","blockingFindings":0}}\n'],
+ ];
+ streams.forEach(([name, body], index) => {
+  const id = { runId: "run-aud", submissionId: "sub-aud", attemptId: "attempt-aud-fc-" + index };
+  db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+    VALUES (?, ?, 'cr', 3, 'completed', 'fp', 1, 1, ?, 'coderabbit')`).run(id.attemptId, id.submissionId, JSON.stringify({ review: { status: "incomplete" } }));
+  const capture = service.beginCapture({ ...id, semanticBytes: 4 * 1024 * 1024 });
+  capture.push("stdout", Buffer.from(body));
+  const artifact = capture.finalize(true).find(a => a.kind === "stdout")!;
+  assert.throws(() => service.read({ runId: id.runId, attemptId: id.attemptId, artifactId: artifact.id }, "session"), /available to the operator only/, name);
+  assert.match(service.read({ runId: id.runId, attemptId: id.attemptId, artifactId: artifact.id }, "operator").text, /Synthetic ok/, name + " stays readable by the operator");
+ });
+ // An attempt whose stream holds no unverified record at all is read in full by a session.
+ const cleanInput = { runId: "run-aud", submissionId: "sub-aud", attemptId: "attempt-aud-clean" };
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES (?, ?, 'cr', 2, 'completed', 'fp', 1, 1, ?, 'coderabbit')`).run(cleanInput.attemptId, cleanInput.submissionId, JSON.stringify({ review: { unverified: 0 } }));
+ const cleanCapture = service.beginCapture({ ...cleanInput, semanticBytes: 4 * 1024 * 1024 });
+ cleanCapture.push("stdout", Buffer.from('{"type":"finding","comment":"Synthetic clean"}\n'));
+ const cleanStdout = cleanCapture.finalize(true).find(a => a.kind === "stdout")!;
+ assert.match(service.read({ runId: cleanInput.runId, attemptId: cleanInput.attemptId, artifactId: cleanStdout.id }, "session").text, /Synthetic clean/);
+});
+
+test("a session reads a clean CodeRabbit stdout only through the approved-field projection; the operator reads the raw stream", () => {
+ const db = openDb();
+ const service = new WorkflowCommandArtifactService(db, join(home, "bodies-projection"));
+ const input = { runId: "run-proj", submissionId: "sub-proj", attemptId: "attempt-proj" };
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES (?, ?, 'cr', 1, 'completed', 'fp', 1, 1, ?, 'coderabbit')`).run(input.attemptId, input.submissionId, JSON.stringify({ review: { unverified: 0 } }));
+ // Every line is a JSON record and none is unverified, so the stream passes the guard - and is still raw vendor output.
+ const lines = [
+  JSON.stringify({ type: "review_context", expectedDuration: "Synthetic duration prose" }),
+  JSON.stringify({ type: "future_event", account: { email: "Synthetic account data" } }),
+  JSON.stringify({ type: "finding", severity: "major", fileName: "a.ts", title: "Synthetic title", comment: "Synthetic verified comment", startLine: 1, endLine: 2,
+   extraVendorField: "Synthetic extra prose", suggestions: ["Synthetic suggestion prose"], nested: { note: "Synthetic nested prose" } }),
+  JSON.stringify({ type: "complete", status: "review_completed", outcome: "completed", findings: 1, message: "Synthetic vendor message", reviewedFiles: ["Synthetic/path.ts"],
+   gate: { threshold: "major", status: "blocked", blockingFindings: 1, hint: "Synthetic gate prose" } }),
+ ];
+ const capture = service.beginCapture({ ...input, semanticBytes: 4 * 1024 * 1024 });
+ capture.push("stdout", Buffer.from(lines.join("\n") + "\n"));
+ const stdout = capture.finalize(true).find(a => a.kind === "stdout")!;
+ const read = (audience: "operator" | "session", extra: { cursor?: string | null; limit?: number } = {}) =>
+  service.read({ runId: input.runId, attemptId: input.attemptId, artifactId: stdout.id, ...extra }, audience);
+
+ // The operator's retained copy is the whole raw stream. That is the long-standing diagnostic viewer and the operator
+ // chose to keep it: the rule against surfacing stderr, account data and vendor prose binds what a session or a
+ // Persona reads, which is what the rest of this test asserts.
+ const operator = read("operator").text;
+ for (const prose of ["Synthetic vendor message", "Synthetic extra prose", "Synthetic account data", "Synthetic gate prose"]) assert.match(operator, new RegExp(prose));
+ // A session reads only the approved fields: the verified comment stays, every piece of vendor prose goes.
+ const session = read("session");
+ assert.match(session.text, /Synthetic verified comment/);
+ assert.match(session.text, /Synthetic title/);
+ assert.doesNotMatch(session.text, /prose|Synthetic vendor message|Synthetic account data|Synthetic\/path|extraVendorField|future_event|review_context|nested|suggestion/i);
+ assert.equal(session.nextCursor, null);
+ assert.equal(session.artifact.retainedBytes, Buffer.byteLength(session.text), "the descriptor reports the projected size");
+ // Paged, the projection joins up to the same text, and the cursor cannot run past it.
+ let paged = ""; let cursor: string | null = null;
+ do { const page = read("session", { cursor, limit: 24 }); paged += page.text; cursor = page.nextCursor; } while (cursor);
+ assert.equal(paged, session.text);
+});
+
+test("a session's cut of the findings stream parses rows, fails closed, and leaves other findings whole", async () => {
+ const { codeRabbitVerifiedFindingsEnd } = await import("../src/server/workflows/coderabbit-session-output.ts");
+ const verified = JSON.stringify({ type: "finding", comment: "Synthetic verified" }) + "\n";
+ const bytes = (text: string) => Buffer.from(text);
+ // However an unverified row is spelled or ordered, the readable part ends before it.
+ const spellings: Array<[string, string]> = [
+  ["a different key order", JSON.stringify({ id: "x", comment: "Synthetic hidden", type: "unverified_finding", verified: false }) + "\n"],
+  ["pretty-printed", JSON.stringify({ type: "unverified_finding", comment: "Synthetic hidden" }, null, 2).replace(/\n/g, " ") + "\n"],
+  ["a JSON-escaped type", '{"type":"unverified_f\\u0069nding","comment":"Synthetic hidden"}\n'],
+  ["a row of an unknown shape", JSON.stringify({ type: "future_row", comment: "Synthetic hidden" }) + "\n"],
+  ["a line that is not JSON", "Synthetic hidden prose\n"],
+  ["a bare JSON value", '"Synthetic hidden"\n'],
+ ];
+ for (const [name, row] of spellings) {
+  assert.equal(codeRabbitVerifiedFindingsEnd(bytes(verified + row)), Buffer.byteLength(verified), name);
+  // Order is not trusted: a verified row AFTER a hidden one is not shown either.
+  assert.equal(codeRabbitVerifiedFindingsEnd(bytes(row + verified)), 0, name + " first");
+ }
+ assert.equal(codeRabbitVerifiedFindingsEnd(bytes(verified + verified)), Buffer.byteLength(verified) * 2, "verified rows only are returned whole");
+ assert.equal(codeRabbitVerifiedFindingsEnd(bytes("")), 0);
+
+ // Through the service: a CodeRabbit attempt is cut, Local Inspector's findings body (a JSON array) is not.
+ const db = openDb();
+ const service = new WorkflowCommandArtifactService(db, join(home, "bodies-cut"));
+ const attempt = (id: string, slot: string) => db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES (?, 'sub-cut', 'n', 1, 'completed', 'fp', 1, 1, '{}', ?)`).run(id, slot);
+ const publish = (attemptId: string, body: string) => {
+  const ids = { runId: "run-cut", submissionId: "sub-cut", attemptId };
+  service.beginCapture({ ...ids, semanticBytes: 4 * 1024 * 1024 }).finalize(true);
+  return service.publishFindings(ids, Buffer.from(body), true);
+ };
+ attempt("attempt-cut-cr", "coderabbit");
+ const crBody = verified + JSON.stringify({ id: "r", comment: "Synthetic hidden", type: "unverified_finding" }) + "\n";
+ const cr = publish("attempt-cut-cr", crBody);
+ const crSession = service.read({ runId: "run-cut", attemptId: "attempt-cut-cr", artifactId: cr.id }, "session").text;
+ assert.equal(crSession, verified);
+ assert.match(service.read({ runId: "run-cut", attemptId: "attempt-cut-cr", artifactId: cr.id }, "operator").text, /Synthetic hidden/);
+ attempt("attempt-cut-insp", "inspector");
+ const inspectorBody = JSON.stringify([{ id: "f1", comment: "Synthetic inspector finding" }], null, 2);
+ const insp = publish("attempt-cut-insp", inspectorBody);
+ assert.equal(service.read({ runId: "run-cut", attemptId: "attempt-cut-insp", artifactId: insp.id }, "session").text, inspectorBody, "another slot's findings are read whole");
+});
+
+test("CodeRabbit's stderr is operator-only for a session; another slot's stderr is not", () => {
+ const db = openDb();
+ const service = new WorkflowCommandArtifactService(db, join(home, "bodies-stderr"));
+ const prepare = (id: string, slot: string) => {
+  db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+    VALUES (?, 'sub-err', 'n', 1, 'completed', 'fp', 1, 1, '{}', ?)`).run(id, slot);
+  const ids = { runId: "run-err", submissionId: "sub-err", attemptId: id };
+  const capture = service.beginCapture(ids);
+  capture.push("stderr", Buffer.from("Synthetic stderr prose\n"));
+  return { ids, stderr: capture.finalize(true).find(a => a.kind === "stderr")! };
+ };
+ const cr = prepare("attempt-err-cr", "coderabbit");
+ assert.throws(() => service.read({ runId: "run-err", attemptId: "attempt-err-cr", artifactId: cr.stderr.id }, "session"), /available to the operator only/);
+ assert.match(service.read({ runId: "run-err", attemptId: "attempt-err-cr", artifactId: cr.stderr.id }, "operator").text, /Synthetic stderr prose/);
+ const other = prepare("attempt-err-test", "test");
+ assert.match(service.read({ runId: "run-err", attemptId: "attempt-err-test", artifactId: other.stderr.id }, "session").text, /Synthetic stderr prose/);
 });

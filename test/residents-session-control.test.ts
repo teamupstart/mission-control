@@ -147,7 +147,6 @@ function harness(
       present: async () => true,
       accountProblem: async () => null,
       usageBlockedUntil: async () => null,
-      verifyResidentWorkspace: async () => true,
     },
     launchResponseWaitMs: options.waitMs ?? 5_000,
     authorizeLaunch: async (input) => {

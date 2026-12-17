@@ -56,6 +56,8 @@ export class FakePiSession implements PiSession {
    * empties them. A fake that dropped them on abort could not show a steer surviving an interrupt.
    */
   queuedSteers: string[] = [];
+  /** Holds the NEXT `abort()` from resolving until it settles, so a test can act mid-abort. */
+  abortGate: Promise<void> | null = null;
   /** Set to make the NEXT prompt fail its preflight, the way a missing credential does. */
   refusal: Error | null = null;
   /** Set to make the next `setModel` reject, as Pi does for an unauthorized provider. */
@@ -167,8 +169,14 @@ export class FakePiSession implements PiSession {
    */
   async abort(): Promise<void> {
     this.aborts += 1;
+    const wasRunning = this.streaming;
     this.streaming = false;
     this.idle = true;
+    // Pi emits `agent_settled` BEFORE `abort()` resolves, while it still holds its queued steers.
+    if (wasRunning) this.emit({ type: "agent_settled" });
+    const gate = this.abortGate;
+    this.abortGate = null;
+    await gate;
   }
 
   async setModel(model: PiModelRef): Promise<void> {

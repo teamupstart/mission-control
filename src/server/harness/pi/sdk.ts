@@ -166,6 +166,8 @@ class PiSdkSession implements SdkSessionHandle {
   private settled = 0;
   private turnActive = false;
   private aborting = false;
+  /** Pi settled while `interrupt()` was still aborting, so completing the turn is `interrupt()`'s. */
+  private settledDuringAbort = false;
   private activeUserMessageSeen = false;
   private activeTurnLifecycle: ((delivered: boolean) => void) | null = null;
   private readonly steeredQueue: Array<{
@@ -499,16 +501,24 @@ class PiSdkSession implements SdkSessionHandle {
     this.ui.suspend();
     this.aborting = true;
     try {
-      if (!this.session.idle) {
-        await this.session.abort();
+      // Held across the abort: a clear can replace `this.session` while it is awaited, and the
+      // replacement's steers are not this interrupt's to drop.
+      const aborted = this.session;
+      if (!aborted.idle) {
+        await aborted.abort();
         // Abort ends the run but Pi KEEPS its queued steers and follow-ups and drains them at
         // the start of the next run. Drop them, or a packet reported below as never delivered
         // would still land later with no attribution.
-        this.session.clearQueue();
+        aborted.clearQueue();
       }
       this.completeTurn(true);
     } finally {
       this.aborting = false;
+      // `abort()` threw after Pi had settled: no later event will complete the turn.
+      if (this.settledDuringAbort) {
+        this.settledDuringAbort = false;
+        this.completeTurn(true);
+      }
       this.ui.resume();
     }
   }
@@ -691,7 +701,11 @@ class PiSdkSession implements SdkSessionHandle {
         return;
       case "agent_settled":
         this.settled += 1;
-        this.completeTurn(this.aborting);
+        // Pi emits this BEFORE `abort()` resolves, while it still holds the queued steers. An
+        // interrupt completes the turn itself once it has cleared them, so the steers are not
+        // reported undelivered while Pi could still deliver them.
+        if (this.aborting) this.settledDuringAbort = true;
+        else this.completeTurn(false);
         return;
       case "thinking_level_changed":
         // Read back off the transcript by `piPassiveRead`, which is the one reader of a

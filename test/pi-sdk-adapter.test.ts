@@ -1262,3 +1262,29 @@ test("an interrupt drops the steers Pi keeps across an abort before it reports t
     await handle.stop();
   }
 });
+
+test("an interrupt clears the queue of the session it aborted, not a replacement a clear installed meanwhile", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const first = sdk.runtime.session;
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    const gate = deferred();
+    first.abortGate = gate.promise;
+    const interrupting = handle.interrupt();
+    await settle();
+
+    // The clear lands while the interrupt still awaits the first session's abort.
+    await handle.clearContext!();
+    const second = sdk.runtime.session;
+    assert.notEqual(second, first);
+    assert.equal(await handle.send({ text: "turn on the replacement" }), "started");
+    assert.equal(await handle.send({ text: "steer on the replacement" }), "steered");
+
+    gate.resolve();
+    await interrupting;
+    await settle();
+    assert.deepEqual(second.queuedSteers, ["steer on the replacement"]);
+  } finally {
+    await handle.stop();
+  }
+});

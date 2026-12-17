@@ -1,6 +1,6 @@
 # Phase 4: CLI nudge (FR-03 phase 4)
 
-Source: [plan.md](plan.md) sections 4.5 and 5; index: [phased-plan.md](phased-plan.md). Builder: Ife (D3). Target merge: 2026-12-23 (D5).
+Source: [plan.md](plan.md) sections 4.5 and 5; index: [phased-plan.md](phased-plan.md). Builder: Ife (D3). Target merge: 2026-12-23 if ready, otherwise Q1 (D17).
 
 ## 1. Outcome
 
@@ -81,4 +81,4 @@ The last phase. Default-on and retirement of the `repo-setup` flag are later pul
 ## 10. Cross-phase audit record
 
 - 2026-12-12, phasing: every `src/modv2/` change stays in this phase and with its builder (D3, D12); phases 1 and 2 add only daemon and shared code and test fakes.
-- 2026-12-13 to 12-15: Plan Validation rounds and D11 changed sections 4, 7 and 9 and step 6. `phased-plan.md` section 2 lists each round. The text above is current.
+- 2026-12-13 to 12-17: Plan Validation rounds, D11 and D17 changed sections 4, 7 and 9 and step 6. `phased-plan.md` section 2 lists each round. The text above is current.

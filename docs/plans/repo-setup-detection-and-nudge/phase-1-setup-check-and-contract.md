@@ -1,6 +1,6 @@
 # Phase 1: Setup check, state and contract (FR-03 phase 3a)
 
-Source: [plan.md](plan.md) sections 4.1, 4.2, 4.5, 4.8 and 5; index: [phased-plan.md](phased-plan.md). Builder: Jordan. Target merge: 2026-12-16.
+Source: [plan.md](plan.md) sections 4.1, 4.2, 4.5, 4.8 and 5; index: [phased-plan.md](phased-plan.md). Builder: Jordan. Target merge: about 2026-12-18 (D17).
 
 ## 1. Outcome
 
@@ -92,4 +92,4 @@ All exit criteria in plan section 6.1, plus: the contract commit is separate and
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13 to 12-15: Plan Validation rounds, Inspector round 1 on #2283, D9 and D11 changed sections 3, 4, 6, 7 and 9 and steps 2 to 6, 9 and 12. `phased-plan.md` section 2 lists each round. The text above is current.
+- 2026-12-13 to 12-17: Plan Validation rounds, Inspector round 1 on #2283, D9, D11 and D17 changed sections 3, 4, 6, 7 and 9 and steps 2 to 6, 9 and 12. `phased-plan.md` section 2 lists each round. The text above is current.

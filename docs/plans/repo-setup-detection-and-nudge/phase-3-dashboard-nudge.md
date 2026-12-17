@@ -1,6 +1,6 @@
 # Phase 3: Dashboard nudge (FR-03 phase 3b)
 
-Source: [plan.md](plan.md) sections 4.4 and 4.7; index: [phased-plan.md](phased-plan.md). Builder: Jordan. Target merge: 2026-12-22.
+Source: [plan.md](plan.md) sections 4.4 and 4.7; index: [phased-plan.md](phased-plan.md). Builder: Jordan. Target merge: about 2026-12-23 (D17).
 
 ## 1. Outcome
 
@@ -84,4 +84,4 @@ Phase 4 renders the same copy and receipts from the same shared functions. Nothi
 ## 10. Cross-phase audit record
 
 - 2026-12-12, phasing: the never list reads phase 1's `GET /api/repos/setup/never`, so this phase adds no route.
-- 2026-12-13 to 12-15: Plan Validation rounds, D9 and D11 changed section 4, steps 3 and 7, and sections 7 and 8. `phased-plan.md` section 2 lists each round. The text above is current.
+- 2026-12-13 to 12-17: Plan Validation rounds, D9, D11 and D17 changed section 4, steps 3 and 7, and sections 7 and 8. `phased-plan.md` section 2 lists each round. The text above is current.

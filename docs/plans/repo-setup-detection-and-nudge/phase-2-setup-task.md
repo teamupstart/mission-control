@@ -1,6 +1,6 @@
 # Phase 2: Setup task (FR-03 phase 2)
 
-Source: [plan.md](plan.md) section 4.3; index: [phased-plan.md](phased-plan.md). Builder: Jordan. Target merge: 2026-12-18.
+Source: [plan.md](plan.md) section 4.3; index: [phased-plan.md](phased-plan.md). Builder: Jordan. Target merge: about 2026-12-21 (D17).
 
 ## 1. Outcome
 
@@ -114,4 +114,4 @@ All exit criteria in plan section 6.2. Phases 3 and 4 rebase onto this merge bef
 
 ## 10. Cross-phase audit record
 
-- 2026-12-13 to 12-15: Plan Validation rounds, Inspector round 1 on #2283, D8 (review `6598bdda-1000-4849-bf92-de06fdae6d7a`), D9 and D11 changed sections 1, 2, 4, 6, 7 and 9 and steps 1 to 9. `phased-plan.md` section 2 lists each round. The text above is current.
+- 2026-12-13 to 12-17: Plan Validation rounds, Inspector round 1 on #2283, D8 (review `6598bdda-1000-4849-bf92-de06fdae6d7a`), D9, D11 and D17 changed sections 1, 2, 4, 6, 7 and 9 and steps 1 to 9. `phased-plan.md` section 2 lists each round. The text above is current.

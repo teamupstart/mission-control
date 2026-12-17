@@ -3,12 +3,12 @@
 | | |
 |---|---|
 | What this plan delivers | The design, the contract and the merge-aware phases for the three Mission Control pieces around the FR-03 setup skill: the setup task that runs the skill on a repository (phase 2), the deterministic setup check and the dashboard nudge (phase 3, split into 3a and 3b), and the Claude Code nudge in the v2 mod (phase 4). One pull request per phase, to `main`. |
-| Why now | FR-03 requires that a repository that has not run setup is detected and the user is nudged, in the Mission Control UI and in the CLI, to run a separate setup task (Jordan, 2026-12-10: detection and the nudge are in v1 scope). Deepak builds FR-03 phase 1, the skill, from 2026-12-11 and does not take phases 2 to 4. Q4 ends 2026-12-31, the holidays fall inside it, and Deepak is out 2026-12-18 to 2026-12-28. |
+| Why now | FR-03 requires that a repository that has not run setup is detected and the user is nudged, in the Mission Control UI and in the CLI, to run a separate setup task (Jordan, 2026-12-10: detection and the nudge are in v1 scope). Deepak built FR-03 phase 1, the skill (#2170), and does not take phases 2 to 4. Q4 ends 2026-12-31, the holidays fall inside it, and Deepak is out 2026-12-18 to 2026-12-28. |
 | Sources | Commonroom (Meta Harness): "FR-03 Setup skill" v4 (Deepak, 2026-12-11), sections 2 to 9 and Q5, Q6, Q8 to Q10; "FR-02 Task and context shaping" v15, sections 2b, 3.1, 3.6, 5 and 5a; the brief's FR-03 excerpts; the 2026-12-15 Meta-harness standup (Otter). Repository: #2170 (the skill), `docs/repository-memory.md`, `docs/task-shaping.md`, `docs/headless-mode.md`, `docs/plans/fr06-outcome-ledger/` (plan shape), `docs/plans/task-shaping/plan.md`, `docs/plans/modv2-launcher/plan.md`, and the code named in section 2. |
 | Base | `main` at `97de065a5` (v2 mod PR 9 of 9, [#2154](https://github.com/teamupstart/mission-control/pull/2154)), database schema 131. No setup check, setup task, nudge or `.agents/repo-facts.json` reader exists. |
 | Reused, not redesigned | Task creation, the `ship` kind, the home-session routes, the gatherer, the git helpers and the skill gate (section 2). |
 | Not done here | No code; the out-of-scope items are in section 9. |
-| Revision | 44, for the 2026-12-15 standup (D10 to D12). `phased-plan.md` section 2 lists earlier revisions. |
+| Revision | 45, for D13 to D19 (2026-12-17). `phased-plan.md` section 2 lists earlier revisions. |
 
 ## 1. The answer in brief
 
@@ -17,22 +17,22 @@
 - **The setup task is a `ship` task.** Its contract already says implement, verify and stop, and Mission Control owns commit, push and the draft pull request; a new kind would add cost and no guarantee (4.3). Before any model turn the daemon refuses a second setup task, or one while a previous run's pull request is open.
 - **Dashboard.** A note in the new-task form for each attached repository that needs setup, with 4.7's three choices; Start files a separate task and never changes the user's own (4.4).
 - **CLI.** A row above the Claude Code prompt, drawn by the v2 mod from an optional `repoSetup` registration block, posting the same three choices to `/dispatch/repo-setup`; section 5 is Ife's contract (D3).
-- **Four pull requests, all by about 2026-12-23 (D5).** 3a first; then 2, 3b and 4 in parallel, with 3b and 4 merging after 2; a forced cut drops from the end (D4). Q1 carries phase 5, the override's facts check (D10, D11) and other git hosts (D8).
+- **Four pull requests by about 2026-12-23 (D5, D17).** 3a first, about 12-18; then 2, 3b and 4 in parallel, with 3b and 4 merging after 2; phase 4 merges then only if ready, otherwise in Q1 (D4). Q1 carries phase 5, the override's facts check (D10, D11) and other git hosts (D8).
 
 ## 2. What exists today
 
 | Area | What is there | Where |
 |---|---|---|
 | The gatherer | `repository-files` reads only the paths its options name, from a task's worktree, at the `gather` stage of shaping. Nothing ships configured: the default shaping config is empty, and the `facts` path is whatever the operator types. It sits behind the `task-shaping` preview flag, off by default. Its facts file is one JSON object of strings or string lists, at most 64 names and 64 KiB (`parseFacts`, `ShapingFactsSchema`). | `src/server/shaping/builtin/repository-files.ts`, `src/shared/shaping.ts`, `docs/task-shaping.md` ("The built-in gatherer"), `src/shared/feature-flag-registry.ts` |
-| When shaping runs | Inside `Dispatcher.dispatch`, after the task exists and its worktrees are provisioned, as the one awaited call before turn one; a home session working in place never shapes. The task-shaping plan lists "a nudge or a task that hydrates missing repository facts" as a non-goal. | `src/server/dispatcher.ts`, `src/server/shaping/launch.ts`, `docs/plans/task-shaping/plan.md` |
-| Memory index | `hasRepoMemory()` tests for `.agents/memory/MEMORY.md` as a regular file inside the tree. | `src/server/memory.ts`, `src/shared/memory.ts`, `docs/repository-memory.md` |
+| When shaping runs | Inside `Dispatcher.dispatch`, after the task exists and its worktrees are provisioned, as the one awaited call before turn one; a home session working in place never shapes. | `src/server/dispatcher.ts`, `src/server/shaping/launch.ts`, `docs/plans/task-shaping/plan.md` |
+| Memory index | `hasRepoMemory()` tests for `.agents/memory/MEMORY.md` as a regular file inside the tree. | `src/server/memory.ts`, `docs/repository-memory.md` |
 | Standards version | Nothing stores one. FR-03 section 3 keeps the facts file flat with "no metadata keys"; phase 5 adds one key (D10). | Search of `src`; FR-02 3.6; FR-03 section 3 |
-| Git checkout test | `insideWorkTree()` answers `worktree`, `not-worktree` or `unknown`. `resolveRepoRoot` folds several failures into null and counts a bare repository. `mainRepoRoot` maps a linked worktree to its main checkout. | `src/server/repos.ts`, `src/server/util/git.ts` |
+| Git checkout test | `insideWorkTree()` answers `worktree`, `not-worktree` or `unknown`. `resolveRepoRoot` folds several failures into null. `mainRepoRoot` maps a linked worktree to its main checkout. | `src/server/repos.ts`, `src/server/util/git.ts` |
 | Default branch, locally | `sourceRef()` reads `refs/remotes/origin/HEAD`, then `origin/main`, `origin/master`, `main`, `master`, with no network. Dispatch asks the remote and fails closed. | `src/server/diff.ts`, `src/server/git/remote-default.ts` |
 | Repository list | No registry table and no "repository added" event. The list is a directory scan; saving the index emits only `repo_index_changed`. | `src/server/repos.ts`, `src/server/routes.ts` |
 | Per-repository state | Lists inside `app_config` blobs. The nearest precedent for "hidden until" is the `attention_snoozes` table (daemon clock, one row per item). | `src/server/db.ts`, `src/server/attention-snoozes.ts` |
 | Task kinds | `TASK_KINDS` is append-only. `ship` defaults to No-Mistakes Review, ending in the verified Pull Request action; its contract and repository ship skill are in 4.3. | `src/shared/types.ts`, `src/shared/task.ts`, `src/server/task-contract.ts`, `src/server/instructions/repo-task-skill.ts`, `src/server/dispatcher.ts` |
-| Draft and push | Draft is the machine-wide `alwaysDraftPr` (default off); no kind has a push guard (4.3). | `src/shared/protocol.ts`, `skills/pull-request/SKILL.md`, `src/server/dispatcher.ts` |
+| Draft and push | Draft is the machine-wide `alwaysDraftPr`; no kind has a push guard (4.3). | `src/shared/protocol.ts`, `skills/pull-request/SKILL.md`, `src/server/dispatcher.ts` |
 | Pieces 4.3 reuses | The pull request poller's `gh pr list --head <branch>` is keyed on one branch, so it cannot find a previous run's pull request elsewhere. Foreman decides an empty diff without a model call, and a workflow has an unchanged-repository proof. | `src/server/pr.ts`, `src/server/foreman/worker.ts`, `src/server/workflows/unchanged-repository.ts` |
 | Task creation | Every creator ends in `TaskManager.create`: the dashboard through `/api/tasks`, home dispatch through `fileTask` in `drafts.ts`. | `src/server/tasks.ts`, `src/server/routes.ts`, `src/server/home-dispatch/drafts.ts` |
 | Dispatch form notes | `StandingInstructionsNote` follows every attached repository with debounced, abortable reads; the machine-level environment notes above it say "Fix in Setup". | `src/web/components/DispatchModal.tsx`, `src/web/components/StandingInstructionsNote.tsx` |
@@ -324,10 +324,10 @@ One pull request per phase, to `main`, branched from `main`. Phases 2, 3b and 4 
 
 | Phase | Delivers | Size (non-test lines) | Builder | Target merge | Merges after |
 |---|---|---|---|---|---|
-| 3a. Setup check, state and contract | Flag; the check in the gatherer; the three tables; the view; the `/api/repos/setup` routes; the event; the `repoSetup` block; `POST /dispatch/repo-setup` for `later` and `never`; the shared contract; docs | 450 to 600 | Jordan | 2026-12-16 | The planning pull request |
-| 2. Setup task | `fileRepoSetupTask`, its preflight and the launch recheck; `start` on both routes; the intent; the skill gate; the Pull Request stage checks; docs | 400 to 550 | Jordan | 2026-12-18 | 3a |
-| 3b. Dashboard nudge | `RepoSetupNote` in the new-task form; the receipt; the Settings > Dispatch list; a Playwright spec | 350 to 500 | Jordan | 2026-12-22 | 2 |
-| 4. CLI nudge | The v2 mod row, its three buttons and receipts; engine and unit tests | 250 to 400 | Ife (D3, D12) | 2026-12-23 (D5) | 2 |
+| 3a. Setup check, state and contract | Flag; the check in the gatherer; the three tables; the view; the `/api/repos/setup` routes; the event; the `repoSetup` block; `POST /dispatch/repo-setup` for `later` and `never`; the shared contract; docs | 450 to 600 | Jordan | 2026-12-18 | The planning pull request |
+| 2. Setup task | `fileRepoSetupTask`, its preflight and the launch recheck; `start` on both routes; the intent; the skill gate; the Pull Request stage checks; docs | 400 to 550 | Jordan | 2026-12-21 | 3a |
+| 3b. Dashboard nudge | `RepoSetupNote` in the new-task form; the receipt; the Settings > Dispatch list; a Playwright spec | 350 to 500 | Jordan | 2026-12-23 | 2 |
+| 4. CLI nudge | The v2 mod row, its three buttons and receipts; engine and unit tests | 250 to 400 | Ife (D3, D12) | 2026-12-23 if ready, else Q1 (D17) | 2 |
 | 5. Facts verified-at key (Q1) | The setup skill writes the reserved key; task shaping drops it (6.5) | 30 to 60 | Deepak | Q1, before any facts expiry check | 3a |
 
 FR-03 phase 1, the skill, merged on 2026-12-11 as #2170 (`skills/setup/SKILL.md`, id `setup`).
@@ -349,7 +349,7 @@ Exit: every test in [phase-2-setup-task.md](phase-2-setup-task.md) section 7 pas
 
 Goal: the nudge in the new-task form, with its three choices and its receipt.
 
-Exit: every case and command in [phase-3-dashboard-nudge.md](phase-3-dashboard-nudge.md) section 7 passes, `npm run smoke` included (section 12), proving 4.4: the choices, the shared receipt rendering and dismissal rule, both forms after a refused launch, and the Settings list. Every Start the spec presses is on screen: `set-up` after a commit made once the note shows, `existing` from a form whose reread is held back. Phase 2's route tests own each refusal response.
+Exit: every case and command in [phase-3-dashboard-nudge.md](phase-3-dashboard-nudge.md) section 7 passes, `npm run smoke` included (section 12), proving 4.4: the choices, the shared receipt rendering and dismissal rule, both forms after a refused launch, and the Settings list. Every Start the spec presses is on screen: `set-up` after a commit made once the note shows, `existing` from a form whose reread is held back.
 
 ### 6.4 Phase 4: CLI nudge
 
@@ -359,9 +359,9 @@ Exit: the engine tests in section 5 pass; the bundle's allowed-call scan and `mc
 
 ### 6.5 Phase 5 (Q1): facts verified-at key
 
-Goal: a facts file that says when the user last confirmed it (D10), so the override can expire it. Owner: Deepak. Both changes are in this repository, so the dependency is across owners, not repositories: one pull request, no task scheduled yet, its phase file written when it is.
+Goal: a facts file that says when the user last confirmed it (D10), so the override can expire it. Owner: Deepak. Both changes are in this repository, so the dependency is across owners, not repositories: one pull request, with a task that points at this section and no phase file (D18).
 
-- **The skill.** `skills/setup/SKILL.md` step 6 writes one reserved key, `verified_at` (an ISO 8601 UTC time, recommended name), on every run the user confirms, even when no fact changed. Its "no keys of your own" rule, and FR-03 section 3's "no metadata keys", gain that one exception. An override skill inherits the rule.
+- **The skill.** `skills/setup/SKILL.md` step 6 writes one reserved key, `verified_at` (an ISO 8601 UTC time, D16), on every run the user confirms, even when no fact changed. Its "no keys of your own" rule, and FR-03 section 3's "no metadata keys", gain that one exception. An override skill inherits the rule.
 - **Task shaping.** `parseFacts` (`src/server/shaping/builtin/repository-files.ts`) drops the key before facts reach a shaper.
 
 What breaks without it: if the skill does not write the key, expiry has no time to read. A missing key counted as expired nudges every repository and a rerun cannot clear it; counted as fresh, facts never expire. So no facts expiry ships before phase 5. If shaping does not drop the key, the shaper gets a fact named `verified_at` that matches no node and uses one of the 64 names.
@@ -371,13 +371,13 @@ What breaks without it: if the skill does not write the key, expiry has no time 
 | Date | What |
 |---|---|
 | Fri 2026-12-11 | This plan filed for review |
-| Mon 12-14 to Wed 12-16 | 3a built and merged (Jordan) |
-| Wed 12-16 to Fri 12-18 | Phase 2 built and merged (Jordan) |
+| Thu 12-17 to Fri 12-18 | 3a built and merged (Jordan, D17) |
+| Fri 12-18 to Mon 12-21 | Phase 2 built and merged (Jordan) |
 | Fri 12-11 | FR-03 phase 1 (the skill) merged, #2170 (Deepak) |
-| Wed 12-16 to Tue 12-22 | 3b built from the 3a contract, merged after phase 2 (Jordan) |
-| Wed 12-16 to Wed 12-23 | Phase 4 built from the 3a contract, merged after phase 2 (Ife, D3) |
+| Fri 12-18 to Wed 12-23 | 3b built from the 3a contract, merged after phase 2 (Jordan) |
+| Fri 12-18 to Wed 12-23 | Phase 4 built from the 3a contract, merged after phase 2 if ready, otherwise Q1 (Ife, D17) |
 | Fri 12-18 to Mon 12-28 | Deepak out (section 11) |
-| Q1 | Carries: phase 5 (Deepak), the override's facts check (D10, D11) and other git hosts (D8) |
+| Q1 | Carries: phase 5 (Deepak), the override's facts check (D10, D11), other git hosts (D8), and phase 4 if not ready (D17) |
 
 ## 8. Dependencies and assumptions
 
@@ -429,7 +429,7 @@ Adopted on 2026-12-12 in review `c88741fd-72c6-4685-9d94-ad31dfd91a3b`. The alte
 | D2 | Once per session or every repository visit | Every repository visit until a choice is made (recommended). |
 | D3 | Who builds phase 4 | Ife, against the 3a contract (recommended). |
 | D4 | Phase order if time forces a cut | 3a, then 2, then 3b, then 4; cut from the end (recommended). |
-| D5 | What merges by about 2026-12-23 | All four phases. Not the recommended option: phase 4 must start when the 3a contract merges (target 2026-12-16) for this to hold. |
+| D5 | What merges by about 2026-12-23 | All four phases. Not the recommended option; re-dated by D17. |
 | D6 | "Facts older than the standards version" | Ship the three presence checks in v1, declare `facts-stale` in the contract, and settle a stamp with Deepak in Q1 (recommended). Superseded in part by D10 and D11. |
 | D7 | After approval | Create the phased implementation plan: `phased-plan.md` and four phase files beside this plan, one task per phase. |
 
@@ -443,11 +443,15 @@ Decided by Jordan on 2026-12-15 after the Meta-harness standup (review `5a17686b
 - **D11.** Generic checks only in v1: `AGENTS.md` and the memory index. The facts file and its expiry wait for the Upstart override.
 - **D12.** Ife builds phase 4, as D3; Jordan builds the dashboard nudge.
 
-Still open. These are the plan author's recommendations, not Jordan's decisions:
+Decided by Jordan on 2026-12-17 in review `4d317997-dc8b-4df7-a0f3-5a33753fb95a`:
 
-- **Validity period.** 90 days, which the override may shorten.
-- **A refresh pull request each period**, even when only the key changed: acceptable, as the only way a committed key moves; the previous-run stop keeps it to one per repository.
-- **Generic expiry in v1.** None: under D10 and D11 no generic file carries a time. Finding packages that lack an `AGENTS.md` is a Q1 item. The PM resident's read differs: generic expiry for new packages in v1.
+- **D13.** Facts stay valid for 45 days; the Upstart override may change the period.
+- **D14.** A rerun where only `verified_at` changed still opens a draft pull request.
+- **D15.** Nothing generic expires in v1; finding packages that lack an `AGENTS.md` is a Q1 item.
+- **D16.** The reserved key is `verified_at`.
+- **D17.** The dates shift (sections 6 and 7); phase 4 merges by 12-23 only if ready, otherwise in Q1 (D4).
+- **D18.** Phase 5's task is filed now and points at 6.5, with no phase file.
+- **D19.** Phase 2's task no longer says the skill may land later.
 
 ## 11. Risks
 
@@ -459,9 +463,9 @@ Still open. These are the plan author's recommendations, not Jordan's decisions:
 | An open pull request changes a setup file (`isRepoSetupPath`, 4.3 step 4) without being a setup run (a hand edit) | Setup refuses with that pull request's link, the intended stop, since both edit the same files; Once it merges or closes it no longer blocks, and Start follows 4.3's order (a merge that set the repository up answers `set-up`, an open setup task `existing`). Another `.agents/` path is not a setup file and, with no other signal, never stops setup. |
 | The default branch's cache is behind (no recent fetch) | The nudge may show for a repository set up upstream; the preflight reads the same ref, and the idempotent skill plus the empty-diff rule open no pull request. |
 | A setup task pushes to the default branch despite the rules | Caught by the Pull Request stage check, which parks the run; prevention is by construction and instruction (4.3). |
-| Deepak's absence 12-18 to 12-28 | Phases 2 to 4 build against assumptions A1 to A3; a defect in the skill waits for 12-29. |
-| Three phases in parallel from 2026-12-16 | Each owns different files (`phased-plan.md`, section 4); 3b and 4 rebase onto phase 2 before merging. |
-| Phase 4 cannot start on 2026-12-16 (Ife's holiday availability) | D5 needs it to; if it slips, D4 cuts phase 4 first, it carries to Q1, and the dashboard nudge stands alone. |
+| Deepak's absence 12-18 to 12-28 | A defect in the merged skill (#2170) waits for 12-29. |
+| Three phases in parallel from about 2026-12-18 | Each owns different files (`phased-plan.md`, section 4); 3b and 4 rebase onto phase 2 before merging. |
+| Phase 4 not ready by 2026-12-23 (Ife's holiday availability) | It carries to Q1 and the dashboard nudge stands alone (D17, D4). |
 
 ## 12. Verification
 

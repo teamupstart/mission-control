@@ -905,6 +905,7 @@ async function processPr(
     for (const [fingerprint, thread] of ourThreads(s, login)) {
       const pending = rows.get(fingerprint);
       if (!pending?.resolutionPending) continue;
+      if (thread.rootCommentUrl && pending.githubUrl && thread.rootCommentUrl !== pending.githubUrl) continue;
       const key = resolutionKey(thread.threadId);
       work.set(key, async () => {
         // A new reply may have superseded this intent after the snapshot was read.
@@ -1165,11 +1166,12 @@ async function answerFollowUp(
 
   // Stamp AFTER the send, never before: a failed post that had already recorded the
   // answer would leave someone's question permanently unanswered and invisible.
+  const samePosting = !(first.url && w.row.githubUrl && first.url !== w.row.githubUrl);
   const answered: InspectorComment = {
     ...w.row,
     replies: w.row.replies + 1,
     answeredCommentId: w.newest.databaseId,
-    resolutionPending: answer.resolved,
+    resolutionPending: samePosting ? answer.resolved : w.row.resolutionPending,
     updatedAt: now,
   };
   rows.set(w.row.fingerprint, answered);
@@ -1361,7 +1363,8 @@ async function reviewRound(
     if (recovering && !inspectorRecoveryConsent(pr)) return false;
     if (post) {
       const row = rows.get(r.fingerprint);
-      if (row) {
+      const samePosting = !row || !(r.rootCommentUrl && row.githubUrl && r.rootCommentUrl !== row.githubUrl);
+      if (row && samePosting) {
         const pending = { ...row, resolutionPending: true };
         rows.set(r.fingerprint, pending);
         upsertInspectorComment(pending);

@@ -60,7 +60,7 @@ import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/route
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
-import { VOICE_FLAG } from "@shared/voice.ts";
+import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -102,8 +102,9 @@ import { isStackPromptKind } from "@shared/stacking.ts";
 import { StackAwaitReplacementSchema, type ForemanConfig } from "@shared/protocol.ts";
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
-  registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
+  isOperatorDashboardRequest, registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
 } from "./session-control.ts";
+import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
 import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
@@ -674,7 +675,7 @@ import {
 } from "./foreman/pipeline-triage.ts";
 import { ingestConductorEvents, MAX_INGEST_BYTES } from "./pipelines/ingest.ts";
 import { shellCommand } from "./terminal/shell.ts";
-import { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView } from "./ui-config.ts";
+import { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView, voiceIndicatorVersion, voiceSurfacePlacementActive } from "./ui-config.ts";
 import { environmentCheckViews } from "./environment/index.ts";
 import type { EnvironmentChecksView } from "@shared/environment-checks.ts";
 import {
@@ -3693,6 +3694,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.reattach(c.req.param("id"), parsed.data.sessionId);
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });
+  // Findings CodeRabbit could not verify are the operator's alone. Only a request that is demonstrably the
+  // dashboard (same-origin, no machine token or agent credential) sees the whole record of a run; anything
+  // else - an agent with its token, or a bare local client that sends neither - gets the session's view
+  // of every run route. The MCP workflow routes apply the same redaction to what they proxy.
+  const agentRunView: MiddlewareHandler = async (c, next) => {
+    await next();
+    if (!isOperatorDashboardRequest(c)) c.res = await redactUnverifiedResponse(c.res);
+  };
+  app.use("/api/workflow-runs", agentRunView);
+  app.use("/api/workflow-runs/*", agentRunView);
   app.get("/api/workflow-runs", (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -3809,7 +3820,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       });
       if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
       try {
-        const page = manager.readCommandOutput(parsed.data);
+        // The MCP tool reads through this route on a session's behalf and marks it; the dashboard does not.
+        const page = manager.readCommandOutput(parsed.data, c.req.query("audience") === "session" || !isOperatorDashboardRequest(c) ? "session" : "operator");
         return page ? c.json(page) : c.json({ error: "Command output service unavailable" }, 503);
       } catch (error) {
         const known = error instanceof CommandArtifactReadError ? error : null;
@@ -10180,9 +10192,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, UiConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
     // `ui.voice` is behind its flag like the voice routes: with it off a write is refused, and
-    // nothing in the patch is saved.
-    if (parsed.data.voice !== undefined && !featureEnabled(VOICE_FLAG)) {
-      return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
+    // nothing in the patch is saved. `ui.voice.placements` follows the same rule for its preview flag.
+    if (parsed.data.voice !== undefined) {
+      const voiceDisabled = disabledFeatureResponse(c, VOICE_FLAG);
+      if (voiceDisabled) return voiceDisabled;
+    }
+    if (parsed.data.voice?.placements !== undefined) {
+      const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
+      if (placementDisabled) return placementDisabled;
     }
     // `ui.inbox.writtenDetail` shapes future agents' Report guidance, so only the operator can
     // write it, and only while `focused-inbox` is enabled.
@@ -10194,7 +10211,45 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return c.json({ error: "This feature is disabled.", feature: FOCUSED_INBOX_FLAG_ID }, 404);
       }
     }
-    setUiConfig(parsed.data);
+    let nextPatch = parsed.data;
+    if (parsed.data.voice !== undefined) {
+      const { expectedVersion: voiceExpectedVersion, ...voicePatch } = parsed.data.voice;
+      const currentVoice = getUiConfig().voice;
+      const currentVersion = voiceIndicatorVersion(currentVoice);
+      const versionMatches = voiceExpectedVersion !== undefined
+        && voiceExpectedVersion.source === currentVersion.source
+        && voiceExpectedVersion.revision === currentVersion.revision;
+      if (voiceExpectedVersion !== undefined && !versionMatches) {
+        return c.json(
+          {
+            error: "The voice selection changed before these preferences were saved.",
+            ...uiConfigView(),
+          },
+          409,
+        );
+      }
+      if (voicePatch.placements !== undefined) {
+        if (voiceExpectedVersion === undefined) {
+          return c.json(
+            {
+              error: "The voice selection changed before these placements were saved.",
+              ...uiConfigView(),
+            },
+            409,
+          );
+        }
+      } else if (voiceSurfacePlacementActive() && voicePatch.confirmation !== currentVoice.confirmation) {
+        return c.json(
+          {
+            error: "Use PUT /api/voice/confirmation with a current revision to change legacy placement while independent voice placements are active.",
+            ...uiConfigView(),
+          },
+          409,
+        );
+      }
+      nextPatch = { ...parsed.data, voice: voicePatch };
+    }
+    setUiConfig(nextPatch);
     if (parsed.data.operatorName !== undefined || parsed.data.inbox !== undefined || parsed.data.alerts !== undefined) {
       registry.emitSettingsConfigChanged("ui");
     }

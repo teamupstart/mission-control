@@ -647,7 +647,7 @@ test("the draft store accepts a writing pin alone or a candidate paired with its
   }
 
   await service.stage(session, { ...scope, candidate, digest: selected.writing.digest });
-  const staged = { ...pin, candidate, candidateCheckout };
+  const staged = { ...pin, candidate, candidateCheckout, stagedRevision: 1 };
   assert.deepEqual(h.store.readStagedPullRequestDraft(binding.id, scope.repoSlot), staged);
   const runId = await runToAction(h);
   assert.deepEqual(h.store.readRunPullRequestDraft(binding.id, runId), staged);

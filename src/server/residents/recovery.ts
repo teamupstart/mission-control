@@ -1,10 +1,10 @@
 import { managedEndDisposition, type Task } from "@shared/types.ts";
 import type { EndManagedEpisode } from "@shared/protocol.ts";
-import { residentRecoveryRequestId, type LaunchResident } from "@shared/residents.ts";
+import { isSystemResident, residentRecoveryRequestId, type LaunchResident } from "@shared/residents.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import { claimEpisodeInPlaceReopen, episodeForTask, managedDeparture, managedEpisode, type ManagedEpisode } from "../managed-episodes.ts";
-import { listOpenResidentRuns, residentRunIdentityByRequest, type StoredResidentRun } from "./store.ts";
+import { getResidentRun, listOpenResidentRuns, residentRunIdentityByRequest, type StoredResidentRun } from "./store.ts";
 import type { ResidentLaunchOutcome } from "./manager.ts";
 
 /**
@@ -45,6 +45,8 @@ export interface ResidentRecoveryDeps {
   complete(episodeId: string, expected: EndManagedEpisode): Promise<{ ok: true } | { ok: false; error: string }>;
   /** `ResidentManager.launch`. */
   launch(profileId: string, input: LaunchResident): Promise<ResidentLaunchOutcome>;
+  /** Replace a system resident run whose session could not be reopened in place (`CopilotSupervisor`). */
+  replaceSystemResident?: (profileId: string, runId: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   openRuns?: () => StoredResidentRun[];
   episodeForTask?: (task: Task) => ManagedEpisode | null;
   departureWaitMs?: number;
@@ -174,13 +176,32 @@ export class ResidentRecovery {
     if (!episode || episode.state !== "recoverable" || episode.receipt || episode.disposition) return;
     if (!this.deps.endedUnexpectedly(episode.sessionId) || this.deps.sessionActive(episode.sessionId)) return;
 
+    const systemResident = isSystemResident(run);
     const requestId = residentRecoveryRequestId(run.id);
     if (!residentRunIdentityByRequest(requestId)) {
       const recent = this.recentReopens(run.id);
       if (recent.length >= this.reopenLimit) {
-        // Reopened again and again, and gone again each time. Neither another reopen nor a
-        // relaunch would end that, so the operator gets the Session history card instead.
-        this.log(`resident run ${run.id} kept exiting after ${recent.length} reopens in ${Math.round(this.reopenWindowMs / 60_000)} minutes; left in Session history`);
+        if (systemResident) {
+          // A system resident has no Session history card: complete the flapping episode so
+          // its supervisor ends the run and applies its own retry/stop policy.
+          this.log(`system resident run ${run.id} kept exiting after ${recent.length} reopens in ${Math.round(this.reopenWindowMs / 60_000)} minutes; completing its episode for supervisor backoff`);
+          const result = await this.deps.complete(episode.id, {
+            expectedSessionId: episode.sessionId,
+            expectedTaskId: episode.taskId,
+            expectedDisposition: managedEndDisposition(episode),
+          });
+          if (!result.ok) {
+            this.log(`system resident run ${run.id}: could not complete its flapping episode: ${result.error}`);
+            if (!this.systemEpisodeResolved(run.id, episode.id)) {
+              this.retryLater(run.id, this.departureRetryMs);
+              return "waiting";
+            }
+          }
+        } else {
+          // Reopened again and again, and gone again each time. Neither another reopen nor a
+          // relaunch would end that, so the operator gets the Session history card instead.
+          this.log(`resident run ${run.id} kept exiting after ${recent.length} reopens in ${Math.round(this.reopenWindowMs / 60_000)} minutes; left in Session history`);
+        }
         this.settle(run.id, episode.sessionId);
         return;
       }
@@ -219,6 +240,33 @@ export class ResidentRecovery {
         this.settle(run.id, episode.sessionId);
         return;
       }
+      if (systemResident) {
+        if (this.deps.replaceSystemResident) {
+          const replaced = await this.deps.replaceSystemResident(run.profileId, run.id);
+          if (!replaced.ok) {
+            this.log(`system resident run ${run.id} could not be replaced: ${replaced.error}`);
+            if (!this.systemEpisodeResolved(run.id, latest.id)) {
+              this.retryLater(run.id, this.departureRetryMs);
+              return "waiting";
+            }
+          }
+        } else {
+          const result = await this.deps.complete(latest.id, {
+            expectedSessionId: latest.sessionId,
+            expectedTaskId: latest.taskId,
+            expectedDisposition: managedEndDisposition(latest),
+          });
+          if (!result.ok) {
+            this.log(`system resident run ${run.id}: the unrecoverable episode was not completed: ${result.error}`);
+            if (!this.systemEpisodeResolved(run.id, latest.id)) {
+              this.retryLater(run.id, this.departureRetryMs);
+              return "waiting";
+            }
+          }
+        }
+        this.settle(run.id, episode.sessionId);
+        return;
+      }
       const outcome = await this.deps.launch(run.profileId, residentReplacementRequest(task, run, requestId));
       if (!outcome.ok && !("result" in outcome)) {
         // Refused before a run was reserved, so there is nothing for the operator to see but the
@@ -240,6 +288,14 @@ export class ResidentRecovery {
       if (!result.ok) this.log(`resident run ${run.id}: the replaced episode was not completed: ${result.error}`);
     }
     this.settle(run.id, episode.sessionId);
+  }
+
+  /** Whether the old system-resident run or its managed episode was already retired by another step. */
+  private systemEpisodeResolved(runId: string, episodeId: string): boolean {
+    const stored = getResidentRun(runId);
+    if (stored && stored.run.endedAt !== null) return true;
+    const current = managedEpisode(episodeId);
+    return !current || current.state !== "recoverable" || !!current.receipt || !!current.disposition || !!current.refusal;
   }
 
   /** This run's unexpected end has been dealt with: forget its wait and its mark. */

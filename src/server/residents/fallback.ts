@@ -30,7 +30,6 @@ import type { PermissionMode, ServerEvent, Session, Task } from "@shared/types.t
 import { awaitsOperator } from "@shared/session.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import type { SdkSpec } from "../harness/types.ts";
 import { harnessFor } from "../harness/index.ts";
 import { harnessUsageBlockedUntil } from "../harness/usage-windows.ts";
 import type { DriverTurnDone, TurnDelivered } from "../registry.ts";
@@ -72,7 +71,6 @@ const RESIDENT_EXECUTABLE = {
  * the real probes; a test passes its own, so it never runs `claude auth status` on the machine.
  */
 export interface ResidentHarnessAvailability {
-  verifyResidentWorkspace?(agent: ResidentAgent, input: Parameters<NonNullable<SdkSpec["verifyResidentWorkspace"]>>[0]): Promise<boolean>;
   /** Setup's presence check: the harness's binary resolves. */
   present(agent: ResidentAgent): Promise<boolean>;
   /** The harness's account problem (Claude Code signed out), or null. See `SdkSpec.accountProblem`. */
@@ -85,7 +83,6 @@ export interface ResidentHarnessAvailability {
 }
 
 export const defaultResidentHarnessAvailability: ResidentHarnessAvailability = {
-  verifyResidentWorkspace: async (agent, input) => (await harnessFor(agent).sdk?.verifyResidentWorkspace?.(input)) === true,
   present: async (agent) => (await locateExecutable(RESIDENT_EXECUTABLE[agent])) !== null,
   accountProblem: async (agent) => (await harnessFor(agent).sdk?.accountProblem?.()) ?? null,
   usageBlockedUntil: async (agent, now, exhaustedAt) => harnessUsageBlockedUntil(agent, now, exhaustedAt),
@@ -106,15 +103,15 @@ export interface ResidentLaunchExecution {
   move?: ResidentMove;
 }
 
-/** Both SDKs must enforce the same workspace and review boundary. A harness's
- * auto-dispatch preference by itself promises neither a sandbox nor review. */
+/** Each harness runs under its own native sandbox and tool rules on failover,
+ * while keeping auto mode on dispatch and refusing moves from manually altered modes. */
 export function residentPermissionProblem(
   agent: ResidentAgent,
   mode: PermissionMode | null = dispatchPermissionMode(agent),
 ): string | null {
-  const supported = harnessFor(agent).permissionModes?.residentWorkspaceMode;
+  const supported = harnessFor(agent).permissionModes?.onDispatch;
   const label = AGENT_IDENTITY[agent].label;
-  if (!supported) return `${label} cannot enforce automatic review and a workspace command sandbox together. Choose a fallback with both capabilities.`;
+  if (!supported) return `${label} does not support an autonomous dispatch permission mode for automatic failover.`;
   if (mode !== supported || dispatchPermissionMode(agent) !== supported) {
     return `Cannot move with ${label} permission mode ${mode ?? "unknown"}. Enable auto mode on dispatch and restore ${supported} before moving.`;
   }
@@ -209,7 +206,6 @@ export interface ResidentFallbackLauncher {
   /** The launch's answer once it has settled. See `ResidentManager.settledLaunch`. */
   settledLaunch(runId: string): Promise<ResidentLaunchOutcome>;
   reportFallbackProblem: ResidentManager["reportFallbackProblem"];
-  refreshMovePermissions: ResidentManager["refreshMovePermissions"];
   movePermissionProblem: ResidentManager["movePermissionProblem"];
   moveAuthority: ResidentManager["moveAuthority"];
   moveGrant: ResidentManager["moveGrant"];
@@ -719,8 +715,7 @@ export class ResidentFallback {
       if (execution.move && plan.message !== undefined && plan.slot === "fallback" && run.executionSlot === "primary") {
         holdResidentMessage(run.id, { ...execution.move, message: plan.message });
       }
-      const refresh = !system && this.deps.residents.refreshMovePermissions(origin.id);
-      const permissions = (refresh ? await refresh : null) ?? this.deps.residents.movePermissionProblem(run, origin);
+      const permissions = this.deps.residents.movePermissionProblem(run, origin);
       if (permissions) return { ok: false, refused: permissions };
       const ineligible = plan.eligible(run);
       if (ineligible) return { ok: false, refused: ineligible };
@@ -805,14 +800,6 @@ export class ResidentFallback {
       plan.reportRefusal?.(replaced, REPLACEMENT_FAILED);
       return;
     }
-    // An operator decision during startup may have changed tool rules.
-    // Refresh before re-reading both identities, pending input and the grant.
-    const pending = residentMove(next.id);
-    let policyError: string | null | undefined;
-    if (!isSystemResident(run) && pending?.sourceId === run.id && !pending.settled && pending.targetSession) {
-      const checks = [pending.sessionId, pending.targetSession].map(id => this.deps.residents.refreshMovePermissions(id));
-      if (checks.some(Boolean)) policyError = (await Promise.all(checks)).find(Boolean);
-    }
     const source = getResidentRun(run.id)?.run;
     const target = getResidentRun(next.id)?.run;
     const move = residentMove(next.id);
@@ -861,7 +848,7 @@ export class ResidentFallback {
     if (!from || !to || !idle(from) || from.pendingReviews || from.openQuestions || from.sessionControlRequest || loadPendingReviews(from.id).length) return retry();
     // Startup can replay the reservation before the session view refreshes.
     if (listPendingTurns(move.conversation ?? from.id).length) return retry();
-    const problem = policyError ?? this.deps.residents.movePermissionProblem(source, from)
+    const problem = this.deps.residents.movePermissionProblem(source, from)
       ?? this.deps.residents.movePermissionProblem(target, to);
     if (problem) return abandon(problem);
     const join = this.deps.residents.moveGrant(source, target, from.id, to.id);

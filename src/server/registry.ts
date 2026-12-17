@@ -11,11 +11,11 @@ import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts"
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
-import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, VOICE_FORM_FILL_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
+import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
 import { voiceStateStore } from "./voice/state.ts";
-import { getUiConfig, onUiConfigChanged, storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
+import { getUiConfig, onUiConfigChanged, publicVoiceUi, storedVoiceUi, voiceIndicatorVersion, voiceSurfacePlacementActive } from "./ui-config.ts";
 import { computeInboxFigures, sessionsHoldingAsks, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
 import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
@@ -2013,6 +2013,7 @@ export class Registry extends EventEmitter {
     shapingSignIns?: ShapingSignInView[];
     voice?: VoiceState;
     voiceConfirmation?: import("@shared/voice.ts").VoiceConfirmationPlacement;
+    voicePlacements?: import("@shared/voice.ts").VoiceSurfacePlacements;
     voiceIndicators?: string[];
     voiceIndicatorVersion?: ReturnType<typeof voiceIndicatorVersion>;
     voiceCards?: VoiceCard[];
@@ -2066,11 +2067,16 @@ export class Registry extends EventEmitter {
       // Behind both flags, like the sign-in routes. The list never holds a token or a link.
       ...(shaperSignInEnabled() ? { shapingSignIns: shaperSignIns.view() } : {}),
       // Behind its flag, like the routes: computed now, so lapsed readings are already dropped.
-      ...(voiceUi ? {
-        voice: this.voiceStateForSnapshot(), voiceCards: this.voiceRouter?.activeCards() ?? [],
-        voiceAnswers: this.voiceRouter?.activeAnswers() ?? [],
-        voiceConfirmation: voiceUi.confirmation, voiceIndicators: voiceUi.indicators, voiceIndicatorVersion: voiceIndicatorVersion(voiceUi),
-      } : {}),
+      ...(voiceUi ? (() => {
+        const publicVoice = publicVoiceUi(voiceUi);
+        return {
+          voice: this.voiceStateForSnapshot(), voiceCards: this.voiceRouter?.activeCards() ?? [],
+          voiceAnswers: this.voiceRouter?.activeAnswers() ?? [],
+          voiceConfirmation: publicVoice.confirmation, voiceIndicators: publicVoice.indicators,
+          ...(publicVoice.placements ? { voicePlacements: publicVoice.placements } : {}),
+          voiceIndicatorVersion: voiceIndicatorVersion(voiceUi),
+        };
+      })() : {}),
       // Composed fresh for the same reason: the rail dots and gear must be right on the
       // first render, not blank until the next config write happens to change something.
       settingsStatus: settingsStatus(),
@@ -2175,9 +2181,16 @@ export class Registry extends EventEmitter {
     if (this.lastFeatureFlags && sameFeatureFlagsConfig(this.lastFeatureFlags, config)) return;
     const shapingWasOn = this.lastFeatureFlags ? resolveFeatureFlag("task-shaping", this.lastFeatureFlags) : null;
     const voiceWasOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_FLAG, this.lastFeatureFlags);
+    const placementsWereOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, this.lastFeatureFlags);
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
+    const placementsWereActive = Boolean(voiceWasOn && placementsWereOn);
+    const placementsAreActive = resolveFeatureFlag(VOICE_FLAG, config) && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, config);
+    if (!placementsWereActive && placementsAreActive) {
+      // Persist any migrated map or reconciled legacy fallback before exposing the newly active preview.
+      storedVoiceUi();
+    }
     this.emitEvent({ type: "feature_flags", config, ...whatsNewSnapshot(config) });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
@@ -2254,10 +2267,18 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "session_settings_access_changed" });
   }
 
-  emitVoiceIndicators(indicators: string[]): void {
+  emitVoiceIndicators(indicators: string[], writeId?: string): void {
     if (!featureEnabled(VOICE_FLAG)) return;
-    const selection = { confirmation: storedVoiceUi().confirmation, indicators };
-    this.emitEvent({ type: "voice_indicators", ...selection, voiceIndicatorVersion: voiceIndicatorVersion(selection) });
+    const selection = { ...storedVoiceUi(), indicators };
+    const publicSelection = publicVoiceUi(selection);
+    this.emitEvent({
+      type: "voice_indicators",
+      confirmation: publicSelection.confirmation,
+      indicators: publicSelection.indicators,
+      ...(publicSelection.placements ? { placements: publicSelection.placements } : {}),
+      voiceIndicatorVersion: voiceIndicatorVersion(selection),
+      ...(voiceSurfacePlacementActive() && writeId ? { writeId } : {}),
+    });
   }
 
   // Single-use reference only. Neither the Line nor reconnect snapshots consume draft events.

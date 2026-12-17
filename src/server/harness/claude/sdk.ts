@@ -3,11 +3,9 @@ import { LiveRunDraining } from "../../live-run.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 import { resolveTranscriptPath } from "./transcript.ts";
-import { ResidentWorkspaceError } from "../resident-workspace.ts";
 import { CompactionCompletion } from "../compaction.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { defaultWindowForModel } from "@shared/model.ts";
-import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type {
@@ -379,42 +377,6 @@ class ClaudeSdkSession implements SdkSessionHandle {
   private readonly out = new EventStream();
   private turns = new TurnStream();
   private query: ClaudeSdkQuery | null = null;
-  private workspaceCheck = 0;
-  private checkedWorkspace: ClaudeSdkQuery | null = null;
-  get residentWorkspaceApplied(): boolean {
-    return !this.stopped && !this.queryEnded && !!this.query && this.query === this.checkedWorkspace;
-  }
-
-  refreshResidentWorkspace?: () => Promise<void>;
-
-  async checkWorkspace(query: ClaudeSdkQuery, writeDirs: string[], options: ClaudeSdkQueryOptions): Promise<void> {
-    const check = ++this.workspaceCheck;
-    this.checkedWorkspace = null;
-    const report = Promise.allSettled([
-      Promise.resolve().then(() => query.getSettings?.()),
-      Promise.resolve().then(() => query.listPermissionRules?.()),
-    ]);
-    if (!(await settlesWithin(report, 5000))) {
-      throw new ResidentWorkspaceError("Claude Code timed out reporting its sandbox and tool permissions. Retry after Claude responds.");
-    }
-    const [settings, permissions] = await report;
-    const applied = settings.status === "fulfilled" ? settings.value : undefined;
-    const problems: string[] = [];
-    if (applied?.errors?.length) {
-      problems.push("Claude Code reported settings errors. Fix the invalid settings and relaunch.");
-    } else if (!applied?.effective) {
-      problems.push("Claude Code could not read the command sandbox. Check the Claude Code version and relaunch.");
-    } else if (!applied.effective.sandbox) {
-      problems.push("Claude Code reported no command sandbox. Require sandboxed commands with workspace-only writes and no direct network access.");
-    } else if (!residentSandboxMatches(applied.effective.sandbox, options.cwd, writeDirs)) {
-      problems.push("Claude Code could not confirm the applied command sandbox. Check write directories, network access and unsandboxed commands.");
-    }
-    const rules = workspaceRulesProblem(permissions.status === "fulfilled" ? permissions.value?.state : undefined, options);
-    if (rules) problems.push(rules);
-    if (problems.length) throw new ResidentWorkspaceError(problems.join(" "));
-    if (check !== this.workspaceCheck || this.query !== query) throw new ResidentWorkspaceError("Claude permissions changed during verification. Retry the move.");
-    this.checkedWorkspace = query;
-  }
   private latestQueryStart?: Promise<ClaudeSdkQuery | null>;
   private priorQueryClosure: Promise<void> | undefined = Promise.resolve();
   private queryPump: Promise<void> | null = null;
@@ -915,8 +877,6 @@ class ClaudeSdkSession implements SdkSessionHandle {
     if (row.label === ALLOW_ALWAYS_LABEL) {
       // The suggestions ARE what "don't ask again" means - the CLI's own rule set for this
       // exact tool call. Returning them is how the answer persists past this one prompt.
-      this.workspaceCheck++;
-      this.checkedWorkspace = null;
       return { behavior: "allow", updatedPermissions: [...held.suggestions] };
     }
     return { behavior: "allow" };
@@ -925,9 +885,6 @@ class ClaudeSdkSession implements SdkSessionHandle {
   setPermissionMode = async (mode: PermissionMode): Promise<void> => {
     const value = sdkPermissionMode(mode);
     if (!value) throw new Error(`Claude has no permission mode called "${mode}"`);
-    this.workspaceCheck++;
-    this.refreshResidentWorkspace = undefined;
-    this.checkedWorkspace = null;
     await this.requireQuery().setPermissionMode(value);
   };
 
@@ -2286,100 +2243,6 @@ async function refuseUnauthenticatedResident(
   if (problem) throw new Error(`${RESIDENT_SUBJECT} ${claudeAuthProblem(problem, "login-status")}`);
 }
 
-/** Only the exact Mission tool approvals and question redirect injected by
- * this launch are portable. An identical spelling from user settings is not. */
-function workspaceRulesProblem(
-  state: import("@anthropic-ai/claude-agent-sdk").SDKControlPermissionRulesState | undefined,
-  options: Pick<ClaudeSdkQueryOptions, "cwd" | "additionalDirectories" | "allowedTools" | "disallowedTools">,
-): string | null {
-  if (!state || state.withheld || state.errors?.length || !Array.isArray(state.rules) || !Array.isArray(state.workspaceDirectories)) {
-    return "Claude Code could not read tool permissions. Check for withheld or invalid settings and update Claude Code.";
-  }
-  const dirs = options.additionalDirectories ?? [];
-  const roots = new Set(state.workspaceDirectories.map(dir => dir?.path));
-  if (state.originalCwd !== options.cwd || dirs.some(dir => !roots.has(dir)) || [...roots].some(dir => dir !== options.cwd && !dirs.includes(dir))) {
-    return "Claude Code reported different workspace directories. Check the working directory and additional directories.";
-  }
-  // Consume each required rule once. A repeated approval cannot stand in
-  // for an omitted restriction, and an inactive rule proves nothing.
-  const allowances = new Set(options.allowedTools);
-  const denials = new Set(options.disallowedTools);
-  const custom = "Claude Code cannot transfer custom permission rules. Review user and project settings before relaunching.";
-  for (const entry of state.rules) {
-    if (entry?.source !== "cliArg") return custom;
-    if (entry.notInEffect) return "Claude Code tool permissions are inactive. Check managed policy before relaunching.";
-    const expected = entry.behavior === "allow" ? allowances : entry.behavior === "deny" ? denials : undefined;
-    if (!expected?.delete(entry.rule)) return "Claude Code tool permissions include duplicate or custom permission rules. Check the launch approvals and restrictions.";
-  }
-  if (denials.size) return "Claude Code tool permissions lack the AskUserQuestion denial. Update Claude Code and relaunch.";
-  if (allowances.size) return "Claude Code tool permissions lack required Mission Control approvals. Update Claude Code and relaunch.";
-  return null;
-}
-
-function residentSandbox(allowWrite: string[]): NonNullable<ClaudeSdkQueryOptions["sandbox"]> {
-  return {
-    enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
-    allowUnsandboxedCommands: false, excludedCommands: [],
-    network: { allowedDomains: [], strictAllowlist: true },
-    filesystem: { allowWrite },
-  };
-}
-
-// Claude includes cwd by default. Every additional write root must be explicit.
-function residentSandboxMatches(sandbox: unknown, cwd: string, dirs: string[]): boolean {
-  // A merged settings file can list the same roots in another order. Compare
-  // the exact multiset, then require every other setting to match verbatim.
-  const roots = (sandbox as { filesystem?: { allowWrite?: unknown } } | null)?.filesystem?.allowWrite;
-  if (!Array.isArray(roots) || !roots.every(root => typeof root === "string")) return false;
-  const sorted = [...roots].sort();
-  return (isDeepStrictEqual(sorted, [...dirs].sort()) || isDeepStrictEqual(sorted, [cwd, ...dirs].sort()))
-    && isDeepStrictEqual(sandbox, residentSandbox(roots));
-}
-
-/** Ask the configured CLI, even when signed out. Never inject the sandbox
- * being measured or give this process a turn, connector or session grant. */
-async function verifyNativeWorkspace(deps: ClaudeSdkDeps, input: Parameters<NonNullable<SdkSpec["verifyResidentWorkspace"]>>[0]): Promise<boolean> {
-  const prompt = new TurnStream();
-  const controller = new AbortController();
-  const dirs = [...input.extraDirs, input.residentStateDir];
-  const inspect = async () => {
-    const executable = await deps.executable();
-    if (controller.signal.aborted) return false;
-    const query = await deps.query({ prompt, options: {
-      cwd: input.cwd, pathToClaudeCodeExecutable: executable, abortController: controller,
-      env: { ...deps.env(input.cwd, undefined, input.namedEnvironment), RESIDENT_STATE_DIR: input.residentStateDir },
-      ...(input.model ? { model: input.model } : {}),
-      settingSources: ["user", "project", "local"], additionalDirectories: dirs,
-      permissionMode: "auto", tools: [], hooks: {}, strictMcpConfig: true, mcpServers: {},
-      settings: { disableClaudeAiConnectors: true, disableAllHooks: true },
-      canUseTool: async () => ({ behavior: "deny", message: "Policy inspection only" }),
-      persistSession: false, includePartialMessages: false,
-    } });
-    try {
-      if ((await query.setPermissionMode("auto"))?.mode !== "auto") return false;
-      const rules = (await query.listPermissionRules?.())?.state;
-      const settings = await query.getSettings?.();
-      if (settings?.errors?.length || workspaceRulesProblem(rules, { cwd: input.cwd, additionalDirectories: dirs })) return false;
-      return residentSandboxMatches(settings?.effective?.sandbox, input.cwd, dirs);
-    } finally {
-      prompt.close();
-      await query.return();
-    }
-  };
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([inspect(), new Promise<false>(resolve => {
-      timer = setTimeout(() => resolve(false), 5000);
-    })]);
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-    prompt.close();
-    controller.abort();
-  }
-}
-
 export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSpec {
   const settleMs = deps.residentMcpSettleMs ?? RESIDENT_MCP_SETTLE_MS;
   const preflightSettleMs = deps.contextPreflightSettleMs ?? CONTEXT_PREFLIGHT_SETTLE_MS;
@@ -2391,7 +2254,6 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
   return {
     clientMessageIds: true,
     answersRequests: CLAUDE_ANSWERS_REQUESTS,
-    verifyResidentWorkspace: input => verifyNativeWorkspace(deps, input),
     async accountProblem(): Promise<string | null> {
       if (!deps.authProblem) return null;
       let executable: string;
@@ -2427,9 +2289,6 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       const holdOpening = !!preflight && !!opts.prompt && !opts.deferResidentOpening;
       if (opts.prompt && !opts.deferResidentOpening && !holdOpening) session.seed(opts.prompt);
       const permissionMode = sdkPermissionMode(opts.permissionMode);
-      if (opts.residentWorkspace && permissionMode !== "auto") {
-        throw new Error("Resident handoff requires Claude automatic review. Restore auto mode before moving.");
-      }
       // The ask redirect leads and the operator's standing instructions follow, the order the
       // terminal launch joins them in (`systemPromptAppendArgs`).
       const systemPromptAppend = [askChannel.redirect, opts.standingInstructions]
@@ -2456,7 +2315,6 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // so an expired login is reported as itself and never as a server that did not appear.
       if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
       opts.assertCanStart?.();
-      const writeDirs = [...opts.extraDirs, ...(opts.residentStateDir ? [opts.residentStateDir] : [])];
       const options: ClaudeSdkQueryOptions = {
         cwd: opts.cwd,
         pathToClaudeCodeExecutable: executable,
@@ -2464,7 +2322,6 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         ...(opts.model ? { model: opts.model } : {}),
         ...(opts.effort ? { effort: opts.effort } : {}),
         ...(permissionMode ? { permissionMode } : {}),
-        ...(opts.residentWorkspace === true ? { sandbox: residentSandbox([opts.cwd, ...writeDirs]) } : {}),
         // The ask-channel redirect and the operator's repository standing instructions, as
         // a NON-DESTRUCTIVE append.
         //
@@ -2573,15 +2430,8 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       if (preflight) session.contextPlace = preflight.place;
       session.missionServer = opts.mcp?.serverName ?? null;
       session.standingInstructions = opts.standingInstructions ?? null;
-      if (opts.residentMcp || opts.residentWorkspace || preflight) {
+      if (opts.residentMcp || preflight) {
         session.configureStartCheck(async (query, observed) => {
-          const check = () => session.checkWorkspace(query, writeDirs, options);
-          if (opts.residentWorkspace) session.refreshResidentWorkspace = check;
-          if (opts.residentWorkspace === "observe") {
-            // A missing or slow settings report cannot block the primary.
-            // Only a verified query can later participate in a handoff.
-            void check().catch(() => {});
-          } else if (options.sandbox) await check();
           // Started with Mission Control's server alone, the run's own snapshot is not in its set.
           if (opts.residentMcp) await verifyResidentMcp(query, session.missionOnly ? { ...opts, residentMcp: undefined } : opts, settleMs, outcomeMs, observed);
           if (!preflight) return;

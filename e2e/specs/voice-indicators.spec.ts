@@ -504,7 +504,8 @@ test("a failed mute keeps the indicator listening until a peer retries, then the
   await enableVoice(daemon);
   const listener = await beListener(daemon);
   try {
-    const mute = page.getByRole("button", { name: "Voice: listening. Mute", exact: true });
+    const mute = page.locator("button.vi-status-line");
+    await expect(mute).toHaveAccessibleName("Voice: listening. Mute");
     await page.route("**/api/voice/mute", route => {
       expect(route.request().method()).toBe("POST");
       expect(route.request().postDataJSON()).toEqual({ muted: true });
@@ -517,11 +518,14 @@ test("a failed mute keeps the indicator listening until a peer retries, then the
     await expect(mute).toHaveText(/Listening/);
     const peer = await context.newPage();
     await peer.goto(daemon.baseURL);
-    await peer.getByRole("button", { name: "Voice: listening. Mute" }).click();
-    await expect(page.getByRole("button", { name: "Voice: muted. Unmute" })).toBeVisible();
+    const peerStatus = peer.locator("button.vi-status-line");
+    await expect(peerStatus).toHaveAccessibleName("Voice: listening. Mute");
+    await peerStatus.click();
+    await expect(mute).toHaveAccessibleName("Voice: muted. Unmute");
     await expect(error).toHaveCount(0);
-    await peer.getByRole("button", { name: "Voice: muted. Unmute" }).click();
-    await expect(mute).toBeVisible();
+    await expect(peerStatus).toHaveAccessibleName("Voice: muted. Unmute");
+    await peerStatus.click();
+    await expect(mute).toHaveAccessibleName("Voice: listening. Mute");
     await expect(error).toHaveCount(0);
   } finally {
     listener.stop();
@@ -535,6 +539,8 @@ for (const outcome of ["refusal", "timeout"] as const) {
     try {
       const peer = await context.newPage();
       await openVoiceTab(peer, "On screen", daemon.baseURL);
+      await peer.getByRole("checkbox", { name: "Edge light" }).uncheck();
+      await expect(page.locator("button.vi-edge")).toHaveCount(0);
       if (outcome === "refusal") await peer.getByRole("checkbox", { name: "Floating button" }).check();
       // Finish loading the peer's settings before starting the mute request's five-second deadline.
       const peerStatus = peer.getByRole("checkbox", { name: "Status line" });
@@ -587,20 +593,21 @@ test("two windows selecting different indicators preserve both choices in the da
   for (const window of [page, peer]) await openVoiceTab(window, "On screen");
   for (const window of [page, peer]) {
     await expect(window.getByRole("checkbox", { name: "Status line" })).toBeChecked();
+    await expect(window.getByRole("checkbox", { name: "Edge light" })).toBeChecked();
     await expect(window.getByRole("checkbox", { name: "Floating button" })).not.toBeChecked();
-    await expect(window.getByRole("checkbox", { name: "Edge light" })).not.toBeChecked();
+    await expect(window.getByRole("checkbox", { name: "Top-bar segment" })).not.toBeChecked();
   }
   await Promise.all([
-    page.getByRole("checkbox", { name: "Edge light" }).check(),
+    page.getByRole("checkbox", { name: "Top-bar segment" }).check(),
     peer.getByRole("checkbox", { name: "Floating button" }).check(),
   ]);
   await expect.poll(async () => {
     const { config } = await (await page.request.get(daemon.baseURL + "/api/ui/config")).json();
     return config.voice.indicators.sort();
-  }).toEqual(["edge", "floating", "status-line"]);
+  }).toEqual(["edge", "floating", "status-line", "topbar"]);
   await page.reload();
   await openVoiceTab(page, "On screen");
-  for (const name of ["Edge light", "Floating button", "Status line"]) {
+  for (const name of ["Edge light", "Floating button", "Status line", "Top-bar segment"]) {
     await expect(page.getByRole("checkbox", { name })).toBeChecked();
   }
   if (process.env.MC_E2E_EVIDENCE) {
@@ -630,22 +637,22 @@ test("startup reconciles a peer's indicator edit after a local save overtakes hy
     await page.goto(settings);
     await openVoiceTab(page, "On screen");
     await started.promise;
-    const edge = page.getByRole("checkbox", { name: "Edge light" });
+    const topbar = page.getByRole("checkbox", { name: "Top-bar segment" });
     const floating = peer.getByRole("checkbox", { name: "Floating button" });
-    await edge.check();
-    await expect(edge).toBeEnabled();
+    await topbar.check();
+    await expect(topbar).toBeEnabled();
     await floating.check();
     await expect(floating).toBeEnabled();
     release.resolve();
     await expect(page.getByRole("checkbox", { name: "Floating button" })).toBeChecked({ timeout: 8000 });
     await expect(page.locator("button.vi-floating")).toBeVisible();
-    await expect(edge).toBeChecked();
+    await expect(topbar).toBeChecked();
     expect(reads).toBeGreaterThanOrEqual(2);
     if (process.env.MC_E2E_EVIDENCE) {
       const root = artifactsDir("voice-window");
       mkdirSync(root, { recursive: true });
       await page.mouse.move(1, 1);
-      await edge.blur();
+      await topbar.blur();
       await expect(page.locator(".tooltip")).toHaveCount(0);
       await page.getByRole("group", { name: "In the window" }).screenshot({ path: join(mkdtempSync(join(root, "startup-peer-")), "choices.png") });
     }
@@ -661,36 +668,36 @@ test("an older peer event cannot undo an acknowledged indicator selection", asyn
   const peer = await context.newPage();
   await Promise.all([peer.goto(settings), page.goto(settings)]);
   for (const window of [page, peer]) await openVoiceTab(window, "On screen");
-  const edge = page.getByRole("checkbox", { name: "Edge light" });
+  const topbar = page.getByRole("checkbox", { name: "Top-bar segment" });
   const floating = page.getByRole("checkbox", { name: "Floating button" });
   const peerFloating = peer.getByRole("checkbox", { name: "Floating button" });
   await expect(page.locator("button.vi-status-line")).toBeVisible();
   await peerFloating.check();
   await expect(peerFloating).toBeEnabled();
-  await edge.check();
-  await expect(edge).toBeEnabled();
+  await topbar.check();
+  await expect(topbar).toBeEnabled();
   await expect(floating).toBeChecked();
-  await expect(page.locator("button.vi-edge")).toBeVisible();
+  await expect(page.locator("button.vi-topbar")).toBeVisible();
 
-  await expect.poll(release).toEqual(["status-line", "floating"]);
-  expect(await edge.isChecked()).toBe(true);
-  await expect(page.locator("button.vi-edge")).toBeVisible();
+  await expect.poll(release).toEqual(["status-line", "edge", "floating"]);
+  expect(await topbar.isChecked()).toBe(true);
+  await expect(page.locator("button.vi-topbar")).toBeVisible();
   if (process.env.MC_E2E_EVIDENCE) {
     const root = artifactsDir("voice-window");
     mkdirSync(root, { recursive: true });
-    await edge.blur();
+    await topbar.blur();
     await page.mouse.move(1, 200);
     await expect(page.locator(".tooltip")).toHaveCount(0);
     await page.screenshot({
       path: join(mkdtempSync(join(root, "ordered-indicators-")), "after-older-event.png"),
     });
   }
-  await expect.poll(release).toEqual(["status-line", "floating", "edge"]);
+  await expect.poll(release).toEqual(["status-line", "edge", "floating", "topbar"]);
   await peerFloating.uncheck();
-  await expect.poll(release).toEqual(["status-line", "edge"]);
+  await expect.poll(release).toEqual(["status-line", "edge", "topbar"]);
   await expect(floating).not.toBeChecked();
   await expect(page.locator("button.vi-floating")).toHaveCount(0);
-  await expect(edge).toBeChecked();
+  await expect(topbar).toBeChecked();
 });
 
 test("a delayed indicator acknowledgement keeps the newer two-window configuration visible", async ({ page, context, daemon }) => {
@@ -714,23 +721,23 @@ test("a delayed indicator acknowledgement keeps the newer two-window configurati
   });
   await page.goto(settings);
   await openVoiceTab(page, "On screen");
-  const edge = page.getByRole("checkbox", { name: "Edge light" });
+  const topbar = page.getByRole("checkbox", { name: "Top-bar segment" });
   const floating = page.getByRole("checkbox", { name: "Floating button" });
-  await edge.check();
-  expect(await saved.promise).toEqual(["status-line", "edge"]);
+  await topbar.check();
+  expect(await saved.promise).toEqual(["status-line", "edge", "topbar"]);
   await peer.getByRole("checkbox", { name: "Floating button" }).check();
   await expect(peer.getByRole("checkbox", { name: "Floating button" })).toBeEnabled();
   releaseRead.resolve();
   await expect(floating).toBeChecked();
   releaseSave.resolve();
-  await expect(edge).toBeEnabled();
-  await expect(edge).toBeChecked();
+  await expect(topbar).toBeEnabled();
+  await expect(topbar).toBeChecked();
   await expect(floating).toBeChecked();
   if (process.env.MC_E2E_EVIDENCE) {
     const root = artifactsDir("voice-window");
     mkdirSync(root, { recursive: true });
     await page.mouse.move(1, 1);
-    await edge.blur();
+    await topbar.blur();
     await expect(page.locator(".tooltip")).toHaveCount(0);
     await page.getByRole("group", { name: "In the window" }).screenshot({ path: join(mkdtempSync(join(root, "late-save-")), "settings.png") });
   }
@@ -744,8 +751,8 @@ test("a streamed and acknowledged indicator save unlocks every choice during a s
   ]);
   await openVoiceTab(page, "On screen");
   const group = page.getByRole("group", { name: "In the window" });
-  const edge = group.getByRole("checkbox", { name: "Edge light" });
-  await expect(edge).toBeEnabled();
+  const topbar = group.getByRole("checkbox", { name: "Top-bar segment" });
+  await expect(topbar).toBeEnabled();
   const acknowledge = Promise.withResolvers<void>();
   const finishRefresh = Promise.withResolvers<void>();
   const refreshStarted = Promise.withResolvers<void>();
@@ -761,16 +768,16 @@ test("a streamed and acknowledged indicator save unlocks every choice during a s
     await route.fulfill({ response });
   });
   try {
-    await edge.check();
-    await expect(page.locator("button.vi-edge")).toBeVisible();
-    await expect(edge).toBeDisabled();
+    await topbar.check();
+    await expect(page.locator("button.vi-topbar")).toBeVisible();
+    await expect(topbar).toBeDisabled();
     acknowledge.resolve();
     await refreshStarted.promise;
     await expect(group.getByRole("checkbox", { disabled: false })).toHaveCount(5, { timeout: 2000 });
     const floating = group.getByRole("checkbox", { name: "Floating button" });
     await floating.check();
     await expect(page.locator("button.vi-floating")).toBeVisible();
-    await expect(edge).toBeEnabled();
+    await expect(topbar).toBeEnabled();
     if (process.env.MC_E2E_EVIDENCE) {
       const root = artifactsDir("voice-window");
       mkdirSync(root, { recursive: true });
@@ -789,7 +796,7 @@ for (const failure of ["unavailable", "stalled"] as const) {
   test(`an acknowledged save recovers without a reload when the reconciliation read is ${failure}`, async ({ page, daemon }) => {
     await enableVoice(daemon);
     const endpoint = daemon.baseURL + "/api/voice/indicators";
-    const preference = (id: string) => page.request.put(endpoint, { data: { id, enabled: true } });
+    const preference = (id: string, enabled = true) => page.request.put(endpoint, { data: { id, enabled } });
     expect((await preference("floating")).ok()).toBe(true);
     const snapshotReady = Promise.withResolvers<void>();
     const releaseSnapshot = Promise.withResolvers<void>();
@@ -824,8 +831,8 @@ for (const failure of ["unavailable", "stalled"] as const) {
       await page.goto(daemon.baseURL + "/#/settings/voice");
       await snapshotReady.promise;
       await openVoiceTab(page, "On screen");
-      const edge = page.getByRole("checkbox", { name: "Edge light" });
-      await edge.check();
+      const topbar = page.getByRole("checkbox", { name: "Top-bar segment" });
+      await topbar.check();
       await saved.promise;
       releaseSnapshot.resolve();
       await expect(page.getByRole("checkbox", { name: "Floating button" })).toBeChecked();
@@ -833,11 +840,13 @@ for (const failure of ["unavailable", "stalled"] as const) {
       await firstReconciliation.promise;
       // Observe the retry before the next streamed edit can supersede the read.
       await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
-      expect((await preference("topbar")).ok()).toBe(true);
-      await expect(edge).toBeEnabled();
-      await expect(edge).toBeChecked();
-      await expect(page.locator("button.vi-edge")).toBeVisible();
-      await expect(page.getByRole("checkbox", { name: "Top-bar segment" })).toBeChecked();
+      expect((await preference("composer")).ok()).toBe(true);
+      await expect(topbar).toBeEnabled();
+      await expect(topbar).toBeChecked();
+      await expect(page.locator("button.vi-topbar")).toBeVisible();
+      await expect(page.getByRole("checkbox", { name: "Floating button" })).toBeChecked();
+      await expect(page.getByRole("checkbox", { name: "Edge light" })).toBeChecked();
+      await expect(page.getByRole("checkbox", { name: "Composer microphone" })).toBeChecked();
     } finally {
       releaseSnapshot.resolve();
       releaseSave.resolve();
@@ -965,21 +974,21 @@ test("a timed-out indicator write that commits after the first refresh reaches b
   const peer = await context.newPage();
   await Promise.all([page.waitForResponse("**/api/ui/config"), page.goto(url), peer.goto(url)]);
   for (const window of [page, peer]) await openVoiceTab(window, "On screen");
-  const edge = page.getByRole("checkbox", { name: "Edge light" });
-  const peerEdge = peer.getByRole("checkbox", { name: "Edge light" });
-  await expect(peerEdge).toBeVisible();
+  const floating = page.getByRole("checkbox", { name: "Floating button" });
+  const peerFloating = peer.getByRole("checkbox", { name: "Floating button" });
+  await expect(peerFloating).toBeVisible();
   const pending = page.waitForRequest("**/api/voice/indicators");
   await page.route("**/api/voice/indicators", () => { /* Forward after the reconciliation read. */ }, { times: 1 });
-  await edge.check();
+  await floating.check();
   const write = await pending;
   const firstRefresh = await page.waitForResponse("**/api/ui/config");
-  expect((await firstRefresh.json()).config.voice.indicators).not.toContain("edge");
-  await expect(edge).toBeEnabled();
-  await expect(edge).not.toBeChecked();
+  expect((await firstRefresh.json()).config.voice.indicators).not.toContain("floating");
+  await expect(floating).toBeEnabled();
+  await expect(floating).not.toBeChecked();
   expect((await page.request.fetch(write)).ok()).toBe(true);
   for (const window of [page, peer]) {
-    await expect(window.getByRole("checkbox", { name: "Edge light" })).toBeChecked({ timeout: 8000 });
-    await expect(window.locator("button.vi-edge")).toBeVisible();
+    await expect(window.getByRole("checkbox", { name: "Floating button" })).toBeChecked({ timeout: 8000 });
+    await expect(window.locator("button.vi-floating")).toBeVisible();
   }
   if (process.env.MC_E2E_EVIDENCE) {
     const root = artifactsDir("voice-window");
@@ -993,9 +1002,10 @@ for (const applied of [false, true]) {
     await enableVoice(daemon);
     await openVoiceTab(page, "On screen", daemon.baseURL);
     const settings = page.getByRole("group", { name: "In the window" });
-    const edge = settings.getByRole("checkbox", { name: "Edge light" });
+    const floating = settings.getByRole("checkbox", { name: "Floating button" });
     const alert = settings.getByRole("alert");
     await expect(settings.getByRole("checkbox", { name: "Status line" })).toBeChecked();
+    await expect(settings.getByRole("checkbox", { name: "Edge light" })).toBeChecked();
     const writing = Promise.withResolvers<void>();
     const releaseRead = Promise.withResolvers<void>();
     await page.route("**/api/voice/indicators", async route => {
@@ -1004,7 +1014,7 @@ for (const applied of [false, true]) {
       writing.resolve();
     }, { times: 1 });
     try {
-      await edge.check();
+      await floating.check();
       await writing.promise;
       await expect(settings.getByRole("checkbox", { disabled: true })).toHaveCount(5);
       await page.route("**/api/ui/config", async route => {
@@ -1017,20 +1027,20 @@ for (const applied of [false, true]) {
       releaseRead.resolve();
       const response = await refreshed;
       expect(response.ok()).toBe(true);
-      expect((await response.json()).config.voice.indicators.includes("edge")).toBe(applied);
-      await expect(edge).toBeChecked({ checked: applied });
-      await expect(page.locator("button.vi-edge")).toHaveCount(applied ? 1 : 0);
+      expect((await response.json()).config.voice.indicators.includes("floating")).toBe(applied);
+      await expect(floating).toBeChecked({ checked: applied });
+      await expect(page.locator("button.vi-floating")).toHaveCount(applied ? 1 : 0);
       if (applied && process.env.MC_E2E_EVIDENCE) {
         const root = artifactsDir("voice-window");
         mkdirSync(root, { recursive: true });
         await page.mouse.move(1, 1);
-        await edge.blur();
+        await floating.blur();
         await expect(page.locator(".tooltip")).toHaveCount(0);
         await settings.screenshot({ path: join(mkdtempSync(join(root, "save-timeout-")), "settings.png") });
       }
-      await edge.setChecked(!applied);
+      await floating.setChecked(!applied);
       await expect(alert).toHaveCount(0);
-      await expect(page.locator("button.vi-edge")).toHaveCount(applied ? 0 : 1);
+      await expect(page.locator("button.vi-floating")).toHaveCount(applied ? 0 : 1);
     } finally {
       releaseRead.resolve();
     }

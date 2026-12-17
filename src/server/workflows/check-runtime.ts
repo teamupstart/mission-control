@@ -1,5 +1,8 @@
 import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { CodeRabbitResultParser, CODERABBIT_RESULT_LIMITS } from "./coderabbit-result.ts";
+
+/** What a review that never exited normally (killed, timed out, supervisor failure) is handed to the parser as. */
+const NO_EXIT_CODE = -1;
 import { reviewChangedPaths, type ReviewChangedPaths } from "./review-comparison.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { WORKFLOW_COMMAND_INTERPRETERS, type WorkflowCommandArtifactDescriptor } from "@shared/workflow.ts";
@@ -389,7 +392,7 @@ export class CheckRuntime {
       let review: import("@shared/workflow.ts").CodeRabbitReviewSummary | undefined;
       try {
         artifacts = capture?.finalize(false) ?? [];
-        review = this.retainReview(attempt, request, parser, artifacts, false, 1);
+        review = this.retainReview(attempt, request, parser, artifacts, false, NO_EXIT_CODE);
       } catch (captureError) {
         throw new AggregateError([err, captureError], "Check supervision and artifact metadata failed");
       } finally {
@@ -438,7 +441,7 @@ export class CheckRuntime {
     // The command's own outcome rides along in the reason rather than being dropped, so the
     // operator can still see what the build said before the lease went wrong.
     const review = this.retainReview(attempt, request, parser, artifacts, cleanup.ok || proved,
-      outcome.result.kind === "exited" ? outcome.result.exitCode : 1);
+      outcome.result.kind === "exited" ? outcome.result.exitCode : NO_EXIT_CODE);
     if (!cleanup.ok && proved && outcome.result.kind === "exited") {
       // A proved run: the tree was this attempt's, at the pinned commit, with nothing left
       // running, so the verdict is about the commit it claims. Only the hand-back failed, and
@@ -519,6 +522,7 @@ export class CheckRuntime {
     return { comparison: request.coderabbit,
       status: lost || !complete ? "incomplete" : semantic.status === "skipped" ? "skipped" : "complete",
       counts: semantic.counts, titles: semantic.titles,
+      ...(semantic.unverified > 0 ? { unverified: semantic.unverified, unverifiedTitles: semantic.unverifiedTitles } : {}),
       ...(!lost && cleanupComplete && semantic.retryableConnection ? { retryableConnection: true as const } : {}),
       ...(semantic.retryAt ? { retryAt: semantic.retryAt } : {}),
       ...(semantic.expectedDuration ? { expectedDuration: semantic.expectedDuration } : {}),

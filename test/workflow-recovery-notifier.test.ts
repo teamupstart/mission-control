@@ -226,11 +226,16 @@ test("the note is queued before the stop is recorded, so a crash in between repe
   assert.equal(h.store.recoveryNoteRecorded("run-1", "round_limit", 17), true);
 });
 
-for (const kind of ["capture", "mapping"] as const) {
+for (const kind of ["capture", "mapping", "pr_draft"] as const) {
   test(`pending ${kind} repair owns the session until it stalls or exhausts its budget`, () => {
-    const pending = detail(kind === "capture" ? "image_evidence_capture" : "evidence_reconciliation_error", 3);
+    const phase = kind === "capture"
+      ? "image_evidence_capture"
+      : kind === "pr_draft"
+        ? "pull_request_draft_capture"
+        : "evidence_reconciliation_error";
+    const pending = detail(phase, 3);
     const preparationRecovery = { kind, submissionId: "s1", attempts: 0, limit: 2, state: "pending",
-      retryAt: kind === "capture" ? null : Date.now() + 30_000 };
+      retryAt: kind === "mapping" ? Date.now() + 30_000 : null };
     pending.run.gateState = { preparationRecovery };
     const h = harness({ state: pending });
     h.notifier.consider("run-1");
@@ -241,7 +246,7 @@ for (const kind of ["capture", "mapping"] as const) {
     h.notifier.consider("run-1");
     assert.deepEqual(h.withdrawn, ["old"]);
     assert.deepEqual(h.sent, []);
-    preparationRecovery.state = kind === "capture" ? "stalled" : "exhausted";
+    preparationRecovery.state = kind === "mapping" ? "exhausted" : "stalled";
     h.notifier.consider("run-1");
     assert.equal(h.sent.length, 1);
   });

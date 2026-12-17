@@ -547,10 +547,16 @@ legacy intent/evidence columns as a fallback trigger.
 ### Task completion contract
 
 `src/shared/task-completion.ts` owns the browser-safe completion policy, with an exhaustive
-`Record<TaskKind, TaskCompletionContract | null>` describing what "complete" means for a task kind's initial
-delivered turn: what must be done, and what post-completion work is explicitly deferred to a
-later owner. `ship` and `bugfix` share the implementation handoff; `document` uses the same
-publication deferrals with documentation-specific completion requirements. The delivered handoff appendix
+`Record<TaskKind, TaskCompletionContract | null>` describing what "complete" means for a task kind's
+initial implementation handoff: what must be done, and what post-completion work is explicitly deferred
+to a later owner. That handoff is a completion boundary that can span turns rather than a single-turn
+rule - for example, a `bugfix` task ends its first turn when `request_input` returns an async receipt
+and completes the handoff only after the operator chooses a path and the chosen fix is implemented and
+verified. `ship`, `bugfix`, and `document` share the publication deferrals, with kind-specific
+completion requirements (`bugfix` requires investigating the reported issue, presenting observed
+evidence, root cause or remaining uncertainty, and practical fix options with tradeoffs, asking via
+`request_input`, and waiting for the operator's answer before implementing and verifying the fix;
+`document` requires repository documentation and comparison checks). The delivered handoff appendix
 (`src/server/task-contract.ts`) and Foreman's verify prompt render from that one record, so the
 boundary an agent is told and the boundary it is judged against cannot drift apart.
 

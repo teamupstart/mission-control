@@ -18,7 +18,7 @@ import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { resolveCodeRabbitComparison } from "./coderabbit.ts";
-import { PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
+import { codeRabbitReviewIsClean, PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
 import { personaReviewInput, personaReviewInputDigest, personaContractViolation } from "./persona-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { operatorAnswersDigest } from "./operator-answers.ts";
@@ -458,8 +458,10 @@ function checkVerdict(
   );
   const quote = tail.text.trim() || "The command printed nothing before it failed.";
   const dropped = tail.droppedBytes + outcome.truncatedBytes;
+  // A CodeRabbit review's raw stream may hold findings that are the operator's, so the session is pointed at
+  // the findings stream (verified findings) and never at the raw stdout or stderr.
   const reader = outcome.artifacts
-    .filter((artifact) => artifact.availability === "retained")
+    .filter((artifact) => artifact.availability === "retained" && !(coderabbit && (artifact.kind === "stdout" || artifact.kind === "stderr")))
     .map((artifact) =>
       `read_workflow_command_output({ runId: ${JSON.stringify(runId)}, attemptId: `
       + `${JSON.stringify(attemptId)}, artifactId: ${JSON.stringify(artifact.id)} })`)
@@ -738,7 +740,8 @@ export class WorkflowEngine {
       || submission.refinementReason === "evidence_preflight"
       || submission.refinementReason === "evidence_recovery"
       || submission.refinementReason === "evidence_capture_repair"
-      || submission.refinementReason === "pull_request_draft_preflight";
+      || submission.refinementReason === "pull_request_draft_preflight"
+      || submission.refinementReason === "pull_request_draft_capture";
     let changed = true;
     let checkedPersonaDecisions = false;
     while (changed) {
@@ -2087,8 +2090,7 @@ export class WorkflowEngine {
       : undefined;
     const priorCleanReview = previousReview?.attempt.state === "completed"
       && previousReview.attempt.submissionId !== submission.id
-      && previousReview.review.status === "complete"
-      && Object.values(previousReview.review.counts).every(count => count === 0)
+      && codeRabbitReviewIsClean(previousReview.review)
       ? WorkflowCheckOutcomeSchema.safeParse(previousReview.attempt.output)
       : null;
     // On the fallback path the slot is only taken around the executor, after the attempt ref

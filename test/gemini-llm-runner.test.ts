@@ -357,9 +357,39 @@ test("a caller's system prompt goes to agy's append slot, not into the prompt", 
 
 test("a model and effort agy offers are set; a Gemini CLI model id runs on agy's default", async () => {
   clearRecording();
-  await runner.run("pick", { model: "gemini-4-hydrogen-low", effort: "medium", timeoutMs: 30_000 });
-  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-hydrogen-low"]);
+  await runner.run("pick", { model: "gemini-4-hydrogen", effort: "medium", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-hydrogen"]);
   assert.deepEqual(acpRequests("session/set_config_option").map((p) => [p.configId, p.value]), [["thought_level", "medium"]]);
+
+  clearRecording();
+  await runner.run("pick", { model: "gemini-4-hydrogen-low", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-hydrogen"]);
+  assert.deepEqual(acpRequests("session/set_config_option").map((p) => [p.configId, p.value]), [["thought_level", "low"]]);
+
+  // Switching from Carbon (no xhigh) to legacy `gemini-4-neon-xhigh` validates xhigh against the
+  // destination model, even when `session/set_model` does not emit a `config_option_update`.
+  clearRecording();
+  mkdirSync(RECORD_DIR, { recursive: true });
+  writeFileSync(join(RECORD_DIR, "fake-agy-state.json"), JSON.stringify({ openingModel: "gemini-4-carbon-medium", silentModelReset: true }));
+  try {
+    await runner.run("pick", { model: "gemini-4-neon-xhigh", timeoutMs: 30_000 });
+    assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-neon"]);
+    assert.deepEqual(acpRequests("session/set_config_option").map((p) => [p.configId, p.value]), [["thought_level", "xhigh"]]);
+  } finally {
+    rmSync(join(RECORD_DIR, "fake-agy-state.json"), { force: true });
+  }
+
+  // Switching from Neon (offers xhigh) to Carbon (no xhigh) leaves out the unsupported xhigh write,
+  // whether xhigh arrived as an explicit option or via a legacy suffixed model id.
+  clearRecording();
+  await runner.run("pick", { model: "gemini-4-carbon", effort: "xhigh", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-carbon"]);
+  assert.deepEqual(acpRequests("session/set_config_option"), []);
+
+  clearRecording();
+  await runner.run("pick", { model: "gemini-4-carbon-xhigh", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-carbon"]);
+  assert.deepEqual(acpRequests("session/set_config_option"), []);
 
   clearRecording();
   const text = await runner.run("pick", { model: "gemini-2.5-flash", effort: "max", timeoutMs: 30_000 });

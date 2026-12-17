@@ -57,7 +57,9 @@ export function redactUnverifiedForSession<T>(value: T): T {
 
 /** The same rule over a JSON response body. A body that is not JSON passes through untouched. */
 export async function redactUnverifiedResponse(response: Response): Promise<Response> {
-  if (!response.ok) return response;
+  // Only a JSON body can carry a recorded review. Everything else (an image, a download) is returned as it
+  // is: reading it as text would rewrite its bytes.
+  if (!response.ok || !/\bjson\b/i.test(response.headers.get("content-type") ?? "")) return response;
   const text = await response.text();
   const headers = { "content-type": response.headers.get("content-type") ?? "application/json" };
   try {

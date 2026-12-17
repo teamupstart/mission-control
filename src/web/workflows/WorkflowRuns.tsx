@@ -539,7 +539,9 @@ function CheckCard({
     <article className={`wf-run-card wf-run-check is-${outcome.status}`}>
       <header className="wf-run-card-head">
         {/* A pass that carries a warning is drawn amber: the green alone would say more than the review verified. */}
-        <span className={`workflow-chip workflow-${chip.warned ? "waiting" : chip.tone}`} title={chip.tooltip}>{chip.label}</span>
+        {chip.tooltip
+          ? <Tooltip label={chip.tooltip}><span className={`workflow-chip workflow-${chip.warned ? "waiting" : chip.tone}`}>{chip.label}</span></Tooltip>
+          : <span className={`workflow-chip workflow-${chip.warned ? "waiting" : chip.tone}`}>{chip.label}</span>}
         <strong>Command · {workflowCommandName(outcome.slot)}</strong>
       </header>
       <p className="wf-run-summary" role={outcome.warning && !outcome.review?.unverified ? "status" : undefined}>{outcome.note}</p>

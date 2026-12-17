@@ -74,3 +74,15 @@ test("only diagnostic fields are rewritten: a verified finding that mentions bot
   };
   assert.deepEqual(redactUnverifiedForSession(JSON.parse(JSON.stringify(detail))), detail);
 });
+
+test("a binary or non-JSON response is returned byte for byte", async () => {
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0xda, 0xfc, 0xcf]);
+  const image = await redactUnverifiedResponse(new Response(png, { status: 200, headers: { "content-type": "image/png" } }));
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png, "the bytes of an image are not rewritten");
+  assert.equal(image.headers.get("content-type"), "image/png");
+  const download = await redactUnverifiedResponse(new Response("a,b\n1,2", { status: 200, headers: { "content-type": "text/csv" } }));
+  assert.equal(await download.text(), "a,b\n1,2");
+  // A JSON body with a charset parameter is still redacted.
+  const json = await redactUnverifiedResponse(new Response(JSON.stringify({ review: { comparison: {}, counts: {}, diagnostic: "d", unverified: 2 } }), { status: 200, headers: { "content-type": "application/json; charset=UTF-8" } }));
+  assert.doesNotMatch(await json.text(), /unverified/);
+});

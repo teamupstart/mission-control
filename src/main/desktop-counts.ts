@@ -27,7 +27,7 @@ const UNAVAILABLE = "Session counts unavailable · Update daemon";
 /**
  * The view of one counts reading.
  *
- * With the daemon's Inbox figures (`counts.inbox`, sent while the `inbox-title-bar` preview is
+ * With the daemon's Inbox figures (`counts.inbox`, sent while the `inbox-title-bar` flag is
  * on), the title and the dock badge show the asks owed, in full - no `99+` cap, which is the
  * title-bar mark's rule and not this one - and are empty at 0. The tooltip reads
  * "6 to answer · 3 need you · 5 working", and begins "Inbox held" while the daemon could not read

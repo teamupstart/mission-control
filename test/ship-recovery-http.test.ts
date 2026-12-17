@@ -20,6 +20,7 @@ execFileSync("git", ["add", "README.md"], { cwd: repo });
 execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"], { cwd: repo });
 
 const {
+  closeDb,
   openDb,
   markWorkCycleActive,
   completeWorkCycle,
@@ -35,7 +36,10 @@ const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 
-after(() => rmSync(root, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(root, { recursive: true, force: true });
+});
 openDb();
 
 const registry = new Registry();
@@ -498,6 +502,41 @@ test("a blocked session's ship-recovery claim is refused at the route and at the
   assert.equal(getQueueRow(noteKey)?.promptedRecovery ?? null, null, "a refused claim spent an attempt");
 
   registry.clearBlocker(sessionId, "operator");
+  const accepted = await app.request(`/api/sessions/${sessionId}/queue/ship-recovery/claim`, {
+    method: "POST", headers, body: JSON.stringify(claim),
+  });
+  assert.equal(accepted.status, 200, await accepted.clone().text());
+});
+
+test("a plan form the operator snoozes after selection has the ship-recovery claim refused at the route and at the registry write", async () => {
+  const { sessionId, noteKey, taskId } = seed("-snoozed-plan");
+  const identity = {
+    taskId, logicalKey: noteKey, generation: 1, decisionGeneration: null, decisionOutcome: null,
+    reason: "idle_empty" as const, attempt: 1,
+  };
+  // The worker selected this recovery on an idle session with nothing outstanding; the claim is
+  // the one it would post. Then the agent's filed plan form is snoozed before delivery.
+  const claim = { ...identity, marker: shipRecoveryMarker(identity), payloadSummary: "Resume the bounded implementation task." };
+  const plan = reviews.create(sessionId, "plan-decisions", "Linter rollout plan", "# Linter rollout", [
+    { id: "q", question: "Which linter?", options: [{ id: "a", label: "biome" }, { id: "b", label: "eslint" }] },
+  ], { waitMode: "message" });
+  reviews.snooze(plan.id, 60 * 60_000, { mode: "hold" });
+  const held = registry.getSession(sessionId)!;
+  assert.equal(held.pendingReviews, 0, "a snoozed plan is not amber");
+  assert.equal(held.snoozedPlanForms, 1);
+
+  const refused = await app.request(`/api/sessions/${sessionId}/queue/ship-recovery/claim`, {
+    method: "POST", headers, body: JSON.stringify(claim),
+  });
+  assert.equal(refused.status, 409);
+  // The write boundary reads the live session, which closes the window in which the plan is
+  // snoozed while the route awaits the checkout diff.
+  assert.equal(registry.claimPromptedRecovery(sessionId, claim), null, "the registry claimed for a session holding a snoozed plan");
+  assert.equal(getQueueRow(noteKey)?.promptedRecovery ?? null, null, "a refused claim spent an attempt");
+
+  // Control: once the agent takes the plan back, the same claim goes through.
+  reviews.withdrawQuestion(sessionId, plan.id, "The scope changed.");
+  assert.equal(registry.getSession(sessionId)?.snoozedPlanForms, 0);
   const accepted = await app.request(`/api/sessions/${sessionId}/queue/ship-recovery/claim`, {
     method: "POST", headers, body: JSON.stringify(claim),
   });

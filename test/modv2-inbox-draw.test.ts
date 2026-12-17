@@ -129,3 +129,34 @@ test("Added by Mission Control sits on a neutral rail, its summary and rows are 
   assert.equal(markdown?.props.text, "# Bug fix\n\n- reproduce first");
   assert.ok(elements.some((el) => el.type === "Text" && el.props.dimColor === true && el.props.children === "Appended to turn one."));
 });
+
+test("A running glyph in a line is its own module where the surface runs one, and a still dot where it cannot", () => {
+  const running: InboxNode = {
+    kind: "card",
+    card: { key: "session:a", label: "a", heading: [span("● a", "strong")], lines: [[span("⠹", "running"), span(" design  "), span("⠹", "running"), span(" lint")]], attention: false, follow: { taskId: "a", title: "a" } },
+    press: null,
+  };
+  const texts = (ui: InboxElements): unknown[] => walk(drawInbox(ui, [running])).filter((el) => el.type === "Text").map((el) => el.props.children);
+  assert.ok(!texts(UI).includes("⠹"), "no braille placeholder is ever drawn as text");
+  assert.equal(texts(UI).filter((t) => t === "●").length, 2);
+  const turning = walk(drawInbox({ ...UI, Client: record("Client") }, [running]));
+  const clients = turning.filter((el) => el.type === "Client");
+  assert.equal(clients.length, 2, "each running glyph is its own module instance");
+  assert.equal(new Set(clients.map((el) => el.props.key)).size, 2, "with its own key, so each keeps its own frame clock");
+  assert.ok(clients.every((el) => el.props.module === "./working-glyph.js"));
+  assert.ok(!turning.some((el) => el.type === "Text" && el.props.children === "⠹"));
+});
+
+test("Text that merely contains the spinner character is drawn as given, never swapped or turned", () => {
+  const literal: InboxNode = {
+    kind: "card",
+    card: { key: "session:a", label: "a", heading: [span("● a", "strong")], lines: [[span("⠹", "meta"), span(" fix ⠹ in the title")]], attention: false, follow: { taskId: "a", title: "a" } },
+    press: null,
+  };
+  for (const ui of [UI, { ...UI, Client: record("Client") }]) {
+    const drawn = walk(drawInbox(ui, [literal]));
+    assert.ok(!drawn.some((el) => el.type === "Client"));
+    assert.ok(drawn.some((el) => el.props.children === " fix ⠹ in the title"));
+    assert.ok(drawn.some((el) => el.props.children === "⠹"), "a glyph-only span outside the running role is untouched");
+  }
+});

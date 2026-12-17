@@ -4,7 +4,7 @@ import type { Ref, RefObject } from "react";
 import { FleetPauseControl } from "./FleetPauseControl.tsx";
 import type { AwayConfig } from "@shared/protocol.ts";
 import type { AwayBufferSummary } from "@shared/away-buffer.ts";
-import type { FleetCost, KeepAwakeStatus } from "@shared/types.ts";
+import type { FleetCost, KeepAwakeStatus, Session } from "@shared/types.ts";
 import type { AlertSettings } from "../lib/alertSettings.ts";
 import { formatChord, useKeybindingHints, useKeybindings } from "../lib/keybindings.ts";
 import type { Tone } from "../lib/format.ts";
@@ -79,7 +79,7 @@ export interface TopbarProps {
    */
   inboxUnavailable?: boolean;
   /**
-   * The `inbox-title-bar` preview's Inbox mark. Present only while the flag is on: the mark is
+   * The `inbox-title-bar` flag's Inbox mark. Present only while the flag is on: the mark is
    * then the bar's last control, and the pulse drops its `to answer`, `snoozed`, `to read` and
    * `inbox unavailable` segments, whose figures and held state the mark carries. Absent, the bar
    * is exactly what it was.
@@ -100,7 +100,7 @@ export interface TopbarProps {
    */
   didNotStart?: number;
   onShowDidNotStart?: () => void;
-  /** The `inbox-launch-failures` preview: the figure opens the inbox on the newest failure. */
+  /** The `inbox-launch-failures` flag: the figure opens the inbox on the newest failure. */
   didNotStartOpensInbox?: boolean;
   /**
    * Running tasks with no agent session attached - nothing will finish them, so they wait on
@@ -110,6 +110,7 @@ export interface TopbarProps {
   onOpenLostTasks?: () => void;
   fleetActionError?: string | null;
   fleetCost: FleetCost | null;
+  selectedUsage?: Pick<Session, "agent" | "cost"> | null;
   costView: "usd" | "plan";
   onOpenCostSettings: () => void;
   scheduleAttentionCount: number;
@@ -266,6 +267,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
       {isTopbarItemShown(layout, "cost") && (
         <SpendChip
           fleet={props.fleetCost}
+          selectedUsage={props.selectedUsage}
           view={props.costView}
           onOpenCostSettings={props.onOpenCostSettings}
         />
@@ -567,7 +569,8 @@ function FleetPulse({
           n={attention}
           label="need you"
           tone="attention"
-          tip={needYouTip ?? `${attention} session${attention === 1 ? " is" : "s are"} waiting on you`}
+          onClick={onOpenInbox}
+          tip={needYouTip ?? `${attention} session${attention === 1 ? " is" : "s are"} waiting on you. Open the inbox`}
         />
       )}
       {working > 0 && (

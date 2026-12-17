@@ -135,6 +135,12 @@ test("each shipped harness declares its launch-time effort syntax", () => {
   ]);
 });
 
+test("driver-owned effort offers the model's choices even when the current level is unknown", () => {
+  assert.deepEqual(sessionEffortLevels("gemini", "gemini-4-neon", null), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(sessionEffortLevels("gemini", "gemini-4-carbon-medium", null), ["low", "medium", "high"]);
+  assert.deepEqual(sessionEffortLevels("codex", "gpt-5.6-sol", null), []);
+});
+
 test("the live effort picker follows the selected model, not the launch default", () => {
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-6-astra").includes("max"), true);
   assert.equal(capabilitiesFor("codex").effort?.levelsFor("gpt-6-sol").includes("max"), true);
@@ -369,8 +375,7 @@ test("when a level takes effect is declared by the harness, not inferred from it
     // `AgentSession.setThinkingLevel` writes the agent's state and Pi clamps it to the
     // model, but the request already in flight was built with the old level.
     pi: "next-turn",
-    // Gemini CLI Phase 1 declares no portable reasoning-effort spec.
-    gemini: "no-effort-spec",
+    gemini: "now",
   });
 });
 
@@ -443,7 +448,7 @@ test("a newer conflicting metadata read clears an optimistic effort", () => {
 // ---- skills ----
 
 test("a harness with no skills is never owed a reload, however healthy the session", async () => {
-  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 3, generationAt: 0 };
+  const cfg = { enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 3, generationAt: 0 };
   await withCapabilityNull("codex", "skills", () => {
     // Everything else about this session is perfect: a pane, hooks seen, idle, started
     // before the generation. The only reason it is excluded is the capability - which is
@@ -456,7 +461,7 @@ test("a harness with no skills is never owed a reload, however healthy the sessi
 });
 
 test("a harness with skills but NO reload command is owed nothing either", () => {
-  const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 3, generationAt: 0 };
+  const cfg = { enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false, skills: {}, generation: 3, generationAt: 0 };
   const owed = AGENT_TYPES.filter((a) => capabilitiesFor(a).skills && !capabilitiesFor(a).skills!.reloadCommand);
   assert.deepEqual(owed, ["codex", "gemini"], "Codex watches its directory; agy acp reads it when a session opens");
   for (const agent of owed) {

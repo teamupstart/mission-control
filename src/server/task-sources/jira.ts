@@ -1,11 +1,18 @@
 import type {
+  DeleteCloseActionInput,
+  DeleteCloseActionResult,
+  DeleteCloseCommentInput,
+  DeleteClosePreflightResult,
   JiraConfig,
   LinkedReadResult,
+  ProviderDeleteCloseInspection,
   SweepContext,
   SweepResult,
   TaskCandidate,
+  TaskSourceCloseTransition,
   TaskSourceImpl,
   TaskSourceRef,
+  WritebackContext,
   WritebackNotice,
   WritebackResult,
 } from "@shared/task-source.ts";
@@ -25,7 +32,17 @@ import { defaultEnvironmentDeps } from "../environment/index.ts";
 import { upstartclawCoreReady } from "../environment/upstartclaw.ts";
 import { hasBin, run } from "../util/exec.ts";
 import type { RunResult } from "../util/exec.ts";
-import { acliAnnotate, acliPreflight, acliResolve, readAcli } from "./jira-acli.ts";
+import {
+  acliAnnotate,
+  acliCloseDeleteItem,
+  acliCommentDeleteClose,
+  acliInspectDeleteClose,
+  acliPreflight,
+  acliPreflightDeleteClose,
+  acliResolve,
+  readAcli,
+} from "./jira-acli.ts";
+import { sanitizeProviderDiagnostic } from "./diagnostic.ts";
 import { repoRootGone } from "./repo-root.ts";
 
 // The second task source: a JQL filter as a backlog queue.
@@ -1680,6 +1697,143 @@ export function currentStatusFrom(body: unknown): string {
   return stringAt(recordFrom(recordFrom(recordFrom(body)?.fields)?.status), "name");
 }
 
+/** Jira's status category key (e.g. "new", "indeterminate", "done"), or "". */
+export function statusCategoryKeyFrom(body: unknown): string {
+  const status = recordFrom(recordFrom(recordFrom(body)?.fields)?.status);
+  return stringAt(recordFrom(status?.statusCategory), "key").toLowerCase();
+}
+
+/** Transitions from a Jira issue response, annotated with whether each target is a Done category. */
+export function deleteCloseTransitionsFrom(body: unknown): TaskSourceCloseTransition[] {
+  const rows = recordFrom(body)?.transitions;
+  if (!Array.isArray(rows)) return [];
+  const out: TaskSourceCloseTransition[] = [];
+  for (const row of rows) {
+    const t = recordFrom(row);
+    if (!t) continue;
+    const id =
+      typeof t.id === "string" ? t.id.trim() : typeof t.id === "number" ? String(t.id) : "";
+    if (!id) continue;
+    const toRec = recordFrom(t.to);
+    const doneCategory =
+      stringAt(recordFrom(toRec?.statusCategory), "key").toLowerCase() === "done";
+    out.push({
+      id,
+      name: stringAt(t, "name"),
+      to: stringAt(toRec, "name"),
+      ...(doneCategory ? { doneCategory: true } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * Match an operator-selected transition id or status name against Jira's live transitions list.
+ * Never guesses a universal transition; lists every available transition on mismatch.
+ */
+export function matchDeleteCloseTransition(
+  transitions: readonly TaskSourceCloseTransition[],
+  wantedId: string | null | undefined,
+  wantedStatus: string | null | undefined,
+  issue: { key: string; status: string },
+): { transition: TaskSourceCloseTransition } | { problem: string } {
+  const id = wantedId?.trim() ?? "";
+  const want = wantedStatus?.trim() ?? "";
+  if (id) {
+    // Explicit transition id never falls back to a name match: if that exact transition id
+    // disappeared from the live workflow or its destination changed, reject rather than moving
+    // to a different transition or status.
+    const byId = transitions.find((t) => t.id === id);
+    if (byId) {
+      const destination = byId.to || byId.name;
+      if (!want || destination.toLowerCase() === want.toLowerCase()) return { transition: byId };
+      return {
+        problem: `${issue.key} transition ${id} moves to "${destination}", not the selected "${want}" - select the transition for "${want}" and try again`,
+      };
+    }
+  } else if (want) {
+    const lower = want.toLowerCase();
+    // Match explicit target status against transition destinations (`to`, falling back to
+    // `name` only when Jira omitted `to`) so a transition named like a status cannot route
+    // the issue to an unintended destination.
+    const hit = transitions.find((t) => (t.to || t.name).toLowerCase() === lower);
+    if (hit) return { transition: hit };
+  }
+  const from = issue.status ? ` from "${issue.status}"` : "";
+  const offered = transitions
+    .map((t) =>
+      t.to && t.to.toLowerCase() !== t.name.toLowerCase() ? `${t.name} (to ${t.to})` : t.name,
+    )
+    .filter((name) => name.length > 0);
+  if (offered.length === 0) {
+    return {
+      problem:
+        `${issue.key} offers no available transitions${from} - ` +
+        "check the Jira workflow, and that this account is allowed to transition the issue",
+    };
+  }
+  if (!id && !want) {
+    return {
+      problem: `Choose a Jira transition for ${issue.key}${from} - available from here: ${offered.join(", ")}`,
+    };
+  }
+  const requested = id ? (want ? `${want} (transition ${id})` : `transition ${id}`) : want;
+  return {
+    problem:
+      `${issue.key} cannot move to "${requested}"${from} - available from here: ${offered.join(", ")}. ` +
+      "Select one of those transitions and try again",
+  };
+}
+
+/**
+ * True when an issue's live status already satisfies a source's `resolveTransition` setting.
+ * When live transitions are listed and `resolveTransition` matches a transition's name (such
+ * as a transition called "Review" leading to "Done"), compare against its destination status
+ * instead of its name. When transitions are unlisted (`null`), never guess.
+ */
+export function isAlreadyAtConfiguredJiraTarget(
+  status: string,
+  configuredTarget: string | null | undefined,
+  transitions: readonly TaskSourceCloseTransition[] | null,
+): boolean {
+  const target = configuredTarget?.trim() ?? "";
+  if (!status || !target || transitions === null) return false;
+  const lowerTarget = target.toLowerCase();
+  const byName = transitions.find((t) => t.name.toLowerCase() === lowerTarget);
+  if (byName) {
+    const dest = byName.to || byName.name;
+    return status.toLowerCase() === dest.toLowerCase();
+  }
+  return status.toLowerCase() === lowerTarget;
+}
+
+/** Blocks for an explicit operator-supplied closing reason comment on backlog deletion. */
+export function deleteCloseBlocks(reason: string, beforeClose = false): string[] {
+  const lead = beforeClose ? "Closing note from Mission Control." : "Closed from Mission Control.";
+  return [lead, `Reason: ${reason.trim()}`];
+}
+
+/** Jira Cloud ADF v1 comment body for an operator-supplied closing reason on backlog deletion. */
+export function deleteCloseCommentAdf(reason: string, beforeClose = false): unknown {
+  const toNodes = (raw: string): unknown[] => {
+    const parts = raw.split("\n");
+    const nodes: unknown[] = [];
+    for (const [i, part] of parts.entries()) {
+      if (i > 0) nodes.push({ type: "hardBreak" });
+      if (part) nodes.push({ type: "text", text: part });
+    }
+    return nodes;
+  };
+  return {
+    type: "doc",
+    version: 1,
+    content: deleteCloseBlocks(reason, beforeClose).map((block) => ({
+      type: "paragraph",
+      content: toNodes(block),
+    })),
+  };
+}
+
 /**
  * The transition that reaches the status this source names, or why none does.
  *
@@ -1914,18 +2068,51 @@ async function restIssueCall(
 
   const basic = Buffer.from(`${cred.email}:${cred.token}`, "utf8").toString("base64");
   const json = init.body === undefined ? null : JSON.stringify(init.body);
+  const expectedHost = siteHost(cfg.site).toLowerCase();
+  const maxRedirects = init.method === "GET" ? 3 : 0;
+  let currentUrl = `https://${siteHost(cfg.site)}${path}`;
   try {
-    const res = await fetch(`https://${siteHost(cfg.site)}${path}`, {
-      method: init.method,
-      headers: {
-        authorization: `Basic ${basic}`,
-        accept: "application/json",
-        ...(json === null ? {} : { "content-type": "application/json" }),
-      },
-      ...(json === null ? {} : { body: json }),
-      signal: AbortSignal.timeout(JIRA_TIMEOUT_MS),
-    });
-    return { ok: res.ok, status: res.status, body: await res.text().catch(() => "") };
+    for (let hop = 0; ; hop += 1) {
+      const res = await fetch(currentUrl, {
+        method: init.method,
+        redirect: "manual",
+        headers: {
+          authorization: `Basic ${basic}`,
+          accept: "application/json",
+          ...(json === null ? {} : { "content-type": "application/json" }),
+        },
+        ...(json === null ? {} : { body: json }),
+        signal: AbortSignal.timeout(JIRA_TIMEOUT_MS),
+      });
+      // Follow canonical same-origin HTTPS redirects for read-only GETs only, never
+      // forwarding credentials across origins and never following redirects on POST mutations.
+      if (
+        hop < maxRedirects &&
+        (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308)
+      ) {
+        const location = res.headers?.get?.("location")?.trim();
+        if (location) {
+          let nextUrl: URL | null = null;
+          try {
+            nextUrl = new URL(location, currentUrl);
+          } catch {
+            nextUrl = null;
+          }
+          if (
+            nextUrl &&
+            nextUrl.protocol === "https:" &&
+            !nextUrl.username &&
+            !nextUrl.password &&
+            nextUrl.host.toLowerCase() === expectedHost
+          ) {
+            await res.body?.cancel().catch(() => {});
+            currentUrl = nextUrl.href;
+            continue;
+          }
+        }
+      }
+      return { ok: res.ok, status: res.status, body: await res.text().catch(() => "") };
+    }
   } catch (err) {
     // The message and the cause code, never the request: a thrown fetch must not carry the
     // Authorization header into a panel or a log line. `restSearch`'s rule, and it matters
@@ -2156,6 +2343,413 @@ async function resolve(cfg: JiraConfig, notice: WritebackNotice, ctx: SweepConte
   return restResolve(cfg, rungs.rest, target.key, wanted);
 }
 
+// ---- interactive close-on-delete: one-time operator-authorized resolve + optional reason ----
+
+function jiraRefTarget(
+  cfg: JiraConfig,
+  ref: TaskSourceRef,
+): { key: string; host: string } | { problem: string; reasonCode: "read_only_method" | "config_invalid" } {
+  if (cfg.queryVia === "upstartclaw") {
+    return { problem: UPSTARTCLAW_READ_ONLY, reasonCode: "read_only_method" };
+  }
+  const site = siteProblem(cfg.site);
+  if (site) return { problem: site, reasonCode: "config_invalid" };
+  const key = ref.externalId.trim();
+  if (!ISSUE_KEY.test(key)) {
+    return {
+      problem: `"${clipTo(ref.externalId, 60)}" is not a Jira issue key, so there is nothing here to close`,
+      reasonCode: "config_invalid",
+    };
+  }
+  const configuredHost = siteHost(cfg.site);
+  if (!ref.url) {
+    return {
+      problem:
+        `The linked Jira item ${key} has no recorded site URL, so Mission Control cannot verify it belongs to ${configuredHost}. Refusing to inspect or modify it.`,
+      reasonCode: "config_invalid",
+    };
+  }
+  let linkedHost: string;
+  try {
+    linkedHost = new URL(ref.url).host;
+  } catch {
+    return {
+      problem:
+        `The linked Jira item ${key} has an invalid URL, so Mission Control cannot verify it belongs to ${configuredHost}. Refusing to inspect or modify it.`,
+      reasonCode: "config_invalid",
+    };
+  }
+  if (linkedHost.toLowerCase() !== configuredHost.toLowerCase()) {
+    return {
+      problem:
+        `${key} belongs to Jira site ${linkedHost}, which does not match this source's configured site (${configuredHost}). Refusing to inspect or modify an issue on another site.`,
+      reasonCode: "config_invalid",
+    };
+  }
+  return { key, host: configuredHost };
+}
+
+/**
+ * Interactive delete-close REST write failure classifier.
+ * Treats ambiguous gateway/timeout HTTP responses (408, 502, 503, 504) as unknown outcomes
+ * alongside dropped connections, because a proxy timeout after Jira persists a comment or
+ * transition cannot prove non-delivery and must not trigger an automatic duplicate retry.
+ */
+function deleteCloseRestFailure(res: RestAnswer, cfg: JiraConfig, label: string): WritebackResult {
+  const base = restWritebackFailure(res, cfg, label);
+  if (
+    !base.outcomeUnknown &&
+    (res.status === 408 || res.status === 502 || res.status === 503 || res.status === 504)
+  ) {
+    return {
+      error: `${base.error ?? `${label} (HTTP ${res.status})`}${UNKNOWN_OUTCOME}`,
+      outcomeUnknown: true,
+      detail: null,
+    };
+  }
+  return base;
+}
+
+function sanitizeResult<T extends WritebackResult>(result: T): T {
+  return {
+    ...result,
+    error: result.error === null ? null : sanitizeProviderDiagnostic(result.error),
+    detail: result.detail === null ? null : sanitizeProviderDiagnostic(result.detail),
+  };
+}
+
+async function inspectDeleteClose(
+  cfg: JiraConfig,
+  ref: TaskSourceRef,
+  ctx: WritebackContext,
+  opts?: { localOnly?: boolean },
+): Promise<ProviderDeleteCloseInspection> {
+  const target = jiraRefTarget(cfg, ref);
+  const fallbackDest = `Jira issue ${ref.externalId}`;
+  if ("problem" in target) {
+    return {
+      supported: false,
+      reasonCode: target.reasonCode,
+      unsupportedReason: sanitizeProviderDiagnostic(target.problem),
+      destinationLabel: fallbackDest,
+    };
+  }
+  const destinationLabel = `Jira issue ${target.key} (${target.host})`;
+  if (opts?.localOnly) {
+    if (cfg.queryVia !== "acli") {
+      const rungs = await writeRungs(cfg);
+      if (!rungs.rest) {
+        return {
+          supported: false,
+          reasonCode: "credentials_unavailable",
+          unsupportedReason: sanitizeProviderDiagnostic(
+            rungs.restProblem ? `${RESOLVE_NEEDS_READ} (${rungs.restProblem})` : RESOLVE_NEEDS_READ,
+          ),
+          destinationLabel,
+        };
+      }
+    }
+    return {
+      supported: true,
+      reasonCode: "ok",
+      unsupportedReason: null,
+      destinationLabel,
+      jira: {
+        site: target.host,
+        issueKey: target.key,
+        queryVia: cfg.queryVia === "acli" ? "acli" : "local",
+        currentStatus: null,
+        alreadyClosed: false,
+        transitions: null,
+        configuredTargetStatus: cfg.resolveTransition.trim() || null,
+        defaultTransitionId: null,
+        deferred: true,
+      },
+    };
+  }
+  if (cfg.queryVia === "acli") {
+    return acliInspectDeleteClose(cfg, ref, ctx);
+  }
+  const rungs = await writeRungs(cfg);
+  if (!rungs.rest) {
+    return {
+      supported: false,
+      reasonCode: "credentials_unavailable",
+      unsupportedReason: sanitizeProviderDiagnostic(
+        rungs.restProblem ? `${RESOLVE_NEEDS_READ} (${rungs.restProblem})` : RESOLVE_NEEDS_READ,
+      ),
+      destinationLabel,
+    };
+  }
+  const read = await restIssueCall(
+    cfg,
+    rungs.rest,
+    `/rest/api/3/issue/${target.key}?fields=status&expand=transitions`,
+    { method: "GET" },
+  );
+  if (!read.ok) {
+    const failed = restReadFailure(read, cfg, `${target.key} could not be read`);
+    return {
+      supported: false,
+      reasonCode: read.status === 401 || read.status === 403 ? "credentials_unavailable" : "upstream_error",
+      unsupportedReason: sanitizeProviderDiagnostic(failed.error ?? `${target.key} could not be read`),
+      destinationLabel,
+    };
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(read.body);
+  } catch {
+    return {
+      supported: false,
+      reasonCode: "upstream_error",
+      unsupportedReason: `Jira's answer for ${target.key} was not JSON, so its transitions could not be read`,
+      destinationLabel,
+    };
+  }
+  const currentStatus = currentStatusFrom(body);
+  if (!currentStatus) {
+    return {
+      supported: false,
+      reasonCode: "upstream_error",
+      unsupportedReason: `Jira did not report a current status for ${target.key}, so its transitions could not be read`,
+      destinationLabel,
+    };
+  }
+  const statusCategory = statusCategoryKeyFrom(body);
+  const transitions = deleteCloseTransitionsFrom(body);
+  const configuredTargetStatus = cfg.resolveTransition.trim() || null;
+  const matchedConfigured = configuredTargetStatus
+    ? transitions.find((t) => t.name.toLowerCase() === configuredTargetStatus.toLowerCase()) ??
+      transitions.find((t) => t.to.toLowerCase() === configuredTargetStatus.toLowerCase()) ??
+      null
+    : null;
+  const alreadyClosed =
+    statusCategory === "done" ||
+    isAlreadyAtConfiguredJiraTarget(currentStatus, configuredTargetStatus, transitions);
+  return {
+    supported: true,
+    reasonCode: "ok",
+    unsupportedReason: null,
+    destinationLabel,
+    jira: {
+      site: target.host,
+      issueKey: target.key,
+      queryVia: "local",
+      currentStatus: currentStatus || null,
+      alreadyClosed,
+      transitions,
+      configuredTargetStatus,
+      defaultTransitionId: alreadyClosed ? null : (matchedConfigured?.id ?? null),
+    },
+  };
+}
+
+async function preflightDeleteClose(
+  cfg: JiraConfig,
+  input: DeleteCloseActionInput,
+  ctx: WritebackContext,
+): Promise<DeleteClosePreflightResult> {
+  const target = jiraRefTarget(cfg, input.ref);
+  if ("problem" in target) {
+    return {
+      ok: false,
+      error: sanitizeProviderDiagnostic(target.problem),
+      ...(target.reasonCode === "read_only_method" ? { unsupported: true } : { readFailed: true }),
+    };
+  }
+  if (cfg.queryVia === "acli") return acliPreflightDeleteClose(cfg, input, ctx);
+  const rungs = await writeRungs(cfg);
+  if (!rungs.rest) {
+    return {
+      ok: false,
+      error: sanitizeProviderDiagnostic(
+        rungs.restProblem ? `${RESOLVE_NEEDS_READ} (${rungs.restProblem})` : RESOLVE_NEEDS_READ,
+      ),
+      readFailed: true,
+    };
+  }
+  const read = await restIssueCall(
+    cfg,
+    rungs.rest,
+    `/rest/api/3/issue/${target.key}?fields=status&expand=transitions`,
+    { method: "GET" },
+  );
+  if (!read.ok) {
+    return {
+      ok: false,
+      error: sanitizeProviderDiagnostic(
+        restReadFailure(read, cfg, `${target.key} could not be read`).error ?? `${target.key} could not be read`,
+      ),
+      readFailed: true,
+    };
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(read.body);
+  } catch {
+    return {
+      ok: false,
+      error: `Jira's answer for ${target.key} was not JSON, so its transitions could not be read`,
+      readFailed: true,
+    };
+  }
+  const status = currentStatusFrom(body);
+  if (!status) {
+    return {
+      ok: false,
+      error: `Jira did not report a current status for ${target.key}, so its state could not be verified`,
+      readFailed: true,
+    };
+  }
+  const statusCategory = statusCategoryKeyFrom(body);
+  const transitions = deleteCloseTransitionsFrom(body);
+  const configuredTarget = cfg.resolveTransition.trim();
+  const alreadyAtConfiguredTarget = isAlreadyAtConfiguredJiraTarget(status, configuredTarget, transitions);
+  const alreadyAtClosedStatus = statusCategory === "done" || alreadyAtConfiguredTarget;
+  const wantedStatus = input.jiraTargetStatus?.trim() || "";
+  if (input.confirmAlreadyClosed && alreadyAtClosedStatus && !input.jiraTransitionId) {
+    return {
+      ok: true,
+      alreadyClosed: true,
+      detail: `already "${status}"`,
+      resolvedTargetName: status,
+      resolvedTransitionId: null,
+    };
+  }
+  if (wantedStatus && !input.jiraTransitionId?.trim() && status.toLowerCase() === wantedStatus.toLowerCase()) {
+    return {
+      ok: true,
+      alreadyClosed: true,
+      detail: `already "${status}"`,
+      resolvedTargetName: status,
+      resolvedTransitionId: null,
+    };
+  }
+  if (alreadyAtClosedStatus) {
+    return {
+      ok: false,
+      error: `${target.key} is already in "${status}" upstream - re-check the issue to confirm keeping its current status without changing it`,
+    };
+  }
+  const matched = matchDeleteCloseTransition(transitions, input.jiraTransitionId, wantedStatus, {
+    key: target.key,
+    status,
+  });
+  if ("problem" in matched) {
+    return { ok: false, error: sanitizeProviderDiagnostic(matched.problem) };
+  }
+  const dest = matched.transition.to || matched.transition.name;
+  if (status && dest && status.toLowerCase() === dest.toLowerCase()) {
+    return {
+      ok: true,
+      alreadyClosed: true,
+      detail: `already "${status}"`,
+      resolvedTargetName: status,
+      resolvedTransitionId: matched.transition.id,
+    };
+  }
+  return {
+    ok: true,
+    alreadyClosed: false,
+    resolvedTargetName: dest,
+    resolvedTransitionId: matched.transition.id,
+  };
+}
+
+async function commentDeleteClose(
+  cfg: JiraConfig,
+  input: DeleteCloseCommentInput,
+  ctx: WritebackContext,
+): Promise<WritebackResult> {
+  const target = jiraRefTarget(cfg, input.ref);
+  if ("problem" in target) return sanitizeResult(writebackRefusal(target.problem));
+  if (cfg.queryVia === "acli") return acliCommentDeleteClose(cfg, input, ctx);
+  const rungs = await writeRungs(cfg);
+  if (!rungs.rest) {
+    return sanitizeResult(
+      writebackRefusal(
+        `the comment could not be posted - ${rungs.restProblem || RESOLVE_NEEDS_READ}`,
+      ),
+    );
+  }
+  const res = await restIssueCall(cfg, rungs.rest, `/rest/api/3/issue/${target.key}/comment`, {
+    method: "POST",
+    body: { body: deleteCloseCommentAdf(input.reason, Boolean(input.beforeClose)) },
+  });
+  if (!res.ok) return sanitizeResult(deleteCloseRestFailure(res, cfg, "the comment could not be posted"));
+  if (res.status !== 201) {
+    return {
+      error: `posting the comment on ${target.key} returned unexpected HTTP ${res.status} instead of 201 Created - check Jira before retrying`,
+      outcomeUnknown: true,
+      detail: null,
+    };
+  }
+  return writebackDone("commented");
+}
+
+async function closeDeleteItem(
+  cfg: JiraConfig,
+  input: DeleteCloseActionInput,
+  ctx: WritebackContext,
+): Promise<DeleteCloseActionResult> {
+  const target = jiraRefTarget(cfg, input.ref);
+  if ("problem" in target) {
+    return { ...sanitizeResult(writebackRefusal(target.problem)), alreadyClosed: false };
+  }
+  if (cfg.queryVia === "acli") return acliCloseDeleteItem(cfg, input, ctx);
+  const pre = await preflightDeleteClose(cfg, input, ctx);
+  if (!pre.ok) return { error: pre.error, outcomeUnknown: false, detail: null, alreadyClosed: false };
+  if (pre.alreadyClosed) {
+    return { error: null, outcomeUnknown: false, detail: pre.detail, alreadyClosed: true };
+  }
+  if (!pre.resolvedTransitionId) {
+    return {
+      error: `Choose a Jira transition for ${target.key} before closing it`,
+      outcomeUnknown: false,
+      detail: null,
+      alreadyClosed: false,
+    };
+  }
+  const rungs = await writeRungs(cfg);
+  if (!rungs.rest) {
+    return {
+      error: sanitizeProviderDiagnostic(
+        rungs.restProblem ? `${RESOLVE_NEEDS_READ} (${rungs.restProblem})` : RESOLVE_NEEDS_READ,
+      ),
+      outcomeUnknown: false,
+      detail: null,
+      alreadyClosed: false,
+    };
+  }
+  const post = await restIssueCall(cfg, rungs.rest, `/rest/api/3/issue/${target.key}/transitions`, {
+    method: "POST",
+    body: { transition: { id: pre.resolvedTransitionId } },
+  });
+  if (!post.ok) {
+    return {
+      ...sanitizeResult(
+        deleteCloseRestFailure(post, cfg, `${target.key} could not be moved to "${pre.resolvedTargetName}"`),
+      ),
+      alreadyClosed: false,
+    };
+  }
+  if (post.status !== 204) {
+    return {
+      error: `moving ${target.key} to "${pre.resolvedTargetName}" returned unexpected HTTP ${post.status} instead of 204 No Content - check Jira before retrying`,
+      outcomeUnknown: true,
+      detail: null,
+      alreadyClosed: false,
+    };
+  }
+  return {
+    error: null,
+    outcomeUnknown: false,
+    detail: `moved to "${pre.resolvedTargetName}"`,
+    alreadyClosed: false,
+  };
+}
+
 /** Fixed keys bypass discovery JQL, but never move a link onto another Jira site. */
 function linkedJiraRefError(cfg: JiraConfig, ref: TaskSourceRef): string | null {
   if (!ISSUE_KEY.test(ref.externalId)) return "The linked Jira item has an invalid issue key.";
@@ -2203,4 +2797,8 @@ export const jira: TaskSourceImpl<JiraConfig> = {
   // the two together in both directions, so neither half may land without the other.
   annotate,
   resolve,
+  inspectDeleteClose,
+  preflightDeleteClose,
+  commentDeleteClose,
+  closeDeleteItem,
 };

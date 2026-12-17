@@ -1,4 +1,5 @@
 import { actionWaitSentence } from "../workflows/run-model.ts";
+import { inspectorChipView, type InspectorChipView, type InspectorTone } from "@shared/inspector-chip.ts";
 import { prCheckSummary } from "@shared/pr-check-details.ts";
 import { ChecksFailedIcon, PrChecksStatus } from "./PrChecksStatus.tsx";
 import { canMessage } from "@shared/pane.ts";
@@ -40,7 +41,7 @@ import type { ColumnWidth } from "../lib/column-width.ts";
 import { Keycap } from "./Keycap.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { InlineRenameEditor } from "./InlineRenameEditor.tsx";
-import { EffortPicker, EffortReading } from "./EffortPicker.tsx";
+import { canChooseInitialEffort, EffortPicker, EffortReading } from "./EffortPicker.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import type { WorkflowRunSummary } from "@shared/workflow.ts";
 import { questionBadge, useQuestionAgent } from "../lib/async-questions.ts";
@@ -1513,84 +1514,8 @@ export function GoalLine({
  * Counts rather than findings. The card's job is to say whether to go and look; the pull
  * request is where you look.
  */
-export type InspectorTone = "insp-failed" | "insp-queued" | "insp-clean" | "insp-findings";
-
-export interface InspectorChipView {
-  mark: string;
-  /**
-   * A union rather than a string, because the rail FILTERS on it. These double as CSS
-   * class names, so a rename that updated the helper and `styles.css` would silently
-   * turn the rail's suppression off with no type error anywhere.
-   */
-  tone: InspectorTone;
-  /**
-   * Reviewed but posted nothing. Its own field rather than prose folded into `title`,
-   * so every surface can render the distinction instead of only the one that happens to
-   * check `mode` itself. This is the difference the feature's safety story rests on: a
-   * bare `⌕ 3` must not read the same whether those three findings are public review
-   * comments or were merely recorded.
-   */
-  dry: boolean;
-  title: string;
-}
-
-export function inspectorChipView(inspector: Session["inspector"]): InspectorChipView | null {
-  if (!inspector) return null;
-  const dry = inspector.mode === "dry-run";
-  const suffix = dry ? " (dry run - nothing was posted)" : "";
-  if (inspector.failed) {
-    return {
-      mark: "!",
-      tone: "insp-failed",
-      dry,
-      title: `GitHub Inspector: the last review of this pull request did not complete${suffix}`,
-    };
-  }
-  // A head the Local Inspector passed before the pull request opened. Ahead of the round
-  // count, because no GitHub round ever runs for it: "not looked at yet" would be wrong.
-  const local = inspector.localReviewHeadSha;
-  if (local && local === inspector.observedHeadSha && inspector.open === 0) {
-    return {
-      mark: "✓",
-      tone: "insp-clean",
-      dry,
-      title: `GitHub Inspector: reviewed locally before the pull request opened, at ${local.slice(0, 8)}. `
-        + "No GitHub review ran and nothing was posted. Workflow completion is separate.",
-    };
-  }
-  if (inspector.round === 0) {
-    // Glyph alone. "Adopted, not looked at yet" is the least urgent thing this chip can
-    // say, and it should not cost a single character more than its own presence.
-    return {
-      mark: "",
-      tone: "insp-queued",
-      dry,
-      title: `GitHub Inspector: adopted for review, not looked at yet${suffix}`,
-    };
-  }
-  if (inspector.open === 0) {
-    const head = inspector.reviewedHeadSha;
-    const current = !!head && head === inspector.observedHeadSha;
-    const published = current && inspector.cleanReviewHeadSha === head;
-    const passed = current && (published || dry);
-    const conclusion = !current ? "Waiting for the current PR commit to be reviewed."
-      : dry ? "" : published ? "Final clean review published." : "Final clean review pending.";
-    return {
-      mark: passed ? "✓" : "…",
-      tone: passed ? "insp-clean" : "insp-queued",
-      dry,
-      title: `GitHub Inspector: no open findings${head ? ` at ${head.slice(0, 8)}` : ""}${suffix}. ${conclusion ? `${conclusion} ` : ""}Workflow completion is separate.`,
-    };
-  }
-  return {
-    mark: `${inspector.open}`,
-    tone: "insp-findings",
-    dry,
-    title:
-      `GitHub Inspector: ${inspector.open} open finding${inspector.open === 1 ? "" : "s"} ` +
-      `after ${inspector.round} round${inspector.round === 1 ? "" : "s"}${suffix}`,
-  };
-}
+export { inspectorChipView };
+export type { InspectorChipView, InspectorTone };
 
 /** The card/detail Inspector chip; all four drawings share `inspectorChipView`. */
 export function InspectorChip({ session }: { session: Session }): React.JSX.Element | null {
@@ -2001,7 +1926,8 @@ export function RuntimeMetaRow({
   omit?: ReadonlySet<RuntimeMetaPart>;
 }): React.JSX.Element | null {
   const hasModel = Boolean(meta?.model || session?.configuredModel) && !omit.has("model");
-  const hasEffort = Boolean(meta?.thinkingLevel || meta?.nativeEffort) && !omit.has("effort");
+  const hasEffort = !omit.has("effort") &&
+    Boolean(meta?.thinkingLevel || meta?.nativeEffort || (session && canChooseInitialEffort(session)));
   const hasCtx = meta?.contextPct != null && !omit.has("context");
   // Not one of the host-omittable parts: it is drawn only when a session actually ran with
   // an advisor, which is rare enough that no host needs to opt out of it.
@@ -2096,8 +2022,11 @@ export function CostChip({ cost }: { cost: SessionCost | null }): React.JSX.Elem
   if (!cost || text === null) return null;
   const tokensIn = cost.input + cost.cacheRead + cost.cacheWrite;
   if (cost.costUsd === null) {
+    const reason = cost.basis === "quota-only"
+      ? "This session uses plan quota. No dollar cost is recorded."
+      : `Standard API pricing unavailable${cost.pricingModels.length ? ` for ${cost.pricingModels.join(", ")}` : " because no exact model was recorded"}.`;
     return (
-      <Tooltip label={`${compactTokens(tokensIn)} in / ${compactTokens(cost.output)} out${cost.reasoningOutput ? ` (${compactTokens(cost.reasoningOutput)} reasoning)` : ""}. Standard API pricing unavailable${cost.pricingModels.length ? ` for ${cost.pricingModels.join(", ")}` : " because no exact model was recorded"}.`}>
+      <Tooltip label={`${compactTokens(tokensIn)} in / ${compactTokens(cost.output)} out${cost.reasoningOutput ? ` (${compactTokens(cost.reasoningOutput)} reasoning)` : ""}. ${reason}`}>
         <span className="rt-pill cost-chip">{text}</span>
       </Tooltip>
     );
@@ -2578,19 +2507,27 @@ export function BacklogTaskNotice({
   notice,
   className,
   onManageTrust,
+  onRecoverSourceClose,
 }: {
   notice: BacklogTaskNoticeView | null;
   className: string;
   onManageTrust?: () => void;
+  onRecoverSourceClose?: () => void;
 }): React.JSX.Element | null {
   if (!notice) return null;
   const hasDuplicateLeaves = notice.kind === "trust"
     && new Set(notice.missingRoots.map(repoLeaf)).size !== notice.missingRoots.length;
+  const toneClass =
+    notice.kind === "source-close"
+      ? notice.status === "unknown"
+        ? "is-trust"
+        : "is-error"
+      : `is-${notice.kind}`;
 
   return (
     <span
-      className={`${className} backlog-task-notice is-${notice.kind}`}
-      role={notice.kind === "error" ? "status" : undefined}
+      className={`${className} backlog-task-notice ${toneClass}`}
+      role={notice.kind === "error" || notice.kind === "source-close" ? "status" : undefined}
     >
       <span className="backlog-task-notice-copy">{notice.message}</span>
       {hasDuplicateLeaves && (
@@ -2612,6 +2549,24 @@ export function BacklogTaskNotice({
               }}
             >
               Manage trust
+            </button>
+          </Tooltip>
+        </>
+      )}
+      {notice.kind === "source-close" && notice.status !== "in_progress" && onRecoverSourceClose && (
+        <>
+          {" "}
+          <Tooltip label="Retry closing the upstream item or finish deleting the local task">
+            <button
+              type="button"
+              className="backlog-task-notice-action"
+              onMouseDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                onRecoverSourceClose();
+              }}
+            >
+              Finish or retry…
             </button>
           </Tooltip>
         </>

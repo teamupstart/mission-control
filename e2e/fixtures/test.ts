@@ -1,7 +1,36 @@
 import { test as base, expect, type Page } from "@playwright/test";
 
 import { startBrowserCoverage } from "./coverage.ts";
-import { startDaemon, type DaemonHandle } from "./daemon.ts";
+import { FIXTURE_FEATURE_FLAGS_SEED, startDaemon, type DaemonHandle } from "./daemon.ts";
+
+/** The default-on inbox flags the `daemon` fixture seeds off unless a spec sets `legacyInbox: false`. */
+export const LEGACY_INBOX_FLAGS = ["inbox-title-bar", "inbox-file-previews", "inbox-launch-failures"] as const;
+
+/**
+ * The fixture daemon's `MISSION_FEATURE_FLAGS_SEED`: `FIXTURE_FEATURE_FLAGS_SEED`, plus an off for
+ * `LEGACY_INBOX_FLAGS` unless a spec opts out, and nothing at all under `shippedFlagDefaults`.
+ * A seed is stored once, when the fresh database is made, as an operator's off is; an id a
+ * substituted registry does not declare is kept and enables nothing.
+ */
+/**
+ * Wait until the dashboard has applied the daemon's flag snapshot, on a daemon whose seed switched
+ * `inbox-title-bar` off (the `legacyInbox` default).
+ *
+ * Until the stream's first message arrives the dashboard resolves every flag from its registry
+ * stage, so it first draws the default-on Inbox mark and then redraws the title bar without it.
+ * A click in between can land on a control that is replaced under it, which on a slow runner
+ * loses the click. The mark leaving is the visible proof that the stored offs are in force.
+ */
+export async function waitForSeededFlags(page: Page): Promise<void> {
+  await expect(page.getByRole("button", { name: /^Inbox, / })).toHaveCount(0);
+}
+
+function fixtureFlagSeed(shippedFlagDefaults: boolean, legacyInbox: boolean): string {
+  if (shippedFlagDefaults) return "";
+  const seed = JSON.parse(FIXTURE_FEATURE_FLAGS_SEED) as { overrides: Record<string, boolean> };
+  if (legacyInbox) for (const id of LEGACY_INBOX_FLAGS) seed.overrides[id] = false;
+  return JSON.stringify(seed);
+}
 
 /**
  * The suite's own `test`, with a daemon attached.
@@ -46,6 +75,22 @@ export const test = base.extend<{
    * (`session-driven-by-engine.spec.ts`); see "outsideSessions" in `e2e/README.md`.
    */
   outsideSessions: boolean;
+  /**
+   * Start the daemon with the shipped feature-flag defaults. Every other fixture daemon starts with
+   * Copilot, Achievements and Voice switched off (`FIXTURE_FEATURE_FLAGS_SEED` in `daemon.ts`).
+   * Use this for untouched installations and for the Feature flags panel and its Enable all control.
+   */
+  shippedFlagDefaults: boolean;
+  /**
+   * Add an off for the three inbox flags (`LEGACY_INBOX_FLAGS`) to that seed. They ship on by
+   * default, but the suite was written while they were previews: about sixty specs open the inbox
+   * through the `to answer` and `to read` title-bar segments the Inbox mark replaces, or expect a
+   * checkout link in a question to open Files. Seeded off, those go on saying what they always
+   * said. A spec that owns the new inbox sets `test.use({ legacyInbox: false })`, or
+   * `shippedFlagDefaults: true` when it also asserts that no choice is stored at all;
+   * `inbox-default-on.spec.ts` covers the shipped default.
+   */
+  legacyInbox: boolean;
   daemon: DaemonHandle;
   dashboard: Page;
 }>({
@@ -53,9 +98,11 @@ export const test = base.extend<{
   startupPicker: [false, { option: true }],
   setupReminder: [false, { option: true }],
   outsideSessions: [false, { option: true }],
+  shippedFlagDefaults: [false, { option: true }],
+  legacyInbox: [true, { option: true }],
 
-  daemon: async ({ daemonEnv, startupPicker, setupReminder, outsideSessions }, provide, info) => {
-    const daemon = await startDaemon(daemonEnv);
+  daemon: async ({ daemonEnv, startupPicker, setupReminder, outsideSessions, shippedFlagDefaults, legacyInbox }, provide, info) => {
+    const daemon = await startDaemon({ MISSION_FEATURE_FLAGS_SEED: fixtureFlagSeed(shippedFlagDefaults, legacyInbox), ...daemonEnv });
     try {
       if (!startupPicker) {
         const pinned = await fetch(`${daemon.baseURL}/api/ui/config`, {
@@ -84,6 +131,18 @@ export const test = base.extend<{
           throw new Error("the daemon should accept the first-launch Setup acknowledgement");
         }
       }
+      // The free-space floor is switched off for the same reason the pins above exist: its
+      // 10 GiB default judges the machine running the suite, not the product. Below it, every
+      // page grows a "Disk space is running low" banner that moves the layout a geometry spec
+      // measures. A runner short of disk is enough, and so is the RAM-backed temp root Linux
+      // runs use, whose mount is sized from memory (docs/test-temp-dirs.md). The specs about the
+      // warning set a floor of their own; none depends on the default.
+      const unfloored = await fetch(`${daemon.baseURL}/api/storage/limits`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ freeFloorBytes: null }),
+      });
+      if (!unfloored.ok) throw new Error("the daemon should accept switching the free-space floor off");
       if (outsideSessions) {
         const shown = await fetch(`${daemon.baseURL}/api/terminals/config`, {
           method: "PUT",
@@ -143,7 +202,7 @@ export const test = base.extend<{
    * next load; the cache write is what the FIRST PAINT reads, synchronously, before that
    * fetch has landed - and the first paint is early enough for a modal to be opened in it.
    */
-  dashboard: async ({ page, daemon }, provide) => {
+  dashboard: async ({ page, daemon, daemonEnv, shippedFlagDefaults, legacyInbox }, provide) => {
     // Off by default, so an ordinary suite pays nothing for it, and started before the first
     // navigation because V8 counts calls only in functions it compiled with counters in them.
     const stopCoverage = process.env.MC_COVERAGE ? await startBrowserCoverage(page) : null;
@@ -191,6 +250,10 @@ export const test = base.extend<{
       // whatever agents the machine is running, and a rail row whose title merely mentions
       // "dispatch" would otherwise make this ready check a strict-mode violation.
       await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+      // Only when the fixture's own seed is in force: a spec that brings its own seed decides.
+      if (legacyInbox && !shippedFlagDefaults && daemonEnv.MISSION_FEATURE_FLAGS_SEED === undefined) {
+        await waitForSeededFlags(page);
+      }
       await provide(page);
     } finally {
       if (stopCoverage) await stopCoverage();

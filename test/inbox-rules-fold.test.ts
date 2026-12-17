@@ -17,7 +17,7 @@ import { INBOX_CATEGORIES } from "../src/shared/inbox/categories.ts";
 import { mkReport } from "./helpers/report-fixture.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 
-// The `inbox-title-bar` preview's rules in the shared fold: Stuck snoozes, rule-scoped Stuck
+// The `inbox-title-bar` flag's rules in the shared fold: Stuck snoozes, rule-scoped Stuck
 // dismissals, report dismissal by root, and mutes that no longer hide reports. Every case is
 // folded both ways where the flag changes the answer, because the one difference the plan's
 // count contract names between the preview's `asks` and today's `total` is a Stuck row set

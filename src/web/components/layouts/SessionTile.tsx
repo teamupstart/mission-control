@@ -34,6 +34,7 @@ import type { Stall } from "@shared/stall.ts";
 import { openQuestionsLabel } from "../../lib/async-questions.ts";
 import { openQuestionCount } from "@shared/async-input.ts";
 import { BLOCKER_KIND_LABELS, blockerAge, blockerFlagTitle, blockerHref } from "../../lib/blocker.ts";
+import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { isDragSelection } from "../../lib/pointer.ts";
 import {
   AgentDot,
@@ -130,7 +131,7 @@ export function SessionTile({
   /**
    * Open what this session is asking, from its ask flags (`review`, `N questions open`). The
    * caller decides where: the Inbox on the session's first pending item under the
-   * `inbox-title-bar` preview, the session's review queue without it. Absent, the flags are labels.
+   * `inbox-title-bar` flag, the session's review queue without it. Absent, the flags are labels.
    */
   onOpenAsks?: () => void;
   onComplete?: () => void;
@@ -528,7 +529,7 @@ export function SessionTile({
 
       {/* The menu's popover is portalled, and React still bubbles a portal's clicks through
           this tree, so without the stop every menu action would also open the session. */}
-      <ResidentFallbackChip fallback={resident?.fallback} />
+      <ResidentFallbackChip fallback={resident?.fallback} problem={resident?.fallbackProblem} />
       {resident?.loop && <span className="resident-card-loop">
         <ResidentLoopStatusLine loop={resident.loop} session={session} />
         <span className="resident-card-loop-menu" role="presentation" onClick={(event) => event.stopPropagation()}>
@@ -578,6 +579,18 @@ export function SessionTile({
           )}
         </span>
       )}
+
+      {/* Why the session started without its connectors, and why its last turn was refused as
+          too long for the model, in plain words. Each is drawn while it stands: until someone
+          changes what the session sends, every turn it takes is refused the same way. */}
+      {[session.connectorsNotice, session.contextNotice].map((notice) => notice && (
+        <Tooltip key={notice.kind} label={notice.message}>
+          <span className="tile-context" role="status">
+            <span className="tile-context-kind">{CONTEXT_NOTICE_LABELS[notice.kind]}</span>
+            <span className="tile-context-message">{notice.message}</span>
+          </span>
+        </Tooltip>
+      ))}
 
       {/* A wait the session declared on its own background process: what, when it is due,
           and how far through the window it is. Always drawn while it stands, like the blocker
@@ -767,7 +780,7 @@ export function SessionTile({
               session may do right now, changeable from here. */}
           {pauseControls.has("chip") && <PauseRunChip session={session} />}
           <RuntimeMetaRow meta={session.meta} session={session} omit={omitRuntime} />
-          {shown("effort") && (session.meta?.thinkingLevel || session.meta?.nativeEffort) && <EffortPicker session={session} />}
+          {shown("effort") && <EffortPicker session={session} />}
           {/* On this row rather than in `.tile-foot`: a
               tile's foot is branch-and-timestamp, while mode is the same kind of thing as
               the effort chip beside it - what this session is allowed to do right now, and

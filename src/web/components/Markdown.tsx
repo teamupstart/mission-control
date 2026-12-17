@@ -1,4 +1,4 @@
-import { createElement, memo, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, createElement, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import type { PluggableList } from "unified";
 import remarkBreaks from "remark-breaks";
@@ -45,6 +45,9 @@ const CHAT_REMARK_PLUGINS: PluggableList = [...MARKDOWN_REMARK_PLUGINS, remarkBr
 /** A checkout listing the caller has, or nothing yet - see `rehypeWorkspacePaths`. */
 export type WorkspacePaths = ReadonlySet<string> | null;
 
+/** Keep the file link hint accurate when a reader opens links in place. */
+export const PreviewLinksContext = createContext(false);
+
 function WorkspaceAnchor({
   href,
   onLink,
@@ -53,6 +56,7 @@ function WorkspaceAnchor({
 }: React.AnchorHTMLAttributes<HTMLAnchorElement> & {
   onLink: WorkspaceLinkHandler;
 }): React.JSX.Element {
+  const previewLinks = useContext(PreviewLinksContext);
   const handler = useRef(onLink);
   handler.current = onLink;
   const [claim, setClaim] = useState<{ href: string; value: boolean } | null>(null);
@@ -89,7 +93,7 @@ function WorkspaceAnchor({
     <Tooltip
       label={
         claimed || marked
-          ? `Open ${href} in this session's files`
+          ? previewLinks ? `Preview ${href} here` : `Open ${href} in this session's files`
           : (href || "Blocked link")
       }
     >
@@ -100,12 +104,26 @@ function WorkspaceAnchor({
         rel={external ? "noreferrer noopener" : undefined}
         onClick={(event) => {
           if (marked) event.preventDefault();
-          let shouldOpen = claimed;
-          if (!shouldOpen && href) {
-            const result = handler.current(href, true);
-            shouldOpen = typeof result === "boolean" && result;
+          if (!href) {
+            event.preventDefault();
+            return;
           }
-          if (href && shouldOpen && handler.current(href) === true) event.preventDefault();
+          // A web link leaves in a new tab whatever the handler would say; it is never a file.
+          if (external) return;
+          const probe = claimed || handler.current(href, true);
+          if (probe === true) {
+            if (handler.current(href) === true) event.preventDefault();
+            return;
+          }
+          if (typeof probe === "boolean") return;
+          // The click landed before the check that claims this link finished (a relative link
+          // asks the daemon whether the file exists, and that can be slow). Letting the browser
+          // follow a relative href reloads the dashboard and closes whatever held the link, so
+          // hold the click and open the file once the check says it is one.
+          event.preventDefault();
+          void probe.then((isFile) => {
+            if (isFile) handler.current(href);
+          });
         }}
       >
         {children}
@@ -206,6 +224,8 @@ export function blockAnchorLabel(range: MarkdownBlockRange): string {
 interface MarkdownProps {
   children: string;
   breaks?: boolean;
+  /** Render instructions locally without raw HTML or image requests. */
+  textOnly?: boolean;
   /** Return true when a session-aware caller claimed the href as a workspace file. */
   onLinkClick?: WorkspaceLinkHandler;
   /** This session's checkout listing, once it is known. Null renders no path links. */
@@ -251,6 +271,7 @@ export interface MarkdownFindRequest {
 function MarkdownBody({
   children,
   breaks = false,
+  textOnly = false,
   onLinkClick,
   filePaths = null,
   diagramRenderers,
@@ -308,6 +329,9 @@ function MarkdownBody({
             href={href}
             target={isWebLink(href) ? "_blank" : undefined}
             rel={isWebLink(href) ? "noreferrer noopener" : undefined}
+            onClick={(event) => {
+              if (!href) event.preventDefault();
+            }}
           >
             {children}
           </a>
@@ -439,6 +463,8 @@ function MarkdownBody({
   });
   return (
     <ReactMarkdown
+      skipHtml={textOnly}
+      disallowedElements={textOnly ? ["img"] : undefined}
       remarkPlugins={breaks ? CHAT_REMARK_PLUGINS : MARKDOWN_REMARK_PLUGINS}
       rehypePlugins={rehypePlugins}
       urlTransform={(url, key) => key === "href" ? markdownLinkUrl(url) : defaultUrlTransform(url)}
@@ -469,6 +495,7 @@ export function markdownPropsEqual(before: MarkdownProps, after: MarkdownProps):
   return (
     before.children === after.children &&
     before.breaks === after.breaks &&
+    before.textOnly === after.textOnly &&
     before.filePaths === after.filePaths &&
     before.onLinkClick === after.onLinkClick &&
     before.diagramRenderers === after.diagramRenderers &&

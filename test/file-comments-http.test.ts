@@ -16,6 +16,7 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { FileCommentManager } = await import("../src/server/file-comments.ts");
 const { onAchievementSignal } = await import("../src/server/achievements/signals.ts");
 const {
+  closeDb,
   appendFileCommentMessage,
   beginFileCommentDelivery,
   loadFileCommentMessage,
@@ -40,7 +41,10 @@ type FileCommentThread = import("../src/shared/types.ts").FileCommentThread;
 type FileCommentReview = import("../src/shared/types.ts").FileCommentReview;
 type ServerEvent = import("../src/shared/types.ts").ServerEvent;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const events: ServerEvent[] = [];
 const held = new Map<string, FileCommentThread>();

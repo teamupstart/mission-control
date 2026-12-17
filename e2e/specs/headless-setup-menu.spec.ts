@@ -36,15 +36,33 @@ const shell = join(scratch, "login-shell");
 writeFileSync(shell, [
   "#!/bin/sh",
   'case "$*" in *__MISSION_PATH__*) ;; *) exec /bin/sh "$@" ;; esac',
-  'p="$PATH"',
+  // The host's own ~/.local/bin (a real mctl on a developer machine) must not leak into the fixture's PATH.
+  "p=$(printf '%s' \"$PATH\" | tr ':' '\\n' | grep -v '/\\.local/bin$' | paste -sd: -)",
   `if [ -f "$HOME/.zprofile" ] && grep -q '\\.local/bin' "$HOME/.zprofile"; then p="$HOME/.local/bin:$p"; fi`,
   "printf '__MISSION_PATH__%s__MISSION_PATH__' \"$p\"",
   "",
 ].join("\n"));
 chmodSync(shell, 0o755);
 
+// A launchctl that keeps loaded jobs as files, so the service row is read without touching the operator's launchd.
+const loadedJobs = join(scratch, "loaded-jobs");
+mkdirSync(loadedJobs, { recursive: true });
+const launchctl = join(scratch, "launchctl");
+writeFileSync(launchctl, [
+  "#!/bin/sh",
+  'case "$1" in',
+  '  print) l=${2##*/}; [ -f "' + loadedJobs + '/$l" ] && { echo "pid = $(curl -s http://127.0.0.1:$MISSION_PORT/api/health | grep -o \'"pid":[0-9]*\' | cut -d: -f2)"; exit 0; } || exit 113 ;;',
+  '  bootstrap) l=$(basename "$3" .plist); : > "' + loadedJobs + '/$l"; exit 0 ;;',
+  '  bootout) rm -f "' + loadedJobs + '/${2##*/}"; exit 0 ;;',
+  "esac",
+  "exit 0",
+  "",
+].join("\n"));
+chmodSync(launchctl, 0o755);
+
 test.use({
   daemonEnv: {
+    MISSION_LAUNCHCTL_BIN: launchctl,
     MISSION_CLAUDE_BIN: claude.path,
     MISSION_CLAUDE_MANAGED_DIR: join(scratch, "managed"),
     MISSION_APP_EXECUTABLE: executable,
@@ -199,9 +217,11 @@ test("Run full setup turns every row green, and Check again refreshes a row chan
   // Check again reads the machine, not a remembered answer: a service started elsewhere shows up.
   await expect(pill(page, "Foreman background service")).toHaveText("Not installed");
   await expect(pill(page, "Foreman background service")).toHaveClass(/setup-status-missing/);
-  const agents = join(daemon.home, "Library", "LaunchAgents");
-  mkdirSync(agents, { recursive: true });
-  writeFileSync(join(agents, "com.mission-control.foreman.plist"), "<plist/>\n");
+  // Installing the service is its own consented action in Settings > Setup, not a step of this menu.
+  // New installs from Settings are the opt-in Background service preview, switched on the way an operator would.
+  expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id: "background-service", enabled: true } })).ok()).toBe(true);
+  const installed = await page.request.post(daemon.baseURL + "/api/service/install", { data: { consent: true } });
+  expect(installed.ok()).toBe(true);
   await menu(page).getByRole("button", { name: "Check again" }).click();
   await expect(pill(page, "Foreman background service")).toHaveText("Installed");
   await expect(pill(page, "Foreman background service")).toHaveClass(/setup-status-satisfied/);
@@ -219,6 +239,27 @@ test("Run full setup turns every row green, and Check again refreshes a row chan
   await expect(menu(page).getByRole("button", { name: "Run full setup" })).toHaveCount(0);
   await expect(menu(page).getByRole("alert")).toHaveCount(0);
   if (process.env.MC_E2E_EVIDENCE) await evidence(page, "ready");
+});
+
+test("Run full setup turns on Skills and the retro skill, and Settings > Skills shows them on", async ({ dashboard: page, daemon }) => {
+  // A machine with Skills off, as a headless user's is: the master switch and the retro row both off.
+  const off = await page.request.put(daemon.baseURL + "/api/skills/config", { data: { enabled: false, skills: { retro: false } } });
+  expect(off.ok()).toBe(true);
+  await page.goto(`${daemon.baseURL}/#/settings/skills`);
+  const master = page.getByRole("checkbox", { name: "Enable Mission Control skills" });
+  const retro = page.getByRole("checkbox", { name: /^Enable \/retro in every .* session Mission Control starts$/ });
+  await expect(master).not.toBeChecked();
+  await expect(retro).not.toBeChecked();
+
+  await openMenu(page, daemon.baseURL);
+  await menu(page).getByRole("button", { name: "Run full setup" }).click();
+  await expect(menu(page).getByRole("button", { name: "Run full setup" })).toBeEnabled();
+  await expect(menu(page).getByRole("alert")).toHaveCount(0);
+
+  // Both read the one setting: what setup wrote is what the Skills panel draws.
+  await page.goto(`${daemon.baseURL}/#/settings/skills`);
+  await expect(master).toBeChecked();
+  await expect(retro).toBeChecked();
 });
 
 async function evidence(page: Page, name: string): Promise<void> {

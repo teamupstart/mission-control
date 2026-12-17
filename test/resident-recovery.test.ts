@@ -1,10 +1,11 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { seedResidentRun } from "./helpers/system-resident-run.ts";
 import { openDb } from "../src/server/db.ts";
 import { managedEpisode } from "../src/server/managed-episodes.ts";
 import { ResidentRecovery, residentReplacementRequest, type ResidentRecoveryDeps } from "../src/server/residents/recovery.ts";
-import type { StoredResidentRun } from "../src/server/residents/store.ts";
+import { endResidentRun, type StoredResidentRun } from "../src/server/residents/store.ts";
 import { residentRecoveryRequestId, residentRestartRequestId, type LaunchResident } from "../src/shared/residents.ts";
 import type { EndManagedEpisode } from "../src/shared/protocol.ts";
 import type { Task } from "../src/shared/types.ts";
@@ -114,12 +115,14 @@ async function settled(): Promise<void> {
 
 test("unconfirmed departure waits until a deadline from the first check, then relaunches instead of reopening", async () => {
   seedEpisode();
+  const scans: string[][] = [];
   let checks = 0;
   let now = 1_000_000;
   const { subject, recorded } = recovery({
     now: () => now,
     departureWaitMs: 60_000,
     departureRetryMs: 3_600_000,
+    afterScan: waiting => scans.push([...waiting]),
     departureBlocker: async () => { checks++; return "Original runtime departure is unconfirmed"; },
   });
   await subject.recover();
@@ -131,9 +134,62 @@ test("unconfirmed departure waits until a deadline from the first check, then re
   await subject.recover();
   subject.stop();
   assert.equal(checks, 3);
+  assert.deepEqual(scans, [["task-a"], ["task-a"], []], "only scheduled departure retries keep startup reviews open");
   assert.deepEqual(recorded.reopened, [], "never reopened while the old runtime might still be there");
   assert.equal(recorded.launched.length, 1, "the deadline, not a number of scans, ends the wait");
   assert.equal(recorded.completed.length, 1);
+});
+
+test("a failed departure check keeps startup reviews through the next retry", async (t) => {
+  seedEpisode();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const scans: string[][] = [];
+  let checks = 0;
+  const { subject, recorded } = recovery({
+    departureRetryMs: 15_000,
+    departureBlocker: async () => {
+      checks++;
+      if (checks === 1) return "departure unconfirmed";
+      if (checks === 2) throw new Error("process record unavailable");
+      return null;
+    },
+    afterScan: waiting => scans.push([...waiting]),
+  });
+  t.after(() => subject.stop());
+  await subject.recover();
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(scans, [["task-a"], ["task-a"]]);
+  assert.deepEqual(recorded.reopened, []);
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(recorded.reopened, [SESSION]);
+  assert.deepEqual(scans, [["task-a"], ["task-a"], []]);
+  assert.deepEqual(recorded.launched, []);
+});
+
+test("a failed recovery lookup protects only the affected task and retries it", async (t) => {
+  seedEpisode();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const scans: string[][] = [];
+  let failing = true;
+  const { subject, recorded } = recovery({
+    openRuns: () => [run(), run({ id: "other-run", taskId: "other-task" })],
+    episodeForTask: () => {
+      if (failing) throw new Error("database unavailable");
+      return managedEpisode(EPISODE);
+    },
+    departureRetryMs: 15_000,
+    afterScan: waiting => scans.push([...waiting]),
+  });
+  t.after(() => subject.stop());
+  await subject.recover();
+  assert.deepEqual(scans, [["task-a"]]);
+  failing = false;
+  t.mock.timers.tick(15_000);
+  await settled();
+  assert.deepEqual(scans, [["task-a"], []]);
+  assert.deepEqual(recorded.reopened, [SESSION]);
 });
 
 test("many scans while departure is unconfirmed neither spend the wait nor stack retry timers", async (t) => {
@@ -360,4 +416,232 @@ test("stopping during an in-flight scan reopens and launches nothing, and waits 
   assert.deepEqual(recorded.launched, []);
   assert.equal(managedEpisode(EPISODE)?.state, "recoverable", "left for the next start");
   assert.deepEqual(recorded.settled, [], "its mark is kept, so the next start recovers it");
+});
+
+function systemRun(over: Partial<StoredResidentRun["run"]> = {}): StoredResidentRun {
+  return run({
+    id: "run-copilot",
+    profileId: "builtin:copilot",
+    settings: { identity: { system: true } } as StoredResidentRun["run"]["settings"],
+    ...over,
+  });
+}
+
+test("a system resident (Copilot) reopens in place after an unexpected exit", async () => {
+  seedEpisode();
+  const replaced: Array<{ profileId: string; runId: string }> = [];
+  const { subject, recorded } = recovery({
+    openRuns: () => [systemRun()],
+    replaceSystemResident: async (profileId, runId) => { replaced.push({ profileId, runId }); return { ok: true }; },
+  });
+  await subject.recover();
+  assert.deepEqual(recorded.reopened, [SESSION]);
+  assert.deepEqual(recorded.launched, []);
+  assert.deepEqual(replaced, []);
+  assert.equal(managedEpisode(EPISODE)?.state, "live");
+});
+
+test("a system resident whose reopen fails delegates to replaceSystemResident instead of residents.launch", async () => {
+  seedEpisode();
+  const replaced: Array<{ profileId: string; runId: string }> = [];
+  const { subject, recorded } = recovery({
+    openRuns: () => [systemRun()],
+    reopen: async () => { throw new Error("workspace missing"); },
+    replaceSystemResident: async (profileId, runId) => { replaced.push({ profileId, runId }); return { ok: true }; },
+  });
+  await subject.recover();
+  assert.deepEqual(recorded.launched, [], "never calls ordinary launch which refuses system residents");
+  assert.deepEqual(replaced, [{ profileId: "builtin:copilot", runId: "run-copilot" }]);
+  assert.deepEqual(recorded.settled, [SESSION]);
+});
+
+test("a system resident that hits the reopen limit completes its episode for supervisor backoff", async () => {
+  let now = 1_000_000;
+  const replaced: Array<{ profileId: string; runId: string }> = [];
+  const { subject, recorded } = recovery({
+    openRuns: () => [systemRun()],
+    reopenLimit: 2,
+    now: () => now,
+    replaceSystemResident: async (profileId, runId) => { replaced.push({ profileId, runId }); return { ok: true }; },
+  });
+  for (let i = 0; i < 2; i += 1) {
+    openDb().exec("DELETE FROM managed_episodes;");
+    seedEpisode();
+    await subject.recover();
+    now += 10_000;
+  }
+  openDb().exec("DELETE FROM managed_episodes;");
+  seedEpisode();
+  await subject.recover();
+  assert.equal(recorded.reopened.length, 2);
+  assert.deepEqual(replaced, [], "does not reset supervisor failure count on a flapping run");
+  assert.deepEqual(recorded.completed, [{
+    id: EPISODE,
+    expected: { expectedSessionId: SESSION, expectedTaskId: "task-a", expectedDisposition: "Ended without shipping" },
+  }]);
+  assert.deepEqual(recorded.settled, [SESSION]);
+});
+
+test("a refused system resident replacement keeps the recovery mark and retries automatically until resolved", async () => {
+  seedEpisode();
+  let attempt = 0;
+  let resolveSettled!: () => void;
+  const settledAfterRetry = new Promise<void>((resolve) => { resolveSettled = resolve; });
+  const { subject, recorded } = recovery({
+    openRuns: () => [systemRun()],
+    reopen: async () => { throw new Error("workspace missing"); },
+    departureRetryMs: 10,
+    settleUnexpectedEnd: (id) => {
+      recorded.settled.push(id);
+      resolveSettled();
+    },
+    replaceSystemResident: async () => {
+      attempt += 1;
+      if (attempt === 1) return { ok: false, error: "Mission Control is shutting down." };
+      return { ok: true };
+    },
+  });
+  try {
+    await subject.recover();
+    assert.deepEqual(recorded.launched, [], "never falls back to ordinary residents.launch");
+    assert.deepEqual(recorded.settled, [], "keeps the mark so the scheduled retry runs");
+    assert.match(recorded.logs.join("\n"), /system resident run run-copilot could not be replaced: Mission Control is shutting down\./);
+
+    // Wait for the scheduled retry timer to run without calling recover() manually.
+    await settledAfterRetry;
+    assert.equal(attempt, 2);
+    assert.deepEqual(recorded.settled, [SESSION], "settles once the automatic retry succeeds");
+  } finally {
+    await subject.stop();
+  }
+});
+
+test("without replaceSystemResident, a failed system resident reopen completes the episode and retries on unresolved refusal", async () => {
+  seedEpisode();
+  let allowComplete = false;
+  let resolveSettled!: () => void;
+  const settledAfterRetry = new Promise<void>((resolve) => { resolveSettled = resolve; });
+  const { subject, recorded } = recovery({
+    openRuns: () => [systemRun()],
+    reopen: async () => { throw new Error("workspace missing"); },
+    departureRetryMs: 10,
+    settleUnexpectedEnd: (id) => {
+      recorded.settled.push(id);
+      resolveSettled();
+    },
+    complete: async (id, expected) => {
+      recorded.completed.push({ id, expected });
+      if (!allowComplete) return { ok: false, error: "episode temporarily locked" };
+      return { ok: true };
+    },
+  });
+  try {
+    await subject.recover();
+    assert.deepEqual(recorded.launched, [], "never falls back to ordinary residents.launch");
+    assert.deepEqual(recorded.completed, [{
+      id: EPISODE,
+      expected: { expectedSessionId: SESSION, expectedTaskId: "task-a", expectedDisposition: "Ended without shipping" },
+    }]);
+    assert.deepEqual(recorded.settled, [], "unresolved refusal keeps the mark eligible for retry");
+    assert.match(recorded.logs.join("\n"), /system resident run run-copilot: the unrecoverable episode was not completed: episode temporarily locked/);
+
+    // Allow the scheduled retry to complete the episode and settle the mark.
+    allowComplete = true;
+    await settledAfterRetry;
+    assert.equal(recorded.completed.length, 2);
+    assert.deepEqual(recorded.settled, [SESSION], "success settles the mark");
+  } finally {
+    await subject.stop();
+  }
+});
+
+test("a refused system resident replacement that already retired the old episode settles the recovery mark", async () => {
+  seedEpisode();
+  const { subject, recorded } = recovery({
+    openRuns: () => [systemRun()],
+    reopen: async () => { throw new Error("workspace missing"); },
+    departureRetryMs: 60_000,
+    replaceSystemResident: async () => {
+      // Mirrors CopilotSupervisor.restartSystemResident ending the old run/episode before launchNow fails.
+      openDb().prepare("UPDATE managed_episodes SET state='ending', disposition='Completed' WHERE id=?").run(EPISODE);
+      return { ok: false, error: "Copilot cannot start: Claude Code not installed." };
+    },
+  });
+  try {
+    await subject.recover();
+    assert.deepEqual(recorded.launched, [], "never calls ordinary residents.launch");
+    assert.match(recorded.logs.join("\n"), /system resident run run-copilot could not be replaced: Copilot cannot start: Claude Code not installed\./);
+    assert.deepEqual(recorded.settled, [SESSION], "settles because the old episode is already resolved");
+  } finally {
+    await subject.stop();
+  }
+});
+
+test("a refused system resident replacement that already ended only the persisted run settles the recovery mark", async () => {
+  seedEpisode();
+  const persistedRunId = seedResidentRun("task-a", "builtin:copilot", 1_000_000);
+  const { subject, recorded } = recovery({
+    openRuns: () => [systemRun({ id: persistedRunId })],
+    reopen: async () => { throw new Error("workspace missing"); },
+    departureRetryMs: 60_000,
+    replaceSystemResident: async () => {
+      // End the persisted run while leaving the managed episode recoverable and unclaimed.
+      endResidentRun(persistedRunId, 1_000_001);
+      return { ok: false, error: "Copilot cannot start: launch refused." };
+    },
+  });
+  try {
+    await subject.recover();
+    assert.deepEqual(recorded.launched, [], "never calls ordinary residents.launch");
+    assert.equal(managedEpisode(EPISODE)?.state, "recoverable", "episode itself stayed recoverable and unclaimed");
+    assert.equal(managedEpisode(EPISODE)?.disposition, null);
+    assert.match(recorded.logs.join("\n"), new RegExp(`system resident run ${persistedRunId} could not be replaced: Copilot cannot start: launch refused\\.`));
+    assert.deepEqual(recorded.settled, [SESSION], "settles once because the persisted run has ended");
+  } finally {
+    await subject.stop();
+  }
+});
+
+test("a failed reopen-limit completion for a system resident retries automatically and settles once completed", async () => {
+  let now = 1_000_000;
+  let allowComplete = false;
+  let resolveSettled!: () => void;
+  const settledAfterRetry = new Promise<void>((resolve) => { resolveSettled = resolve; });
+  const { subject, recorded } = recovery({
+    openRuns: () => [systemRun()],
+    reopenLimit: 1,
+    now: () => now,
+    departureRetryMs: 10,
+    settleUnexpectedEnd: (id) => {
+      recorded.settled.push(id);
+      resolveSettled();
+    },
+    complete: async (id, expected) => {
+      recorded.completed.push({ id, expected });
+      if (!allowComplete) return { ok: false, error: "episode conflict" };
+      return { ok: true };
+    },
+  });
+  try {
+    // Reach the reopen limit once.
+    seedEpisode();
+    await subject.recover();
+    now += 10_000;
+
+    // Next unexpected exit hits reopenLimit and completion fails without resolving the episode.
+    openDb().exec("DELETE FROM managed_episodes;");
+    seedEpisode();
+    await subject.recover();
+    assert.equal(recorded.completed.length, 1);
+    assert.deepEqual(recorded.settled, [], "keeps the mark so the scheduled retry runs");
+    assert.match(recorded.logs.join("\n"), /system resident run run-copilot: could not complete its flapping episode: episode conflict/);
+
+    // Let the scheduled retry timer run automatically without another manual recover() call.
+    allowComplete = true;
+    await settledAfterRetry;
+    assert.equal(recorded.completed.length, 2);
+    assert.deepEqual(recorded.settled, [SESSION]);
+  } finally {
+    await subject.stop();
+  }
 });

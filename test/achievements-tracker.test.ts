@@ -11,7 +11,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-achievements-tracker-");
 process.env.HARNESS_HOME = home;
 
-const { openDb, markWorkEpisodeMerged, deleteTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, markWorkEpisodeMerged, deleteTask } = await import("../src/server/db.ts");
 const { streamRegistryEvents, sseHandler } = await import("../src/server/sse.ts");
 const { Hono } = await import("hono");
 const { Registry } = await import("../src/server/registry.ts");
@@ -29,7 +29,10 @@ const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts
 type Tracker = ReturnType<typeof startAchievementTracker>;
 type AchievementSource = (typeof ACHIEVEMENT_SOURCES)[number];
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const FIXTURE_TABLES = [
   "achievement_unlocks", "achievement_batches", "achievement_progress", "achievement_meta",
@@ -682,7 +685,8 @@ test("the event stream withholds achievements from a caller carrying an agent's 
       onAbort(callback) { abort = callback; },
       async writeSSE(message) {
         const event = JSON.parse(message.data) as ServerEvent;
-        delivered.push(event.type);
+        // Voice is on by default, so the stream also sends its own voice_state; it has no bearing here.
+        if (event.type !== "voice_state") delivered.push(event.type);
         if (event.type === "snapshot") {
           registry.emitAchievements(view, null);
           registry.emitAchievements(view, null);
@@ -723,6 +727,8 @@ test("the /events handler decides from the caller's marks: an agent or a foreign
           const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("");
           if (!data) continue;
           const type = (JSON.parse(data) as ServerEvent).type;
+          // Voice is on by default, so the stream also sends its own voice_state; it has no bearing here.
+          if (type === "voice_state") continue;
           types.push(type);
           if (type === "snapshot") {
             registry.emitAchievements(view, null);

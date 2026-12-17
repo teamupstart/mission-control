@@ -2,7 +2,7 @@ import { transferHold } from "./session-transfers/store.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { readInventory } from "./terminal/inventory.ts";
-import type { PermissionMode, ResetPreview, ResetResult, Session, Task, ThinkingLevel } from "@shared/types.ts";
+import type { PermissionMode, ResetPreview, ResetResult, SdkSendDisposition, Session, Task, ThinkingLevel } from "@shared/types.ts";
 import type { FormOutcome } from "@shared/protocol.ts";
 import { capturePaneText } from "./discovery/pane-capture.ts";
 import { parsePaneModeLine, readPaneModeLine, type PaneModeLine } from "./discovery/pane-mode.ts";
@@ -376,7 +376,10 @@ async function writeText(
 }
 
 /** The SDK can reject a queued send before it reaches its serialized write boundary. */
-export type PromptWriteGuard = (phase?: "preflight" | "submit", receiptTarget?: Pick<SdkTurn, "clientMessageId">) => string | null;
+export type PromptWriteGuard = (
+  phase?: "preflight" | "submit",
+  receiptTarget?: Pick<SdkTurn, "clientMessageId" | "turnLifecycle">,
+) => string | null;
 
 async function sendKeys(
   pane: BoundPane,
@@ -834,6 +837,8 @@ export interface InjectResult extends ActionResult {
    * never trigger a second paste.
    */
   submitVerified: boolean;
+  /** How an embedded SDK driver accepted the turn; absent for terminal pane sends. */
+  delivery?: SdkSendDisposition;
 }
 
 /**
@@ -2777,6 +2782,7 @@ export async function resetToCommit(
   deps: InjectDeps = defaultInjectDeps,
   lockOwner?: PaneLockToken,
   driverClear?: DriverClear,
+  beforeReset?: () => string | null,
 ): Promise<ResetResult> {
   if (!taskHasRepository(session.task ?? {})) {
     return { ok: false, error: "the session has no repository to reset", root: null, cleared: false, detached: false };
@@ -2793,6 +2799,9 @@ export async function resetToCommit(
   }
   const root = top.stdout.trim();
 
+  // The Git lookup yielded. Recheck ownership and checkout state immediately before the write.
+  const refusal = beforeReset?.();
+  if (refusal) return { ok: false, error: refusal, root, cleared: false, detached: false };
   try {
     await resetWorktreeToCommit(root, commit);
   } catch (err) {

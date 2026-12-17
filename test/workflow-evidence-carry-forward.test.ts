@@ -13,7 +13,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-carry-forward-");
 process.env.MISSION_HOME = join(home, "state");
 
-const { openDb, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+const { closeDb, openDb, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
 const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { BUILTIN_WORKFLOWS } = await import("../src/server/workflows/builtin-workflows.ts");
 const {
@@ -33,7 +33,10 @@ const { buildPersonaPrompt } = await import("../src/server/workflows/prompt.ts")
 const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
 
 openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",

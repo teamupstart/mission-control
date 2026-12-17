@@ -3,6 +3,7 @@ import { sessionEndActions } from "../lib/session-end-actions.ts";
 import { useState } from "react";
 import type { Session } from "@shared/types.ts";
 import { muxHandle } from "@shared/pane.ts";
+import { KILL_TASK_WARNING_TAIL, killTerminatesText, killWorktreeText } from "@shared/session-end-copy.ts";
 import { api } from "../lib/api.ts";
 import { AgentDot } from "./session-bits.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
@@ -91,24 +92,12 @@ export function KillModal({
           </p>
 
           <p className="kill-what">
-            Terminates the agent process
-            {killsMux ? (
-              <>
-                {" "}
-                and closes its terminal session only if this is its sole pane and that can
-                be verified. Other panes and windows are preserved
-              </>
-            ) : null}
-            . {task ? "After verified departure, eligible quarantined pool slots and their local work are removed. Other task-owned worktrees" : "Task-owned worktrees"} return automatically once the session stops, if all are clean,
-            published to origin, and unused. Otherwise they are kept for Clean up or Worktree
-            Settings and removed automatically after the configured retention window
-            without a Git-visible change. Set the window in Settings &gt; Worktrees.
+            {killTerminatesText(killsMux !== null)} {killWorktreeText(Boolean(task))}
           </p>
 
           {task && (
             <p className="kill-task-warn">
-              <strong>{task.title}</strong> will settle as failed, which blocks any task
-              waiting on it. If the work is finished, use Complete instead.
+              <strong>{task.title}</strong> {KILL_TASK_WARNING_TAIL}
             </p>
           )}
 

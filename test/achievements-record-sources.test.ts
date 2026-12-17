@@ -14,6 +14,7 @@ const home = tempDir("mission-achievements-records-");
 process.env.HARNESS_HOME = home;
 
 const {
+  closeDb,
   openDb, markWorkEpisodeMerged, markWorkEpisodeSiblingPrMerged, createPendingTurn, claimNextPendingTurn, retireDeliveredPendingTurnKey,
 } = await import("../src/server/db.ts");
 const { startAchievementTracker } = await import("../src/server/achievements/tracker.ts");
@@ -23,6 +24,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ACHIEVEMENT_SOURCES } = await import("../src/server/achievements/sources/index.ts");
 const { RECORD_SOURCES } = await import("../src/server/achievements/sources/records.ts");
+const { readOutcomes } = await import("../src/server/achievements/sources/outcomes.ts");
 const { ACHIEVEMENTS, LEVELS, computeLevel } = await import("../src/shared/achievements.ts");
 const { allStationsAnswered, crossRepositoryShipped, ALL_STATIONS_WINDOW_MS } = await import("../src/server/achievements/sources/record-queries.ts");
 const { bindWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
@@ -30,7 +32,10 @@ const { ACHIEVEMENTS_FLAG_ID } = await import("../src/shared/feature-flag-regist
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 type Tracker = ReturnType<typeof startAchievementTracker>;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const FIXTURE_TABLES = [
   "achievement_unlocks", "achievement_batches", "achievement_progress", "achievement_meta",
@@ -39,7 +44,7 @@ const FIXTURE_TABLES = [
   "operator_request_deliveries", "workflow_definitions", "workflow_versions", "workflow_runs", "workflow_bindings",
   "ensemble_attempts", "ensemble_members", "ensemble_runs", "mission_schedules", "resident_profiles", "inspector_prs",
   "archive_capture_jobs", "resident_runs", "pending_turns", "spoken_outbox_ids", "session_spoken_turns", "session_work_cycles",
-  "task_repos",
+  "task_repos", "resident_profile_revisions",
 ];
 
 const trackers: Tracker[] = [];
@@ -521,6 +526,34 @@ test("a tour's own work never counts toward a record-backed achievement", (t) =>
   harness(t);
   const keys = (openDb().prepare("SELECT key FROM achievement_unlocks").all() as Array<{ key: string }>).map((row) => row.key);
   assert.deepEqual(keys, []);
+});
+
+test("Copilot, the resident Mission Control runs for everyone, earns no First resident and no Tasks completed", () => {
+  // A launched Copilot run on a revision that carries the system mark, whose task a restart completed.
+  insert("resident_profile_revisions", {
+    profile_id: "builtin:copilot", revision: 1, settings_json: JSON.stringify({ identity: { system: true } }), created_at: 1,
+  });
+  const copilotTask = task("resident", { status: "done" });
+  insert("resident_runs", {
+    id: "run-copilot", profile_id: "builtin:copilot", profile_revision: 1, task_id: copilotTask, launch_request_id: "copilot:start:1",
+    launch_input: "{}", launch_state: "launched", persona_snapshot: "{}", created_at: 1, ended_at: 2,
+  });
+  let reading = readOutcomes(openDb());
+  assert.ok(!(reading.keys ?? []).includes("first-resident"));
+  assert.equal(reading.ladders?.["tasks-completed"], 0);
+
+  // A resident the person launched still counts, and so does an ordinary completed task.
+  insert("resident_profile_revisions", {
+    profile_id: "profile-mine", revision: 1, settings_json: JSON.stringify({ identity: {} }), created_at: 1,
+  });
+  insert("resident_runs", {
+    id: "run-mine", profile_id: "profile-mine", profile_revision: 1, task_id: task("resident"), launch_request_id: "launch-mine",
+    launch_input: "{}", launch_state: "launched", persona_snapshot: "{}", created_at: 1, ended_at: null,
+  });
+  task("ship", { status: "done" });
+  reading = readOutcomes(openDb());
+  assert.ok((reading.keys ?? []).includes("first-resident"));
+  assert.equal(reading.ladders?.["tasks-completed"], 1);
 });
 
 test("level 3 waits for Standing orders: every other gate through level 3 leaves the level at 2 until a scheduled task's pull request merges", (t) => {

@@ -3,7 +3,7 @@ import { validateEndpoint } from "@shared/telemetry-endpoint.ts";
 import { readCappedBody } from "../origin-fetch.ts";
 import { envVar } from "../../shared/harness-runtime.mjs";
 import type { VoiceKeyProvider, VoiceQuestion } from "@shared/voice-decide.ts";
-import { decisionInput, VOICE_INPUT_RULE, VOICE_NOT_SURE, voiceChoiceId, voiceChoiceValues, voiceQuestionInstructions, voiceQuestionName } from "./decide-prompt.ts";
+import { decisionInput, VOICE_INPUT_RULE, VOICE_NOT_SURE, voiceChoiceValues, voiceQuestionInstructions, voiceQuestionName } from "./decide-prompt.ts";
 
 // The two decision-model providers (contract E), each one HTTPS request per utterance carrying
 // every question it needs. Both answer a typed `choice` question with a choice and a confidence,
@@ -51,6 +51,7 @@ export interface DecisionProviderCall {
   key: string;
   signal: AbortSignal;
   fetch?: typeof fetch;
+  rejectRefusals?: boolean;
 }
 
 export interface DecisionProviderAdapter {
@@ -58,9 +59,18 @@ export interface DecisionProviderAdapter {
   ask(questions: readonly VoiceQuestion[], call: DecisionProviderCall): Promise<RawVoiceAnswers>;
 }
 
+interface DecisionBatchAdapter extends DecisionProviderAdapter {
+  askChoices(input: string, questions: readonly DecisionChoiceQuestion[], call: DecisionProviderCall): Promise<RawVoiceAnswers>;
+}
+
+export interface DecisionChoiceQuestion {
+  instructions: string;
+  choices: readonly { id: string; value: string; description: string }[];
+}
+
 /** A provider call that did not produce answers. Its message never carries the key. */
 export class DecisionProviderError extends Error {
-  constructor(readonly provider: VoiceKeyProvider, message: string, readonly status: number | null = null) {
+  constructor(readonly provider: VoiceKeyProvider, message: string, readonly status: number | null = null, readonly retryAfter: string | null = null) {
     super(message);
     this.name = "DecisionProviderError";
   }
@@ -69,9 +79,19 @@ export class DecisionProviderError extends Error {
 const MAX_DECISION_REPLY_BYTES = 256 * 1024;
 const NOT_SURE_DESCRIPTION = "The words do not settle it.";
 
-function choicesFor(question: VoiceQuestion): { value: string; description: string }[] {
+export function routingQuestions(questions: readonly VoiceQuestion[]): DecisionChoiceQuestion[] {
+  return questions.map(question => ({
+    instructions: `${VOICE_INPUT_RULE}\n${voiceQuestionInstructions(question)}`,
+    choices: voiceChoiceValues(question).map(choice => ({
+      id: choice.id, value: choice.value,
+      description: choice.detail || (question.kind === "who" ? "Candidate name." : choice.value),
+    })),
+  }));
+}
+
+function choicesFor(question: DecisionChoiceQuestion): { value: string; description: string }[] {
   return [
-    ...voiceChoiceValues(question).map((choice) => ({ value: choice.value, description: choice.detail || (question.kind === "who" ? "Candidate name." : choice.value) })),
+    ...question.choices.map(({ value, description }) => ({ value, description })),
     { value: VOICE_NOT_SURE, description: NOT_SURE_DESCRIPTION },
   ];
 }
@@ -103,7 +123,7 @@ async function post(
   if (!response.ok) {
     // Provider diagnostics may include the supplied credential. Keep only the status.
     await response.body?.cancel().catch(() => undefined);
-    throw new DecisionProviderError(provider, `HTTP ${response.status}`, response.status);
+    throw new DecisionProviderError(provider, `HTTP ${response.status}`, response.status, response.headers.get("retry-after"));
   }
   try {
     const body = await readCappedBody(response, MAX_DECISION_REPLY_BYTES);
@@ -125,25 +145,28 @@ const OpenAiAnswerSchema = z.union([ChoiceAnswerSchema, RefusalAnswerSchema]);
 const OpenAiReplySchema = z.object({ answers: z.array(OpenAiAnswerSchema) }).loose();
 const JevReplySchema = z.object({ answers: z.record(z.string(), ChoiceAnswerSchema) }).loose();
 
-function readChoice(provider: VoiceKeyProvider, question: VoiceQuestion, answer: z.infer<typeof OpenAiAnswerSchema>) {
+function readChoice(provider: VoiceKeyProvider, question: DecisionChoiceQuestion, answer: z.infer<typeof OpenAiAnswerSchema>) {
   if (answer.type === "refusal") return { choice: null, confidence: 0 };
-  const choice = voiceChoiceId(question, answer.choice);
+  const choice = question.choices.find(choice => choice.value === answer.choice)?.id ?? null;
   if (choice === null && answer.choice !== VOICE_NOT_SURE) {
     throw new DecisionProviderError(provider, "the reply contains an unlisted choice");
   }
   return { choice, confidence: answer.confidence };
 }
 
-export const openAiDecisions: DecisionProviderAdapter = {
+export const openAiDecisions: DecisionBatchAdapter = {
   id: "openai",
-  async ask(questions, call) {
+  ask(questions, call) {
+    return this.askChoices(decisionInput(questions), routingQuestions(questions), call);
+  },
+  async askChoices(input, questions, call) {
     const reply = await post("openai", "/v1/decisions", {
       model: OPENAI_DECISIONS_MODEL,
-      input: decisionInput(questions),
+      input,
       questions: questions.map((question, index) => ({
         type: "choice",
         name: voiceQuestionName(index),
-        instructions: `${VOICE_INPUT_RULE}\n${voiceQuestionInstructions(question)}`,
+        instructions: question.instructions,
         choices: choicesFor(question),
       })),
     }, call);
@@ -154,19 +177,25 @@ export const openAiDecisions: DecisionProviderAdapter = {
     if (parsed.data.answers.some((answer, index) => answer.name !== voiceQuestionName(index))) {
       throw new DecisionProviderError("openai", "the reply does not match the question names in order");
     }
+    if (call.rejectRefusals && parsed.data.answers.some(answer => answer.type === "refusal")) {
+      throw new DecisionProviderError("openai", "the provider refused a question");
+    }
     return questions.map((question, index) => readChoice("openai", question, parsed.data.answers[index]!));
   },
 };
 
-export const jevDecisions: DecisionProviderAdapter = {
+export const jevDecisions: DecisionBatchAdapter = {
   id: "jev",
-  async ask(questions, call) {
+  ask(questions, call) {
+    return this.askChoices(decisionInput(questions), routingQuestions(questions), call);
+  },
+  async askChoices(input, questions, call) {
     const reply = await post("jev", "/v1/systemone", {
       model: JEV_MODEL,
-      state: decisionInput(questions),
+      state: input,
       questions: Object.fromEntries(questions.map((question, index) => [voiceQuestionName(index), {
         type: "choice",
-        instructions: `${VOICE_INPUT_RULE}\n${voiceQuestionInstructions(question)}`,
+        instructions: question.instructions,
         criteria: Object.fromEntries(choicesFor(question).map((choice) => [choice.value, choice.description])),
       }])),
     }, call);
@@ -180,7 +209,7 @@ export const jevDecisions: DecisionProviderAdapter = {
   },
 };
 
-export const DECISION_PROVIDERS: Record<VoiceKeyProvider, DecisionProviderAdapter> = {
+export const DECISION_PROVIDERS: Record<VoiceKeyProvider, DecisionBatchAdapter> = {
   openai: openAiDecisions,
   jev: jevDecisions,
 };

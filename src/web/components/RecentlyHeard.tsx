@@ -241,7 +241,7 @@ export function RecentlyHeard({ roster, mode, onFixWord }: { roster: readonly Sp
       <Tooltip label={clearLabel}><button type="button" className="btn rh-btn-sm" disabled={clearing || (knownEmpty && !saved)}
         onClick={() => void clear()}>Clear</button></Tooltip></footer>
   </section>;
-  return <section aria-label="Recently heard" className="rh-dialog" data-anchor="voice/heard">
+  return <section aria-label="Recently heard" className="rh-dialog">
     <header className="rh-dialog-head"><strong>Recently heard</strong><span className="dim">{entries && !readError && `${entries.length} recent`}{log && saved && ` · ${log.stored} in the heard log`}</span>
       <Tooltip label={clearLabel}><button type="button" className="btn rh-btn-sm" disabled={clearing} onClick={() => void clear()}>Clear</button></Tooltip>
     </header>

@@ -77,7 +77,14 @@ export interface VoiceConfigState {
   /**
    * Show an edit immediately and resolve to whether the daemon kept it.
    */
-  update: (patch: VoiceConfigPatch, observedProviderRevision?: string) => Promise<boolean>;
+  update: (
+    patch: VoiceConfigPatch,
+    observedProviderRevision?: string,
+    options?: {
+      expectedRetentionDays?: number;
+      onRetentionConflict?: (currentDays: number) => void;
+    },
+  ) => Promise<boolean>;
   /** Why the last edit didn't stick, or null. Cleared by an edit made after it that does. */
   error: string | null;
 }
@@ -89,6 +96,16 @@ function isOlderSnapshot(read: VoiceDashboardSnapshot, previous?: VoiceDashboard
 interface PendingEdit {
   id: number;
   patch: VoiceConfigPatch;
+  providerReceipt?: string;
+}
+
+// A ticket and its receipt share the daemon's sequence with committed provider revisions.
+// Once a later selection commits, the older PUT cannot win, even if its reply is stalled.
+function providerSuperseded(receipt?: string, revision?: string): boolean {
+  if (!receipt || !revision) return false;
+  const [issuer, reserved] = receipt.split(":");
+  const [daemon, applied] = revision.split(":");
+  return issuer === daemon && Number(applied) > Number(reserved);
 }
 
 /**
@@ -174,7 +191,14 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
     };
   }, [clock, pollWhileOpen, observeProvider, setConfirmed, unconfirmedProviderEdit, settingsRevision]);
 
-  const update = useCallback((patch: VoiceConfigPatch, observedProviderRevision?: string): Promise<boolean> => {
+  const update = useCallback((
+    patch: VoiceConfigPatch,
+    observedProviderRevision?: string,
+    options?: {
+      expectedRetentionDays?: number;
+      onRetentionConflict?: (currentDays: number) => void;
+    },
+  ): Promise<boolean> => {
     const { decisionProvider, ...settings } = patch;
     const changesProvider = decisionProvider !== undefined;
     const changesSettings = Object.keys(settings).length > 0;
@@ -197,18 +221,31 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
       return api.reserveVoiceProviderWrite(intent, providerRequest.signal);
     }) : undefined;
     const save = async (): Promise<boolean> => {
+      const recordReservation = (receipt?: string) => {
+        rememberIntentReceipt(receipt);
+        if (receipt && edit.id === latestProviderEdit.current) {
+          setPending(pendingRef.current.map(candidate =>
+            candidate.id === edit.id ? { ...candidate, providerReceipt: receipt } : candidate));
+        }
+      };
       const order = await reservation;
-      rememberIntentReceipt(order?.intentReceipt);
+      recordReservation(order?.intentReceipt);
       const sendProvider = changesProvider && edit.id === latestProviderEdit.current;
       const superseded = () => changesProvider && edit.id !== latestProviderEdit.current;
       if (!sendProvider && !changesSettings) {
-        setPending(pendingRef.current.filter(candidate => candidate !== edit));
+        setPending(pendingRef.current.filter(candidate => candidate.id !== edit.id));
         return false;
       }
       const signal = sendProvider && providerRequest ? providerRequest.signal : AbortSignal.timeout(SETTINGS_REQUEST_TIMEOUT_MS);
       const settingsExpiry = sendProvider ? undefined : await clock.deadline(SETTINGS_REQUEST_TIMEOUT_MS, signal);
       let res = sendProvider && order && !order.ticket ? order
-        : await api.setVoiceConfig(sendProvider ? patch : settings, sendProvider ? order?.ticket : undefined, signal, settingsExpiry);
+        : await api.setVoiceConfig(
+          sendProvider ? patch : settings,
+          sendProvider ? order?.ticket : undefined,
+          signal,
+          settingsExpiry,
+          options?.expectedRetentionDays,
+        );
       // A receipt captured at click time establishes order independently of
       // latency. Without one, the daemon's idle interval must cover the whole trip.
       const window = order?.intentWindow;
@@ -217,13 +254,14 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
           window && ((intent.observedIntent !== undefined && window.receipt === intent.observedIntent) ||
             window.quietForMs > performance.now() - selectedAt)) {
         const retry = await api.reserveVoiceProviderWrite({ ...intent, observedRevision: res.providerRevision, unchangedSince: window.token }, signal);
-        rememberIntentReceipt(retry.intentReceipt);
+        recordReservation(retry.intentReceipt);
         if (!superseded()) res = retry.ticket ? await api.setVoiceConfig(patch, retry.ticket, signal) : retry;
       }
       const unconfirmed = sendProvider && (!res.config || !res.providerRevision) &&
         (res.ok || res.status === undefined || res.status >= 500);
       const kept = res.ok && res.config !== undefined && !unconfirmed;
       const current = confirmedRef.current ?? res.config;
+      const retentionConflict = res.status === 409 && "code" in res && res.code === "retention_changed" && res.config !== undefined;
       if (unconfirmed && edit.id > confirmedProviderEdit.current) {
         // The write may already have committed. Invalidate both reads before displaying
         // any routing destination again, and ignore older local write acknowledgements.
@@ -235,11 +273,16 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
           observeProvider(res.providerRevision, res.config.decisionProvider);
         }
         setConfirmed({
-          ...(changesSettings && kept ? res.config : current),
+          ...(changesSettings && (kept || retentionConflict) ? res.config : current),
           decisionProvider: latestProvider.current ? latestProvider.current.selection : current.decisionProvider,
         });
       }
-      setPending(pendingRef.current.filter((candidate) => candidate !== edit));
+      setPending(pendingRef.current.filter((candidate) => candidate.id !== edit.id));
+      if (retentionConflict && res.config) {
+        if (edit.id > errorAfter.current) setError(null);
+        options?.onRetentionConflict?.(res.config.spokenReplies.replyRetentionDays);
+        return false;
+      }
       if (superseded() && !changesSettings) return false;
       if (!kept) {
         errorAfter.current = nextEdit.current;
@@ -254,13 +297,16 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
     return result.finally(() => clearTimeout(timer));
   }, [clock, observeProvider, setConfirmed, setPending, writer]);
 
+  const pendingProvider = pending.find(edit => edit.id === latestProviderEdit.current);
+  const superseded = providerSuperseded(pendingProvider?.providerReceipt, provider?.revision);
   const config = useMemo(
     () => (confirmed ? pending.reduce((shown, edit) => {
       const next = applyVoiceConfigPatch(shown, edit.patch);
-      if (edit.id !== latestProviderEdit.current) next.decisionProvider = shown.decisionProvider;
+      if (edit !== pendingProvider) next.decisionProvider = shown.decisionProvider;
+      else if (superseded && provider) next.decisionProvider = provider.selection;
       return next;
     }, confirmed) : null),
-    [confirmed, pending],
+    [confirmed, pending, pendingProvider, provider, superseded],
   );
 
   return {
@@ -268,7 +314,7 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
     keyReportVersion: unconfirmedProviderEdit === null ? provider?.revision ?? "" : `unconfirmed:${unconfirmedProviderEdit}`,
     observeProvider,
     clock,
-    pendingDecisionProvider: pending.find(edit => edit.id === latestProviderEdit.current)?.patch.decisionProvider, update, error,
+    pendingDecisionProvider: superseded ? undefined : pendingProvider?.patch.decisionProvider, update, error,
   };
 }
 
@@ -320,7 +366,7 @@ export interface VoiceDecisionKeyState {
  * the chosen provider changes, and on the same poll as the config, so a key saved in another
  * window or a provider chosen there shows here too.
  */
-export function useVoiceDecisionKey(enabled: boolean, { keyReportVersion: providerRevision, observeProvider, clock }:
+export function useVoiceDecisionKey(optedIn: boolean, { keyReportVersion: providerRevision, observeProvider, clock }:
     Pick<VoiceConfigState, "keyReportVersion" | "observeProvider" | "clock">): VoiceDecisionKeyState {
   const [status, setStatus] = useState<{
     revision: string;
@@ -333,7 +379,6 @@ export function useVoiceDecisionKey(enabled: boolean, { keyReportVersion: provid
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!enabled) return;
     let reads = new AbortController();
     let nextRead = 0;
     let appliedRead = 0;
@@ -374,7 +419,7 @@ export function useVoiceDecisionKey(enabled: boolean, { keyReportVersion: provid
       refresh.current = null;
       clearInterval(id);
     };
-  }, [clock, enabled, providerRevision, observeProvider]);
+  }, [clock, optedIn, providerRevision, observeProvider]);
 
   const report = status?.revision === providerRevision ? status.report : undefined;
   const mutate = useCallback(async (provider: VoiceKeyProvider, request: (options: VoiceKeyWriteOptions) => ReturnType<typeof api.saveVoiceDecisionKey>): Promise<KeyWriteOutcome> => {

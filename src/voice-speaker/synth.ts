@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { SpeechRequest, SpeechReply } from "./protocol.ts";
 import { OfflineTts } from "sherpa-onnx-node";
 import { VOICE_SPEECH_MODELS, VOICE_SPEECH_NEURAL_VOICES } from "../shared/voice-models.ts";
+import { timeStretchSpeech } from "./time-stretch.ts";
 
 const revision = process.argv[2];
 if (!revision || !process.send) throw new Error("Speech helper requires a model directory and IPC");
@@ -51,13 +52,18 @@ process.on("message", (msg: SpeechRequest & { id: number }) => {
   try {
     if (msg.type === "warm") return reply({ id: msg.id, ready: true });
     const voice = VOICE_SPEECH_NEURAL_VOICES.find(v => v.id === msg.voice);
-    if (msg.type !== "synthesize" || !voice) throw new Error("Unknown speech request");
+    if (msg.type !== "synthesize" || !voice || !Number.isFinite(msg.speed) || msg.speed <= 0) {
+      throw new Error("Unknown speech request");
+    }
     // The daemon forks this helper with Electron's runtime, whose V8 memory cage rejects
     // external ArrayBuffers. The default external sample buffer fails every request there.
+    // Always synthesize Supertonic 3 at 1x and pitch-preserving time-stretch the PCM: its
+    // native `speed` only shrinks the predicted utterance duration, clipping or dropping words.
     const { samples, sampleRate } = tts.generate({ text: msg.text, enableExternalBuffer: false,
       generationConfig: { sid: voice.index, speed: 1, numSteps: 8, extra: { lang: "en" } } });
     if (!samples.length || !(sampleRate > 0)) throw new Error("No speech generated");
-    reply({ id: msg.id, wav: monoWav(samples, sampleRate), durationMs: samples.length * 1000 / sampleRate });
+    const stretched = timeStretchSpeech(samples, sampleRate, msg.speed);
+    reply({ id: msg.id, wav: monoWav(stretched, sampleRate), durationMs: stretched.length * 1000 / sampleRate });
   } catch {
     reply({ id: msg.id, failed: true });
   }

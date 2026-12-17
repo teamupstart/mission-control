@@ -14,10 +14,13 @@ import { originAndCloneAt } from "./helpers/git-fixture.ts";
 
 const dir = tempDir("terminal-restart-test-");
 process.env.MISSION_HOME = dir;
-after(() => rmSync(dir, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(dir, { recursive: true, force: true });
+});
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
-const { recordTaskWorktreeObservation, getTaskWorktreeRetention, pendingTerminalSubmissions, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+const { closeDb, recordTaskWorktreeObservation, getTaskWorktreeRetention, pendingTerminalSubmissions, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
 const { taskResourceGeneration, RETENTION_WINDOW_MS } = await import("../src/server/task-worktree-retention.ts");
 const { LAUNCH_PID_FILE } = await import("../src/server/terminal/launch-process.ts");
 const { discardTerminalReceipt, WRAPPER_EXIT_FILE } = await import("../src/server/terminal/dispatch-observation.ts");

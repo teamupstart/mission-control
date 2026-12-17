@@ -10,7 +10,10 @@ import { tempDir } from "./temp-root.mjs";
 // column rolls back with it and the next open classifies the rows.
 const home = tempDir("mission-inspector-legacy-atomic-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const dbPath = join(home, "harness.db");
 const legacy = new DatabaseSync(dbPath);
@@ -41,7 +44,7 @@ legacy.exec(`
 `);
 legacy.close();
 
-const { openDb, loadInspectorComments } = await import("../src/server/db.ts");
+const { closeDb, openDb, loadInspectorComments } = await import("../src/server/db.ts");
 
 test("an interrupted backfill takes the legacy_posted column with it, and the next open runs both", () => {
   assert.throws(() => openDb(), /backfill interrupted/);

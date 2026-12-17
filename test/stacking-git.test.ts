@@ -15,13 +15,16 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-stacking-git-");
 process.env.HARNESS_HOME = home;
-const { freshRemoteBranchSha } = await import("../src/server/git/remote-default.ts");
+const { advertisedRemoteBranchSha, freshRemoteBranchSha } = await import("../src/server/git/remote-default.ts");
 const { computeStackedDiff } = await import("../src/server/diff.ts");
 const { resolveStackDiffBase, StackDiffBaseError } = await import("../src/server/stacking/diff-base.ts");
-const { openDb, adoptInspectorPr, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
+const { closeDb, openDb, adoptInspectorPr, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
 const { defaultStackGitHub } = await import("../src/server/stacking/github.ts");
 openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, {
@@ -58,6 +61,15 @@ function buildFixture(root: string): { origin: string; author: string; checkout:
   git(root, "clone", "-q", origin, checkout);
   return { origin, author, checkout };
 }
+
+test("an advertised suffix lookalike does not establish an exact remote branch", async () => {
+  const { author, checkout } = fixture();
+  git(author, "push", "-q", "origin", "HEAD:refs/heads/archive/refs/heads/release");
+  assert.match(git(checkout, "ls-remote", "origin", "refs/heads/release"), /archive\/refs\/heads\/release/);
+  assert.deepEqual(await advertisedRemoteBranchSha(checkout, "release"), {
+    ok: false, reason: "origin has no branch release", outcomeUnknown: false, code: "branch_missing",
+  });
+});
 
 function parentGitHub(over: Partial<PrRefs> = {}) {
   return {

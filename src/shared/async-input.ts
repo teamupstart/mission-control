@@ -8,6 +8,7 @@
 
 import { isGoalAmendmentReview } from "./goal.ts";
 import { isIntentProposalReview } from "./intent.ts";
+import { inputReviewFullBody } from "./request-input.ts";
 import { reviewToolResult } from "./review-item.ts";
 import type { ReviewItem, ReviewKind, Session } from "./types.ts";
 
@@ -141,6 +142,18 @@ export function questionHoldsCompletion(
     || isIntentProposalReview(review);
 }
 
+/**
+ * The session's agent is stopped on a filed plan form the operator snoozed (`snoozedPlanForms`).
+ *
+ * A snooze defers when the operator is asked, never the gate: the plan stays unapproved and its
+ * agent was told to do only read-only preparation. So the session leaves the amber and the "to
+ * answer" count, but every automatic sender that leaves an amber session alone (`awaitsOperator`)
+ * leaves this one alone too, and the idle-with-work-unfinished stall does not fire on it.
+ */
+export function heldBySnoozedPlan(session: Pick<Session, "snoozedPlanForms">): boolean {
+  return (session.snoozedPlanForms ?? 0) > 0;
+}
+
 /** `Session.openQuestions`, read as zero from a snapshot that predates it. */
 export function openQuestionCount(session: Pick<Session, "openQuestions">): number {
   return session.openQuestions ?? 0;
@@ -184,7 +197,7 @@ export function asyncInputAnswer(review: ReviewItem, now = Date.now()): string {
   const seconds = Math.max(0, Math.floor((now - review.createdAt) / 1000));
   return [
     `Mission Control answer to question ${review.id} (asked ${seconds} seconds ago):`,
-    `Question and context:\n${review.body || review.decisions?.[0]?.question || review.title}`,
+    `Question and context:\n${inputReviewFullBody(review) || review.decisions?.[0]?.question || review.title}`,
     `You said you would do meanwhile: ${review.meanwhile || "No meanwhile plan was supplied."}`,
     reviewToolResult(review).text,
     review.status === "dismissed"
@@ -213,7 +226,7 @@ export function filedPlanReceipt(review: Pick<ReviewItem, "id">, options: { bund
       : []),
     `Filed, not answered: your plan is in the operator's Mission Control inbox (review ${review.id}), and this call does not wait for the answer.`,
     "This is still a gate. Make no edits, commits, pushes, task creation or other outward action until the answer arrives. Read-only preparation, such as reading code or checking facts the plan relies on, is fine.",
-    `Do not file this plan again and do not poll for it. The answer arrives as a message in this conversation. If the operator tells you the scope changed, or the plan is no longer needed, use withdraw_question with id ${review.id} and a reason, then file the revised plan with request_plan_decisions.`,
+    `Do not file this plan again and do not poll for it. The answer arrives as a message in this conversation. If the operator chooses Remind me later, the plan stays unapproved and a message tells you so: keep holding. If the operator tells you the scope changed, or the plan is no longer needed, use withdraw_question with id ${review.id} and a reason, then file the revised plan with request_plan_decisions.`,
     `To file a revised plan, call request_plan_decisions with revises set to ${review.id}, after withdrawing this form or instead of withdrawing it: an open form is withdrawn for you, and the operator sees one card tagged as the revision.`,
     "When your preparation is done, say what is waiting on this plan and end your turn. Mission Control shows this session as waiting on the operator and wakes it with the answer.",
   ].join("\n\n");

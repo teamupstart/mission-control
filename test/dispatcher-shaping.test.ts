@@ -38,13 +38,15 @@ writeFileSync(process.env.MISSION_MCP_SERVER, "// not executed by this test\n");
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher, dispatchLaunchArgv } = await import("../src/server/dispatcher.ts");
 const { TURN_ONE_FALLBACK_REASON, TURN_ONE_UNCONFIRMED_REASON } = await import("../src/server/shaping/launch.ts");
-const { openDb, getTaskShapingText, getTask: getDurableTask } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTaskShapingText, getTask: getDurableTask } = await import("../src/server/db.ts");
 const { withTaskKindContract } = await import("../src/server/task-contract.ts");
 const { taskPlanDiscovery } = await import("../src/server/plans/inputs.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { updateStandingInstructions, standingInstructionsView } = await import("../src/server/instructions/config.ts");
 const { HARNESSES } = await import("../src/server/harness/index.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
+// The request-line cases below have a session voice able to speak (`operatorRequestsMarked`).
+await (await import("./helpers/spoken-answers.ts")).assumeSpokenAnswersPossible();
 const shapingStore = await import("../src/server/shaping/index.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { setAppConfig } = await import("../src/server/db.ts");
@@ -67,6 +69,7 @@ const MISSION_DESCRIPTOR = { serverName: "mission-control", command: "/usr/bin/n
 const clones: string[] = [];
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   for (const root of clones) rmSync(root, { recursive: true, force: true });
 });

@@ -113,7 +113,7 @@ control Workflow reviews.
 | Job | Default | Env | What it does |
 |---|---|---|---|
 | Task title | `claude-haiku-4-5` | `MISSION_TASK_TITLE_MODEL` | Names a dispatched task whose Title was left blank, for the card and the branch |
-| Goal | `claude-haiku-4-5` | `MISSION_GOAL_MODEL` | Reconciles each instruction with the durable objective and derives the card sentence and tactical focus |
+| Goal | `claude-haiku-4-5` | `MISSION_GOAL_MODEL` | Reconciles instructions with the objective, derives the card sentence and tactical focus, and summarizes [proposed intent changes](sessions.md#intent-cards) |
 | Away digest | `claude-haiku-4-5` | `MISSION_AWAY_DIGEST_MODEL` | Narrates what the fleet did while you were away, over the deterministic rollup |
 | Workflow context | `claude-haiku-4-5` | `MISSION_WORKFLOW_CONTEXT_MODEL` | Compacts Preview evidence, canonically reconciles authored criterion ids, and suggests proof classes without replacing the preserved goal, human decisions, author declarations, or deterministic readiness rules |
 | Ensemble evaluation | `claude-haiku-4-5` | `MISSION_ENSEMBLE_COMPARISON_MODEL` | Ranks Best-of-N candidates, mines a Consensus run's divergences, or scores one Panel-vote ballot per judge, all tool-less. A judging Persona's own model wins over this |
@@ -314,3 +314,49 @@ A workflow may override the Persona's pair for one reviewer node, and that lives
 workflow node for the same reason: there is one per occurrence. It wins over the Persona, the
 app-wide provider and `MISSION_WORKFLOW_PERSONA_MODEL` when the attempt resolves. See
 [per-node provider and model](workflows.md#per-node-provider-and-model).
+
+## Voice form conversations
+
+Voice form filling has an internal provider service for one open form. Each conversation
+has a unique instance and generation. The dashboard integration owns the draft and checks
+the returned instance, turn, snapshot and field versions before applying changes. It can
+acknowledge the current patch or supersede it. The service only suggests field edits,
+uncertain fields and submit intent. The dashboard owns any action.
+
+A Decision API is eligible when every new phrase matches an explicit fixed choice, multi-choice
+add or remove, or intent clause. The batch offers unchanged and unsure answers. Free-entry or
+unrecognized phrases use a signed-in subscription runner. Voice's **Automatic** preference checks
+saved OpenAI Decisions, saved Jev, then environment OpenAI and environment Jev credentials, once
+per provider. A named preference checks only that Decision API. **Off** goes straight to
+subscription runners. The service rechecks configuration and availability on each turn.
+
+| Transport | Form qualification |
+| --- | --- |
+| Claude print | A Claude Code auth-status probe must confirm a first-party claude.ai sign-in. The private invocation excludes API keys and alternate-provider variables, passes an empty tool list and settings-source list, disables hooks, skills, browser integration and account connectors, and uses strict empty MCP configuration. It requests JSON Schema output, disables session persistence and kills its process group on abort. |
+| Claude Agent SDK | The same sign-in probe selects the same executable with a sanitized environment. The SDK supplies an empty tools and settings-source list, inline denials, strict MCP and a JSON Schema result channel. Persistence is disabled. The adapter owns the CLI child group and stops it on cancellation. |
+| Codex exec | A login-status probe must confirm a ChatGPT sign-in. The probe and turn use the same configured CLI credential store. The runner requests Luna through the built-in OpenAI provider with API keys and endpoint overrides removed. It uses an ephemeral turn, ignores the rest of the user configuration and rules, disables shell, web search, skills, apps, plugins, hooks and MCP, and pins the chosen model to a copy of its bundled profile with tool declarations removed. Builds without the bundled profile are skipped. The runner validates JSON locally because the form patch omits unchanged keys and Codex's strict output schema requires every declared property. |
+| Codex SDK | Unavailable for forms. Its current transport starts persistent exec turns and exposes no ephemeral option. |
+| Gemini headless and GenAI SDK | Unavailable for forms. Antigravity can deny permission requests but still offers tools that run without asking. The GenAI SDK requires an API or Vertex credential. |
+
+Qualified subscription transports use fresh ephemeral invocations. Native resume would require a
+persisted session on these paths. On every turn, the runner receives one bounded replay of the
+corrected form transcript, the current eligible values and schema, and the current fixed choice
+lists. A superseded response and its intent are discarded. Each replacement receives the same
+corrected context, with each speech segment sent once per attempt. A valid uncertain answer
+ends fallback. Results include the provider and model that supplied the accepted patch.
+
+Authentication failures pause that provider for the current credential generation until the
+service verifies a sign-out and subsequent sign-in or detects credential rotation. Rate and
+quota failures pause it until the reported retry time or 15 minutes if none is available.
+The service keeps health in process memory under opaque credential identities. Each turn
+gets up to 22 seconds, with up to 2 seconds per Decision API and 8 seconds per subscription
+attempt including preparation. The conversation stops explicitly at 10 minutes, 32 speech
+segments, 64 turn requests or 48 KiB of serialized context. An expired conversation or
+exhausted provider chain leaves the draft available for manual completion.
+
+Only the registered form's eligible field projection and its speech enter a provider
+request. Field values and option labels are treated as data. Opening a form only warms
+local executable lookup. Mission Control keeps form content and provider error bodies out of
+its logs, telemetry and durable state. Usage reporting records model and token accounting
+through the existing ledger. Providers process the content they receive under the
+operator's existing account. The phase has no dashboard entry point.

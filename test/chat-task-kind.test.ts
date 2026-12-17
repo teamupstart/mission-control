@@ -2,6 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 
+import { INTENT_PROPOSAL_GUIDANCE } from "../src/shared/intent.ts";
 import { plannableBacklog, readyBacklog } from "../src/shared/backlog.ts";
 import { DispatchSchema, CreateScheduleSchema, UpdateTaskSchema } from "../src/shared/protocol.ts";
 import { CHAT_DEPENDENCY_REFUSAL, CHAT_WORKFLOW_REFUSAL, TASK_KIND_BACKLOG_REFUSAL, taskAllowsBacklogAutopilot } from "../src/shared/task.ts";
@@ -25,7 +26,11 @@ const { executionAuthorizationContract } = await import(
   "../src/server/execution-authorization.ts"
 );
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const chatInput = {
   repoRoot: "/repo",
@@ -104,9 +109,10 @@ test("an immediate chat persists and dispatches with its opener as the exact pro
     `${chatInput.intent}\n\n${executionAuthorizationContract({
       workflowEvidence: false,
       workflowContinuation: false,
-    })}`,
+    })}\n\n${INTENT_PROPOSAL_GUIDANCE}`,
   );
-  assert.deepEqual(kindMissionMcpRequirement(task, null)?.tools, ["create_task", "dispatch_task"]);
+  assert.deepEqual(kindMissionMcpRequirement(task, null, false, true)?.tools,
+    ["create_task", "dispatch_task", "get_intent", "propose_intent_change"]);
 });
 
 test("chat requires scheduling and dispatch without losing caller requirements", () => {

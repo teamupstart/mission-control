@@ -12,7 +12,7 @@ const home = tempDir("mission-harnesses-cfg-");
 // Set before importing anything that resolves the state dir.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const {
   getHarnessesConfig,
   resolveDispatchTerminalBackend,
@@ -20,7 +20,10 @@ const {
 } = await import("../src/server/harnesses.ts");
 const { HarnessesConfigPatchSchema } = await import("../src/shared/protocol.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");
@@ -114,6 +117,42 @@ test("a stored config with an unknown key still parses (schema defaults fill the
   const config = getHarnessesConfig();
   assert.equal(config.autoModeOnDispatch, true);
   assert.equal(config.sessionRuntime.claude, "sdk");
+});
+
+test("legacy effort-suffixed Gemini defaults and kind rows normalize into base model plus effort", () => {
+  openDb()
+    .prepare(`INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)`)
+    .run(
+      "harnesses",
+      JSON.stringify({
+        defaultModel: { gemini: "gemini-4-neon-high" },
+        defaultEffort: { gemini: "low" },
+        kindDefaults: {
+          ship: { agent: "gemini", model: "gemini-4-carbon-medium", effort: null },
+          plan: { agent: "gemini", model: "gemini-4-neon-high", effort: "high" },
+        },
+      }),
+    );
+  const config = getHarnessesConfig();
+  assert.equal(config.defaultModel.gemini, "gemini-4-neon");
+  assert.equal(config.defaultEffort.gemini, "low", "explicit effort wins over model suffix");
+  assert.deepEqual(config.kindDefaults.ship, {
+    agent: "gemini",
+    model: "gemini-4-carbon",
+    effort: "medium",
+  });
+  assert.deepEqual(config.kindDefaults.plan, {
+    agent: "gemini",
+    model: "gemini-4-neon",
+    effort: "high",
+  });
+
+  const saved = setHarnessesConfig({
+    defaultModel: { gemini: "gemini-4-hydrogen-xhigh" },
+    defaultEffort: { gemini: null },
+  });
+  assert.equal(saved.defaultModel.gemini, "gemini-4-hydrogen");
+  assert.equal(saved.defaultEffort.gemini, "xhigh");
 });
 
 test("a config saved before runtime selection keeps its terminal behavior", () => {

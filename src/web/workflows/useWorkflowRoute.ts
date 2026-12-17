@@ -20,6 +20,7 @@ import {
 } from "@shared/archives.ts";
 import { pipelineRepoKey, type PipelineProviderId } from "@shared/pipeline.ts";
 import { isKnownUnlockKey } from "@shared/achievements.ts";
+import { openTargetHash } from "@shared/home-dispatch-open.ts";
 
 // The one mission router, despite the name it was born with: every full-screen page the
 // dashboard has - fleet, Library, Runs, Ensembles, Settings - is a variant of `MissionRoute`
@@ -184,7 +185,13 @@ function scoutBound(raw: string | null): number | undefined {
   return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 export type MissionRoute =
-  | { page: "fleet" }
+  | {
+      page: "fleet";
+      /** A session to select on arrival (`mctl open`); consumed once, then the address is plain `#/fleet`. */
+      session?: string;
+      /** A task whose editor opens over the fleet on arrival (`mctl open`); consumed the same way. */
+      task?: string;
+    }
   | { page: "voice-card"; placement: "pill" | "popover" }
   /** Voice practice: the hands-on voice tour, run by its own page rather than spotlight stops. */
   | { page: "voice-practice" }
@@ -410,6 +417,15 @@ export function parseMissionRoute(hash: string): MissionRoute {
       ...(withScoutFilters ? { filters: withScoutFilters } : {}),
     };
   }
+  if (path === "/fleet") {
+    // `mctl open` links here. At most one of the two names an item, and the session wins, so the
+    // address is never a link to two things. An empty value names nothing.
+    const session = params.get("session");
+    const task = params.get("task");
+    if (session) return { page: "fleet", session };
+    if (task) return { page: "fleet", task };
+    return { page: "fleet" };
+  }
   if (path === "/voice/pill" || path === "/voice/popover") return { page: "voice-card", placement: path === "/voice/pill" ? "pill" : "popover" };
   if (path === "/voice/practice") return { page: "voice-practice" };
   if (path === "/library") return { page: "library" };
@@ -556,7 +572,11 @@ export function parseMissionRoute(hash: string): MissionRoute {
 export function missionRouteHash(route: MissionRoute): string {
   if (route.page === "voice-card") return `#/voice/${route.placement}`;
   if (route.page === "voice-practice") return "#/voice/practice";
-  if (route.page === "fleet") return "#/fleet";
+  if (route.page === "fleet") {
+    if (route.session) return openTargetHash("session", route.session);
+    if (route.task) return openTargetHash("task", route.task);
+    return "#/fleet";
+  }
   // Always spelled out with its category, so every settings link is a deep link and
   // back/forward steps between categories rather than collapsing them into one entry.
   if (route.page === "settings") {

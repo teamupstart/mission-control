@@ -50,6 +50,7 @@ test("an upgraded profile that customised this panel still gets Workflow details
       layout: "board",
       hiddenDisplayItems: ["cost"],
       showToursOnStartup: false,
+      namePromptSeen: true,
       announcedTours: ["residents"],
     }));
   });

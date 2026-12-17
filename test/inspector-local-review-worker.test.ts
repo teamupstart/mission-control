@@ -63,7 +63,7 @@ if (args[0] === "api" && args[1] === "user") {
   state.sweeps += 1;
   save(state);
   process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: {
-    state: "OPEN", headRefOid: state.headSha, headRefName: "feature", isDraft: false,
+    state: "OPEN", headRefOid: state.headSha, headRefName: "feature", headRepository: { nameWithOwner: "mission/control" }, isDraft: false,
     title: "Locally reviewed", body: "", createdAt: "2020-01-01T00:00:00Z",
     mergeable: "MERGEABLE", reviewDecision: null, baseRefName: "main", baseRefOid: "base-1",
     mergeCommit: null, mergedAt: null, repository: { defaultBranchRef: { name: "main" } },
@@ -97,7 +97,7 @@ if (args[0] === "api" && args[1] === "user") {
 `);
 chmodSync(ghPath, 0o755);
 
-const { openDb, getInspectorPr, upsertInspectorComment } = await import("../src/server/db.ts");
+const { closeDb, openDb, getInspectorPr, upsertInspectorComment } = await import("../src/server/db.ts");
 const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
@@ -176,6 +176,7 @@ beforeEach(() => {
 
 after(() => {
   restoreTransport();
+  closeDb();
   rmSync(temp, { recursive: true, force: true });
 });
 
@@ -219,7 +220,10 @@ test("a Live matched head gets no review, reply or post, is recorded local, and 
   assert.equal(row.reviewPosture, "local");
   assert.equal(row.localReviewHeadSha, "head-1");
   assert.equal(row.headSha, "head-1");
-  assert.equal(row.observedHeadSha, "head-1", "the pull request was still observed");
+  assert.partialDeepStrictEqual(row, {
+    source: "hook", observedState: "OPEN", observedHeadSha: "head-1", observedHeadRepository: "mission/control",
+    headRefName: "feature", baseRefName: "main", observedDefaultBranch: "main", title: "Locally reviewed",
+  }, "the pull request was still observed");
   assert.equal(row.round, 0, "no GitHub round was counted");
 
   // A second sweep keeps observing and still asks GitHub for nothing.

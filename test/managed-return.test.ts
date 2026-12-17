@@ -31,9 +31,6 @@ import type { ReviewManager } from "../src/server/reviews.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import { episodeHistory, ownedCheckoutCurrent, RECENT_CLOSED_EPISODE_LIMIT } from "../src/server/managed-episodes.ts";
-import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
-import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
-import { ignoredSweepMode } from "../src/server/worktrees/native-lease-return.ts";
 import { dirtyEverything, endedEpisode, git, isolatedReader, recoveryRepo, snapshot } from "./helpers/recovery-fixture.ts";
 
 /**
@@ -2275,18 +2272,15 @@ test("a pending removal refuses provisioning at its exact path before any Git re
 
 class CountingGit extends NativeWorktreeGit {
   resets = 0;
-  /** Stop the daemon mid-reset: after the forced checkout and the recorded cleanup inventory, before cleanup. */
   interrupt = false;
+  interruptedAfterCheckout = false;
   override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
     this.resets++;
-    const [path, commit, options] = args;
-    const record = (options as { recordCleanup?: (ignored: readonly string[]) => void } | undefined)?.recordCleanup;
-    if (!this.interrupt || !record) return super.reset(...args);
-    await super.reset(path, commit, { ...options!, recordCleanup: (ignored: readonly string[]) => {
-      record(ignored);
-      throw new Error("daemon stopped mid-reset");
-    } } as typeof options);
-    return new Promise<never>(() => {}); // The daemon died here: nothing quarantines the slot.
+    if (!this.interrupt) return super.reset(...args);
+    const [path, commit] = args;
+    git(path, "checkout", "--force", "--detach", commit);
+    this.interruptedAfterCheckout = true;
+    return new Promise<never>(() => {}); // The daemon died before Git clean or lease output deletion.
   }
 }
 
@@ -2297,11 +2291,17 @@ async function until(condition: () => boolean, label: string) {
   }
 }
 
-async function nativeEpisode(name: string, { dirty = false, prepare }: { dirty?: boolean; prepare?: (repo: ReturnType<typeof recoveryRepo>) => string } = {}) {
+async function nativeEpisode(name: string, { dirty = false, ignored = false, git: gitDouble, prepare }: {
+  dirty?: boolean;
+  /** Leave an ignored `ignored.log` in the slot: lease output under Lease-owned slot state. */
+  ignored?: boolean;
+  git?: CountingGit;
+  prepare?: (repo: ReturnType<typeof recoveryRepo>) => string;
+} = {}) {
   const repo = recoveryRepo(name);
   // `prepare` may publish a new base commit before the slot is leased; it returns that commit.
   if (prepare) repo.base = prepare(repo);
-  const gitDeps = new CountingGit();
+  const gitDeps = gitDouble ?? new CountingGit();
   const poolsDirectory = tempDir(`return-pools-${name}-`);
   const managerWith = (git: CountingGit) => new WorktreeManager(openDb(), {
     poolsDirectory,
@@ -2316,6 +2316,7 @@ async function nativeEpisode(name: string, { dirty = false, prepare }: { dirty?:
   if (acquired.outcome !== "acquired") throw new Error("unreachable");
   const lease = acquired.lease;
   if (dirty) writeFileSync(join(lease.path, "tracked.txt"), "unfinished\n");
+  if (ignored) writeFileSync(join(lease.path, "ignored.log"), "lease output\n");
   const episode = endedEpisode(repo.repo, lease.path, { id, task: { provider: "mission", worktreeLeaseId: lease.leaseId, branch: null } });
   const worker = await captured(repo.repo, lease.path, episode);
   /** A daemon restart: a fresh allocator over the same database and pool. */
@@ -2359,6 +2360,28 @@ test("a native return publishes availability and its release receipt together an
   assert.equal(recoveryViews(n.episode.episodeId)[0]!.returnState, "returned");
 });
 
+test("with lease-owned slot state on, exclusion that lapses after the reset keeps the lease output and holds the return", async () => {
+  isolate();
+  const exclusion = testExclusion();
+  // The reset itself succeeds, then exclusion lapses before the lease output would be deleted.
+  class LapsingGit extends CountingGit {
+    override async reset(...args: Parameters<NativeWorktreeGit["reset"]>) {
+      const result = await super.reset(...args);
+      exclusion.revoke();
+      return result;
+    }
+  }
+  const n = await nativeEpisode("native-lapse-after-reset", { ignored: true, git: new LapsingGit() });
+  const { c, steps } = coordinator(n.worker, { worktrees: n.manager, exclusion: exclusion.acquire });
+  await c.tick();
+  assert.equal(n.gitDeps.resets, 1, "the reset ran");
+  assert.ok(!steps.includes("settle"), JSON.stringify(steps));
+  assert.equal(readFileSync(join(n.lease.path, "ignored.log"), "utf8"), "lease output\n", "nothing was deleted without exclusion");
+  assert.notEqual(slotRow(n.lease.slotId).state, "available");
+  assert.deepEqual(receipts(n.episode.episodeId), []);
+  assert.equal(recoveryViews(n.episode.episodeId)[0]!.returnState, "held");
+});
+
 test("a receipt that cannot be written rolls back the slot's availability with it", async () => {
   isolate();
   const n = await nativeEpisode("native-receipt-failure", { dirty: true });
@@ -2394,7 +2417,7 @@ test("a native return interrupted mid-reset is held at replay: no cleanup after 
   n.gitDeps.interrupt = true;
   const first = coordinator(n.worker, { worktrees: n.manager, exclusion: testExclusion().acquire });
   void first.c.tick();
-  await until(() => slotRow(n.lease.slotId).return_cleanup_ignored !== null, "the reset's cleanup inventory");
+  await until(() => n.gitDeps.interruptedAfterCheckout, "the interrupted checkout");
   assert.equal(slotRow(n.lease.slotId).state, "returning");
   assert.equal(readFileSync(tracked, "utf8"), "original\n", "the forced checkout already replaced the tracked file");
   // Exclusion lapsed with the daemon: a writer adds a file the recovery item never saw.
@@ -2416,7 +2439,7 @@ test("a native return interrupted mid-reset is held at replay: no cleanup after 
   };
   pending();
   assert.ok(!steps.includes("settle"));
-  assert.match(recoveryViews(n.episode.episodeId)[0]!.returnReason!, /still has cleanup to run/);
+  assert.match(recoveryViews(n.episode.episodeId)[0]!.returnReason!, /interrupted return failed exact verification/);
 
   // While valid, the original item restores the pre-reset state, including the replaced tracked file.
   const view = recoveryViews(n.episode.episodeId)[0]!;
@@ -2645,7 +2668,6 @@ test("a tracked edit after native verification is kept on replay: no reset, the 
   await first.c.tick();
   assert.equal(n.gitDeps.resets, 1);
   assert.equal(slotRow(n.lease.slotId).state, "returning", "verified but unpublished");
-  assert.equal(slotRow(n.lease.slotId).return_cleanup_ignored, null, "cleanup already completed");
   // Exclusion was released with the attempt: a writer edits a tracked file.
   const tracked = join(n.lease.path, "tracked.txt");
   writeFileSync(tracked, "edited after verification\n");
@@ -2668,9 +2690,6 @@ test("a tracked edit after native verification is kept on replay: no reset, the 
 
 test("an ignored file written after native verification is kept on replay: the slot stays unavailable and no receipt is written", async () => {
   isolate();
-  // The pool policy that would otherwise move ignored files out of a returning slot.
-  applyFeatureFlagIntent({ kind: "flag", id: POOLED_SWEEP_FLAG_ID, enabled: true });
-  assert.equal(ignoredSweepMode(), "enforce");
   const n = await nativeEpisode("native-ignored-after-verify");
   let mode: ManagedCleanupMode = "configured";
   const first = coordinator(n.worker, { worktrees: n.manager, exclusion: testExclusion().acquire, mode: () => mode,
@@ -2678,7 +2697,6 @@ test("an ignored file written after native verification is kept on replay: the s
   await first.c.tick();
   assert.equal(n.gitDeps.resets, 1);
   assert.equal(slotRow(n.lease.slotId).state, "returning", "verified but unpublished");
-  assert.equal(slotRow(n.lease.slotId).return_cleanup_ignored, null, "cleanup already completed");
   // Exclusion was released with the attempt: a writer leaves an ignored file in the slot.
   const ignored = join(n.lease.path, "ignored.log");
   const bytes = Buffer.from("written after verification\n\u0000ÿ");

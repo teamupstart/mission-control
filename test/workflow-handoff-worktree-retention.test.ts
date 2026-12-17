@@ -9,9 +9,12 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-workflow-handoff-retention-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb, getTaskSessionClosure } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTaskSessionClosure } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");

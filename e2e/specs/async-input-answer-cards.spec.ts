@@ -133,8 +133,7 @@ test("an inbox answer is one gold card at the turn the agent received it, in cha
   await expectContentClearsBorder(inbox);
   await inbox.getByRole("radio", { name: /eslint/ }).check();
   await inbox.getByRole("button", { name: /^Submit/ }).click();
-  await expect(inbox.getByText("Nothing to answer")).toBeVisible();
-  await page.keyboard.press("Escape");
+  await expect(inbox).toBeHidden();
 
   const detail = await openSession(page, session);
   await expect(replyTo(detail, filed.id).first()).toBeVisible({ timeout: 30_000 });

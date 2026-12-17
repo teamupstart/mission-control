@@ -35,6 +35,6 @@ export const TERMINAL_TASK_STATUSES = ["done", "failed", "cancelled"] as const s
   readonly TaskStatus[];
 
 /** A task in a terminal state has no further lifecycle - safe to evict from memory. */
-export function isTerminalTask(status: TaskStatus): boolean {
+export function isTerminalTask(status: TaskStatus): status is (typeof TERMINAL_TASK_STATUSES)[number] {
   return (TERMINAL_TASK_STATUSES as readonly TaskStatus[]).includes(status);
 }

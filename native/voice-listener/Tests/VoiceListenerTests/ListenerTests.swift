@@ -11,6 +11,136 @@ final class TapFixtureEngine: AVAudioEngine, @unchecked Sendable {
 }
 
 final class ListenerTests: XCTestCase {
+    func testPlaybackRecoveryKeepsAcceptedOnsetsAndRejectsRegressingTail() {
+        let accepted = [PlaybackWord(text: "Steve.", startMs: 200)]
+        let shifted = PlaybackWord(text: "Steve", startMs: 100)
+        let check = PlaybackWord(text: "check", startMs: 1050)
+        let early = PlaybackWord(text: "check", startMs: 180)
+        let tail = PlaybackWord(text: "the", startMs: 900)
+        func merge(_ words: [PlaybackWord]) -> [Double]? {
+            PlaybackAlignment.extending(accepted, with: words)?.map(\.startMs)
+        }
+        XCTAssertEqual(merge([shifted, check]), [200, 1050])
+        XCTAssertNil(merge([shifted, early]), "Restoring Steve would put check before it")
+        XCTAssertNil(merge([shifted, check, tail]), "The entire recovery tail must be ordered")
+        XCTAssertNil(merge([check, tail]), "A different opening cannot extend the accepted prefix")
+    }
+
+    func testPlaybackWordSequenceRejectsShiftedSharedInitials() {
+        let words = [PlaybackWord(text: "Please", startMs: 0), PlaybackWord(text: "check", startMs: 250),
+                     PlaybackWord(text: "cheese.", startMs: 500)]
+        let please = [PlaybackWord(text: "▁Please", startMs: 0)]
+        let check = [PlaybackWord(text: "▁che", startMs: 400), PlaybackWord(text: "ck", startMs: 450)]
+        let cheese = [PlaybackWord(text: "▁che", startMs: 700), PlaybackWord(text: "ese", startMs: 750)]
+        let extra = [PlaybackWord(text: "▁che", startMs: 280), PlaybackWord(text: "ers", startMs: 310)]
+        XCTAssertEqual(Recognizer.playbackPrefix(words, tokens: please + check + cheese).map(\.startMs), [0, 400, 700])
+        XCTAssertEqual(Recognizer.playbackPrefix(words, tokens: please + cheese).map(\.text), ["Please"])
+        XCTAssertEqual(Recognizer.playbackPrefix(words, tokens: please + extra + check + cheese).map(\.text), ["Please"])
+        XCTAssertEqual(Recognizer.playbackPrefix(words, tokens: please + check + extra + cheese).map(\.text), ["Please", "check"])
+    }
+
+    func testPlaybackWordAlternativeRequiresReferencePositionAndTime() {
+        let primary = [PlaybackWord(text: "the", startMs: 0), PlaybackWord(text: "build", startMs: 500)]
+        let tokens = [PlaybackWord(text: "▁the", startMs: 0), PlaybackWord(text: "▁bild", startMs: 520)]
+        var alignment = PlaybackAlignment(alternatives: [[], [PlaybackWord(text: "▁build", startMs: 550)]],
+                                          reference: ["the", "build"])
+        func starts() -> [Double] {
+            Recognizer.playbackPrefix(primary, tokens: tokens, alignment: alignment).map(\.startMs)
+        }
+        XCTAssertEqual(starts(), [0, 550])
+        alignment.reference = ["the", "bill"]
+        XCTAssertEqual(starts(), [0])
+        alignment.reference = ["the", "build"]
+        alignment.alternatives = [[PlaybackWord(text: "build", startMs: 550)], []]
+        XCTAssertEqual(starts(), [0])
+        alignment.alternatives = [[], [PlaybackWord(text: "build", startMs: 700)]]
+        XCTAssertEqual(starts(), [0])
+    }
+
+    func testPlaybackWordBoundariesFollowTimedTokens() {
+        let reference = ["テスト", "は", "成功"]
+        let primary = [PlaybackWord(text: "テスト", startMs: 80), PlaybackWord(text: "は", startMs: 480),
+                       PlaybackWord(text: "成功", startMs: 740)]
+        let grouped = [PlaybackWord(text: "▁テストは成功", startMs: 90)]
+        let tokens = [PlaybackWord(text: "▁テ", startMs: 90), PlaybackWord(text: "スト", startMs: 200),
+                      PlaybackWord(text: "は", startMs: 500), PlaybackWord(text: "成", startMs: 720),
+                      PlaybackWord(text: "功", startMs: 920)]
+        func starts(_ first: [PlaybackWord], _ second: [PlaybackWord]) -> [Double] {
+            Recognizer.segmentedPlayback(reference, primary: first, secondary: second).map(\.startMs)
+        }
+        XCTAssertEqual(starts(primary, grouped), [90, 480, 740])
+        XCTAssertEqual(starts(grouped, tokens), [90, 500, 720])
+        XCTAssertEqual(starts(primary, tokens), [90, 500, 740])
+        XCTAssertEqual(starts(grouped, grouped), [90], "a single acoustic timestamp cannot time three segments")
+        XCTAssertTrue(starts(primary, Array(tokens.dropLast())).isEmpty)
+    }
+
+    func testPlaybackWordsUnspacedRecording() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let models = env["MISSION_VOICE_MODEL_DIR"], let path = env["MC_E2E_JAPANESE_WAV"] else {
+            throw XCTSkip("Supply the local FluidAudio model revision and Japanese recording.")
+        }
+        let wav = try Data(contentsOf: URL(fileURLWithPath: path))
+        let recognizer = try await Recognizer(directory: URL(fileURLWithPath: models))
+        var alignment = PlaybackAlignment()
+        let started = ContinuousClock.now
+        let initial = try await recognizer.playbackWords(wav, recovery: false, alignment: &alignment)
+        XCTAssertFalse(initial.isEmpty)
+        alignment.reference = ["テスト", "は", "成功", "しま", "した"]
+        let words = try await recognizer.playbackWords(wav, recovery: true, alignment: &alignment)
+        print("Japanese first pass", initial.map { ($0.text, $0.startMs) })
+        print("Japanese recovery in \(started.duration(to: .now))", words.map { ($0.text, $0.startMs) })
+        XCTAssertEqual(words.map(\.key), alignment.reference)
+        // Kyoko's recording has a pause before 成功, then two separate
+        // sibilants in しました. None of the starts are evenly interpolated.
+        for (word, range) in zip(words, [60.0...140, 440...590, 720...830, 1270...1420, 1560...1700]) {
+            XCTAssertTrue(range.contains(word.startMs), "\(word) outside \(range)")
+        }
+        // Pass the actual native reports to the browser test on the same WAV.
+        let reports = try JSONEncoder().encode(["initial": initial, "recovered": words])
+        try reports.write(to: URL(fileURLWithPath: path + ".json"), options: .atomic)
+    }
+
+    func testPlaybackWordsKeepTheRecordedPause() async throws {
+        guard let models = ProcessInfo.processInfo.environment["MISSION_VOICE_MODEL_DIR"] else {
+            throw XCTSkip("Supply the local FluidAudio model revision.")
+        }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        var wav = try Data(contentsOf: root.appending(path: "test/fixtures/voice/steve-check-the-build.wav")).prefix(44 + 1800 * 32)
+        // Same trailing-silence trim as the browser fixture.
+        withUnsafeBytes(of: UInt32(wav.count - 8)) { wav.replaceSubrange(4..<8, with: $0) }
+        withUnsafeBytes(of: UInt32(wav.count - 44)) { wav.replaceSubrange(40..<44, with: $0) }
+        let recognizer = try await Recognizer(directory: URL(fileURLWithPath: models))
+        var alignment = PlaybackAlignment()
+        let initial = try await recognizer.playbackWords(wav, recovery: false, alignment: &alignment)
+        alignment.reference = ["steve", "check", "the", "build"]
+        let words = try await recognizer.playbackWords(wav, recovery: true, alignment: &alignment)
+        print("First pass", initial.map { ($0.text, $0.startMs) })
+        XCTAssertEqual(initial.first?.startMs, words.first?.startMs)
+        XCTAssertEqual(words.map { Recognizer.core($0.text) }, ["steve", "check", "the", "build"])
+        let build = try XCTUnwrap(words.last)
+        XCTAssertGreaterThan(build.startMs, 1400)
+        XCTAssertLessThan(build.startMs, 1700)
+        let check = try XCTUnwrap(words.first { $0.text.lowercased().hasPrefix("check") })
+        print("Recorded word starts in ms", words.map { ($0.text, $0.startMs) })
+        XCTAssertEqual(words.first?.text.lowercased().trimmingCharacters(in: .punctuationCharacters), "steve")
+        XCTAssertGreaterThanOrEqual(check.startMs, 1000)
+        XCTAssertLessThan(check.startMs, 1250)
+        let mono = wav.dropFirst(44).withUnsafeBytes { bytes in
+            stride(from: 0, to: bytes.count, by: 2).map { Float(bytes.loadUnaligned(fromByteOffset: $0, as: Int16.self)) / 32768 }
+        }
+        let early = try XCTUnwrap((8000..<9600).first { abs(mono[$0]) >= 0.003 })
+        let candidates = [PlaybackWord(text: "Steve", startMs: 200),
+                          PlaybackWord(text: "check", startMs: Double(early) / 16)]
+        let aligned = try await recognizer.alignedPlaybackWords(candidates, mono: mono, recovery: true, alignment: &alignment)
+        let second = try XCTUnwrap(aligned.last)
+        XCTAssertEqual(second.text, "check")
+        XCTAssertGreaterThanOrEqual(second.startMs, 1000)
+        XCTAssertEqual(aligned.filter { $0.startMs <= 900 }.map(\.text), ["Steve"])
+        print("Audible previous word at \(Double(early) / 16) ms, verified check at \(second.startMs) ms")
+    }
+
     func testNativePreviewDiscoversFocusAfterSpeechOnset() async throws {
         // Only a mid-phrase focus check gets a positive response. Preview delivery
         // models a subsequent blur, so the same capture must be able to check again.

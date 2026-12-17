@@ -79,14 +79,22 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   await expect(geminiCard.locator(".harness-card-note")).not.toContainText("Continue in terminal");
   const model = geminiCard.getByRole("combobox", { name: "Default model for dispatched Gemini (Antigravity) sessions" });
   await expect(model).toBeVisible();
-  // The installed model list is a subset of the bundled catalog. Both windows share the
-  // daemon's successful discovery, so the peer may see its cached result.
-  await expect(model.locator('option[value="gemini-4-neon-high"]')).toHaveCount(1);
+  // The installed model list collapses agy's effort-suffixed rows into one base model per
+  // family, leaving effort to the separate Effort picker.
+  await expect(model.locator('option[value="gemini-4-neon"]')).toHaveCount(1);
+  await expect(model.locator('option[value="gemini-4-neon"]')).toHaveText("Gemini 4 Neon");
+  await expect(model.locator('option[value="gemini-4-carbon"]')).toHaveCount(1);
+  await expect(model.locator('option[value="gemini-4-neon-high"]')).toHaveCount(0);
   await expect(model.locator('option[value="gemini-4-neon-medium"]')).toHaveCount(0);
+  await expect(model.locator('option[value="gemini-4-carbon-medium"]')).toHaveCount(0);
   await expect(model.locator('option[value="gemini-2.5-pro"]')).toHaveCount(0);
-  await expect(
-    geminiCard.getByRole("combobox", { name: "Default effort for dispatched Gemini (Antigravity) sessions" }),
-  ).toHaveCount(0);
+  const effort = geminiCard.getByRole("combobox", { name: "Default effort for dispatched Gemini (Antigravity) sessions" });
+  await expect(effort).toBeVisible();
+  await expect(effort.locator('option[value="high"]')).toHaveCount(1);
+  await model.selectOption("gemini-4-neon");
+  await expect(effort.locator('option[value="xhigh"]')).toHaveCount(1);
+  await model.selectOption("gemini-4-carbon");
+  await expect(effort.locator('option[value="xhigh"]')).toHaveCount(0);
   // agy acp is Gemini's only runtime, so its card offers no runtime choice; Codex still has one.
   await expect(
     geminiCard.getByRole("combobox", { name: "Session runtime for dispatched Gemini (Antigravity) sessions" }),
@@ -120,12 +128,81 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   await expect(agyRow.getByText("Antigravity CLI", { exact: true })).toBeVisible();
   await expect(agyRow.getByRole("img", { name: "Ready" })).toBeVisible();
 
+  // The account reading is visible even before dispatch, then retired live with the preview.
+  const spend = page.getByRole("button", { name: /^Spend -/ });
+  await spend.click();
+  const weekly = page.getByRole("dialog", { name: "Spend today" }).getByText(/Gemini Models · weekly/);
+  await expect(weekly).toBeVisible();
+  await page.keyboard.press("Escape");
   // 4. Toggle back off -> Gemini disappears from Harnesses and task creation is refused again.
   await geminiFlagToggle(page).click();
   await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: off`);
+  await expect(spend).toHaveCount(0);
   await peer.goto(`${daemon.baseURL}/#/settings/harnesses`);
   await expect(peer.locator('[data-anchor="harnesses/gemini"]')).toHaveCount(0);
   expect((await createTask("Flagged off again")).status).toBe(400);
+});
+
+test("Gemini Dispatch with Default effort launches Neon at saved xhigh and Carbon at its own medium", async ({ dashboard: page, daemon }) => {
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await geminiFlagToggle(page).click();
+  await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
+
+  // A legacy effort-suffixed Gemini default normalizes to its base model while keeping the
+  // explicit effort separate, so Dispatch shows "Default - Gemini 4 Neon" beside "Default - xhigh".
+  const saved = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, {
+    data: {
+      defaultModel: { gemini: "gemini-4-neon-high" },
+      defaultEffort: { gemini: "xhigh" },
+      kindDefaults: { ship: { agent: null, model: null, effort: null } },
+    },
+  });
+  expect(saved.ok(), await saved.text()).toBe(true);
+  expect(await saved.json()).toMatchObject({
+    defaultModel: { gemini: "gemini-4-neon" },
+    defaultEffort: { gemini: "xhigh" },
+    kindDefaults: { ship: { effort: null } },
+  });
+
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
+  const model = dialog.getByRole("combobox", { name: /^Model/ });
+  const effort = dialog.getByRole("combobox", { name: /^Effort for dispatched Gemini/ });
+  const selectedDefaultModel = model.locator('option[value=""]:checked');
+  const selectedDefault = effort.locator('option[value=""]:checked');
+  const neon = "gemini-4-neon";
+  for (const [modelId, expected] of [[neon, "xhigh"], ["gemini-4-carbon", "medium"]] as const) {
+    await page.getByRole("button", { name: "Dispatch" }).click();
+    await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
+    await page.keyboard.press("Escape");
+    await dialog.getByLabel("Kind").selectOption("ship");
+    await dialog.getByLabel("Agent").selectOption("gemini");
+    await expect(selectedDefaultModel).toHaveText("Default - Gemini 4 Neon");
+    await expect(model.locator("option", { hasText: /\((Low|Medium|High|XHigh|Max)\)/i })).toHaveCount(0);
+    if (modelId === neon) await shoot(page, "default-normalized-crew");
+    await dialog.getByPlaceholder("What should this agent do?").fill(`AGY_EFFORT check ${modelId}`);
+    await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+    // Keep Effort on Default while switching from a compatible model to an incompatible one.
+    await model.selectOption(neon);
+    await expect(selectedDefault).toHaveText("Default - xhigh");
+    if (modelId !== neon) {
+      await model.selectOption(modelId);
+      await expect(selectedDefault).toHaveText("Default - whatever the harness is set to");
+    }
+    await expectContentClearsBorder(dialog);
+    await shoot(page, `default-choice-${modelId}`);
+
+    const created = page.waitForResponse(r => r.url().endsWith("/api/tasks") && r.request().method() === "POST");
+    await dialog.getByRole("button", { name: "Dispatch now" }).click();
+    const response = await created;
+    expect(response.ok(), await response.text()).toBe(true);
+    const task = (await response.json()) as Task;
+    await expect(dialog).toBeHidden();
+    await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+    const reply = page.locator(".console-detail").getByText(`agy effort: ${expected} on ${modelId}`, { exact: true });
+    await expect(reply.first()).toBeVisible();
+    await shoot(page, `default-first-prompt-${modelId}`);
+  }
 });
 
 test("a Gemini dispatch runs on agy acp even with a terminal runtime saved, and reads its transcript", async ({

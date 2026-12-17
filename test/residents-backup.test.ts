@@ -12,7 +12,8 @@ const home = tempDir("mission-residents-backup-");
 process.env.HARNESS_HOME = join(home, "state");
 process.env.CLAUDE_SETTINGS_PATH = join(home, "claude-settings.json");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 const { SettingsBackupService } = await import("../src/server/settings-backups/service.ts");
@@ -20,13 +21,18 @@ const { SettingsBackupStore } = await import("../src/server/settings-backups/sto
 const { createSettingsBackupEnvelope, validateSettingsBackupDomains } =
   await import("../src/server/settings-backups/format.ts");
 const store = await import("../src/server/residents/store.ts");
-const { RESIDENT_LIMITS, ResidentProfileRevisionSchema } = await import("../src/shared/residents.ts");
+const { completeResidentGeneration } = await import("../src/server/residents/loop-store.ts");
+const { RESIDENT_LOOP_SETTINGS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { RESIDENT_LIMITS, ResidentProfileRevisionSchema, residentLaunchInput } = await import("../src/shared/residents.ts");
 const { SETTINGS_BACKUP_LIMITS } = await import("../src/shared/settings-backups.ts");
 
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   db.exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
 });
@@ -112,6 +118,62 @@ test("restore writes a new revision for a changed profile, reactivates and archi
   );
   assert.ok(events.includes("resident_profile_remove:c"), events.join());
   assert.ok(events.includes("resident_profile_upsert:a"), events.join());
+});
+
+test("restoring a live profile revises its next wake only when the schedule changes", async t => {
+  overrideFeatureFlag(t, RESIDENT_LOOP_SETTINGS_FLAG_ID, true);
+  const completedAt = Date.parse("2026-10-30T18:00:00Z");
+  const at = completedAt - 60_000;
+  const base = settings("Triage Bot", "Snapshot instructions");
+  const schedule = { enabled: true, days: [5], start: "18:00", end: "23:00", timeZone: "UTC" };
+  const delaySeconds = 900;
+  const snapshotSettings = { ...base, schedule, loop: { ...base.loop, enabled: true, delaySeconds } };
+  const profile = store.createResidentProfile({ id: "live", settings: snapshotSettings, at });
+  const root = join(home, "live-schedule");
+  const captured = await service(root).ensureDailySnapshot("2026-10-30");
+  assert.ok(captured.status === "ready", JSON.stringify(captured));
+
+  const launchSettings = {
+    ...snapshotSettings, schedule: { ...schedule, enabled: false },
+    loop: { ...snapshotSettings.loop, delaySeconds: 300 },
+    instructions: { ...base.instructions, markdown: "Instructions pinned at launch" },
+  };
+  const before = store.updateResidentProfile({ id: profile.id, expectedRevision: profile.revision, settings: launchSettings, at });
+  assert.equal(before.status, "ok");
+  const id = "live-run";
+  assert.deepEqual(store.reserveResidentRun({
+    id, profileId: profile.id, profileRevision: before.profile.revision, taskId: "task",
+    launchRequestId: "launch-live", launchInput: residentLaunchInput(null, ""),
+    repoSpelling: "", persona: null, runInstructions: "", at,
+  }), { reserved: true });
+  assert.ok(store.markResidentRunLaunched(id, null, at));
+  assert.ok(completeResidentGeneration(id, 1, completedAt));
+  const run = () => store.getResidentRun(id)!.run;
+  assert.equal(run().nextWakeAt, completedAt + 300_000);
+
+  const svc = service(root);
+  const restore = () => svc.restore(captured.snapshot.id, captured.snapshot.digest);
+  assert.equal((await restore()).status, "restored");
+  const live = store.getResidentProfile(profile.id)!;
+  const nextWakeAt = completedAt + delaySeconds * 1000;
+  assert.equal(live.revision, before.profile.revision + 1);
+  assert.deepEqual(run().settings.schedule, schedule);
+  assert.equal(run().settings.loop.delaySeconds, delaySeconds);
+  assert.equal(run().nextWakeAt, nextWakeAt);
+  assert.equal(run().profileRevision, before.profile.revision);
+  assert.deepEqual(run().settings.instructions, launchSettings.instructions);
+
+  const instructionsOnly = store.updateResidentProfile({
+    id: live.id, expectedRevision: live.revision, at: completedAt,
+    settings: { ...live.settings, instructions: { ...base.instructions, markdown: "Instructions edited after restore" } },
+  });
+  assert.equal(instructionsOnly.status, "ok");
+  assert.equal((await restore()).status, "restored");
+  const restored = store.getResidentProfile(profile.id)!;
+  assert.equal(restored.revision, instructionsOnly.profile.revision + 1);
+  assert.deepEqual(restored.settings.instructions, base.instructions);
+  assert.equal(run().nextWakeAt, nextWakeAt);
+  assert.deepEqual(store.residentRunsWithScheduleRevision(profile.id, live.revision), [id]);
 });
 
 test("a snapshot written before the resident domain existed validates and restores without touching profiles", async () => {

@@ -16,7 +16,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-outcome-ledger-report-");
 process.env.HARNESS_HOME = home;
 
-const { openDb, reserveRetroFollowup } = await import("../src/server/db.ts");
+const { closeDb, openDb, reserveRetroFollowup } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
@@ -28,7 +28,10 @@ const { insertTaskOutcome } = await import("../src/server/outcome-ledger/store.t
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { TOUR_DEMO_LABEL } = await import("../src/server/tours.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 afterEach(() => {
   for (const table of ["retro_outcome_reports", "task_outcome_lessons", "task_outcomes", "session_retro_corrections", "reviews"]) {
     openDb().exec(`DELETE FROM ${table}`);
@@ -267,6 +270,21 @@ test("refusals leave nothing written", async (t) => {
   assert.equal(reportCount(), 0);
   // The good one still lands afterwards.
   assert.equal((await report(f, caller, { result: "committed", reviewId: good, commits: [memory] })).status, 200);
+});
+
+test("a review answered or dismissed in the headless pane by the person is accepted; a plain home answer is not", async (t) => {
+  const f = setup(t);
+  const caller = runningTask(f, "pane-answer");
+  const memory = caller.repo.commit("docs(memory): ok", { [`${MEMORY}/ok.md`]: "ok\n" });
+  const answered = review("rv-pane", "sdk:pane-answer", { resolvedBy: "home-approval:home-1", approve: ["ok"] });
+  const plainHome = review("rv-plain-home", "sdk:pane-answer", { resolvedBy: "home:home-1" });
+  const refused = await report(f, caller, { result: "none-approved", reviewId: plainHome });
+  assert.equal(refused.status, 409);
+  assert.match(String(refused.body.error), /not answered by a human/);
+  assert.equal((await report(f, caller, { result: "committed", reviewId: answered, commits: [memory] })).status, 200);
+  const other = runningTask(f, "pane-dismiss");
+  const dismissed = review("rv-pane-dismissed", "sdk:pane-dismiss", { status: "dismissed", resolvedBy: "home-approval:home-1" });
+  assert.equal((await report(f, other, { result: "dismissed", reviewId: dismissed })).status, 200);
 });
 
 test("residents and tour demo tasks are refused; a done task with no row is refused", async (t) => {

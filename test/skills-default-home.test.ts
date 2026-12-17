@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Catalog } from "../src/server/skills/catalog.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Where the reconciler writes skill links and where the session bundle looks for them, run for
@@ -144,7 +144,7 @@ for (const dir of writable) {
   if (!dir.startsWith(expected + sep)) { console.error("refusing to run: " + dir + " is outside the fake home"); process.exit(3); }
 }
 const IDS = ${JSON.stringify(IDS)};
-const cfg = { enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
+const cfg = { enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
   defaultSkillEnabled: true, skills: {}, generation: 7, generationAt: 0 };
 const catalog = { readable: true, skills: IDS.map((id) => ({ id, name: id, description: id + " skill", category: "c", enforcement: "triggered" })),
   present: new Set(IDS), problems: [] };
@@ -176,7 +176,7 @@ const CATALOG: Catalog = {
 
 function cfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
   return {
-    enabled: true, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
+    enabled: true, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository", grillFirstKinds: [],
     defaultSkillEnabled: true, skills: {}, globalInstall: false, generation: 3, generationAt: 0, ...over,
   };
 }

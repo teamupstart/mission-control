@@ -4,19 +4,22 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
-// Settings > Inbox, under the `inbox-title-bar` preview: every category is on unless the operator
+// Settings > Inbox, under the `inbox-title-bar` flag: every category is on unless the operator
 // turned it off, and the Reports category starts from the old "Agent reports are listed in the
 // inbox" switch, copied once, in the daemon, so every window agrees.
 
 const home = tempDir("mission-inbox-categories-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { getUiConfig, setUiConfig, seedInboxCategories } = await import("../src/server/ui-config.ts");
 const { UiConfigSchema, UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
 const { INBOX_CATEGORIES } = await import("../src/shared/inbox/categories.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");
 });

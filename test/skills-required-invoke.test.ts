@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { skillCommand } from "../src/shared/harness-capabilities.ts";
-import type { SkillsConfig } from "../src/shared/protocol.ts";
+import type { SkillsConfig } from "../src/shared/skills-config.ts";
 import type { AgentType } from "../src/shared/types.ts";
 import {
   requiredSkillCommand,
@@ -13,7 +13,7 @@ import { mkSession } from "./helpers/session-fixture.ts";
 
 const config: SkillsConfig = {
   enabled: true,
-  alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false,
+  alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, globalInstall: false,
   skills: { "pull-request": true },
   generation: 3,
   generationAt: 100,
@@ -59,7 +59,7 @@ test("a required workflow skill uses each harness's native invocation", () => {
 });
 
 test("a required skill can be invoked from the catalog default without a row override", () => {
-  const defaultOn = { ...config, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, globalInstall: false, skills: {} };
+  const defaultOn = { ...config, alwaysDraftPr: false, pullRequestSkillMarkdown: null, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: true, globalInstall: false, skills: {} };
   const fromDefault = deps({ config: () => defaultOn });
 
   assert.deepEqual(

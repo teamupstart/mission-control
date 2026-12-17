@@ -18,7 +18,7 @@ repository granted the Workflows cell in Trust, is what runs it.
 The **Author what runs** guided tour is the fastest way through everything below. It walks
 fifteen stops - the shelves, then Personas, Actions, Commands, and the built-in No-Mistakes
 Review workflow that composes all three - on shipped built-ins, and writes nothing. Start it
-from the Settings rail's **Help & tours** footer or the ⌘K palette; see
+from Settings or the ⌘K palette; see
 [guided tours](ui.md#guided-tours).
 
 Switching primary pages changes only the dashboard body. The fleet header, live SSE
@@ -380,5 +380,7 @@ editor as the machine-wide default or for an individual repository under reposit
 Either a root `.coderabbit.yaml` or `.coderabbit.config.ts` enables it, unless the YAML
 turns it off with `reviews.auto_review.enabled: false`. The editor previews the committed-review
 command. Enabled unavailability blocks, and exhausted allowance warns and skips. The initial
-allowance is ten executions shared across nodes per workflow run. See
+allowance is ten executions shared across nodes per workflow run. A review that finishes but could
+not verify some findings passes with a warning unless a verified finding is at or above the
+threshold. See
 [local CodeRabbit Command](workflows.md#local-coderabbit-command) for scope and retained findings.

@@ -2,6 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import type { AgentType } from "@shared/types.ts";
+import { lastCompletedWorkGeneration } from "@shared/session.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -9,13 +10,26 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-work-cycle-");
 process.env.MISSION_HOME = home;
 
-const { completeWorkCycle, hooksEverSeen, markWorkCycleActive, openDb, workCycleFor } = await import("../src/server/db.ts");
+const { closeDb, completeWorkCycle, hooksEverSeen, markWorkCycleActive, openDb, workCycleFor } = await import("../src/server/db.ts");
 const { reserveSpokenHandoff } = await import("../src/server/delivery-ledgers.ts");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 openDb();
+
+test("the last completed work generation survives an immediate restart and advances only on completion", () => {
+  const key = "last-completed-generation";
+  const first = markWorkCycleActive(key, 10);
+  assert.equal(lastCompletedWorkGeneration(first), null);
+  assert.equal(lastCompletedWorkGeneration(completeWorkCycle(key, 20, 20)!), first.generation);
+  const next = markWorkCycleActive(key, 30);
+  assert.equal(lastCompletedWorkGeneration(next), first.generation);
+  assert.equal(lastCompletedWorkGeneration(completeWorkCycle(key, 40, 40)!), next.generation);
+});
 
 function discovered(
   agent: AgentType,

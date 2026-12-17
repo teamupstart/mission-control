@@ -91,7 +91,10 @@ out: its hottest call paths may include work from after the stall, and the profi
 counts as a capture nor supplies `top`. The profile's clock is not the heartbeat's: on a Mac, V8's
 profile clock stops while the machine sleeps and `process.hrtime` does not, so they differ by every
 second slept since boot. The watchdog measures that offset when the profile stops and places the
-stall's end with it. When the offset cannot be measured, or it does not hold for the whole profile,
+stall's end with it. Each measurement round starts and stops a short profile between
+`process.hrtime` reads. On a machine busy enough to stall the daemon, one round can be preempted
+too long to place the offset closely enough, so the watchdog takes up to five rounds and combines
+their readings. When the offset still cannot be measured, or it does not hold for the whole profile,
 for example because the Mac slept while the profile ran, `error` says so and `boundedToStall` is
 false. Either way, the `.cpuprofile` keeps every sample. When the
 report itself could not be written or kept, there is no report to say so: the recovery line shows
@@ -580,3 +583,16 @@ the failed call**. A denied path or a history boundary can be an ordinary query 
 If the error is `artifact_unavailable`, choose **Cancel run**, then submit the checkout
 again to capture a new artifact. Confirm the checkout contains the work you want reviewed.
 [Provider isolation and the executable gate](repository-review-workloads.md#provider-isolation-and-the-executable-gate)
+
+## Background agent, check, or Git subprocesses run slowly on macOS
+
+On macOS, Mission Control launches managed SDK agents, workflow check supervisors, and
+background Git readers through `/usr/sbin/taskpolicy -b` (`PRIO_DARWIN_BG`) so Apple Silicon
+schedules their CPU-heavy work on efficiency cores while local voice synthesis (`voice-speaker`),
+live transcription (`voice-listener`), the daemon, and Electron keep performance-core headroom.
+
+If you need to verify whether background QoS is affecting a workflow check, SDK launch, or
+background Git operation, restart Mission Control with `MISSION_DISABLE_BACKGROUND_QOS=1`
+(see [Configuration](configuration.md)). On Linux and Windows, or whenever `/usr/sbin/taskpolicy`
+is absent or disallowed by a sandbox, Mission Control automatically launches those subprocesses
+unwrapped.

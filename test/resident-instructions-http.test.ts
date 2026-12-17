@@ -11,6 +11,7 @@ import { sessionScoutCredentialPath } from "../src/shared/harness-runtime.mjs";
 import { ensureToken } from "../src/server/auth.ts";
 import { RESIDENT_LIMITS, ResidentProfileRevisionSchema, residentLaunchInput } from "../src/shared/residents.ts";
 import { RESIDENT_INSTRUCTION_CHANGE_LIMITS, type ResidentInstructionOutcome, type ResidentInstructionsView } from "../src/shared/resident-instructions.ts";
+import { inputReviewDisplayBody } from "../src/shared/request-input.ts";
 import { WORKFLOW_LIMITS } from "../src/shared/workflow.ts";
 import type { ReviewItem, ServerEvent } from "../src/shared/types.ts";
 import * as store from "../src/server/residents/store.ts";
@@ -142,7 +143,10 @@ test("only a person's answer applies the proposal, and exactly the changes they 
     // Asked as a request_input question: the same card, title and option ids the tool produces.
     assert.equal(review.kind, "input");
     assert.match(review.title, /^Which of these changes to Queue watcher \d+'s standing/);
-    assert.match(review.body, /Replace:\n```\nevery hour\n```\nWith:\n```\nevery 30 minutes\n```/);
+    assert.equal(review.body, "");
+    assert.equal(review.bodyIsContext, true);
+    assert.match(review.decisions?.[0]?.question ?? "", /Replace:\n```\nevery hour\n```\nWith:\n```\nevery 30 minutes\n```/);
+    assert.match(inputReviewDisplayBody(review), /Replace:\n```\nevery hour\n```\nWith:\n```\nevery 30 minutes\n```/);
     assert.equal(review.decisions?.[0]?.id, "q");
     assert.equal(review.decisions?.[0]?.multiSelect, true);
     assert.equal(review.decisions?.[0]?.allowOther, true);

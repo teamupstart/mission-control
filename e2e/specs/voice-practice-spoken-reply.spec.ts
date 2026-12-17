@@ -5,10 +5,10 @@ import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
-import { expect, test as base } from "../fixtures/test.ts";
+import { expect, installPracticeModel, test as base } from "../fixtures/voice-model.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
-import { beSpeaker, startModelServer, type ModelServer } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { beSpeaker } from "../fixtures/voice.ts";
+import { downloadSpeakerVoices, openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Voice practice's "Hear the answer" step (docs/voice.md, "Voice practice"), heard end to end: the
 // operator says "Echo, what time is it on the moon? Answer aloud." through the fixture listener,
@@ -18,12 +18,7 @@ import { openVoiceTab } from "../fixtures/voice-settings.ts";
 // on screen but never be spoken, while residents' answers were. With Speak replies aloud off, the
 // answer is still written and nothing is played.
 
-const test = base.extend<{ models: ModelServer }>({
-  // eslint-disable-next-line no-empty-pattern -- Playwright requires a destructured fixture argument.
-  models: async ({}, provide) => {
-    const models = await startModelServer();
-    try { await provide(models); } finally { await models.close(); }
-  },
+const test = base.extend({
   daemonEnv: async ({ models }, provide) => {
     await provide({ ...fixtureSupervisorEnv, ...models.env,
       MISSION_VOICE_SPEECH_MODEL_MANIFEST: models.env.MISSION_VOICE_MODEL_MANIFEST!,
@@ -59,13 +54,44 @@ async function put(daemon: DaemonHandle, path: string, body: unknown): Promise<v
 const settledAnswers = (daemon: DaemonHandle) => withDaemonDb(daemon, db => (db.prepare(`SELECT COUNT(*) AS n
   FROM operator_request_deliveries WHERE final_record_id IS NOT NULL AND reply_kind = 'information'`).get() as { n: number }).n);
 
+/** Echo's running session, as the voice roster names it. */
+async function echoSession(daemon: DaemonHandle): Promise<string> {
+  const { state } = await (await fetch(`${daemon.baseURL}/api/voice/mute`)).json() as { state: { roster: { name: string; sessionId: string | null }[] } };
+  const id = state.roster.find(row => row.name === "Echo")?.sessionId;
+  expect(id, "Echo is running in a session").toEqual(expect.any(String));
+  return id!;
+}
+
+/**
+ * Wait until Echo's turn has ended, so anything it files for the request has been filed, then return
+ * the words it received for the spoken line that contains `words`, as the native transcript holds them.
+ */
+async function deliveredOnceSettled(daemon: DaemonHandle, words: string): Promise<string> {
+  const id = await echoSession(daemon);
+  await expect.poll(async () => {
+    const sessions = await (await fetch(`${daemon.baseURL}/api/sessions`)).json() as { id: string; state: string; workCycle?: { active: boolean } }[];
+    const echo = sessions.find(session => session.id === id);
+    return !!echo && echo.state === "idle" && !echo.workCycle?.active;
+  }, { timeout: 30_000, message: "Echo's turn has ended" }).toBe(true);
+  const transcript = await fetch(`${daemon.baseURL}/api/sessions/${encodeURIComponent(id)}/transcript`);
+  const { messages } = await transcript.json() as { messages: { role: string; text: string }[] };
+  const asked = messages.filter(message => message.role === "user" && message.text.includes(words));
+  expect(asked, "the spoken line reached Echo once").toHaveLength(1);
+  return asked[0]!.text;
+}
+
+const REQUEST_LINE = /\[mission-control:(request|spoken-reply) /u;
+
 const playback = async (daemon: DaemonHandle) =>
   (await (await fetch(`${daemon.baseURL}/api/voice/config`)).json() as { config: { speech: { playback: boolean } } }).config.speech.playback;
 
-test("Echo's answer on Hear the answer is written only with Speak replies aloud off, and spoken in its voice with it on", async ({ dashboard: page, daemon }) => {
+test("Echo's answer on Hear the answer is written only with Speak replies aloud off, and spoken in its voice with it on", async ({ dashboard: page, daemon, models }) => {
   await setupCards(page, daemon, 1);
+  await installPracticeModel(daemon, models);
   await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice-spoken-replies", enabled: true });
-  const speaker = await beSpeaker(daemon);
+  // Replies in the inbox is on by default and would add "More is in your inbox." to the spoken answer.
+  await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice-inbox-replies", enabled: false });
+  const speaker = await beSpeaker(daemon, { backend: "fluidaudio" });
   /**
    * Say a line through the fixture listener once it holds capture. On a slow runner capture can
    * still be settling after a settings change, and the daemon refuses a line it cannot take
@@ -82,11 +108,11 @@ test("Echo's answer on Hear the answer is written only with Speak replies aloud 
   };
   try {
     await test.step("Direct answers is on, the Mission Control voices are downloaded, and Speak replies aloud is turned off", async () => {
-      await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+      await openSpokenRepliesSection(page, "Answers", daemon.baseURL);
       const replies = page.getByRole("region", { name: "Spoken replies" });
       await expect(replies.getByRole("checkbox", { name: "Direct answers" })).toBeChecked();
-      await replies.getByRole("button", { name: /^Download/ }).click();
-      await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+      await downloadSpeakerVoices(page);
+      await openSpokenRepliesSection(page, "Playback");
       const aloud = page.getByRole("checkbox", { name: "Speak replies aloud" });
       await expect(aloud).toBeChecked();
       await aloud.uncheck();
@@ -101,10 +127,13 @@ test("Echo's answer on Hear the answer is written only with Speak replies aloud 
       }, { timeout: 60_000 }).toBe("running");
     });
 
-    await test.step("with Speak replies aloud off, Echo's answer is written and settled but not played", async () => {
+    await test.step("with Speak replies aloud off, Echo's answer is written and no spoken answer is asked for", async () => {
       await say("Echo, how far away is the moon? Answer aloud.");
       await expect(page.getByLabel("Echo's reply")).toContainText("how far away is the moon", { timeout: 30_000 });
-      await expect.poll(() => settledAnswers(daemon), { timeout: 30_000 }).toBe(1);
+      // With nothing able to speak, the message carries no spoken-reply request line
+      // (`operatorRequestsMarked`), so once Echo's turn has ended no spoken final was asked for or settled.
+      expect(await deliveredOnceSettled(daemon, "how far away is the moon")).not.toMatch(REQUEST_LINE);
+      expect(settledAnswers(daemon)).toBe(0);
       await speaker.poll();
       expect(speaker.audioCount).toBe(0);
       await evidence(page, "1-answer-written-only");
@@ -121,6 +150,9 @@ test("Echo's answer on Hear the answer is written only with Speak replies aloud 
       await expect(page.getByLabel("Echo's reply")).toContainText("forty-two", { timeout: 30_000 });
       await expect.poll(() => heard(speaker.lastAudio), { timeout: 30_000 })
         .toEqual({ voice: expect.stringMatching(/^supertonic-3\//), text: TAKEAWAY });
+      expect(settledAnswers(daemon)).toBe(1);
+      // The same check sees the line when a voice can speak, so its absence above is meaningful.
+      expect(await deliveredOnceSettled(daemon, "what time is it on the moon")).toMatch(REQUEST_LINE);
       await evidence(page, "2-answer-spoken");
     });
   } finally { await speaker.exit(); }

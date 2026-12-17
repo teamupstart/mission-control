@@ -101,8 +101,8 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // The shipped topbar: every item drawn, every control expanded.
   assert.deepEqual(config.hiddenTopbarItems, []);
   assert.deepEqual(config.compactTopbarItems, []);
-  // Voice's half: the floating pill, and the status line as the one indicator.
-  assert.deepEqual(config.voice, { confirmation: "pill", indicators: ["status-line"] });
+  // Voice's half: the corner toast, and the status line and edge light as the default indicators.
+  assert.deepEqual(config.voice, { confirmation: "toast", indicators: ["status-line", "edge"] });
   // The Copilot console: closed, at half height, docked at the bottom, 380px when docked left.
   assert.deepEqual(config.copilot, { dock: "bottom", size: "half", open: false, leftWidth: 380, heightPercent: null });
 });
@@ -140,12 +140,13 @@ test("a written cache round-trips", () => {
       notify: { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false },
       reportsInInbox: false,
     },
-    // Two categories off, so only a copied record round-trips them.
+    // Two categories off and writtenDetail off its default, so only a copied record round-trips them.
     inbox: {
       categories: {
         sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: false,
         stuck: true, waitingOnYou: true, replies: true, reports: false,
       },
+      writtenDetail: "detailed",
     },
     // Seeded, off its default, so only a copied field round-trips it.
     inboxCategoriesSeeded: true,
@@ -154,6 +155,8 @@ test("a written cache round-trips", () => {
     guidedDispatch: false,
     guidedTour: false,
     showToursOnStartup: false,
+    operatorName: "Zoë",
+    namePromptSeen: false,
     // Empty, off the all-seen default, so only a copied field round-trips it.
     announcedTours: [],
     trustStaged: ["/work/staged"],
@@ -216,12 +219,15 @@ test("a written cache round-trips", () => {
   assert.equal(config.inbox.categories.pipelines, false);
   assert.equal(config.inbox.categories.reports, false);
   assert.equal(config.inbox.categories.stuck, true);
+  assert.equal(config.inbox.writtenDetail, "detailed");
   assert.equal(config.inboxCategoriesSeeded, true);
   assert.equal(config.richText, false);
   assert.equal(config.keybindingHints, false);
   assert.equal(config.guidedDispatch, false);
   assert.equal(config.guidedTour, false);
   assert.equal(config.showToursOnStartup, false);
+  assert.equal(config.operatorName, "Zoë");
+  assert.equal(config.namePromptSeen, false);
   assert.deepEqual(config.announcedTours, []);
   assert.deepEqual(config.trustStaged, ["/work/staged"]);
   assert.deepEqual(config.hiddenDisplayItems, ["cost"]);
@@ -513,7 +519,7 @@ test("switching a ships-hidden item on survives the next cold paint", () => {
 
 test("a cached ui.voice this build cannot read falls back alone, keeping every other cached preference", () => {
   const unreadable = [
-    // A newer build's longer list: over the 32-entry bound.
+    // A newer build's longer list: over the VOICE_INDICATORS_MAX bound.
     { confirmation: "toast", indicators: Array.from({ length: 40 }, (_, i) => `indicator-${i}`) },
     // An id that is not a string, and one over 64 characters.
     { confirmation: "toast", indicators: ["status-line", 7] },
@@ -522,12 +528,12 @@ test("a cached ui.voice this build cannot read falls back alone, keeping every o
   for (const voice of unreadable) {
     store.set("mission-control.ui", JSON.stringify({ layout: "console", richText: false, keybindings: { select: "shift+Tab" }, voice }));
     const config = readCache();
-    assert.deepEqual(config.voice, { confirmation: "pill", indicators: ["status-line"] }, "only the voice field falls back");
+    assert.deepEqual(config.voice, { confirmation: "toast", indicators: ["status-line", "edge"] }, "only the voice field falls back");
     assert.equal(config.layout, "console", "the rest of the cache is kept");
     assert.equal(config.richText, false);
     assert.deepEqual(config.keybindings, { select: "shift+Tab" });
   }
-  // A readable value is kept, and an unknown placement alone reads as the pill.
+  // A readable value is kept, and an unknown placement alone reads as the default toast.
   store.set("mission-control.ui", JSON.stringify({ voice: { confirmation: "banner", indicators: ["edge"] } }));
-  assert.deepEqual(readCache().voice, { confirmation: "pill", indicators: ["edge"] });
+  assert.deepEqual(readCache().voice, { confirmation: "toast", indicators: ["edge"] });
 });

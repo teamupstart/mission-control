@@ -4,7 +4,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { api, dispatch, intentRead, openIntentCards, sendReplace, setFlag } from "../fixtures/intent.ts";
 
-// The intent card (docs/plans/editable-intent, phase 2), behind the `editable-intent` preview.
+// The intent card (docs/plans/editable-intent, phase 2), behind the `editable-intent` flag.
 // In a judged session (a dispatched SDK session is Foreman-invited by construction) a message the
 // classifier reads as a `replace` does not move the intent: it opens one card in the review
 // modal, lights the Intent tab's pip, holds the bound workflow's submit, and waits for the
@@ -16,7 +16,6 @@ const EDITED = "Rewrite the release notes and the upgrade guide instead";
 test.use({ daemonEnv: { MISSION_GOAL_POLL_MS: "20", MISSION_GOAL_REFRESH_MS: "20" } });
 
 test("a replace opens one intent card that holds the workflow, and Accept writes the edited text with a click", async ({ dashboard, daemon }) => {
-  await setFlag(dashboard, daemon, "editable-intent", true);
   // The banner and the refusal open the review modal, not the title-bar Inbox.
   await setFlag(dashboard, daemon, "inbox-title-bar", false);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);
@@ -77,6 +76,8 @@ test("a replace opens one intent card that holds the workflow, and Accept writes
   const modal = dashboard.getByRole("dialog", { name: "Review request" });
   await expect(modal).toBeVisible();
   await expect(modal.locator(".review-intent")).toHaveCount(1);
+  await expect(modal.getByText(/Summary unavailable/)).toBeVisible();
+  await modal.getByText("Advanced", { exact: true }).click();
   await expect(modal.getByText("Your message", { exact: true })).toBeVisible();
   await expect(modal.getByRole("group", { name: "Current intent" })).toContainText(OBJECTIVE);
   const box = modal.getByLabel("Proposed intent");
@@ -92,7 +93,7 @@ test("a replace opens one intent card that holds the workflow, and Accept writes
 
   // Edit the proposal and accept it: the operator's text is the new intent, with a click.
   await box.fill(EDITED);
-  await modal.getByRole("button", { name: "Accept", exact: true }).click();
+  await modal.getByRole("button", { name: "Approve change" }).click();
   await expect(modal).toBeHidden();
   await expect.poll(async () => (await intentRead(daemon, sessionId)).goal.objective).toBe(EDITED);
   expect(await openIntentCards(daemon, sessionId)).toBe(0);

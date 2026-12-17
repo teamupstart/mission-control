@@ -2,6 +2,7 @@ import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { ResidentProfileRevision } from "../src/shared/residents.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Built-in residents: installed at daemon start, replaced by a NEW revision when an upgrade
@@ -15,7 +16,7 @@ process.env.CLAUDE_SETTINGS_PATH = join(home, "claude-settings.json");
 
 const root = resolve(import.meta.dirname, "..");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
 const { SettingsBackupService } = await import("../src/server/settings-backups/service.ts");
@@ -26,16 +27,28 @@ const { BUILTIN_RESIDENTS, builtinResidentProfileId, builtinResidentsFrom } =
   await import("../src/server/residents/builtin-residents.ts");
 const { BUILTIN_RESIDENT_SOURCES } = await import("../src/server/residents/builtin-residents.generated.ts");
 const { RESIDENT_LIMITS, ResidentProfileRevisionSchema, residentProfileChoiceName } = await import("../src/shared/residents.ts");
+const { MODEL_CATALOG } = await import("../src/shared/model.ts");
+const { standardTokenPrice } = await import("../src/shared/codex-pricing.ts");
 
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => {
-  db.exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
+  db.exec("DELETE FROM resident_runs; DELETE FROM resident_profile_overrides; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles;");
 });
 
 const SHEPHERD = builtinResidentProfileId("agent-shepherd");
 const SIDEKICK = builtinResidentProfileId("sidekick");
+const INSPECTOR = builtinResidentProfileId("bug-fix-inspector");
+const COPILOT = builtinResidentProfileId("copilot");
+const CLAUDE_BUILTINS = [SHEPHERD, INSPECTOR, SIDEKICK, COPILOT].sort();
+const LEGACY_COPILOT_FALLBACK = {
+  agent: "codex", model: "gpt-5.6-terra", effort: "medium",
+  triggers: ["harness-unavailable", "provider-exhausted"], returnPolicy: "next-wake",
+} satisfies NonNullable<ResidentProfileRevision["execution"]["fallback"]>;
 
 function settings(name: string, instructions = "Do the thing.") {
   return ResidentProfileRevisionSchema.parse({ identity: { name }, instructions: { markdown: instructions } });
@@ -84,7 +97,7 @@ test("Agent Shepherd ships as a launchable built-in whose whole role is its docu
   assert.equal(shepherd.settings.identity.referenceName, "Shepherd");
   assert.equal(shepherd.settings.authority.controlOtherSessions, true);
   assert.equal(shepherd.settings.loop.spendCapUsd, 40);
-  assert.equal(shepherd.settings.mcp.nativeSources, "pinned", "upgrades preserve the shipped profile’s server set");
+  assert.equal(shepherd.settings.mcp.nativeSources, "all");
   assert.equal(settings("Custom resident").loop.spendCapUsd, 20, "ordinary profiles keep the general default");
   assert.equal(manager().settingsProblem(shepherd.settings), null, "the shipped settings are launchable");
 });
@@ -95,7 +108,7 @@ test("Bug Fix Inspector ships with a fixed 45-minute cadence and rolling $20 gua
   assert.equal(inspector.builtin, true);
   assert.equal(inspector.name, "Bug Fix Inspector");
   assert.equal(inspector.settings.identity.referenceName, "Bugfix");
-  const { execution, loop, authority } = inspector.settings;
+  const { execution: { fallback: _fallback, ...execution }, loop, authority } = inspector.settings;
   assert.deepEqual(execution, { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" });
   assert.deepEqual([loop.delaySeconds, loop.minDelaySeconds, loop.maxDelaySeconds], [2700, 2700, 2700]);
   assert.equal(loop.spendCapUsd, 20);
@@ -112,6 +125,158 @@ test("Bug Fix Inspector ships with a fixed 45-minute cadence and rolling $20 gua
   assert.equal(authority.inspectOtherSessions, true);
   assert.equal(authority.controlOtherSessions, false);
   assert.equal(manager().settingsProblem(inspector.settings), null);
+});
+
+test("a fresh install gives each Claude-backed built-in a priced Codex fallback", () => {
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 1);
+  const installed = BUILTIN_RESIDENTS.map(({ id }) => store.getResidentProfile(id)!);
+  const claude = installed.filter(({ settings }) => settings.execution.agent === "claude");
+  assert.deepEqual(claude.map(({ id }) => id).sort(), CLAUDE_BUILTINS);
+  const model = "gpt-6.1-terra";
+  assert.ok(MODEL_CATALOG.codex.some(({ id }) => id === model), model);
+  assert.ok(standardTokenPrice(model), model);
+  for (const { id, revision, settings: { execution } } of claude) {
+    assert.equal(revision, 1);
+    assert.deepEqual(execution.fallback, {
+      agent: "codex", model, effort: "xhigh",
+      triggers: id === COPILOT ? ["harness-unavailable", "provider-exhausted"] : ["provider-exhausted"],
+      returnPolicy: "next-wake",
+    }, id);
+  }
+});
+
+test("Copilot's daily wake defaults to unrestricted hours and retains its cadence", () => {
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 1);
+  const { loop, schedule } = store.getResidentProfile(COPILOT)!.settings;
+  assert.equal(schedule.enabled, false);
+  assert.equal(loop.enabled, true);
+  assert.deepEqual([loop.delaySeconds, loop.minDelaySeconds, loop.maxDelaySeconds], [86_400, 86_400, 172_800]);
+});
+
+test("the Copilot schedule upgrade follows defaults while preserving stored overrides and pinned revisions", () => {
+  const current = BUILTIN_RESIDENTS.find((entry) => entry.id === COPILOT)!;
+  const prior = { ...current, settings: { ...current.settings, schedule: { ...current.settings.schedule, enabled: true } } };
+  store.reconcileBuiltinResidentProfiles([prior], 1);
+  store.reconcileBuiltinResidentProfiles([current], 2);
+  assert.equal(store.getResidentProfile(COPILOT)!.settings.schedule.enabled, false);
+  assert.equal(store.residentProfileRevision(COPILOT, 1)!.schedule.enabled, true);
+
+  const overrides = { schedule: { enabled: true, start: "08:00" }, loop: { enabled: false }, dailyWake: { time: "08:30" } };
+  const written = store.writeResidentProfileOverrides({ id: COPILOT, expectedRevision: 2, defaults: prior.settings, overrides, at: 3 });
+  assert.equal(written.status, "ok");
+  store.reconcileBuiltinResidentProfiles([current], 4);
+  const effective = store.getResidentProfile(COPILOT)!.settings;
+  assert.equal(effective.schedule.enabled, true);
+  assert.equal(effective.schedule.start, "08:00");
+  assert.equal(effective.loop.enabled, false);
+  assert.deepEqual(store.readResidentProfileOverrides(COPILOT)!.overrides, overrides);
+  assert.deepEqual([effective.loop.delaySeconds, effective.loop.minDelaySeconds, effective.loop.maxDelaySeconds], [86_400, 86_400, 172_800]);
+});
+
+test("the fallback upgrade appends built-in revisions and preserves pinned and operator profiles", () => {
+  const beforeUpgrade = BUILTIN_RESIDENTS.map((entry) => {
+    const { fallback: _fallback, ...execution } = entry.settings.execution;
+    if (entry.id === COPILOT) {
+      return { ...entry, settings: { ...entry.settings, execution: { ...execution, fallback: LEGACY_COPILOT_FALLBACK } } };
+    }
+    return { ...entry, settings: { ...entry.settings, execution } };
+  });
+  store.reconcileBuiltinResidentProfiles(beforeUpgrade, 1);
+  const sidekick = store.getResidentProfile(SIDEKICK)!;
+  const copySettings = { ...sidekick.settings, identity: { ...sidekick.settings.identity, name: "Sidekick copy" } };
+  store.createResidentProfile({ id: "sidekick-copy", settings: copySettings, at: 2 });
+  const copy = store.getResidentProfile("sidekick-copy");
+  assert.ok(copy);
+
+  const upgraded = store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 3);
+  assert.deepEqual(upgraded.map(({ id }) => id).sort(), CLAUDE_BUILTINS);
+  for (const { id, revision, settings } of upgraded) {
+    assert.equal(revision, 2);
+    assert.deepEqual(settings.execution.fallback, {
+      agent: "codex", model: "gpt-6.1-terra", effort: "xhigh",
+      triggers: id === COPILOT ? ["harness-unavailable", "provider-exhausted"] : ["provider-exhausted"],
+      returnPolicy: "next-wake",
+    }, id);
+    assert.deepEqual(store.residentProfileRevision(id, 1), beforeUpgrade.find((entry) => entry.id === id)?.settings);
+  }
+  assert.deepEqual(store.getResidentProfile("sidekick-copy"), copy);
+  assert.equal(store.getResidentProfile(SIDEKICK)?.settings.mcp.nativeSources, "all");
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 4), []);
+});
+
+test("the native MCP upgrade advances only the three shipped profiles and keeps old revisions and duplicates", () => {
+  const prior = BUILTIN_RESIDENTS.map(({ id, settings }) => ({
+    id, settings: { ...settings, mcp: { ...settings.mcp, nativeSources: "pinned" as const } },
+  }));
+  store.reconcileBuiltinResidentProfiles(prior, 1);
+  for (const id of [SHEPHERD, SIDEKICK]) {
+    const { settings } = store.getResidentProfile(id)!;
+    store.createResidentProfile({ id: `${id.slice(8)}-copy`, settings: {
+      ...settings, identity: { ...settings.identity, name: `${settings.identity.name} copy` },
+    }, at: 2 });
+  }
+  const upgraded = store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 3);
+  assert.deepEqual(upgraded.map(profile => profile.id).sort(), [COPILOT, SHEPHERD, SIDEKICK].sort());
+  for (const profile of upgraded) {
+    const old = store.residentProfileRevision(profile.id, 1)!;
+    assert.equal(old.mcp.nativeSources, "pinned");
+    assert.deepEqual(profile.settings, { ...old, mcp: { ...old.mcp, nativeSources: "all" } });
+  }
+  for (const id of ["agent-shepherd-copy", "sidekick-copy", INSPECTOR]) {
+    assert.equal(store.getResidentProfile(id)!.settings.mcp.nativeSources, "pinned");
+  }
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 4), []);
+});
+
+for (const mcp of [
+  { nativeSources: "pinned" as const },
+  { inheritDefaults: true },
+  { selected: [{ source: "global" as const, agent: "claude" as const, name: "notes" }] },
+  { nativeSources: "all" as const, disableClaudeAiConnectors: true },
+  undefined,
+]) test(`Copilot upgrades preserve MCP and daily wake overrides: ${JSON.stringify(mcp)}`, () => {
+  const current = BUILTIN_RESIDENTS.find(entry => entry.id === COPILOT)!;
+  const defaults = { ...current.settings, mcp: { ...current.settings.mcp, nativeSources: "pinned" as const } };
+  store.reconcileBuiltinResidentProfiles([{ id: COPILOT, settings: defaults }], 1);
+  const overrides = { ...(mcp ? { mcp } : {}), loop: { enabled: false }, dailyWake: { time: "08:30" } };
+  assert.equal(store.writeResidentProfileOverrides({ id: COPILOT, expectedRevision: 1, defaults, overrides, at: 2 }).status, "ok");
+  store.reconcileBuiltinResidentProfiles([current], 3);
+  const effective = store.getResidentProfile(COPILOT)!.settings;
+  assert.deepEqual(effective.mcp, { ...defaults.mcp, ...mcp, nativeSources: mcp ? mcp.nativeSources ?? "pinned" : "all" });
+  assert.equal(effective.loop.enabled, false);
+  assert.deepEqual(store.readResidentProfileOverrides(COPILOT)!.overrides, overrides);
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles([current], 4), []);
+});
+
+for (const mode of ["pinned", "all"] as const) test(`Copilot retains a saved ${mode === "all" ? "native" : "pinned"} selection without a source mode across upgrade and a wake-only edit`, () => {
+  const current = BUILTIN_RESIDENTS.find(entry => entry.id === COPILOT)!;
+  const defaults = { ...current.settings, mcp: { ...current.settings.mcp, nativeSources: mode } };
+  store.reconcileBuiltinResidentProfiles([{ id: COPILOT, settings: defaults }], 1);
+  const selected = [{ source: "custom" as const, id: "00000000-0000-4000-8000-000000000001" }];
+  const overrides = { mcp: { selected } };
+  const write = store.writeResidentProfileOverrides({ id: COPILOT, expectedRevision: 1, defaults, overrides, at: 2 });
+  assert.ok(write.status === "ok");
+  assert.deepEqual(write.profile.settings.mcp, { ...defaults.mcp, selected });
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles([current], 3), []);
+  const wakeEdit = { ...overrides, dailyWake: { time: "08:30" } };
+  const edited = store.writeResidentProfileOverrides({
+    id: COPILOT, expectedRevision: write.profile.revision, defaults: current.settings,
+    overrides: wakeEdit, at: 4,
+  });
+  assert.ok(edited.status === "ok");
+  assert.deepEqual(store.getResidentProfile(COPILOT)!.settings.mcp, { ...defaults.mcp, selected });
+  assert.deepEqual(store.readResidentProfileOverrides(COPILOT)!.overrides, wakeEdit);
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles([current], 5), []);
+
+  const delaySeconds = 172_800;
+  const scheduleEdit = store.writeResidentProfileOverrides({
+    id: COPILOT, expectedRevision: edited.profile.revision, defaults: current.settings,
+    loopSchedule: { schedule: edited.profile.settings.schedule, loop: { delaySeconds } }, at: 6,
+  });
+  assert.ok(scheduleEdit.status === "ok");
+  assert.deepEqual(scheduleEdit.profile.settings.mcp, { ...defaults.mcp, selected });
+  assert.deepEqual(store.readResidentProfileOverrides(COPILOT)!.overrides, { ...wakeEdit, loop: { delaySeconds } });
+  assert.deepEqual(store.reconcileBuiltinResidentProfiles([current], 7), []);
 });
 
 test("the Inspector reference-name upgrade preserves the prior pinned revision", () => {
@@ -248,7 +413,8 @@ test("an operator profile that held the name before it shipped keeps it and its 
   store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 2);
 
   const live = store.listLiveResidentProfiles();
-  assert.deepEqual(live.map((profile) => profile.id).sort(), [SHEPHERD, SIDEKICK, "mine"]);
+  // Copilot is on by default, so an untouched install lists its built-in profile too.
+  assert.deepEqual(live.map((profile) => profile.id).sort(), [SHEPHERD, COPILOT, SIDEKICK, "mine"]);
   const saved = store.updateResidentProfile({ id: "mine", expectedRevision: 1, settings: settings("Agent Shepherd", "edited"), at: 3 });
   assert.equal(saved.status, "ok", "keeping its own name is not a rename into the built-in's");
 
@@ -308,9 +474,11 @@ test("built-ins do not count toward the live operator profile bound", () => {
     store.ResidentProfileLimitError,
   );
   const live = store.listLiveResidentProfiles();
-  assert.equal(live.length, RESIDENT_LIMITS.liveProfiles + 2, "a full operator catalog still lists the default built-ins");
+  // Agent Shepherd, Sidekick and Copilot, which is on by default.
+  assert.equal(live.length, RESIDENT_LIMITS.liveProfiles + 3, "a full operator catalog still lists the default built-ins");
   assert.ok(live.some((profile) => profile.id === SHEPHERD));
   assert.ok(live.some((profile) => profile.id === SIDEKICK));
+  assert.ok(live.some((profile) => profile.id === COPILOT));
 });
 
 test("an upgrade that adds the loop switch leaves the looping built-ins on their revision, and moves Sidekick to a new on-call one", () => {

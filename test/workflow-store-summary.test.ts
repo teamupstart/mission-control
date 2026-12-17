@@ -24,12 +24,15 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-store-summary-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { BUILTIN_WORKFLOWS } = await import("../src/server/workflows/builtin-workflows.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const GRAPH = {
   nodes: [
@@ -186,4 +189,22 @@ test("retry follows the current blocked node when another node still has an auth
   assert.equal(store.runSummary("run")!.recovery?.primary, null);
   store.setRunState("run", "blocked", "command_action_required", { nodeId: "inspect", attempts: 1, error: "Transient" }, 6);
   assert.equal(store.runSummary("run")!.recovery?.primary, "retry");
+});
+
+test("currentRound reads the same round the run summary reports", () => {
+  clearWorkflowTables(db);
+  seedVersion();
+  const store = new WorkflowStore(db);
+  assert.equal(store.currentRound("run"), 0, "a run with no submissions is at round 0");
+  seedRun(store, "Queue fix");
+  assert.equal(store.runSummary("run")?.round, 1);
+  assert.equal(store.currentRound("run"), 1);
+
+  // A second round, written as a copy of the first so only the round differs.
+  db.exec(`CREATE TEMP TABLE next_round AS SELECT * FROM workflow_submissions WHERE id = 'sub';
+    UPDATE next_round SET id = 'sub-2', round = 2, trigger_key = 'manual:b:req-2';
+    INSERT INTO workflow_submissions SELECT * FROM next_round;
+    DROP TABLE next_round;`);
+  assert.equal(store.runSummary("run")?.round, 2);
+  assert.equal(store.currentRound("run"), 2);
 });

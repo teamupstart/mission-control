@@ -4,6 +4,43 @@ import Security
 
 enum CaptureError: Error { case device, format, listenerInUse }
 
+struct PlaybackWord: Encodable {
+    let text: String
+    let startMs: Double
+    var key: String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+}
+
+// Scoped to one WAV. The second pass can use a full-word alternative from
+// the first pass only when the holder receives the synthesis reference.
+struct PlaybackAlignment {
+    var alternatives: [[PlaybackWord]] = []
+    var reference: [String] = []
+    var firstTokens: [PlaybackWord] = []
+
+    // The daemon already accepted these words and onsets. Discard a conflicting
+    // recovery pass rather than moving its tail forward to an invented time.
+    static func extending(_ prefix: [PlaybackWord], with decoded: [PlaybackWord]) -> [PlaybackWord]? {
+        guard decoded.count > prefix.count,
+              zip(prefix, decoded).allSatisfy({ $0.key == $1.key }) else { return nil }
+        let words = prefix + decoded.dropFirst(prefix.count)
+        guard zip(words, words.dropFirst()).allSatisfy({ $0.startMs <= $1.startMs }) else { return nil }
+        return words
+    }
+}
+
+private struct PlaybackTimings: Encodable {
+    let type = "timings"
+    let includeReference = true
+    let part: Int
+    let words: [PlaybackWord]
+}
+
+private struct TimingMatch: Decodable {
+    let matchedWords: Int
+    let complete: Bool
+    let reference: [String]?
+}
+
 private let hasHoldPipe = ProcessInfo.processInfo.environment["MISSION_VOICE_HOLD_PIPE"] == "1"
 
 enum SpeechDrop { case interrupted, queueFull, captureLimit }
@@ -49,7 +86,90 @@ struct HoldEdge: Codable {
     let release: Int64?
 }
 
+struct ConversationCapability: Encodable {
+    let method = "near-end-v1"
+    let inputDevice: String
+    let route: String
+}
+
+struct ConversationDirective: Decodable {
+    struct LeadIn: Decodable, Equatable {
+        let job, from: String
+    }
+    struct Overlap: Decodable {
+        let job, grant: String
+        let part: Int
+    }
+    let generation: String
+    let overlap: Overlap?
+    var leadIn: LeadIn?
+}
+
+struct ConversationLeadIn {
+    let samples: [Float]
+    let startNs: Int64
+    let activeFrames: Int
+}
+
+enum ConversationPause {
+    case draining
+    case paused(ConversationLeadIn?)
+}
+
+/// One silence policy for the preview loop, the tap and the capture directive.
+enum ConversationTiming {
+    static let leadInUs: Int64 = 480_000
+    static let clearMs = 1_000
+    static let graceMs = 2_500
+    static let clearUs = Int64(clearMs) * 1_000
+    static let graceUs = Int64(graceMs) * 1_000
+    static let previewUs = clearUs - 250_000
+    static let checkTimeout = TimeInterval(graceMs - clearMs - 100) / 1_000
+}
+
+enum ConversationEnding {
+    /// Use only a short tail for timing. A recognizer's punctuation alone cannot finish a dangling clause.
+    static func clear(_ text: String) -> Bool {
+        let words = text.lowercased().split { !$0.isLetter }
+        guard let last = words.last else { return false }
+        if words.count == 1 && ["yes", "no", "okay", "stop", "thanks", "cancel"].contains(last) { return true }
+        if ["and", "or", "but", "because", "if", "the", "a", "an", "to", "for", "with", "that", "then", "um"].contains(last) {
+            return false
+        }
+        return text.last.map { ".?!".contains($0) } == true && !text.hasSuffix("...")
+    }
+}
+
+/// Recognition can run during the first pause. The tap owns the absolute cutoff and
+/// checks the last voiced sample again under its lock, even after a late network answer.
+@MainActor func runConversationEndpoint(microphone: Microphone, decode: @escaping (Segment) async throws -> String?,
+    check: @escaping (String, Int64, Int64) async throws -> Bool) async {
+    var checked: Int64?
+    var work: Task<Void, Never>?
+    defer { work?.cancel() }
+    while !Task.isCancelled && microphone.isRunning {
+        try? await Task.sleep(for: .milliseconds(30))
+        let voice = microphone.lastVoiceUs
+        if voice != checked { work?.cancel(); checked = nil }
+        guard let last = voice, checked == nil, uptimeUs() >= last + ConversationTiming.previewUs,
+              let phrase = microphone.preview else { continue }
+        checked = last
+        work = Task {
+            guard let text = try? await decode(phrase), !Task.isCancelled,
+                  microphone.lastVoiceUs == last, uptimeUs() < last + ConversationTiming.graceUs else { return }
+            if ConversationEnding.clear(text) { microphone.complete(lastVoiceUs: last); return }
+            let remaining = last + ConversationTiming.clearUs - uptimeUs()
+            if remaining > 0 { try? await Task.sleep(for: .microseconds(remaining)) }
+            guard !Task.isCancelled, microphone.lastVoiceUs == last, uptimeUs() < last + ConversationTiming.graceUs,
+                  (try? await check(String(text.suffix(120)), phrase.speechStartHostUs, last)) == true,
+                  !Task.isCancelled, uptimeUs() < last + ConversationTiming.graceUs else { return }
+            microphone.complete(lastVoiceUs: last)
+        }
+    }
+}
+
 struct Directive: Decodable {
+    var conversation: ConversationDirective?
     var localHold: LocalHoldGrant?
     static let defaultEndOfSpeechMs = 2000
     func limit(fallback: CaptureLimit) throws -> CaptureLimit {
@@ -75,6 +195,256 @@ struct Directive: Decodable {
     /// The operator's custom words, present only while the daemon's preview is on and the list has
     /// words. Every phrase is rescored for them, dictation included; absent, decoding is unchanged.
     var vocabulary: [VocabularyWord]?
+    var formCapture: FormCaptureDirective?
+}
+
+struct FormCaptureDirective: Decodable {
+    let stream: String
+    let check: FormCaptureCheck?
+}
+
+struct FormCaptureCheck: Codable {
+    let id: String
+    let revision: String
+    let openedUs: Int64
+    let deadlineUs: Int64
+}
+
+struct FormAudioCoverage: Codable, Equatable {
+    let fromUs: Int64
+    let throughUs: Int64
+}
+
+/// The tap publishes classified frames. Network and recognition run independently of the tap.
+final class FormAudioFeed {
+    struct Sample: Encodable {
+        let stream: String
+        let onsetUs: Int64
+        let atUs: Int64
+        let sequence: Int
+        let phase: String
+        let text: String?
+    }
+
+    let stream: String
+    private let held: Bool
+    private let lock = NSLock()
+    private var fromUs: Int64?
+    private var throughUs: Int64?
+    private var onsetUs: Int64?
+    private var sequence = 0
+    private var lastVoiceEndUs: Int64?
+    private var paused = false
+    private var heldCaptureInterrupted = false
+    private var droppedReport: Sample?
+    private var onsetOverflowed = false
+    private var refusedOnsetUs: Int64?
+    private var unprovenThroughUs: Int64?
+    private var failedInvalidations: [Int64: Sample] = [:]
+    private var retryingInvalidation = false
+    private var awaitingBoundary = false
+    private var enqueued = 0
+    private var completed = 0
+    private let continuation: AsyncStream<Sample>.Continuation
+    let samples: AsyncStream<Sample>
+
+    init(stream: String, held: Bool) {
+        self.stream = stream
+        self.held = held
+        (samples, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(64))
+    }
+
+    deinit { continuation.finish() }
+
+    private func send(_ phase: String, atUs: Int64, text: String? = nil) {
+        guard let onsetUs, !onsetOverflowed, onsetUs != refusedOnsetUs else { return }
+        if droppedReport != nil || (sequence == 0 && failedInvalidations.count >= 64) {
+            // Another phrase may begin before the backlog clears. Its start
+            // cannot be reconstructed, so skip its reports through settlement.
+            onsetOverflowed = true
+            return
+        }
+        sequence += 1
+        switch continuation.yield(Sample(stream: stream, onsetUs: onsetUs, atUs: atUs,
+            sequence: sequence, phase: phase, text: text)) {
+        case .enqueued: enqueued += 1
+        case .dropped(let sample):
+            droppedReport = sample
+            onsetOverflowed = true
+            loseCoverage(through: throughUs ?? atUs)
+        case .terminated: break
+        @unknown default: break
+        }
+    }
+
+    private func loseCoverage(through atUs: Int64) {
+        unprovenThroughUs = max(unprovenThroughUs ?? atUs, atUs)
+        fromUs = nil
+    }
+
+    // The same VAD classification used by ordinary capture, before recognition or preview.
+    func frame(from startUs: Int64, through endUs: Int64, voiceUs: Int64?, newOnsetUs: Int64?) {
+        lock.withLock {
+            if let throughUs, abs(throughUs - startUs) > 1 { interruptLocked() }
+            guard !heldCaptureInterrupted else { return }
+            if !awaitingBoundary && droppedReport == nil && !onsetOverflowed &&
+                (refusedOnsetUs == nil || onsetUs != refusedOnsetUs) {
+                fromUs = fromUs ?? startUs
+            }
+            throughUs = endUs
+            if let voiceUs {
+                if let newOnsetUs, !held || onsetUs == nil {
+                    if awaitingBoundary { fromUs = startUs; awaitingBoundary = false }
+                    onsetUs = newOnsetUs
+                    onsetOverflowed = false
+                    sequence = 0
+                    paused = false
+                    send("start", atUs: newOnsetUs)
+                } else if paused {
+                    paused = false
+                    send("start", atUs: voiceUs)
+                } else if onsetUs == nil {
+                    // The ordinary gate may be suppressing audio after a discontinuity.
+                    // Until a new onset is known, this unreported activity prevents coverage.
+                    awaitingBoundary = true
+                    fromUs = nil
+                }
+                lastVoiceEndUs = endUs
+            } else if !paused, let lastVoiceEndUs, endUs - lastVoiceEndUs >= 750_000 {
+                paused = true
+                send("pause", atUs: lastVoiceEndUs + 750_000)
+            }
+            if droppedReport != nil || onsetOverflowed { loseCoverage(through: endUs) }
+        }
+    }
+
+    func words(_ text: String, onset: Int64, atUs: Int64) {
+        lock.withLock {
+            guard onsetUs == onset, !text.isEmpty, text.utf16.count <= 16_384 else { return }
+            send("words", atUs: atUs, text: text)
+        }
+    }
+
+    private func interruptLocked() {
+        if let throughUs { send("invalidated", atUs: throughUs) }
+        if held && onsetUs != nil { heldCaptureInterrupted = true }
+        fromUs = nil
+        throughUs = nil
+        onsetUs = nil
+        onsetOverflowed = false
+        lastVoiceEndUs = nil
+        paused = false
+    }
+
+    func interrupt() { lock.withLock { interruptLocked() } }
+
+    func attachedDuringSpeech() { lock.withLock { awaitingBoundary = true } }
+
+    func endPhrase() {
+        guard !held else { return }
+        // The ordinary gate can close at 500 ms while the form pause still needs
+        // 750 ms of quiet. Keep counting classified frames during the final decode.
+        lock.withLock { awaitingBoundary = false }
+    }
+
+    func settled(onset: Int64) {
+        lock.withLock {
+            guard onsetUs == onset else { return }
+            onsetUs = nil
+            onsetOverflowed = false
+            lastVoiceEndUs = nil
+            paused = false
+        }
+    }
+
+    private func saveInvalidationResult(_ sample: Sample, accepted: Bool) {
+        lock.withLock {
+            if accepted { failedInvalidations.removeValue(forKey: sample.onsetUs) }
+            else {
+                failedInvalidations[sample.onsetUs] = sample
+                loseCoverage(through: max(hostTimeUs(), throughUs ?? sample.atUs))
+            }
+        }
+    }
+
+    func retryInvalidation(for check: FormCaptureCheck, using post: (Sample) async -> Bool) async {
+        let sample = lock.withLock { () -> Sample? in
+            guard !retryingInvalidation, unprovenThroughUs.map({ check.openedUs > $0 }) ?? true,
+                  let next = failedInvalidations.values.min(by: { $0.onsetUs < $1.onsetUs }) else { return nil }
+            retryingInvalidation = true
+            return next
+        }
+        guard let sample else { return }
+        saveInvalidationResult(sample, accepted: await post(sample))
+        lock.withLock {
+            // The window that prompted the retry began before cleanup was proven.
+            loseCoverage(through: max(hostTimeUs(), throughUs ?? sample.atUs))
+            retryingInvalidation = false
+        }
+    }
+
+    // Reports are sent in tap order. A refusal retires that capture's queued
+    // samples while leaving later onsets on the same subscription reportable.
+    func report(_ sample: Sample, using post: (Sample) async -> Bool) async {
+        if lock.withLock({ refusedOnsetUs != sample.onsetUs }), await !post(sample) {
+            lock.withLock {
+                refusedOnsetUs = sample.onsetUs
+                loseCoverage(through: max(hostTimeUs(), throughUs ?? sample.atUs))
+            }
+            if sample.phase == "invalidated" {
+                saveInvalidationResult(sample, accepted: false)
+            } else {
+                // A lost acknowledgement may have reached the daemon. The next
+                // sequence either invalidates directly or invalidates on a gap.
+                let invalidated = Sample(stream: stream, onsetUs: sample.onsetUs, atUs: sample.atUs,
+                                         sequence: sample.sequence + 1, phase: "invalidated", text: nil)
+                saveInvalidationResult(invalidated, accepted: await post(invalidated))
+            }
+        }
+        let dropped = lock.withLock {
+            completed += 1
+            return completed == enqueued ? droppedReport : nil
+        }
+        if let dropped {
+            // A dropped sequence-1 start never reached the daemon. Otherwise
+            // use the first missing sequence to retire the partial capture.
+            if dropped.sequence > 1, lock.withLock({ refusedOnsetUs != dropped.onsetUs }) {
+                let invalidated = Sample(stream: stream, onsetUs: dropped.onsetUs, atUs: dropped.atUs,
+                                         sequence: dropped.sequence, phase: "invalidated", text: nil)
+                saveInvalidationResult(invalidated, accepted: await post(invalidated))
+            }
+            lock.withLock { droppedReport = nil }
+        }
+    }
+
+    private func hasReportGap(openedUs: Int64) -> Bool {
+        droppedReport != nil || onsetOverflowed || retryingInvalidation || !failedInvalidations.isEmpty ||
+            (unprovenThroughUs.map { openedUs <= $0 } ?? false) ||
+            (refusedOnsetUs != nil && onsetUs == refusedOnsetUs)
+    }
+
+    func reportingFailed(for check: FormCaptureCheck) -> Bool {
+        lock.withLock { hasReportGap(openedUs: check.openedUs) || (fromUs.map { $0 > check.openedUs } ?? false) }
+    }
+
+    func drain() async {
+        let target = lock.withLock { enqueued }
+        let until = ContinuousClock.now + .seconds(1)
+        while lock.withLock({ completed < target && droppedReport == nil }) && !Task.isCancelled && ContinuousClock.now < until {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    // Only classified, contiguous PCM advances this watermark. A partial frame cannot confirm a deadline.
+    func coverage(for check: FormCaptureCheck) -> FormAudioCoverage? {
+        lock.withLock {
+            guard !hasReportGap(openedUs: check.openedUs), completed == enqueued, let fromUs, let throughUs,
+                  fromUs <= check.openedUs, throughUs >= check.deadlineUs else { return nil }
+            return FormAudioCoverage(fromUs: fromUs, throughUs: throughUs)
+        }
+    }
+
+    func finish() { continuation.finish() }
 }
 
 /// One custom word as the directive carries it: the spelling to write, the forms it is misheard
@@ -86,6 +456,7 @@ struct VocabularyWord: Decodable, Equatable {
 }
 
 struct Hello: Encodable {
+    var interruption: ConversationCapability?
     var speech: SpeechHello?
     let version = hasHoldPipe ? "4.3" : "4.2"
     let configurableCapture = true
@@ -231,6 +602,7 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? (body == nil || capture != nil ? 30 : 5))
         req.setValue(token, forHTTPHeaderField: "x-harness-token")
         req.setValue(listenerID, forHTTPHeaderField: "x-voice-listener-id")
+        if route == "voice/listener/hello" { req.setValue("1", forHTTPHeaderField: "x-voice-form-capture") }
         if let speechInstance {
             req.setValue(speechInstance, forHTTPHeaderField: "x-mission-voice-instance")
         } else {
@@ -319,6 +691,35 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         } catch { return false }
     }
 
+    func reportFormActivity(_ sample: FormAudioFeed.Sample, revision: String) async -> Bool {
+        do {
+            let (data, _) = try await request("voice/listener/form-activity", revision: revision,
+                body: JSONEncoder().encode(sample), timeout: 1)
+            return try JSONDecoder().decode(Acknowledgement.self, from: data).accepted
+        } catch { return false }
+    }
+
+    func reportFormCoverage(_ check: FormCaptureCheck, stream: String, coverage: FormAudioCoverage?) async {
+        struct Report: Encodable {
+            let check: FormCaptureCheck
+            let stream: String
+            let coverage: FormAudioCoverage?
+            enum CodingKeys: String, CodingKey { case id, revision, openedUs, deadlineUs, stream, coverage }
+            func encode(to encoder: Encoder) throws {
+                var fields = encoder.container(keyedBy: CodingKeys.self)
+                try fields.encode(check.id, forKey: .id)
+                try fields.encode(check.revision, forKey: .revision)
+                try fields.encode(check.openedUs, forKey: .openedUs)
+                try fields.encode(check.deadlineUs, forKey: .deadlineUs)
+                try fields.encode(stream, forKey: .stream)
+                try fields.encode(coverage, forKey: .coverage)
+            }
+        }
+        if let body = try? JSONEncoder().encode(Report(check: check, stream: stream, coverage: coverage)) {
+            _ = try? await request("voice/listener/form-coverage", body: body, timeout: 1)
+        }
+    }
+
     func permitsInboxRewrite(original: String, corrected: String) async -> Bool {
         struct Rewrite: Encodable { let original: String; let corrected: String }
         do {
@@ -326,6 +727,14 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
             let (data, _) = try await request("voice/listener/inbox-rewrite", body: body, timeout: 1)
             return try JSONDecoder().decode(Acknowledgement.self, from: data).accepted
         } catch { return false }
+    }
+
+    func reportPlayback(_ id: String, _ event: PlaybackEvent) async throws -> Response {
+        try await request("voice/speech/jobs/\(id)/events", body: JSONEncoder().encode(event), allowObsolete: event.type == "ended")
+    }
+
+    func reportPart(_ id: String, _ receipt: PartEnded) async throws -> Response {
+        try await request("voice/speech/jobs/\(id)/events", body: JSONEncoder().encode(receipt))
     }
 
     func pendingOnset(revision: String) -> Int64? {
@@ -375,6 +784,13 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
         }
     }
 
+    // The terminal acknowledgment is also this phrase's start report. Keep the normal
+    // finish path for a gap, an empty decode, or a failed upload.
+    func interruptedSpeech(_ onset: Int64, revision: String) {
+        let key = SpeechKey(revision: revision, onset: onset)
+        speechLock.withLock { starts[key] = Task { true } }
+    }
+
     func settleSpeech(_ onset: Int64, revision: String, accepted: Bool = false, exceededLimit: Bool = false) {
         let key = SpeechKey(revision: revision, onset: onset)
         speechLock.withLock {
@@ -405,13 +821,14 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
     /// `dictation` tells the daemon how many captures still hold dictation it has not received, so it
     /// hands a spoken reply over only once they are posted. It is read again for every attempt, so a
     /// retry never repeats an observation a newer report has replaced; its sequence orders them.
-    func directive(revision: String?, microphonePaused: Bool,
+    func directive(revision: String?, formStream: String? = nil, microphonePaused: Bool,
                    dictation: @escaping @MainActor () -> (open: Int, seq: Int) = { (0, 0) }) async throws -> Response {
         var backoff = 100
+        let query = revision == nil ? [] : [URLQueryItem(name: "formStream", value: formStream ?? "")]
         while true {
             try Task.checkCancellation()
             let observed = await dictation()
-            do { return try await request("voice/listener/directive", revision: revision, dictationOpen: observed) }
+            do { return try await request("voice/listener/directive", query: query, revision: revision, dictationOpen: observed) }
             catch ServiceError.http(503) where microphonePaused {
                 try await Task.sleep(for: .milliseconds(backoff))
                 backoff = min(2000, backoff * 2)
@@ -481,14 +898,21 @@ final class Daemon: NSObject, URLSessionTaskDelegate {
 }
 
 /// What one preview pass decodes: an unfinished phrase, or a whole hold so far.
-protocol PreviewSnapshot { var onset: Int64 { get } }
-extension Segment: PreviewSnapshot { var onset: Int64 { speechStartHostUs } }
+protocol PreviewSnapshot {
+    var onset: Int64 { get }
+    var previewEndHostUs: Int64 { get }
+}
+extension Segment: PreviewSnapshot {
+    var onset: Int64 { speechStartHostUs }
+    var previewEndHostUs: Int64 { endedAtHostUs }
+}
 
 /// A hold's live preview: the phrases it has completed, then the one still open, under the hold's onset.
 struct HeldPreview: PreviewSnapshot {
     let onset: Int64
     let completed: [Segment]
     let open: Segment?
+    var previewEndHostUs: Int64 { (open ?? completed.last)?.previewEndHostUs ?? onset }
 }
 
 /// Decodes a hold for its live preview: each completed phrase once, and the open phrase on every
@@ -517,42 +941,55 @@ struct HeldPreview: PreviewSnapshot {
     editorFocused: @escaping (Int64) async -> Bool = { _ in false },
     updateEditor: @escaping (Int64, String) async throws -> Void = { _, _ in },
     firstPreviewReady: @escaping (Snapshot) -> Bool = { _ in true },
+    formFeed: @escaping () -> FormAudioFeed? = { nil },
     pause: () async -> Void = { try? await Task.sleep(for: .milliseconds(800)) }
 ) async {
-    var decoding: Task<Void, Never>?
+    var decoding: (id: UUID, onset: Int64, task: Task<Void, Never>)?
     // The utterance whose first preview has passed the hold. A new onset is a new utterance.
     var released: Int64?
-    defer { decoding?.cancel() }
+    defer { decoding?.task.cancel() }
     while !Task.isCancelled && isRunning() {
         if let segment = snapshot() {
             let onset = segment.onset
             // Renew capture independently of recognition, even while a slow decode is in flight.
             let overlay = await report("audio", onset, nil)
+            let feed = formFeed()
+            if feed != nil, let previous = decoding, previous.onset != onset {
+                // Native inference can finish after cancellation. Give the new
+                // capture a slot now and let the old task discard its result.
+                previous.task.cancel()
+                decoding = nil
+            }
             if decoding == nil, !Task.isCancelled {
-                decoding = Task { @MainActor in
-                    defer { decoding = nil }
+                let id = UUID()
+                let task = Task { @MainActor in
+                    defer { if decoding?.id == id { decoding = nil } }
                     let editor = await editorFocused(onset)
-                    guard (editor || overlay), !Task.isCancelled else { return }
-                    if released != onset { guard firstPreviewReady(segment) else { return } }
+                    guard (editor || overlay || feed != nil), !Task.isCancelled else { return }
+                    let displayReady = released == onset || firstPreviewReady(segment)
+                    guard displayReady || feed != nil else { return }
                     guard let words = try? await decode(segment), !Task.isCancelled, isRunning(),
                           snapshot()?.onset == onset else { return }
                     // Released only once words reach a surface: a pass that decoded none, failed, or whose words
                     // neither the editor nor the overlay took leaves the utterance held, so a hold turned on
                     // later still waits for its voiced audio.
                     let hasWords = !words.allSatisfy(\.isWhitespace)
+                    if hasWords, formFeed() === feed { feed?.words(words, onset: onset, atUs: segment.previewEndHostUs) }
+                    guard displayReady else { return }
                     if editor {
                         do {
                             try await updateEditor(onset, words)
-                            if hasWords { released = onset }
+                            if hasWords && !Task.isCancelled { released = onset }
                         } catch {
                             guard !Task.isCancelled, !(error is CancellationError), (error as? URLError)?.code != .cancelled else { return }
                             fputs("Voice listener could not deliver a dictation preview.\n", stderr)
                         }
                     }
-                    guard overlay else { return }
+                    guard overlay, !Task.isCancelled else { return }
                     let tail = words.split(whereSeparator: { $0.isWhitespace }).suffix(100).joined(separator: " ")
-                    if !tail.isEmpty, await report("words", onset, tail) { released = onset }
+                    if !tail.isEmpty, await report("words", onset, tail), !Task.isCancelled { released = onset }
                 }
+                decoding = (id, onset, task)
             }
         } else if let onset = pendingOnset() {
             _ = await report("audio", onset, nil)
@@ -581,11 +1018,108 @@ protocol SegmentTranscriber {
 @MainActor final class Capture {
     let revision: String
     var mic: Microphone?
+    var conversation: ConversationDirective?
+    var reference: [Float]?
+    private(set) var jobEnded = false
+    // Endpointing moves audio from the preview to the bounded segment stream. Keep
+    // its starts until the grant returns, even if the decoder has already dequeued it.
+    private var deferredOnsets: [Int64] = []
+    private var pendingInterruption: Int64?
+    private var waitingForGrant: CheckedContinuation<Bool, Never>?
+
+    func dropOnset(_ onset: Int64, exceededLimit: Bool) {
+        if pendingInterruption == onset { pendingInterruption = nil }
+        deferredOnsets.removeAll { $0 == onset }
+        daemon.settleSpeech(onset, revision: revision, exceededLimit: exceededLimit)
+    }
+
+    func consumeSegments(_ segments: AsyncStream<Segment>, deliver: (Segment) async -> Void) async {
+        for await segment in segments {
+            if Task.isCancelled { return }
+            if conversation?.overlap != nil {
+                // Both a local stop and a natural finish need an issued capture grant.
+                // The single consumer holds the original segment without copying it.
+                let resumed = await withCheckedContinuation { waitingForGrant = $0 }
+                guard resumed, !Task.isCancelled else { return }
+            }
+            await deliver(segment)
+        }
+    }
+
+    // A silent multipart directive can preserve an existing tap, never open one.
+    func holdsBetweenParts(_ next: Directive, player: Playback) -> Bool {
+        guard !next.capture, next.speak == nil, let call = next.conversation, let overlap = call.overlap,
+              let current = conversation, current.generation == call.generation,
+              current.overlap?.job == overlap.job, current.overlap?.part == overlap.part,
+              revision == overlap.grant, mic?.isRunning == true else { return false }
+        return player.waitingForPart(job: overlap.job, after: overlap.part) || jobEnded
+    }
+
+    // Keep the same tap, detector history and pending decode across one job's parts.
+    func continuePlayback(_ next: ConversationDirective) -> Bool {
+        guard let current = conversation, current.generation == next.generation,
+              let old = current.overlap, let overlap = next.overlap, overlap.grant == revision,
+              old.job == overlap.job, overlap.part == old.part || overlap.part == old.part + 1 else { return false }
+        conversation = next
+        return true
+    }
+
+    func playbackBegan(job: String, receipt: PhysicalPlayback) {
+        guard let call = conversation, call.generation == receipt.generation,
+              let overlap = call.overlap, overlap.job == job, overlap.part == receipt.part,
+              overlap.grant == revision, receipt.grant == revision, let samples = reference else { return }
+        mic?.playback(samples, startedUs: receipt.startedUs)
+        reference = nil
+    }
+
+    func playbackFinished(_ receipt: PhysicalPlayback, boundary: PlaybackBoundary) {
+        guard receipt.grant == revision, receipt.generation == conversation?.generation else { return }
+        switch boundary {
+        case .awaitingPart, .jobEnded:
+            guard let finish = receipt.finishedUs else { return }
+            mic?.stopped(at: finish)
+            if case .jobEnded = boundary { jobEnded = true }
+        case .interrupted(let stop):
+            // In a gap the audible finish was already delivered by awaitingPart.
+            if let stopped = receipt.stoppedUs { mic?.stopped(at: stopped) }
+            jobEnded = true
+            if stop.onsetUs == pendingInterruption {
+                pendingInterruption = nil
+                daemon.interruptedSpeech(stop.onsetUs, revision: revision)
+            }
+        }
+    }
+
+    // Speech can start on the last syllable but be confirmed after the player ends.
+    // Keep the tap and defer this start until the daemon returns the same grant.
+    func overlapOnset(_ onset: Int64, player: Playback) -> Bool {
+        guard let permit = conversation?.overlap else {
+            daemon.startSpeech(onset, revision: revision)
+            return true
+        }
+        if pendingInterruption != nil || jobEnded {
+            deferredOnsets.append(onset)
+            return true
+        }
+        guard permit.grant == revision else { return false }
+        // The player can confirm synchronously inside interrupt or on a later callback.
+        pendingInterruption = onset
+        guard player.interrupt(permit.job, grant: permit.grant, onsetUs: onset) else {
+            pendingInterruption = nil
+            return false
+        }
+        return true
+    }
+
     var previewTask: Task<Void, Never>?
+    private(set) var formFeed: FormAudioFeed?
     let direct: Bool
     var decoding: Task<Void, Never>?
     var localReleaseUs: Int64?
     var releasedAt: Int64?
+    /// A hold the daemon stopped authorizing while its key was down, ended there so that what it heard
+    /// still posts. The daemon refuses it and keeps the words in Recently heard.
+    var endedByChange = false
     var releasedSegments: [Segment] = []
     var onInputClosed: (() -> Void)?
     /// Follows live directive edits, like the end-of-speech delay.
@@ -594,6 +1128,21 @@ protocol SegmentTranscriber {
     var firstPreviewVoicedMs: Int?
     /// The custom words in force. Follows live edits: the next decode primes the new list.
     var vocabulary: [VocabularyWord] = []
+
+    func updateFormFeed(_ stream: String?) {
+        if formFeed?.stream == stream { return }
+        formFeed?.finish()
+        formFeed = nil
+        guard let stream else { mic?.installFormFeed(nil); return }
+        let feed = FormAudioFeed(stream: stream, held: held)
+        formFeed = feed
+        mic?.installFormFeed(feed)
+        Task { [daemon, revision, samples = feed.samples, weak feed] in
+            for await sample in samples {
+                await feed?.report(sample) { await daemon.reportFormActivity($0, revision: revision) }
+            }
+        }
+    }
 
     let daemon: Daemon
     /// A push-to-talk hold: one message, which a discard reports to Recently heard.
@@ -637,8 +1186,14 @@ protocol SegmentTranscriber {
     /// effect for speech that has not been decoded yet, and the first-preview hold from the next
     /// preview pass. Returns false when the capture must reopen.
     func applyLiveEdit(captureRevision: String?, held: Bool, endOfSpeechMs: Int, separator: String?,
-                       firstPreviewVoicedMs: Int?, vocabulary: [VocabularyWord]? = nil) -> Bool {
-        guard !held, let captureRevision, captureRevision == revision, let mic, mic.isRunning else { return false }
+                       firstPreviewVoicedMs: Int?, vocabulary: [VocabularyWord]? = nil, conversation next: ConversationDirective? = nil) -> Bool {
+        guard !held, let captureRevision, captureRevision == revision, let mic, mic.isRunning,
+              next?.overlap == nil, conversation?.generation == next?.generation else { return false }
+        conversation = next
+        for onset in deferredOnsets { daemon.startSpeech(onset, revision: revision) }
+        deferredOnsets.removeAll()
+        waitingForGrant?.resume(returning: true)
+        waitingForGrant = nil
         mic.updateEndOfSpeechMs(endOfSpeechMs)
         self.separator = separator
         self.firstPreviewVoicedMs = firstPreviewVoicedMs
@@ -679,6 +1234,7 @@ protocol SegmentTranscriber {
     func finishReleasedInput(handoff: Bool = false) {
         guard let releasedAt, let mic else { return }
         releasedSegments = mic.stop(releasedAt: releasedAt, handoff: handoff)
+        formFeed?.finish()
         daemon.closeSpeech(revision: revision, keeping: releasedSegments)
         self.mic = nil
         onInputClosed?()
@@ -689,7 +1245,13 @@ protocol SegmentTranscriber {
         onInputClosed = nil
         stopPreview()
         decoding?.cancel()
+        pendingInterruption = nil
+        deferredOnsets.removeAll()
+        waitingForGrant?.resume(returning: false)
+        waitingForGrant = nil
         mic?.stop()
+        formFeed?.interrupt()
+        formFeed?.finish()
         daemon.closeSpeech(revision: revision)
         mic = nil
         releasedSegments.removeAll()
@@ -697,19 +1259,25 @@ protocol SegmentTranscriber {
 }
 
 @MainActor final class Listener {
-    typealias OpenInput = @MainActor (String, Bool, Int, CaptureLimit, @escaping (Int64) -> Void, @escaping SegmentDropped,
+    typealias OpenInput = @MainActor (String, Bool, Int, CaptureLimit, ConversationDirective?, @escaping (Int64) -> Void, @escaping SegmentDropped,
                            @escaping @MainActor (Microphone) -> Void) throws -> Microphone
     let daemon: Daemon
     private let microphonePermission: () -> String
+    private let qualifiedRoute: () -> ConversationCapability?
+    private let player: SpeechPlayer?
     private let openInput: OpenInput
 
-    init(daemon: Daemon = Daemon(), microphonePermission: @escaping () -> String = permission,
-         openInput: @escaping OpenInput = { selection, held, delay, limit, start, drop, stop in
-             try Microphone(selection: selection, held: held, endOfSpeechMs: delay, limit: limit, onSpeechStart: start,
+    init(daemon: Daemon = Daemon(), qualifiedRoute: @escaping () -> ConversationCapability? = Microphone.qualifiedRoute,
+         microphonePermission: @escaping () -> String = permission,
+         player: SpeechPlayer? = nil,
+         openInput: @escaping OpenInput = { selection, held, delay, limit, conversation, start, drop, stop in
+             try Microphone(selection: selection, held: held, endOfSpeechMs: delay, limit: limit, conversation: conversation, onSpeechStart: start,
                             onSegmentDropped: drop, onStopped: stop)
          }) {
         self.daemon = daemon
         self.microphonePermission = microphonePermission
+        self.qualifiedRoute = qualifiedRoute
+        self.player = player
         self.openInput = openInput
     }
     var recognizer: Recognizer?
@@ -735,14 +1303,74 @@ protocol SegmentTranscriber {
     private var pendingHello: Task<Void, Error>?
     private var captureLimit = CaptureLimit.legacy
 
-    private lazy var playback = Playback(player: MacSpeechPlayer(), fetchPart: { [daemon] id, part in
-        try await daemon.request("voice/speech/jobs/\(id)/audio", query: part.map { [URLQueryItem(name: "part", value: String($0))] } ?? []).data
-    }, report: { [daemon] id, type, outcome in
-        var body = ["type": type]
-        body["outcome"] = outcome
-        _ = try await daemon.request("voice/speech/jobs/\(id)/events", body: JSONEncoder().encode(body), allowObsolete: type == "ended")
-    }, reportPart: { [daemon] id, part in
-        _ = try await daemon.request("voice/speech/jobs/\(id)/events", body: JSONEncoder().encode(PartEnded(part: part)))
+    private var alignment: Task<Void, Never>?
+    private var unalignedAudio: (id: String, part: Int, wav: Data)?
+
+    // Both recognition passes share one WAV and one job. A later fetch
+    // cancels this task, including a pending upload or recovery pass.
+    private func alignPlayback(id: String, part: Int) {
+        guard let audio = unalignedAudio, audio.id == id, audio.part == part, let recognizer else { return }
+        unalignedAudio = nil
+        alignment = Task { [daemon] in
+            var prefix: [PlaybackWord] = []
+            var alignment = PlaybackAlignment()
+            for recovery in [false, true] {
+                guard !Task.isCancelled else { return }
+                guard let decoded = try? await recognizer.playbackWords(audio.wav, recovery: recovery, alignment: &alignment),
+                      let words = PlaybackAlignment.extending(prefix, with: decoded) else { continue }
+                let timings = PlaybackTimings(part: part, words: words)
+                guard let match = await Self.sendTimings(timings, id: id, daemon: daemon),
+                      (0...words.count).contains(match.matchedWords) else { return }
+                prefix = Array(words.prefix(match.matchedWords))
+                alignment.reference = match.reference ?? []
+            }
+        }
+    }
+
+    // A transport retry resends the same report. Only a confirmed partial
+    // match requests a fresh decode of an already uploaded result.
+    private static func sendTimings(_ timings: PlaybackTimings, id: String, daemon: Daemon) async -> TimingMatch? {
+        guard let body = try? JSONEncoder().encode(timings) else { return nil }
+        for attempt in 0...1 {
+            guard !Task.isCancelled else { return nil }
+            do {
+                let response = try await daemon.request("voice/speech/jobs/\(id)/events", body: body, timeout: 0.4, allowObsolete: true)
+                guard response.http.statusCode == 200,
+                      let match = try? JSONDecoder().decode(TimingMatch.self, from: response.data), !match.complete else { return nil }
+                return match
+            } catch Daemon.ServiceError.http(let status) where status < 500 {
+                return nil
+            } catch {
+                if attempt == 0 { try? await Task.sleep(for: .milliseconds(50)) }
+            }
+        }
+        return nil
+    }
+
+    private lazy var playback = Playback(player: player ?? MacSpeechPlayer(), fetchPart: { [weak self, daemon] id, part in
+        var query = part.map { [URLQueryItem(name: "part", value: String($0))] } ?? []
+        if self?.recognizer != nil { query.append(URLQueryItem(name: "timings", value: "1")) }
+        let audio = try await daemon.request("voice/speech/jobs/\(id)/audio", query: query)
+        try Task.checkCancellation()
+        if let batch = self?.current, batch.conversation?.overlap?.job == id {
+            batch.reference = try Recognizer.playbackReference(audio.data)
+        }
+        self?.alignment?.cancel()
+        if self?.recognizer != nil {
+            self?.unalignedAudio = (id, part ?? 1, audio.data)
+            if audio.http.value(forHTTPHeaderField: "X-Mission-Caption-Timing") == "1" {
+                self?.alignPlayback(id: id, part: part ?? 1)
+            }
+        }
+        return audio.data
+    }, report: { [weak self, daemon] id, event in
+        if event.type == "ended", self?.unalignedAudio?.id == id { self?.unalignedAudio = nil }
+        // Report the stop immediately. Alignment can still correct the fading
+        // caption until the next fetch cancels it or the daemon expires it.
+        _ = try await daemon.reportPlayback(id, event)
+    }, reportPart: { [weak self, daemon] id, receipt in
+        if self?.unalignedAudio?.id == id, self?.unalignedAudio?.part == receipt.part { self?.unalignedAudio = nil }
+        _ = try await daemon.reportPart(id, receipt)
     })
     private var speech: SpeechHello? { daemon.speechInstance.map { _ in SpeechHello() } }
 
@@ -762,7 +1390,11 @@ protocol SegmentTranscriber {
         if first && status == "not-determined" {
             fputs("Microphone access is undetermined for the launching app. Run the listener from a terminal app that already has microphone access.\n", stderr)
         }
-        let body = Hello(speech: speech, modelLoaded: recognizer != nil, primingAvailable: recognizer?.ctc != nil, microphone: status)
+        if capability != nil && qualifiedRoute()?.route != capability?.route {
+            capability = nil
+            close(.inputStopped)
+        }
+        let body = Hello(interruption: capability, speech: speech, modelLoaded: recognizer != nil, primingAvailable: recognizer?.ctc != nil, microphone: status)
         defer {
             if status == "denied" {
                 fputs("Microphone access denied by macOS.\n", stderr)
@@ -778,7 +1410,15 @@ protocol SegmentTranscriber {
             return
         }
         try daemon.applyCaptureChallenge(response.value(forHTTPHeaderField: "x-voice-capture-lock"))
-        let limit = CaptureLimit(daemonProtocol: try JSONDecoder().decode(Welcome.self, from: data).protocol)
+        let version = try JSONDecoder().decode(Welcome.self, from: data).protocol
+        let limit = CaptureLimit(daemonProtocol: version)
+        // Wait for the peer's minor before sending new fields to an older, strict hello parser.
+        if let version, version.hasPrefix("4."), (Int(version.dropFirst(2)) ?? 0) >= 5,
+           status == "granted", daemon.speechInstance != nil {
+            capability = qualifiedRoute()
+        } else {
+            capability = nil
+        }
         if captureLimit != limit {
             close(.protocolChange)
             wakeDirectivePoll()
@@ -789,6 +1429,7 @@ protocol SegmentTranscriber {
         }
     }
 
+    private var capability: ConversationCapability?
     private var armed: Directive?
     /// The hold grant armed now, if any.
     var armedHold: LocalHoldGrant? { armed?.localHold }
@@ -900,24 +1541,46 @@ protocol SegmentTranscriber {
                 discard(batch, .holdLimit, event: "hold-cancelled")
                 return
             }
-            latestPress = end
-            batch.localReleaseUs = end
-            if draining.count >= 8 {
-                // An upload already in flight may have arrived: say delivery is unconfirmed, not unsent.
-                let evicted = draining.removeFirst()
-                discard(evicted, evicted.posting ? .postFailed : .queueFull, event: "decode-cancelled")
-            }
-            // Into `draining` before leaving `current`: open dictation never reads zero between the two.
-            draining.append(batch)
-            current = nil
-            batch.release(at: end / 1000)
+            endDirectHold(batch, at: end)
         }
     }
 
-    /// Ends capture. A hold still open is discarded: its microphone must close. A released hold keeps
+    /// Ends a direct hold at `end` (host microseconds): its key-up, or the moment its grant was withdrawn.
+    /// The capture then decodes and posts what it heard through `end`.
+    private func endDirectHold(_ batch: Capture, at end: Int64) {
+        latestPress = max(latestPress, end)
+        batch.localReleaseUs = end
+        // Into `draining` before leaving `current`: open dictation never reads zero between the two.
+        enqueueDraining(batch)
+        if current === batch { current = nil }
+        batch.release(at: end / 1000)
+    }
+
+    /// Queues a hold that stopped listening to decode and post, behind at most seven others: a ninth
+    /// evicts the oldest with its notice, so decoding that falls behind never grows the queue.
+    private func enqueueDraining(_ batch: Capture) {
+        if draining.count >= 8 {
+            // An upload already in flight may have arrived: say delivery is unconfirmed, not unsent.
+            let evicted = draining.removeFirst()
+            discard(evicted, evicted.posting ? .postFailed : .queueFull, event: "decode-cancelled")
+        }
+        draining.append(batch)
+    }
+
+    /// The reasons a hold still open that heard speech is ended and posted rather than discarded: a
+    /// change the operator did not make by releasing the key, which still leaves its audio intact.
+    /// Shutdown, a lost microphone permission and the hold limit still discard it.
+    private static let endsHoldKeepingSpeech: Set<DictationLoss> = [.directiveChange, .speechToPlay, .playbackBusy]
+
+    /// Ends capture. A hold still open is discarded, since its microphone must close, unless it heard
+    /// speech and `reason` is in `endsHoldKeepingSpeech`: then it ends there and posts. A released hold keeps
     /// decoding and posting for every reason but shutdown and a lost microphone permission, because
     /// its audio is already captured and nothing it does can hear a spoken reply.
-    func close(_ reason: DictationLoss = .shutdown) {
+    func close(_ reason: DictationLoss = .shutdown) { closeCapture(reason, keepSpeech: true) }
+
+    /// `close`, but `keepSpeech` false discards an open hold even for a reason that would keep it: the
+    /// daemon said stop listening.
+    private func closeCapture(_ reason: DictationLoss, keepSpeech: Bool) {
         armed = nil
         // A press that interrupted a reply outlives the reply's own closes, until a grant serves it.
         if !(pressDuringPlayback && (reason == .speechToPlay || reason == .playbackBusy)) {
@@ -925,7 +1588,27 @@ protocol SegmentTranscriber {
             pressDuringPlayback = false
         }
         deadline?.cancel()
-        if let current { discard(current, reason, event: "hold-cancelled") }
+        if let current {
+            if keepSpeech, Self.endsHoldKeepingSpeech.contains(reason), current.held, current.heardSpeech, !current.keyReleased,
+               microphonePermission() == "granted" {
+                // The daemon withdrew this hold's grant, or a spoken reply needs the speaker, while the key
+                // was down. What was said is already captured: end the hold here and post it under its own
+                // revision. The daemon refuses it and keeps the words in Recently heard, where they can be resent.
+                current.endedByChange = true
+                let end = hostTimeUs()
+                if current.direct {
+                    endDirectHold(current, at: end)
+                } else {
+                    enqueueDraining(current)
+                    self.current = nil
+                    current.release(at: end / 1000)
+                }
+                logDictation("hold-ended", reason: reason.rawValue, revision: current.revision, holdMs: current.holdMs,
+                             phrases: current.phrases, released: false)
+            } else {
+                discard(current, reason, event: "hold-cancelled")
+            }
+        }
         current = nil
         let keepReleased = reason != .shutdown && reason != .microphonePermission
         draining.removeAll { previous in
@@ -938,8 +1621,68 @@ protocol SegmentTranscriber {
         }
     }
 
+    private var pausedOpening: (generation: String, source: ConversationDirective.LeadIn, audio: ConversationLeadIn)?
+
+    @discardableResult func applyPlayback(_ next: Directive, current: Capture?, playback: Playback,
+                       close: (DictationLoss) -> Void, open: (String) throws -> Microphone?) async throws -> Bool {
+        // The player is already silent and owns the terminal POST and its retries.
+        // Keep polling for revocation or resumption without discarding the waiting turn.
+        if case .stop(let job) = next.speak, let current, current.jobEnded,
+           let call = current.conversation, call.generation == next.conversation?.generation,
+           call.overlap?.job == job, call.overlap?.grant == current.revision {
+            return false
+        }
+        // The ordinary tap must close before the daemon will offer audio. Only
+        // the immediately following, matching first part can reclaim its opening.
+        let previous = pausedOpening
+        pausedOpening = nil
+        if !next.capture, let call = next.conversation, let source = call.leadIn,
+           let current, current.conversation?.generation == call.generation,
+           current.conversation?.overlap == nil, current.revision == source.from, let mic = current.mic {
+            switch mic.pauseForPlayback(pending: { daemon.pendingOnset(revision: current.revision) != nil }) {
+            case .draining: return false
+            case .paused(let audio):
+                if let audio { pausedOpening = (call.generation, source, audio) }
+            }
+        }
+        let overlap = next.conversation?.overlap
+        if let overlap, let call = next.conversation {
+            if next.speak == nil {
+                guard current?.holdsBetweenParts(next, player: playback) == true else { throw CaptureError.format }
+                return true
+            }
+            let part: Int
+            let job: String
+            switch next.speak {
+            case .audio(let id, _): job = id; part = 1
+            case .audioPart(let id, _, let index, _): job = id; part = index
+            default: throw CaptureError.format
+            }
+            guard job == overlap.job, part == overlap.part, !next.capture else { throw CaptureError.format }
+            if current?.continuePlayback(call) != true {
+                close(.speechToPlay)
+                let mic = try open(overlap.grant)
+                if part == 1, let opening = pausedOpening ?? previous, opening.source == call.leadIn,
+                   opening.source.job == job, opening.generation == call.generation {
+                    mic?.restoreOpening(opening.audio)
+                }
+                pausedOpening = nil
+            }
+        } else if next.speak != nil || playback.busy && next.captureRevision != current?.revision {
+            close(next.speak != nil ? .speechToPlay : .playbackBusy)
+        }
+        try await playback.apply(next.speak, conversation: next.conversation)
+        return true
+    }
+
     func run() async throws {
         playback.changed = { [weak self] in self?.wakeDirectivePoll() }
+        playback.began = { [weak self] id, receipt in
+            self?.current?.playbackBegan(job: id, receipt: receipt)
+        }
+        playback.finished = { [weak self] receipt, boundary in
+            self?.current?.playbackFinished(receipt, boundary: boundary)
+        }
         // A pipe inherited across the confined startup gate closes on supervisor death.
         if hasHoldPipe {
             DispatchQueue.global().async {
@@ -969,12 +1712,13 @@ protocol SegmentTranscriber {
         self.recognizer = recognizer
         try await hello()
         var revision: String?
+        var formStream: String?
         while true {
             // A pause acknowledgement may retry while storage recovers. An active
             // microphone must close on failure, including a tap draining its last frames.
             let paused = current?.mic == nil && !draining.contains { $0.mic != nil }
-            let poll = Task { [revision, weak self] in
-                try await daemon.directive(revision: revision, microphonePaused: paused) { [weak self] in
+            let poll = Task { [daemon, revision, formStream, weak self] in
+                try await daemon.directive(revision: revision, formStream: formStream, microphonePaused: paused) { [weak self] in
                     (self?.dictationOpen ?? 0, self?.dictationSeq ?? 0)
                 }
             }
@@ -990,10 +1734,56 @@ protocol SegmentTranscriber {
             do { (data, http) = try response.get() }
             catch URLError.timedOut where armed != nil { continue }
             let next = try JSONDecoder().decode(Directive.self, from: data)
+            formStream = next.formCapture?.stream
+            if let current {
+                current.updateFormFeed(next.formCapture?.stream)
+                if let directive = next.formCapture, let check = directive.check, check.revision == current.revision,
+                   !current.held, let feed = current.formFeed {
+                    Task { [daemon] in
+                        let until = check.deadlineUs + 4_000_000
+                        await feed.retryInvalidation(for: check) { await daemon.reportFormActivity($0, revision: current.revision) }
+                        while !Task.isCancelled && hostTimeUs() < until && current.formFeed === feed {
+                            if feed.reportingFailed(for: check) && hostTimeUs() >= check.deadlineUs { break }
+                            if let coverage = feed.coverage(for: check), coverage.throughUs <= hostTimeUs() {
+                                await daemon.reportFormCoverage(check, stream: directive.stream, coverage: coverage)
+                                return
+                            }
+                            try? await Task.sleep(for: .milliseconds(20))
+                        }
+                        await daemon.reportFormCoverage(check, stream: directive.stream, coverage: nil)
+                    }
+                }
+            }
             if next.speak != nil && daemon.speechInstance == nil { throw URLError(.badServerResponse) }
-            if next.speak != nil || playback.busy { close(next.speak != nil ? .speechToPlay : .playbackBusy) }
-            try await playback.apply(next.speak)
-            if armed != nil && next.localHold != armed?.localHold { close(.directiveChange) }
+            if next.conversation != nil {
+                guard let capability, capability.inputDevice == next.inputDevice,
+                      qualifiedRoute()?.route == capability.route, microphonePermission() == "granted"
+                else { throw CaptureError.device }
+            }
+            let applied = try await applyPlayback(next, current: current, playback: playback, close: close) { grant in
+                try openCapture(next, held: false, duration: ConversationTiming.graceMs, captureRevision: grant, recognizer: recognizer)
+                return current?.mic
+            }
+            if !applied {
+                // Poll with the prior revision so a mute or call change still
+                // revokes the tap, without acknowledging a pause that hasn't happened.
+                try await Task.sleep(for: .milliseconds(100))
+                continue
+            }
+            if http.value(forHTTPHeaderField: "X-Mission-Caption-Timing") == "1" {
+                switch next.speak {
+                case .audio(let id, _): alignPlayback(id: id, part: 1)
+                case .audioPart(let id, _, let part, _): alignPlayback(id: id, part: part)
+                default: break
+                }
+            }
+            if next.conversation?.overlap != nil {
+                revision = next.revision
+                continue
+            }
+            // A mute or Voice off says stop listening: an open hold is discarded, never moved into decoding.
+            let stopListening = http.value(forHTTPHeaderField: "x-voice-stop-listening") == "1"
+            if armed != nil && next.localHold != armed?.localHold { closeCapture(.directiveChange, keepSpeech: !stopListening) }
             let canArm = hasHoldPipe && next.localHold != nil && next.speak == nil && !playback.busy && microphonePermission() == "granted"
             if canArm, let grant = next.localHold?.grant, let check = http.value(forHTTPHeaderField: "x-voice-onset-check"),
                let deadline = http.value(forHTTPHeaderField: "x-voice-onset-deadline-us").flatMap(Int64.init) {
@@ -1012,19 +1802,22 @@ protocol SegmentTranscriber {
                 if let releasedRevision { allowed.insert(releasedRevision) }
                 draining.removeAll { previous in
                     // A released direct hold's audio is already captured: it posts, and a daemon that no
-                    // longer accepts it says so in Recently heard, with its words.
-                    if (allowed.contains(previous.revision) || (previous.direct && previous.releasedAt != nil)) &&
+                    // longer accepts it says so in Recently heard, with its words. So does a hold that a
+                    // directive change ended while its key was down, and any revision the daemon lists here
+                    // only so its words reach Recently heard. A mute or a lost permission discards the rest,
+                    // and a daemon that says stop listening (muted, or Voice off) discards direct holds too.
+                    if (allowed.contains(previous.revision) || (!stopListening && (previous.direct || previous.endedByChange) && previous.releasedAt != nil)) &&
                         microphonePermission() == "granted" { return false }
                     discard(previous, microphonePermission() == "granted" ? .directiveChange : .microphonePermission, event: "decode-cancelled")
                     return true
                 }
                 let held = http.value(forHTTPHeaderField: "x-voice-held-revision") == next.revision
-                let duration = next.endOfSpeechMs ?? (held ? 800 : Directive.defaultEndOfSpeechMs)
+                let duration = next.conversation != nil ? ConversationTiming.graceMs : next.endOfSpeechMs ?? (held ? 800 : Directive.defaultEndOfSpeechMs)
                 if capture {
                     guard (1...30_000).contains(duration) else { throw CaptureError.format }
                     if current?.applyLiveEdit(captureRevision: next.captureRevision, held: held, endOfSpeechMs: duration,
                                               separator: next.separator, firstPreviewVoicedMs: next.firstPreviewVoicedMs,
-                                              vocabulary: next.vocabulary) == true {
+                                              vocabulary: next.vocabulary, conversation: next.conversation) == true {
                         revision = next.revision
                         continue
                     }
@@ -1032,7 +1825,16 @@ protocol SegmentTranscriber {
                 if let current, microphonePermission() == "granted", releasedRevision == current.revision,
                    let time = http.value(forHTTPHeaderField: "x-voice-release-host-ms").flatMap(Int64.init) {
                     current.release(at: time)
-                    draining.append(current)
+                    enqueueDraining(current)
+                } else if let current, !stopListening, current.held, current.heardSpeech, !current.keyReleased, microphonePermission() == "granted" {
+                    // The daemon replaced or withdrew this daemon-directed hold's revision while the key was
+                    // down. Keep what it heard: end it here and post it, as a direct hold does. A revision
+                    // that still captures opens a new microphone below, so the rest of the hold is heard too.
+                    current.endedByChange = true
+                    enqueueDraining(current)
+                    current.release(at: hostTimeUs() / 1000)
+                    logDictation("hold-ended", reason: DictationLoss.directiveChange.rawValue, revision: current.revision,
+                                 holdMs: current.holdMs, phrases: current.phrases, released: false)
                 } else if let current {
                     discard(current, .directiveChange, event: "hold-cancelled")
                 }
@@ -1071,15 +1873,28 @@ protocol SegmentTranscriber {
         let limit = try next.limit(fallback: captureLimit)
         // Both callbacks run on the audio tap, inside the microphone's lock.
         let speechHeard = batch.speechHeard
-        let microphone = try openInput(next.inputDevice, held, duration, limit, { [daemon] onset in
+        batch.conversation = next.conversation
+        let microphone = try openInput(next.inputDevice, held, duration, limit, next.conversation, { [daemon, weak self, weak batch] onset in
             speechHeard.set()
-            daemon.startSpeech(onset, revision: captureRevision, direct: direct)
+            if next.conversation?.overlap != nil {
+                Task { @MainActor in
+                    guard let self, let batch, self.current === batch else { return }
+                    if !batch.overlapOnset(onset, player: self.playback) { self.close(.interrupted) }
+                }
+            } else {
+                daemon.startSpeech(onset, revision: captureRevision, direct: direct)
+            }
         }, { [daemon, weak self, weak batch] onset, reason in
             let exceeded = limit != .legacy && reason == .captureLimit
-            daemon.settleSpeech(onset, revision: captureRevision, exceededLimit: exceeded)
+            // Overlap starts and drops must run on the same actor, including a
+            // discontinuity that discards a phrase before its grant returns.
+            if next.conversation?.overlap == nil {
+                daemon.settleSpeech(onset, revision: captureRevision, exceededLimit: exceeded)
+            }
             // Report from the main actor once the tap has let go of the lock: the phrase count reads it.
             Task { @MainActor in
                 guard let self, let batch else { return }
+                if next.conversation?.overlap != nil { batch.dropOnset(onset, exceededLimit: exceeded) }
                 // The daemon shows its own capture-limit notice for an exceeded limit.
                 let loss: DictationLoss = reason == .captureLimit ? .captureLimit : reason == .queueFull ? .queueFull : .interrupted
                 self.report(loss, event: "segment-dropped", revision: captureRevision, holdMs: batch.holdMs, phrases: batch.phrases,
@@ -1087,11 +1902,16 @@ protocol SegmentTranscriber {
             }
         }, { [weak self] stopped in
             guard let self, let current = self.current, current.mic === stopped else { return }
+            if current.conversation != nil {
+                self.capability = nil
+                Task { try? await self.hello() }
+            }
             self.discard(current, .inputStopped, event: "hold-cancelled")
             self.current = nil
             self.wakeDirectivePoll()
         })
         batch.mic = microphone
+        batch.updateFormFeed(next.formCapture?.stream)
         if held {
             logDictation("opened", reason: direct ? "direct" : "directed", revision: captureRevision, holdMs: nil, phrases: nil, released: nil)
         }
@@ -1099,6 +1919,17 @@ protocol SegmentTranscriber {
         dictationChanged()
         batch.previewTask = Task { [daemon, weak batch] in
             let decode = { (phrase: Segment) in try await recognizer.transcribe(phrase, boosting: nil)?.text }
+            if let call = next.conversation {
+                await runConversationEndpoint(microphone: microphone, decode: decode) { text, onset, last in
+                    struct Check: Encodable { let generation: String; let onsetUs, lastVoiceUs: Int64; let text: String }
+                    struct Answer: Decodable { let complete: Bool }
+                    let check = Check(generation: call.generation, onsetUs: onset, lastVoiceUs: last, text: text)
+                    let response = try await daemon.request("voice/listener/endpoint", revision: captureRevision,
+                        body: JSONEncoder().encode(check), timeout: ConversationTiming.checkTimeout)
+                    return try JSONDecoder().decode(Answer.self, from: response.data).complete
+                }
+                return
+            }
             let report = { (phase: String, onset: Int64?, text: String?) in
                 await daemon.reportPreview(phase, revision: captureRevision, onset: onset, text: text)
             }
@@ -1111,14 +1942,15 @@ protocol SegmentTranscriber {
                 await runTranscriptPreview(isRunning: { microphone.isRunning }, snapshot: { microphone.preview },
                     pendingOnset: pendingOnset, decode: decode, report: report,
                     editorFocused: editorFocused, updateEditor: updateEditor,
-                    firstPreviewReady: { [weak batch] phrase in batch?.firstPreviewReady(phrase) ?? true })
+                    firstPreviewReady: { [weak batch] phrase in batch?.firstPreviewReady(phrase) ?? true },
+                    formFeed: { [weak batch] in batch?.formFeed })
                 return
             }
             // A pause inside a hold ends only a recognition phrase. The preview keeps the whole hold.
             let hold = HeldPreviewText()
             await runTranscriptPreview(isRunning: { microphone.isRunning }, snapshot: { microphone.heldPreview },
                 pendingOnset: pendingOnset, decode: { try await hold.text($0, decode: decode) }, report: report,
-                editorFocused: editorFocused, updateEditor: updateEditor)
+                editorFocused: editorFocused, updateEditor: updateEditor, formFeed: { [weak batch] in batch?.formFeed })
         }
         let previous = draining.last?.decoding
         batch.decoding = Task { [segments = microphone.segments] in
@@ -1137,6 +1969,7 @@ protocol SegmentTranscriber {
                 var accepted = false
                 var posting = false
                 defer {
+                    batch.formFeed?.settled(onset: onset)
                     daemon.settleSpeech(onset, revision: batch.revision, accepted: accepted)
                 }
                 let note = { (event: String, reason: String) in
@@ -1162,7 +1995,7 @@ protocol SegmentTranscriber {
                         }
                         // Only the opening phrase can carry the address the roster primes. The custom words
                         // apply to every phrase, dictation included.
-                        let primed = daemon.isDictating(onset, revision: batch.revision) ? boosting?.withoutAddress : boosting
+                        let primed = next.conversation != nil || daemon.isDictating(onset, revision: batch.revision) ? boosting?.withoutAddress : boosting
                         var transcripts: [(segment: Segment, transcript: Recognizer.Transcript?)] = []
                         decoded.removeLast(max(0, decoded.count - phrases.count))
                         for (index, phrase) in phrases.enumerated() {
@@ -1185,12 +2018,16 @@ protocol SegmentTranscriber {
                                         phrases: buffered.count, released: batch.keyReleased, notice: batch.held && batch.heardSpeech)
                             return
                         }
+                        let body = try JSONEncoder().encode(words)
+                        await batch.formFeed?.drain()
+                        try Task.checkCancellation()
+                        if let releasedAt = batch.releasedAt, last.endedAt > releasedAt { continue }
                         posting = true
                         batch.posting = true
                         defer { batch.posting = false }
                         let (data, http) = try await daemon.postUtterance(revision: batch.revision,
                             capture: (first.startedAtHostUs, onset, last.endedAt),
-                            body: JSONEncoder().encode(words), localReleaseUs: batch.localReleaseUs)
+                            body: body, localReleaseUs: batch.localReleaseUs)
                         try Task.checkCancellation()
                         // The POST can also beat the key-up directive back to the helper.
                         if http.value(forHTTPHeaderField: "x-voice-release-revision") == batch.revision,
@@ -1211,10 +2048,7 @@ protocol SegmentTranscriber {
                                 holdMs: batch.holdMs, phrases: buffered.count, released: batch.keyReleased, notice: batch.held)
                 }
             }
-            for await segment in segments {
-                if Task.isCancelled { return }
-                await deliver([segment])
-            }
+            await batch.consumeSegments(segments) { await deliver([$0]) }
             guard !Task.isCancelled else { return }
             let pending = batch.releasedSegments
             batch.pendingPhrases = pending.count

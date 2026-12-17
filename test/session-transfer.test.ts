@@ -11,6 +11,8 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-runtime-transfer-");
 process.env.MISSION_HOME = home;
+// The request-line cases below have a session voice able to speak (`operatorRequestsMarked`).
+await (await import("./helpers/spoken-answers.ts")).assumeSpokenAnswersPossible();
 process.env.MISSION_CLAUDE_BIN = process.execPath;
 await (await import("./helpers/managed-resume-fixture.ts")).managedResumeFixture(home);
 const { Registry } = await import("../src/server/registry.ts");
@@ -20,8 +22,11 @@ const { mkTask } = await import("./helpers/session-fixture.ts");
 const { transferFixture } = await import("./helpers/session-transfer-fixture.ts");
 const { getSessionTransfer, updateSessionTransfer, transferForSource } = await import("../src/server/session-transfers/store.ts");
 const { SessionTransferCoordinator } = await import("../src/server/session-transfers/coordinator.ts");
-const { openDb } = await import("../src/server/db.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb, openDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 for (const stopStarted of [false, true]) for (const leaseState of ["revoked", "completed"] as const) {
   test(`resolution refuses future transfer states despite canEnd: stop ${stopStarted}, lease ${leaseState}`, async (t) => {

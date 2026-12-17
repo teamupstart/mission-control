@@ -6,7 +6,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createTlsServer } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
-import { VOICE_INSTANCE_HEADER } from "../../src/shared/voice-speech.ts";
+import { captionWordOffsets, VOICE_INSTANCE_HEADER } from "../../src/shared/voice-speech.ts";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fixtureSplitAnswer } from "./voice-split-answer.ts";
@@ -217,6 +217,12 @@ export function postAsListener(daemon: VoiceDaemon, path: string, body: unknown)
  * `keys` dates it by a press and release the shortcut reported; without it the hold is its own.
  */
 export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string, keys?: { press: number; release: number }) {
+  if (!(await postDirectHold(daemon, grant, text, keys)).accepted) throw new Error("Direct hold refused");
+}
+
+/** `submitDirectHold` that resolves to the daemon's reply, for a hold a spec expects it to refuse. */
+export async function postDirectHold(daemon: VoiceDaemon, grant: string, text: string,
+  keys?: { press: number; release: number }): Promise<{ accepted: boolean }> {
   const capturedAt = Date.now();
   const press = keys?.press ?? voiceHostTimeUs();
   if (!keys) await delay(100);
@@ -228,11 +234,11 @@ export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text:
       "x-voice-local-release-us": String(release), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
     body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend: "fluidaudio", words: [] }),
   });
-  if (!(await response.json()).accepted) throw new Error("Direct hold refused");
+  return await response.json() as { accepted: boolean };
 }
 
 /** End detection and transcription may finish after the countdown on any card surface. */
-export async function startSpeech(daemon: VoiceDaemon) {
+export async function startSpeech(daemon: VoiceDaemon, backend = LISTENER_HELLO.backend) {
   const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId };
   const directive = await fetch(daemon.baseURL + "/voice/listener/directive", { headers });
   const { revision } = await directive.json() as VoiceListenerDirective;
@@ -253,7 +259,7 @@ export async function startSpeech(daemon: VoiceDaemon) {
     finish: (text: string, id = crypto.randomUUID(), endHostMs = Math.ceil(voiceHostTimeUs() / 1000)) => fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
       headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
         "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(endHostMs) },
-      body: JSON.stringify({ id, text, capturedAt, backend: LISTENER_HELLO.backend }) }),
+      body: JSON.stringify({ id, text, capturedAt, backend }) }),
   };
 }
 
@@ -504,20 +510,29 @@ export async function startDecisionServer(): Promise<DecisionServer> {
   };
 }
 
-/** Turn the voice preview on, as Settings > Feature flags would. */
+/**
+ * Voice addressing on, with routing by the opening name: the voice specs are written for that rule.
+ * Prefix recovery and card fill are on by default, so this switches both off, as an operator can;
+ * a spec that covers one switches it on after this (`holdToTalk`, `voice-card-fill.spec.ts`,
+ * `voice-prefix-recovery.spec.ts`). `voice-default-on.spec.ts` covers the untouched defaults.
+ */
 export async function enableVoice(daemon: VoiceDaemon): Promise<void> {
-  const response = await fetch(daemon.baseURL + "/api/feature-flags", {
-    method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "voice", enabled: true }),
-  });
-  if (!response.ok) throw new Error(`Could not enable voice: ${response.status}`);
+  for (const [id, enabled] of [["voice", true], ["voice-prefix-recovery", false], ["voice-card-fill", false]] as const) {
+    const response = await fetch(daemon.baseURL + "/api/feature-flags", {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ kind: "flag", id, enabled }),
+    });
+    if (!response.ok) throw new Error(`Could not set ${id}: ${response.status}`);
+  }
 }
 
 /** A supervised player that follows the same long poll as a real listener. */
-export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
+export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceListenerHello["backend"]; delayStart?: boolean; holdPlayback?: boolean; ignoreStop?: boolean; audio?: boolean;
+  holdRecordingTimings?: boolean; noRecognizer?: boolean;
   systemVoices?: NonNullable<VoiceListenerHello["speech"]>["systemVoices"];
   /** Advertise `audioParts` and play multi-part jobs as the macOS listener does: in order, one held job, `part-ended` between parts. */
   audioParts?: boolean } = {}) {
+  const backend = options.backend ?? LISTENER_HELLO.backend;
   const supervisor = fixtureVoiceSupervisor("dev");
   const { instance } = supervisor;
   const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon),
@@ -533,7 +548,10 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
     method: "POST", headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon), ...supervisor.headers(state) },
     body: JSON.stringify({ instance, state }), signal: AbortSignal.timeout(5000),
   }));
-  const hello = () => accepted(post("/voice/listener/hello", { ...LISTENER_HELLO, speech: { audio: options.audio ?? true,
+  let interruption: VoiceListenerHello["interruption"];
+  let activePermit: { generation: string; grant: string; part: number; startedUs: number } | undefined;
+  const hello = () => accepted(post("/voice/listener/hello", { ...LISTENER_HELLO, backend: interruption ? "fluidaudio" : backend,
+    ...(interruption && { configurableCapture: true, reportsSpeechOnset: true, interruption }), speech: { audio: options.audio ?? true,
     systemVoices: options.systemVoices ?? [{ id: "fixture", name: "Fixture", language: "en-US", quality: "enhanced" }],
     ...(options.audioParts && { audioParts: true }) } }, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])));
   try {
@@ -559,6 +577,8 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   let lastAudio: Uint8Array | null = null;
   let audioCount = 0;
   let acceptedStarts = 0;
+  let recordingTimings: ((limit?: number) => Promise<void>) | undefined;
+  let deferredTimings: { id: string; part: number; report: () => Promise<void> } | undefined;
   /** Every part of a multi-part job this player fetched, in order: the job, its part and its WAV. */
   const parts: Array<{ id: string; part: number; audio: Uint8Array }> = [];
   /** The multi-part job playing now, and the last of its parts that ended: a repeated directive never replays it. */
@@ -566,7 +586,9 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
   const event = async (type: "started" | "ended", outcome?: "finished" | "stopped" | "failed") => {
     if (!current) throw new Error("Fixture has no speech job.");
     const id = current;
-    const response = await post("/voice/speech/jobs/" + id + "/events", { type, outcome });
+    const response = await post("/voice/speech/jobs/" + id + "/events", {
+      type, outcome, ...(type === "started" && activePermit && { playback: activePermit }),
+    });
     if (response.ok) return true;
     if (type === "started" && response.status === 409) {
       const { speak } = await response.json();
@@ -613,35 +635,160 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { delayStart?: boo
       current = speak.id;
       if ("stop" in speak) {
         if (!options.ignoreStop) await end("stopped");
+      } else if (playing && speak.kind === "audio" && response.headers.get("X-Mission-Caption-Timing") === "1" &&
+          deferredTimings?.id === speak.id && deferredTimings.part === (speak.part ?? 1)) {
+        const { report } = deferredTimings;
+        deferredTimings = undefined;
+        await report();
       } else if (!playing && !options.delayStart) {
         const part = speak.kind === "audio" ? speak.part : undefined;
+        let reportRecording: typeof recordingTimings;
         // The directive for a part that already ended is repeated until the next part is ready.
         if (part !== undefined && partOf?.id === speak.id && part <= partOf.part) continue;
         if (speak.kind === "audio") {
-          const audio = await fetch(daemon.baseURL + "/voice/speech/jobs/" + speak.id + "/audio" + (part === undefined ? "" : "?part=" + part),
-            { headers, signal: controller.signal });
+          const url = new URL("/voice/speech/jobs/" + speak.id + "/audio", daemon.baseURL);
+          if (!options.noRecognizer) url.searchParams.set("timings", "1");
+          if (part !== undefined) url.searchParams.set("part", String(part));
+          const audio = await fetch(url, { headers, signal: controller.signal });
           if (!audio.ok) continue; // Stop may have raced the audio fetch.
           lastAudio = new Uint8Array(await audio.arrayBuffer());
+          const requested = audio.headers.get("X-Mission-Caption-Timing") === "1";
+          deferredTimings = undefined;
+          if (!options.noRecognizer && (requested || options.holdPlayback)) {
+            const tag = "\nMC-SYNTH:";
+            const bytes = Buffer.from(lastAudio);
+            const at = bytes.lastIndexOf(tag);
+            const text: string = at < 0 ? "" : JSON.parse(bytes.subarray(at + tag.length).toString()).text;
+            // The recorded probe uses the native playbackWords test's measured
+            // onsets. Other synthetic lines model a uniformly paced speaker.
+            const report = async (words: { text: string; startMs: number }[]) => {
+              if (!await accepted(post("/voice/speech/jobs/" + speak.id + "/events", { type: "timings", part: part ?? 1, words }))) {
+                throw new Error("Fixture word timings refused");
+              }
+            };
+            if (text === "Steve, check the build.") {
+              reportRecording = limit => report([
+                { text: "Steve.", startMs: 200 }, { text: "Check", startMs: 1043.5625 },
+                { text: "the", startMs: 1330.4375 }, { text: "build", startMs: 1565.25 },
+              ].slice(0, limit));
+            } else if (text === "テストは成功しました") {
+              // Replay both native uploads. On hosts without the models use
+              // the measured reports from testPlaybackWordsUnspacedRecording.
+              const path = process.env.MC_E2E_JAPANESE_WAV;
+              const { initial, recovered } = path ? JSON.parse(readFileSync(path + ".json", "utf8")) : {
+                initial: [{ text: "Testova,", startMs: 86.3125 }],
+                recovered: [{ text: "テスト", startMs: 86.3125 }, { text: "は", startMs: 480 },
+                  { text: "成功", startMs: 765.25 }, { text: "しま", startMs: 1280 }, { text: "した", startMs: 1600 }],
+              };
+              const first = await post("/voice/speech/jobs/" + speak.id + "/events",
+                { type: "timings", part: part ?? 1, includeReference: true, words: initial });
+              const ack = await first.json();
+              if (!first.ok || ack.matchedWords !== 0 || ack.reference?.join("") !== text) {
+                throw new Error("Expected the synthesis reference after the first Japanese decode");
+              }
+              if (process.env.MC_E2E_EVIDENCE) console.log("Japanese timing recovery", { native: !!path, initial, ack, recovered });
+              await report(recovered);
+            } else if (text === "Build passed - deploy next.") {
+              // The recognizer supplies only spoken words, without a slot for punctuation.
+              await report(["Build", "passed", "deploy", "next"].map((text, i) => ({ text, startMs: i * 600 })));
+            } else {
+              const offsets = captionWordOffsets(text);
+              const send = () => report(offsets.map((offset, i) => ({ text: text.slice(offset, offsets[i + 1]).trim(),
+                startMs: i * speak.durationMs / offsets.length })));
+              if (requested) await send();
+              else deferredTimings = { id: speak.id, part: part ?? 1, report: send };
+            }
+            if (!requested && reportRecording) {
+              deferredTimings = { id: speak.id, part: part ?? 1, report: reportRecording };
+              reportRecording = undefined;
+            }
+          }
           audioCount++;
           if (part !== undefined) {
             parts.push({ id: speak.id, part, audio: lastAudio });
             partOf = { id: speak.id, part, last: speak.last === true };
           }
         }
-        if (await start() && !options.holdPlayback) await end();
+        const call = directive.conversation;
+        activePermit = call?.overlap && { generation: call.generation, grant: call.overlap.grant,
+          part: call.overlap.part, startedUs: voiceHostTimeUs() };
+        if (await start()) {
+          if (options.holdRecordingTimings) recordingTimings = reportRecording;
+          else await reportRecording?.();
+          if (!options.holdPlayback) await end();
+        }
       }
     }
   }
+  const pendingTurn = (grant: string, startUs: number, onsetUs: number, capturedAt: number) => {
+    const id = crypto.randomUUID();
+    return async (text: string) => {
+      const response = await fetch(daemon.baseURL + "/voice/utterances?revision=" + grant, { method: "POST",
+        headers: { ...headers, "x-voice-capture-start-host-us": String(startUs),
+          "x-voice-speech-start-host-us": String(onsetUs), "x-voice-capture-end-host-ms": String(Math.floor(voiceHostTimeUs() / 1000)) },
+        body: JSON.stringify({ id, text, capturedAt, backend: "fluidaudio" }) });
+      return (await response.json()).accepted;
+    };
+  };
   let failure: unknown;
   const following = follow().catch(error => { if (!controller.signal.aborted) failure = error; });
   return {
     poll, start, end, get playing() { return playing; }, get capturing() { return capturing; },
+    async qualify(inputDevice = "built-in", method = "near-end-v1") {
+      interruption = { method, inputDevice, route: crypto.randomUUID() };
+      if (!await hello()) throw new Error("Qualification hello refused");
+    },
+    async interrupt() {
+      if (!playing || !current || !activePermit) throw new Error("No playing permit");
+      const permit = activePermit;
+      const onsetUs = voiceHostTimeUs();
+      const capturedAt = Date.now();
+      await delay(125);
+      const stoppedUs = voiceHostTimeUs();
+      playing = false;
+      const result = await post("/voice/speech/jobs/" + current + "/events",
+        { type: "ended", outcome: "stopped", interruption: { ...permit, onsetUs, stoppedUs } });
+      if (!result.ok) throw new Error("Terminal refused");
+      current = null;
+      return pendingTurn(permit.grant, Math.max(permit.startedUs, onsetUs - 160_000), onsetUs, capturedAt);
+    },
+    async beginAutomatic() {
+      const { captureRevision } = await poll();
+      if (!captureRevision) throw new Error("No automatic grant");
+      const onset = voiceHostTimeUs();
+      const response = await post("/voice/listener/speech?revision=" + captureRevision, { phase: "start", speechStartUs: onset });
+      if (!(await response.json()).accepted) throw new Error("Automatic onset refused");
+      return pendingTurn(captureRevision, onset, onset, Date.now());
+    },
+    async sendRecordingTimings(limit?: number) {
+      if (!recordingTimings) throw new Error("No held recording timings");
+      await recordingTimings(limit);
+    },
     get lastAudio() { return lastAudio; }, get audioCount() { return audioCount; }, get acceptedStarts() { return acceptedStarts; },
     get parts() { return parts; },
+    async beginHold() {
+      const { revision, capture } = await poll();
+      if (!capture) throw new Error("Listener was not granted capture");
+      const query = "?revision=" + encodeURIComponent(revision);
+      const speechStartUs = voiceHostTimeUs();
+      const capturedAt = Date.now();
+      const speech = (phase: string, text?: string) => post("/voice/listener/speech" + query, { phase, speechStartUs, text });
+      if (!(await (await speech("start")).json()).accepted) throw new Error("Listener onset refused");
+      return {
+        preview: (text: string) => speech("preview", text),
+        finish: async (text: string, release: number) => {
+          const response = await fetch(daemon.baseURL + "/voice/utterances" + query, { method: "POST",
+            headers: { ...headers, "x-voice-capture-start-host-us": String(speechStartUs),
+              "x-voice-speech-start-host-us": String(speechStartUs), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
+            body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend }) });
+          return (await response.json()).accepted;
+        },
+      };
+    },
     async say(text: string) {
       const { revision } = await poll();
       return post("/voice/utterances?revision=" + encodeURIComponent(revision), {
-        id: crypto.randomUUID(), text, backend: LISTENER_HELLO.backend, capturedAt: Date.now(),
+        id: crypto.randomUUID(), text, backend, capturedAt: Date.now(),
       });
     },
     async exit() {

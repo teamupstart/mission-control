@@ -10,7 +10,11 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("workflow-persona-directive-db-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const persona = JSON.stringify({
   sourcePersonaId: "persona",
@@ -97,6 +101,9 @@ test("an upgraded run persists feedback and snapshots each later Persona attempt
   );
   assert.ok(stagingColumns.has("evidence_kind"));
   assert.ok(stagingColumns.has("inline_content"));
+  assert.ok(stagingColumns.has("replaces_staging_id"));
+  assert.equal(db.prepare("SELECT replaces_staging_id FROM workflow_evidence_staging WHERE id = 'old-image'")
+    .get()?.replaces_staging_id, null);
   assert.equal(store.listWorkflowEvidence("old-note").images[0]?.id, "old-image");
   assert.deepEqual(store.listWorkflowEvidence("old-note").artifacts, []);
 

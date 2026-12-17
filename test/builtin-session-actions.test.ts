@@ -24,7 +24,7 @@ const generatedPath = join(
   root, "src", "server", "workflows", "builtin-session-actions.generated.ts",
 );
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const {
   BUILTIN_SESSION_ACTIONS,
@@ -35,7 +35,10 @@ const { BUILTIN_SESSION_ACTION_SOURCES } =
   await import("../src/server/workflows/builtin-session-actions.generated.ts");
 
 const db = openDb();
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("the committed module is exactly what regenerating produces", async () => {
   // The GENERATOR is imported rather than re-implemented. A drift check that rendered the
@@ -121,9 +124,12 @@ test("Pull Request ships with the skill and the proof Phase 4 will enforce", () 
   assert.equal(action.requiredSkillId, PULL_REQUEST_SKILL);
   assert.deepEqual(action.completion, { kind: "pull_request" });
   assert.match(action.description, /pull request/i);
-  assert.match(action.promptMarkdown, /useful alt\s+text/i);
-  assert.match(action.promptMarkdown, /signed-in web interface/i);
-  assert.match(action.promptMarkdown, /render.*attachments/is);
+  assert.match(action.promptMarkdown, /skill's publication contract/);
+  assert.doesNotMatch(action.promptMarkdown, /## For Humans|## For Agents/);
+  const contract = readFileSync(new URL("../skills/pull-request/PUBLICATION.md", import.meta.url), "utf8");
+  assert.match(contract, /useful\s+alt text/i);
+  assert.match(contract, /signed-in GitHub web interface/i);
+  assert.match(contract, /each published attachment renders/i);
 });
 
 test("a shipped action never becomes a row, on a database that has opened", () => {

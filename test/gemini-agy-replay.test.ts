@@ -10,6 +10,7 @@ process.env.HOME = HOME;
 mkdirSync(join(HOME, ".gemini", "antigravity-cli"), { recursive: true });
 
 const { geminiSdkSpec } = await import("../src/server/harness/gemini/sdk.ts");
+const { operatorInputGuidance } = await import("../src/server/ask-channel-prompt.ts");
 type AppServerTransport = import("../src/server/harness/codex/app-server/client.ts").AppServerTransport;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
 type LaunchedSdkSession = import("../src/server/harness/types.ts").LaunchedSdkSession;
@@ -281,13 +282,26 @@ async function turn(handle: LaunchedSdkSession, events: SdkEvent[], step: string
 test("the launch handshakes and opens the session exactly as the probe did", async () => {
   const { replay, handle, events } = await launchA();
   const opened = replay.pair("session/new", "session/new");
-  assert.deepEqual(opened.driver.params, opened.recorded.params);
+  const recordedParams = opened.recorded.params as typeof NEW_PARAMS;
+  assert.deepEqual(opened.driver.params, {
+    ...recordedParams,
+    _meta: {
+      ...recordedParams._meta,
+      antigravity: {
+        ...recordedParams._meta.antigravity,
+        systemPrompt: {
+          append: `${operatorInputGuidance()}\n\n${recordedParams._meta.antigravity.systemPrompt.append}`,
+        },
+      },
+    },
+  });
   assert.equal((replay.pair("initialize", "initialize").driver.params as { protocolVersion: number }).protocolVersion, 1);
   assert.equal(handle.standingInstructionsMechanism, "agy-system-prompt-append");
   await until(() => kinds(events, "bound").length === 1, "bound");
   const bound = kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>;
   assert.equal(bound.agentSessionId, SESSION);
-  assert.equal(bound.modelId, "gemini-4-neon-high");
+  assert.equal(bound.modelId, "gemini-4-neon");
+  assert.equal(bound.effort, "high");
   assert.deepEqual(replay.mismatches, []);
   await handle.stop();
 });
@@ -298,7 +312,9 @@ test("the recorded quota refusal ends the turn with no usage and names the quota
   const sent = replay.pair("prompt-quota-refusal", "session/prompt");
   assert.deepEqual(sent.driver.params, sent.recorded.params);
   assert.equal(done.usage, null);
-  assert.equal(done.failure, undefined);
+  // Not capacity, which a retry could answer, but not a clean end either (`failed`).
+  assert.equal(done.failure?.kind, "failed");
+  assert.match(done.failure?.message ?? "", /^agy: .*Individual quota reached/);
   await until(() => /^agy: .*Individual quota reached/.test(settled(events) ?? ""), "the quota sentence");
   assert.deepEqual(replay.mismatches, []);
   await handle.stop();
@@ -309,11 +325,13 @@ test("the recorded streamed turn reaches the ledger under agy's step id, its cou
   const done = await turn(handle, events, "prompt-stream");
   const usage = promptResult("prompt-stream").usage!;
   assert.equal(done.usage?.turnId, `${SESSION}:step-3`);
+  assert.equal(done.usage?.quotaOnly, true);
+  assert.equal(done.usage?.costUsd, null);
   assert.equal(done.usage?.input, usage.inputTokens);
   assert.equal(done.usage?.cacheRead, usage.cachedReadTokens);
   assert.equal(done.usage?.output, usage.outputTokens);
   assert.equal(done.usage!.input + done.usage!.cacheRead + done.usage!.cacheWrite + done.usage!.output, usage.totalTokens);
-  assert.equal(done.usage?.models?.[0]?.modelId, "gemini-4-neon-high");
+  assert.equal(done.usage?.models?.[0]?.modelId, "gemini-4-neon");
   assert.deepEqual(replay.mismatches, []);
   await handle.stop();
 });
@@ -340,18 +358,27 @@ test("the recorded asks: No answers agy's deny option and Yes its allow option",
   await handle.stop();
 });
 
-test("the recorded auto-mode turn: no ask, marked Auto-approved, and counted when it settles", async () => {
-  const { replay, handle, events } = await launchA("prompt-auto-review");
-  await handle.setPermissionMode!("auto");
+test("the advertised mode option confirms Auto before the recorded Auto turn starts", async () => {
+  // The 1.5.28 turn fixture used set_mode. The 1.5.30 probe measured a correlated
+  // config reply with this shape before any prompt or mode notification.
+  const replay = new Replay("A", {
+    "session/set_config_option": { configOptions: [{ id: "mode", currentValue: "auto" }] },
+    "session/close": {},
+  }).play("initialize", "session/new", "prompt-auto-review");
+  const { handle, events } = await launchOn(replay, A_OPTIONS);
+  assert.equal(await handle.setPermissionMode!("auto"), "reported");
+  assert.deepEqual(replay.calls("session/set_config_option")[0]?.params, {
+    sessionId: SESSION, configId: "mode", value: "auto",
+  });
+  assert.equal(replay.calls("session/set_mode").length, 0);
+  assert.equal(replay.calls("session/prompt").length, 0);
+  await until(() => events.findLast(e => e.kind === "permission_mode")?.mode === "auto", "Auto from the config reply");
   const done = await turn(handle, events, "prompt-auto-review");
   assert.ok(done.usage);
   assert.equal(kinds(events, "request").length, 0);
-  assert.ok(events.some((e) => e.kind === "state" && e.activity === "Auto-approved: Running: rm allow.txt"));
+  assert.ok(events.some((e) => e.kind === "state" && e.activity === "Running: rm allow.txt"));
   await until(() => settled(events) === "agy auto-approved 1 call: rm allow.txt", "the auto-approved note");
-  await handle.setPermissionMode!("default");
-  const modes = replay.matched.filter((m) => m.recorded.method === "session/set_mode");
-  assert.equal(modes.length, 2);
-  for (const m of modes) assert.deepEqual(m.driver.params, m.recorded.params);
+  assert.deepEqual(kinds(events, "permission_mode").at(-1), { kind: "permission_mode", mode: "auto" });
   assert.deepEqual(replay.mismatches, []);
   await handle.stop();
 });
@@ -451,4 +478,14 @@ test("a conversation agy no longer has fails the resume by name", async () => {
   );
   assert.equal(replay.closed, true);
   assert.deepEqual(replay.mismatches, []);
+});
+
+test("the recorded agy thought_level request and confirmation match the session's live effort control", async () => {
+  const { replay, handle } = await launchA("session/set_model", "session/set_config_option");
+  await handle.withModelChange!(select => select("claude-sonnet-5-5-low"));
+  await handle.setEffort!("low");
+  const sent = replay.pair("session/set_config_option", "session/set_config_option");
+  assert.deepEqual(sent.driver.params, sent.recorded.params);
+  assert.deepEqual(replay.mismatches, []);
+  await handle.stop();
 });

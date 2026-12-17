@@ -4,7 +4,7 @@ import { residentSpokenNameKey, type SpokenName } from "@shared/voice-names.ts";
 import { RESIDENT_MARKER_COLOR_IDS, type ResidentMarkerColorId } from "@shared/residents.ts";
 import { HELD_LINE_KIND_LABELS, playLength, type CallHoldList, type CallHoldSummary, type HeldLine } from "@shared/voice-call-holds.ts";
 import { api, fetchHeldReplies } from "../lib/api.ts";
-import { acceptHeldList } from "../lib/held-replies.ts";
+import { acceptHeldList, showHeldReplies } from "../lib/held-replies.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -63,7 +63,7 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
    * `playError` takes its place. A transport failure has no revision and stays until the next action.
    */
   const [error, setError] = useState<{ message: string; revision: number | null; source: string | null } | null>(null);
-  const shown = !!summary && (summary.active || summary.total > 0);
+  const shown = showHeldReplies(summary);
   const revision = summary?.revision;
   // Only the daemon the voice state names is believed, newest revision first (`acceptHeldList`).
   // Read through a ref, so an answer that lands later is judged by the state at that moment.
@@ -79,10 +79,11 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
       if (read) accept(read);
     });
     return () => controller.abort();
-  }, [shown, revision, retry]);
-  if (!shown || !summary) return null;
+  }, [shown, summary?.source, revision, retry]);
+  if (!shown) return null;
 
-  const lines = list?.lines ?? [];
+  const currentList = list?.summary.source === summary.source ? list : null;
+  const lines = currentList?.lines ?? [];
   const holding = summary.active;
   const unread = lines.filter(line => line.readAt === null);
   const unreadMs = unread.reduce((sum, line) => sum + line.estimatedMs, 0);
@@ -121,7 +122,7 @@ export function HeldReplies({ summary, roster, mode }: { summary?: CallHoldSumma
       {summary.dropped === 1 ? "1 older reply was" : `${summary.dropped} older replies were`} dropped to keep the newest 50.</p>}
     {lines.length > 0 ? <ul>{lines.map(line => <HeldRow key={line.id} line={line} roster={roster} holding={holding}
       playing={playing === line.id} busy={busy} play={() => void act(() => api.playHeldReplies([line.id]))} />)}</ul>
-      : list ? <p className="held-empty">Nothing held yet.</p>
+      : currentList ? <p className="held-empty">Nothing held yet.</p>
         : readFailed ? <p className="held-empty" role="alert">Could not read the held replies.{" "}
           <Tooltip label="Read the held replies again"><button type="button" className="btn rh-btn-sm"
             onClick={() => setRetry(count => count + 1)}>Retry</button></Tooltip></p>

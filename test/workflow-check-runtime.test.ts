@@ -31,7 +31,7 @@ import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 const home = realpathSync(tempDir("mission-check-runtime-"));
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { CheckLeaseManager, CheckLeaseStore, GitCheckTreeProvider } =
   await import("../src/server/workflows/check-lease.ts");
 const { CheckRuntime } = await import("../src/server/workflows/check-runtime.ts");
@@ -46,8 +46,6 @@ const { processStartIdentity, checkRuntimeSupport } = await import("../src/serve
 const { run: runCommand, stubRun } = await import("../src/server/util/exec.ts");
 const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { NativeWorktreeGit } = await import("../src/server/worktrees/git.ts");
-const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
-const { LEASE_OWNED_SLOT_STATE_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 // The Git provider's interrupted-removal repair writes through the anchored native addon.
 ensureNativeStateLockAddon();
 
@@ -91,6 +89,7 @@ after(() => {
       // The temp tree is about to be deleted wholesale; a failed unregister costs nothing.
     }
   }
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -1199,7 +1198,7 @@ test("engine shutdown refuses a check released after lease acquisition", { skip:
   }
 });
 
-test("a second CodeRabbit hand-back probe timeout keeps the lease pinned and the run blocked", async () => {
+test("a second CodeRabbit hand-back probe timeout keeps the lease pinned while reclamation retries", async () => {
   const { clone: repoRoot } = originAndCloneAt(mkdtempSync(join(home, "hand-back-probe-")));
   writeFileSync(join(repoRoot, "keep.txt"), "reviewed change\n");
   gitIn(repoRoot, "-c", "commit.gpgsign=false", "commit", "-qam", "Change under review");
@@ -1235,8 +1234,9 @@ test("a second CodeRabbit hand-back probe timeout keeps the lease pinned and the
   const runtime = new CheckRuntime(leases, {
     leaseStore: leaseRows,
     platform: () => ({ supported: true, note: "" }),
-    supervise: async () => {
+    supervise: async (input) => {
       executions++;
+      gitIn(input.leasePath, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "moved HEAD during the check");
       return { result: { kind: "exited", exitCode: 2, output: "", truncatedBytes: 0 }, emptiness: "empty", supervisor: null };
     },
   });
@@ -1557,11 +1557,16 @@ test("a half-removed check worktree is reclaimed and the blocked run completes o
   const runtime = new CheckRuntime(leases, {
     leaseStore: leaseRows,
     platform: () => ({ supported: true, note: "" }),
-    supervise: fixedSupervisor({
-      result: { kind: "exited", exitCode: 0, output: "42 passing\n", truncatedBytes: 0 },
-      emptiness: "empty",
-      supervisor: null,
-    }),
+    supervise: async ({ leasePath }) => {
+      if (killedPath === null) {
+        gitIn(leasePath, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "moved HEAD during the check");
+      }
+      return {
+        result: { kind: "exited", exitCode: 0, output: "42 passing\n", truncatedBytes: 0 },
+        emptiness: "empty",
+        supervisor: null,
+      };
+    },
   });
   const store = seedCheckRun("half-removed", repoRoot, headSha);
   const engineFor = () => new WorkflowEngine(store, () => {}, {
@@ -1646,11 +1651,16 @@ test("a pre-upgrade lease that cannot be proven keeps the run blocked and tells 
   const runtime = new CheckRuntime(leases, {
     leaseStore: leaseRows,
     platform: () => ({ supported: true, note: "" }),
-    supervise: fixedSupervisor({
-      result: { kind: "exited", exitCode: 0, output: "42 passing\n", truncatedBytes: 0 },
-      emptiness: "empty",
-      supervisor: null,
-    }),
+    supervise: async ({ leasePath }) => {
+      if (killedPath === null) {
+        gitIn(leasePath, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "moved HEAD during the check");
+      }
+      return {
+        result: { kind: "exited", exitCode: 0, output: "42 passing\n", truncatedBytes: 0 },
+        emptiness: "empty",
+        supervisor: null,
+      };
+    },
   });
   const store = seedCheckRun("legacy-unproven", repoRoot, headSha);
   const engineFor = () => new WorkflowEngine(store, () => {}, {
@@ -1898,8 +1908,7 @@ function provedRunRequest(h: { repoRoot: string; headSha: string }) {
   return { slot: "test" as const, command: PASSES, repoRoot: h.repoRoot, workingSubpath: "", headSha: h.headSha };
 }
 
-test("lease-owned slot state: a proved run whose hand-back fails reports exited 0 with handBack", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+test("by default a proved run whose hand-back fails reports exited 0 with handBack", async () => {
   const h = provedRunHarness("proved-run-");
   const ref = attemptRef();
   try {
@@ -1916,8 +1925,41 @@ test("lease-owned slot state: a proved run whose hand-back fails reports exited 
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
 });
 
-test("lease-owned slot state: a proved run that failed keeps its failing exit when the hand-back fails", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+test("a proved older check keeps its lease for operator recovery of unverified env files", async () => {
+  let envPath: string | undefined;
+  const h = provedRunHarness("env-ownership-hand-back-", (path) => {
+    db.prepare("UPDATE worktree_slots SET lease_env_copies = NULL WHERE path = ?").run(path);
+    envPath = join(path, ".env.local");
+    writeFileSync(envPath, "FROM=fixture\n");
+  });
+  h.failProbe.value = false;
+  const ref = attemptRef();
+  try {
+    const outcome = await h.runtime.executorFor(ref)(provedRunRequest(h));
+    assert.equal(outcome.kind, "exited", JSON.stringify(outcome));
+    assert.equal(outcome.kind === "exited" && outcome.exitCode, 0);
+    const handBack = outcome.kind === "exited" ? outcome.handBack : undefined;
+    assert.equal(handBack?.ok, false);
+    assert.doesNotMatch(handBack?.reason ?? "", /being rebuilt/);
+    const recovery = /untracked env files with unknown ownership.*before retrying return/;
+    assert.match(handBack?.reason ?? "", recovery);
+    const row = leaseRows.get(ref.attemptId);
+    assert.equal(row?.cleanupState, "returning");
+    assert.match(row?.attention ?? "", recovery);
+    assert.equal(h.leases.unresolvedLeaseForNode(ref.submissionId, ref.nodeId), true);
+    const [slot] = h.pool.store.slots().filter(row => row.activeOwnerKey === ref.attemptId);
+    assert.equal(slot?.state, "quarantined");
+    assert.equal(slot.quarantineCategory, "env-ownership");
+    assert.equal(readFileSync(envPath!, "utf8"), "FROM=fixture\n");
+  } finally {
+    if (envPath) rmSync(envPath, { force: true });
+    await h.settle();
+  }
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+  assert.equal(leaseRows.get(ref.attemptId)?.attention, null);
+});
+
+test("lease-owned slot state: a proved run that failed keeps its failing exit when the hand-back fails", async () => {
   const h = provedRunHarness("proved-failing-run-", () => {}, "empty", 1);
   const ref = attemptRef();
   try {
@@ -1926,19 +1968,6 @@ test("lease-owned slot state: a proved run that failed keeps its failing exit wh
     assert.equal(outcome.kind === "exited" && outcome.exitCode, 1, "a failing verdict stands too");
     assert.match(outcome.kind === "exited" ? outcome.output : "", /1 failing/);
     assert.match(outcome.kind === "exited" ? outcome.handBack?.reason ?? "" : "", /could not be handed back/);
-  } finally {
-    await h.settle();
-  }
-});
-
-test("lease-owned slot state off: the same failed hand-back still withholds the result", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, false);
-  const h = provedRunHarness("proved-run-off-");
-  try {
-    const outcome = await h.runtime.executorFor(attemptRef())(provedRunRequest(h));
-    assert.equal(outcome.kind, "infrastructure");
-    assert.equal(outcome.kind === "infrastructure" && outcome.cleanupFailed, true);
-    assert.match(outcome.kind === "infrastructure" ? outcome.reason : "", /exited 0, but its result is withheld/);
   } finally {
     await h.settle();
   }
@@ -1954,8 +1983,7 @@ for (const [unproved, command, emptiness] of [
   }, "empty"],
   ["a process that outlived the command", () => {}, "not-empty"],
 ] as const) {
-  test(`lease-owned slot state: ${unproved} keeps the withhold path`, async (t) => {
-    overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  test(`lease-owned slot state: ${unproved} keeps the withhold path`, async () => {
     const h = provedRunHarness("unproved-run-", command, emptiness);
     const ref = attemptRef();
     try {
@@ -1996,8 +2024,7 @@ function readOnlyOutput() {
 }
 
 test("lease-owned slot state: a hand-back that quarantines lets the lease go to the pool's rebuild",
-  { skip: !READ_ONLY_DIRECTORIES_ENFORCED && "root ignores directory permissions" }, async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  { skip: !READ_ONLY_DIRECTORIES_ENFORCED && "root ignores directory permissions" }, async () => {
   // The command leaves ignored output that cannot be deleted, so the return quarantines the slot.
   const output = readOnlyOutput();
   const h = provedRunHarness("quarantined-hand-back-", (path) => output.make(path));
@@ -2029,8 +2056,7 @@ test("lease-owned slot state: a hand-back that quarantines lets the lease go to 
 });
 
 test("lease-owned slot state: an unproved run whose hand-back quarantines is still withheld",
-  { skip: !READ_ONLY_DIRECTORIES_ENFORCED && "root ignores directory permissions" }, async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+  { skip: !READ_ONLY_DIRECTORIES_ENFORCED && "root ignores directory permissions" }, async () => {
   // The command moves HEAD, so the run is not proved, and leaves files the return cannot delete.
   const output = readOnlyOutput();
   const h = provedRunHarness("unproved-quarantined-hand-back-", (path) => {
@@ -2055,8 +2081,7 @@ test("lease-owned slot state: an unproved run whose hand-back quarantines is sti
   }
 });
 
-test("lease-owned slot state: the engine reports a proved run's verdict instead of blocking on cleanup", async (t) => {
-  overrideFeatureFlag(t, LEASE_OWNED_SLOT_STATE_FLAG_ID, true);
+test("lease-owned slot state: the engine reports a proved run's verdict instead of blocking on cleanup", async () => {
   const h = provedRunHarness("proved-run-engine-");
   const id = "proved-run-engine";
   const store = seedCheckRun(id, h.repoRoot, h.headSha);

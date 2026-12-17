@@ -1,6 +1,6 @@
-import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
+import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
+import { markOperatorRequest, operatorAnswerLevel, operatorAnswerPolicy, operatorRequestsMarked } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
-import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { reserveWorktreeUse } from "./worktrees/use-reservation.ts";
 import { taskPlanDiscovery, taskPlanInputProblem } from "./plans/inputs.ts";
 import type { ResidentMcpLaunch, SdkLaunchReceipt } from "./harness/types.ts";
@@ -50,6 +50,7 @@ import {
   capabilitiesFor,
   carriesMissionMcp,
   harnessUnavailableWhy,
+  normalizeHarnessModelSelection,
   skillCommand,
 } from "@shared/harness-capabilities.ts";
 import {
@@ -120,7 +121,7 @@ import { verifyHeadIs } from "./git/ensemble-snapshot.ts";
 import { worktreeReturnBlocker } from "./git/worktree-return-safety.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { freshRemoteDefaultSha, originConfigured } from "./git/remote-default.ts";
-import { stackPrInstruction } from "./stacking/lineage.ts";
+import { taskPullRequestInstruction } from "./stacking/lineage.ts";
 import { FULL_SHA } from "./workflows/commit-id.ts";
 import {
   kindMissionMcpRequirement,
@@ -178,7 +179,6 @@ import type {
   PipelineEngineerLifecycle,
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
-import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
 import { pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
@@ -366,6 +366,7 @@ export class Dispatcher {
       planSkills?: typeof planSkillsForAgent;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
+      workflowPullRequestDraftEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean | undefined;
       /**
        * Fired once, when a task first acquires the session it will run on.
        *
@@ -610,7 +611,8 @@ export class Dispatcher {
       const origin = options.operatorRequest ? reserveOperatorDispatch(taskId) : null;
       const policy = origin ? operatorAnswerPolicy(task.intent, "typed") : null;
       const level = operatorAnswerLevel(task.intent, policy);
-      const markedOrigin = origin && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) ? origin : null;
+      // The request line rides only while a session voice could speak the answer.
+      const markedOrigin = origin && operatorRequestsMarked() ? origin : null;
       const markPrompt = (prompt: string) => markedOrigin
         ? markOperatorRequest(prompt, markedOrigin, policy, level)
         : prompt;
@@ -658,6 +660,7 @@ export class Dispatcher {
         throw new Error(unavailableHarness);
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
+      const workflowPullRequestDraft = this.deps.workflowPullRequestDraftEnabled?.(task);
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
       // even if the preview is toggled while this launch provisions.
       const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
@@ -950,11 +953,12 @@ export class Dispatcher {
           planSkills: planSkills?.ok ? planSkills.commands : null,
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           workflowEvidence,
+          workflowPullRequestDraft,
           planDiscovery,
           editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
           // base it names is that pull request's branch. `undefined`: no episode exists yet.
-          stackInstruction: stackPrInstruction(provisioned, undefined),
+          stackInstruction: taskPullRequestInstruction(provisioned, undefined),
         }) + (terminalGuidance?.turnOneSuffix ?? "");
       // The whole turn one an unshaped launch sends, skills included: what the shaping budget
       // measures, and byte-identical to a launch from before shaping.
@@ -982,13 +986,15 @@ export class Dispatcher {
       // adjacent: a kind's effort is checked against the model THIS launch resolved, because
       // `levelsFor` narrows per model. Passing `task.model` here instead would ask the
       // question about a pin the task may not even carry.
-      const { model, tier } = resolveDispatchModelWithTier(
+      const resolvedModel = resolveDispatchModelWithTier(
         task.agent,
         task.model,
         options.defaultModel ?? null,
         task.kind,
       );
-      const effort = resolveDispatchEffort(task.agent, task.effort, task.kind, model);
+      const resolvedEffort = resolveDispatchEffort(task.agent, task.effort, task.kind, resolvedModel.model);
+      const { model, effort } = normalizeHarnessModelSelection(task.agent, resolvedModel.model, resolvedEffort);
+      const tier = resolvedModel.tier;
       // The advisor, rendered by the harness that declares it on BOTH arms below. Resolved
       // against the model THIS launch resolved, because Settings -> Harnesses chooses it per
       // model. Null renders nothing at all, so an Inherit launch is byte-identical to one
@@ -3584,7 +3590,7 @@ export async function teardownWorktree(
     // collection before closing their shared home, then check again at each provider.
     for (const tree of trees) {
       if (!tree.worktreePath) continue;
-      const sweep = beforeReturn && tree.provider === "git" ? extensions.ignoredSweep?.(tree.worktreePath) : undefined;
+      const sweep = beforeReturn && tree.provider === "git" ? extensions.disposableIgnored?.(tree.worktreePath) : undefined;
       const blocked = await (sweep ? sweep.guard() : beforeReturn?.(tree.worktreePath));
       if (blocked) throw new Error(blocked);
     }
@@ -3637,9 +3643,11 @@ export async function teardownWorktree(
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
   /** Move the preflight's ignored entries to evidence before the strict removal guard. */
-  ignoredSweep?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
-  /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
+  disposableIgnored?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
+  /** The exact reset plan used to exclude locally preserved files from the archive. */
   retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
+  /** Recheck retention ownership after a lease-owned reset changes the claimed Git state. */
+  beforeLeaseCleanup?: (path: string) => Promise<string | null>;
   /**
    * A disposable Git checkout Git no longer knows cannot be removed by `git worktree remove`.
    * Called after `beforeReturn` passes; `removed`/`absent` means the exact slot directory is
@@ -3649,6 +3657,14 @@ export interface TeardownExtensions {
   unregistered?: (path: string) => Promise<"removed" | "absent" | "registered">;
   /** A refused home close is harmless when this positively proves the home absent. */
   homeAbsent?: () => Promise<boolean>;
+  /**
+   * Automatic worktree cleanup's reversible stage: move a disposable Git checkout that passed
+   * every automatic guard into the holding area with `git worktree move`, in place of
+   * `git worktree remove`. Throws to refuse, and the tree keeps its record. `beforeMove` is the
+   * return guard again, run by the holding area after its preparation and immediately before
+   * the move, so a process or a change arriving meanwhile refuses it.
+   */
+  holdCheckout?: (path: string, repoRoot: string, beforeMove: () => Promise<string | null>) => Promise<void>;
 }
 
 /**
@@ -3758,7 +3774,7 @@ async function teardownOneWorktree(
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
-  const sweep = beforeReturn && task.provider === "git" ? extensions.ignoredSweep?.(worktreePath) : undefined;
+  const sweep = beforeReturn && task.provider === "git" ? extensions.disposableIgnored?.(worktreePath) : undefined;
   const blocked = await (sweep ? sweep.guard() : beforeReturn?.(worktreePath));
   if (blocked) throw new Error(blocked);
   if (beforeReturn && extensions.unregistered && task.provider === "git" &&
@@ -3787,10 +3803,12 @@ async function teardownOneWorktree(
           : `native task lease is stale: ${lookup.reason}`,
       );
     }
+    const { beforeLeaseCleanup } = extensions;
     const released = await manager.release(lookup.lease, {
       ownerAuthorized: true,
       retainedUnder: extensions.retainedUnder?.get(worktreePath),
       beforeReset: beforeReturn ? () => beforeReturn(worktreePath) : undefined,
+      beforeLeaseCleanup: beforeLeaseCleanup && (() => beforeLeaseCleanup(worktreePath)),
     });
     if (released.outcome === "released" || released.outcome === "alreadyReleased") return;
     throw new Error(`native worktree release ${released.outcome}: ${released.reason}`);
@@ -3811,6 +3829,12 @@ async function teardownOneWorktree(
           `(provider treehouse, lease ${task.worktreeLeaseId ?? "missing"}): ${returned.reason}`,
       );
     }
+    return;
+  }
+  if (beforeReturn && extensions.holdCheckout) {
+    await extensions.holdCheckout(worktreePath, task.repoRoot, () => beforeReturn(worktreePath));
+    if (!(await pathAbsent(worktreePath))) throw new Error("the checkout's move to the holding area could not be verified");
+    manager?.reportCheckoutChange(worktreePath, "removed");
     return;
   }
   const removeOptions = beforeReturn ? ["--"] : ["--force"];

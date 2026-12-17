@@ -125,6 +125,10 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
     detail: asJson({ maxRepairRounds: 5, parkedPhase: "pr_handoff" }),
     kind: "round_limit",
   },
+  judge_repair_limit: {
+    detail: asJson({ nodeId: "review", persona: "Review judge", maxRounds: 7 }),
+    kind: "judge_repair_limit",
+  },
   inspector_round_limit: {
     detail: asJson({ maxRepairRounds: 5 }),
     kind: "round_limit",
@@ -214,6 +218,22 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
     detail: asJson({ submissionId: "s1", round: 1, refinements: 2 }),
     kind: "opaque",
   },
+  pull_request_draft_preflight: {
+    detail: asJson({ submissionId: "s1", round: 1, attempts: 1, limit: 3, summary: "Add migration note.", findings: [], repoSlot: "repo-01" }),
+    kind: "opaque",
+  },
+  pull_request_draft_preflight_exhausted: {
+    detail: asJson({ submissionId: "s1", round: 1, attempts: 3, limit: 3, summary: "Add migration note.", findings: [], repoSlot: "repo-01" }),
+    kind: "opaque",
+  },
+  pull_request_draft_capture: {
+    detail: asJson({
+      error: "Prepare and stage the pull request draft for repo-01 before review using get_pull_request_writing and stage_pull_request_draft.",
+      code: "pull_request_draft_missing",
+      repoSlot: "repo-01",
+    }),
+    kind: "capture_failure",
+  },
   unchanged_evidence: {
     detail: asJson({ evidenceFingerprint: "fp", unchangedRefusals: 1 }),
     kind: "opaque",
@@ -227,6 +247,73 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
     kind: "opaque",
   },
 };
+
+// ---------------------------------------------------------------------------
+// The two defects the lifecycle model below exists to close, through the real store. This
+// setup sits above every test so all of them are registered before the first top-level await:
+// the runner starts tests at that await, and root `after` hooks would otherwise run before the
+// tests registered after it.
+// ---------------------------------------------------------------------------
+
+const home = tempDir("mission-workflow-lifecycle-");
+process.env.MISSION_HOME = home;
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
+
+/**
+ * A run stranded in the phase the gate's old string interpolation invented, written into the
+ * database BEFORE the daemon opens it - which is the only way to prove the migration ran.
+ *
+ * `inspector_${waitReason}` produced `inspector_inspector_disabled` when the reason was itself
+ * `inspector_disabled`, and both routes back into a blocked gate test for `inspector_disabled`
+ * exactly. Re-enabling GitHub Inspector never re-evaluated the run and Recheck refused it, so
+ * nothing on the machine would ever have looked at this row again.
+ */
+const STRANDED_GATE: WorkflowInspectorGateState = { ...gate, waitReason: "inspector_disabled" };
+{
+  const raw = new DatabaseSync(join(home, "harness.db"));
+  raw.exec(`
+    CREATE TABLE IF NOT EXISTS workflow_runs (
+      id                    TEXT PRIMARY KEY,
+      binding_id            TEXT NOT NULL,
+      workflow_version_id   TEXT NOT NULL,
+      status                TEXT NOT NULL,
+      current_phase         TEXT NOT NULL,
+      max_repair_rounds     INTEGER NOT NULL,
+      trigger_source        TEXT NOT NULL,
+      trigger_key           TEXT NOT NULL,
+      inspector_pr_key      TEXT,
+      inspector_head_sha    TEXT,
+      gate_state_json       TEXT,
+      started_at            INTEGER NOT NULL,
+      updated_at            INTEGER NOT NULL,
+      completed_at          INTEGER
+    );
+  `);
+  raw.prepare(
+    `INSERT INTO workflow_runs (
+       id, binding_id, workflow_version_id, status, current_phase, max_repair_rounds,
+       trigger_source, trigger_key, gate_state_json, started_at, updated_at
+     ) VALUES ('stranded', 'binding', 'version', 'blocked', 'inspector_inspector_disabled', 3,
+               'manual', 'trigger-stranded', ?, 1, 1)`,
+  ).run(JSON.stringify(STRANDED_GATE));
+  raw.close();
+}
+
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
+const db = openDb();
+const store = new WorkflowStore(db);
+// Read HERE, and the position is load-bearing: immediately after the daemon's own open has
+// migrated the seeded row, and before the manager and registry modules below are imported.
+// Importing those two BEFORE this read leaves `workflow_runs` empty, so the capture must come
+// first for this test to be measuring the migration at all rather than an empty table.
+const migratedStrandedRun = store.getRun("stranded");
+
+const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+const { Registry } = await import("../src/server/registry.ts");
 
 test("every registered lifecycle state decodes to exactly one variant", () => {
   let checked = 0;
@@ -623,67 +710,6 @@ test("the sticky gate rides beside a phase detail without becoming it", () => {
   );
 });
 
-// ---------------------------------------------------------------------------
-// The two defects the model above exists to close, through the real store.
-// ---------------------------------------------------------------------------
-
-const home = tempDir("mission-workflow-lifecycle-");
-process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
-
-/**
- * A run stranded in the phase the gate's old string interpolation invented, written into the
- * database BEFORE the daemon opens it - which is the only way to prove the migration ran.
- *
- * `inspector_${waitReason}` produced `inspector_inspector_disabled` when the reason was itself
- * `inspector_disabled`, and both routes back into a blocked gate test for `inspector_disabled`
- * exactly. Re-enabling GitHub Inspector never re-evaluated the run and Recheck refused it, so
- * nothing on the machine would ever have looked at this row again.
- */
-const STRANDED_GATE: WorkflowInspectorGateState = { ...gate, waitReason: "inspector_disabled" };
-{
-  const raw = new DatabaseSync(join(home, "harness.db"));
-  raw.exec(`
-    CREATE TABLE IF NOT EXISTS workflow_runs (
-      id                    TEXT PRIMARY KEY,
-      binding_id            TEXT NOT NULL,
-      workflow_version_id   TEXT NOT NULL,
-      status                TEXT NOT NULL,
-      current_phase         TEXT NOT NULL,
-      max_repair_rounds     INTEGER NOT NULL,
-      trigger_source        TEXT NOT NULL,
-      trigger_key           TEXT NOT NULL,
-      inspector_pr_key      TEXT,
-      inspector_head_sha    TEXT,
-      gate_state_json       TEXT,
-      started_at            INTEGER NOT NULL,
-      updated_at            INTEGER NOT NULL,
-      completed_at          INTEGER
-    );
-  `);
-  raw.prepare(
-    `INSERT INTO workflow_runs (
-       id, binding_id, workflow_version_id, status, current_phase, max_repair_rounds,
-       trigger_source, trigger_key, gate_state_json, started_at, updated_at
-     ) VALUES ('stranded', 'binding', 'version', 'blocked', 'inspector_inspector_disabled', 3,
-               'manual', 'trigger-stranded', ?, 1, 1)`,
-  ).run(JSON.stringify(STRANDED_GATE));
-  raw.close();
-}
-
-const { openDb } = await import("../src/server/db.ts");
-const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
-const db = openDb();
-const store = new WorkflowStore(db);
-// Read HERE, and the position is load-bearing: immediately after the daemon's own open has
-// migrated the seeded row, and before the manager and registry modules below are imported.
-// Importing those two BEFORE this read leaves `workflow_runs` empty, so the capture must come
-// first for this test to be measuring the migration at all rather than an empty table.
-const migratedStrandedRun = store.getRun("stranded");
-
-const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
-const { Registry } = await import("../src/server/registry.ts");
-
 function seedRun(id: string, status: string, phase: string, gateState: unknown): void {
   db.prepare(
     `INSERT INTO workflow_runs (
@@ -693,9 +719,9 @@ function seedRun(id: string, status: string, phase: string, gateState: unknown):
   ).run(id, status, phase, `trigger-${id}`, gateState === null ? null : JSON.stringify(gateState));
 }
 
-test("repeated round-limit refusals preserve only a known low-space capture remedy", () => {
+test("repeated round-limit refusals preserve only known retryable capture remedies", () => {
   clearWorkflowTables(db);
-  for (const code of ["artifact_storage_space", "ENOSPC", "repository_capture_unavailable"]) {
+  for (const code of ["artifact_storage_space", "ENOSPC", "repository_capture_changed", "repository_capture_unavailable"]) {
     seedRun(code, "blocked", "capture_error", { code, error: "capture failed" });
     const first = store.blockForRoundLimit(store.getRun(code)!, 10);
     const second = store.blockForRoundLimit(first, 20);
@@ -1160,7 +1186,7 @@ test("every blocked-capable phase has a clause that beats the fallback", () => {
   // from the registry cannot quietly shrink what this test walks.
   const blockedCapable = WORKFLOW_RUN_PHASES
     .filter((phase) => WORKFLOW_RUN_PHASE_STATUSES[phase].includes("blocked"));
-  assert.equal(blockedCapable.length, 31);
+  assert.equal(blockedCapable.length, 34);
 
   // One-directional, and deliberately so. The map also serves the triage column's PARKED rows,
   // which are `waiting_for_session`, so it legitimately holds keys that are not blocked-capable.

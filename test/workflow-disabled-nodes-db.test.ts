@@ -17,7 +17,11 @@ import { tempDir } from "./temp-root.mjs";
 // assignment and would resolve the operator's real directory.
 const home = tempDir("workflow-disabled-nodes-db-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** `workflow_runs` exactly as it stood before this feature, with one live and one done run. */
 function seedPreFeatureDb(): void {

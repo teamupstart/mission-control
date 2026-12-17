@@ -36,6 +36,8 @@
  *      still work and the tooltips still name what each button opens.
  *   4. Foreman drops to its mark. The rail keeps the purple dot, the attention state, its
  *      tooltip and its accessible name; only the word goes.
+ *   5. The tabs tighten their own padding. Every tab keeps its word; this rung exists for the
+ *      speaker menu, which voice on by default adds to every session.
  *
  * Rung 1 is the one place this ladder departs from the order proposed in
  * `docs/plans/console-header-density/phase-3-tabs-are-the-toolbar.md`, which had the
@@ -49,7 +51,7 @@
 import { fitLadder, observeLadder, type Ladder } from "./measuredLadder.ts";
 
 /** How many rungs `styles.css` defines for this row. Rung 0 is the full strip. */
-export const DETAIL_TAB_RUNGS = 4;
+export const DETAIL_TAB_RUNGS = 5;
 
 /**
  * Nothing is sized against this row's height, so it publishes none - unlike the topbar,

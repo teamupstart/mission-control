@@ -146,6 +146,10 @@ find, get and set. See the [setting onboarding contract](CONTRIBUTING.md#onboard
 
 New user-facing features land behind a preview feature flag. Follow [Feature flags](docs/feature-flags.md) for live gates, tests and the preview, default-on, and retirement stages.
 
+When you finish a user-facing feature, ask the developer "Should this feature get a 'what's new' card?"
+Only if they say yes, add one entry to [the registry](src/server/whats-new-registry.ts) in that
+feature's change. Use a new, never-reused id, the shipping version, the feature's flag if any,
+a title and a one- or two-sentence body. See [What's new cards](docs/ui.md#whats-new-cards).
 
 1. Inspect `git status` before editing. Preserve unrelated changes.
 2. Follow existing module ownership and registry patterns. Do not create parallel sources of truth.

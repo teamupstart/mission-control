@@ -16,7 +16,7 @@ Live data over 14 days (read-only aggregates in the scout report): 84 of 107 con
 | --- | --- |
 | D1 | **Who files.** The daemon files at the existing confirmation point: `scanWrittenReplies` calling `admitWrittenAnswer` (`src/server/index.ts`). The scan callback also carries the confirmed final's text. Inbox writes go through one write owner. A report the agent posts for the same request replaces the Reply. |
 | D2 | **When it files.** Only when the reply was not fully spoken. That is the default of a setting. Not fully spoken includes a generic cue, a filtered or expired takeaway, Stop or barge-in, mute, a call, playback off, a missing voice and a restart mid-line. |
-| D3 | **Which requests.** A setting. Default: spoken requests plus typed requests that got a spoken cue. "All operator requests" stays available. |
+| D3 | **Which requests.** A setting. Default: spoken requests only (`voice`), changed on 2026-12-14 at Jordan's request from spoken requests plus typed requests that got a spoken cue. Both wider scopes stay available. |
 | D4 | **Placement.** A new Replies section with Play, Reply (through the agent's outbox, like report replies), Mark read (button, or "{name}, mark read"), and Start a follow-up task when the agent has ended. Each agent's Replies can be muted. Report mutes never hide Replies. |
 | D5 | **What clears a Reply.** Mark read, a sent reply, or a dispatched follow-up task. Playback does not. A reply removes the row at once. The agent's next answer is a fresh row if it files. |
 | D6 | **Storage and expiry.** Store a copy of the written reply and the agent's spoken version. Hard-delete both at a cap counted from filing, handled or not: a setting, default 7 days. Replies open and play after the session exits. Audio is never stored. Full-database recovery points keep deleted rows until they rotate. |
@@ -49,7 +49,7 @@ Not chosen: B (the agent's attestation alone) and C (a daemon rule with no agent
 | Filing flag | `voice-inbox-replies`, "Voice replies in the inbox" | off (preview) | Effective only while `voice` and `voice-spoken-replies` are on. |
 | Length flag | `voice-answer-length`, "Spoken answer length" | off (preview) | Same requirement. Independent of the filing flag. |
 | When to file | `voice.spokenReplies.replyFiling`: `unspoken` or `always` | `unspoken` | D2. `always` files every in-scope reply. |
-| Which requests | `voice.spokenReplies.replyScope`: `voice`, `voice-and-cued` or `all` | `voice-and-cued` | D3. |
+| Which requests | `voice.spokenReplies.replyScope`: `voice`, `voice-and-cued` or `all` | `voice` | D3. |
 | Keep replies for | `voice.spokenReplies.replyRetentionDays`: whole days, 1 to 30 | 7 | D6. Counted from filing. |
 | Answer length | `voice.spokenReplies.answerLength`: `brief`, `detailed` or `extended` | `brief` | D9. |
 | Replies mute | per speaker source key, `reply_mutes` table | none | D4. Separate from report mutes and speaker mutes. |

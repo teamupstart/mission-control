@@ -1,4 +1,4 @@
-import type { AgentType, FleetCost, RateLimitWindow, SessionCost } from "./types.ts";
+import type { AgentType, FleetCost, AccountRateLimitWindow, SessionCost } from "./types.ts";
 
 // One place that decides when a number stops being a fact and starts being a signal.
 //
@@ -108,8 +108,7 @@ export const COST_UNSUPPORTED: Record<AgentType, string | null> = {
   // pipeline to feed the ledger), so a pi card shows the same neutral absence a session
   // shows before telemetry arrives.
   pi: null,
-  // The `agy acp` driver writes each reply's tokens to the ledger, unpriced until agy's model
-  // ids are priced (Phase 5 of the Antigravity migration).
+  // The agy driver estimates API-key and Vertex turns. Plan logins use quota.
   gemini: null,
 };
 
@@ -146,10 +145,11 @@ export interface RunwayProjection {
  * "we cannot say", and must render as nothing rather than as a full runway.
  */
 export function projectRunway(
-  window: RateLimitWindow,
+  window: AccountRateLimitWindow,
   windowMs: number,
   now: number,
 ): RunwayProjection | null {
+  if (window.resetsAt === null) return null;
   const resetsAtMs = window.resetsAt * 1000;
   const msToReset = resetsAtMs - now;
   if (msToReset <= 0) return null;

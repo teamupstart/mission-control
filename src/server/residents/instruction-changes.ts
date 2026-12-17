@@ -65,6 +65,7 @@ export interface ResidentInstructionDeps {
       title: string,
       body: string,
       decisions: ReviewItem["decisions"],
+      options?: { question?: string | null; bodyIsContext?: boolean },
     ): ReviewItem;
   };
   /** Any Persona the Library can name, built-in or authored, or null. */
@@ -200,7 +201,10 @@ export class ResidentInstructionChanges {
     const unanswerable = inputQuestionProblem(question.question, question.options);
     if (unanswerable) return { status: 400, error: `Not proposed: ${unanswerable}.` };
     const ask = requestInputReview(question);
-    const review = this.deps.reviews.create(session.id, ask.kind, ask.title, ask.body, ask.decisions ?? null);
+    const review = this.deps.reviews.create(session.id, ask.kind, ask.title, ask.body, ask.decisions ?? null, {
+      question: ask.question,
+      bodyIsContext: ask.bodyIsContext,
+    });
     // An identical ask from the same session re-attaches to the open review, and the question names
     // the profile revision, so a re-attached review is always the same proposal: keep the first row.
     openDb()

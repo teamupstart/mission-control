@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import type { WorkflowCommandView, WorkflowRunDetail } from "../../src/shared/workflow.ts";
@@ -137,7 +137,7 @@ test("the Graph palette adds the visible Command after the Local Inspector previ
 
 async function start(page: Page, daemon: DaemonHandle, options: {
   provider?: "claude" | "codex"; marker?: string; maxRuns?: number; maxRepairRounds?: number; exhaustion?: "skip" | "block";
-  allowCommands?: boolean;
+  allowCommands?: boolean; workflowName?: string;
 } = {}) {
   await flag(daemon, true);
   await api(daemon, "/api/inspector/config", {
@@ -171,9 +171,17 @@ async function start(page: Page, daemon: DaemonHandle, options: {
     return Boolean(session);
   }).toBe(true);
   const file = join(session!.cwd, "submitted.txt");
+  if (options.marker?.startsWith("E2E_RECOVERY")) {
+    // The caller obligation comes from a declaration in the fixture base.
+    writeFileSync(file, "function callerAlias() {}\n");
+    git(session!.cwd, "add", "submitted.txt");
+    git(session!.cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+      "commit", "-qm", "Declare callerAlias in the fixture base");
+    git(session!.cwd, "update-ref", "refs/remotes/origin/main", git(session!.cwd, "rev-parse", "HEAD"));
+  }
   writeFileSync(file, "submitted placeholder\n");
   git(daemon.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  const { workflow } = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", { name: "Local Inspector fixture", draft: inspectorGraph });
+  const { workflow } = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", { name: options.workflowName ?? "Local Inspector fixture", draft: inspectorGraph });
   const { version } = await api<{ version: { id: string } }>(daemon, `/api/workflows/${workflow.id}/publish`, { expectedDraftRevision: 1 });
   const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
     workflowVersionId: version.id, sessionId: session!.id, deliveryMode: "preview", maxRepairRounds: options.maxRepairRounds ?? 5,
@@ -228,6 +236,41 @@ test("Codex reads outside the diff, returns a repair packet, then releases the P
   expect((await run.detail()).attempts.filter(a => a.nodeId === "inspect").at(-1)?.output)
     .toMatchObject({ localInspector: { status: "passed", findingCount: 0 } });
   expect(run.refs()).toBe(run.originalRefs);
+});
+
+test("Mock Up Tours in Settings starts Local Inspector on a fresh submission", async ({ dashboard, daemon }) => {
+  const title = "Mock Up Tours in Settings";
+  const cli = process.env.MC_E2E_CODEX_INVENTORY_CLI;
+  if (cli) {
+    symlinkSync(cli, join(daemon.home, "codex-inventory-cli"));
+    console.log("Repository startup CLI:", execFileSync(cli, ["--version"], { encoding: "utf8" }).trim());
+  }
+  await flag(daemon, true);
+  await dashboard.goto(daemon.baseURL + "/#/settings/inspector");
+  const localReview = dashboard.getByRole("checkbox", { name: setting });
+  await expect(localReview).toBeEnabled();
+  await localReview.press("Space");
+  await expect.poll(async () => (await api<{ localReview: boolean }>(daemon, "/api/inspector/config")).localReview).toBe(true);
+  await dashboard.goto(daemon.baseURL + "/#/fleet");
+  const run = await start(dashboard, daemon, { workflowName: title, marker: title });
+  writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+  await expect.poll(async () => (await run.detail()).run.status, { timeout: 30_000 }).toBe("waiting_for_session");
+  await run.assertUnpublished();
+  writeFileSync(run.file, "fixed Tours settings placeholder\n");
+  await dashboard.goto(daemon.baseURL + `/#/runs/${run.run.id}`);
+  await dashboard.locator("header.wf-run-head").getByRole("button", { name: "Preview fresh evidence" }).click();
+  const confirm = dashboard.getByRole("dialog", { name: "Preview fresh evidence" });
+  await expectContentClearsBorder(confirm);
+  await confirm.getByRole("button", { name: "Preview fresh evidence" }).click();
+  await expect.poll(async () => {
+    const detail = await run.detail();
+    const fresh = detail.submissions.find(s => s.round === 2);
+    return detail.attempts.find(a => a.nodeId === "inspect" && a.submissionId === fresh?.id)?.output;
+  }, { timeout: 30_000 }).toMatchObject({ localInspector: { status: "passed", findingCount: 0 } });
+  const card = dashboard.getByRole("article").filter({ hasText: "Command · Local Inspector" })
+    .filter({ hasText: "0 unresolved findings" });
+  await expect(card).toContainText("Reviewed the submitted worktree with read-only repository access.");
+  await screenshot(card, "tours-fresh-submission");
 });
 
 test("an off-diff finding keeps Pull Request unreached until its file removal is verified", async ({ dashboard, daemon }) => {
@@ -434,3 +477,97 @@ for (const provider of ["claude", "codex"] as const) {
       .toEqual(expect.arrayContaining(["provider_authentication_required", "inspector_review_unavailable"]));
   });
 }
+
+const recoveryFlag = (daemon: DaemonHandle, enabled: boolean) =>
+  api(daemon, "/api/feature-flags", { kind: "flag", id: "local-inspector-recovery", enabled }, "PUT");
+
+for (const exhaust of [false, true]) test("automatic evidence recovery " + (exhaust ? "holds after two passes" : "finishes unattended"), async ({ dashboard, daemon }) => {
+  test.setTimeout(120_000);
+  await recoveryFlag(daemon, true);
+  const run = await start(dashboard, daemon, { marker: exhaust ? "E2E_RECOVERY_EXHAUST" : "E2E_RECOVERY", maxRuns: 1 });
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
+  const progress = dashboard.getByRole("region", { name: "Local Inspector progress" });
+  await expect(progress).toContainText("0 of 1 unit reviewed", { timeout: 30_000 });
+  await dashboard.reload();
+  await expect(progress).toContainText("Reviewing");
+  writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+  await expect(progress).toContainText(exhaust ? "Merge on hold" : "Review complete", { timeout: 60_000 });
+  const detail = await run.detail();
+  const calls = exhaust ? 5 : 3;
+  expect(detail.inspectorProgress).toMatchObject({ calls, complete: !exhaust });
+  expect(detail.events.filter(e => e.kind === "command_action_required")).toHaveLength(exhaust ? 1 : 0);
+  expect(detail.attempts.filter(a => a.nodeId === "inspect")).toHaveLength(1);
+  expect(detail.submissions).toHaveLength(1);
+  expect(detail.llmCalls.filter(c => c.purpose === "inspector_review")).toHaveLength(calls);
+  if (exhaust) {
+    await run.assertUnpublished();
+    await expect(progress).toContainText("Two follow-up checks could not verify the requested symbol search");
+    await expect(progress).toContainText("2 retries");
+    expect(detail.run.status).toBe("blocked");
+    expect(detail.summary.recovery.operations).not.toContain("retry");
+    const retry = await fetch(daemon.baseURL + run.url + "/retry", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "same-evidence" }) });
+    expect(retry.ok).toBe(false);
+    const held = await run.detail();
+    expect(held.run.status).toBe("blocked");
+    expect(held.inspectorProgress?.calls).toBe(calls);
+    expect(held.events.filter(e => e.kind === "command_action_required")).toHaveLength(1);
+  }
+  await dashboard.setViewportSize({ width: 640, height: 800 });
+  await expect(progress).toBeVisible();
+  expect(await progress.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth)).toBe(true);
+  await screenshot(progress, exhaust ? "hold" : "complete");
+});
+
+test("automatic recovery shows the persisted next attempt in Runs until the same attempt resumes", async ({ dashboard, daemon }) => {
+  test.setTimeout(90_000);
+  await recoveryFlag(daemon, true);
+  const run = await start(dashboard, daemon, { marker: "E2E_INSPECTOR_BACKOFF", maxRuns: 1 });
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + run.run.id);
+  const progress = dashboard.getByRole("region", { name: "Local Inspector progress" });
+  await expect(progress).toContainText("Waiting to retry", { timeout: 30_000 });
+  const waiting = await run.detail();
+  const attempt = waiting.attempts.find(a => a.nodeId === "inspect")!;
+  expect(attempt.state).toBe("retry_wait");
+  const wake = attempt.retryAt!;
+  expect(wake).toBeGreaterThan(Date.now());
+  expect(waiting.inspectorProgress).toMatchObject({ retryAt: wake, calls: 1 });
+  const next = "Next attempt " + await dashboard.evaluate(time => new Date(time).toLocaleString(), wake);
+  await expect(progress).toContainText(next);
+  await dashboard.reload();
+  await expect(progress).toContainText(next);
+  await expect(progress).toContainText("1 call · 1 retry");
+  await screenshot(progress, "backoff");
+  expect((await run.detail()).inspectorProgress).toMatchObject({ retryAt: wake, calls: 1 });
+
+  // The replacement waits at the fixture barrier while the dashboard updates.
+  await expect(progress).toContainText("Reviewing", { timeout: Math.max(0, wake - Date.now()) + 30_000 });
+  await expect(progress).toContainText("2 calls · 1 retry");
+  await expect(progress).not.toContainText(/Waiting to retry|Next attempt/);
+  const running = await run.detail();
+  expect(running.attempts.filter(a => a.nodeId === "inspect")).toMatchObject([{ id: attempt.id, state: "running" }]);
+  expect(running.inspectorProgress).toMatchObject({ retryAt: null, calls: 2 });
+  expect(running.llmCalls?.find(c => c.nodeAttemptId === attempt.id && c.attempt === 2)?.startedAt).toBeGreaterThanOrEqual(wake);
+  await screenshot(progress, "backoff-resumed");
+  writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+  await expect(progress).toContainText("Review complete", { timeout: 30_000 });
+  expect((await run.detail()).inspectorProgress).toMatchObject({ retryAt: null, calls: 2, complete: true });
+});
+
+test("turning off automatic review holds partial work until the grant is restored", async ({ dashboard, daemon }) => {
+  test.setTimeout(120_000);
+  await recoveryFlag(daemon, true);
+  const run = await start(dashboard, daemon, { maxRuns: 1 });
+  await expect.poll(async () => (await run.detail()).inspectorProgress?.calls, { timeout: 30_000 }).toBe(1);
+  await recoveryFlag(daemon, false);
+  await expect.poll(async () => (await run.detail()).run.status, { timeout: 30_000 }).toBe("blocked");
+  await run.assertUnpublished();
+  const denied = await fetch(daemon.baseURL + run.url + "/retry", { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId: "still-disabled" }) });
+  expect(denied.ok).toBe(false);
+  await recoveryFlag(daemon, true);
+  writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+  await api(daemon, run.url + "/retry", { requestId: "restored-grant" });
+  await expect.poll(async () => (await run.detail()).inspectorProgress?.complete, { timeout: 30_000 }).toBe(true);
+  expect((await run.detail()).attempts.filter(a => a.nodeId === "inspect")).toHaveLength(1);
+});

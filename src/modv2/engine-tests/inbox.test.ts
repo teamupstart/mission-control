@@ -38,7 +38,11 @@ const INBOX = {
       taskId: "fix", title: "fix-auth-bug", kind: "ship", state: "running", origin: "dashboard", changedAt: 1, canMessage: true, agent: "claude", runtime: "sdk", model: "Opus 4.8", elapsedMs: 720_000,
       run: {
         workflowId: "w", slug: "general-review", version: 1, status: "running", phase: "review", step: 2, of: 3, checks: [], blockedReason: null, reviewers: [],
-        stages: [{ name: "Checks", tone: "passed" }, { name: "Review", tone: "running" }, { name: "Ship", tone: "waiting" }], stageIndex: 1,
+        stages: [
+          { name: "Checks", tone: "passed", members: [{ name: "lint", kind: "check", tone: "passed" }] },
+          { name: "Review", tone: "running", members: [{ name: "risk-review", kind: "reviewer", tone: "passed" }, { name: "design-review", kind: "reviewer", tone: "running" }] },
+          { name: "Ship", tone: "waiting", members: [{ name: "pull request", kind: "action", tone: "waiting" }] },
+        ], stageIndex: 1,
       },
     },
   ],
@@ -114,7 +118,9 @@ test("the inbox opens on Running as cards, switches tabs, and follows a session 
     // Running first: the active session's card, and no resident until its tab is chosen.
     expect(await ui.find({ type: "Text", text: /fix-auth-bug/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /Opus 4\.8 · 12m/ })).toBeDefined();
-    expect(await ui.find({ type: "Text", text: /Review/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /general-review/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /stage 2 · waiting on design/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /design/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /R2\/3/ })).toBeDefined();
     expect(await ui.find({ type: "Text", text: /Librarian/ })).toBeUndefined();
     await ui.press({ key: "tab:residents" });
@@ -244,6 +250,60 @@ test("a plan in Needs you opens its changes field and is approved in place, thro
   expect(posted).toEqual([{ action: "approve_plan", taskId: "ask", reviewId: "p1", revisionHash: "abcdef0123456789", sessionId: "s1", cwd: "/repo" }]);
   expect(await ui.find({ type: "Text", text: /Sent to "auth-docs": Approved/ })).toBeDefined();
   expect(await ui.find({ type: "Text", text: /Split the auth module/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a retro's memory review is answered in Needs you one memory at a time, and sent together as one reply", async ($, on) => {
+  const asked: string[] = [];
+  const posted: unknown[] = [];
+  const opened: unknown[] = [];
+  const slugs = ["memory-one", "memory-two"];
+  const form = {
+    revisionHash: "h1",
+    body: "## memory-one\nFirst memory text in full.\n\n## memory-two\nSecond memory text in full.",
+    decisions: slugs.map((id) => ({ id, question: `Commit ${id}?`, allowsText: true, options: [{ id: "add", label: "Commit this memory" }, { id: "skip", label: "Skip it" }] })),
+  };
+  const retro = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "ask" ? { ...row, pending: { reviewId: "rf", kind: "plan-decisions", question: "Retro", allowsText: false, dashboardOnly: true, decisions: 2, form } } : row,
+    ),
+  };
+  const clock = world(on, asked, opened, (e) => {
+    if (e.url.includes("/dispatch/answers")) {
+      posted.push(JSON.parse(e.init.body));
+      return { reviewId: "rf", taskId: "ask", sent: "1. Commit this memory | 2. my words", at: 3 };
+    }
+    return e.url.includes("/dispatch/inbox") ? retro : answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  expect(await ui.find({ type: "Text", text: /Memory 1 of 2/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /First memory text in full/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Mission Control ↗/ })).toBeUndefined();
+  await ui.press({ key: "form:ask:memory-one:add" });
+  expect(await ui.find({ type: "Text", text: /Memory 2 of 2/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Second memory text in full/ })).toBeDefined();
+  await ui.press({ key: "form:ask:submit" });
+  await clock.settle();
+  expect(posted).toEqual([]);
+  await ui.press({ key: "form:ask:memory-two:rewrite" });
+  expect(await ui.find({ type: "Input" })).toBeDefined();
+  await ui.press({ key: "form:ask:memory-two:skip" });
+  await ui.press({ key: "form:ask:prev" });
+  expect(await ui.find({ type: "Text", text: /Memory 1 of 2/ })).toBeDefined();
+  await ui.press({ key: "form:ask:submit" });
+  await clock.settle();
+  expect(posted).toEqual([{
+    action: "answer_decisions", taskId: "ask", reviewId: "rf", revisionHash: "h1", sessionId: "s1", cwd: "/repo",
+    answers: [{ decisionId: "memory-one", option: "add" }, { decisionId: "memory-two", option: "skip" }],
+  }]);
+  expect(await ui.find({ type: "Text", text: /Memory 1 of 2/ })).toBeUndefined();
   await ui.unmount();
 });
 
@@ -499,4 +559,108 @@ test("/mission-dispatch inbox and check open the pane with the keyboard on it, a
   await clock.settle();
   expect(shown.text ?? "").toMatch(/inbox shown/);
   expect(opened.at(-1)?.focus).toBeUndefined();
+});
+
+test("a blocked run's grant is counted, confirmed and run in place, through POST /dispatch/workflow-fixes", async ($, on) => {
+  const asked: string[] = [];
+  const posted: unknown[] = [];
+  const opened: unknown[] = [];
+  const fix = {
+    id: "grant-rounds",
+    role: "primary",
+    label: "Grant 2 more rounds",
+    explanation: "This run used every repair round its budget allowed, so it stopped.",
+    confirmation: { title: "Grant 2 more repair rounds", body: "Granting 2 more lets the review carry on.", confirmLabel: "Grant the rounds", confirmHint: "Raises this run's budget only" },
+    runnable: true,
+    requestId: "recovery-run-1:review:3-grant-rounds",
+    grant: { suggested: 2, min: 1, max: 5 },
+  };
+  const run = { workflowId: "w", slug: "general-review", version: 1, status: "blocked", phase: "review", step: 3, of: 3, checks: [], blockedReason: "no repair rounds left", reviewers: [], runId: "run-1", fixes: [fix] };
+  const blockedInbox = { ...INBOX, items: INBOX.items.map((row) => (row.taskId === "ask" ? { ...row, state: "blocked", pending: undefined, run } : row)) };
+  const clock = world(on, asked, opened, (e) => {
+    // Fixes exist only while Headless mode is on, which the daemon reports at registration.
+    if (e.url.includes("/dispatch/sessions")) return { ...REGISTRATION, keyboardShortcuts: true };
+    if (e.url.includes("/dispatch/workflow-fixes")) {
+      const body = JSON.parse(e.init.body);
+      posted.push(body);
+      return { ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: body.rounds, status: "running", phase: "review" };
+    }
+    return e.url.includes("/dispatch/inbox") ? (posted.length === 0 ? blockedInbox : INBOX) : answer(e.url);
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(pane(surface));
+    await ui.press({ key: "tab:needs-you" });
+    expect(await ui.find({ type: "Text", text: /Grant 2 more rounds/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Rounds to add: 2/ })).toBeDefined();
+    await ui.unmount();
+  }
+
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:needs-you" });
+  await ui.press({ key: "fix-more:ask:grant-rounds" });
+  await ui.press({ key: "fix:ask:grant-rounds" });
+  await clock.settle();
+  // Asking opens the confirmation and sends nothing.
+  expect(posted).toEqual([]);
+  await ui.press({ key: "fix-confirm:ask:grant-rounds" });
+  await clock.settle();
+  expect(posted).toEqual([{ taskId: "ask", runId: "run-1", fixId: "grant-rounds", requestId: "recovery-run-1:review:3-grant-rounds", rounds: 3, sessionId: "s1", cwd: "/repo" }]);
+  expect(await ui.find({ type: "Text", text: /Added 3 rounds to "auth-docs"/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Grant 2 more rounds/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("after a rebind the card names the new workflow, waits to start, and shows one history line", async ($, on) => {
+  const asked: string[] = [];
+  const opened: unknown[] = [];
+  const rebound = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "fix"
+        ? {
+            ...row,
+            run: undefined,
+            workflow: { workflowId: "w2", slug: "general-review", version: 1, state: "waiting" },
+            history: { slug: "no-mistakes-review", version: 3, outcome: "replaced", round: 15, checks: [{ name: "lint", state: "passed" }] },
+          }
+        : row,
+    ),
+  };
+  const clock = world(on, asked, opened, (e) => (e.url.includes("/dispatch/inbox") ? rebound : answer(e.url)));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(pane(surface));
+    expect(await ui.find({ type: "Text", text: /general-review/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /waiting to start/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /Replaced .* after round 15 · 1 passed/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /no repairs left/ })).toBeUndefined();
+    await ui.unmount();
+  }
+});
+
+test("a spent run draws the daemon's round figures, as the dashboard counts them", async ($, on) => {
+  const asked: string[] = [];
+  const opened: unknown[] = [];
+  const spent = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "fix" ? { ...row, run: { ...row.run, step: 15, of: 15, rounds: { used: 16, allowed: 15, left: 0, spent: true, actionable: false } } } : row,
+    ),
+  };
+  const clock = world(on, asked, opened, (e) => (e.url.includes("/dispatch/inbox") ? spent : answer(e.url)));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  const ui = await $.ui.mount(pane("terminal"));
+  expect(await ui.find({ type: "Text", text: /R16\/15/ })).toBeDefined();
+  await ui.unmount();
 });

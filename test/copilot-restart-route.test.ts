@@ -19,7 +19,7 @@ function supervisor(result: { ok: true } | { ok: false; error: string }) {
   const calls: Array<{ profileId: string; reason: string }> = [];
   let status: CopilotStatus = {
     profileId: PROFILE, enabled: true, runId: null, failures: 3, stoppedReason: "Copilot failed to start three times.",
-    stoppedAt: 1, nextAttemptAt: null, waitingForIdle: null,
+    stoppedAt: 1, nextAttemptAt: null, waitingForIdle: null, unavailableReason: null,
   };
   const stub = {
     status: () => status,

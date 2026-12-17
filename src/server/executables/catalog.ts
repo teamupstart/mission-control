@@ -5,6 +5,7 @@ import {
   EXECUTABLE_IDS,
   type ExecutableId,
 } from "@shared/executables.ts";
+import { MACOS_TASKPOLICY_PATH } from "../platform/background-qos.ts";
 import { executableEnvironmentFor } from "../platform/executable-environment.ts";
 
 export interface ExecutableCandidateContext {
@@ -185,6 +186,14 @@ export const FIXED_OS_EXECUTABLES = {
   // Spotlight, asked once where a moved app is (`main/mctl-shim.ts`). Pinned because it is the OS's own
   // tool and there is nothing to select between; its absence just means no extra place is tried.
   mdfind: "/usr/bin/mdfind",
+  // `mctl open` asks whether the desktop app is running, and hands a link to the default browser
+  // on Linux. Both are the OS's own tools at their fixed paths; a missing one means "not running"
+  // or "no way to open", and the link is printed instead.
+  pgrep: "/usr/bin/pgrep",
+  xdgOpen: "/usr/bin/xdg-open",
+  // macOS background QoS launcher (`taskpolicy -b` / `PRIO_DARWIN_BG`), keeping heavy background
+  // agent/check/git subprocesses on E-cores so CPU-bound voice inference retains P-core headroom.
+  taskpolicy: MACOS_TASKPOLICY_PATH,
 } as const;
 
 export type FixedOsExecutableId = keyof typeof FIXED_OS_EXECUTABLES;

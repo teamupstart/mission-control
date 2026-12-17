@@ -79,7 +79,7 @@ chmodSync(join(binDir, "gh"), 0o755);
 
 const { configureClaudeRunnerTransport } = await import("../src/server/llm/claude.ts");
 const restoreTransport = configureClaudeRunnerTransport(() => "print");
-const { openDb, getInspectorPr } = await import("../src/server/db.ts");
+const { closeDb, openDb, getInspectorPr } = await import("../src/server/db.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { adoptPr, startInspector, replaceInspectorStackGitHub } = await import("../src/server/inspector/worker.ts");
 const { resetAuthenticatedLogin } = await import("../src/server/inspector/github.ts");
@@ -121,6 +121,7 @@ const restoreSeam = replaceInspectorStackGitHub(seam);
 after(() => {
   restoreSeam();
   restoreTransport();
+  closeDb();
   rmSync(temp, { recursive: true, force: true });
 });
 

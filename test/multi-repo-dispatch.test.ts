@@ -37,7 +37,9 @@ const { Dispatcher, provisionWorktree } = await import("../src/server/dispatcher
 const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { WORKTREES_DIR } = await import("../src/server/config.ts");
 
+const { closeDb } = await import("../src/server/db.ts");
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
   delete process.env.MISSION_PI_BIN;
@@ -292,6 +294,7 @@ test("Pi dispatches both worktrees without directory grant flags", async () => {
     resolveRuntime: () => "terminal",
     resolveBases: localBases,
     missionMcpDescriptor: async () => null,
+    verifyMissionMcpTools: async () => ({ ok: true }),
     spawn: async (_label, _short, cwd, _bin, args) => {
       argv = [...(args ?? [])];
       registry.applyDiscovery([{
@@ -334,6 +337,7 @@ test("a single-repo task on a harness with no capability still dispatches normal
     const launched: string[] = [];
     const dispatcher = new Dispatcher(registry, undefined, {
       piExtensionInstalled: () => true,
+      verifyMissionMcpTools: async () => ({ ok: true }),
       spawn: async (baseName) => {
         launched.push(baseName);
         return { homeName: baseName, homeBackend: "tmux", terminalResourceId: null };

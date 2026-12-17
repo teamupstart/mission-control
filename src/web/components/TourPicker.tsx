@@ -2,63 +2,10 @@ import { useCallback, useRef, useState } from "react";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import type { TourId } from "../tour/contracts.ts";
 import { containTourTab } from "../tour/focus-containment.ts";
+import { CardArtSvg } from "./CardArt.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { TOUR_PREFERENCE_ERROR } from "./TourPreferenceNotice.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-
-/** Decorative product shapes, with a generic preview for future catalog registrations. */
-function TourIllustration({ kind }: { kind: TourCatalogEntry["preview"]["illustration"] }): React.JSX.Element {
-  return (
-    <svg className="tour-picker-illustration" viewBox="0 0 440 148" aria-hidden="true" focusable="false">
-      <rect className="tour-art-panel" x="12" y="8" width="416" height="132" rx="10" />
-      <path className="tour-art-line" d="M12 34H428" />
-      <circle className="tour-art-accent" cx="27" cy="21" r="3" />
-      <path className="tour-art-line" d="M39 21H98" />
-      {kind === "setup" ? <>
-        {[52, 80, 108].map((y, i) => <g key={y}>
-          <rect className="tour-art-accent" x="30" y={y} width="16" height="16" rx="4" />
-          <path className="tour-art-check" d={`M34 ${y + 8}l3 3 5-6`} />
-          <path className="tour-art-line" d={`M60 ${y + 8}H${[250, 212, 276][i]}`} />
-          <rect className="tour-art-panel" x="342" y={y} width="64" height="16" rx="8" />
-        </g>)}
-      </> : kind === "residents" ? <>
-        {[30, 98, 166].map((x) => (
-          <rect key={x} className="tour-art-card" x={x} y="50" width="56" height="74" rx="6" />
-        ))}
-        <rect className="tour-art-panel" x="248" y="44" width="166" height="86" rx="8" />
-        <path className="tour-art-line" d="M262 58H340" />
-        <circle className="tour-art-accent" cx="398" cy="58" r="5" />
-        {[72, 101].map((y, i) => <g key={y}>
-          <rect className="tour-art-card" x="258" y={y} width="146" height="22" rx="5" />
-          <circle className="tour-art-accent" cx="271" cy={y + 11} r="4" />
-          <path className="tour-art-line" d={`M284 ${y + 11}H${[372, 344][i]}`} />
-        </g>)}
-      </> : kind === "voice" ? <>
-        <circle className="tour-art-card" cx="80" cy="88" r="34" />
-        <rect className="tour-art-accent" x="72" y="68" width="16" height="28" rx="8" />
-        <path className="tour-art-line" d="M64 88a16 16 0 0 0 32 0M80 104v8" />
-        {[56, 82, 108].map((y, i) => <g key={y}>
-          <rect className="tour-art-card" x={150 + i * 18} y={y - 8} width={250 - i * 18} height="20" rx="10" />
-          <circle className="tour-art-accent" cx={164 + i * 18} cy={y + 2} r="4" />
-          <path className="tour-art-line" d={`M${176 + i * 18} ${y + 2}H${[340, 304, 372][i]}`} />
-        </g>)}
-      </> : kind === "library" ? <>
-        {[30, 158, 286].map((x) => <g key={x}>
-          <rect className="tour-art-card" x={x} y="50" width="112" height="72" rx="6" />
-          <path className="tour-art-accent" d={`M${x + 14} 64h20v24h-20z`} />
-          <path className="tour-art-line" d={`M${x + 14} 102h76M${x + 46} 72h48M${x + 46} 82h30`} />
-        </g>)}
-      </> : <>
-        {[30, 158, 286].map((x, i) => <g key={x}>
-          <path className="tour-art-line" d={`M${x} 51h110`} />
-          <rect className="tour-art-card" x={x} y="63" width="112" height={48 + i * 6} rx="6" />
-          <circle className="tour-art-accent" cx={x + 15} cy="79" r="4" />
-          <path className="tour-art-line" d={`M${x + 28} 79h66M${x + 12} 95h76`} />
-        </g>)}
-      </>}
-    </svg>
-  );
-}
 
 export function TourPicker({
   entries, featuredId = null, enabled, hydrated, saving, saveError, onSave, onStart, onClose,
@@ -121,7 +68,7 @@ export function TourPicker({
             ))}
           </fieldset>
           <section className="tour-picker-preview" aria-label={`${selected.title} preview`}>
-            <TourIllustration kind={selected.preview.illustration} />
+            <CardArtSvg kind={selected.preview.illustration} />
             <h3>{selected.title}</h3>
             <p>{selected.preview.summary}</p>
             <h4>What you’ll learn</h4>

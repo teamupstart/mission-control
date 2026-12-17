@@ -55,8 +55,8 @@ export function ResidentBand({
       {mark.loop && <ResidentLoopStatusLine loop={mark.loop} session={session} />}
       <span className="resident-band-spacer" />
       <ResidentLoopControls mark={mark} sessionId={session?.id ?? null} />
-      {session && (mark.controlOtherSessions || session.sessionControlEnabled === true || session.sessionInspectionOnly === true) && (
-        <ResidentControlStatus session={session} name={mark.name} />
+      {session && (mark.controlOtherSessions || mark.readOnlyMenu || session.sessionControlEnabled === true || session.sessionInspectionOnly === true) && (
+        <ResidentControlStatus session={session} name={mark.name} readOnly={mark.readOnlyMenu} />
       )}
       {onOpenProfile && (
         <Tooltip label={`Open ${mark.name} on the Residents page`}>
@@ -64,6 +64,11 @@ export function ResidentBand({
             Profile
           </button>
         </Tooltip>
+      )}
+      {mark.fallbackProblem && (
+        <span role="alert" className="resident-fallback-problem">
+          <strong>Fallback blocked after a usage limit</strong> · {mark.fallbackProblem} The original conversation is still open.
+        </span>
       )}
     </div>
   );

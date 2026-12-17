@@ -17,7 +17,10 @@ import {
   type InboxTab,
   type ResidentAction,
 } from "./inbox-model.ts";
+import { formNodes, formOf, type FormActions, type FormProgress } from "./inbox-form.ts";
+import { NO_FIX_PROGRESS, fixNodes, type FixActions, type FixProgress } from "./inbox-fixes.ts";
 import { activityLine, activityTurns, followedActivity, type ChatLive } from "./inbox-activity.ts";
+import { NO_RETRO, retroNoteNodes, retroOfferNodes, retroPickerNodes, type RetroActions, type RetroProgress } from "./inbox-retro.ts";
 import { launchCard, type LaunchActions, type LaunchCard, type LaunchCardState } from "./inbox-launch.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 import { BUILD_COMMAND, LOAD_COMMAND } from "./version.ts";
@@ -77,7 +80,7 @@ export interface InboxSnapshot {
   now: number;
   chat: ChatSnapshot | null;
   /** One line the person should read now: a send that failed, a send that landed. */
-  notice: { tone: "ok" | "error"; text: string } | null;
+  notice: { tone: "ok" | "error"; text: string; /** The card it is about, so it is drawn under that card. */ taskId?: string } | null;
   /** The ask (`reviewId`) whose answer is on its way, if any. */
   answering: string | null;
   /** What the person has typed under each Needs you question, by `reviewId`. */
@@ -86,9 +89,15 @@ export interface InboxSnapshot {
   changing: string | null;
   /** What the person has typed as changes to each plan, by `askKey`: feedback is for one revision. */
   changeDrafts: ReadonlyMap<string, string>;
+  /** Where the person is in each multi-decision form they are answering, by `reviewId`. */
+  forms?: ReadonlyMap<string, FormProgress>;
   /** The resident (`runId`) whose run now, pause or resume is on its way, if any. */
   acting: string | null;
-  /** The keyboard shortcuts, or null while the `modv2-keys` flag is off: no keycaps and no sheet. */
+  /** What the person has chosen for the workflow fixes on offer. Absent reads as nothing chosen. */
+  fixes?: FixProgress;
+  /** Retro buttons, results and the picker. Absent reads as no retro anywhere. */
+  retro?: RetroProgress;
+  /** The keyboard shortcuts, or null while the Headless mode flag is off: no keycaps and no sheet. */
   shortcuts: ShortcutsSnapshot | null;
 }
 
@@ -122,7 +131,9 @@ export interface PlanTarget extends AnswerTarget {
   revisionHash: string;
 }
 
-export interface InboxActions extends LaunchActions {
+export interface InboxActions extends LaunchActions, FormActions, FixActions, RetroActions {
+  /** Closes the notice on screen. */
+  dismissNotice: () => void;
   selectTab: (tab: InboxTab) => void;
   follow: (target: { taskId: string; title: string }) => void;
   back: () => void;
@@ -140,6 +151,12 @@ export interface InboxActions extends LaunchActions {
   toggleSheet: () => void;
 }
 
+/**
+ * Whether the card rules for workflow fixes apply: only while the Headless mode flag is on, which is
+ * when the daemon offers fixes at all. With it off the cards read exactly as they did before fixes.
+ */
+export const fixAware = (snapshot: Pick<InboxSnapshot, "shortcuts">): boolean => snapshot.shortcuts !== null;
+
 /** Cards a tab draws at most; the engine scrolls the pane body, so this only bounds the work. */
 export const TAB_CARD_CAP = 40;
 
@@ -149,6 +166,8 @@ const rule = (width: number): PaneNode => text([span("─".repeat(Math.max(8, Ma
 
 export function inboxNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions): InboxNode[] {
   if (snapshot.shortcuts?.sheet) return sheetNodes(snapshot.shortcuts, columns, actions);
+  // The picker `/mission-retro` opens when no worker is followed; only while Headless mode is on.
+  if (fixAware(snapshot) && snapshot.retro?.picking && !snapshot.chat) return retroPickerNodes(snapshot.sections, snapshot.retro, columns, actions);
   return snapshot.chat ? followNodes(snapshot, snapshot.chat, columns, actions) : listNodes(snapshot, columns, actions);
 }
 
@@ -164,8 +183,26 @@ function healthNodes(snapshot: InboxSnapshot): InboxNode[] {
   return snapshot.health === "live" ? [] : [text([span(HEALTH_NOTICE[snapshot.health], snapshot.health === "connecting" ? "meta" : "waiting")])];
 }
 
-function noticeNodes(snapshot: InboxSnapshot): InboxNode[] {
-  return snapshot.notice ? [text([span(snapshot.notice.text, snapshot.notice.tone === "error" ? "blocked" : "ready")])] : [];
+/**
+ * The notice. Every notice here is a status notice (it reports an outcome that has already happened and draws no
+ * control that still needs the person), so it is one plain button: a click anywhere on it closes it, and
+ * its Dismiss label is the keyboard's way to the same close. Its words stay selectable text. The
+ * rule is "no control drawn", decided here for every notice rather than opted into by each caller.
+ */
+function noticeNodes(snapshot: InboxSnapshot, actions: Pick<InboxActions, "dismissNotice">): PaneNode[] {
+  const notice = snapshot.notice;
+  if (!notice) return [];
+  const role = notice.tone === "error" ? "blocked" : "ready";
+  // With headless-mode off the pane keeps the plain line it always drew.
+  if (!fixAware(snapshot)) return [text([span(notice.text, role)])];
+  return [button({ key: "notice:dismiss", label: "Dismiss", group: "nav", plain: true, spans: [span(notice.text, role), span("  Dismiss", "meta")], press: () => actions.dismissNotice() })];
+}
+
+/** Whether the notice is about a card this tab draws, and so is drawn under that card instead of at the top. */
+function noticeSitsUnder(snapshot: InboxSnapshot, taskId: string): boolean {
+  const notice = snapshot.notice;
+  if (!notice || notice.taskId !== taskId || snapshot.tab !== "needs-you") return false;
+  return snapshot.sections?.needsYou.slice(0, TAB_CARD_CAP).some((item) => item.taskId === taskId) ?? false;
 }
 
 // ── The tabbed list ─────────────────────────────────────────────────────────
@@ -209,11 +246,11 @@ function tabNodes(snapshot: InboxSnapshot, sections: InboxSections | null, actio
 function cardsFor(snapshot: InboxSnapshot, sections: InboxSections, columns: number): InboxCard[] {
   switch (snapshot.tab) {
     case "sessions":
-      return sections.sessions.slice(0, TAB_CARD_CAP).map((item) => sessionCard(item, columns));
+      return sections.sessions.slice(0, TAB_CARD_CAP).map((item) => sessionCard(item, columns, fixAware(snapshot)));
     case "backlog":
       return sections.backlog.slice(0, TAB_CARD_CAP).map((item) => backlogCard(item, columns));
     case "needs-you":
-      return sections.needsYou.slice(0, TAB_CARD_CAP).map((item) => needsYouCard(item, columns, snapshot.now));
+      return sections.needsYou.slice(0, TAB_CARD_CAP).map((item) => needsYouCard(item, columns, snapshot.now, fixAware(snapshot)));
     case "residents":
       return sections.residents.slice(0, TAB_CARD_CAP).map((run) => residentCard(run, columns, snapshot.now));
   }
@@ -221,10 +258,16 @@ function cardsFor(snapshot: InboxSnapshot, sections: InboxSections, columns: num
 
 function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions): InboxNode[] {
   const sections = snapshot.sections;
-  const out: InboxNode[] = [...tabNodes(snapshot, sections, actions), rule(columns), ...healthNodes(snapshot), ...noticeNodes(snapshot)];
+  const underCard = snapshot.notice?.taskId !== undefined && noticeSitsUnder(snapshot, snapshot.notice.taskId);
+  const out: InboxNode[] = [...tabNodes(snapshot, sections, actions), rule(columns), ...healthNodes(snapshot), ...(underCard ? [] : noticeNodes(snapshot, actions))];
   if (!sections) return out;
 
   const cards = cardsFor(snapshot, sections, columns);
+  // A retro result for a task with no card on this tab (a finished task picked from `/mission-retro`) has no row to sit under, so it leads the list.
+  if (fixAware(snapshot)) {
+    const drawn = new Set(cards.map((card) => card.follow.taskId));
+    for (const taskId of snapshot.retro?.notes.keys() ?? []) if (!drawn.has(taskId)) out.push(...retroNoteNodes(taskId, snapshot.retro ?? NO_RETRO, actions));
+  }
   if (cards.length === 0) out.push(text([span(TAB_EMPTY[snapshot.tab], "meta")]));
   // A backlog task has no session, so its card is only read: there is no conversation to follow.
   const followable = snapshot.tab !== "backlog";
@@ -232,13 +275,35 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
     const chord = followable ? slotChord(snapshot, sections, plain.follow.taskId) : null;
     const card = chord ? withKeycap(plain, keycap(chord), columns) : plain;
     const waiting = snapshot.tab === "needs-you" ? sections.needsYou.find((item) => item.taskId === card.follow.taskId) : undefined;
-    const controls = waiting ? [...answerNodes(snapshot, waiting, columns, actions), ...planNodes(snapshot, waiting, actions)] : [];
+    const item = sections.items.find((candidate) => candidate.taskId === card.follow.taskId);
+    // Only while Headless mode is on does a read carry offers worth drawing: a read kept from before it went off draws none.
+    const retro = fixAware(snapshot) && item ? retroNodes(snapshot, item, columns, actions) : [];
+    const controls = waiting
+      ? [
+          ...answerNodes(snapshot, waiting, columns, actions),
+          ...planNodes(snapshot, waiting, actions),
+          ...formNodes(waiting, snapshot.forms?.get(waiting.pending?.reviewId ?? ""), columns, snapshot.answering === waiting.pending?.reviewId, actions),
+          // A read the controller still holds from before Headless mode went off offers nothing to run.
+          ...(fixAware(snapshot) ? fixNodes(waiting, snapshot.fixes ?? NO_FIX_PROGRESS, columns, actions) : []),
+          ...retro,
+          ...(noticeSitsUnder(snapshot, waiting.taskId) ? noticeNodes(snapshot, actions) : []),
+        ]
+      : retro;
     out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
   }
   const more = tabCount(sections, snapshot.tab) - cards.length;
   if (more > 0) out.push(text([span(`… ${more} more in Mission Control`, "meta")]));
   // No link to the dashboard here: the banner already shows where Mission Control is.
   return out;
+}
+
+/**
+ * What a task's row says and offers about its retro: what happened to the last one, else the offer
+ * (a line saying why, then Run retro). Nothing when it has neither, and no disabled placeholder.
+ */
+function retroNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, columns: number, actions: InboxActions): PaneNode[] {
+  const progress = snapshot.retro ?? NO_RETRO;
+  return [...retroNoteNodes(item.taskId, progress, actions), ...retroOfferNodes(item, progress, columns, actions)];
 }
 
 /** Options a question offers as buttons, at most, as v1's pane draws them. */
@@ -344,10 +409,10 @@ function followedResident(snapshot: InboxSnapshot, chat: ChatSnapshot): HomeDisp
  */
 function headerCard(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: number): InboxCard | null {
   const found = followedItem(snapshot.sections, chat.taskId);
-  if (found?.needsYou) return needsYouCard(found.item, columns, snapshot.now);
+  if (found?.needsYou) return needsYouCard(found.item, columns, snapshot.now, fixAware(snapshot));
   const resident = followedResident(snapshot, chat);
   if (resident) return residentCard(resident, columns, snapshot.now, "detail");
-  return found ? sessionCard(found.item, columns) : null;
+  return found ? sessionCard(found.item, columns, fixAware(snapshot)) : null;
 }
 
 const RESIDENT_ACTION_LABEL: Readonly<Record<ResidentAction, string>> = {
@@ -386,12 +451,16 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
   out.push(card ? { kind: "card", card, press: null } : text([span(clip(plain(chat.title), columns), "strong")]));
   const resident = found?.needsYou ? null : followedResident(snapshot, chat);
   if (resident) out.push(...residentNodes(snapshot, resident, actions));
+  // The retro, for a task the daemon offers one for, or a result from running one (a retro run from the picker too).
+  if (fixAware(snapshot)) out.push(...(found ? retroNodes(snapshot, found.item, columns, actions) : retroNoteNodes(chat.taskId, snapshot.retro ?? NO_RETRO, actions)));
 
   // Waiting on the person: say so and send them to the attention inbox. The decision itself is never
   // made here; decision controls stay out of a conversation window.
   if (found?.needsYou) {
     out.push(text([span("▲ Waiting on you: ", "waiting"), waitingOn(found.item)]));
-    if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Answer in Mission Control ↗" });
+    // A form the pane walks is answered under its card in Needs you, never in the conversation window.
+    if (formOf(found.item)) out.push(text([span("Answer it under Needs you.", "meta")]));
+    else if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Answer in Mission Control ↗" });
   }
 
   // The conversation, latest turns last.
@@ -410,7 +479,7 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
   if (activity) out.push({ kind: "activity", spans: activityLine(activity, columns), working: activityTurns(activity) });
 
   if (chat.error) out.push(text([span(chat.error, "blocked")]));
-  out.push(...noticeNodes(snapshot));
+  out.push(...noticeNodes(snapshot, actions));
   out.push(...composerNodes(chat, actions));
   return out;
 }

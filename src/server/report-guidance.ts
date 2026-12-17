@@ -1,7 +1,10 @@
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ReportsSettingsSchema, type ReportGuidanceView } from "@shared/protocol.ts";
-import { DEFAULT_REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, effectiveReportGuidance } from "@shared/reports.ts";
+import { DEFAULT_REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, effectiveReportGuidance, effectiveReportStyle } from "@shared/reports.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
+import { featureEnabled } from "./feature-flags/index.ts";
+import { getUiConfig } from "./ui-config.ts";
 
 // Settings > Reports' guidance: the operator's own words for when an agent posts
 // a report, stored in the `reports` settings entry. Null means the default. The MCP child reads
@@ -11,11 +14,18 @@ import { getAppConfig, setAppConfig } from "./db.ts";
 const ENTRY = APP_CONFIG_ENTRIES.reports;
 
 function view(guidance: string | null): ReportGuidanceView {
-  return {
+  const base: ReportGuidanceView = {
     guidance,
     effective: effectiveReportGuidance(guidance),
     defaultGuidance: DEFAULT_REPORT_GUIDANCE,
     limit: REPORT_GUIDANCE_LIMIT,
+  };
+  if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) return base;
+  const writtenDetail = getUiConfig(false).inbox.writtenDetail;
+  return {
+    ...base,
+    writtenDetail,
+    style: effectiveReportStyle(writtenDetail),
   };
 }
 

@@ -14,11 +14,15 @@ const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { PrUrlPollState, pollAndReconcilePrs } = await import("../src/server/pr.ts");
 const { resetSession } = await import("../src/server/reset.ts");
 const {
+  closeDb,
   firstWorkEpisodePromptAfter,
   openDb,
 } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const createInput = {
   repoRoot: "/repo",

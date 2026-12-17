@@ -72,7 +72,7 @@ test("the matrix scrolls on its own and the add pane stays fully on screen", asy
   const addPane = dashboard.getByRole("group", { name: "Add repositories" });
   await expect(addPane.getByRole("searchbox", { name: "Search repositories to add" }))
     .toBeInViewport({ ratio: 1 });
-  await expect(addPane.getByRole("textbox", { name: "Repository path" }))
+  await expect(addPane.getByRole("textbox", { name: "Repository or folder path" }))
     .toBeInViewport({ ratio: 1 });
   await expect(addPane.getByRole("button", { name: /^Add/ })).toBeInViewport({ ratio: 1 });
   const paneScroll = await dashboard.evaluate(() => {

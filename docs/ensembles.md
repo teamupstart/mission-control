@@ -118,13 +118,14 @@ reconciled, and any workflow submission is captured. Every loser's private snaps
 [workflow](workflows.md#workflows-and-personas) version at creation, finalization binds that exact version to
 the winning session and submits its clean snapshot through the same server-owned external boundary
 any other source uses - idempotent on a stable source key, so a restart returns the same binding
-and run. It requires the winner's HEAD to equal the chosen snapshot and its tree to be clean; a
-drift is healed by restoring the winner and resuming the *same* submission. A note-key conflict, an
-unavailable mode, or a Live/Foreman selection (only Preview is executable today) blocks visibly and
-is never downgraded or adopted - you retry after resolving it or explicitly skip the handoff and
-finish with the normal continuation. A session cannot be bound to a workflow manually while its
-ensemble member is active; finalization marks the selected member retained before it uses the same
-binding boundary for the handoff. Ensemble and Workflow lifecycles stay separate: a workflow reset
+and run. The winner's HEAD must match the chosen snapshot and its tree must be clean.
+A note-key conflict, an unavailable mode or missing Live authorization blocks the handoff.
+See [The Workflow handoff](#the-workflow-handoff) for when Mission Control can restore a
+changed checkout and when you need to retry finalization or skip the handoff.
+
+A session cannot be bound to a workflow manually while its ensemble member is active.
+Finalization marks the selected member retained before it uses the same binding boundary
+for the handoff. Ensemble and Workflow lifecycles stay separate: a workflow reset
 removes its binding but never an ensemble ref, and a completed ensemble never recreates a reset run.
 
 ### Additional strategies
@@ -668,17 +669,58 @@ Every effect is persist-before-act, so a daemon restart resumes rather than rest
 - A cleanup step that cannot finish leaves the run `finalizing` with an actionable error, resumed by
   **resolve finalization**.
 
-## The Workflow handoff (Preview-only baseline)
+## The Workflow handoff
 
-If a run pins a published workflow version at creation, finalization binds that exact version to the
-winning session and submits its clean snapshot through the same server-owned external boundary any
-other source uses - idempotent on a stable source key, so a restart returns the same binding and
-run. It requires the winner's HEAD to equal the chosen snapshot and its tree to be clean; a drift is
-healed by restoring the winner and resuming the *same* submission. Only **Preview + manual** is
-executable today; a note-key conflict, an unavailable mode, or a Live/Foreman selection blocks
-visibly and is never silently downgraded - you retry after resolving it or skip the handoff. An
-ensemble reaching `completed` does **not** mean the work is approved or shipped; the workflow owns
-post-selection review, and neither ensemble completion nor a rank-1 recommendation means approved.
+In **Dispatch → Ensemble → After the winner**, select a published workflow. **Review launch**
+shows the pinned version, delivery mode and trigger. Later edits do not change the pin.
+Choose **Continue normally** to send the winner the usual continuation instead.
+
+**Preview with Manual** works without a feature flag and keeps repair packets in Workflows.
+To use **Live** with Manual or Foreman Complete, keep **Live review for ensemble winners**
+(`ensemble-live-review`) on (it is on by default, under **Settings → Feature flags → Advanced**), enable Live delivery in
+**Settings → Workflows** and grant **Workflows act** for this repository in **Settings → Trust**.
+For **Foreman Complete**, enable Foreman and choose candidate agents with hooks and a work queue.
+Preview with Foreman Complete is unavailable.
+
+The comparison only recommends a candidate. Choose the winner, record your rationale, acknowledge
+the cleanup and click **Confirm winner**. After reconciling the worktrees, Mission Control binds
+the pinned version to the retained or replacement session and starts round one automatically.
+**Outcome → Open workflow run** shows the review. The ensemble finishes at handoff. Approval,
+repairs and shipping still belong to the workflow.
+
+The first submission requires the exact selected commit and a clean tree. If capture finds a
+mismatch, finalization can restore the snapshot and retry the same submission. Before resetting,
+it verifies that the same idle conversation still owns the checkout, the checkout has stayed
+unchanged since capture, and Live delivery is still authorized for a Live handoff.
+
+If Workflow saved a mismatch but Ensemble never received the response, recovery can
+automatically restore the selected snapshot once after restart. The checkout must still
+match the saved checkpoint. If you made further edits, Mission Control leaves them in place.
+
+After a successful restore, **Live** waits for **Retry finalization** to resume the same
+submission, even when recovery restored the checkout automatically. **Preview with Manual**
+retries round one automatically once. New edits stop that retry without another reset.
+
+While the first Live capture is in progress, finalization stays pending. Once Workflow accepts
+the review, recovery links the existing run even if you archived the binding. It does not
+recapture or reset the checkout.
+
+If the first Live capture is interrupted, loses authorization, or fails to capture a staged
+image, restart leaves the checkout untouched and waits for your decision. Restoring
+authorization alone does not retry capture or reset the checkout. Both modes wait after
+a stale capture, failed restore or interrupted retry.
+
+Save any work outside the checkout before clicking
+**Retry finalization**. Retry can discard local edits and untracked files. Reconnect the original
+conversation or restore authorization as needed. A restart keeps the same claim. Choose
+**Skip workflow handoff** to continue without review. If you cancelled a blocked first capture
+in Workflow Runs, you can still skip the handoff, even if Workflow saved evidence before
+the interruption. Until you skip, the Live binding stays reserved and neither manual Start
+nor Foreman completion can start another run. Once Workflow accepts the review, neither
+cancelling the run nor archiving the binding makes the handoff skippable. No mode is downgraded.
+
+Turning off the flag prevents new Live handoffs. Reviews already underway continue under the
+usual rules for [Live repair delivery and Foreman completion](workflows.md#live-repair-delivery-and-foreman-completion).
 
 ## Security and resource limits
 

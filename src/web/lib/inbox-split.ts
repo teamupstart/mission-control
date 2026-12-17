@@ -1,4 +1,6 @@
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
+import { inboxListPreview } from "@shared/inbox/preview.ts";
+import { DEFAULT_INBOX_WRITTEN_DETAIL, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { replyTitle } from "@shared/voice-replies.ts";
 import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
@@ -52,6 +54,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   pipeline_halt: "Pipeline halt",
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
+  session_context: "Did not fit",
   parked_finalization: "Stuck finalization",
   launch_failure: "Did not start",
   voice_replies: "Reply",
@@ -66,6 +69,8 @@ interface EntryBase {
   key: string;
   group: InboxSplitGroup;
   title: string;
+  /** Optional single-line preview under `focused-inbox` for Replies and Reports. */
+  preview?: string | null;
   /** When it arrived, for the age column; null when the row carries no time. */
   at: number | null;
 }
@@ -86,7 +91,7 @@ export type InboxSplitEntry =
       aliases: readonly string[];
     })
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
-  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` preview. The fold lists
+  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` flag. The fold lists
   // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
   | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
@@ -143,6 +148,8 @@ function itemTitle(item: AttentionItem): string {
       return item.activity ?? "Reported that it is waiting on you";
     case "session_stuck":
       return STUCK_RULE_LABELS[item.stall.kind];
+    case "session_context":
+      return "Its last turn did not fit the model's context window";
     case "parked_finalization":
       return item.error;
     case "launch_failure":
@@ -156,8 +163,33 @@ function itemTitle(item: AttentionItem): string {
 
 function itemAt(item: AttentionItem): number | null {
   if (item.kind === "session_stuck") return item.stall.since ?? null;
+  if (item.kind === "session_context") return item.notice.at;
   if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
   return null;
+}
+
+interface CachedListPreview {
+  text: string;
+  title: string;
+  detail: InboxWrittenDetail;
+  preview: string | null;
+}
+
+// Reuse list-row previews across unrelated Inbox renders while keeping cache lifetimes bound to
+// the underlying Reply/Report objects.
+const listPreviewCache = new WeakMap<object, CachedListPreview>();
+
+function cachedListPreview(
+  owner: object,
+  text: string,
+  detail: InboxWrittenDetail,
+  title: string,
+): string | null {
+  const hit = listPreviewCache.get(owner);
+  if (hit && hit.text === text && hit.title === title && hit.detail === detail) return hit.preview;
+  const preview = inboxListPreview(text, detail, title);
+  listPreviewCache.set(owner, { text, title, detail, preview });
+  return preview;
 }
 
 /**
@@ -168,7 +200,10 @@ export function inboxSplitEntries(
   fold: AttentionFold,
   snoozed: readonly SnoozedQuestion[],
   pinned: ReportItem | null,
+  options?: { focusedInbox?: boolean; writtenDetail?: InboxWrittenDetail },
 ): InboxSplitEntry[] {
+  const focusedInbox = options?.focusedInbox === true;
+  const writtenDetail = options?.writtenDetail ?? DEFAULT_INBOX_WRITTEN_DETAIL;
   const answer: InboxSplitEntry[] = [];
   const elsewhere: InboxSplitEntry[] = [];
   const notices: InboxSplitEntry[] = [];
@@ -194,12 +229,15 @@ export function inboxSplitEntries(
     if (item.kind === "voice_replies") {
       // One entry per Reply, under the Replies heading, ahead of Reports as the fold orders them.
       for (const reply of item.replies) {
+        const title = replyTitle(reply.text);
+        const preview = focusedInbox ? cachedListPreview(reply, reply.text, writtenDetail, title) : undefined;
         read.push({
           type: "item",
           key: "voice-reply:" + reply.id,
           group: "read",
           item: { ...item, replies: [reply] },
-          title: replyTitle(reply.text),
+          title,
+          ...(preview ? { preview } : {}),
           at: reply.filedAt,
           position: null,
           unread: true,
@@ -210,6 +248,7 @@ export function inboxSplitEntries(
     }
     if (item.kind === "agent_reports") {
       for (const report of item.reports) {
+        const preview = focusedInbox ? cachedListPreview(report, report.body, writtenDetail, report.title) : undefined;
         // Keyed by chain, so a report replaced under the operator keeps its place and selection.
         read.push({
           type: "item",
@@ -217,6 +256,7 @@ export function inboxSplitEntries(
           group: "read",
           item: { ...item, reports: [report] },
           title: report.title,
+          ...(preview ? { preview } : {}),
           at: report.createdAt,
           position: null,
           unread: report.readAt === null,
@@ -266,8 +306,9 @@ export function inboxSplitEntries(
     const row = read[chainRow]!;
     if (row.type === "item" && entryReport(row)?.id !== pinned.id) read[chainRow] = { ...row, aliases: [...row.aliases, pinned.id] };
   }
+  const pinnedPreview = pinned && focusedInbox ? cachedListPreview(pinned, pinned.body, writtenDetail, pinned.title) : undefined;
   const top: InboxSplitEntry[] = pinned && chainRow < 0
-    ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, at: pinned.createdAt }]
+    ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, ...(pinnedPreview ? { preview: pinnedPreview } : {}), at: pinned.createdAt }]
     : [];
   return [...top, ...answer, ...elsewhere, ...notices, ...read, ...later];
 }
@@ -367,6 +408,17 @@ export function inboxStepDelta(
   return event.key === "ArrowDown" ? 1 : -1;
 }
 
+/** Snapshot of the split Inbox view so navigating to Inbox settings and returning preserves state. */
+export interface InboxViewBookmark {
+  tab: InboxSplitTab;
+  selected: string | null;
+  detail: boolean;
+  listScrollTop: number;
+  paneScrollTop: number;
+  /** The invoking control to re-focus when returning from Settings > Inbox, if still available. */
+  focusTarget?: "inbox-settings" | "selected-row";
+}
+
 /**
  * How the Inbox was asked to open: App's inbox state.
  *
@@ -382,6 +434,8 @@ export interface InboxOpen {
   sessionTargeted?: boolean;
   /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
   focusEntryKey?: string;
+  /** Restored split-view state when returning from Settings > Inbox. */
+  restoreView?: InboxViewBookmark;
 }
 
 /** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
@@ -401,6 +455,7 @@ const SESSION_ACTION_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "session_dialog",
   "session_blocked",
   "session_stuck",
+  "session_context",
 ]);
 
 /** Whether an entry is a listed row holding an action for `sessionId`. A report or a snoozed row never is. */
@@ -452,7 +507,7 @@ export function initialSplitKey(
 
 /**
  * The question whose heading takes focus when the Inbox opens: the focused session's first
- * question, as the Inbox has always done, only with the `inbox-title-bar` preview off. Under the
+ * question, as the Inbox has always done, only with the `inbox-title-bar` flag off. Under the
  * preview no heading takes focus; `InboxSplitView` focuses the selected row or the pane instead.
  */
 export function initialQuestionFocusId(

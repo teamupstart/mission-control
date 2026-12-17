@@ -1,3 +1,4 @@
+import "../service-bundle-watch.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import {
   heldGapRecoveryApplies,
@@ -37,7 +38,6 @@ import type {
   TranscriptMessage,
   WorkItem,
 } from "@shared/types.ts";
-import { noteAwaitsYou } from "@shared/foreman.ts";
 import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
 import { activePaneDialog, reportBucket, settledIdle } from "@shared/session.ts";
 import {
@@ -161,6 +161,7 @@ import {
   decideShipShepherd,
   intentMismatchGate,
   shipRecoveryBrief,
+  shipRecoveryHumanOwnsSession,
 } from "./ship-shepherd.ts";
 import type {
   ShipRecoveryDeliveryOutcome,
@@ -1529,9 +1530,7 @@ async function resolveShipRecoveryCandidate(
     session,
     queue,
     episodeKey: resolvedSessionIntent(goal)?.episodeKey ?? null,
-    humanOwnsSession:
-      reportBucket(session, sessions) === "needs-you"
-      || Boolean(session.note && noteAwaitsYou(session.note.disposition)),
+    humanOwnsSession: shipRecoveryHumanOwnsSession(session, sessions),
     workflowOwnsSession: activeWorkflowOwnsSession(workflowRuns),
     workflowEvidenceEligible: evidence.registrationEligible,
     hasTaskOwnedOpenPr: followupPrs(session).length > 0,
@@ -1755,8 +1754,7 @@ async function deliverShipRecovery(
     || !fresh.hooksSeen
     || !hasPane(fresh)
     || (paneKeyOf(session) !== null && paneKeyOf(fresh) !== paneKeyOf(session))
-    || reportBucket(fresh, freshSessions) === "needs-you"
-    || Boolean(fresh.note && noteAwaitsYou(fresh.note.disposition))
+    || shipRecoveryHumanOwnsSession(fresh, freshSessions)
     || activeWorkflowOwnsSession(freshRuns)
     || followupPrs(fresh).length > 0
     || fresh.pendingTurns.length > 0

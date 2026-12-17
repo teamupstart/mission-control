@@ -9,7 +9,7 @@ import type { QueueManager } from "../src/server/queue.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
 import { tempDir } from "./temp-root.mjs";
 
-// Stuck rows set aside with Remind me later, under the `inbox-title-bar` preview: where the
+// Stuck rows set aside with Remind me later, under the `inbox-title-bar` flag: where the
 // decision is kept (`attention_snoozes`), the routes that write it, the sweep that brings a row
 // back, and what an evicted session takes with it.
 
@@ -21,7 +21,7 @@ const raw = new DatabaseSync(join(home, "harness.db"));
 raw.exec("PRAGMA user_version = 112;");
 raw.close();
 
-const { openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
+const { closeDb, openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { buildApp } = await import("../src/server/routes.ts");
@@ -32,7 +32,10 @@ const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-reg
 const { reviewSnoozeDelay } = await import("../src/shared/review-snooze.ts");
 const { stallRuleDismissalKey } = await import("../src/shared/inbox/index.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const HOUR = 60 * 60_000;
 const clear = () => {

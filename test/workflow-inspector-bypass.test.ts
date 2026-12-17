@@ -13,7 +13,10 @@ import { tempDir } from "./temp-root.mjs";
 // to prove exactly which failed head and findings were bypassed.
 const home = tempDir("mission-workflow-inspector-bypass-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { DB_PATH } = await import("../src/server/config.ts");
 assert.equal(
@@ -22,13 +25,14 @@ assert.equal(
   "refusing to seed the Inspector bypass fixture outside its disposable home",
 );
 
-const { adoptInspectorPr, openDb } = await import("../src/server/db.ts");
+const { closeDb, adoptInspectorPr, openDb } = await import("../src/server/db.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
 const { priorFindingFingerprintAudit } = await import("../src/server/workflows/finding-audit.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
-const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
+const { goldenWorkflowContext } = await import("./helpers/workflow-telemetry.ts");
 
 const db = openDb();
 setInspectorConfig({ enabled: true, mode: "live", repoAllowlist: ["/repo"] });
@@ -113,8 +117,8 @@ store.createInitialSubmission(
     id: "full-1",
     triggerSource: "manual",
     triggerKey: "manual:b:first",
-    context: {},
-    evidence: {},
+    context: workflowJson(goldenWorkflowContext),
+    evidence: workflowJson(goldenWorkflowContext.evidence),
     now: 2,
   },
 );
@@ -196,7 +200,7 @@ test("same-head retry fails closed and a new head creates an attempt-free audite
   });
 });
 
-test("repeat findings keep waiting on known heads and cannot reuse any reviewed head", async () => {
+test("repeat findings survive a failed readback and cannot reuse any reviewed head", async t => {
   const current = store.getRun("run")!.gateState as unknown as WorkflowInspectorGateState;
   const findingsAgain: WorkflowInspectorGateState = {
     ...current,
@@ -214,9 +218,19 @@ test("repeat findings keep waiting on known heads and cannot reuse any reviewed 
   });
   assert.ok(waiting);
   const manager = new WorkflowManager(new Registry(), store);
+  const writing = { version: 1 as const, source: "shipped" as const, digest: "0".repeat(64), markdown: "Review the change." };
+  t.mock.method(manager.pullRequestWriting, "reviewed", () => ({
+    kind: "reviewed", draft: {
+      repoSlot: "repo-01", repoRoot: "/repo", checkout: "/repo", writing, candidate: { title: "Reviewed PR", body: "Evidence" },
+    },
+  }));
+  t.mock.method(manager.pullRequestWriting, "readback", async () => ({
+    kind: "unavailable", detail: "GitHub readback unavailable.",
+  }));
   await (manager as unknown as {
     evaluateInspectorGate(id: string, observation: null): Promise<void>;
   }).evaluateInspectorGate("run", null);
+  assert.ok(store.listEvents("run").some(event => event.kind === "pull_request_readback_unverified"));
   assert.equal(store.getRun("run")?.status, "waiting_for_new_head");
   assert.equal(store.getRun("run")?.currentPhase, "inspector_findings");
   await manager.stop();

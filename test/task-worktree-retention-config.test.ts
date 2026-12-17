@@ -28,7 +28,10 @@ const {
 } = await import("../src/server/task-worktree-retention.ts");
 const { orphanedWorktreeReclaimMode } = await import("../src/server/worktrees/orphaned-task-checkout.ts");
 const { nativeLeaseAutoReturnMode } = await import("../src/server/worktrees/native-lease-return.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 const DAY = 86400000;
 const START = 1800000000000;
 
@@ -111,6 +114,7 @@ test("the daemon honors a saved retention window and checks report-only at the c
   }, {
     backgroundWorktreeUseBlocker: () => null,
     backgroundWorktreeOccupancyBlocker: async () => null,
+    backgroundPoolSlotWindowBlocker: async () => null,
     backgroundNativeEarlyReturnBlocker: async () => "not a native pool slot",
     backgroundWorktreeActivity: async () => ({ kind: "known", digest: "stable-checkout" }),
     backgroundWorktreeReportOnly: async (_task, path) => { reported.push(path); return null; },

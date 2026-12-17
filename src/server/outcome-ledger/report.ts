@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { RetroReportResult } from "@shared/outcome-ledger.ts";
-import { isHumanResolvedReview } from "@shared/review-item.ts";
+import { isHomeApprovedReview, isHumanResolvedReview } from "@shared/review-item.ts";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
 import { isTourDemoTask } from "../achievements/exclusions.ts";
@@ -179,7 +179,7 @@ function checkReview(claims: RetroReportClaims): string | null {
   const review = loadReview(id);
   if (!review || review.sessionId !== claims.sessionId) return `review ${id} is not a review this session filed`;
   if (review.kind !== "plan-decisions") return `review ${id} is not a request_plan_decisions form`;
-  if (!isHumanResolvedReview(review)) {
+  if (!isHumanResolvedReview(review) && !isHomeApprovedReview(review)) {
     return review.status === "pending" || review.status === "snoozed"
       ? `review ${id} has not been answered yet`
       : `review ${id} was not answered by a human`;

@@ -19,6 +19,8 @@
 
 import { spawnSync } from "node:child_process";
 import {
+  accessSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -29,6 +31,7 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
+  statfsSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -180,11 +183,13 @@ function redirect(root, systemTmp) {
  * workers inherit it). A process that is already the child of a root owner gets a nested
  * root inside its parent's, which the parent's exit removes as well.
  */
-export function installTempRoot({ kind }) {
+export function installTempRoot({ kind, parent: chosenParent }) {
   const existing = globalThis[ROOT_GLOBAL];
   if (typeof existing === "string") return existing;
-  const parent = resolve(tmpdir());
-  const systemTmp = process.env[SYSTEM_TMP_ENV] ?? parent;
+  // `parent` moves only the root, never the system temp dir: host-wide leases and caches meant
+  // to outlive a run stay where every other run looks for them. See `memoryTempParent`.
+  const systemTmp = process.env[SYSTEM_TMP_ENV] ?? resolve(tmpdir());
+  const parent = chosenParent ?? resolve(tmpdir());
   const root = mkdtempSync(join(parent, ROOT_PREFIX));
   writeMarker(root, kind);
   linkSharedCaches(root);
@@ -234,6 +239,91 @@ export function tempDirAsync(prefix) {
  */
 export function systemTempDir() {
   return process.env[SYSTEM_TMP_ENV] ?? tmpdir();
+}
+
+// ---- memory-backed root -------------------------------------------------------
+
+/** Linux's shared-memory mount, a tmpfs on systemd hosts and on GitHub's hosted runners. */
+export const MEMORY_TEMP_DIR = "/dev/shm";
+
+/** The `statfs` filesystem type of a tmpfs (`TMPFS_MAGIC` in linux/magic.h). */
+const TMPFS_MAGIC = 0x01021994;
+
+/**
+ * Free space the memory mount must have before a root goes there. A full e2e shard peaks well
+ * under a quarter of this; the margin is for the browser's own use of the same mount.
+ */
+export const MEMORY_TEMP_MIN_FREE_BYTES = 2 * 1024 ** 3;
+
+/**
+ * Where a test run's root belongs when its fixtures must not wait on the disk: the memory
+ * mount, or `null` for the ordinary temp dir.
+ *
+ * Every e2e test boots a daemon in a fresh home: a SQLite database whose schema commits sync
+ * the write-ahead log, fixture repositories `git` commits and pushes with syncs of its own, and
+ * a browser profile. None of it outlives the test, so none of it needs the disk. On a CI runner
+ * whose disk writes slowed to a crawl, those syncs alone kept fresh daemons from answering
+ * `/api/health` within the boot budget: the same runner spent 90 seconds unpacking Node's
+ * headers that a healthy one unpacks in one. A tmpfs takes the disk out of that path, so a test
+ * waits only on the work it states. See docs/test-temp-dirs.md.
+ *
+ * Linux only, and only for the machine default: an operator who set `TMPDIR` chose where test
+ * files go, and macOS has no memory mount (its syncs reach the drive cache, not the platter).
+ * A mount that is not a tmpfs, not writable, short of `minFreeBytes`, or mounted `noexec` is
+ * passed over too. The last matters as much as the rest: every fixture home holds the fake
+ * agent binaries the daemon executes, and a container's `/dev/shm` is `noexec` by default,
+ * where systemd's, on a runner or a workstation, is not.
+ */
+export function memoryTempParent({
+  platform = process.platform,
+  env = process.env,
+  dir = MEMORY_TEMP_DIR,
+  statfs = statfsSync,
+  access = accessSync,
+  mounts = () => readFileSync("/proc/self/mounts", "utf8"),
+  minFreeBytes = MEMORY_TEMP_MIN_FREE_BYTES,
+} = {}) {
+  if (platform !== "linux" || env.TMPDIR) return null;
+  try {
+    const stats = statfs(dir);
+    if (stats.type !== TMPFS_MAGIC) return null;
+    if (stats.bavail * stats.bsize < minFreeBytes) return null;
+    access(dir, constants.W_OK | constants.X_OK);
+    const options = mountOptions(mounts(), dir);
+    if (options === null || options.includes("noexec")) return null;
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sweep dead roots off the memory mount, on Linux, whether or not it is usable right now. Run it
+ * before `memoryTempParent`: roots a killed run left there count against the mount's free space,
+ * and sweeping only a mount that already qualified would let them keep it below
+ * `MEMORY_TEMP_MIN_FREE_BYTES` for good, sending every later run back to the disk. Removes only
+ * what `sweepTempRoots` removes anywhere: dead owners' roots on this host, for this user.
+ * `null` off Linux, where nothing places a root there.
+ */
+export function sweepMemoryTempRoots({ platform = process.platform, dir = MEMORY_TEMP_DIR, ...options } = {}) {
+  return platform === "linux" ? sweepTempRoots({ ...options, tmp: dir }) : null;
+}
+
+/**
+ * The options of the mount `dir` sits on, from a `/proc/self/mounts` listing: the entry with
+ * the longest mount point that contains it, which is the one the kernel resolves it through.
+ * `null` when no entry contains it. Mount points with spaces are written `\040` there.
+ */
+function mountOptions(listing, dir) {
+  let best = null;
+  for (const line of listing.split("\n")) {
+    const fields = line.split(" ");
+    if (fields.length < 4) continue;
+    const point = fields[1].replace(/\\040/g, " ");
+    const contains = point === "/" || dir === point || dir.startsWith(`${point}/`);
+    if (contains && (best === null || point.length >= best.point.length)) best = { point, options: fields[3].split(",") };
+  }
+  return best?.options ?? null;
 }
 
 // ---- process table -----------------------------------------------------------

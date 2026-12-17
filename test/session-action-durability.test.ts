@@ -29,7 +29,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-session-action-durability-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { WorkflowStore, WorkflowRowError, clearWorkflowTables, parseWorkflowSubmissionRow,
   parseWorkflowNodeAttemptRow, parseWorkflowDeliveryRow } =
   await import("../src/server/workflows/store.ts");
@@ -41,7 +41,10 @@ const { workflowPullRequestCiContract } = await import("../src/server/workflows/
 
 const db = openDb();
 const store = new WorkflowStore(db, [], [], []);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 // ---- append-only tuples ------------------------------------------------------------------
@@ -67,6 +70,8 @@ test("every durable tuple this phase touches is APPENDED, never reordered", () =
     "parked_repair_reminder",
     "evidence_readiness",
     "evidence_capture_repair",
+    "pull_request_draft_preflight",
+    "pull_request_draft_capture_repair",
   ]);
   assert.deepEqual([...WORKFLOW_RUN_STATUSES], [
     "capturing", "running", "waiting_for_session", "waiting_for_pr", "waiting_for_inspector",
@@ -345,7 +350,7 @@ test("action deliveries retain their complete packet budget without enlarging ot
 // ---- the continuation transaction ----------------------------------------------------------
 
 /** A run with one submission, one waiting action attempt, and its delivered packet. */
-function seedWaitingAction(now = 100): {
+function seedWaitingAction(now = 100, pullRequest = false): {
   runId: string;
   submissionId: string;
   attemptId: string;
@@ -385,10 +390,10 @@ function seedWaitingAction(now = 100): {
       description: "",
       promptMarkdown: "# Tidy\n",
       requiredSkillId: null,
-      completion: { kind: "session_turn" },
+      completion: { kind: pullRequest ? "pull_request" : "session_turn" },
     },
     sessionActionState: {
-      wait: "preparing",
+      wait: pullRequest ? "awaiting_pull_request" : "preparing",
       deliveryId: null,
       anchor: null,
       pickedUpAt: null,
@@ -402,6 +407,32 @@ function seedWaitingAction(now = 100): {
   });
   return { runId, submissionId, attemptId: attempt.id };
 }
+
+test("PR recheck scopes a missing or explicit attempt ID to the current submission", () => {
+  const { runId, submissionId, attemptId } = seedWaitingAction(100, true);
+  const earlier = store.getAttempt(attemptId)!;
+  store.setRunState(runId, "waiting_for_action", "session_action", {}, 200);
+  db.prepare(
+    `INSERT INTO workflow_submissions (id, run_id, round, segment, mode, trigger_source,
+       trigger_key, evidence_fingerprint, context_json, evidence_json, status, created_at, updated_at)
+     VALUES ('s2', ?, 2, 0, 'full_workflow', 'manual', 'manual:r1:2', 'f2', '{}', '{}', 'running', 200, 200)`,
+  ).run(runId);
+  store.insertAttempt({
+    id: "a2", submissionId: "s2", nodeId: earlier.nodeId, attempt: 1, state: "waiting", persona: null,
+    sessionAction: earlier.sessionAction!, sessionActionState: store.sessionActionState(earlier)!,
+    inputFingerprint: "f2:act", now: 200,
+  });
+  assert.equal(store.getAttempt(attemptId)?.submissionId, submissionId);
+  assert.deepEqual(store.listWaitingActionAttempts(runId).map(attempt => attempt.id), [attemptId, "a2"]);
+  const run = store.getRun(runId)!;
+  const latest = store.latestSubmissionIdentity(runId)!;
+  assert.equal(latest.id, "s2");
+  assert.deepEqual(store.sessionActionPullRequestRecheck(run, { submissionId: latest.id }),
+    { kind: "available", attemptId: "a2" });
+  assert.deepEqual(store.sessionActionPullRequestRecheck(run, { submissionId: latest.id, attemptId: "a2" }),
+    { kind: "available", attemptId: "a2" });
+  assert.equal(store.sessionActionPullRequestRecheck(run, { submissionId: latest.id, attemptId }), null);
+});
 
 test("a reservation happens exactly once, however many times it is retried", () => {
   const { runId, submissionId, attemptId } = seedWaitingAction();

@@ -1,9 +1,11 @@
 import { useReportAuthorIdentity } from "../lib/sessionReports.ts";
 import { useState } from "react";
 import { reportEntryStatus, reportToRead, type ReportItem } from "@shared/reports.ts";
+import { hasInlineExternalLink, plainLinkText, safeExternalHref } from "@shared/inbox-links.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { PlanView } from "./PlanView.tsx";
+import { InlineLinks } from "./InlineLinks.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -41,11 +43,13 @@ export function ReportEntryCard({
   const waiting = reportToRead(report);
   const bodyId = `report-entry-body-${report.id}`;
   const status = reportEntryStatus(report);
+  const reportHref = safeExternalHref(report.url);
+  const displayTitle = plainLinkText(report.title);
   return (
     <div
       className={`report-entry${waiting ? " is-waiting" : ""}`}
       role="note"
-      aria-label={`Report: ${report.title}`}
+      aria-label={`Report: ${displayTitle}`}
       data-report-id={report.id}
     >
       <div className="review-answer-head">
@@ -53,7 +57,7 @@ export function ReportEntryCard({
         <InboxActionButton
           action="toggle"
           name={name}
-          label={report.title}
+          label={displayTitle}
           className="agent-report-toggle"
           tooltip={open ? "Hide this report" : "Show this report. Opening it does not mark it read"}
           ariaExpanded={open}
@@ -64,11 +68,16 @@ export function ReportEntryCard({
       </div>
       {open && (
         <div className="agent-report-body" id={bodyId}>
+          {hasInlineExternalLink(report.title) && (
+            <p className="agent-report-title-links">
+              <InlineLinks text={report.title} />
+            </p>
+          )}
           <PlanView markdown={report.body} />
-          {report.url && (
+          {reportHref && (
             <p className="agent-report-link">
               <Tooltip label="Open the link the agent attached, in your browser">
-                <a href={report.url} target="_blank" rel="noreferrer noopener">{report.url}</a>
+                <a href={reportHref} target="_blank" rel="noreferrer noopener">{reportHref}</a>
               </Tooltip>
             </p>
           )}

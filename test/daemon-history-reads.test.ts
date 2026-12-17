@@ -151,14 +151,22 @@ test("sweep selects each recovery phase, skips malformed gates and clears an ina
       VALUES (?, 'binding','version',?,?,5,'manual',?,1,?,?)`);
     const gate = { preparationRecovery: { kind: "capture", submissionId: "s", attempts: 1, limit: 2, state: "pending", retryAt: null } };
     const mapping = { preparationRecovery: { ...gate.preparationRecovery, kind: "mapping" } };
+    const prDraft = { preparationRecovery: { ...gate.preparationRecovery, kind: "pr_draft" } };
     const eligible = [
       ["waiting_for_session", "persona_feedback"], ["waiting_for_evidence_readiness", "waiting"],
       ["capturing", "capturing"], ["running", "activating"], ["blocked", "preflight_refinement_exhausted"],
       ["blocked", "capture_interrupted"], ["blocked", "image_evidence_capture"], ["blocked", "evidence_reconciliation_error"],
+      ["blocked", "pull_request_draft_capture"],
     ];
     const ids = eligible.map(([status, phase]) => {
       const id = status + "-" + phase;
-      const payload = phase === "image_evidence_capture" ? gate : phase === "evidence_reconciliation_error" ? mapping : null;
+      const payload = phase === "image_evidence_capture"
+        ? gate
+        : phase === "evidence_reconciliation_error"
+          ? mapping
+          : phase === "pull_request_draft_capture"
+            ? prDraft
+            : null;
       add.run(id, status!, phase!, id, 1, payload && JSON.stringify(payload));
       return id;
     });
@@ -173,6 +181,7 @@ test("sweep selects each recovery phase, skips malformed gates and clears an ina
     assert.deepEqual(selected.map(run => run.id).sort(), [...ids, "inactive", "mismatched"].sort());
     assert.deepEqual(selected.find(run => run.currentPhase === "image_evidence_capture")?.gateState, gate);
     assert.deepEqual(selected.find(run => run.id === "blocked-evidence_reconciliation_error")?.gateState, mapping);
+    assert.deepEqual(selected.find(run => run.id === "blocked-pull_request_draft_capture")?.gateState, prDraft);
     const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
     const { Registry } = await import("../src/server/registry.ts");
     const manager = new WorkflowManager(new Registry(), store);
@@ -184,7 +193,7 @@ test("sweep selects each recovery phase, skips malformed gates and clears an ina
       "resumeParkedRun", async () => {});
     await manager.sweepResumptions();
     assert.deepEqual(recover.mock.calls.map(call => call.arguments[0]).sort(),
-      ["blocked-evidence_reconciliation_error", "blocked-image_evidence_capture"]);
+      ["blocked-evidence_reconciliation_error", "blocked-image_evidence_capture", "blocked-pull_request_draft_capture"]);
     assert.deepEqual(readiness.mock.calls.map(call => call.arguments[0]).sort(), [
       "blocked-capture_interrupted", "blocked-preflight_refinement_exhausted", "capturing-capturing",
       "running-activating", "waiting_for_evidence_readiness-waiting",
@@ -428,12 +437,16 @@ test("publication retries yield between batches and defer repeated failures to t
   assert.equal(summary.mock.callCount(), 0);
 });
 
-for (const [version, legacyIndex] of [[78, "idx_workflow_runs_resumption"], [79, "idx_workflow_runs_resumption_v79"]] as const) {
+for (const [version, legacyIndex] of [
+  [78, "idx_workflow_runs_resumption"],
+  [79, "idx_workflow_runs_resumption_v79"],
+  [80, "idx_workflow_runs_resumption_v80"],
+] as const) {
   test(`schema upgrade replaces the v${version} resumption index and retains newly eligible rows`, t => {
     const db = new DatabaseSync(":memory:");
     t.after(() => db.close());
     upgradeDatabaseToCurrentSchema(db);
-    db.exec(`DROP INDEX idx_workflow_runs_resumption_v80;
+    db.exec(`DROP INDEX idx_workflow_runs_resumption_v81;
       CREATE INDEX ${legacyIndex} ON workflow_runs(updated_at DESC) WHERE status='waiting_for_session';
       PRAGMA user_version = ${version};
       INSERT INTO workflow_runs(id,binding_id,workflow_version_id,status,current_phase,max_repair_rounds,

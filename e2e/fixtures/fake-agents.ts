@@ -110,6 +110,7 @@ export function writeCodexCatalogMode(home: string, mode: FakeCodexCatalogMode):
  */
 export interface FakePullRequest {
   headRefName?: string;
+  headRepository?: string;
   /** The branch it targets. Defaults to `main`, the fixture repository's default branch. */
   baseRefName?: string;
   /**
@@ -125,6 +126,8 @@ export interface FakePullRequest {
   issueComments?: { nodes: unknown[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
   reviewError?: boolean;
   diff?: string;
+  /** Expose this PR to open-only branch lookup while the poller's all-state lookup sees none. */
+  openListOnly?: boolean;
   /** Absolute path of the worktree whose `gh pr list` should report this pull request. */
   cwd: string;
   url: string;
@@ -134,6 +137,7 @@ export interface FakePullRequest {
   createdAt: string;
   mergedAt: string | null;
   headRefOid: string;
+  headTreeOid?: string;
   /**
    * The head commit's checks, in the shape `gh pr list --json statusCheckRollup` prints: one
    * entry per check RUN, so a check that ran twice on one commit appears twice. Omitted means
@@ -306,8 +310,9 @@ export function writeGhProductScript(home: string, script: FakeGhProductScript):
  * unknown split is that it is read off what the process did.
  */
 export interface FakeGhWritebackScript {
-  comment?: "ok" | "refused";
-  close?: "ok" | "refused";
+  comment?: "ok" | "refused" | "no-answer";
+  close?: "ok" | "refused" | "already-closed" | "no-answer";
+  error?: string;
 }
 
 /** Where a spec scripts `FAKE_GH`'s write-back behavior for one daemon. */
@@ -743,8 +748,15 @@ if (argv[0] === "--version") {
   // The two write-back verbs. Recorded above like everything else, so a spec reads the body
   // and the close reason off the argv - and nothing is published either way.
   const verb = argv[1] === "comment" ? "comment" : "close";
-  if (writebackScript()[verb] === "refused") {
-    process.stderr.write("could not " + verb + " issue: HTTP 403 (fake)\\n");
+  const script = writebackScript();
+  const mode = script[verb];
+  if (mode === "no-answer") {
+    process.kill(process.pid, "SIGKILL");
+  } else if (mode === "already-closed" && verb === "close") {
+    process.stderr.write("issue is already closed\\n");
+    process.exit(1);
+  } else if (mode === "refused") {
+    process.stderr.write((script.error || ("could not " + verb + " issue: HTTP 403 (fake)")) + "\\n");
     process.exit(1);
   }
 } else if (command.startsWith("issue create") && command.includes("${PRODUCT_ISSUE_STATUS_LABEL}")) {
@@ -799,12 +811,14 @@ if (argv[0] === "--version") {
   if (pr?.reviewError) process.stdout.write(JSON.stringify({ errors: [{ message: "scripted provider unavailable" }] }));
   else process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: pr ? {
     state: pr.state, headRefOid: pr.headRefOid, headRefName: pr.headRefName ?? "fix",
+    headRepository: pr.headRepository ? { nameWithOwner: pr.headRepository } : null,
     baseRefName: pr.baseRefName ?? "main", baseRefOid: pr.baseRefOid ?? "ba5e".repeat(10),
     mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null, mergedAt: pr.mergedAt ?? null,
     repository: { defaultBranchRef: { name: pr.defaultBranch ?? "main" } },
-    ...(pr.checkRollupState ? { reviewDecision: null, commits: { nodes: [{ commit: {
-      oid: pr.headRefOid, statusCheckRollup: { state: pr.checkRollupState,
-        contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checkContexts } },
+    ...(pr.checkRollupState || pr.headTreeOid ? { reviewDecision: null, commits: { nodes: [{ commit: {
+      oid: pr.headRefOid, tree: pr.headTreeOid ? { oid: pr.headTreeOid } : undefined,
+      statusCheckRollup: pr.checkRollupState ? { state: pr.checkRollupState,
+        contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checkContexts } } : null,
     } }] } } : {}),
     isDraft: false, title: "CodeRabbit fixture PR", body: "", createdAt: pr.createdAt,
     ...(pr.mergeGate ? { mergeable: pr.mergeGate.mergeable ?? "MERGEABLE", reviewDecision: null,
@@ -912,7 +926,8 @@ if (argv[0] === "--version") {
   const found = scriptedPrs().find((pr) => pr.url === url);
   if (found) process.stdout.write(JSON.stringify({ state: found.state, mergedAt: found.mergedAt ?? null }) + "\\n");
 } else if (command.startsWith("pr list")) {
-  const here = scriptedPrs().filter((pr) => pr.cwd === process.cwd());
+  const openOnly = argv[argv.indexOf("--state") + 1] === "open";
+  const here = scriptedPrs().filter((pr) => pr.cwd === process.cwd() && (!pr.openListOnly || openOnly));
   process.stdout.write(JSON.stringify(here) + "\\n");
 } else if (command.startsWith("issue list") || command.startsWith("issue view")) {
   let refusal = "";
@@ -1016,7 +1031,13 @@ if (argv[0] === "--version") {
   } else {
     process.stdout.write(JSON.stringify({
       key: argv[3], self: state.self || "https://jira-prod-us-0-0.prod.atl-paas.net/rest/api/3/issue/1",
-      fields: { status: { name: state.status || "In Review" } }, transitions: state.transitions ?? null,
+      fields: {
+        status: {
+          name: state.status || "In Review",
+          ...(state.statusCategory ? { statusCategory: { key: state.statusCategory } } : {}),
+        },
+      },
+      transitions: state.transitions ?? null,
     }) + "\\n");
   }
 } else if (command === "jira workitem comment" || command === "jira workitem transition") {

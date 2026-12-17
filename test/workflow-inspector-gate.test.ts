@@ -32,6 +32,7 @@ const home = tempDir("mission-workflow-inspector-gate-");
 process.env.MISSION_HOME = home;
 after(async () => {
   await settleRepositoryArtifacts();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -101,6 +102,7 @@ chmodSync(fakeGh, 0o755);
 process.env.MISSION_GH_BIN = fakeGh;
 
 const {
+  closeDb,
   adoptInspectorPr,
   getInspectorPr,
   markWorkEpisodeMerged,
@@ -484,9 +486,10 @@ async function seed(over: SeedOptions = {}) {
   });
   if (over.startBeforeGate) manager.start();
   over.beforeGate?.(registry, ids.session, now);
-  const claimed = !over.skipGateEntry && (manager as unknown as {
-    enterInspectorGate(id: string, at: number): boolean;
-  }).enterInspectorGate(ids.submission, now);
+  const claim = !over.skipGateEntry && (manager as unknown as {
+    enterInspectorGate(id: string, at: number, isCurrent: () => boolean): boolean | Promise<boolean>;
+  }).enterInspectorGate(ids.submission, now, () => true);
+  const claimed = typeof claim === "boolean" ? claim : await claim;
   if (!over.startBeforeGate) manager.start();
   return { ids, head, key, url, manager, registry, store, claimed, now, injected, snapshotPath };
 }

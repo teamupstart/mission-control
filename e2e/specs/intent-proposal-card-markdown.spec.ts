@@ -1,11 +1,13 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
+import { GOAL_OPERATOR_HANDOFF_ONLY, resolvedSessionIntent } from "../../src/shared/goal.ts";
+import type { ReviewItem, SessionGoal } from "../../src/shared/types.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { api, dispatch, intentRead, openIntentCards, setFlag, settled } from "../fixtures/intent.ts";
+import { api, dispatch, intentRead, openIntentCards, sendReplace, setFlag, settled } from "../fixtures/intent.ts";
 
 // The intent card's free text, as the operator reads it in the title-bar Inbox
 // (docs/plans/editable-intent). Two things went wrong on a real card:
@@ -71,12 +73,11 @@ function goalRow(daemon: DaemonHandle, noteKey: string): { prompt: string | null
   return row ?? { prompt: null, revision: 0 };
 }
 
-async function capture(page: Page, target: Locator, name: string): Promise<void> {
+async function capture(page: Page, target: Locator, name: string, { keepHover = false } = {}): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   const dir = artifactsDir("intent-proposal-card-markdown");
   mkdirSync(dir, { recursive: true });
-  // Off every control, so no hover tooltip sits in the shot.
-  await page.mouse.move(0, 0);
+  if (!keepHover) await page.mouse.move(0, 0);
   await target.screenshot({ path: `${dir}${name}.png` });
 }
 
@@ -118,9 +119,336 @@ async function expectRenderedMessage(page: Page, card: Locator): Promise<Locator
   return message;
 }
 
-test("a subagent hand-back files no intent card, and the operator's card renders its Markdown in the Inbox", async ({ dashboard, daemon }) => {
+async function startInboxSession(dashboard: Page, daemon: DaemonHandle, current: string) {
+  await setFlag(dashboard, daemon, "inbox-title-bar", true);
+  const id = await dispatch(dashboard, daemon, current);
+  await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+  return id;
+}
+
+async function openCollapsedProposal(dashboard: Page, daemon: DaemonHandle, id: string, proposed: string) {
+  await expect.poll(async () => (await intentRead(daemon, id)).proposal?.proposed).toBe(proposed);
+  await dashboard.locator("body").click({ position: { x: 5, y: 300 } });
+  await dashboard.keyboard.press("i");
+  const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
+  const card = inbox.getByRole("region", { name: "Selected item" });
+  await card.getByRole("heading", { name: /intent/i }).click();
+  await expect(card.getByText("Advanced", { exact: true })).toBeVisible();
+  await expect(card.locator("details").filter({ hasText: "Advanced" })).toHaveJSProperty("open", false);
+  await expect(card.getByLabel("Proposed intent")).toBeHidden();
+  return { card, inbox };
+}
+
+test("both decisions stay enabled while summarizing and Keep settles the collapsed card", async ({ dashboard, daemon }) => {
+  const current = "Ship the parser";
+  const proposed = "E2E_HOLD_INTENT_SUMMARY Write the parser guide";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  await expect.poll(() => existsSync(join(daemon.recordDir, "intent-summary-started"))).toBe(true);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const loading = card.getByText("Summarizing the change…");
+  await expect(loading).toBeVisible();
+  const keep = card.getByRole("button", { name: "Keep current intent" });
+  await expect(keep).toBeEnabled();
+  await expect(card.getByRole("button", { name: "Approve change" })).toBeEnabled();
+  await capture(dashboard, inbox, "pending");
+  await keep.click();
+  await expect(loading).toBeHidden();
+  await expect.poll(async () => openIntentCards(daemon, id)).toBe(0);
+  expect((await intentRead(daemon, id)).goal.objective).toBe(current);
+});
+
+async function fileForemanProposal(dashboard: Page, daemon: DaemonHandle, current: string, proposed: string, gap: string) {
+  const id = await startInboxSession(dashboard, daemon, current);
+  const url = `/api/sessions/${encodeURIComponent(id)}`;
+  const goal = await api<SessionGoal>(daemon, url + "/goal");
+  expect(goal.objective).toBe(current);
+  const filed = await dashboard.request.post(daemon.baseURL + url + "/intent/mismatch", {
+    headers: { "x-mission-operation-actor": "foreman" },
+    data: {
+      expectedIntent: resolvedSessionIntent(goal), trigger: "stale", proposedIntent: proposed,
+      reason: "The deliverable changed.", gaps: [gap],
+    },
+  });
+  expect(filed.status(), await filed.text()).toBe(201);
+  return id;
+}
+
+test("a stale pending proposal stops showing progress and discards the late summary in the Inbox", async ({ dashboard, daemon }) => {
+  // A classifier proposal would be re-filed for its unresolved prompt as soon as it went stale.
+  const current = "Email the sales digest every Friday";
+  const proposed = "E2E_HOLD_INTENT_SUMMARY Email the sales digest every weekday";
+  const id = await fileForemanProposal(dashboard, daemon, current, proposed, "The schedule changed.");
+  await expect.poll(() => existsSync(join(daemon.recordDir, "intent-summary-started"))).toBe(true);
+  const { card } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const loading = card.getByText("Summarizing the change…");
+  await expect(loading).toBeVisible();
+  // A normal edit settles the card. Seed an older proposal version to leave it pending
+  // while the daemon rechecks applicability against the live session on model return.
+  const reviewId = (await intentRead(daemon, id)).proposal!.reviewId;
+  const changed = withDaemonDb(daemon, db => db.prepare(
+    "UPDATE intent_proposals SET objective_version = objective_version - 1 WHERE review_id = ?",
+  ).run(reviewId));
+  expect(changed.changes).toBe(1);
+  writeFileSync(join(daemon.recordDir, "intent-summary-release"), "release");
+  const notice = card.getByText("This proposal is out of date. Check the session’s current intent.");
+  await expect(notice).toBeVisible();
+  await expect(loading).toBeHidden();
+  await expect(card.getByRole("group", { name: "AI summary" })).toBeHidden();
+  const pending = (await api<ReviewItem[]>(daemon, "/api/reviews")).find(review => review.id === reviewId);
+  expect(pending?.status).toBe("pending");
+  expect(pending?.intentProposal?.summaryState).toBe("stale");
+  expect(pending?.intentProposal?.summary).toBeUndefined();
+  await capture(dashboard, card, "out-of-date-proposal");
+  await expect(notice).toBeVisible();
+  await expect(loading).toBeHidden();
+});
+
+test("the collapsed inbox warns when Foreman's proposal would lift the operator-only hold", async ({ dashboard, daemon }) => {
+  const current = "Ship the parser\n" + GOAL_OPERATOR_HANDOFF_ONLY;
+  const proposed = "Ship the lexer";
+  // The classifier preserves a hold on replacements. Foreman can propose a draft without it.
+  const id = await fileForemanProposal(dashboard, daemon, current, proposed, "The lexer is missing.");
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const warning = card.getByRole("status").filter({ hasText: GOAL_OPERATOR_HANDOFF_ONLY });
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText("Approving it lifts the hold");
+  await capture(dashboard, inbox, "handoff-warning");
+});
+
+test("unchanged wording explains how to edit the proposal with Advanced closed", async ({ dashboard, daemon }) => {
+  const current = "Ship the parser";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, current);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, current);
+  await expect(card.getByText("No wording has changed. Open Advanced to edit the proposed intent.")).toBeVisible();
+  await capture(dashboard, inbox, "unchanged");
+});
+
+test("the AI summary emphasizes bold text and shows Markdown links, images and HTML as literal text", async ({ dashboard, daemon }) => {
+  const id = await startInboxSession(dashboard, daemon, "Publish the release guide");
+  const proposed = "Publish the release guide with diagrams";
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const summary = card.getByRole("group", { name: "AI summary" });
+  const sentence = summary.getByRole("paragraph");
+  await expect(sentence).toBeVisible();
+  await expect(sentence.locator("strong")).toHaveText("diagrams");
+  await expect(sentence).toHaveText("Add diagrams to [the guide](/guide) with ![overview](/overview.png) and <em>captions</em>.");
+  await expect(summary.locator("a, img, em")).toHaveCount(0);
+  await capture(dashboard, inbox, "literal-summary");
+});
+
+test("the AI summary requests English and renders an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Searching in backlog does not filter hibernated tasks";
+  const proposed = "Searching in backlog must include hibernated tasks in the board column and rail panel.";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Backlog search must include hibernated tasks in the board column and rail panel.");
+  await capture(dashboard, inbox, "english-summary");
+});
+
+test("an initial non-Latin AI summary reply retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Searching in backlog does not filter hibernated tasks";
+  const proposed = "E2E_RETRY_RUSSIAN_SUMMARY Backlog search includes hibernated tasks in the board column and rail panel";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Backlog search must include hibernated tasks in the board column and rail panel.");
+  await capture(dashboard, inbox, "english-summary-after-russian-retry");
+});
+
+test("an initial accented French AI summary reply retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Searching in backlog does not filter hibernated tasks";
+  const proposed = "E2E_RETRY_FRENCH_SUMMARY Backlog search includes hibernated tasks in board column";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Backlog search must include hibernated tasks in the board column.");
+  await capture(dashboard, inbox, "english-summary-after-french-retry");
+});
+
+test("a persistently non-English AI summary reply falls back to a deterministic English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Search active backlog tasks";
+  const proposed = "Search active backlog tasks and include hibernated tasks";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Update the session intent with the proposed wording.");
+  await capture(dashboard, inbox, "english-summary-deterministic-fallback");
+});
+
+test("a shared-vocabulary French reply on English intents retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Block direct imports.";
+  const proposed = "Allow direct imports.";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Allow direct imports instead of blocking them.");
+  await capture(dashboard, inbox, "english-summary-after-shared-vocab-french");
+});
+
+test("a French reply with a shared pronoun and colon retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Keep daily alerts active.";
+  const proposed = "Keep daily alerts active with voting.";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Keep daily alerts active with voting.");
+  await capture(dashboard, inbox, "english-summary-after-french-colon-pronoun");
+});
+
+test("delimited and conjunction-joined French clauses after an English lead-in retry into English summaries in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Keep daily alerts active for individual actions.";
+  const variants = [
+    {
+      proposed: "Keep daily alerts active and allow collective action.",
+      expected: "Keep daily alerts active and allow collective action.",
+      screenshot: "english-summary-after-parenthesized-french",
+    },
+    {
+      proposed: "Keep daily alerts active and permit collective action.",
+      expected: "Keep daily alerts active and permit collective action.",
+      screenshot: "english-summary-after-bracketed-french",
+    },
+    {
+      proposed: "Keep daily alerts active and enable collective action.",
+      expected: "Keep daily alerts active and enable collective action.",
+      screenshot: "english-summary-after-conjunction-french",
+    },
+    {
+      proposed: "Keep daily alerts active and notify customer support.",
+      expected: "Keep daily alerts active and notify customer support.",
+      screenshot: "english-summary-after-short-conjunction-french",
+    },
+    {
+      proposed: "Keep the daily alerts and add ongoing training.",
+      expected: "Keep the daily alerts and add ongoing training.",
+      screenshot: "english-summary-after-determiner-french",
+    },
+  ] as const;
+  const id = await startInboxSession(dashboard, daemon, current);
+
+  for (let i = 0; i < variants.length; i++) {
+    const { proposed, expected, screenshot } = variants[i]!;
+    await sendReplace(dashboard, daemon, id, proposed);
+    const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+    const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+    await expect(sentence).toHaveText(expected);
+    await capture(dashboard, inbox, screenshot);
+    if (i < variants.length - 1) {
+      await card.getByRole("button", { name: "Keep current intent" }).click();
+      await expect.poll(async () => openIntentCards(daemon, id)).toBe(0);
+      await dashboard.keyboard.press("Escape");
+      await expect(inbox).toBeHidden();
+    }
+  }
+});
+
+async function openDigestProposal(dashboard: Page, daemon: DaemonHandle) {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Email the sales digest to team leads every Friday at 9 am Eastern. Attach a CSV. Skip company holidays.";
+  const proposed = "Email the sales digest to team leads every weekday at 9 am Eastern. Link to the dashboard. Skip company holidays.";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  await expect(card.getByText(current)).toBeHidden();
+  const summary = card.getByRole("group", { name: "AI summary" });
+  await expect(summary.locator("strong")).toHaveText(["every weekday", "link to the dashboard"]);
+  await expect(summary).toContainText("instead of attaching a CSV");
+  return { id, card, inbox, current, proposed };
+}
+
+test("the Inbox summarizes both changes and approves the complete proposal without opening Advanced", async ({ dashboard, daemon }) => {
+  const { id, card, inbox, proposed } = await openDigestProposal(dashboard, daemon);
+  await expect(card.getByRole("button", { name: "Keep current intent" })).toBeInViewport();
+  const approve = card.getByRole("button", { name: "Approve change" });
+  await expect(approve).toBeInViewport();
+  await capture(dashboard, inbox, "summary");
+  await approve.click();
+  await expect.poll(async () => (await intentRead(daemon, id)).goal.objective).toBe(proposed);
+  expect(await openIntentCards(daemon, id)).toBe(0);
+});
+
+test("choosing a joined wording hides the original summary and approves the selected wording", async ({ dashboard, daemon }) => {
+  const { id, inbox, proposed } = await openDigestProposal(dashboard, daemon);
+  await dashboard.keyboard.press("Escape");
+  await expect(inbox).toBeHidden();
+
+  // The fake session calls the real MCP tool. Its trigger is steering so it cannot file
+  // a second classifier proposal after the operator answers the first.
+  const alternative = "Send a monthly sales digest with a PDF attachment to regional managers.";
+  const call = {
+    name: "propose_intent_change",
+    arguments: { proposedIntent: alternative, reason: "Regional managers need a printable monthly report." },
+  };
+  const reply = dashboard.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
+  await reply.fill(`E2E_STEER_KEEP E2E_COPILOT_CALL ${JSON.stringify(call)}`);
+  await reply.press("Enter");
+  await settled(daemon, id);
+  await dashboard.setViewportSize({ width: 1280, height: 1080 });
+  const { card } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  await card.getByText("Advanced", { exact: true }).click();
+  const choose = card.getByRole("button", { name: "Use wording 2" });
+  await expect(choose).toBeVisible();
+  const summary = card.getByRole("group", { name: "AI summary" });
+  await expect(summary).toContainText("instead of attaching a CSV");
+  const editor = card.getByRole("textbox", { name: "Proposed intent" });
+  await expect(editor).toHaveValue(proposed);
+  await choose.click();
+  await expect(editor).toHaveValue(alternative);
+  await expect(summary).toBeHidden();
+  await expect(card.getByText(/You edited the proposal/)).toBeVisible();
+  await capture(dashboard, inbox, "joined-wording");
+  await card.getByRole("button", { name: "Approve change" }).click();
+  await expect.poll(async () => (await intentRead(daemon, id)).goal.objective).toBe(alternative);
+  expect(await openIntentCards(daemon, id)).toBe(0);
+});
+
+test("Advanced reveals both full intents and Keep declines the proposal from a narrow inbox", async ({ dashboard, daemon }) => {
+  const { id, card, inbox, current, proposed } = await openDigestProposal(dashboard, daemon);
+  await dashboard.setViewportSize({ width: 1280, height: 1080 });
+  const advanced = card.getByText("Advanced", { exact: true });
+  await advanced.hover();
+  const help = dashboard.locator(".tooltip").filter({ hasText: "Compare the full intents and edit the proposed wording" });
+  await expect(help).toBeVisible();
+  await capture(dashboard, inbox, "advanced-tooltip", { keepHover: true });
+  await advanced.click();
+  await expect(card.getByRole("group", { name: "Current intent" })).toContainText(current);
+  await expect(card.getByLabel("Proposed intent")).toHaveValue(proposed);
+  await capture(dashboard, inbox, "advanced");
+  await advanced.click();
+  await expect(card.getByLabel("Proposed intent")).toBeHidden();
+  await dashboard.setViewportSize({ width: 500, height: 850 });
+  const row = inbox.getByRole("option", { name: /Change this session.s intent/ });
+  if (await row.isVisible()) await row.click();
+  await expect(card.getByRole("group", { name: "AI summary" })).toBeVisible();
+  expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const keep = card.getByRole("button", { name: "Keep current intent" });
+  await expect(keep).toBeInViewport();
+  await expect(card.getByRole("button", { name: "Approve change" })).toBeInViewport();
+  await capture(dashboard, inbox, "narrow");
+  await keep.click();
+  await expect.poll(async () => openIntentCards(daemon, id)).toBe(0);
+  expect((await intentRead(daemon, id)).goal.objective).toBe(current);
+});
+
+test("a subagent hand-back files no intent card, and reopening the Inbox exposes the saved Markdown edit", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1400, height: 900 });
-  await setFlag(dashboard, daemon, "editable-intent", true);
   await setFlag(dashboard, daemon, "inbox-title-bar", true);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);
   const session = (await api<Array<{ id: string; agentSessionId: string | null; cwd: string }>>(daemon, "/api/sessions"))
@@ -152,6 +480,9 @@ test("a subagent hand-back files no intent card, and the operator's card renders
   await expect(card).toHaveCount(1);
 
   // In the Inbox's pane: rendered Markdown, the envelope nowhere, and its raw HTML inert.
+  await expect(card.getByText("Your message", { exact: true })).toBeHidden();
+  await expect(card.getByText("rewriting the release notes")).toBeVisible();
+  await card.getByText("Advanced", { exact: true }).click();
   const message = await expectRenderedMessage(dashboard, card);
 
   // A long message scrolls inside its own box, so the card's actions stay in reach.
@@ -175,17 +506,34 @@ test("a subagent hand-back files no intent card, and the operator's card renders
   await card.getByRole("button", { name: "Edit" }).click();
   const edited = "Rewrite the **release notes**, `CHANGELOG.md` and the upgrade guide";
   await card.getByRole("textbox", { name: "Proposed intent", exact: true }).fill(edited);
+  await expect(card.getByText("rewriting the release notes")).toBeHidden();
+  await expect(card.getByText(/You edited the proposal/)).toBeVisible();
+
+  // Close the disclosure first so restoring its old open state cannot satisfy the test.
+  await card.getByText("Advanced", { exact: true }).click();
+  await expect(editor).toBeHidden();
+  await dashboard.keyboard.press("Escape");
+  await expect(inbox).toBeHidden();
+  await dashboard.setViewportSize({ width: 1400, height: 1200 });
+  await dashboard.keyboard.press("i");
+  await expect(inbox).toBeVisible();
+  await expect(card.locator("details").filter({ hasText: "Advanced" })).toHaveJSProperty("open", true);
+  await expect(editor).toBeVisible();
+  await expect(editor).toHaveValue(edited);
+  await expect(card.getByRole("group", { name: "AI summary" })).toBeHidden();
+  await expect(card.getByText("rewriting the release notes")).toBeHidden();
+  await expect(card.getByText(/You edited the proposal/)).toBeVisible();
+  await capture(dashboard, inbox, "reopened-edit");
   await card.getByRole("button", { name: "Preview" }).click();
   await expect(preview.locator("code")).toHaveText("CHANGELOG.md");
   await expect(preview).toContainText("and the upgrade guide");
-  await card.getByRole("button", { name: "Accept", exact: true }).click();
+  await card.getByRole("button", { name: "Approve change" }).click();
   await expect.poll(async () => (await intentRead(daemon, sessionId)).goal.objective).toBe(edited);
   expect(await openIntentCards(daemon, sessionId)).toBe(0);
 });
 
 test("the Review modal renders the same card's Markdown, and Keep current intent still answers it", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1400, height: 900 });
-  await setFlag(dashboard, daemon, "editable-intent", true);
   // With the title-bar Inbox off, the Intent tab's banner opens the card in the Review modal.
   await setFlag(dashboard, daemon, "inbox-title-bar", false);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);
@@ -198,6 +546,7 @@ test("the Review modal renders the same card's Markdown, and Keep current intent
   await expect(modal).toBeVisible();
   const card = modal.locator(".review-intent");
   await expect(card).toHaveCount(1);
+  await card.getByText("Advanced", { exact: true }).click();
   await expectRenderedMessage(dashboard, card);
   await card.getByRole("button", { name: "Preview" }).click();
   await expect(card.getByRole("group", { name: "Proposed intent preview" }).locator("code")).toHaveText("CHANGELOG.md");

@@ -1,8 +1,11 @@
+import { SkillsConfigSchema, type SkillsConfig } from "./skills-config.ts";
 import { SESSION_SETTINGS_ACCESS } from "./session-settings-metadata.ts";
 import { FeatureFlagsConfigSchema } from "./feature-flags.ts";
+import { SweepStateSchema } from "./worktree-automatic-cleanup.ts";
 import { ShapingConfigSchema, ShapingSignInConfigSchema } from "./shaping.ts";
 import { VoiceConfigSchema, type VoiceConfig } from "./voice.ts";
 import { z } from "zod";
+import { SlugLedgerSchema } from "./home-dispatch-catalog.ts";
 import { ResidentSkillSourcesSchema } from "./resident-skills.ts";
 import { ResidentMcpServersDocumentSchema } from "./resident-mcp.ts";
 import {
@@ -17,7 +20,6 @@ import {
   InspectorConfigSchema,
   LlmConfigSchema,
   ShippingConfigSchema,
-  SkillsConfigSchema,
   StandingInstructionsConfigSchema,
   StoredPauseStateSchema,
   StoredWorkflowPolicySchema,
@@ -34,7 +36,6 @@ import type {
   LlmConfig,
   ReportsSettings,
   ShippingConfig,
-  SkillsConfig,
   TerminalsConfig,
   UiConfig,
   WorktreesConfig,
@@ -46,6 +47,7 @@ import type { WorkflowPolicy } from "./workflow.ts";
 import type { SettingsBackupDomainId } from "./settings-backup-domains.ts";
 import { SetupBannerDismissalSchema } from "./setup-catalog.ts";
 import { RepoIndexConfigSchema, type RepoIndexConfig } from "./repo-index.ts";
+import { RepoCloneConfigSchema } from "./repo-clone.ts";
 import { TelemetryConfigSchema } from "./telemetry.ts";
 import { TelemetryOrganizationRecordSchema } from "./organizations.ts";
 import {
@@ -168,6 +170,7 @@ const terminalsFields = {
 
 const worktreesFields = {
   taskRetentionDays: "setting",
+  automaticCleanup: "setting",
   recoveryDiffRetentionDays: "setting",
   enabled: "setting",
   maxSlots: "setting",
@@ -176,6 +179,7 @@ const worktreesFields = {
 
 const skillsFields = {
   alwaysDraftPr: "setting",
+  pullRequestSkillMarkdown: "setting",
   commitPlanHtml: "setting",
   planStorage: "setting",
   grillFirstKinds: "setting",
@@ -312,8 +316,11 @@ const uiFields = {
   keybindingHints: "setting",
   guidedDispatch: "setting",
   guidedTour: "setting",
+  operatorName: "setting",
+  namePromptSeen: "operational",
   showToursOnStartup: "setting",
   announcedTours: "setting",
+  whatsNewSeen: "operational",
   trustStaged: "setting",
   hiddenDisplayItems: "setting",
   hiddenDisplayItemsSeed: "setting",
@@ -490,12 +497,26 @@ export const APP_CONFIG_ENTRIES = {
   shipping: fieldsEntry("shipping", ShippingConfigSchema, "shipping", shippingFields),
   pipelines: fieldsEntry("pipelines", PipelinesConfigSchema, "pipelines", pipelinesFields),
   ui: fieldsEntry("ui", UiConfigSchema, "ui", uiFields, "ui"),
+  // Installation history for dashboards without saved preferences. A settings restore
+  // from another machine cannot tell us whether this installation upgraded.
+  predatesNamePrompt: wholeEntry("installation.predatesNamePrompt", z.boolean(), "operational", null),
   // Installation consent stays outside settings snapshots, so a restore cannot undo revocation.
   sessionSettingsAccess: wholeEntry(SESSION_SETTINGS_ACCESS.key, z.boolean(), "operational", null),
+  /** Automatic worktree cleanup's bounded run history. Operational, never in a settings backup. */
+  worktreeSweep: wholeEntry("worktrees.sweep", SweepStateSchema, "operational", null),
   foremanLease: wholeEntry("foreman.lease", ForemanLeaseSchema, "operational", null),
   // This records what one operator has already seen about this machine. Restoring it from
   // another installation could suppress a new break or resurrect a reminder already handled.
   setupBanner: wholeEntry("setup.banner", SetupBannerDismissalSchema, "operational", null),
+  /**
+   * The one-time Trusted folders offer in Settings > Setup > Repositories has been answered, or
+   * never applies: a fresh install writes it when its database is created (`createAppConfig`),
+   * beside the folders it trusts silently, and an existing install writes it when its operator
+   * answers the card (`POST /api/trust/folders/offer`). Absent means an upgraded install that has
+   * not answered yet. `operational` with no backup domain: it records what happened on this
+   * machine, and restoring it from another installation could hide the offer or bring it back.
+   */
+  trustedFoldersOffer: wholeEntry("trustedFolders.offer", z.literal("done"), "operational", null),
   /**
    * Whether the one-time "global skill links removed" notice was raised (`skills/cleanup-notice.ts`).
    * `operational` with no backup domain: it records what happened to this machine's home folders,
@@ -508,6 +529,13 @@ export const APP_CONFIG_ENTRIES = {
    * contract is unchanged; `GET /dispatch/config` is its only reader.
    */
   dispatchLauncherPrompt: wholeEntry("dispatch.launcher.prompt", z.boolean(), "operational", null),
+  /**
+   * The slugs `GET /dispatch/catalog/:name` has handed out, by catalog and item identity, so a
+   * slug keeps naming the same item for as long as the install lives, and one a removed item held
+   * is never reissued. `operational` with no backup domain: it names this install's own ids and
+   * paths, and a restored snapshot must not rebind them.
+   */
+  dispatchCatalogSlugs: wholeEntry("dispatch.catalog.slugs", SlugLedgerSchema, "operational", null),
   backlogPlan: wholeEntry("backlog.plan", StoredBacklogPlanSchema, "derived", null),
   /**
    * Whether this Mac should be kept awake (`src/server/keep-awake.ts`). `operational` with no
@@ -529,6 +557,15 @@ export const APP_CONFIG_ENTRIES = {
   repoIndex: fieldsEntry(
     "repoIndex", RepoIndexConfigSchema, "repo-index", repoIndexFields,
   ),
+  /**
+   * The folder GitHub clones land in (`repoClone.directory`): absolute, or empty until the
+   * operator confirms the suggestion. `operational` with no backup domain, as `keepAwake` is: it
+   * names a folder on THIS machine, so a snapshot restored from another installation must not
+   * point clones at it. A new domain was not the alternative: the snapshot envelope holds at most
+   * 32 domains and every one is taken (`SettingsBackupEnvelopeBodyV1Schema`). The daemon judges the
+   * stored folder again whenever it is used.
+   */
+  repoClone: wholeEntry("repoClone", RepoCloneConfigSchema, "operational", null),
   terminals: fieldsEntry("terminals", TerminalsConfigSchema, "terminals", terminalsFields),
   /**
    * Full-database backup counts and cadence. `openDb` reads this row straight through its own

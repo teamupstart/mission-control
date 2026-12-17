@@ -1,21 +1,30 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
-import type { PaneOption, PermissionMode, SdkSendDisposition } from "@shared/types.ts";
+import { extname, resolve } from "node:path";
+import type { PaneOption, PermissionMode, SdkSendDisposition, ThinkingLevel } from "@shared/types.ts";
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { agyBilling, type AgyBilling } from "./pricing.ts";
 import { opensPullRequest, pullRequestUrlsIn } from "@shared/pr-command.mjs";
+import { pullRequestEditRefusal } from "@shared/hook-bridge.mjs";
 import { injectionFingerprint } from "../../injections.ts";
-import { OPERATOR_INPUT_TOOLS } from "../../ask-channel-prompt.ts";
+import { transcriptSnapshot } from "../../transcript-boundary.ts";
+import { OPERATOR_INPUT_TOOLS, operatorInputGuidance } from "../../ask-channel-prompt.ts";
+import { appendBeforeRequestLine } from "@shared/voice-direct-answers.ts";
+import { AGY_UPDATE_COMMAND } from "../../agy/version.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
-import { AppServerClient } from "../codex/app-server/client.ts";
+import { AppServerClient, AppServerError, AppServerRequestTimeoutError } from "../codex/app-server/client.ts";
 import type { RequestId } from "../codex/app-server/protocol.ts";
 import type {
   LaunchedSdkSession,
   SdkEvent,
   SdkLaunchOptions,
+  SdkModelSelection,
+  SdkModelSelector,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
+  SdkTurnLifecycle,
   SdkUsage,
   SessionRequest,
   SessionRequestAnswer,
@@ -23,6 +32,8 @@ import type {
 import {
   ACP_METHODS,
   ACP_PROTOCOL_VERSION,
+  type AcpAutoReview,
+  type AcpConfigResponse,
   type AcpContentBlock,
   type AcpInitializeParams,
   type AcpInitializeResponse,
@@ -52,6 +63,8 @@ import { prepareAgyGeminiDir } from "./agy-home.ts";
 import { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } from "@shared/gemini-pricing.ts";
 import { geminiResidentAcpServers, geminiUnsupportedRemoteServers } from "./resident-mcp.ts";
 import { agyContextWindowSize } from "./meta.ts";
+import { isPromptOverflow } from "../../llm/provider-failure.ts";
+import { providerOverflowFigures, turnOverflowMessage } from "@shared/context-fit.ts";
 import { CompactionCompletion, type CompactionResult } from "../compaction.ts";
 import type { StandingInstructionsMechanism } from "@shared/standing-instructions.ts";
 import { agyTranscriptPath } from "./transcript.ts";
@@ -86,9 +99,8 @@ import { agyTranscriptPath } from "./transcript.ts";
 //  - `PromptResponse.usage` carries the turn's tokens, non-overlapping, on every model turn; a
 //    quota refusal streams a warning as its reply and carries none (answers 14 and 15). Tokens
 //    reach `usage_ledger` from here, as a turn identity and a per-model breakdown.
-//  - `auto` mode runs calls without asking. agy documents an `autoReview` marker on the calls
-//    its auto review escalates but never sent one in the probe (answer 6), so a call that ran
-//    in `auto` without an ask is marked auto-approved here, and the marker is read when sent.
+//  - In `auto`, agy can run calls without asking. In 1.5.30, a scratch Ask rule produced an
+//    `autoReview` escalation at both the tool update and permission request, even in Auto.
 //
 // Mission's MCP server, a Resident's pinned set, the secondary worktrees of a multi-repo task
 // and the standing instructions all ride each session's parameters (`acp-launch.ts`): nothing is
@@ -112,6 +124,12 @@ const TOOL_CALL_CAP = 256;
 const REPLY_PREFIX_CAP = 1024;
 /** How long `session/close` may take before a stop goes on without it. */
 const CLOSE_SESSION_TIMEOUT_MS = 2000;
+/** Grace period for the optional config_option_update following a successful local set_model. */
+const MODEL_OPTIONS_TIMEOUT_MS = 500;
+/** Time to receive the response to an ACP mode write. */
+const MODE_REQUEST_TIMEOUT_MS = 2000;
+/** Time to receive agy's effective mode after an empty set_mode acknowledgement. */
+const MODE_REPORT_TIMEOUT_MS = 1000;
 
 /** The client we identify as on the wire. */
 export const GEMINI_CLIENT_INFO = { name: "mission-control", title: "Mission Control", version: "1" };
@@ -165,6 +183,10 @@ export function geminiAcpMode(mode: PermissionMode | null): string | null {
   return (ACP_MODES as Partial<Record<PermissionMode, string>>)[mode] ?? null;
 }
 
+function permissionModeFromAcp(modeId: string | null): PermissionMode | undefined {
+  return (Object.keys(ACP_MODES) as (keyof typeof ACP_MODES)[]).find((mode) => ACP_MODES[mode] === modeId);
+}
+
 function clip(text: string, cap = ACTIVITY_CAP): string | null {
   const one = text.replace(/\s+/g, " ").trim();
   if (!one) return null;
@@ -207,13 +229,12 @@ function tokens(value: unknown): number {
  *
  * agy's counts already follow the ledger's non-overlapping convention (spike answer 14): input
  * EXCLUDES cached reads and writes, and output carries any thinking tokens, which are also
- * reported as `reasoningOutput`. Nothing is subtracted. agy reports tokens, not money, so the
- * turn is valued as Gemini turns always were: at Google's Standard API rates for a model the
- * versioned price table knows (`api-equivalent`), and unpriced otherwise. Cached writes are
- * billed as prompt input there. Pricing a turn by its sign-in method is Phase 5's. Null when the
- * turn carried no usage - a quota refusal - so no row is written.
+ * reported as `reasoningOutput`. Only an explicitly metered session gets a Standard API
+ * estimate. Cache writes are billed as prompt input. A refusal without usage writes no row.
  */
-export function usageFrom(response: AcpPromptResponse, modelId: string | null, turnId?: string): SdkUsage | null {
+export function usageFrom(
+  response: AcpPromptResponse, modelId: string | null, turnId?: string, billing: AgyBilling = "unknown",
+): SdkUsage | null {
   const usage = response.usage;
   if (!usage || typeof usage !== "object") return null;
   const input = tokens(usage.inputTokens);
@@ -222,7 +243,7 @@ export function usageFrom(response: AcpPromptResponse, modelId: string | null, t
   const cacheWrite = tokens(usage.cachedWriteTokens);
   const reasoningOutput = tokens(usage.thoughtTokens);
   if (input + output + cacheRead + cacheWrite === 0) return null;
-  const costUsd = estimateGeminiCostUsd(modelId, { input: input + cacheWrite, cacheRead, output });
+  const costUsd = billing === "api" ? estimateGeminiCostUsd(modelId, { input: input + cacheWrite, cacheRead, output }) : null;
   const apiEquivalent = costUsd === null ? {} : { apiEquivalent: { costUsd, pricingVersion: GEMINI_PRICE_VERSION } };
   return {
     input,
@@ -232,6 +253,7 @@ export function usageFrom(response: AcpPromptResponse, modelId: string | null, t
     reasoningOutput,
     modelId,
     costUsd,
+    ...(billing === "quota-only" ? { quotaOnly: true as const } : {}),
     ...(turnId
       ? {
           turnId,
@@ -286,9 +308,10 @@ export function agyMcpCall(call: Pick<AcpToolCall, "name" | "args" | "rawInput" 
 }
 
 /** What a human is being asked to approve, in the words agy's own prompt would use. */
-export function permissionPrompt(call: AcpToolCall): string {
+export function permissionPrompt(call: AcpToolCall, reviewNotice?: string): string {
   const mcp = agyMcpCall(call);
   const parts = [mcp ? `Gemini wants to use the MCP tool ${mcp.tool} from ${mcp.server}.` : ASK_HEADINGS[call.kind ?? "other"] ?? ASK_HEADINGS.other];
+  if (reviewNotice) parts.push(reviewNotice);
   const title = call.title?.trim();
   if (title && !mcp) parts.push(title);
   const paths = (call.locations ?? []).map((l) => l?.path).filter((p): p is string => typeof p === "string" && !!p);
@@ -307,6 +330,40 @@ export function permissionPrompt(call: AcpToolCall): string {
   if (notes.length) parts.push(notes.join("\n"));
   const prompt = parts.join("\n\n");
   return prompt.length > APPROVAL_PROMPT_CAP ? `${prompt.slice(0, APPROVAL_PROMPT_CAP - 1)}…` : prompt;
+}
+
+interface AutoReviewEscalation {
+  rule: string | null;
+  explanation: string | null;
+}
+
+function readAutoReviewEscalation(review: AcpAutoReview | boolean | null | undefined): AutoReviewEscalation | undefined {
+  if (!review || typeof review !== "object" || review.decision !== "escalated") return undefined;
+  const trigger = review.trigger;
+  const detail = typeof trigger?.detail === "string" ? clip(trigger.detail, 160) : null;
+  const reason = typeof review.reason === "string" ? clip(review.reason, 240) : null;
+  const rule = trigger?.type === "effective_grant" ? detail : null;
+  return { rule, explanation: reason ?? (rule ? null : detail) };
+}
+
+function autoReviewNotice(
+  request: AcpRequestPermissionParams,
+  currentModeId: string | null,
+  earlier: AutoReviewEscalation | undefined,
+): string | undefined {
+  const fromRequest = readAutoReviewEscalation(request._meta?.antigravity?.autoReview);
+  const fromToolCall = readAutoReviewEscalation(request.toolCall._meta?.antigravity?.autoReview);
+  if (fromRequest || fromToolCall || earlier) {
+    const heading = "Antigravity Auto escalated this request for manual review.";
+    const rule = fromRequest?.rule ?? fromToolCall?.rule ?? earlier?.rule;
+    if (rule) return `${heading} The Antigravity permission rule ${rule} requires approval.`;
+    const explanation = fromRequest?.explanation ?? fromToolCall?.explanation ?? earlier?.explanation;
+    return explanation ? `${heading} ${explanation}` : heading;
+  }
+  if (currentModeId === "auto") {
+    return "Antigravity requested manual review while Auto was active. Review the action before allowing it.";
+  }
+  return undefined;
 }
 
 /**
@@ -369,10 +426,14 @@ interface PendingAsk {
 /** The turn agy is running for us, from `session/prompt` to its response. */
 interface ActiveTurn {
   sessionId: string;
+  fingerprint: string | null;
   accepted: boolean;
+  /** True only once agy positively accepted or answered this turn (not a pre-accept failure). */
+  delivered: boolean;
   /** Set by `interrupt`: an ask still in transit for this turn is answered `cancelled`. */
   cancelling: boolean;
   accept(delivered?: boolean): void;
+  billing: AgyBilling;
   /** The model selected when the prompt was sent, used to price its usage. */
   modelId: string | null;
   /** The start of the reply, where agy emits its quota warning (spike answer 15). */
@@ -387,11 +448,25 @@ interface ActiveTurn {
   chunks?: string[];
   /** Called once when the turn ends, after its `turn_done`. */
   done?: (response: AcpPromptResponse | null, failure: GeminiFailure | null) => void;
+  /** Caller-provided boundary hooks for durable single-turn transcript attribution. */
+  lifecycle?: SdkTurnLifecycle;
+}
+
+interface QueuedGeminiTurn {
+  blocks: AcpContentBlock[];
+  fingerprint: string | null;
+  lifecycle?: SdkTurnLifecycle;
 }
 
 interface LaunchConfig {
   cwd: string;
   model: string | null;
+  effort: ThinkingLevel | null;
+  billing: AgyBilling;
+  readLoginBilling?: () => Promise<AgyBilling>;
+  defaultEffort: ThinkingLevel | null;
+  /** Model ids selected in this conversation. ACP updates can omit the variant suffix. */
+  selectedModels: Set<string>;
   permissionMode: PermissionMode | null;
   imagesAccepted: boolean;
   /**
@@ -418,6 +493,46 @@ function sessionCapabilities(init: AcpInitializeResponse): LaunchConfig["capabil
   return { resume: offered(caps?.resume), close: offered(caps?.close), fork: offered(caps?.fork) };
 }
 
+/** A successful write can change agy's active level even when it did not honor the request. */
+class UnconfirmedEffortError extends Error {}
+class UnconfirmedModeError extends Error {}
+
+function modeConfigOption(reply: AcpConfigResponse | undefined) {
+  return Array.isArray(reply?.configOptions) ? reply.configOptions.find(option => option?.id === "mode") : undefined;
+}
+
+/** The RPC succeeded but agy reports a different model. The previous selection is no longer safe. */
+class ModelConflictError extends Error {}
+
+/** Read the actual ACP selection, including defaults not encoded in a suffixed model id. */
+function thoughtLevel(reply: AcpConfigResponse): ThinkingLevel | null {
+  if (!Array.isArray(reply?.configOptions)) return null;
+  const value = reply.configOptions.find(option => option?.id === "thought_level")?.currentValue;
+  return capabilitiesFor("gemini").effort?.levels.find(level => level === value) ?? null;
+}
+
+function modelEffort(model: string | null): ThinkingLevel | null {
+  return capabilitiesFor("gemini").effort?.levels.find(level => model?.endsWith(`-${level}`)) ?? null;
+}
+
+function modelFamily(model: string): string {
+  const suffix = modelEffort(model);
+  return suffix ? model.slice(0, -suffix.length - 1) : model;
+}
+
+function configuredModel(reply: AcpConfigResponse): string | undefined {
+  if (!Array.isArray(reply?.configOptions)) return undefined;
+  return reply.configOptions.find(option => option?.id === "model")?.currentValue;
+}
+
+function checkModelReply(reply: AcpConfigResponse, requested: string): string | undefined {
+  const active = configuredModel(reply);
+  if (active && active !== requested && active !== modelFamily(requested)) {
+    throw new ModelConflictError(`agy reported ${active} while Mission Control expected ${requested}.`);
+  }
+  return active;
+}
+
 function supportsStandingAppend(init: AcpInitializeResponse): boolean {
   return init.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
 }
@@ -427,6 +542,7 @@ export interface GeminiProcess {
   client: AppServerClient;
   pumping: Promise<void>;
   init: AcpInitializeResponse;
+  readLoginBilling?: () => Promise<AgyBilling>;
 }
 
 /** How a session starts a replacement process, and what each start registers. */
@@ -457,6 +573,13 @@ export function geminiCompactedSeed(summary: string): string {
   ].join("\n\n");
 }
 
+interface GeminiModeState {
+  current: string | null;
+  confirmed: string | null;
+  targets: Set<string>;
+  unconfirmedTargets: Set<string>;
+}
+
 /**
  * One embedded Gemini session: one `agy acp` process, one ACP session at a time.
  *
@@ -470,8 +593,20 @@ class GeminiSdkSession implements SdkSessionHandle {
   private readonly out = new EventStream();
   private readonly pending = new Map<string, PendingAsk>();
   /** Turns accepted while another was running, oldest first. Each owes one `turn_done`. */
-  private readonly queue: AcpContentBlock[][] = [];
-  private readonly tools = new Map<string, { title: string; kind: AcpToolKind | undefined; autoApproved: boolean }>();
+  private readonly queue: QueuedGeminiTurn[] = [];
+  /** Per ACP session, bounded LRU FIFO dispatch count and initial transcript baseline per prompt fingerprint. */
+  private static readonly MAX_DISPATCHED_FINGERPRINTS_PER_SESSION = 512;
+  private readonly dispatchedBySession = new Map<
+    string,
+    Map<string, { count: number; firstOffset: number | null; firstFileId: string | null }>
+  >();
+  private readonly tools = new Map<string, {
+    title: string;
+    kind: AcpToolKind | undefined;
+    autoApproved: boolean;
+    startedInAuto: boolean;
+    escalation?: AutoReviewEscalation;
+  }>();
   /** ACP sessions this process abandoned to a clear. Their late frames belong to nobody. */
   private readonly retired = new Set<string>();
   private sessionId: string | null = null;
@@ -482,7 +617,21 @@ class GeminiSdkSession implements SdkSessionHandle {
   private clearing = false;
   private stopped = false;
   private modelId: string | null = null;
-  private currentModeId: string | null = null;
+  /** One control owns delivery through selection, persistence and any rollback. */
+  private controlActive = false;
+  private recoveryError: Error | null = null;
+  private modelOptions: ((reply: AcpConfigResponse) => void) | null = null;
+  private requiresModeResponse = false;
+  /** Prior writes can still produce notifications without a matching request id. */
+  private modeWrites: GeminiModeState = {
+    current: null,
+    targets: new Set(),
+    unconfirmedTargets: new Set(),
+    confirmed: null,
+  };
+  private onModeReport: ((modeId: string) => void) | null = null;
+  private boundSessionId: string | null = null;
+  private boundModeState: GeminiModeState | null = null;
   private activity: string | null = null;
   /** A launch-time explanation, shown the first time the card settles. */
   private notice: string | null = null;
@@ -555,7 +704,7 @@ class GeminiSdkSession implements SdkSessionHandle {
         this.loading = false;
       }
       // agy reopens on the account's default model, not the session's: select it again.
-      await this.configure(loaded?.modes ?? null, loaded?.models?.currentModelId ?? null);
+      await this.configure(loaded);
       return;
     }
     let created: AcpNewSessionResponse;
@@ -568,15 +717,79 @@ class GeminiSdkSession implements SdkSessionHandle {
       throw new Error("agy started a session without naming it");
     }
     this.sessionId = created.sessionId;
-    await this.configure(created.modes ?? null, created.models?.currentModelId ?? null);
+    await this.configure(created);
   }
 
-  /** Apply the launch's model and approval mode to the session just opened. */
-  private async configure(modes: AcpSessionModes | null, currentModel: string | null): Promise<void> {
+  /** agy answers set_model with {} and sends the selected options in a separate update.
+   * Listen before sending because either frame can arrive first. */
+  private async selectModel(model: string): Promise<ThinkingLevel | null> {
     const sessionId = this.requireSession();
+    const suffix = modelEffort(model);
+    const base = modelFamily(model);
+    // A notification can outlive its request. Neither a reused id nor a shared
+    // family id identifies which selection produced it.
+    const repeated = this.config.selectedModels.has(model);
+    const ambiguous = [...this.config.selectedModels].some(id => modelFamily(id) === base);
+    const options = new Promise<ThinkingLevel>((resolve) => {
+      this.modelOptions = (reply) => {
+        const level = thoughtLevel(reply);
+        if (!level) return;
+        const selected = configuredModel(reply);
+        if (selected === base ? !ambiguous : selected === model && !repeated) resolve(level);
+      };
+    });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const reply = await this.client.request<AcpConfigResponse>(ACP_METHODS.sessionSetModel, { sessionId, modelId: model });
+      this.config.selectedModels.add(model);
+      checkModelReply(reply, model);
+      // An explicit override gets its own confirmation immediately after selection.
+      if (this.config.effort) return suffix;
+      const reported = thoughtLevel(reply);
+      if (reported) return reported;
+      if (!suffix && ambiguous) {
+        // agy 1.5.30 echoes the active options in the response to setting the
+        // same base model. Only do this for a suffixless id, so the write
+        // cannot drop a requested variant. The RPC id ties it to this switch.
+        const confirmed = await this.client.request<AcpConfigResponse>(ACP_METHODS.sessionSetConfigOption, {
+          sessionId, configId: "model", value: model,
+        }).catch(() => null);
+        // set_model already succeeded. If confirmation is unavailable, leave
+        // the effort unchecked instead of trusting a delayed notification.
+        return confirmed && checkModelReply(confirmed, model) ? thoughtLevel(confirmed) : null;
+      }
+      const fallback = new Promise<ThinkingLevel | null>((resolve) => {
+        // Even reselecting the same model resets its effort. Only the selected
+        // variant's default is usable when no post-selection update arrives.
+        timer = setTimeout(() => resolve(suffix), MODEL_OPTIONS_TIMEOUT_MS);
+      });
+      return await Promise.race([options, fallback]);
+    } finally {
+      clearTimeout(timer);
+      this.modelOptions = null;
+    }
+  }
+
+  /** Model selection resets thought_level, including after resume. Set the override last. */
+  private async configure(opened: AcpLoadSessionResponse): Promise<void> {
+    const modes = opened?.modes ?? null;
+    const modeOption = modeConfigOption(opened);
+    // Seed the new conversation before the model and billing work can yield to live updates.
+    this.requiresModeResponse = modeOption !== undefined;
+    this.modeWrites = {
+      current: modeOption?.currentValue || modes?.currentModeId || null,
+      targets: new Set(),
+      unconfirmedTargets: new Set(),
+      confirmed: null,
+    };
+    const rawCurrentModel = opened?.models?.currentModelId ?? null;
+    const currentModel = configuredModel(opened)
+      ?? (rawCurrentModel ? modelFamily(rawCurrentModel) : null);
+    let defaultEffort: ThinkingLevel | null;
+    this.config = { ...this.config, selectedModels: new Set() };
     if (this.config.model) {
       try {
-        await this.client.request(ACP_METHODS.sessionSetModel, { sessionId, modelId: this.config.model });
+        defaultEffort = await this.selectModel(this.config.model);
       } catch (err) {
         // Rejected rather than degraded: a card that says one model while another answers is
         // the outcome `SdkSpec.launch` forbids.
@@ -584,9 +797,16 @@ class GeminiSdkSession implements SdkSessionHandle {
       }
       this.modelId = this.config.model;
     } else {
+      defaultEffort = thoughtLevel(opened) ?? modelEffort(rawCurrentModel);
       this.modelId = currentModel || null;
+      if (currentModel) this.config.selectedModels.add(currentModel);
     }
-    this.currentModeId = modes?.currentModeId ?? null;
+    if (this.config.effort) await this.applyEffort(this.config.effort, this.modelId);
+    this.config = {
+      ...this.config,
+      billing: await agyBilling(opened?._meta?.antigravity?.tier, this.config.readLoginBilling),
+      defaultEffort,
+    };
     await this.applyMode(this.config.permissionMode, modes);
   }
 
@@ -602,23 +822,22 @@ class GeminiSdkSession implements SdkSessionHandle {
   private async applyMode(requested: PermissionMode | null, modes: AcpSessionModes | null): Promise<void> {
     const target = geminiAcpMode(requested);
     if (!target || this.currentModeId === target) return;
-    const sessionId = this.requireSession();
     const available = modes?.availableModes?.map((m) => m.id) ?? null;
     let refusal: string | null = null;
     if (available && !available.includes(target)) {
       refusal = "this agy does not offer that mode here";
     } else {
       try {
-        await this.client.request(ACP_METHODS.sessionSetMode, { sessionId, modeId: target });
-        this.currentModeId = target;
-        return;
+        const confirmed = await this.selectMode(target);
+        if (confirmed === target && this.currentModeId === target) return;
+        refusal = "agy reported a different active mode";
       } catch (err) {
         refusal = classifyGeminiFailure(err).message;
       }
     }
     const current = this.currentModeId;
     const wanted = MODE_LABELS[target] ?? target;
-    if (current && current in MODE_PERMISSIVENESS && MODE_PERMISSIVENESS[current]! <= MODE_PERMISSIVENESS[target]!) {
+    if (current && Object.hasOwn(MODE_PERMISSIVENESS, current) && MODE_PERMISSIVENESS[current]! <= MODE_PERMISSIVENESS[target]!) {
       this.notice = clip(`agy kept ${MODE_LABELS[current] ?? current} approvals instead of ${wanted}: ${refusal}`, 300);
       console.warn(`[sdk] gemini ${this.notice}`);
       return;
@@ -626,28 +845,185 @@ class GeminiSdkSession implements SdkSessionHandle {
     throw new Error(`agy could not switch this session to ${wanted} approvals: ${refusal}`);
   }
 
+  private async selectMode(target: string): Promise<string | null> {
+    const sessionId = this.requireSession();
+    if (this.onModeReport) throw new Error("An Antigravity mode change is already in progress.");
+    const writes = this.modeWrites;
+    const previouslyWritten = writes.targets.has(target);
+    if (!this.requiresModeResponse && this.currentModeId === target &&
+        (!previouslyWritten || this.modeWrites.confirmed === target)) return target;
+    // Even a confirmed legacy write can leave a duplicate notification in flight.
+    const requiresModeResponse = this.requiresModeResponse || previouslyWritten;
+    const modeBeforeWrite = this.currentModeId ?? writes.confirmed;
+    let acknowledged = false;
+    let sawReport = false;
+    const confirmLegacyMode = () => {
+      writes.targets.add(target);
+      writes.confirmed = target;
+    };
+    const onLateResult = (reply: AcpConfigResponse) => {
+      if (this.stopped || this.retired.has(sessionId)) return;
+      const lastMode = writes.current ?? writes.confirmed;
+      const reportedMode = modeConfigOption(reply)?.currentValue;
+      if (lastMode === null || lastMode === reportedMode) return;
+      // The expired write may have taken effect after a later selection. Its reply
+      // cannot confirm a selection, and echoes of either mode cannot settle the conflict.
+      writes.targets.add(lastMode);
+      writes.targets.add(target);
+      if (typeof reportedMode === "string" && Object.hasOwn(MODE_LABELS, reportedMode)) {
+        writes.targets.add(reportedMode);
+      }
+      this.observeMode(null, { conversation: writes });
+    };
+    // Mode notifications carry no RPC id. A different mode can be an earlier switch's
+    // delayed report, so wait for the requested mode or use the latest report at the deadline.
+    const reported = new Promise<void>(resolve => {
+      this.onModeReport = modeId => {
+        sawReport = true;
+        if (acknowledged && modeId === target) {
+          confirmLegacyMode();
+          resolve();
+        }
+      };
+    });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      if (requiresModeResponse) {
+        // The mode config option reports the effective selection in this request's reply.
+        // While the new write is pending, reports from any unresolved write can be echoes.
+        for (const pending of writes.unconfirmedTargets) writes.targets.add(pending);
+        writes.unconfirmedTargets.clear();
+        let confirmed: string | null = null;
+        await this.client.request<AcpConfigResponse>(ACP_METHODS.sessionSetConfigOption, {
+          sessionId, configId: "mode", value: target,
+        }, {
+          timeoutMs: MODE_REQUEST_TIMEOUT_MS,
+          onLateResult,
+          onResult: reply => {
+            const modeId = modeConfigOption(reply)?.currentValue;
+            if (typeof modeId !== "string" || !modeId) {
+              throw new UnconfirmedModeError("Antigravity did not confirm the active mode in its response.");
+            }
+            writes.targets.add(target);
+            // agy can also notify the effective mode returned by a conflicting reply.
+            if (Object.hasOwn(MODE_LABELS, modeId)) writes.targets.add(modeId);
+            confirmed = modeId;
+            this.observeMode(modeId);
+            writes.confirmed = modeId;
+          },
+        });
+        return confirmed;
+      }
+      await this.client.request(ACP_METHODS.sessionSetMode, { sessionId, modeId: target }, {
+        timeoutMs: MODE_REQUEST_TIMEOUT_MS,
+        onLateResult,
+      });
+      acknowledged = true;
+      if (sawReport && this.currentModeId === target) {
+        confirmLegacyMode();
+        return target;
+      }
+      const deadline = new Promise<void>((resolve, reject) => {
+        timer = setTimeout(() => {
+          this.requiresModeResponse = true;
+          this.modeWrites.unconfirmedTargets.add(target);
+          if (sawReport) {
+            resolve();
+            return;
+          }
+          reject(new UnconfirmedModeError("Antigravity did not report the active mode after the change."));
+        }, MODE_REPORT_TIMEOUT_MS);
+      });
+      await Promise.race([reported, deadline]);
+      return this.currentModeId;
+    } catch (err) {
+      if (requiresModeResponse && err instanceof AppServerError && err.code === -32601) {
+        // A legacy peer cannot correlate a late mode notification with this write.
+        throw new UnconfirmedModeError(
+          `Antigravity does not support confirming this mode change. Start a new Gemini session in the mode you need. To update Antigravity first, run ${AGY_UPDATE_COMMAND}.`,
+          { cause: err },
+        );
+      }
+      // An explicit ACP refusal leaves the last observation valid. An unanswered
+      // or unconfirmed write may have changed the mode without reporting the result.
+      if (!(err instanceof AppServerError)) {
+        this.requiresModeResponse = true;
+        this.modeWrites.unconfirmedTargets.add(target);
+        // An echo of the pre-write mode cannot tell us whether config changed it.
+        if (requiresModeResponse && modeBeforeWrite !== null && Object.hasOwn(MODE_LABELS, modeBeforeWrite)) {
+          this.modeWrites.targets.add(modeBeforeWrite);
+        }
+        if (!sawReport || (requiresModeResponse && this.currentModeId === modeBeforeWrite)) {
+          this.observeMode(null);
+        }
+      }
+      if (err instanceof AppServerRequestTimeoutError) {
+        throw new UnconfirmedModeError("Antigravity did not acknowledge the mode change.", { cause: err });
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      this.onModeReport = null;
+    }
+  }
+
+  private get currentModeId(): string | null {
+    return this.modeWrites.current;
+  }
+
+  private observeMode(modeId: string | null, options?: {
+    preserveConfirmation?: true;
+    conversation?: GeminiModeState;
+  }): void {
+    const writes = options?.conversation ?? this.modeWrites;
+    if (!options?.preserveConfirmation && modeId !== writes.confirmed) writes.confirmed = null;
+    if (modeId === writes.current) return;
+    writes.current = modeId;
+    if (writes === this.modeWrites && this.boundSessionId === this.sessionId) this.publishMode();
+  }
+
+  getEffectivePermissionMode = (): PermissionMode | null => {
+    return this.config.permissionMode === "bypassPermissions"
+      ? "bypassPermissions"
+      : permissionModeFromAcp((this.boundModeState ?? this.modeWrites).current) ?? null;
+  };
+
+  private publishMode(): void {
+    this.out.emit({ kind: "permission_mode", mode: this.getEffectivePermissionMode() });
+  }
+
   /** Tell the daemon which agy conversation this card is. */
   bind(cleared = false): void {
     const sessionId = this.requireSession();
+    this.boundSessionId = sessionId;
+    this.boundModeState = this.modeWrites;
+    this.recoveryError = null;
     const transcript = agyTranscriptPath(sessionId);
+    const permissionMode = geminiAcpMode(this.config.permissionMode)
+      ? permissionModeFromAcp(this.currentModeId)
+      : undefined;
     this.out.emit({
       kind: "bound",
       agentSessionId: sessionId,
+      ...(permissionMode && { permissionMode }),
       // agy writes the transcript at a path its conversation id decides (`transcript.ts`), but a
       // new session has none until its first turn - so this is the file when it already exists
       // (a resume) and null otherwise, where `geminiTranscript.locate` finds it by the same id.
       transcriptPath: existsSync(transcript) ? transcript : null,
       modelId: this.modelId,
+      effort: this.config.effort ?? this.config.defaultEffort,
       pid: this.client.pid,
       ...(cleared ? { cleared: true as const } : {}),
     });
+    this.publishMode();
     this.publish(this.turn ? "working" : "idle");
   }
 
   /** Turn one, awaited to its acceptance so a refused intent fails the launch. */
   async seed(prompt: string): Promise<void> {
-    await this.startTurn([{ type: "text", text: prompt }], false);
-    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
+    const fingerprint = injectionFingerprint(prompt);
+    await this.startTurn([{ type: "text", text: prompt }], false, undefined, undefined, fingerprint);
+    this.acceptedPromptFingerprint = fingerprint;
   }
 
   // ---- delivery ------------------------------------------------------------------------
@@ -664,26 +1040,30 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.requireSession();
     const blocks = await this.blocks(turn);
     this.requireSession();
-    if (this.busy()) {
-      this.queue.push(blocks);
+    const fingerprint = turn.text ? injectionFingerprint(turn.text) : null;
+    if (this.busyForTurn()) {
+      this.queue.push({ blocks, fingerprint, lifecycle: turn.turnLifecycle });
       return "queued";
     }
-    await this.startTurn(blocks, false);
+    await this.startTurn(blocks, false, undefined, turn.turnLifecycle, fingerprint);
     return "started";
   }
 
   /** Start a turn only while agy is positively idle, and deliver nothing otherwise. */
   async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
     this.requireSession();
-    if (this.busy()) return null;
+    if (this.busyForTurn()) return null;
     const blocks = await this.blocks(turn);
-    if (this.busy()) return null;
-    await this.startTurn(blocks, false);
+    if (this.busyForTurn()) return null;
+    const fingerprint = turn.text ? injectionFingerprint(turn.text) : null;
+    await this.startTurn(blocks, false, undefined, turn.turnLifecycle, fingerprint);
     return "started";
   }
 
-  private busy(): boolean {
-    return this.turn !== null || this.clearing || this.compacting || this.queue.length > 0;
+  /** A failed rollback needs a new selection before we can accept any more work. */
+  private busyForTurn(): boolean {
+    if (this.recoveryError) throw this.recoveryError;
+    return this.controlActive || this.turn !== null || this.clearing || this.compacting || this.queue.length > 0;
   }
 
   private async blocks(turn: SdkTurn): Promise<AcpContentBlock[]> {
@@ -706,7 +1086,13 @@ class GeminiSdkSession implements SdkSessionHandle {
    * retry backstop takes it from there. A QUEUED turn was already acknowledged as `queued`, so
    * every way it can end is a `turn_done`.
    */
-  private startTurn(blocks: AcpContentBlock[], queued: boolean, read?: Pick<ActiveTurn, "chunks" | "done">): Promise<void> {
+  private startTurn(
+    blocks: AcpContentBlock[],
+    queued: boolean,
+    read?: Pick<ActiveTurn, "chunks" | "done">,
+    lifecycle?: SdkTurnLifecycle,
+    fingerprint: string | null = null,
+  ): Promise<void> {
     const sessionId = this.requireSession();
     let resolveAccepted!: () => void;
     let rejectAccepted!: (err: Error) => void;
@@ -716,26 +1102,99 @@ class GeminiSdkSession implements SdkSessionHandle {
     });
     const standing = this.pendingStandingInstructions;
     const prompt: AcpContentBlock[] = standing ? [{ type: "text", text: standing }, ...blocks] : blocks;
+    const sessionCounts = this.dispatchedBySession.get(sessionId)
+      ?? new Map<string, { count: number; firstOffset: number | null; firstFileId: string | null }>();
+    if (!this.dispatchedBySession.has(sessionId)) this.dispatchedBySession.set(sessionId, sessionCounts);
+    const existing = fingerprint ? sessionCounts.get(fingerprint) : undefined;
+    let priorSameFingerprint = 0;
+    let priorStartOffset: number | null = null;
+    let priorStartFileId: string | null = null;
+    if (fingerprint) {
+      if (existing) {
+        priorSameFingerprint = existing.count;
+        priorStartOffset = existing.firstOffset;
+        priorStartFileId = existing.firstFileId;
+      } else {
+        const transcript = agyTranscriptPath(sessionId);
+        const snap = transcriptSnapshot(transcript);
+        priorStartOffset = snap ? snap.size : (existsSync(transcript) ? null : 0);
+        priorStartFileId = snap?.fileId ?? null;
+      }
+    }
+    const decrementCount = (): void => {
+      if (!counted || !fingerprint) return;
+      counted = false;
+      const entry = sessionCounts.get(fingerprint);
+      if (!entry) return;
+      if (entry.count > 1) entry.count -= 1;
+      else sessionCounts.delete(fingerprint);
+    };
+    let counted = false;
     const active: ActiveTurn = {
       sessionId,
+      fingerprint,
       accepted: false,
+      delivered: false,
       cancelling: false,
       modelId: this.modelId,
+      billing: this.config.billing,
       replyPrefix: "",
       lastMessageId: null,
       asked: new Set(),
       autoApproved: [],
       ...read,
+      lifecycle,
       accept: (delivered = true) => {
         if (active.accepted) return;
         if (standing && delivered && this.sessionId === sessionId) this.pendingStandingInstructions = "";
         active.accepted = true;
+        active.delivered = delivered;
+        if (!delivered) decrementCount();
+        if (delivered) {
+          try {
+            lifecycle?.onSettled?.("accepted", true);
+          } catch (err) {
+            console.error(
+              `[gemini-sdk] turn attribution callback failed (phase=accepted, session=${sessionId}):`,
+              err instanceof Error ? err.message : String(err),
+            );
+          }
+        }
         resolveAccepted();
       },
     };
     this.turn = active;
     this.activity = null;
     this.publish("working");
+    if (fingerprint) {
+      if (existing) {
+        existing.count += 1;
+        sessionCounts.delete(fingerprint);
+        sessionCounts.set(fingerprint, existing);
+      } else {
+        sessionCounts.set(fingerprint, { count: 1, firstOffset: priorStartOffset, firstFileId: priorStartFileId });
+      }
+      if (sessionCounts.size > GeminiSdkSession.MAX_DISPATCHED_FINGERPRINTS_PER_SESSION) {
+        const pinned = new Set<string>([fingerprint]);
+        for (const queuedTurn of this.queue) {
+          if (queuedTurn.fingerprint) pinned.add(queuedTurn.fingerprint);
+        }
+        for (const key of sessionCounts.keys()) {
+          if (sessionCounts.size <= GeminiSdkSession.MAX_DISPATCHED_FINGERPRINTS_PER_SESSION) break;
+          if (pinned.has(key)) continue;
+          sessionCounts.delete(key);
+        }
+      }
+      counted = true;
+    }
+    try {
+      lifecycle?.beforeStart?.({ priorSameFingerprint, priorStartOffset, priorStartFileId });
+    } catch (err) {
+      console.error(
+        `[gemini-sdk] turn attribution callback failed (phase=beforeStart, session=${sessionId}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
     this.client
       .request<AcpPromptResponse>(ACP_METHODS.sessionPrompt, { sessionId, prompt })
       .then(
@@ -745,7 +1204,11 @@ class GeminiSdkSession implements SdkSessionHandle {
         },
         (err: unknown) => {
           const failure = classifyGeminiFailure(err);
-          if (!active.accepted && !queued && failure.kind !== "capacity" && this.turn === active) {
+          // A request refused as too long ends as a turn, so its plain explanation reaches the
+          // card and the inbox on every refusal, rather than only failing the one send.
+          const overflow = isPromptOverflow(failure.message);
+          if (!active.accepted && !queued && failure.kind !== "capacity" && !overflow && this.turn === active) {
+            decrementCount();
             this.turn = null;
             rejectAccepted(new Error(failureSentence(failure), { cause: err }));
             // A message sent while this one was still unaccepted was acknowledged as `queued`;
@@ -771,25 +1234,45 @@ class GeminiSdkSession implements SdkSessionHandle {
     // The turn's ledger identity: agy's own step id for the reply, which no other turn of this
     // conversation shares, or a fresh one when the turn streamed no reply.
     const turnId = `${active.sessionId}:${active.lastMessageId ?? randomUUID()}`;
-    const usage = response ? usageFrom(response, active.modelId, turnId) : null;
+    const usage = response ? usageFrom(response, active.modelId, turnId, active.billing) : null;
     if (!failure && response && isAgyQuotaRefusal(active.replyPrefix)) {
       failure = { kind: "quota", message: redactGeminiDetail(active.replyPrefix), code: null };
     }
     // A maintenance turn this driver reads itself (`done`) reports its failure to its own caller:
     // a capacity failure here must not arm the supervisor's ordinary continuation as well.
     const capacity = failure?.kind === "capacity" && !active.done;
+    const overflow = failure && failure.kind !== "capacity" && !active.done
+      && isPromptOverflow(failure.message)
+      ? { kind: "context_overflow" as const, message: turnOverflowMessage({ fit: null, figures: providerOverflowFigures(failure.message), model: active.modelId }) }
+      : null;
+    // Any other failure of an ordinary turn still ends it unsuccessfully (`failed`).
+    const failed = failure && !capacity && !overflow && !active.done ? clip(failureSentence(failure), 300) : null;
     this.out.emit({
       kind: "turn_done",
       usage,
       ...(capacity && failure ? { failure: { kind: "capacity" as const, message: failure.message } } : {}),
+      ...(overflow ? { failure: overflow } : {}),
+      ...(failed ? { failure: { kind: "failed" as const, message: failed } } : {}),
     });
-    if (failure && failure.kind !== "capacity") this.activity = clip(failureSentence(failure), 300);
+    const notice = this.notice;
+    this.notice = null;
+    if (notice) this.out.emit({ kind: "permission_mode_fallback", message: notice });
+    if (overflow) this.activity = null;
+    else if (failure && failure.kind !== "capacity") this.activity = clip(failureSentence(failure), 300);
     else {
       this.activity = (response ? stopNote(response.stopReason) : null)
         ?? autoApprovedNote(active.autoApproved)
-        ?? this.takeNotice();
+        ?? notice;
     }
     active.done?.(response, failure);
+    try {
+      active.lifecycle?.onSettled?.("finished", active.delivered);
+    } catch (err) {
+      console.error(
+        `[gemini-sdk] turn attribution callback failed (phase=finished, session=${active.sessionId}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
     this.drain();
   }
 
@@ -810,20 +1293,14 @@ class GeminiSdkSession implements SdkSessionHandle {
     // BEFORE `pump` marks the driver stopped, and a queued message started then would fail at
     // once and be reported finished though agy never received it. It leaves with the
     // session's `exited` instead.
-    if (this.turn || this.clearing || this.compacting || this.stopped || this.client.ended) return;
+    if (this.turn || this.clearing || this.compacting || this.stopped || this.client.ended || this.recoveryError || this.controlActive) return;
     const next = this.queue.shift();
     if (!next) {
       this.publish("idle");
       return;
     }
     // Acknowledged as `queued` already; its end is reported as a `turn_done` either way.
-    void this.startTurn(next, true).catch(() => {});
-  }
-
-  private takeNotice(): string | null {
-    const notice = this.notice;
-    this.notice = null;
-    return notice;
+    void this.startTurn(next.blocks, true, undefined, next.lifecycle, next.fingerprint).catch(() => {});
   }
 
   // ---- controls ------------------------------------------------------------------------
@@ -844,7 +1321,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.client.notify(ACP_METHODS.sessionCancel, { sessionId });
   }
 
-  setPermissionMode = async (mode: PermissionMode): Promise<void> => {
+  setPermissionMode = async (mode: PermissionMode): Promise<"reported"> => {
     // agy skips permissions only from launch (`--dangerously-skip-permissions`), for the whole
     // process: a running session can neither enter that mode nor leave it.
     if (mode === "bypassPermissions" || this.config.permissionMode === "bypassPermissions") {
@@ -852,30 +1329,145 @@ class GeminiSdkSession implements SdkSessionHandle {
     }
     const target = geminiAcpMode(mode);
     if (!target) throw new Error(`agy has no approval mode for "${mode}"`);
-    const sessionId = this.requireSession();
+    let confirmed: string | null;
     try {
-      await this.client.request(ACP_METHODS.sessionSetMode, { sessionId, modeId: target });
+      confirmed = await this.selectMode(target);
     } catch (err) {
+      if (err instanceof UnconfirmedModeError) throw err;
       // Live changes never degrade: the operator is looking at the chip they just changed.
       throw new Error(`agy refused ${MODE_LABELS[target] ?? target} approvals: ${classifyGeminiFailure(err).message}`, { cause: err });
     }
-    this.currentModeId = target;
-    this.config = { ...this.config, permissionMode: mode };
-  };
-
-  /** Effort reaches agy sessions in a later phase (`effort: null`), so there is nothing to set. */
-  setEffort: null = null;
-
-  setModel = async (model: string): Promise<void> => {
-    const sessionId = this.requireSession();
-    try {
-      await this.client.request(ACP_METHODS.sessionSetModel, { sessionId, modelId: model });
-    } catch (err) {
-      throw new Error(`agy could not select ${model}: ${classifyGeminiFailure(err).message}`, { cause: err });
+    const current = confirmed === target ? this.currentModeId : confirmed;
+    if (current !== target) {
+      const observed = current ? MODE_LABELS[current] ?? current : "an unknown mode";
+      throw new Error(`Antigravity reported ${observed} instead of ${MODE_LABELS[target] ?? target}.`);
     }
-    this.config = { ...this.config, model };
-    this.modelId = model;
+    this.config = { ...this.config, permissionMode: mode };
+    this.notice = null;
+    return "reported";
   };
+
+  private beginControlChange(): Disposable {
+    if (this.controlActive) throw new Error("A model or effort change is already in progress.");
+    this.controlActive = true;
+    return { [Symbol.dispose]: () => {
+      this.controlActive = false;
+      this.drain();
+    } };
+  }
+
+  private async applyEffort(level: ThinkingLevel, model: string | null): Promise<void> {
+    const sessionId = this.requireSession();
+    let reply: AcpConfigResponse;
+    try {
+      reply = await this.client.request<AcpConfigResponse>(ACP_METHODS.sessionSetConfigOption, {
+        sessionId, configId: "thought_level", value: level,
+      });
+    } catch (err) {
+      throw new Error(`agy could not set ${level} effort: ${classifyGeminiFailure(err).message}`, { cause: err });
+    }
+    if (model) checkModelReply(reply, model);
+    if (thoughtLevel(reply) !== level) throw new UnconfirmedEffortError(`agy did not confirm ${level} effort for this model`);
+  }
+
+  setEffort = async (effort: ThinkingLevel): Promise<void> => {
+    if (this.recoveryError) throw this.recoveryError;
+    using _control = this.beginControlChange();
+    try {
+      await this.applyEffort(effort, this.modelId);
+      this.config = { ...this.config, effort };
+    } catch (err) {
+      if (err instanceof ModelConflictError) await this.restoreModel(err);
+      if (!(err instanceof UnconfirmedEffortError)) throw err;
+      // A clamped write may have changed the live session. Confirm the previous
+      // level before any queued prompt can use it, just as on a model rollback.
+      const previous = this.config.effort ?? this.config.defaultEffort;
+      try {
+        if (!previous) throw err;
+        await this.applyEffort(previous, this.modelId);
+      } catch (cause) {
+        this.recoveryError = new Error(
+          `${err.message} and could not restore the previous effort. Select a model again to continue.`,
+          { cause },
+        );
+        throw this.recoveryError;
+      }
+      throw err;
+    }
+  };
+
+  readonly setModel = null;
+
+  async withModelChange<T>(change: (select: SdkModelSelector) => Promise<T>): Promise<T> {
+    using _control = this.beginControlChange();
+    let open = true;
+    let selecting = false;
+    let latest: Promise<SdkModelSelection> | undefined;
+    const select: SdkModelSelector = model => {
+      if (!open) return Promise.reject(new Error("This model change has already finished."));
+      if (selecting) return Promise.reject(new Error("A model selection is already in progress."));
+      selecting = true;
+      latest = this.changeModel(model);
+      // Allow a retry when the write settles, but only a retry can replace its result.
+      const settled = () => { selecting = false; };
+      void latest.then(settled, settled);
+      return latest;
+    };
+    try {
+      const result = await change(select);
+      open = false;
+      if (latest) await latest;
+      return result;
+    } finally {
+      // A callback may throw before awaiting selection. Stop admitting new
+      // requests, but keep the queue held until selection and any rollback finish.
+      open = false;
+      if (selecting) await latest?.catch(() => {});
+    }
+  }
+
+  private async changeModel(model: string): Promise<SdkModelSelection> {
+    if (this.config.effort && !capabilitiesFor("gemini").effort?.levelsFor(model).includes(this.config.effort)) {
+      throw new Error(`Choose a lower effort before switching models. ${model} does not offer ${this.config.effort}.`);
+    }
+    let selected = false;
+    try {
+      const defaultEffort = await this.selectModel(model);
+      selected = true;
+      if (this.config.effort) await this.applyEffort(this.config.effort, model);
+      this.config = { ...this.config, model, defaultEffort };
+      this.modelId = model;
+      this.recoveryError = null;
+      return { modelId: model, effort: this.config.effort ?? defaultEffort };
+    } catch (err) {
+      if (!selected && !(err instanceof ModelConflictError)) {
+        throw new Error(`agy could not select ${model}: ${classifyGeminiFailure(err).message}`, { cause: err });
+      }
+      return this.restoreModel(err);
+    }
+  }
+
+  private async restoreModel(err: unknown): Promise<never> {
+    try {
+      if (!this.modelId) throw err;
+      const restored = await this.selectModel(this.modelId);
+      const previousEffort = this.config.effort ?? this.config.defaultEffort;
+      if (previousEffort && (this.config.effort || previousEffort !== restored)) {
+        await this.applyEffort(previousEffort, this.modelId);
+      }
+      this.recoveryError = null;
+    } catch (cause) {
+      this.recoveryError = new Error(
+        "agy could not restore the previous model and effort. Select a model again to continue.",
+        { cause },
+      );
+      throw this.recoveryError;
+    }
+    if (err instanceof ModelConflictError) {
+      throw new Error(`${err.message} The previous model was restored.`, { cause: err });
+    }
+    throw err;
+  }
 
   /**
    * Clear the conversation: a NEW ACP session on the same process, and a new identity for it.
@@ -915,16 +1507,23 @@ class GeminiSdkSession implements SdkSessionHandle {
       // committed only once it has the launch's model and mode. A refusal puts the old
       // conversation back exactly as it was and retires the replacement instead: the card
       // still names the old one, so the next prompt must go there, in its own mode.
-      const kept = { sessionId: retiring, modelId: this.modelId, currentModeId: this.currentModeId, notice: this.notice };
+      const modeBeforeClear = this.currentModeId;
+      const kept = {
+        sessionId: retiring, config: this.config, modelId: this.modelId,
+        requiresModeResponse: this.requiresModeResponse, modeWrites: this.modeWrites, notice: this.notice,
+      };
       this.sessionId = created.sessionId;
       try {
-        await this.configure(created.modes ?? null, created.models?.currentModelId ?? null);
+        await this.configure(created);
       } catch (err) {
         Object.assign(this, kept);
+        if (this.currentModeId !== modeBeforeClear) this.publishMode();
         this.retired.add(created.sessionId);
+        this.dispatchedBySession.delete(created.sessionId);
         throw err;
       }
       this.retired.add(retiring);
+      this.dispatchedBySession.delete(retiring);
       this.cancelPending(retiring);
       this.tools.clear();
       // The cleared conversation stays resumable; closing it frees what agy holds for it.
@@ -949,7 +1548,7 @@ class GeminiSdkSession implements SdkSessionHandle {
    */
   compact = (focus: string): Promise<CompactionResult> => {
     this.requireSession();
-    if (this.busy()) return Promise.reject(new Error("Cannot compact a busy session."));
+    if (this.busyForTurn()) return Promise.reject(new Error("Cannot compact a busy session."));
     if (!this.restart) return Promise.reject(new Error("This Gemini session cannot start the new process a compaction needs."));
     let abandoned = false;
     let run: Promise<void> = Promise.resolve();
@@ -1049,6 +1648,8 @@ class GeminiSdkSession implements SdkSessionHandle {
       pendingStandingInstructions: this.pendingStandingInstructions,
       modelId: this.modelId,
       currentModeId: this.currentModeId,
+      requiresModeResponse: this.requiresModeResponse,
+      modeWrites: this.modeWrites,
       notice: this.notice,
     };
     // Answered on the process that asked, before it stops being this session's.
@@ -1060,6 +1661,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.config = {
       ...this.config,
       mcpServers,
+      readLoginBilling: next.readLoginBilling,
       imagesAccepted: next.init.agentCapabilities?.promptCapabilities?.image === true,
       capabilities: sessionCapabilities(next.init),
     };
@@ -1069,7 +1671,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.tools.clear();
     let seeded: { response: AcpPromptResponse | null } | null = null;
     try {
-      await this.configure(created.modes ?? null, created.models?.currentModelId ?? null);
+      await this.configure(created);
       if (seed !== null) {
         const turn = await this.runTurn(seed);
         if (turn.failure) throw new Error(failureSentence(turn.failure));
@@ -1079,6 +1681,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     } catch (err) {
       this.provisional = null;
       this.retired.add(created.sessionId);
+      this.dispatchedBySession.delete(created.sessionId);
       // After a stop the old process is `stop`'s to close; putting it back would leave it running.
       if (!this.stopped) {
         this.client = old.client;
@@ -1088,7 +1691,9 @@ class GeminiSdkSession implements SdkSessionHandle {
         this.pendingStandingInstructions = old.pendingStandingInstructions;
         this.sessionId = old.sessionId;
         this.modelId = old.modelId;
-        this.currentModeId = old.currentModeId;
+        this.requiresModeResponse = old.requiresModeResponse;
+        this.modeWrites = old.modeWrites;
+        if (this.currentModeId !== old.currentModeId) this.publishMode();
         this.notice = old.notice;
         this.tools.clear();
       }
@@ -1097,7 +1702,10 @@ class GeminiSdkSession implements SdkSessionHandle {
       throw err;
     }
     this.provisional = null;
-    if (old.sessionId) this.retired.add(old.sessionId);
+    if (old.sessionId) {
+      this.retired.add(old.sessionId);
+      this.dispatchedBySession.delete(old.sessionId);
+    }
     await old.client.close().catch(() => {});
     return seeded;
   }
@@ -1174,6 +1782,7 @@ class GeminiSdkSession implements SdkSessionHandle {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.dispatchedBySession.clear();
     if (this.queue.length) {
       // Held only in this process: agy never received them, and nothing else will.
       console.warn(`[sdk] gemini stopped with ${this.queue.length} queued message(s) agy never received`);
@@ -1202,31 +1811,50 @@ class GeminiSdkSession implements SdkSessionHandle {
    * no file system and no terminal, so anything else is refused by name rather than left
    * hanging - an error the agent can read beats a turn that never moves again.
    */
-  onRequest = (method: string, id: RequestId, params: unknown): void => {
+  onRequest = async (method: string, id: RequestId, params: unknown): Promise<void> => {
     if (method !== ACP_METHODS.requestPermission) {
       this.client.respondError(id, -32601, `Mission Control does not provide ${method}`);
       return;
     }
     const p = params as AcpRequestPermissionParams | undefined;
+    const turn = this.turn;
     const cancelled: AcpRequestPermissionResponse = { outcome: { outcome: "cancelled" } };
     if (!p || typeof p.sessionId !== "string" || p.sessionId !== this.sessionId || this.stopped || !p.toolCall
-      || this.turn?.cancelling) {
+      || turn?.cancelling) {
       // A retired conversation, one this card never bound, or a turn already interrupted:
       // nobody is waiting to answer it.
       this.client.respond(id, cancelled);
       return;
     }
+    const modeAtRequest = this.currentModeId;
+    const earlierEscalation = this.tools.get(p.toolCall.toolCallId)?.escalation;
+    if (typeof p.toolCall.toolCallId === "string") turn?.asked.add(p.toolCall.toolCallId);
+    const raw = p.toolCall.rawInput as { CommandLine?: unknown; Cwd?: unknown } | undefined;
+    const command = typeof raw?.CommandLine === "string" ? raw.CommandLine : p.toolCall.title;
+    const cwd = typeof raw?.Cwd === "string" ? resolve(this.config.cwd, raw.Cwd) : this.config.cwd;
+    const edit = p.toolCall.kind === "execute" ? pullRequestEditRefusal(command, "gemini", p.sessionId, cwd) : null;
+    if (edit) {
+      const client = this.client;
+      const refusal = await edit;
+      if (client !== this.client || p.sessionId !== this.sessionId || this.stopped || this.turn !== turn || turn?.cancelling) {
+        client.respond(id, cancelled);
+        return;
+      }
+      if (refusal) {
+        client.respondError(id, -32000, refusal);
+        return;
+      }
+    }
     let rows: ReturnType<typeof permissionRows>;
     let prompt: string;
     try {
       rows = permissionRows(Array.isArray(p.options) ? p.options : []);
-      prompt = permissionPrompt(p.toolCall);
+      prompt = permissionPrompt(p.toolCall, autoReviewNotice(p, modeAtRequest, earlierEscalation));
     } catch (err) {
       this.client.respondError(id, -32602, `Mission Control could not read this permission request: ${err instanceof Error ? err.message : String(err)}`);
       return;
     }
     this.turn?.accept();
-    if (typeof p.toolCall.toolCallId === "string") this.turn?.asked.add(p.toolCall.toolCallId);
     // Mission's operator-input tools run without a card in front of the question they ask, as
     // Claude's ask channel allows them: the question itself is what reaches the Inbox.
     const mcp = agyMcpCall(p.toolCall);
@@ -1261,11 +1889,23 @@ class GeminiSdkSession implements SdkSessionHandle {
     if (!update || this.loading) return;
     switch (update.sessionUpdate) {
       case "current_mode_update":
-        if (typeof update.currentModeId === "string") this.currentModeId = update.currentModeId;
+      case "config_option_update": {
+        const modeId = update.sessionUpdate === "current_mode_update"
+          ? update.currentModeId
+          : modeConfigOption(update)?.currentValue;
+        if (typeof modeId === "string" && this.modeWrites.targets.has(modeId) &&
+            modeId !== this.modeWrites.confirmed) {
+          // This may echo an earlier write. A correlated reply can establish a return to that mode.
+          this.observeMode(null, { preserveConfirmation: true });
+        } else if (typeof modeId === "string") {
+          this.observeMode(modeId);
+          this.onModeReport?.(modeId);
+        }
+        if (update.sessionUpdate === "config_option_update") this.modelOptions?.(update);
         return;
+      }
       case "available_commands_update":
       case "session_info_update":
-      case "config_option_update":
       case "user_message_chunk":
         return;
       default:
@@ -1308,24 +1948,34 @@ class GeminiSdkSession implements SdkSessionHandle {
     const known = this.tools.get(call.toolCallId);
     const title = call.title?.trim() || known?.title || "";
     const kind = call.kind ?? known?.kind;
-    // Auto-approved: agy's own auto review said so (documented, not yet seen - spike answer 6),
-    // or the call ran in `auto` mode without asking (what 1.5.28 actually does).
+    // agy can report in_progress before a request. Only infer approval for an Auto call
+    // once it completes without asking. While it runs, require an explicit approval marker.
     const reviewed = autoReviewApproved(call) || known?.autoApproved === true;
-    const autoApproved = reviewed
-      || (this.currentModeId === "auto" && call.status !== "pending" && !turn.asked.has(call.toolCallId));
+    const startedInAuto = known?.startedInAuto ?? this.currentModeId === "auto";
+    const escalation = readAutoReviewEscalation(call._meta?.antigravity?.autoReview);
+    const previousEscalation = known?.escalation;
+    const asked = turn.asked.has(call.toolCallId);
     if (!known && this.tools.size >= TOOL_CALL_CAP) this.tools.delete(this.tools.keys().next().value!);
-    this.tools.set(call.toolCallId, { title, kind, autoApproved: reviewed });
+    this.tools.set(call.toolCallId, {
+      title, kind, autoApproved: reviewed, startedInAuto,
+      escalation: escalation ? {
+        rule: escalation.rule ?? previousEscalation?.rule ?? null,
+        explanation: escalation.explanation ?? previousEscalation?.explanation ?? null,
+      } : previousEscalation,
+    });
     if (call.status === "completed" || call.status === "failed") {
       if (call.status === "completed") {
         this.notePullRequest(title, kind, call);
-        if (autoApproved && turn.autoApproved.length < TOOL_CALL_CAP) turn.autoApproved.push(title || "a tool");
+        if (!asked && (reviewed || startedInAuto) && turn.autoApproved.length < TOOL_CALL_CAP) {
+          turn.autoApproved.push(title || "a tool");
+        }
       }
       this.tools.delete(call.toolCallId);
       this.activity = null;
       return;
     }
     const doing = toolActivity({ title, kind });
-    this.activity = autoApproved ? clip(`Auto-approved: ${doing ?? "a tool"}`) : doing;
+    this.activity = reviewed && !asked && call.status !== "pending" ? clip(`Auto-approved: ${doing ?? "a tool"}`) : doing;
   }
 
   /**
@@ -1456,6 +2106,7 @@ function failureSentence(failure: GeminiFailure): string {
 export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSpec {
   return {
     answersRequests: true,
+    confirmStartedTranscriptTurn: true,
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // A Resident's pinned set (`mcpSelection`, mechanism `agy-gemini-dir`). Only the pinned
       // form: there is no measured way to start a resident on all of agy's native sources.
@@ -1480,13 +2131,17 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
           throw new Error(`agy's private configuration could not be written, so this session's skill folder cannot reach it: ${why}`, { cause: err });
         }
       }
-      // Standing instructions ride agy's system-prompt append on every session this launch opens
-      // (spike answer 17), so they are never composed into turn one as well.
+      // Shared Mission Control operator-input guidance (when the Mission MCP server is attached)
+      // and standing instructions ride agy's system-prompt append whenever agy advertises append
+      // support (spike answer 17); when append is unavailable, turn one falls back to carrying
+      // them ahead of any trailing request line.
       const standing = opts.standingInstructions.trim();
+      const missionGuidance = opts.mcp ? operatorInputGuidance() : "";
+      const systemPromptAppend = [missionGuidance, standing].filter(Boolean).join("\n\n");
       const launch = prepareGeminiAcpLaunch({
         mcp: opts.mcp,
         extraDirs: opts.extraDirs,
-        standingInstructions: standing,
+        standingInstructions: systemPromptAppend,
         permissionMode: opts.permissionMode,
         geminiDir,
       });
@@ -1544,7 +2199,7 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
               `agy speaks Agent Client Protocol version ${String(init?.protocolVersion)}, and Mission Control speaks version ${ACP_PROTOCOL_VERSION}`,
             );
           }
-          return { client, pumping, init };
+          return { client, pumping, init, readLoginBilling: transport.readLoginBilling };
         } catch (err) {
           await client.close().catch(() => {});
           await pumping.catch(() => {});
@@ -1571,11 +2226,16 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
       const config: LaunchConfig = {
         cwd: opts.cwd,
         model: opts.model,
+        effort: opts.effort,
+        billing: "unknown",
+        readLoginBilling: first.readLoginBilling,
+        defaultEffort: null,
+        selectedModels: new Set(),
         permissionMode: opts.permissionMode,
         imagesAccepted: first.init.agentCapabilities?.promptCapabilities?.image === true,
         mcpServers: [],
         launch,
-        standingInstructions: standing,
+        standingInstructions: systemPromptAppend,
         missionServer,
         autoAllowTools: new Set([...OPERATOR_INPUT_TOOLS, ...(opts.preapprovedMissionTools ?? [])]),
         capabilities: sessionCapabilities(first.init),
@@ -1595,7 +2255,10 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         // sends no intent - the conversation already holds it, and the standing instructions
         // ride the resume's system-prompt append. Only when the append is unavailable is the
         // caller's prose sent: turn one with the block composed in, or the block alone on a resume.
-        const turnOne = standingMechanism === "prompt-prefix" ? opts.standingInstructionsPrompt : opts.prompt;
+        const baseTurnOne = standingMechanism === "prompt-prefix" ? opts.standingInstructionsPrompt : opts.prompt;
+        const turnOne = !appends && missionGuidance && baseTurnOne
+          ? appendBeforeRequestLine(baseTurnOne, missionGuidance)
+          : baseTurnOne;
         if (turnOne) await session.seed(turnOne);
       } catch (err) {
         // Nothing above is durable yet - no row, no card - so the subprocess is all there is.

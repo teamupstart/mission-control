@@ -66,7 +66,7 @@ raw.exec(`
 `);
 raw.close();
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { CheckLeaseManager, CheckLeaseStore } =
   await import("../src/server/workflows/check-lease.ts");
 const { ModeledCheckTreeProvider, checkHolderToken } =
@@ -86,7 +86,10 @@ const providerOf = (attemptId: string): unknown =>
       .get(attemptId) as { provider: unknown } | undefined
   )?.provider;
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // ---- a fake pool -----------------------------------------------------------
 

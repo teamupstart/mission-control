@@ -1,3 +1,4 @@
+import type { CardIllustration } from "@shared/card-illustration.ts";
 import type { MissionRoute } from "../workflows/useWorkflowRoute.ts";
 import { tourContent } from "./content.ts";
 import type { TourId } from "./contracts.ts";
@@ -19,10 +20,11 @@ export interface TourEntry {
   preview: {
     summary: string;
     outcomes: readonly [string, string, string];
-    illustration?: "work" | "library" | "setup" | "residents" | "voice";
+    illustration?: CardIllustration;
   };
-  /** The Settings rail's Help & tours row. */
+  /** Settings discovery copy for the footer and Setup gallery. */
   settings: {
+    description: string;
     tooltip: string;
     ariaLabel: string;
     heading: string;
@@ -93,6 +95,7 @@ const SEE_WORK_ENTRY: TourEntry = {
     tooltip: "Tour the fleet, Board, and one session's work desk",
     ariaLabel: `Start ${SEE_WORK_TITLE} tour`,
     heading: SEE_WORK_TITLE,
+    description: "Track a session from dispatch through review.",
     hint: "Start the guided tour",
   },
   palette: {
@@ -121,6 +124,7 @@ const LIBRARY_ENTRY: TourEntry = {
     tooltip: "Tour the Library: Personas, Actions, Commands, and the workflow that reviews",
     ariaLabel: `Start ${LIBRARY_TITLE} tour`,
     heading: LIBRARY_TITLE,
+    description: "Explore Personas, Actions and Commands in the Library.",
     hint: "Start the Library guided tour",
   },
   palette: {
@@ -155,12 +159,13 @@ const WORKFLOWS_ENTRY: TourEntry = {
       "Bind or trigger a review yourself",
       "Read evidence, rounds, and the GitHub Inspector gate",
     ],
-    illustration: "work",
+    illustration: "review",
   },
   settings: {
     tooltip: "Tour one No-Mistakes Review run: stages, evidence, rounds, and its final gates",
     ariaLabel: `Start ${WORKFLOWS_TITLE} tour`,
     heading: WORKFLOWS_TITLE,
+    description: "Follow a No-Mistakes Review from evidence to shipping.",
     hint: "Walk one real review run",
   },
   palette: {
@@ -207,6 +212,7 @@ const SETUP_ENTRY: TourEntry = {
     tooltip: "Find Setup from the gear, install what you will use, then grant repos in Trust",
     ariaLabel: `Start ${SETUP_TITLE} tour`,
     heading: SETUP_TITLE,
+    description: "Check your tools and grant access to repositories.",
     // Short enough not to ellipsize in the rail row that draws it.
     hint: "Setup, then Trust",
   },
@@ -262,6 +268,7 @@ const RESIDENTS_ENTRY: TourEntry = {
     tooltip: "Tour residents: Agent Shepherd, your own profiles, and the Residents sidebar",
     ariaLabel: `Start ${RESIDENTS_TITLE} tour`,
     heading: RESIDENTS_TITLE,
+    description: "Meet Agent Shepherd and pin the Residents sidebar.",
     hint: "Agent Shepherd and the sidebar",
   },
   palette: {
@@ -314,6 +321,7 @@ const VOICE_PRACTICE_ENTRY: TourEntry = {
     tooltip: "Practise voice with a scripted agent: address it, cancel, focus, resend and answer",
     ariaLabel: `Start ${VOICE_PRACTICE_TITLE}`,
     heading: VOICE_PRACTICE_TITLE,
+    description: "Talk to a practice agent and check what it heard.",
     hint: "Speak to a practice agent",
   },
   palette: {

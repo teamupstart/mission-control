@@ -151,7 +151,7 @@ export function AlertPanel({
   /** The "What notifies you" switches; null hides the group. */
   notifySettings?: NotifySettings | null;
   /**
-   * The `inbox-title-bar` preview: Settings → Inbox's Reports category replaces the "Agent
+   * The `inbox-title-bar` flag: Settings → Inbox's Reports category replaces the "Agent
    * reports are listed in the inbox" switch, so the switch gives way to a link there.
    */
   inboxCategories?: boolean;

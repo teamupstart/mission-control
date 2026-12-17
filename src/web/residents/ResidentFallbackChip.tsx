@@ -13,10 +13,16 @@ export function residentFallbackChipText(fallback: ResidentRunFallback): string 
 
 /**
  * The chip a resident run on its fallback wears on its board card, the Console band, the drawer
- * and the dock. Nothing for a run on its primary. The run's own facts, so it stays true whatever
- * the profile or the preview flag says now. See `docs/residents.md#model-fallback-preview`.
+ * and the dock. A blocked primary shows the reason in the Console.
+ * See `docs/residents.md#model-fallback`.
  */
-export function ResidentFallbackChip({ fallback }: { fallback: ResidentRunSummary["fallback"] | undefined }): React.JSX.Element | null {
+export function ResidentFallbackChip({ fallback, problem }: {
+  fallback: ResidentRunSummary["fallback"] | undefined;
+  problem?: string;
+}): React.JSX.Element | null {
+  if (problem) {
+    return <Tooltip label={problem}><span className="resident-fallback-chip" role="status">Fallback blocked</span></Tooltip>;
+  }
   if (!fallback) return null;
   const text = residentFallbackChipText(fallback);
   return <Tooltip label={`${text}. It returns to its primary at a later wake once that is available again.`}>

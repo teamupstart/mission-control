@@ -1,6 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WorktreeActionPreview, WorktreeInventory } from "../../src/shared/worktrees.ts";
 import type { Page } from "@playwright/test";
@@ -53,7 +53,13 @@ test("Cmd+Enter executes safe prune and refuses a blocked worktree preview", asy
     mkdirSync(join(target.path, ".pipeline"));
     writeFileSync(join(target.path, ".pipeline/.memory-count-at-start"), "0\n");
   }
-  writeFileSync(join(work.path, ".pipeline/notes.txt"), "unfinished work\n");
+  const savedOutput = join(work.path, "cache/local.txt");
+  mkdirSync(join(work.path, "cache"));
+  writeFileSync(savedOutput, "saved build output\n");
+  const config = await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, {
+    data: { repositories: { [join(daemon.repo, ".git")]: { preservePaths: ["cache/local.txt"] } } },
+  });
+  expect(config.ok()).toBe(true);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const pool = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
@@ -74,11 +80,11 @@ test("Cmd+Enter executes safe prune and refuses a blocked worktree preview", asy
   await expect(pool.locator(".wt-slot", { hasText: scratch.path })).toHaveCount(0, { timeout: EXECUTES_MS });
   await expect(pool.locator(".wt-slot", { hasText: work.path })).toBeVisible();
   expect(existsSync(scratch.path)).toBe(false);
-  expect(existsSync(join(work.path, ".pipeline/notes.txt"))).toBe(true);
+  expect(readFileSync(savedOutput, "utf8")).toBe("saved build output\n");
   expect(executions).toHaveLength(1);
   await shoot(dashboard, "13-scratch-pruned-real-work-preserved");
 
-  // With only real work left, the next preview must explain why pruning is unavailable.
+  // Saved ordinary paths still require an explicit acknowledgement before deleting a slot.
   await pool.getByRole("button", { name: "Preview safe prune" }).click();
   await expect(preview.getByText("No clean, merged, process-free, unreferenced slots are safe to prune.")).toBeVisible();
   await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
@@ -87,7 +93,7 @@ test("Cmd+Enter executes safe prune and refuses a blocked worktree preview", asy
   await dashboard.keyboard.press("Meta+Enter");
   await expect(preview).toBeVisible();
   expect(executions).toHaveLength(1);
-  expect(existsSync(join(work.path, ".pipeline/notes.txt"))).toBe(true);
+  expect(readFileSync(savedOutput, "utf8")).toBe("saved build output\n");
   await shoot(dashboard, "14-real-work-blocks-safe-prune");
 });
 
@@ -385,6 +391,86 @@ test("refreshing a preview drops acknowledgements that the new token does not re
     await expect(preview.getByRole("button", { name: "Execute" })).toBeEnabled();
   }
   await expect(returned).toBeVisible();
+});
+
+test("Return settles an interrupted legacy lease after restart without replaying its cleanup list", async ({ dashboard, daemon }) => {
+  const acquired = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
+    data: { repositoryPath: daemon.repo, label: "interrupted legacy return" },
+  });
+  expect(acquired.status()).toBe(201);
+  const lease = await acquired.json() as { path: string; leaseId: string };
+  const local = join(lease.path, "unfinished.txt");
+  const ignored = join(lease.path, "ignored-output.txt");
+  const scratch = join(lease.path, ".pipeline/DONE");
+  writeFileSync(local, "save me\n");
+  appendFileSync(join(daemon.repo, ".git/info/exclude"), "\n/ignored-output.txt\n");
+  writeFileSync(ignored, "save this too\n");
+  mkdirSync(join(lease.path, ".pipeline"));
+  writeFileSync(scratch, "scratch survives\n");
+  const oldCleanup = JSON.stringify(["README.md", "unfinished.txt"]);
+  await daemon.shutdown();
+  withDaemonDb(daemon, (db) => {
+    const changed = db.prepare(`UPDATE worktree_slots SET state = 'returning', version = version + 1,
+      requested_head_sha = current_head_sha, return_cleanup_ignored = ? WHERE active_lease_id = ?`)
+      .run(oldCleanup, lease.leaseId);
+    expect(Number(changed.changes)).toBe(1);
+  });
+  await daemon.restart();
+
+  await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const repo = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
+  const disclosure = repo.getByRole("button", { name: /demo-repo/ });
+  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
+  const slot = repo.locator(".wt-slot", { hasText: lease.path });
+  const returnButton = slot.getByRole("button", { name: "Return", exact: true });
+  await returnButton.click();
+  const preview = dashboard.getByRole("dialog", { name: "return worktree preview" });
+  await expectContentClearsBorder(preview);
+  await expect(preview.getByText(/Save local work outside the slot first/)).toBeVisible();
+  await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
+  expect(readFileSync(local, "utf8")).toBe("save me\n");
+  withDaemonDb(daemon, (db) => {
+    expect(db.prepare(`SELECT state, active_lease_id, return_cleanup_ignored FROM worktree_slots WHERE path = ?`)
+      .get(lease.path)).toMatchObject({ state: "returning", active_lease_id: lease.leaseId, return_cleanup_ignored: oldCleanup });
+  });
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  const saved = join(daemon.repo, "saved-from-legacy-slot");
+  copyFileSync(local, saved);
+  unlinkSync(local);
+  await returnButton.click();
+  await expect(preview.getByText("Save ignored files outside the slot before finishing this interrupted return.")).toBeVisible();
+  await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+  const savedIgnored = join(daemon.repo, "saved-ignored-from-legacy-slot");
+  copyFileSync(ignored, savedIgnored);
+  unlinkSync(ignored);
+
+  // Both HEAD states refer to the same commit. Only the detached one can be returned.
+  execFileSync("git", ["-C", lease.path, "switch", "-qc", "legacy-return-fixture"]);
+  await returnButton.click();
+  await expect(preview.getByText("The checkout must be detached at the recorded return commit.")).toBeVisible();
+  await expect(preview.getByRole("button", { name: "Execute" })).toBeDisabled();
+  await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+  execFileSync("git", ["-C", lease.path, "switch", "-q", "--detach"]);
+  const tracked = join(lease.path, "README.md");
+  const original = readFileSync(tracked, "utf8");
+  await returnButton.click();
+  await expect(preview.getByText(/without resetting or deleting files/)).toBeVisible();
+  await expect(preview.getByText(/Resets .* to the fetched remote default/)).toHaveCount(0);
+  await shoot(dashboard, "legacy-return-no-reset-preview");
+  await preview.getByRole("button", { name: "Execute" }).click();
+  await expect(slot.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
+  expect(readFileSync(tracked, "utf8")).toBe(original);
+  expect(readFileSync(saved, "utf8")).toBe("save me\n");
+  expect(readFileSync(savedIgnored, "utf8")).toBe("save this too\n");
+  expect(readFileSync(scratch, "utf8")).toBe("scratch survives\n");
+  withDaemonDb(daemon, (db) => {
+    expect(db.prepare(`SELECT state, active_lease_id, last_released_lease_id, return_cleanup_ignored FROM worktree_slots WHERE path = ?`)
+      .get(lease.path)).toMatchObject({
+      state: "available", active_lease_id: null, last_released_lease_id: lease.leaseId, return_cleanup_ignored: null,
+    });
+  });
 });
 
 test("Destroy reclaims an exactly owned lease that a transient observation quarantined", async ({
@@ -1261,8 +1347,7 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   const transient = await acquire("transient quarantine");
   const dirty = await acquire("dirty quarantine");
   const legacy = await acquire("legacy quarantine");
-  const retiredGo = await acquire("retired Go quarantine");
-  for (const lease of [transient, dirty, legacy, retiredGo]) {
+  for (const lease of [transient, dirty, legacy]) {
     expect((await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, {
       data: { leaseId: lease.leaseId },
     })).ok()).toBe(true);
@@ -1282,17 +1367,13 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
       quarantine_reason = 'available slot HEAD moved outside an allocator transition',
       quarantine_category = NULL, quarantined_at = NULL
       WHERE last_released_lease_id = ? AND state = 'available'`).run(legacy.leaseId).changes)).toBe(1);
-    const goReason = `Pool contamination in ${retiredGo.path}: 1 ignored Go source file(s): "scratch.go"`;
-    expect(Number(db.prepare(`UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
-      quarantine_reason = ?, quarantine_category = 'state', quarantined_at = ?
-      WHERE last_released_lease_id = ? AND state = 'available'`).run(goReason, threeHoursAgo, retiredGo.leaseId).changes)).toBe(1);
   });
   // The other is real: the next acquire screens the dirty idle slot, quarantines it as a
   // positively bad fact, and grants a fresh slot instead.
   writeFileSync(join(dirty.path, "unfinished.txt"), "someone's work\n");
   const quarantinedFrom = Date.now();
   const fresh = await acquire("granted beside the quarantines");
-  expect([transient.path, dirty.path, legacy.path, retiredGo.path]).not.toContain(fresh.path);
+  expect([transient.path, dirty.path, legacy.path]).not.toContain(fresh.path);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const pool = dashboard.locator(".wt-pool", { hasText: "demo-repo" });
@@ -1301,20 +1382,12 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   const transientRow = pool.locator(".wt-slot", { hasText: transient.path });
   const dirtyRow = pool.locator(".wt-slot", { hasText: dirty.path });
   const legacyRow = pool.locator(".wt-slot", { hasText: legacy.path });
-  const retiredGoRow = pool.locator(".wt-slot", { hasText: retiredGo.path });
-  const retiredGoStatus = retiredGoRow.getByText("Reconcile returns it once re-proven", { exact: true });
-  await expect(retiredGoStatus).toBeVisible();
-  if (process.env.MC_E2E_EVIDENCE === "1") {
-    mkdirSync(EVIDENCE, { recursive: true });
-    await retiredGoRow.locator(".wt-quarantine-meta").screenshot({ path: `${EVIDENCE}retired-go-recovery-status.png` });
-  }
-
   // The legacy row says the time was not recorded, beside its reason, rather than inventing one.
   await expect(legacyRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(legacyRow.getByText("available slot HEAD moved outside an allocator transition")).toBeVisible();
   await expect(legacyRow.getByText("Quarantine time not recorded", { exact: true })).toBeVisible();
   await expect(legacyRow.locator("time")).toHaveCount(0);
-  await expect(legacyRow.getByText("Needs operator action", { exact: true })).toBeVisible();
+  await expect(legacyRow.getByText("Rebuilt automatically in the background", { exact: true })).toBeVisible();
 
   await expect(transientRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(transientRow.getByText("slot process occupancy is unknown")).toBeVisible();
@@ -1348,22 +1421,17 @@ test("Settings shows when each slot was quarantined and which ones Reconcile can
   // The transient one is re-proven and back; its quarantine record goes with it.
   await expect(transientRow.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
   await expect(transientRow.locator(".wt-quarantine")).toHaveCount(0);
-  await expect(retiredGoRow.getByText("available", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
   // The dirty one stays, and observing it again did not move the moment it entered.
   await expect(dirtyRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(dirtyRow.locator("time")).toHaveAttribute("datetime", new Date(dirtyAt).toISOString());
   await expect(dirtyRow.getByText("Needs operator action", { exact: true })).toBeVisible();
-  expect(existsSync(join(dirty.path, "unfinished.txt"))).toBe(true);
+  expect(readFileSync(join(dirty.path, "unfinished.txt"), "utf8")).toBe("someone's work\n");
   // An uncategorized legacy quarantine is never recovered, and Reconcile records no time for it.
   await expect(legacyRow.getByText("quarantined", { exact: true })).toBeVisible();
   await expect(legacyRow.getByText("Quarantine time not recorded", { exact: true })).toBeVisible();
-  // The pool's Reconcile diagnostic says why the two that stayed were left alone.
-  await expect(pool.getByText(/a state quarantine needs operator action; Reconcile does not recover it/)).toBeVisible();
-  await expect(pool.getByText(/an uncategorized legacy quarantine needs operator action; Reconcile does not recover it/))
-    .toBeVisible();
   await dashboard.getByRole("heading", { name: "Worktrees", exact: true }).click();
   await dirtyRow.scrollIntoViewIfNeeded();
-  await shoot(dashboard, "26-transient-recovered-dirty-kept", true);
+  await shoot(dashboard, "inspector-dirty-idle-held", true);
 
   expect((await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/return`, {
     data: { leaseId: fresh.leaseId },
@@ -1428,10 +1496,6 @@ test("Recover previews state quarantine checks, preserves warm files and blocks 
   });
   expect(reuse.status()).toBe(201);
   expect((await reuse.json()).path).toBe(safe.path);
-  // No marker makes it a dependency root, so the lease archives it to the pool's evidence.
-  const evidence = join(safe.path, "../../.ignored-evidence");
-  const [batch] = readdirSync(evidence);
-  expect(readFileSync(join(evidence, batch!, "node_modules/warm"), "utf8")).toBe("warm install");
   expect(existsSync(join(safe.path, "node_modules/warm"))).toBe(false);
 });
 
@@ -1466,7 +1530,7 @@ test("Destroy removes a stale task lease from a quarantined slot", async ({ dash
   await preview.getByRole("button", { name: "Execute" }).click();
   await expect(preview).toHaveCount(0);
   await expect.poll(() => existsSync(lease.path), { timeout: EXECUTES_MS }).toBe(false);
-  await expect(pool.getByText("0 of 16 slots", { exact: true })).toBeVisible({ timeout: EXECUTES_MS });
+  await expect(slot).toHaveCount(0, { timeout: EXECUTES_MS });
   await disclosure.scrollIntoViewIfNeeded();
   await shoot(dashboard, "30-stale-lease-destroy-complete", true);
 });

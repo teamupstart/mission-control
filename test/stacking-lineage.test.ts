@@ -13,14 +13,17 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-stacking-lineage-");
 process.env.HARNESS_HOME = home;
-const { openDb, adoptInspectorPr, getInspectorPr, loadInspectorInspections, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
-const { adoptStackLineage, correctStackBase, refreshStackRelease, reviewedStackBase, stackPrInstruction } = await import(
+const { closeDb, openDb, adoptInspectorPr, getInspectorPr, loadInspectorInspections, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
+const { adoptStackLineage, correctStackBase, refreshStackRelease, reviewedStackBase, taskPublicationTarget, taskPullRequestInstruction } = await import(
   "../src/server/stacking/lineage.ts"
 );
 const { maybeMerge } = await import("../src/server/shipping/merge.ts");
 const { adoptOpenedPr } = await import("../src/server/inspector/worker.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const PARENT = "https://github.com/acme/repo/pull/7";
 const REPLACEMENT_PARENT = "https://github.com/acme/repo/pull/8";
@@ -197,7 +200,20 @@ test("inheritance ignores another repository's rows and never crosses an episode
     { parent: getInspectorPr(next)!.stack!.parentPrUrl, base: getInspectorPr(next)!.stack!.baseSha },
     { parent: REPLACEMENT_PARENT, base: NEW_CUT },
   );
-  assert.match(stackPrInstruction(rescheduled, "ep2") ?? "", /pull\/8/);
+  assert.match(taskPullRequestInstruction(rescheduled, "ep2") ?? "", /pull\/8/);
+});
+
+test("an explicitly requested base for a stacked task must agree with its parent", () => {
+  const task = stackedTask({ intent: "PR base: feat/parent" });
+  assert.deepEqual(taskPublicationTarget(task, undefined, "/repo").base, { kind: "branch", name: "feat/parent" });
+  for (const intent of ["PR base: default", "Open the PR against release/2.x."]) {
+    const conflicting = { ...task, intent };
+    assert.deepEqual(taskPublicationTarget(conflicting, undefined, "/repo").base, { kind: "unknown" });
+    assert.match(taskPullRequestInstruction(conflicting, undefined) ?? "", /Confirm the intended pull request base/);
+  }
+  const key = adopt(PARENT);
+  updateInspectorPr(key, { observedState: "MERGED", headRefName: "feat/parent" }, 2_000);
+  assert.deepEqual(taskPublicationTarget(task, undefined, "/repo").base, { kind: "default" });
 });
 
 test("an unstacked dispatch's pull request gets no lineage, even after an earlier stacked episode", async () => {
@@ -279,22 +295,180 @@ test("base correction with an unreadable parent changes nothing", async () => {
 test("the PR-opening instruction names the same expected base", async () => {
   const g = gh();
   // The first child, at dispatch: the open parent's branch.
-  const launch = stackPrInstruction(stackedTask(), undefined) ?? "";
+  const launch = taskPullRequestInstruction(stackedTask(), undefined) ?? "";
   // The REST create on origin's repository, never `gh pr create`, which reads a fork's parent.
   assert.match(launch, /gh api "repos\/\$repo\/pulls" .*-f base=feat\/parent /);
   assert.doesNotMatch(launch, /gh pr create/);
-  assert.match(stackPrInstruction(stackedTask(), undefined) ?? "", /Stacked on #7/);
-  assert.equal(stackPrInstruction(mkTask({ id: "x" }), undefined), null);
+  assert.match(taskPullRequestInstruction(stackedTask(), undefined) ?? "", /Stacked on #7/);
+  assert.equal(taskPullRequestInstruction(mkTask({ id: "x" }), undefined), null);
   // A replacement child after the current parent closed or merged: the default branch.
   const key = await stackedRow(g);
   const parentKey = adopt(PARENT, 500);
   for (const observed of ["CLOSED", "MERGED"] as const) {
     updateInspectorPr(parentKey, { observedState: observed, headRefName: "feat/parent" }, 4_000);
-    const text = stackPrInstruction(stackedTask(), "ep1") ?? "";
+    const text = taskPullRequestInstruction(stackedTask(), "ep1") ?? "";
     assert.match(text, /against the repository's default branch/, observed);
     assert.doesNotMatch(text, /base=feat\/parent/, observed);
   }
   assert.ok(getInspectorPr(key)?.stack);
+});
+
+test("task publication uses only an explicit base for its primary repository", () => {
+  const task = mkTask({ repoRoot: "/repo", intent: "Open a PR to fix the regression." });
+  assert.deepEqual(taskPublicationTarget(task, undefined, "/repo").base, { kind: "default" });
+  assert.equal(taskPullRequestInstruction(task, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the PR to verify and report the regression." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the PR to double-check and report the results." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results after CI passes." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results and report the URL." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request to verify the results and send me the link." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Fix the crash and open a PR to verify the result." }, undefined), null);
+  for (const intent of ["Create a PR to review", "Create a PR to review. Include the test results.", "Open the PR to test."]) {
+    assert.deepEqual(taskPublicationTarget({ ...task, intent }, undefined, "/repo").base, { kind: "default" }, intent);
+  }
+  assert.deepEqual(taskPublicationTarget({ ...task, intent: "Create a PR to branch review." }, undefined, "/repo").base,
+    { kind: "branch", name: "review" });
+  for (const verb of ["verify", "deploy", "publish"]) {
+    const ambiguous = { ...task, intent: `Open the pull request to ${verb} and report the URL.` };
+    assert.deepEqual(taskPublicationTarget(ambiguous, undefined, "/repo").base, { kind: "unknown" });
+    const explicit = { ...task, intent: `Open the pull request to the branch ${verb} and report the URL.` };
+    assert.deepEqual(taskPublicationTarget(explicit, undefined, "/repo").base, { kind: "branch", name: verb });
+  }
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Fix the crash and do not open a PR against release/2.x." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open a draft PR on GitHub with a concise summary." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request on GitHub." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open a PR against the correct base." }, undefined), null);
+  for (const intent of [
+    "PR base: release/2.x",
+    "Fix the crash and open a PR against release/2.x",
+    "Fix the crash. Please open a PR against release/2.x.",
+    "Open a PR against release/2.x after tests pass.",
+    "Open a draft PR against release/2.x",
+    "Open a draft PR against release/2.x before running CI",
+    "Open a draft PR targeting release/2.x before handing off",
+    "Open a draft PR on release/2.x before running CI",
+    "Open the pull request targeting release/2.x for the next release",
+    "Open the pull request against release/2.x with a concise verification summary",
+    "Open the pull request against release/2.x so QA can test it.",
+    "Open the pull request against release/2.x to let QA test it.",
+    "Open a PR against release/2.x and include the verification results.",
+    "Open a pull request against release/2.x, then report the URL.",
+    "Open the pull request against release/2.x. Include the migration notes.",
+    "Open the PR into release/2.x",
+    "Open the pull request to release/2.x.",
+    "Open a PR to the `release/2.x` branch.",
+    'gh api "repos/$repo/pulls" -f base=release/2.x --jq .html_url',
+  ]) {
+    const explicit = { ...task, intent };
+    assert.deepEqual(taskPublicationTarget(explicit, undefined, "/repo").base, { kind: "branch", name: "release/2.x" });
+    assert.deepEqual(taskPublicationTarget(explicit, undefined, "/sibling").base, { kind: "default" });
+    assert.match(taskPullRequestInstruction(explicit, undefined)!, /requested base branch `release\/2\.x`/);
+  }
+  const singleSegment = { ...task, intent: "Open the pull request to release-2.x." };
+  assert.deepEqual(taskPublicationTarget(singleSegment, undefined, "/repo").base, { kind: "branch", name: "release-2.x" });
+  assert.match(taskPullRequestInstruction(singleSegment, undefined)!, /requested base branch `release-2\.x`/);
+  for (const intent of [
+    "Open the draft PR on staging.",
+    "Open the pull request to staging, then report the URL.",
+    "Open the pull request to staging and then report the URL.",
+    "Open the pull request to staging and include the verification results",
+    "Open the pull request to staging and report the URL.",
+    "Open the pull request to staging, and report the URL.",
+    "Open the pull request to staging and send me the link.",
+    "Open the pull request to staging, and send me the link.",
+    "Open the pull request to staging. Then report the URL.",
+    "Open the pull request to `staging` after CI passes.",
+    "Open the pull request on GitHub against staging.",
+    "Open a draft PR on GitHub.com, targeting staging.",
+  ]) {
+    const staging = { ...task, intent };
+    assert.deepEqual(taskPublicationTarget(staging, undefined, "/repo").base, { kind: "branch", name: "staging" });
+    assert.match(taskPullRequestInstruction(staging, undefined)!, /requested base branch `staging`/);
+  }
+  for (const punctuation of ["", ".", "!"]) {
+    const conventional = { ...task, intent: `Open a PR to main${punctuation}` };
+    assert.deepEqual(taskPublicationTarget(conventional, undefined, "/repo").base, { kind: "branch", name: "main" });
+  }
+  for (const intent of [
+    "Open the pull request to verify.",
+    "Open the pull request to staging after CI passes.",
+    "Open the pull request to staging while QA is available.",
+    "Open the pull request to qa while QA is available.",
+    "Open the pull request to qa if QA is available.",
+  ]) {
+    const ambiguousDestination = { ...task, intent };
+    assert.deepEqual(taskPublicationTarget(ambiguousDestination, undefined, "/repo").base, { kind: "unknown" });
+    assert.match(taskPullRequestInstruction(ambiguousDestination, undefined)!, /Confirm the intended pull request base/);
+  }
+  assert.deepEqual(taskPublicationTarget({ ...task, intent: "Open the PR against release/2.x!" }, undefined, "/repo").base,
+    { kind: "branch", name: "release/2.x" });
+  for (const intent of ["Open the PR against `release/2.x!`.", "PR base: release/2.x!"]) {
+    assert.deepEqual(taskPublicationTarget({ ...task, intent }, undefined, "/repo").base,
+      { kind: "branch", name: "release/2.x!" }, intent);
+  }
+  const conflicting = { ...task, intent: "PR base: release/2.x\nOpen the PR against release/3.x." };
+  assert.deepEqual(taskPublicationTarget(conflicting, undefined, "/repo").base, { kind: "unknown" });
+  const conflictingClauses = { ...task, intent: "Open the PR against release/2.x and then open a PR against release/3.x." };
+  assert.deepEqual(taskPublicationTarget(conflictingClauses, undefined, "/repo").base, { kind: "unknown" });
+  for (const explicitDefault of ["PR base: default", "Open a draft PR against the repository's default branch."]) {
+    const ambiguous = { ...task, intent: `PR base: release/2.x\n${explicitDefault}` };
+    assert.deepEqual(taskPublicationTarget(ambiguous, undefined, "/repo").base, { kind: "unknown" });
+    assert.match(taskPullRequestInstruction(ambiguous, undefined)!, /Confirm the intended pull request base/);
+  }
+});
+
+test("explicit PR destinations preserve and validate the complete literal Git branch name", () => {
+  const task = mkTask({ repoRoot: "/repo" });
+  for (const [intent, name] of [
+    ["PR base: release+hotfix", "release+hotfix"],
+    ["PR base: branch default", "default"],
+    ["Open the pull request against branch default.", "default"],
+    ["gh pr create '--base=release/next'", "release/next"],
+    [`gh api "repos/$repo/pulls" '--field=base=release/next' --jq .html_url`, "release/next"],
+    ["- Pull request base branch: `release/été+hotfix`", "release/été+hotfix"],
+    ["PR base: DEFAULT", "DEFAULT"],
+    ["Open the pull request against `release+hotfix`.", "release+hotfix"],
+    ["Open the pull request against release+hotfix so QA can test it.", "release+hotfix"],
+    ["Open the pull request to release+hotfix.", "release+hotfix"],
+    ["`gh pr create --base release+hotfix`", "release+hotfix"],
+    ['gh pr create -B="release/été+hotfix" --title "Fix the release"', "release/été+hotfix"],
+    ['gh api "repos/$repo/pulls" -f base="release+hotfix" --jq .html_url', "release+hotfix"],
+    ["gh api repos/owner/repo/pulls -f 'base=release+hotfix' --jq .html_url", "release+hotfix"],
+    ['repo=$(git remote get-url origin) && gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -F base=release+hotfix --jq .html_url', "release+hotfix"],
+    ["gh pr create --base 'release;$hotfix'", "release;$hotfix"],
+    [String.raw`gh pr create --base release\$hotfix`, "release$hotfix"],
+  ] as const) {
+    const explicit = { ...task, intent };
+    assert.deepEqual(taskPublicationTarget(explicit, undefined, "/repo").base, { kind: "branch", name });
+    assert.match(taskPullRequestInstruction(explicit, undefined)!, /requested base branch/);
+  }
+  const backtick = { ...task, intent: "PR base: release`next" };
+  assert.match(taskPullRequestInstruction(backtick, undefined)!, /~~~json\n"release`next"\n~~~/);
+  for (const branch of ["release..hotfix", "release//hotfix", "release/.hidden", "release.lock/hotfix", "release.", "release@{1}", "-release", "HEAD", "release hotfix"]) {
+    const invalid = { ...task, intent: `PR base: ${branch}` };
+    assert.deepEqual(taskPublicationTarget(invalid, undefined, "/repo").base, { kind: "unknown" }, branch);
+    assert.match(taskPullRequestInstruction(invalid, undefined)!, /Confirm the intended pull request base/);
+  }
+  for (const intent of [
+    "Open the pull request against `release+hotfix",
+    "Open the pull request against `release..hotfix`.",
+    "Open the pull request against release+hotfix mentioned elsewhere.",
+    "Open the pull request against branch",
+    "gh pr create --base",
+    'gh pr create --base "release+hotfix',
+    'gh pr create --base "$BASE"',
+    "gh pr create --base release+hotfix -B main",
+    'gh api "repos/$repo/pulls" -f "base=$BASE" --jq .html_url',
+    'gh api "repos/$repo/pulls" -F base=release..hotfix --jq .html_url',
+  ]) {
+    const invalid = { ...task, intent };
+    assert.deepEqual(taskPublicationTarget(invalid, undefined, "/repo").base, { kind: "unknown" }, intent);
+    assert.match(taskPullRequestInstruction(invalid, undefined)!, /Confirm the intended pull request base/);
+  }
+  assert.equal(taskPullRequestInstruction({ ...task, intent: 'gh pr create --title "Explain --base release+hotfix"' }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: 'gh api "repos/$repo/pulls" -X GET -f base=release+hotfix' }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "Open the pull request against default." }, undefined), null);
+  assert.equal(taskPullRequestInstruction({ ...task, intent: "PR base: the repository's default branch" }, undefined), null);
 });
 
 function rowOf(key: string): InspectorPr {

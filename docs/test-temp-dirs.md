@@ -17,7 +17,8 @@ Each test process owns one directory, its **temp root**, directly under the mach
 - `npm test` and `npm run test:electron`: `test/setup-state.mjs` calls `installTempRoot` in
   every `node --test` worker before the test module loads.
 - `npm run test:e2e`: `e2e/playwright.config.ts` calls it in the Playwright runner. Workers,
-  browsers and fixture daemons inherit the runner's root.
+  browsers and fixture daemons inherit the runner's root. On Linux it is placed in memory; see
+  [The e2e root lives in memory on Linux](#the-e2e-root-lives-in-memory-on-linux).
 - Any other process that calls `tempDir` without a root creates its own the first time.
 
 The root is named `mctmp-` plus mkdtemp's six characters. The name is short because macOS
@@ -38,6 +39,40 @@ as they did before.
 The redirect cannot reach two kinds of process. macOS `mktemp` ignores `TMPDIR`. Apps started
 through LaunchServices (`/usr/bin/open`) do not inherit the caller's environment. A test that
 starts an app that way tears it down by path; see [Electron fixtures](#electron-fixtures).
+
+### The e2e root lives in memory on Linux
+
+On Linux, the Playwright runner creates its root on `/dev/shm`, the memory-backed mount, instead
+of the machine temp dir. `memoryTempParent` in `test/temp-root.mjs` makes the choice. It picks
+`/dev/shm` only when all of these hold:
+
+- `TMPDIR` is unset. An operator who set it has chosen where test files go.
+- The mount is a tmpfs.
+- The mount has at least 2 GiB free. A full shard peaks well below that.
+- The mount is writable.
+- The mount is not mounted `noexec`. Every fixture home holds the fake agent binaries the daemon
+  runs. systemd mounts `/dev/shm` with exec allowed, on GitHub's runners and on workstations. A
+  container's `/dev/shm` is `noexec` by default, so a container run keeps the ordinary temp dir.
+
+The reason is disk write latency. Every e2e test boots a daemon in a fresh home. Its database
+syncs the write-ahead log on each schema commit, its fixture repositories are committed and
+pushed with syncs of their own, and the browser profile writes beside them. None of it outlives
+the test. On a CI runner whose disk writes had slowed down, those syncs alone kept fresh daemons
+from answering `/api/health` within the 30-second boot budget. A whole shard failed, on both
+attempts, before any spec ran a step. That runner also took 90 seconds to unpack Node's headers
+during the build, which a healthy runner does in one. With the root in memory, a test waits only
+on the work it states.
+
+`MISSION_TEST_SYSTEM_TMPDIR` still names the machine temp dir. The host-wide e2e lease and the
+downloaded voice model cache stay there, where every other run looks for them. The runner
+sweeps dead roots in both places. On Linux it sweeps `/dev/shm` before checking it
+(`sweepMemoryTempRoots`), so roots a killed run left there cannot keep the mount below its 2 GiB
+minimum and send every later run back to the disk. A memory mount is sized from RAM, usually below the
+dashboard's 10 GiB free-space floor, so the e2e `daemon` fixture switches that floor off. Specs
+about the low-space warning set a floor of their own.
+
+macOS needs no equivalent, because a sync there reaches the drive's cache, not the medium. Unit
+and Electron tests keep their roots in the machine temp dir.
 
 A child that loads the preload itself, such as a `node --test` run started by a test, gets a
 nested root inside its parent's. The parent's exit removes the nested root along with its own.

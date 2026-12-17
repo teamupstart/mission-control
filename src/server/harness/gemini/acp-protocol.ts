@@ -142,14 +142,18 @@ export interface AcpSessionModels {
   currentModelId?: string;
 }
 
-/** The account's plan, as agy names it on every session result (spike answer 22). */
+/** The account's plan (spike answer 22). API-key and ADC sessions can omit it. */
 export interface AcpAntigravityTier {
   name?: string;
   id?: string;
   upgradeUri?: string;
 }
 
-export interface AcpNewSessionResponse {
+export interface AcpConfigResponse {
+  configOptions?: Array<{ id: string; currentValue?: string }>;
+}
+
+export interface AcpNewSessionResponse extends AcpConfigResponse {
   sessionId: string;
   modes?: AcpSessionModes | null;
   models?: AcpSessionModels | null;
@@ -220,14 +224,17 @@ export type AcpToolCallContent =
 
 /**
  * agy's marker on a call its `auto` mode reviewed (spike answer 6). Advertised in `initialize`
- * and documented in agy's changelog as attached when auto review escalates a call; agy 1.5.28
- * never sent it in the probe, so every reader tolerates its absence.
+ * and observed in agy 1.5.30 on a pending tool update and on the permission request itself.
  */
 export interface AcpAutoReview {
   decision?: string;
   approved?: boolean;
   reason?: string;
+  mode?: string;
+  trigger?: { type?: string; detail?: string };
 }
+
+type AcpToolMeta = { antigravity?: { autoReview?: AcpAutoReview | boolean | null } | null };
 
 export interface AcpToolCall {
   toolCallId: string;
@@ -241,7 +248,7 @@ export interface AcpToolCall {
   /** The tool's arguments. For `call_mcp_tool`: `{ ServerName, ToolName, Arguments }`. */
   args?: Record<string, unknown> | null;
   rawInput?: unknown;
-  _meta?: { antigravity?: { autoReview?: AcpAutoReview | boolean | null } | null } | null;
+  _meta?: AcpToolMeta | null;
 }
 
 export type AcpSessionUpdate =
@@ -255,7 +262,7 @@ export type AcpSessionUpdate =
   | { sessionUpdate: "usage_update"; used?: number; size?: number }
   | { sessionUpdate: "available_commands_update" }
   | { sessionUpdate: "session_info_update"; title?: string }
-  | { sessionUpdate: "config_option_update" };
+  | ({ sessionUpdate: "config_option_update" } & AcpConfigResponse);
 
 export interface AcpSessionNotification {
   sessionId: string;
@@ -274,6 +281,7 @@ export interface AcpRequestPermissionParams {
   sessionId: string;
   options: AcpPermissionOption[];
   toolCall: AcpToolCall;
+  _meta?: AcpToolMeta | null;
 }
 
 /**

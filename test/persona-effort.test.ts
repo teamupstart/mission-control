@@ -15,7 +15,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-persona-effort-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const {
@@ -40,7 +40,10 @@ const { personaRoutingLabel } = await import("../src/web/library/library-model.t
 
 const db = openDb();
 const store = new WorkflowStore(db);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 const CLAUDE = { id: "claude", source: "default", unknown: null } as const;
@@ -97,7 +100,9 @@ test("an effort the resolved model cannot run is flagged, never silently dropped
 test("an inherited provider is offered only the levels every provider supports", () => {
   assert.equal(personaEffortLevels("claude", null).includes("max"), true);
   assert.equal(personaEffortLevels(null, null).includes("max"), false);
-  assert.deepEqual([...personaEffortLevels(null, null)], ["low", "medium", "high", "xhigh"]);
+  assert.equal(personaEffortLevels("gemini", "gemini-4-neon-high").includes("xhigh"), true);
+  assert.equal(personaEffortLevels("gemini", "gemini-4-carbon-medium").includes("xhigh"), false);
+  assert.deepEqual([...personaEffortLevels(null, null)], ["low", "medium", "high"]);
 });
 
 test("a Persona with no effort, and a pre-effort version, snapshot and parse exactly as before", () => {

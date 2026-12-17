@@ -5,22 +5,24 @@ import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { whatsNewSnapshot } from "./whats-new.ts";
+import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { recordSessionRetroCorrection } from "./outcome-ledger/store.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
-import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
+import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import { answeringCallSign } from "@shared/voice-practice.ts";
 import { voiceStateStore } from "./voice/state.ts";
-import { getUiConfig, onUiConfigChanged, storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
-import { computeInboxFigures, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
+import { getUiConfig, onUiConfigChanged, publicVoiceUi, storedVoiceUi, voiceIndicatorVersion, voiceSurfacePlacementActive } from "./ui-config.ts";
+import { computeInboxFigures, sessionsHoldingAsks, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
 import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { listAttentionSnoozes } from "./attention-snoozes.ts";
 import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
 import type { ReplyMute, VoiceReplyItem } from "@shared/voice-replies.ts";
-import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
+import { agentKeepsWorking, heldBySnoozedPlan, isFiledGate, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { isInactiveIntentProposal, openIntentProposal } from "./intent/proposals.ts";
 import { waitingHandoffChange, waitingInstructions } from "./goal/waiting.ts";
@@ -63,6 +65,7 @@ import type {
   RateLimits,
   RateLimitWindow,
   RateLimitSource,
+  AccountRateLimitWindow,
   PrChecks,
   PrState,
   FileCommentReview,
@@ -71,6 +74,7 @@ import type {
   RestoringSession,
   ServerEvent,
   Session,
+  SessionContextNotice,
   SessionControlRequestView,
   SessionCost,
   SessionMeta,
@@ -139,8 +143,9 @@ import type {
 } from "@shared/protocol.ts";
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
-import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
+import { agentActive, hasBlocker, isAwaiting, lastCompletedWorkGeneration, reportBucket } from "@shared/session.ts";
+import { isReviewDismissed as isReviewDismissedByMap } from "@shared/inbox/index.ts";
+import { INTENT_CARRIED_OVER_RATIONALE, intentChangedNotice, isIntentProposalReview, type IntentActor, type IntentChangeOrigin, type IntentProposalDetails, type IntentProposalSource, type IntentSurface, type SessionIntentChange } from "@shared/intent.ts";
 import { sendIntentNotice } from "./intent/notice.ts";
 import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
@@ -232,6 +237,7 @@ import {
   clearQueue as clearQueueDb,
   deleteQueueItem,
   deleteTask as dbDeleteTask,
+  reconcileInterruptedTaskSourceDeleteCloses,
   getQueueItem,
   getQueueRow,
   getSessionGoal,
@@ -402,6 +408,9 @@ import {
   readCarriedMergeLanding,
   loadIntentStopAsking,
   loadIntentStopAskingTaskIds,
+  recordRetroStarted,
+  loadRetroStartedSessionIds,
+  forgetRetroStarted,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -472,7 +481,7 @@ export interface TurnDelivered {
   humanText?: string;
   deliveredAt: number;
   /** For a spoken message, the work-cycle generation observed at handoff. */
-  spoken?: { generation: number };
+  spoken?: { generation: number; awaitingRead?: boolean };
 }
 
 /** Daemon-minted authority for the interval before a managed Pipeline host is registered. */
@@ -720,7 +729,7 @@ const QUEUE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
  * exists only so a QUIET fleet still rolls "today" over at midnight and lets the recent
  * rate decay instead of freezing at the last export's value.
  */
-const FLEET_COST_IDLE_INTERVAL_MS = 30 * 1000;
+export const FLEET_COST_IDLE_INTERVAL_MS = 30 * 1000;
 // How long the fleet strip reuses ledger figures between commits.
 const FLEET_LEDGER_CACHE_MS = 15 * 1000;
 /**
@@ -751,7 +760,7 @@ const LINE_IDLE_INTERVAL_MS = 30 * 1000;
  * `settings_restored` is deliberately absent: it invalidates browser configuration and
  * catalogs, none of which is a Line fold input.
  */
-// feature_flags is not a Line input: flags gate surfaces, and supply no stage data.
+// Neither whats_new_seen nor feature_flags is a Line input: flags gate surfaces, and supply no stage data.
 // shaping_config is not one either: shapers are authoring state, read at dispatch, never folded.
 // Nor is shaping_sign_ins: whether a shaper is signed in is no stage figure.
 // voice_state is not one: whether voice is listening is no stage figure. Nor is voice_roster:
@@ -784,6 +793,8 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // fold. Its content-free event only tells an open Settings panel to re-observe.
   // `storage_config_changed` is absent for the same reason: backup counts are no Line input.
   // `repo_index_changed` too: which directories are indexed feeds the Dispatch picker only.
+  // `repo_clone_changed` likewise: a clone job's progress is no stage figure, and a clone that
+  // lands reaches the Line through its own index and task frames.
   // `pipeline_upsert` / `pipeline_remove` are DELIBERATELY absent, and the question was
   // asked rather than skipped. The Line folds Mission Control's own execution - its
   // sessions, tasks, runs and ensembles - and a pipeline run is a second engine's, which
@@ -1008,8 +1019,19 @@ export interface InboxFiguresSources {
   readDismissals: InboxFiguresInputs["readDismissals"];
   readSnoozes: InboxFiguresInputs["readSnoozes"];
   now: () => number;
+  /** Initial retry delay (ms) after a failed review-dismissal cache read; defaults to 250ms with exponential backoff. */
+  reviewDismissalsRetryMs?: number;
 }
 
+
+export type IntentPair = Pick<IntentProposalDetails, "currentIntent" | "proposed">;
+type IntentSummaryUpdate =
+  | { summaryState: "loading"; summary?: never }
+  | { summary: string | null; summaryState?: never };
+
+function sameIntentPair(a: IntentPair, b: IntentPair): boolean {
+  return a.currentIntent === b.currentIntent && a.proposed === b.proposed;
+}
 
 /** Every field a Goal write may carry: the shared patch plus provenance only the daemon sets. */
 type GoalPatch = SetGoal & {
@@ -1166,7 +1188,7 @@ function composeGoal(
 
 /**
  * Whether an event changes what `reportCountsNow` returns. The session, task and pipeline events
- * move the fleet counts. Under the `inbox-title-bar` preview, every other input of the Inbox fold
+ * move the fleet counts. Under the `inbox-title-bar` flag, every other input of the Inbox fold
  * does too: reviews (a snoozed question the sweep wakes comes back as `review_upsert`), ensemble
  * decisions and stuck finalizations, resident runs, workflow runs (which hold sessions in Idle),
  * reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as
@@ -1608,6 +1630,17 @@ export class Registry extends EventEmitter {
    * durable rows, by `seedRetroFromReviews` when a session is first introduced.
    */
   private retroCorrections = new Set<string>();
+  /**
+   * Sessions a memory retro has been started for. Loaded from the database on first read and
+   * written through, because "a retro already started" must survive a restart: an offer that came
+   * back after one would send a second retro. Held until the session ROW goes, like
+   * `retroCorrections`. While a session is here `Session.retro` is absent, so the dashboard and
+   * the headless inbox both stop offering - there is one place that decides it.
+   */
+  private retroStarted: Set<string> | null = null;
+  private retroStartedLoadFailed = false;
+  /** Started retros whose database write failed and is being retried. */
+  private retroStartUnwritten = new Set<string>();
   private lastQueuePrune = 0;
   private pruningUsageLedger = false;
   /**
@@ -1712,6 +1745,11 @@ export class Registry extends EventEmitter {
    */
   private lineRecomputeHandle: ReturnType<typeof setImmediate> | null = null;
 
+  /** Cached `review:*` rows from `attention_dismissals`, mapping item id to dismissed occurrence. */
+  private reviewDismissals = new Map<string, string>();
+  /** Unreffed backoff retry scheduled when reading `attention_dismissals` fails transiently. */
+  private reviewDismissalsRetry: ReturnType<typeof setTimeout> | null = null;
+  private reviewDismissalsRetryFailures = 0;
   /** The Inbox figures' inputs held outside the registry (`configureInboxFigures`). */
   private inboxFiguresSources: InboxFiguresSources = {
     readDismissals: listAttentionDismissals,
@@ -1731,6 +1769,7 @@ export class Registry extends EventEmitter {
     this.setMaxListeners(REGISTRY_SUBSCRIBER_LIMIT);
     this.latestRateLimits = loadClaudeRateLimits();
     for (const r of loadPendingReviews()) this.reviews.set(r.id, r);
+    this.reloadReviewDismissals();
     for (const n of loadSessionNotes()) this.notes.set(n.noteKey, n);
     for (const g of loadSessionGoals()) this.goals.set(g.noteKey, g);
     for (const i of loadForemanInvites()) this.invites.set(i.noteKey, i);
@@ -1739,6 +1778,9 @@ export class Registry extends EventEmitter {
     for (const r of loadLaunchWorkUnits()) this.launchWorkUnits.set(r.noteKey, r);
     for (const b of loadSessionBlockers()) this.blockers.set(b.noteKey, b);
     for (const a of loadSessionAwaitings()) this.awaitings.set(a.noteKey, a);
+    // Reconcile any source-close checkpoints interrupted by a previous daemon stop BEFORE loading
+    // backlog tasks, so interrupted tasks stay held out of autopilot and expose recovery state.
+    reconcileInterruptedTaskSourceDeleteCloses();
     for (const t of loadActiveTasks()) this.tasks.set(t.id, t);
     for (const t of loadRecentTerminalTasks(RECENT_TERMINAL_TASKS)) this.tasks.set(t.id, t);
     // Always load terminal tasks that still hold resources so they get reconciled, even if newer
@@ -1829,6 +1871,17 @@ export class Registry extends EventEmitter {
     return figures;
   }
 
+  /** The sessions holding an open attention-inbox item right now: what `mctl ls` marks as needing the operator. */
+  sessionsNeedingYou(): ReadonlySet<string> {
+    // Like the counts, a fold that fails must not take every reader down: rows still list, unmarked.
+    try {
+      return sessionsHoldingAsks(this.inboxFiguresInputs());
+    } catch (err) {
+      console.error("[registry] could not work out which sessions need the operator:", err);
+      return new Set();
+    }
+  }
+
   private inboxFiguresInputs(): InboxFiguresInputs {
     const sources = this.inboxFiguresSources;
     const stalls = sources.stalls?.();
@@ -1858,6 +1911,10 @@ export class Registry extends EventEmitter {
    */
   configureInboxFigures(sources: Partial<InboxFiguresSources>): void {
     this.inboxFiguresSources = { ...this.inboxFiguresSources, ...sources };
+    if ("readDismissals" in sources) {
+      this.reloadReviewDismissals();
+      this.refreshAllPendingCounts();
+    }
     this.invalidateReportCounts();
   }
 
@@ -1951,10 +2008,12 @@ export class Registry extends EventEmitter {
     fleetCost: FleetCost | null;
     lineSummary: LineSummary;
     featureFlags: FeatureFlagsConfig;
+    whatsNew?: WhatsNewCard[];
     shaping?: ShapingConfigView;
     shapingSignIns?: ShapingSignInView[];
     voice?: VoiceState;
     voiceConfirmation?: import("@shared/voice.ts").VoiceConfirmationPlacement;
+    voicePlacements?: import("@shared/voice.ts").VoiceSurfacePlacements;
     voiceIndicators?: string[];
     voiceIndicatorVersion?: ReturnType<typeof voiceIndicatorVersion>;
     voiceCards?: VoiceCard[];
@@ -1965,6 +2024,7 @@ export class Registry extends EventEmitter {
     storageHealth: StorageHealth | null;
     latestSettingsRestore: SettingsRestoredEvent | null;
   } {
+    const featureFlags = getFeatureFlagsConfig();
     const voiceUi = featureEnabled(VOICE_FLAG) ? storedVoiceUi() : undefined;
     return {
       sessionTransfers: sessionTransferPage(),
@@ -1999,18 +2059,24 @@ export class Registry extends EventEmitter {
       // first mutation: the strip is permanent chrome, so a dashboard opened onto a quiet
       // fleet must read "nothing waiting · no sessions open" rather than six blanks.
       lineSummary: this.lineSummaryNow(now, fleetCost),
-      featureFlags: getFeatureFlagsConfig(),
+      featureFlags,
+      ...whatsNewSnapshot(featureFlags),
       // Behind its flag, like the routes: with it off nothing reads the stored shapers, and no
       // window is handed them. The view, never raw envelopes.
       ...(featureEnabled("task-shaping") ? { shaping: daemonShapingView(getShapingConfig()) } : {}),
       // Behind both flags, like the sign-in routes. The list never holds a token or a link.
       ...(shaperSignInEnabled() ? { shapingSignIns: shaperSignIns.view() } : {}),
       // Behind its flag, like the routes: computed now, so lapsed readings are already dropped.
-      ...(voiceUi ? {
-        voice: this.voiceStateForSnapshot(), voiceCards: this.voiceRouter?.activeCards() ?? [],
-        voiceAnswers: this.voiceRouter?.activeAnswers() ?? [],
-        voiceConfirmation: voiceUi.confirmation, voiceIndicators: voiceUi.indicators, voiceIndicatorVersion: voiceIndicatorVersion(voiceUi),
-      } : {}),
+      ...(voiceUi ? (() => {
+        const publicVoice = publicVoiceUi(voiceUi);
+        return {
+          voice: this.voiceStateForSnapshot(), voiceCards: this.voiceRouter?.activeCards() ?? [],
+          voiceAnswers: this.voiceRouter?.activeAnswers() ?? [],
+          voiceConfirmation: publicVoice.confirmation, voiceIndicators: publicVoice.indicators,
+          ...(publicVoice.placements ? { voicePlacements: publicVoice.placements } : {}),
+          voiceIndicatorVersion: voiceIndicatorVersion(voiceUi),
+        };
+      })() : {}),
       // Composed fresh for the same reason: the rail dots and gear must be right on the
       // first render, not blank until the next config write happens to change something.
       settingsStatus: settingsStatus(),
@@ -2106,15 +2172,26 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "keep_awake_status", status });
   }
 
+  emitWhatsNewSeen(id: string): void {
+    this.emitEvent({ type: "whats_new_seen", id });
+  }
+
   /** Publish the full bounded config, suppressing identical writes. */
   emitFeatureFlags(config: FeatureFlagsConfig): void {
     if (this.lastFeatureFlags && sameFeatureFlagsConfig(this.lastFeatureFlags, config)) return;
     const shapingWasOn = this.lastFeatureFlags ? resolveFeatureFlag("task-shaping", this.lastFeatureFlags) : null;
     const voiceWasOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_FLAG, this.lastFeatureFlags);
+    const placementsWereOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, this.lastFeatureFlags);
     const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     const intentWasOn = this.lastFeatureFlags && resolveFeatureFlag(EDITABLE_INTENT_FLAG_ID, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
-    this.emitEvent({ type: "feature_flags", config });
+    const placementsWereActive = Boolean(voiceWasOn && placementsWereOn);
+    const placementsAreActive = resolveFeatureFlag(VOICE_FLAG, config) && resolveFeatureFlag(VOICE_SURFACE_PLACEMENT_FLAG, config);
+    if (!placementsWereActive && placementsAreActive) {
+      // Persist any migrated map or reconciled legacy fallback before exposing the newly active preview.
+      storedVoiceUi();
+    }
+    this.emitEvent({ type: "feature_flags", config, ...whatsNewSnapshot(config) });
     if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
       const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
@@ -2190,10 +2267,25 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "session_settings_access_changed" });
   }
 
-  emitVoiceIndicators(indicators: string[]): void {
+  emitVoiceIndicators(indicators: string[], writeId?: string): void {
     if (!featureEnabled(VOICE_FLAG)) return;
-    const selection = { confirmation: storedVoiceUi().confirmation, indicators };
-    this.emitEvent({ type: "voice_indicators", ...selection, voiceIndicatorVersion: voiceIndicatorVersion(selection) });
+    const selection = { ...storedVoiceUi(), indicators };
+    const publicSelection = publicVoiceUi(selection);
+    this.emitEvent({
+      type: "voice_indicators",
+      confirmation: publicSelection.confirmation,
+      indicators: publicSelection.indicators,
+      ...(publicSelection.placements ? { placements: publicSelection.placements } : {}),
+      voiceIndicatorVersion: voiceIndicatorVersion(selection),
+      ...(voiceSurfacePlacementActive() && writeId ? { writeId } : {}),
+    });
+  }
+
+  // Single-use reference only. Neither the Line nor reconnect snapshots consume draft events.
+  emitVoiceFormRequest(windowId: string, reference: string, channel?: import("@shared/voice-form-targets.ts").FormRequestChannel): void {
+    if (featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG)) {
+      this.emitEvent({ type: "voice_form_request", windowId, reference, channel });
+    }
   }
 
   emitQuestionEvent(event: Extract<ServerEvent, { type: "voice_dictation_probe" | "voice_dictation" | "voice_focus_session" | "voice_form_fill" | "voice_form_submit" | "voice_inbox_action" | "voice_answer" | "voice_open_question" | "voice_open_inbox" | "voice_confirm_focus" | "voice_card_remove" }>): void {
@@ -2308,13 +2400,18 @@ export class Registry extends EventEmitter {
   }
 
   /** Announce that the bounded Worktrees route should be re-observed. */
-  emitWorktreesChanged(): void {
-    this.emitEvent({ type: "worktrees_changed" });
+  emitWorktreesChanged(source?: "automatic_cleanup"): void {
+    this.emitEvent(source ? { type: "worktrees_changed", source } : { type: "worktrees_changed" });
   }
 
   /** Announce saved indexed directories, so every open window drops a list that no longer applies. */
   emitRepoIndexChanged(identity: string): void {
     this.emitEvent({ type: "repo_index_changed", identity });
+  }
+
+  /** Announce a clone job's change, so every open window re-reads the clone list. Carries the job id only. */
+  emitRepoCloneChanged(id: string): void {
+    this.emitEvent({ type: "repo_clone_changed", id });
   }
 
   /** Announce a saved database backup config, so every open Storage panel re-reads it. */
@@ -2332,7 +2429,45 @@ export class Registry extends EventEmitter {
 
   /** Announce that the attention-inbox dismissals changed, so every dashboard re-reads them. */
   emitAttentionDismissalsChanged(): void {
+    this.reloadReviewDismissals();
+    this.refreshAllPendingCounts();
     this.emitEvent({ type: "attention_dismissals_changed" });
+  }
+
+  private reloadReviewDismissals(): boolean {
+    try {
+      const next = new Map<string, string>();
+      for (const entry of this.inboxFiguresSources.readDismissals()) {
+        if (entry.itemId.startsWith("review:")) next.set(entry.itemId, entry.occurrence);
+      }
+      this.reviewDismissals = next;
+      if (this.reviewDismissalsRetry) {
+        clearTimeout(this.reviewDismissalsRetry);
+        this.reviewDismissalsRetry = null;
+      }
+      this.reviewDismissalsRetryFailures = 0;
+      return true;
+    } catch {
+      // Retain the last known dismissals and retry with backoff so a transient read error
+      // after a saved dismissal reconciles session counts automatically once reads recover.
+      this.scheduleReviewDismissalsRetry();
+      return false;
+    }
+  }
+
+  private scheduleReviewDismissalsRetry(): void {
+    if (this.reviewDismissalsRetry) return;
+    const baseMs = Math.max(1, this.inboxFiguresSources.reviewDismissalsRetryMs ?? 250);
+    const delayMs = Math.min(5_000, baseMs * 2 ** Math.min(this.reviewDismissalsRetryFailures, 5));
+    this.reviewDismissalsRetryFailures += 1;
+    const timer = setTimeout(() => {
+      this.reviewDismissalsRetry = null;
+      if (!this.reloadReviewDismissals()) return;
+      this.refreshAllPendingCounts();
+      this.invalidateReportCounts();
+    }, delayMs);
+    timer.unref();
+    this.reviewDismissalsRetry = timer;
   }
 
   /**
@@ -2881,8 +3016,15 @@ export class Registry extends EventEmitter {
 
   /** Announce a confirmed delivery. `PendingTurnManager.journalDelivered` is the only caller. */
   turnDelivered(e: TurnDelivered): void {
-    if (e.spoken) this.voiceRouter?.settleSpoken(e.turnId, "sent");
+    if (e.spoken) this.confirmSpokenDelivery(e.turnId, e.spoken);
     this.emit("turn_delivered", e);
+  }
+
+  /** A transport acceptance can require a later read. Neither native evidence
+   * nor the operator marking an uncertain send should emit a second delivery. */
+  confirmSpokenDelivery(id: string, evidence: NonNullable<TurnDelivered["spoken"]> | "native-read" | "marked-sent") {
+    if (typeof evidence !== "string" && evidence.awaitingRead) return;
+    this.voiceRouter?.settleSpoken(id, "sent");
   }
 
   /**
@@ -3889,6 +4031,7 @@ export class Registry extends EventEmitter {
       workCycle: undefined,
       pendingReviews: prev?.pendingReviews ?? 0,
       openQuestions: this.countOpenQuestions(d.syntheticId),
+      snoozedPlanForms: this.countSnoozedPlanForms(d.syntheticId),
       // Resolved below after `pipeline` is known. A first-seen provider worker is not in
       // `this.sessions` yet, so resolving here cannot follow its commission-to-task join.
       task: null,
@@ -4189,6 +4332,7 @@ export class Registry extends EventEmitter {
       workCycle: undefined,
       pendingReviews: 0,
       openQuestions: this.countOpenQuestions(input.id),
+      snoozedPlanForms: this.countSnoozedPlanForms(input.id),
       task: null,
       prUrl: null,
       prNumber: null,
@@ -4256,6 +4400,25 @@ export class Registry extends EventEmitter {
     return null;
   }
 
+  /** A native read can precede the SDK's start event. Multiple inputs can
+   * belong to one observed turn. An inactive generation during deferred
+   * idle is the gap before another start, not proof of consumption. */
+  queuedSpokenRead(session: Session, acceptedGeneration: number, matched: boolean): number | "pending" | "unconfirmed" {
+    const cycle = session.workCycle;
+    if (!cycle || session.state === "exited" || session.state === "stopping" || session.state === "starting") {
+      return "unconfirmed";
+    }
+    const completed = lastCompletedWorkGeneration(cycle);
+    if (completed !== null && completed > acceptedGeneration) {
+      // The completion scan can prove a read even during deferred idle.
+      // Once another turn starts, an unmatched read is ambiguous.
+      if (cycle.active || completed !== acceptedGeneration + 1) return "unconfirmed";
+      if (matched) return completed;
+      return session.state === "working" ? "pending" : "unconfirmed";
+    }
+    return matched && cycle.active && cycle.generation > acceptedGeneration ? cycle.generation : "pending";
+  }
+
   /**
    * Persist one normalized lifecycle signal, then return the matching session projection.
    *
@@ -4298,6 +4461,17 @@ export class Registry extends EventEmitter {
     if (!sessionEqual(s, next)) this.emitSession(next);
   }
 
+  /** Set or clear a session's turn notice after a turn ends (`turnContextNotice`). */
+  private applyTurnContextNotice(id: string, failure: SdkTurnFailure | null, now: number): void {
+    const s = this.sessions.get(id);
+    if (!s) return;
+    const notice = turnContextNotice(failure, now, s.contextNotice);
+    if (!notice && !s.contextNotice) return;
+    const next: Session = { ...s, contextNotice: notice };
+    this.sessions.set(id, next);
+    this.emitSession(next);
+  }
+
   /**
    * Ingest one event from a session's driver - the first-class sibling of `applyHook`.
    *
@@ -4322,6 +4496,25 @@ export class Registry extends EventEmitter {
     switch (evt.kind) {
       case "bound":
         this.applyDriverBinding(s, evt, now);
+        return;
+      case "permission_mode_fallback": {
+        const next: Session = { ...s, permissionModeNotice: evt.message };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
+      case "context_notice": {
+        // A turn's refusal is the turn notice; anything else is what the start reported about
+        // its connectors, null when it started whole, and turns never touch that one.
+        const next: Session = evt.notice?.kind === "turn_overflow"
+          ? { ...s, contextNotice: evt.notice }
+          : { ...s, connectorsNotice: evt.notice ?? undefined };
+        this.sessions.set(id, next);
+        this.emitSession(next);
+        return;
+      }
+      case "permission_mode":
+        this.applyObservedPermissionMode(s, evt.mode);
         return;
       case "state":
         this.applyDriverState(
@@ -4378,6 +4571,9 @@ export class Registry extends EventEmitter {
           this.applyWorkCycleOnly(s, "turn_completed", now, now);
         }
         this.recordDriverTurnUsage(s, evt.usage, now, evt.usageSnapshot);
+        // After the idle transition, which rebuilds the session from `s`: a refused turn's plain
+        // explanation replaces the last one, and a turn that fits clears it.
+        this.applyTurnContextNotice(id, evt.failure ?? null, now);
         // After the idle transition above, so a listener that relaunches the session's work
         // elsewhere reads it idle. Nothing else changes: an exhausted turn ends like any other.
         this.emit("driver_turn_done", { sessionId: id, failure: evt.failure ?? null } satisfies DriverTurnDone);
@@ -4469,10 +4665,11 @@ export class Registry extends EventEmitter {
     const next: Session = {
       ...s,
       agentSessionId,
+      permissionMode: evt.permissionMode ?? s.permissionMode,
+      permissionModeNotice: undefined,
       transcriptPath,
       // A bound driver knows the actual model before the passive file reader does. Seed
-      // only that fact: context and effort still come from the transcript/rollout and can
-      // replace this driver-sourced placeholder on their next ordinary poll.
+      // the confirmed level too when the driver owns the live effort setting.
       meta: modelId
         ? metaFromRead(
             {
@@ -4496,6 +4693,10 @@ export class Registry extends EventEmitter {
     };
     if (this.clearEffortTrackingOnRebind(s, next) && next.meta) {
       next.meta = { ...next.meta, thinkingLevel: null };
+    }
+    if (evt.effort !== undefined && next.meta) {
+      next.meta = { ...next.meta, thinkingLevel: evt.effort };
+      next.effortBaselineReady = evt.effort !== null || !!capabilitiesFor(s.agent).effort?.driverOwnsEffort;
     }
     if (noteKeyFor(next) !== noteKeyFor(s)) {
       next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
@@ -5033,11 +5234,11 @@ export class Registry extends EventEmitter {
     this.applyObservedPermissionMode(s, mode);
   }
 
-  private applyObservedPermissionMode(s: Session, mode: PermissionMode): void {
+  private applyObservedPermissionMode(s: Session, mode: PermissionMode | null): void {
     if (s.permissionMode === mode) return;
     const overlay = this.overlayFor(s);
     if (overlay) overlay.permissionMode = mode;
-    const updated: Session = { ...s, permissionMode: mode };
+    const updated: Session = { ...s, permissionMode: mode, permissionModeNotice: undefined };
     this.sessions.set(s.id, updated);
     this.emitSession(updated);
   }
@@ -8026,6 +8227,7 @@ export class Registry extends EventEmitter {
       turnId: usage.turnId,
       ts: now,
       models: usage.models,
+      quotaOnly: usage.quotaOnly,
       snapshot,
     });
     // The third canonical writer, observed on the same terms as the other two: AFTER the
@@ -8203,7 +8405,7 @@ export class Registry extends EventEmitter {
       rateLimits: unexpiredRateLimits(this.latestRateLimits, now),
       lastKnownRateLimits: this.latestRateLimits,
       rateLimitSources: [...this.latestRateLimitSources.values()]
-        .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt * 1000 > now) }))
+        .map((source) => ({ ...source, windows: source.windows.filter((w) => w.resetsAt === null || w.resetsAt * 1000 > now) }))
         .filter((source) => source.windows.length > 0),
       updatedAt,
     };
@@ -8354,6 +8556,10 @@ export class Registry extends EventEmitter {
       }
       return;
     }
+    // An ACP transcript records the last answer, not the session's current controls.
+    if (s.runtime === "sdk" && s.meta && capabilitiesFor(s.agent).effort?.driverOwnsEffort) {
+      read = { ...read, modelId: s.meta.modelId ?? read.modelId, thinkingLevel: s.meta.thinkingLevel };
+    }
     const guarded = this.guardEffortFreshness(
       sessionId,
       s.meta?.thinkingLevel ?? null,
@@ -8392,11 +8598,17 @@ export class Registry extends EventEmitter {
     if (changed) this.emitSession(next);
   }
 
-  /** Publish only after the supervisor's driver and durable model write have succeeded. */
-  recordConfiguredModel(sessionId: string, model: string): void {
+  /** Publish the settled selection. Only drivers reporting live effort update the running header. */
+  recordConfiguredModel(sessionId: string, model: string, effort?: ThinkingLevel | null): void {
     const session = this.sessions.get(sessionId);
-    if (!session || session.runtime !== "sdk" || session.configuredModel === model) return;
+    if (!session || session.runtime !== "sdk") return;
+    if (session.configuredModel === model && (effort === undefined ||
+      (session.meta?.modelId === model && session.meta.thinkingLevel === effort))) return;
     const next = { ...session, configuredModel: model };
+    if (effort !== undefined && session.meta) {
+      next.meta = { ...session.meta, modelId: model, model: modelLabel(model), thinkingLevel: effort };
+      next.effortBaselineReady = effort !== null || !!capabilitiesFor(session.agent).effort?.driverOwnsEffort;
+    }
     this.sessions.set(sessionId, next);
     this.emitSession(next);
   }
@@ -8582,6 +8794,13 @@ export class Registry extends EventEmitter {
     // Held until the ROW goes, not until the agent stopped - see `retroCorrections`. This is
     // where "the row goes", so this is where it is forgotten.
     this.retroCorrections.delete(id);
+    this.retroStartedIds().delete(id);
+    this.retroStartUnwritten.delete(id);
+    try {
+      forgetRetroStarted(id);
+    } catch (err) {
+      console.error("[retro] could not forget a started retro for", id, err);
+    }
     this.sdkLaunchTasks.delete(id);
     this.promptReporters.delete(id);
     const leaving = this.sessions.get(id);
@@ -8777,8 +8996,19 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && this.reviewStillApplies(r)) n++;
+      if (
+        r.sessionId === sessionId
+        && r.status === "pending"
+        && !agentKeepsWorking(r)
+        && this.reviewStillApplies(r)
+        && !this.isReviewDismissed(r)
+      ) n++;
     return n;
+  }
+
+  /** Whether this review is currently dismissed in `attention_dismissals` at its active occurrence. */
+  private isReviewDismissed(review: ReviewItem): boolean {
+    return isReviewDismissedByMap(review, this.reviewDismissals);
   }
 
   /**
@@ -8790,20 +9020,49 @@ export class Registry extends EventEmitter {
     return !isInactiveGoalAmendment(this, review) && !isInactiveIntentProposal(this, review);
   }
 
+  /** Recheck the current card and publish its stale notice once, independent of model work.
+   * An answer publishing its own Goal change is already committed and about to settle. */
+  refreshIntentProposalApplicability(review: ReviewItem, expected?: IntentPair): boolean {
+    if (!review.intentProposal || review.status !== "pending" || review.id === this.publishingCommittedReview
+      || this.reviews.get(review.id) !== review || review.intentProposal.summaryState === "stale") return false;
+    if (expected && !sameIntentPair(review.intentProposal, expected)) return false;
+    if (this.reviewStillApplies(review)) return true;
+    this.publishIntentSummary(review, { summaryState: "stale" });
+    return false;
+  }
+
   /**
    * The pending reviews a person can still act on, optionally narrowed to one session: `pendingReviews`
    * without the inactive daemon-filed cards. A question an agent asked while it kept working is kept,
    * because it is still a real question (`countOpenQuestions` counts it the same way).
    */
   actionablePendingReviews(sessionId?: string): ReviewItem[] {
-    return this.pendingReviews(sessionId).filter((review) => this.reviewStillApplies(review));
+    return this.pendingReviews(sessionId).filter(
+      (review) => this.reviewStillApplies(review) && !this.isReviewDismissed(review),
+    );
   }
 
-  /** Pending questions filed by an agent that kept working (`agentKeepsWorking`). Snoozed ones excluded. */
+  /** Pending questions filed by an agent that kept working (`agentKeepsWorking`). Snoozed and dismissed ones excluded. */
   private countOpenQuestions(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && agentKeepsWorking(r)) n++;
+      if (
+        r.sessionId === sessionId
+        && r.status === "pending"
+        && agentKeepsWorking(r)
+        && !this.isReviewDismissed(r)
+      ) n++;
+    return n;
+  }
+
+  /**
+   * Filed plan forms the operator snoozed (`Session.snoozedPlanForms`): its agent is still stopped
+   * on each, though none is amber or counted in "to answer".
+   */
+  private countSnoozedPlanForms(sessionId: string): number {
+    let n = 0;
+    for (const r of this.reviews.values())
+      if (r.sessionId === sessionId && r.status === "snoozed" && isFiledGate(r)) n++;
     return n;
   }
 
@@ -8824,27 +9083,76 @@ export class Registry extends EventEmitter {
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
   upsertReviews(reviews: ReviewItem[]): void {
-    for (const review of reviews) this.storeReview(review);
-    for (const review of reviews) {
+    const stored = reviews.map(review => this.storeReview(review));
+    for (const review of stored) {
       if (this.reviews.get(review.id) === review) this.publishReview(review);
     }
   }
 
   upsertReview(review: ReviewItem): void {
-    this.storeReview(review);
-    this.publishReview(review);
+    this.publishReview(this.storeReview(review));
   }
 
-  private storeReview(review: ReviewItem): void {
+  /** A matching pair can still belong to an obsolete objective, especially before the restore scan. */
+  setIntentSummary(id: string, expected: IntentPair, state: IntentSummaryUpdate): boolean {
+    const current = this.reviews.get(id);
+    if (!current || !this.refreshIntentProposalApplicability(current, expected)) return false;
+    this.publishIntentSummary(current, state);
+    return true;
+  }
+
+  /** Disabling the feature cancels work without making the pending proposal permanently stale. */
+  cancelIntentSummary(id: string, expected: IntentPair): void {
+    const current = this.reviews.get(id);
+    if (current?.status !== "pending" || current.intentProposal?.summaryState !== "loading"
+      || !sameIntentPair(current.intentProposal, expected)) return;
+    this.publishIntentSummary(current, {});
+  }
+
+  /** Presentation only. Re-filing a question here would clear a new wait and notify voice again. */
+  private publishIntentSummary(current: ReviewItem, state: Pick<IntentProposalDetails, "summary" | "summaryState">): void {
+    if (!current.intentProposal) return;
+    const { summary, summaryState } = state;
+    const review = { ...current, intentProposal: { ...current.intentProposal, summary, summaryState } };
+    this.reviews.set(current.id, review);
+    this.emitEvent({ type: "review_upsert", review });
+  }
+
+  private storeReview(review: ReviewItem): ReviewItem {
     const previous = this.reviews.get(review.id);
+    // Database reloads (including joined alternatives) omit the in-memory comparison.
+    // Carry it across only for the same pair of texts, never onto a replacement draft.
+    const before = previous?.intentProposal;
+    const next = review.intentProposal;
+    if (before && next) {
+      const same = previous.status === "pending" && review.status === "pending" && sameIntentPair(before, next);
+      review = { ...review, intentProposal: {
+        ...next,
+        summary: same ? before.summary : undefined,
+        summaryState: same ? before.summaryState : undefined,
+      } };
+    }
     this.reviews.set(review.id, review);
     if (this.voiceRouter && review.kind === "input" && featureEnabled(VOICE_FLAG)) {
       this.voiceRouter.observeQuestion(review, previous);
     }
+    return review;
   }
 
   private publishReview(review: ReviewItem): void {
-    if (review.status !== "pending") this.voiceRouter?.reviewSettled(review.id);
+    // Keep the question visible until its session stops counting it. Otherwise a window
+    // rendering between events substitutes a "Waiting on you" row for the last answer
+    // and the inbox moves to that row instead of closing. Filing uses the reverse order.
+    if (review.status !== "pending") {
+      this.voiceRouter?.reviewSettled(review.id);
+      try {
+        this.refreshPendingCount(review.sessionId);
+      } finally {
+        // A synchronous session subscriber may already have published a newer revision.
+        if (this.reviews.get(review.id) === review) this.emitEvent({ type: "review_upsert", review });
+      }
+      return;
+    }
     try {
       this.emitEvent({ type: "review_upsert", review });
     } finally {
@@ -8854,7 +9162,7 @@ export class Registry extends EventEmitter {
     // is asking now, so the wait ends and the question reads as what it is.
     // Never able to stop the question being published: a failed clear is logged, and the wait is
     // left to its own deadline.
-    if (review.kind === "input" && review.status === "pending" && review.sessionId) {
+    if (review.kind === "input" && review.sessionId) {
       try {
         this.clearAwaiting(review.sessionId, "input");
       } catch (err) {
@@ -8950,10 +9258,12 @@ export class Registry extends EventEmitter {
 
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
-    if (!this.sessions.get(sessionId)?.pendingReviews) return false;
+    if (!this.sessions.has(sessionId)) return false;
     // A daemon-filed card (a Goal amendment or an intent card) waits in no call: its session keeps working.
+    // Reads `pendingReviews` directly rather than `Session.pendingReviews` so an Inbox-dismissed
+    // call-mode review is still recognized as holding an active tool call.
     return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment
-      && !isIntentProposalReview(review));
+      && !isIntentProposalReview(review) && this.reviewStillApplies(review));
   }
 
   /**
@@ -8990,14 +9300,20 @@ export class Registry extends EventEmitter {
     return out;
   }
 
+  private refreshAllPendingCounts(): void {
+    for (const id of this.sessions.keys()) this.refreshPendingCount(id);
+  }
+
   private refreshPendingCount(sessionId: string): void {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     const n = this.countPending(sessionId);
     const open = this.countOpenQuestions(sessionId);
-    // Both counts in one `session_upsert`, so no frame shows a question counted twice or not at all.
-    if (s.pendingReviews !== n || s.openQuestions !== open) {
-      const next = { ...s, pendingReviews: n, openQuestions: open };
+    const snoozedPlans = this.countSnoozedPlanForms(sessionId);
+    // Every count in one `session_upsert`, so no frame shows a question counted twice or not at
+    // all, and a plan form snoozed or brought back never leaves its session unheld for a frame.
+    if (s.pendingReviews !== n || s.openQuestions !== open || (s.snoozedPlanForms ?? 0) !== snoozedPlans) {
+      const next = { ...s, pendingReviews: n, openQuestions: open, snoozedPlanForms: snoozedPlans };
       this.sessions.set(sessionId, next);
       this.emitSession(next);
     }
@@ -9532,10 +9848,10 @@ export class Registry extends EventEmitter {
     if (removed) this.cleanupDependencyProvenance();
   }
 
-  removeTask(id: string): void {
+  removeTask(id: string, opts?: { beforeCommit?: () => void }): void {
     const t = this.tasks.get(id);
     const commission = this.pipelineCommissionForTask(id);
-    const stored = dbDeleteTask(id);
+    const stored = dbDeleteTask(id, opts);
     if (commission) this.removePipelineCommission(commission.id);
     this.dropTaskDependencyProvenance(id, Date.now());
     // Published for a stored task too, not only a cached one: a task already evicted from
@@ -10456,9 +10772,11 @@ export class Registry extends EventEmitter {
   recordEpisode(id: string, e: RecordEpisode, now = Date.now()): boolean {
     const s = this.sessions.get(id);
     if (!s) return false;
+    const owningTaskId = this.taskForSession(s.id, s.cwd)?.id ?? null;
     dbRecordEpisode({
       noteKey: noteKeyFor(s),
       sessionId: s.id,
+      taskId: owningTaskId,
       marker: e.marker,
       situation: e.situation,
       surface: e.surface,
@@ -12671,6 +12989,9 @@ export class Registry extends EventEmitter {
       const next = { ...s, goal: summary, pendingReviews };
       this.sessions.set(id, next);
       this.emitSession(next);
+      if (s.goal?.objectiveVersion !== summary?.objectiveVersion) {
+        for (const review of this.pendingReviews(id)) this.refreshIntentProposalApplicability(review);
+      }
     }
   }
 
@@ -13048,6 +13369,8 @@ export class Registry extends EventEmitter {
    * from the JSON a browser receives - see `Session.retro`.
    */
   private retroSummaryFor(s: Session): RetroSummary | undefined {
+    // A retro that has started is not offered again, whatever else holds.
+    if (this.retroStartedIds().has(s.id) || this.retroStartUnwritten.has(s.id)) return undefined;
     const parsed = s.prUrl ? parsePrUrl(s.prUrl) : null;
     const row = parsed ? this.inspections.get(parsed.key) : undefined;
     return retroSummary({
@@ -13096,6 +13419,67 @@ export class Registry extends EventEmitter {
     }
     const s = this.sessions.get(sessionId);
     if (!s) return;
+    const next: Session = { ...s, retro: this.retroSummaryFor(s) };
+    if (sessionEqual(s, next)) return;
+    this.sessions.set(sessionId, next);
+    this.emitSession(next);
+  }
+
+  private retroStartedIds(): Set<string> {
+    if (!this.retroStarted) {
+      try {
+        this.retroStarted = loadRetroStartedSessionIds();
+        if (this.retroStartedLoadFailed) {
+          // The first read failed, so sessions that had started a retro were offered one again.
+          // Recovered: withdraw those offers (deferred, since this runs inside a summary).
+          this.retroStartedLoadFailed = false;
+          queueMicrotask(() => this.withdrawStartedRetroOffers());
+        }
+      } catch (err) {
+        // Not cached: the next read tries again. Offering meanwhile is the visible, recoverable
+        // side to err on.
+        console.error("[retro] could not read the started retros", err);
+        this.retroStartedLoadFailed = true;
+        return new Set();
+      }
+    }
+    if (this.retroStartUnwritten.size > 0) this.persistRetroStarts();
+    return this.retroStarted;
+  }
+
+  /** Write the starts whose write failed earlier; a start that still fails stays queued. */
+  private persistRetroStarts(): void {
+    for (const id of this.retroStartUnwritten) {
+      try {
+        recordRetroStarted(id, Date.now());
+        this.retroStartUnwritten.delete(id);
+      } catch (err) {
+        console.error("[retro] could not record a started retro for", id, err);
+        return;
+      }
+    }
+  }
+
+  private withdrawStartedRetroOffers(): void {
+    for (const id of this.retroStarted ?? []) this.markRetroStarted(id);
+  }
+
+  /**
+   * A memory retro has started for this session (typed into it, filed as a task, or followed up
+   * after a merge), so it is no longer offered one. Written through to the database so the offer
+   * stays withdrawn after a restart; a write that fails is kept and retried, never forgotten. A
+   * session with no row is ignored, like `recordRetroHumanReview`: an id kept for a row that will
+   * never return is a leak.
+   */
+  markRetroStarted(sessionId: string): void {
+    const s = this.sessions.get(sessionId);
+    if (!s) return;
+    const started = this.retroStartedIds();
+    if (!started.has(sessionId)) {
+      started.add(sessionId);
+      this.retroStartUnwritten.add(sessionId);
+    }
+    if (this.retroStartUnwritten.size > 0) this.persistRetroStarts();
     const next: Session = { ...s, retro: this.retroSummaryFor(s) };
     if (sessionEqual(s, next)) return;
     this.sessions.set(sessionId, next);
@@ -13537,9 +13921,10 @@ export class Registry extends EventEmitter {
     const session = this.sessions.get(id);
     if (!session || noteKeyFor(session) !== input.logicalKey) return null;
     if (session.task?.id !== input.taskId) return null;
-    // Read off the LIVE session at the write, so a blocker reported while the route awaited
-    // the checkout diff still refuses the claim; the route's decision used an earlier object.
-    if (hasBlocker(session) || isAwaiting(session, now)) return null;
+    // Read off the LIVE session at the write, so a blocker reported (or a plan form the operator
+    // snoozed) while the route awaited the checkout diff still refuses the claim; the route's
+    // decision used an earlier object.
+    if (hasBlocker(session) || isAwaiting(session, now) || heldBySnoozedPlan(session)) return null;
     const claimed = dbClaimPromptedRecovery(input, now);
     if (!claimed) return null;
     this.syncSessionsForQueue(input.logicalKey);
@@ -14047,7 +14432,7 @@ function rateLimitSourcesEqual(a: RateLimitSource[] | undefined, b: RateLimitSou
 }
 
 /** Two rate-limit windows compared on what a human can see, ignoring when we read them. */
-export function rateWindowEqual(a: RateLimitWindow | null, b: RateLimitWindow | null): boolean {
+export function rateWindowEqual(a: AccountRateLimitWindow | null, b: AccountRateLimitWindow | null): boolean {
   if (!a || !b) return a === b;
   return a.usedPercentage === b.usedPercentage && a.resetsAt === b.resetsAt;
 }
@@ -14094,6 +14479,27 @@ const byValue = <T>(a: T, b: T): boolean => a === b;
 
 /** Structural compare, for a nested object the card renders as a unit. */
 const byJson = <T>(a: T, b: T): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * A session's turn notice after a turn ends (`Session.contextNotice`), from the one it had.
+ *
+ * - A turn the provider refused as too long replaces it with its own plain explanation, on every
+ *   such turn.
+ * - A turn that ended cleanly clears it: the request fits again.
+ * - A turn that failed for another reason, capacity, usage or any other error (`failed`), keeps
+ *   it. Nothing showed the request fits, and a resident paused for it stays paused until a clean
+ *   turn (`ResidentLoop`), so its explanation stays with it.
+ *
+ * The start's `connectorsNotice` is a separate field no turn changes.
+ */
+export function turnContextNotice(
+  failure: SdkTurnFailure | null,
+  now: number,
+  current: SessionContextNotice | undefined,
+): SessionContextNotice | undefined {
+  if (failure?.kind === "context_overflow") return { kind: "turn_overflow", message: failure.message, at: now };
+  return failure ? current : undefined;
+}
 
 /**
  * Never triggers an emit on its own. Only valid with a reason at the use site -
@@ -14193,6 +14599,9 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   repoRoot: byValue,
   pid: byValue,
   permissionMode: byValue,
+  permissionModeNotice: byValue,
+  contextNotice: byJson,
+  connectorsNotice: byJson,
   terminals: terminalsEqual,
   agentSessionId: byValue,
   transcriptPath: byValue,
@@ -14212,6 +14621,7 @@ export const SESSION_FIELD_COMPARATORS: SessionFieldComparators = {
   workCycle: byJson,
   pendingReviews: byValue,
   openQuestions: byValue,
+  snoozedPlanForms: byValue,
   task: byJson,
   prUrl: byValue,
   prNumber: byValue,

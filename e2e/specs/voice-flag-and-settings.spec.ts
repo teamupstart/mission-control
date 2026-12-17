@@ -7,7 +7,10 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 import { beListener, enableVoice, say, sendHello, voiceToken, type Listener } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { formTurns, offered, releaseTurn } from "../fixtures/voice-form.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openFeatureFlagsAdvanced, setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // Voice addressing's first phase, end to end against the shipped registry: the flag row toggles,
 // the Voice category appears with it in every open window, a cancel window change persists across
@@ -54,7 +57,7 @@ test("Listening mode is searchable and Push-to-talk preserves settings across re
   await expect(calls).not.toBeChecked();
   await mode.selectOption("push-to-talk");
   await expect(delay).toBeDisabled();
-  await expect(calls).toBeDisabled();
+  await expect(calls).toBeEnabled();
   await openVoiceTab(page, "Names & routing");
   await expect(page.getByRole("radio", { name: "Ask aloud" })).toBeDisabled();
   await openVoiceTab(page, "Listening");
@@ -132,7 +135,7 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
   const history = page.getByRole("region", { name: "Recently heard" });
   const clear = history.getByRole("button", { name: "Clear" });
   const indicators = page.getByRole("group", { name: "In the window" });
-  const edge = indicators.getByRole("checkbox", { name: "Edge light" });
+  const floating = indicators.getByRole("checkbox", { name: "Floating button" });
   const heldClear = Promise.withResolvers<Route>();
   const heldSave = Promise.withResolvers<Route>();
   let deletes = 0;
@@ -150,7 +153,7 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
   await openVoiceTab(page, "Recently heard");
   await clear.click();
   await openVoiceTab(page, "On screen");
-  await edge.check();
+  await floating.check();
   const [deletion, save] = await Promise.all([heldClear.promise, heldSave.promise]);
   async function reopen() {
     await page.getByRole("button", { name: "← Fleet" }).click();
@@ -164,8 +167,8 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
   await clear.evaluate(button => (button as HTMLButtonElement).click());
   await openVoiceTab(page, "On screen");
   await expect.soft(indicators.getByRole("checkbox", { disabled: true })).toHaveCount(5, { timeout: 1000 });
-  await expect(edge).toBeChecked({ timeout: 1000 });
-  await edge.evaluate(box => (box as HTMLInputElement).click());
+  await expect(floating).toBeChecked({ timeout: 1000 });
+  await floating.evaluate(box => (box as HTMLInputElement).click());
   expect([deletes, saves]).toEqual([1, 1]);
   await deletion.fulfill({ status: 503, json: { error: "History could not be cleared." } });
   await save.fulfill({ status: 503, json: { error: "save_failed" } });
@@ -175,7 +178,7 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
     await expect(history.getByRole("cell", { name: "Retained test utterance" })).toBeVisible();
     await openVoiceTab(page, "On screen");
     await expect(indicators.getByRole("alert")).toHaveText("Could not save the indicator selection.");
-    await expect(edge).not.toBeChecked();
+    await expect(floating).not.toBeChecked();
   }
   await expectRefusals();
   await reopen();
@@ -197,10 +200,10 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
   await expect(history.getByRole("alert")).toHaveCount(0);
   await expect(history).toContainText("Nothing heard yet.");
   await openVoiceTab(page, "On screen");
-  await edge.check();
+  await floating.check();
   await expect(indicators.getByRole("alert")).toHaveCount(0);
-  await expect(edge).toBeEnabled();
-  await expect(edge).toBeChecked();
+  await expect(floating).toBeEnabled();
+  await expect(floating).toBeChecked();
   expect([deletes, saves]).toEqual([2, 2]);
 });
 
@@ -259,8 +262,17 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
   test.setTimeout(120_000);
   let listener: Listener | null = null;
   try {
-    await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+    // Start with Voice enabled. voice-default-on.spec.ts covers an untouched installation.
+    await setFeatureFlag(daemon.baseURL, "voice", true);
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     await expect(page.locator('[data-anchor="feature-flags/voice"]')).toContainText("Voice addressing");
+    await expect(flagToggle(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(voiceTab(page)).toBeVisible();
+    expect((await fetch(`${daemon.baseURL}/api/voice/config`)).status, "the voice API is open while the flag is on").toBe(200);
+
+    // The operator switches it off, an explicit choice that hides voice everywhere.
+    await flagToggle(page).click();
+    await expect(flagToggle(page)).toHaveAccessibleName("Voice addressing: off");
     await expect(flagToggle(page)).toHaveAttribute("aria-pressed", "false");
     await expect(rail(page).getByRole("tab", { name: "Feature flags" })).toBeVisible();
     await expect(voiceTab(page)).toHaveCount(0);
@@ -270,6 +282,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await peer.goto(`${daemon.baseURL}/#/settings/voice`);
     await expect(peer.getByRole("tab", { name: "Display", selected: true })).toBeVisible();
     await expect(voiceTab(peer)).toHaveCount(0);
+    await expect(peer.getByRole("slider", { name: "Speech speed" })).toHaveCount(0);
     let peerNavigations = 0;
     peer.on("framenavigated", (frame) => { if (frame === peer.mainFrame()) peerNavigations++; });
 
@@ -289,8 +302,10 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await expect(panel.getByRole("combobox", { name: "Cancel window" })).toHaveValue("4");
     await openVoiceTab(peer, "Names & routing");
     await expect(panel.getByRole("radio", { name: "Show" })).toBeChecked();
-    await openVoiceTab(peer, "Spoken replies");
+    await openSpokenRepliesSection(peer, "Answers");
     await expect(panel.getByRole("checkbox", { name: "Plan forms by voice" })).toBeChecked();
+    await openSpokenRepliesSection(peer, "Playback");
+    await expect(panel.getByRole("slider", { name: "Speech speed" })).toHaveValue("25");
 
     await openVoiceTab(peer, "Listening");
     await panel.getByRole("combobox", { name: "Cancel window" }).selectOption("8");
@@ -349,7 +364,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await expect(setupRow(peer, "dependency-voice-model")).toBeVisible();
     await peer.route("**/api/setup/checks*", () => { /* held: never answered */ });
     peerNavigations = 0;
-    await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+    await openFeatureFlagsAdvanced(page, daemon.baseURL);
     await flagToggle(page).click();
     await expect(flagToggle(page)).toHaveAccessibleName("Voice addressing: off");
     await expect(peer.locator("#setup-family-voice")).toHaveCount(0);
@@ -389,7 +404,7 @@ test("a refused Voice settings write rolls the control back and says why", async
   await length.selectOption("8");
   await expect(panel.getByText("That change didn't stick: save_failed")).toBeVisible();
   await expect(length, "the length returns to the value the daemon holds").toHaveValue("4");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   // A click, not `uncheck()`: the switch is meant to spring back, which `uncheck()` reports as an error.
   await planForms.click();
   await expect(planForms, "the switch returns to the value the daemon holds").toBeChecked();
@@ -420,7 +435,7 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
   const length = panel.getByRole("combobox", { name: "Cancel window" });
   const planForms = panel.getByRole("checkbox", { name: "Plan forms by voice" });
   await expect(length).toHaveValue("4");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(planForms).toBeChecked();
   await openVoiceTab(page, "Listening");
 
@@ -445,7 +460,7 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
   await length.selectOption("8");
   await expect.poll(() => writes.length).toBe(1);
   await expect(length, "the first edit shows while it is being saved").toHaveValue("8");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await planForms.click();
   await expect(planForms, "the second edit shows at once too").not.toBeChecked();
   await openVoiceTab(page, "Listening");
@@ -454,7 +469,7 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
   release();
   await expect(panel.getByText("That change didn't stick: save_failed")).toBeVisible();
   await expect(length, "the refused first edit leaves the panel").toHaveValue("4");
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(planForms, "the kept second edit stays on screen").not.toBeChecked();
   await openVoiceTab(page, "Listening");
   await expect.poll(async () => (await voiceConfig(daemon)).planFormsByVoice).toBe(false);
@@ -478,6 +493,91 @@ test("Voice settings edits are saved in order, and a refused first edit leaves a
     { cancelWindow: { enabled: true, seconds: 6 } },
   ]);
   await expect(panel.getByText(/That change didn't stick/)).toHaveCount(0);
-  await openVoiceTab(page, "Spoken replies");
+  await openSpokenRepliesSection(page, "Answers");
   await expect(planForms).not.toBeChecked();
+});
+
+test("Voice form fill needs explicit opt-in and stops an in-flight turn on a live peer", async ({ dashboard: page, daemon }) => {
+  await enableVoice(daemon);
+  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false } })).ok()).toBe(true);
+  await page.goto(daemon.baseURL + "/#/settings/feature-flags");
+  const master = page.getByRole("checkbox", { name: /Enable all feature flags/ });
+  await master.click();
+  // Fixture daemons start with Copilot and Achievements switched off, and `enableVoice` switched
+  // prefix recovery and card fill off, so Enable all asks first.
+  await page.getByRole("dialog", { name: "Enable all feature flags" }).getByRole("button", { name: "Keep them off" }).click();
+  await expect(master).toBeEnabled();
+  await expect(master).toBeChecked();
+  const filter = page.getByRole("textbox", { name: "Filter feature flags" });
+  await filter.fill("Voice form fill");
+  const row = page.locator('[data-anchor="feature-flags/voice-form-fill"]');
+  await expect(row).toContainText("Opt-in: Enable all leaves this off");
+  await expect(row).toContainText("model providers can receive");
+  await expect(row).toContainText("standalone send commands locally");
+  await expect(row).toContainText("If you pause before finishing a send command, a provider may receive the partial speech.");
+  const toggle = row.getByRole("button", { name: /^Voice form fill:/ });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(toggle).toBeInViewport();
+  // Chromium can keep both pages focused. Release the Settings editor before
+  // the new dashboard reports the most recent focus transition.
+  const focusedWithoutEditor = (dashboard: Page) => dashboard.waitForResponse(response => {
+    if (!response.ok() || !response.url().endsWith("/api/voice/open-cards")) return false;
+    const report = response.request().postDataJSON();
+    return report.focused && !report.dictationTarget;
+  });
+  const released = focusedWithoutEditor(page);
+  await toggle.focus();
+  await expect(toggle).toBeFocused();
+  await released;
+  const listener = await beListener(daemon);
+  const peer = await page.context().newPage();
+  try {
+    const focus = focusedWithoutEditor(peer);
+    await peer.goto(daemon.baseURL + "/#/fleet");
+    await peer.bringToFront();
+    await focus;
+    await expect.poll(() => peer.evaluate(() => document.hasFocus())).toBe(true);
+    await expect(filter).not.toBeFocused();
+    let navigations = 0;
+    peer.on("framenavigated", frame => { if (frame === peer.mainFrame()) navigations++; });
+    const dialog = peer.getByRole("dialog", { name: "Dispatch an agent" });
+    expect((await say(daemon, "Dispatch before opt in")).ok).toBe(true);
+    await expect(filter).toHaveValue("Voice form fill");
+    expect(formTurns(daemon)).toHaveLength(0);
+    await expect(dialog).toHaveCount(0);
+    await capture(page, "voice-form-before-opt-in");
+    const ready = offered(peer);
+    await toggle.click();
+    await peer.bringToFront();
+    await ready;
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await say(daemon, "Dispatch slow task");
+    await expectContentClearsBorder(dialog);
+    const status = dialog.getByRole("status", { name: "Voice form fill" });
+    await expect(status).toContainText("Filling draft");
+    await expect.poll(() => formTurns(daemon).length).toBe(1);
+    await capture(peer, "voice-form-peer-filling");
+    const disabled = peer.waitForResponse(r => r.ok() && r.url().endsWith("/api/voice/open-cards") && !r.request().postDataJSON().formTargets);
+    // Keep the receiving dashboard focused. A foreground Settings click can
+    // retire the binding through window blur before the flag event arrives.
+    expect(await peer.evaluate(() => document.hasFocus())).toBe(true);
+    await toggle.evaluate(button => button.click());
+    await disabled;
+    expect(await peer.evaluate(() => document.hasFocus())).toBe(true);
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await expect(status).toBeHidden();
+    releaseTurn(daemon);
+    const field = dialog.getByPlaceholder("What should this agent do?");
+    await field.focus();
+    await say(daemon, "Dispatch ordinary typing");
+    await expect(field).toHaveValue("Dispatch ordinary typing");
+    await field.fill("Edited manually after disabling voice fill");
+    await expect(field).toHaveValue("Edited manually after disabling voice fill");
+    await capture(peer, "voice-form-peer-disabled");
+    expect(formTurns(daemon)).toHaveLength(1);
+    expect(navigations).toBe(0);
+  } finally {
+    listener.stop();
+    await peer.close();
+  }
 });

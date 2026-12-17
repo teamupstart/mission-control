@@ -1,3 +1,4 @@
+import type { WhatsNewCard } from "./whats-new.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
@@ -46,7 +47,7 @@ import type {
 import type { ForemanInstructionsSource, HtmlBlockPathStep } from "./protocol.ts";
 import type { SkillEnforcement } from "./skills.ts";
 import type { GrillFirstTaskKind } from "./task.ts";
-import type { TaskSourceRef } from "./task-source.ts";
+import type { TaskSourceCloseSummary, TaskSourceRef } from "./task-source.ts";
 import type { TelemetrySettingsSummary } from "./telemetry.ts";
 import type { TerminalBackendId, TerminalHandle } from "./terminal.ts";
 import type {
@@ -340,7 +341,7 @@ export interface SessionMeta {
 }
 
 /** Which estimator produced the API-equivalent dollar figure. */
-export type CostBasis = "reported" | "api-equivalent" | "unpriced";
+export type CostBasis = "reported" | "api-equivalent" | "quota-only" | "unpriced";
 
 /**
  * One session's estimated API-equivalent cost, summed out of the `usage_ledger`.
@@ -374,11 +375,11 @@ export interface SessionCost {
 }
 
 /** One subscription rate-limit window, normalized from a harness's live usage source. */
-export interface RateLimitWindow {
+export interface AccountRateLimitWindow {
   /** 0-100. The harness's own number; we never derive it. */
   usedPercentage: number;
-  /** When the window rolls over, in epoch SECONDS. */
-  resetsAt: number;
+  /** Epoch seconds. An unused bucket can have no reset scheduled yet. */
+  resetsAt: number | null;
   id?: string;
   label?: string;
   durationMinutes?: number;
@@ -386,9 +387,13 @@ export interface RateLimitWindow {
   recordedAt?: number;
 }
 
+export interface RateLimitWindow extends AccountRateLimitWindow {
+  resetsAt: number;
+}
+
 export interface RateLimitSource {
   source: AgentType;
-  windows: RateLimitWindow[];
+  windows: AccountRateLimitWindow[];
   updatedAt: number;
 }
 
@@ -571,6 +576,21 @@ export interface RestoringSession {
  */
 export const SESSION_BLOCKER_KINDS = ["question", "dependency", "service", "other"] as const;
 export type SessionBlockerKind = (typeof SESSION_BLOCKER_KINDS)[number];
+
+/**
+ * A context-window notice on a session.
+ *
+ * - `connectors_dropped` (`Session.connectorsNotice`): a system resident started with Mission
+ *   Control's tools only, because its connectors would not fit. Lasts as long as that start,
+ *   whatever its turns do.
+ * - `turn_overflow` (`Session.contextNotice`): the provider refused the last turn as too long for
+ *   the model's window. Replaced on every refused turn and cleared by the next turn that fits.
+ */
+export interface SessionContextNotice {
+  kind: "connectors_dropped" | "turn_overflow";
+  message: string;
+  at: number;
+}
 
 /** Field limits a blocker is validated against, shared by the MCP tool and the daemon. */
 export const SESSION_BLOCKER_LIMITS = {
@@ -884,6 +904,21 @@ export interface Session {
    * reports a known built-in mode.
    */
   permissionMode: PermissionMode | null;
+  /** Why the driver kept a stricter mode when it opened the conversation. */
+  permissionModeNotice?: string;
+  /**
+   * Why its last turn did not fit its model's context window, in plain words (`turn_overflow`).
+   * Set by every turn the provider refused as too long and cleared by the next turn that fits.
+   * See `docs/residents.md#when-a-launch-would-not-fit`.
+   */
+  contextNotice?: SessionContextNotice;
+  /**
+   * Why this start runs without its connectors (`connectors_dropped`): the start preflight found
+   * they would not fit and started a system resident with Mission Control's tools only. Set once
+   * per start, by the driver or the supervisor, and never changed by a turn, so it stands beside
+   * any refused turn's notice for as long as the start lasts.
+   */
+  connectorsNotice?: SessionContextNotice;
   /**
    * Every terminal pane this session is reachable through, in naming-priority order and at
    * most one per backend. Empty for an unintegrated terminal or an SDK runtime.
@@ -964,6 +999,13 @@ export interface Session {
    */
   openQuestions: number;
   /**
+   * Count of filed plan forms (`isFiledGate`) the operator snoozed with Remind me later. They are
+   * in neither count above, so the session is not amber, but its agent is still stopped on an
+   * unapproved plan: everything that would hold for an amber session holds for this one too
+   * (`heldBySnoozedPlan`). Absent from an older daemon's snapshot; read it as zero.
+   */
+  snoozedPlanForms?: number;
+  /**
    * The current task projected onto this session's views.
    *
    * Assigned tasks correlate by `Task.sessionId`; dispatched tasks fall back to the
@@ -993,7 +1035,7 @@ export interface Session {
   meta: SessionMeta | null;
   /** SDK launch/accepted model, projected from sdk_sessions.model. Observed turn metadata stays separate. */
   configuredModel?: string | null;
-  /** A passive read has established the effort baseline for this exact live identity. */
+  /** A passive read or the owning SDK driver has established the effort baseline for this live identity. */
   effortBaselineReady: boolean;
   /**
    * An effort the operator chose, the harness ACCEPTED, and the conversation has not run
@@ -1279,6 +1321,8 @@ export interface PaneDialog {
    * folder-trust check. A driver is told which.
    */
   kind?: "permission" | "question" | "plan" | "approval" | "trust";
+  /** Collect a human answer in the attention inbox only, bound to this exact request. */
+  operatorInboxOnly?: true;
   /**
    * The questions of a multi-question form; absent for a pane dialog and for a driver
    * request that asks one thing. See `SessionRequestQuestion`.
@@ -1357,6 +1401,8 @@ export interface ForemanEpisode {
   /** Same key as the note: `agentSessionId` when known, else the synthetic id. */
   noteKey: string;
   sessionId: string;
+  /** Task owning the session when this episode was created, or null if taskless / pre-migration. */
+  taskId?: string | null;
   /** `Pending.marker` - the stable id of this waiting episode. */
   marker: string;
   situation: string;
@@ -2796,6 +2842,11 @@ export interface Task {
    */
   sourceParent: TaskSourceRef | null;
   /**
+   * Active recoverable failure/unknown status from a delete-with-source-close attempt on this
+   * backlog task. Absent when no recovery is pending; never carries free-text reason content.
+   */
+  sourceClose?: TaskSourceCloseSummary | null;
+  /**
    * The provider run this pipeline dispatch owns.
    *
    * New dispatches persist it before their host starts. Older terminal tasks may still learn
@@ -3401,7 +3452,12 @@ export interface ReviewItem {
   sessionId: string;
   kind: ReviewKind;
   title: string;
-  /** Markdown for `plan`/`plan-decisions`, a unified diff for `diff`, a question for `input`. */
+  /**
+   * Markdown for `plan`/`plan-decisions`, a unified diff for `diff`, or the question/context prose
+   * for `input`. When `bodyIsContext` is `true` on a structured `request_input` review, `body`
+   * holds only submitted `context` and `decisions[0].question` holds the authoritative question;
+   * legacy structured rows without `bodyIsContext` may store combined `question` + `context` here.
+   */
   body: string;
   status: ReviewStatus;
   /**
@@ -3437,6 +3493,10 @@ export interface ReviewItem {
   snoozable?: boolean;
   /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
   workflowDecisionEligible?: boolean;
+  /** True when the desktop verified this review answer as an authoritative workflow decision. */
+  workflowDecisionVerified?: boolean;
+  /** Owning task id captured when this review was created, when the session had one. */
+  taskId?: string | null;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */
   snooze?: ReviewSnooze | null;
   /**
@@ -3455,6 +3515,18 @@ export interface ReviewItem {
    * (`reviews.meanwhile`); absent when the agent gave none.
    */
   meanwhile?: string | null;
+  /**
+   * Original unclipped Markdown question filed through `request_input`, preserved independently
+   * of the plain-text preview in `title` and any separately submitted `context` in `body`.
+   * Persisted (`reviews.question`); absent on older rows and non-`request_input` reviews.
+   */
+  question?: string | null;
+  /**
+   * True when a structured `request_input` review (`decisions[0].id === "q"`) stores only its
+   * separately submitted `context` in `body`, distinguishing new context-only rows from legacy
+   * rows whose `body` combined the question and context. Persisted (`reviews.body_is_context`).
+   */
+  bodyIsContext?: boolean;
   /**
    * Why the daemon closed this question unanswered, when it recorded one. `"merged"`: the task's
    * pull request merged with the question still outstanding, which completes the task and settles
@@ -3508,7 +3580,7 @@ export interface MissionReport {
     /**
      * The Inbox's figures, computed by the daemon with the dashboard's own fold
      * (`src/server/inbox-figures.ts`). Present only on `/api/report/counts` and the counts
-     * stream, and only while the `inbox-title-bar` preview is on; a daemon that understands it
+     * stream, and only while the `inbox-title-bar` flag is on; a daemon that understands it
      * advertises `inbox-figures`. Only Electron main reads it: the dashboard folds for itself.
      */
     inbox?: {
@@ -3553,7 +3625,7 @@ export interface MissionReport {
 export type InspectorMode = "dry-run" | "live";
 
 /** How a PR came to be adopted. Older persisted provenance is normalized to `legacy`. */
-export const INSPECTOR_SOURCES = ["hook", "legacy", "pipeline"] as const;
+export const INSPECTOR_SOURCES = ["hook", "legacy", "pipeline", "workflow"] as const;
 export type InspectorSource = (typeof INSPECTOR_SOURCES)[number];
 
 /** Whether the PR is still worth polling. Merged and closed-unmerged are both "closed". */
@@ -3694,6 +3766,8 @@ export interface InspectorPr {
    * completing on a head nobody observed.
    */
   observedHeadSha: string | null;
+  /** The source repository from the same GitHub observation as the PR head. */
+  observedHeadRepository?: string | null;
   /** What that same poll saw the pull request's state to be, or null when never polled. */
   observedState: InspectorObservedState | null;
   /** When that observation was made, epoch ms, or null when never polled. */
@@ -3723,6 +3797,8 @@ export interface InspectorPr {
   title: string | null;
   /** The branch the pull request targets, as of the last poll. Null until polled. */
   baseRefName?: string | null;
+  /** The target repository's default branch from the same GitHub observation. */
+  observedDefaultBranch?: string | null;
   /**
    * The base the review recorded in `headSha` was made against. A base that changed under
    * an unchanged head is a different diff, so the review no longer counts. Null on rows
@@ -3841,6 +3917,30 @@ export interface InspectorComment {
   postRefusals?: number;
   /** GitHub's reason for the newest counted refusal, scrubbed and clipped. Null when none. */
   lastPostError?: string | null;
+  /**
+   * Monotonic earliest timestamp (epoch ms) when Mission Control first observed GitHub report
+   * this posting resolved or confirmed its own resolution of that posting. Because polling can
+   * observe an external resolution after it occurred, this records first observation or
+   * confirmation rather than the exact external resolution time. Never cleared or pushed forward
+   * by a later reopen or reconciliation. See `docs/inspector-and-shipping.md` (Completion and
+   * status) for post-review attribution limits.
+   */
+  firstResolvedAt?: number | null;
+  /**
+   * Latest timestamp (epoch ms) at which Mission Control observed this exact posting open on
+   * GitHub (during a poll or immediately before Inspector resolved it) while no prior
+   * `firstResolvedAt` was recorded. Because GitHub's review-thread API exposes only current
+   * `isResolved` state without resolve/unresolve event history, this records observed open
+   * snapshots rather than continuous openness between polls. See `docs/inspector-and-shipping.md`
+   * (Completion and status) for post-review attribution limits.
+   */
+  openVerifiedUntil?: number | null;
+  /**
+   * Originating GitHub comment URL that `firstResolvedAt` and `openVerifiedUntil` belong to,
+   * so a recurring fingerprint posted on a new GitHub comment never inherits witnesses from an
+   * earlier posting.
+   */
+  witnessCommentUrl?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -4293,6 +4393,8 @@ export type ServerEvent =
       lineSummary: LineSummary;
       /** Bounded to 512 overrides with ids of at most 64 characters. */
       featureFlags: FeatureFlagsConfig;
+      /** At most the shipped registry (64 KiB budget), filtered to eligible unseen cards. */
+      whatsNew?: WhatsNewCard[];
       /**
        * Task shaping's config view at connect time. Present only while the `task-shaping` flag
        * is on, so a window never holds the shaping config while the feature is off. Bounded by
@@ -4315,6 +4417,7 @@ export type ServerEvent =
       voice?: import("./voice.ts").VoiceState;
       /** Current indicator selection on connect or reconnect, only while voice is enabled. */
       voiceConfirmation?: import("./voice.ts").VoiceConfirmationPlacement;
+      voicePlacements?: import("./voice.ts").VoiceSurfacePlacements;
       voiceIndicators?: string[];
       voiceIndicatorVersion?: import("./voice.ts").VoiceRevision;
       /** Cards still awaiting delivery or a pick when this window connects. */
@@ -4323,6 +4426,8 @@ export type ServerEvent =
       voiceCards?: import("./voice-routing.ts").VoiceCard[];
       /** When this SSE connection reached the daemon, paired with the browser request start. */
       voiceStreamStartedAt?: number;
+      /** Daemon monotonic time when the snapshot was sent, on the speech playback clock. */
+      daemonMonotonicTime?: number;
       /** Daemon wall time at transmission, used to translate cancel windows into local time. */
       voiceServerTime?: number;
       /**
@@ -4496,7 +4601,8 @@ export type ServerEvent =
    */
   | { type: "settings_status"; status: SettingsStatus }
   /** Content travels with the event so all windows resolve gates without a second fetch. */
-  | { type: "feature_flags"; config: FeatureFlagsConfig }
+  | { type: "feature_flags"; config: FeatureFlagsConfig; whatsNew?: WhatsNewCard[] }
+  | { type: "whats_new_seen"; id: string }
   /**
    * Task shaping's config view (`shapingConfigView`), sent only while the `task-shaping` flag is
    * on: after every committed write or settings restore, and when the flag turns on. Turning the
@@ -4527,6 +4633,7 @@ export type ServerEvent =
   | { type: "voice_answer"; reviewId: string; answer: import("./voice-answers.ts").VoiceAnswer | null; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_open_question"; windowId: string; reviewId: string; sessionId: string }
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
+  | { type: "voice_form_request"; windowId: string; reference: string; channel?: import("./voice-form-targets.ts").FormRequestChannel }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
   | { type: "voice_open_inbox"; windowId: string; dictation?: { target: string; capture: string } }
@@ -4564,7 +4671,7 @@ export type ServerEvent =
   | { type: "ui_skin_changed" }
   | { type: "settings_config_changed"; domain: import("./session-settings-metadata.ts").SettingsRefreshDomain }
   | { type: "session_settings_access_changed" }
-  | { type: "voice_indicators"; confirmation?: import("./voice.ts").VoiceConfirmationPlacement; indicators: string[]; voiceIndicatorVersion?: import("./voice.ts").VoiceRevision }
+  | { type: "voice_indicators"; confirmation?: import("./voice.ts").VoiceConfirmationPlacement; placements?: import("./voice.ts").VoiceSurfacePlacements; indicators: string[]; voiceIndicatorVersion?: import("./voice.ts").VoiceRevision; writeId?: string }
   /**
    * Who can be addressed changed: a resident profile or run, a task's call sign, or a session
    * started or stopped (contract C of the voice plan). Carries the whole roster, which replaces
@@ -4594,9 +4701,10 @@ export type ServerEvent =
   /**
    * Native policy, bounded native inventory, or legacy drain classification changed.
    * Content-free because the inventory is an expensive bounded HTTP observation and never
-   * belongs in the reconnect snapshot.
+   * belongs in the reconnect snapshot. `source` marks automatic worktree cleanup's own sweep
+   * summary, which the retention nudger ignores so a sweep never schedules the next one.
    */
-  | { type: "worktrees_changed" }
+  | { type: "worktrees_changed"; source?: "automatic_cleanup" }
   /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing
@@ -4611,6 +4719,13 @@ export type ServerEvent =
    * offering a repository from a removed directory.
    */
   | { type: "repo_index_changed"; identity: string }
+  /**
+   * A repository clone job (`/api/repos/clones`) started, moved, ended or was swept after a
+   * restart. Content-free: only the job's id, never its repository or path. Every open window
+   * re-reads `GET /api/repos/clones`, so progress is a counted revision and not a stream of rows.
+   * A clone that lands also moves the repository index, announced by `repo_index_changed`.
+   */
+  | { type: "repo_clone_changed"; id: string }
   /**
    * The operator dismissed attention-inbox rows. An invalidation signal: each open dashboard
    * re-reads `GET /api/attention/dismissals`, so a row dismissed in one window leaves the
@@ -4704,6 +4819,13 @@ export interface TranscriptMessage {
   verifiedReplyReceipt?: string;
   /** This native user record received the confirmed delivery bearing this request id. */
   verifiedRequestId?: string;
+  /**
+   * This native user record carries the request line of a delivery Mission Control made to this
+   * session, with this request id, still waiting to be confirmed against the record. The
+   * conversation hides the line from its first draw rather than once it is confirmed. Display only:
+   * nothing is attributed or verified by it.
+   */
+  pendingRequestId?: string;
   /** Receipt-shaped text on older Codex prose; its turn completion must independently confirm it. */
   writtenReplyReceiptCandidate?: string;
   /** Client-supplied user message identity when the runtime stores it separately from its native id. */

@@ -10,7 +10,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { api, dispatch, intentRead, openIntentCards, setFlag, settled } from "../fixtures/intent.ts";
 
 // Foreman's mismatch card (docs/plans/editable-intent, phase 4), behind the `editable-intent`
-// preview. The real Foreman worker verifies a dispatched session whose objective carries
+// flag. The real Foreman worker verifies a dispatched session whose objective carries
 // `E2E_INTENT_STALE`: the fake verifier answers that the intent itself is out of date, and the fake
 // draft call proposes a replacement. One inbox card appears with Foreman's reason, the gaps, the
 // current intent and the draft. Keep sends the gaps to the session and Foreman asks no second time
@@ -102,12 +102,12 @@ async function openForemanCard(dashboard: Page, daemon: DaemonHandle, sessionId:
   const modal = dashboard.getByRole("dialog", { name: "Review request" });
   await expect(modal).toBeVisible();
   await expect(modal.getByRole("heading", { name: "Foreman thinks this session's intent is out of date" })).toBeVisible();
+  await modal.getByText("Advanced", { exact: true }).click();
   return { modal, detail, intentTab };
 }
 
 test("Foreman's mismatch card shows its reason, gaps and draft; Keep sends the gaps and Foreman does not ask again", async ({ dashboard, daemon }) => {
   test.setTimeout(240_000);
-  await setFlag(dashboard, daemon, "editable-intent", true);
   await setFlag(dashboard, daemon, "inbox-title-bar", false);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);
   const session = await finishTurn(daemon, sessionId, "the parser");
@@ -157,7 +157,6 @@ test("Foreman's mismatch card shows its reason, gaps and draft; Keep sends the g
 
 test("accepting Foreman's card with edited text writes a new version tagged your click", async ({ dashboard, daemon }) => {
   test.setTimeout(180_000);
-  await setFlag(dashboard, daemon, "editable-intent", true);
   await setFlag(dashboard, daemon, "inbox-title-bar", false);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);
   const session = await finishTurn(daemon, sessionId, "the parser");
@@ -167,7 +166,7 @@ test("accepting Foreman's card with edited text writes a new version tagged your
   const { modal, detail, intentTab } = await openForemanCard(dashboard, daemon, sessionId, logStart);
   const edited = "Build the lexer and its tests instead of the parser";
   await modal.getByLabel("Proposed intent").fill(edited);
-  await modal.getByRole("button", { name: "Accept", exact: true }).click();
+  await modal.getByRole("button", { name: "Approve change" }).click();
   await expect(modal).toBeHidden();
   await expect.poll(async () => (await intentRead(daemon, sessionId)).goal.objective).toBe(edited);
 

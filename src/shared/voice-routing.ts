@@ -29,10 +29,25 @@ export const VoiceListenerUtteranceSchema = VoiceUtteranceSchema.extend({
 export type VoiceListenerUtterance = z.infer<typeof VoiceListenerUtteranceSchema>;
 
 export type VoiceDeliveryOutcome = "sent" | "queued" | "held" | "not-running" | "failed";
-export const VoiceCardNoticeSchema = z.object({
-  id: z.string().uuid(), title: z.string().max(256), body: z.string().max(32768),
-  remainingMs: z.number().int().positive(), scope: z.enum(["single", "both", "remaining"]).default("single"),
+export const VoiceCountdownNoticeSchema = z.object({
+  kind: z.literal("countdown").default("countdown"),
+  id: z.string().uuid(),
+  title: z.string().max(256),
+  body: z.string().max(32768),
+  remainingMs: z.number().int().positive(),
+  scope: z.enum(["single", "both", "remaining"]).default("single"),
 }).strict();
+export const VoicePickerNoticeSchema = z.object({
+  kind: z.literal("picker"),
+  id: z.string().uuid(),
+  title: z.string().max(256),
+  body: z.string().max(32768),
+  remainingMs: z.number().int().positive().optional(),
+}).strict();
+export const VoiceCardNoticeSchema = z.union([
+  VoiceCountdownNoticeSchema,
+  VoicePickerNoticeSchema,
+]);
 export type VoiceCardNotice = z.input<typeof VoiceCardNoticeSchema>;
 /** A focus race can be retried on blur. A null result ends the request without an action. */
 export type VoiceCardNoticeResult = "cancel" | "send-now" | "window-focused" | null;

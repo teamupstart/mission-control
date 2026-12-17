@@ -1,12 +1,15 @@
-# Achievements (preview)
+# Achievements
 
 Achievements give Mission Control users goals to reach by using the app. Each one either teaches a
 feature (a locked achievement always says how to unlock it) or rewards a real outcome, such as a
 merged pull request. Together they raise the user's Mission Control level from 0 to 5.
 
-Achievements are behind the `achievements` preview flag in Settings > Feature flags. This release
-ships the tracker, the catalogue, storage and a read API, the dashboard's achievements page,
-its ✦ title-bar glyph and Settings > Achievements (see [Page and settings](#page-and-settings)), and
+Achievements are on by default, behind the `achievements` flag (stage `default-on`). An
+installation that never chose gets them, and one that switched the flag off keeps it off. The
+flag is listed under **Advanced** in Settings > Feature flags. Day to day, the **Show
+achievements** switch in Settings > Achievements hides them without stopping the tracker (see
+[Page and settings](#page-and-settings)). The flag gates the tracker, the catalogue, storage and a
+read API, the dashboard's achievements page, its ✦ title-bar glyph, Settings > Achievements, and
 the celebrations that greet an unlock (see [Celebrations](#celebrations)).
 
 ## The catalogue
@@ -150,6 +153,18 @@ registry event, so `settleDeliveredPendingTurn` in `src/server/db.ts` and `settl
 
 ## Turning it on
 
+An installation that has never chosen gets achievements on upgrade. The flag is `default-on`, so
+nothing has to be switched. Someone who switched the flag off keeps it off; to turn achievements on
+again, switch **Achievements** back on under **Settings > Feature flags > Advanced**, or switch
+**Show achievements** back on in Settings > Achievements if only that was off.
+
+**On first open after the upgrade**, a long-time user sees one summary dialog, counted from their
+history: "You've already earned n achievements and reached level m, Name." It fills the track
+from 0, breaks the count down by group and names what counts only from today (see
+[Celebrations](#celebrations)). That dialog is the first-run notice. A **What's new** card also
+points at Settings > Achievements. A new installation's backfill finds nothing, records no batch,
+and shows no dialog.
+
 The first time the flag is on, every achievement derivable from existing records unlocks at once,
 quietly, as one backfill batch. Each achievement is marked in the catalogue as backfill (it can
 unlock from past records) or live (it counts only from the day achievements are first turned on,
@@ -237,11 +252,14 @@ count it on a later read, after the tour has ended.
 Tracking carries on quietly: what unlocks meanwhile is held, and turning the switch back on folds
 everything held into one batch, shown as one summary. Every flip of the switch is announced to the
 dashboards, with the view alone when nothing was held. `UiConfig.achievementsChime` (on by default)
-turns the unlock chime off. Both live in Settings > Achievements; during the preview the off switch
-is the flag itself (see [Page and settings](#page-and-settings)). Both keys stay operational state,
+turns the unlock chime off. Both live in Settings > Achievements (see
+[Page and settings](#page-and-settings)). Both keys stay operational state,
 so a settings backup never carries or restores them.
 
 ## Page and settings
+
+Your track is available when the **Achievements** feature flag and **Show achievements**
+are both on. See [Navigating by voice](voice.md#navigating-by-voice) for the voice shortcut.
 
 While the flag is on, these surfaces exist. While it is off, none of them renders: no glyph, no
 route (`#/achievements` lands on the fleet), no Settings category and no palette row.
@@ -262,10 +280,10 @@ route (`#/achievements` lands on the fleet), no Settings category and no palette
   hidden while the pipeline integration is not offered, and Call sign, Speak up and All stations
   (in its group and on a next stop card) say to turn on Voice while it is off. With the off switch
   off the page shows an off state linking to Settings.
-- **Settings > Achievements** (✦, Sessions) holds the chime row, "Play a chime when you unlock
-  something", with ♪ Hear it, and a note on where to find the page. During the preview a note
-  points to the flag in Settings > Feature flags in place of the "Show achievements" switch, which
-  appears when the flag's stage becomes `default-on`. Both keys are published to `mission_settings`
+- **Settings > Achievements** (✦, Sessions) holds the **Show achievements** switch, the chime row,
+  "Play a chime when you unlock something", with ♪ Hear it, and a note on where to find the page.
+  The switch is drawn because the flag's stage is `default-on`; while a flag is a preview the panel
+  draws a note pointing at its Feature flags row instead (`achievementsSwitchShown`). Both keys are published to `mission_settings`
   (`ui.achievementsEnabled`, `ui.achievementsChime`), as is the glyph's row
   (`ui.hiddenTopbarItems.achievements`). That row follows the same rule as its Display checkbox:
   the `available` predicate on the `achievements` entry in `src/shared/topbar-items-settings.ts`,

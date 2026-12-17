@@ -5,7 +5,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { enableVoice, sayAccepted } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openNamesAndRoutingSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "../../src/shared/voice-custom-words.ts";
 
 // Settings > Voice > Names & routing > Custom words (`voice-custom-words` preview): add, edit and
@@ -34,11 +34,16 @@ async function shoot(page: Page, target: Locator, name: string): Promise<void> {
   await target.screenshot({ path: join(dir, name + ".png") });
 }
 
-test("the Custom words group is hidden until its preview is on", async ({ dashboard: page, daemon }) => {
+test("the Custom words group is shown by default and hidden while its flag is switched off", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
-  await expect(page.locator('[data-anchor="voice/roster"]')).toContainText("Who you can address");
+  await openNamesAndRoutingSection(page, "Custom words", daemon.baseURL);
+  await expect(page.getByRole("group", { name: "Custom words" })).toBeVisible();
+  const off = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: VOICE_CUSTOM_WORDS_FLAG, enabled: false }) });
+  expect(off.ok).toBe(true);
   await expect(page.getByRole("group", { name: "Custom words" })).toHaveCount(0);
+  await expect(page.getByRole("tablist", { name: "Names & routing sections" }).getByRole("tab", { name: "Custom words", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tablist", { name: "Names & routing sections" }).getByRole("tab", { name: "Routing", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 
 test("custom words are added, warned about, edited, tried, imported, exported and removed", async ({ dashboard: page, daemon }) => {
@@ -50,11 +55,12 @@ test("custom words are added, warned about, edited, tried, imported, exported an
   const group = page.getByRole("group", { name: "Custom words" });
   await expect(group).toHaveClass(/settings-flash/);
   await expect(page.getByRole("tab", { name: "Names & routing", exact: true })).toHaveAttribute("aria-selected", "true");
+  const wordsTab = page.getByRole("tablist", { name: "Names & routing sections" }).getByRole("tab", { name: "Custom words", exact: true });
+  const wordsBadge = wordsTab.locator(".voice-section-badge");
+  await expect(wordsTab).toHaveAttribute("aria-selected", "true");
+  await expect(wordsBadge).toHaveText("0");
   await expect(group).toContainText("No custom words yet.");
-  // The group sits below Who you can address.
-  const rosterBox = await page.locator('[data-anchor="voice/roster"]').boundingBox();
-  const groupBox = await group.boundingBox();
-  expect(groupBox!.y).toBeGreaterThan(rosterBox!.y);
+  await expect(page.locator('[data-anchor="voice/roster"]')).toHaveCount(0);
 
   await group.getByRole("button", { name: "Add word" }).click();
   const editor = group.getByRole("form", { name: "New custom word" });
@@ -72,6 +78,7 @@ test("custom words are added, warned about, edited, tried, imported, exported an
   await editor.getByRole("combobox", { name: "Boost" }).selectOption("strong");
   await editor.getByRole("button", { name: "Save word" }).click();
   await expect.poll(() => savedWords(page, daemon)).toEqual([{ word: "MySQL", heardAs: ["my sequel", "my sql"], boost: "strong" }]);
+  await expect(wordsBadge).toHaveText("1");
   const table = group.getByRole("table", { name: "Custom words" });
   const mysql = table.getByRole("row").filter({ hasText: "MySQL" });
   await expect(mysql).toContainText("my sequel, my sql");
@@ -129,8 +136,9 @@ test("custom words are added, warned about, edited, tried, imported, exported an
   await table.getByRole("button", { name: "Remove Kubernetes" }).click();
   await expect.poll(() => savedWords(page, daemon)).toEqual([{ word: "MySQL", heardAs: ["my sequel"], boost: "strong" }]);
   await expect(table.getByRole("row").filter({ hasText: "Kubernetes" })).toHaveCount(0);
+  await expect(wordsBadge).toHaveText("1");
   await page.reload();
-  await openVoiceTab(page, "Names & routing");
+  await openNamesAndRoutingSection(page, "Custom words");
   await expect(page.getByRole("group", { name: "Custom words" }).getByRole("row").filter({ hasText: "MySQL" })).toContainText("Strong");
 
   // An edit follows its word, even when a word above it is removed while the editor is open.
@@ -200,6 +208,10 @@ test("custom words are added, warned about, edited, tried, imported, exported an
     { word: "Hono", heardAs: ["ho no", "hoe no"], boost: "normal" },
   ]);
   await expect(editHono).toHaveCount(0);
+  // Switching sections after the second save must not reopen the already-saved editor.
+  await openNamesAndRoutingSection(page, "Routing");
+  await openNamesAndRoutingSection(page, "Custom words");
+  await expect(group.getByRole("form")).toHaveCount(0);
 
   // Cancelled while its save is pending, the editor stays closed once the save lands.
   release = await holdSave();
@@ -251,6 +263,7 @@ test("Fix a word in Recently heard opens a new word from the selected span, and 
   await row.getByRole("button", { name: "Fix a word" }).click();
 
   await expect(page.getByRole("tab", { name: "Names & routing", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tablist", { name: "Names & routing sections" }).getByRole("tab", { name: "Custom words", exact: true })).toHaveAttribute("aria-selected", "true");
   const group = page.getByRole("group", { name: "Custom words" });
   const editor = group.getByRole("form", { name: "New custom word" });
   await expect(editor.getByRole("textbox", { name: "Heard as" })).toHaveValue("cube a net ease");

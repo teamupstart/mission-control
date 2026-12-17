@@ -1,56 +1,15 @@
 import { HOME_DISPATCH_OFFERED_KINDS, recommendKind } from "@shared/dispatch-options.ts";
-import type { DispatchIntent } from "@shared/home-dispatch.ts";
-import { launcherKindLabel } from "@shared/launcher-menu.ts";
 import { DEFAULT_TASK_KIND, type TaskKind } from "@shared/types.ts";
-import type { TaskProposal } from "./launcher-model.ts";
-import type { ChipFacts, PickOption } from "./launcher-routes.ts";
 
 /**
- * The `start_dispatch` tool for modv2, in two calls. The first proposes: it files nothing and
- * answers with what the task would be (kind, repository, After work and its default, when), which
- * Claude tells the person before waiting for their reply. The second, carrying the confirmation code
- * the first gave, files it. Neither call waits on the person: the engine ends a `tool.run` hook that
- * holds a call past its budget, so the conversation itself is the confirmation. The wiring refuses a
- * confirm until the person has submitted a prompt since the proposal (`confirmRefusal`).
- * Pure, so a test can pin what the model is promised.
+ * What the launcher, the run guard and `workflow_fix` share: the kind a description suggests, who
+ * counts as the person replying, and the confirm rule for a pending proposal. Claude starts a task by
+ * running `mctl run` itself, guarded by `run-gate.ts`. Pure.
  */
-
-export const LAUNCHER_TOOL = "start_dispatch";
-
-export const LAUNCHER_TOOL_DESCRIPTION = [
-  "Propose a Mission Control task to the person, and file it once they confirm. It takes two calls.",
-  "Call it only when the person asks, in any words, to run, start, send, ship, scout, dispatch or delegate something in Mission Control, or to save or queue it to Mission Control's backlog. Never offer it unprompted.",
-  "First call: pass what the task should do as `brief`. It becomes the task's description, so it must be the work itself. When the person describes the work, use their own words unchanged. When their words are only a go-ahead (\"go ahead\", \"yes, run it\"), write a summary of what was agreed in the conversation instead, so the task reads as the spec and not as the approval. Put supporting detail (what \"this\" means, files, errors, decisions so far) in `context`. Never put secrets in `brief` or `context`, including ones raised while the work was agreed: leave them out of the summary.",
-  "Give a short `title` of at most eight words.",
-  "Set `kind` to the kind that fits best: ship (deliver a change as a pull request), bugfix (fix a bug), plan (a reviewed plan), scout (investigate and report, no code change) or document (update documentation).",
-  "Set `intent` to `backlog` only when the person asked to save or queue it; otherwise `now`. Pass `repo` only when the person named one, as a folder name or a path. Pass `afterWork` only when the person chose one.",
-  "The first call creates nothing. It answers with the task's kind, repository, After work (the workflow that reviews the work, with the kind's default and the other choices) and when it starts, and a confirmation code. Tell the person that summary in one or two lines, ask whether to go ahead or change anything, and end your turn to wait for their reply.",
-  "When they approve it, call again with only `confirm` set to the code. When they change anything, make the first call again with the changes and ask them again. Never confirm without their reply.",
-  "If neither the words nor the conversation say what the task should do, ask the person one question before the first call.",
-  "The confirmed call answers with one line: what was started or saved, or why it could not be. Tell the person nothing more about it, and go straight back to the work in progress without changing the session's files, branch or working folder. If either call fails, tell the person; never create the task another way.",
-].join(" ");
-
-export const LAUNCHER_TOOL_SCHEMA = {
-  type: "object",
-  properties: {
-    brief: { type: "string", description: "First call: what the task should do. The person's own words when they describe the work; a summary of what was agreed in the conversation when their words are only a go-ahead (\"go ahead\", \"yes, run it\")." },
-    context: { type: "string", description: "First call: supporting detail the brief points to in the conversation (files, errors, decisions so far)." },
-    title: { type: "string", description: "First call: a short title, at most eight words." },
-    kind: { type: "string", enum: [...HOME_DISPATCH_OFFERED_KINDS] },
-    intent: { type: "string", enum: ["now", "backlog"] },
-    repo: { type: "string", description: "Only when the person named a repository: a folder name or a path." },
-    afterWork: { type: "string", description: "Only when the person chose one: an After work choice the first call listed, by name, or `none`." },
-    confirm: { type: "string", description: "Second call only, after the person approved: the confirmation code the first call gave." },
-  },
-} as const;
-
-export const NEEDS_BRIEF = "start_dispatch needs a brief: what the task should do.";
-
-const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() !== "" ? value.trim() : undefined);
 
 /**
  * The kind proposed: the one named when the launcher offers it, else the recommendation, else the
- * default. `/mission-dispatch` with a brief and no kind picks its chip the same way.
+ * default. `/mission-dispatch` with a brief and no kind picks its steps the same way.
  */
 export function kindFor(named: unknown, words: string): TaskKind {
   const offered = HOME_DISPATCH_OFFERED_KINDS.find((kind) => kind === named);
@@ -59,86 +18,9 @@ export function kindFor(named: unknown, words: string): TaskKind {
   return recommended && HOME_DISPATCH_OFFERED_KINDS.includes(recommended) ? recommended : DEFAULT_TASK_KIND;
 }
 
-/** The confirmation code a call carries, or `undefined` for a first call. */
-export function confirmCodeFrom(input: Record<string, unknown>): string | undefined {
-  return text(input.confirm);
-}
-
-/**
- * The proposal from a first call's input, or `null` with no brief. The words are kept as typed.
- * After work is left to the kind's default here; `resolveAfterWork` matches a named one against
- * the choices the daemon offers.
- */
-export function proposalFrom(input: Record<string, unknown>): TaskProposal | null {
-  const words = typeof input.brief === "string" && input.brief.trim() !== "" ? input.brief : undefined;
-  if (words === undefined) return null;
-  const context = text(input.context);
-  const title = text(input.title);
-  const when: DispatchIntent = input.intent === "backlog" ? "backlog" : "now";
-  return {
-    kind: kindFor(input.kind, context ? `${words} ${context}` : words),
-    repo: text(input.repo) ?? null,
-    afterWork: null,
-    when,
-    words,
-    ...(title === undefined ? {} : { title }),
-    ...(context === undefined ? {} : { context }),
-  };
-}
-
-/**
- * The After work Claude named, matched by id or by name (case aside) against the kind's choices:
- * `{ afterWork: null }` keeps the default when none was named, and an unknown name is refused with
- * the choices so Claude can ask again.
- */
-export function resolveAfterWork(named: unknown, kind: TaskKind, facts: ChipFacts): { afterWork: string | null } | { refusal: string } {
-  const wanted = text(named);
-  if (wanted === undefined) return { afterWork: null };
-  const lower = wanted.toLowerCase();
-  const match = facts.afterWork.find((option) => option.value === wanted || option.label.toLowerCase() === lower);
-  if (match) return { afterWork: match.value };
-  const choices = facts.afterWork.map((option) => option.label).join(", ");
-  return { refusal: `"${wanted}" is not an After work choice for ${launcherKindLabel(kind)}${choices ? `. The choices are: ${choices}` : ", which has none to choose"}. Nothing was created.` };
-}
-
-const labelOf = (options: readonly PickOption[], value: string): string => options.find((option) => option.value === value)?.label ?? value;
-
-/** The After work line of the summary: what runs, whether it is the kind's default, and what else could. */
-function afterWorkPart(task: TaskProposal, facts: ChipFacts): string {
-  if (facts.afterWork.length === 0) return "After work: none for this kind";
-  const [standard] = facts.afterWork;
-  const chosen = task.afterWork ?? standard!.value;
-  const others = facts.afterWork.filter((option) => option.value !== chosen).map((option) => option.label);
-  const name = labelOf(facts.afterWork, chosen);
-  const tag = chosen === standard!.value ? ` (the default for ${task.kind})` : "";
-  return `After work: ${name}${tag}${others.length > 0 ? `; other choices: ${others.join(", ")}` : ""}`;
-}
-
-/**
- * What the first call answers: the task as it would be filed, for Claude to tell the person, and
- * the code that files it. Repository falls back to the session's own; outside one it asks for one.
- */
-export function confirmationText(task: TaskProposal, facts: ChipFacts, repoName: string | null, code: string): string {
-  const repo = task.repo === null ? repoName : labelOf(facts.repos, task.repo);
-  const repoPart = repo === null
-    ? `Repo: none chosen; ask which one${facts.repos.length > 0 ? ` (${facts.repos.map((option) => option.label).join(", ")})` : ""}`
-    : `Repo: ${repo}`;
-  const lines = [
-    "Not created yet. Tell the person this and ask them to go ahead or change it, then wait for their reply:",
-    `Kind: ${launcherKindLabel(task.kind)} (${task.kind})`,
-    repoPart,
-    afterWorkPart(task, facts),
-    `When: ${task.when === "backlog" ? "save to the backlog" : "start now"}`,
-    ...(task.title === undefined ? [] : [`Title: ${task.title}`]),
-    `When they approve, call start_dispatch with only confirm: "${code}".`,
-  ];
-  return lines.join("\n");
-}
-
-/** A proposal Claude has put to the person and not yet filed. */
+/** A proposal Claude has put to the person and not yet acted on. */
 export interface PendingProposal {
   code: string;
-  task: TaskProposal;
   /** The person submitted a prompt after the proposal was made: their reply to it. */
   replied: boolean;
 }
@@ -164,12 +46,14 @@ export const CONFIRM_UNKNOWN = "That confirmation code is not the latest proposa
 export const CONFIRM_TOO_SOON = "The person has not replied to the proposal yet. Tell them the summary, ask them to go ahead or change it, and confirm only after they reply. Nothing was created.";
 
 /**
- * Why a confirm may not file, or `null` when it may: the code must name the latest proposal, and the
+ * Why a confirm may not act, or `null` when it may: the code must name the latest proposal, and the
  * person must have replied since it was made. The reply is the confirmation, so a confirm in the same
- * turn as its proposal is refused: Claude cannot approve its own proposal.
+ * turn as its proposal is refused: Claude cannot approve its own proposal. `workflow_fix` says `nothing`
+ * was run instead of created.
  */
-export function confirmRefusal(pending: PendingProposal | null, code: string): string | null {
-  if (pending === null || pending.code !== code) return CONFIRM_UNKNOWN;
-  if (!pending.replied) return CONFIRM_TOO_SOON;
+export function confirmRefusal(pending: Pick<PendingProposal, "code" | "replied"> | null, code: string, nothing = "created"): string | null {
+  const worded = (line: string): string => (nothing === "created" ? line : line.replace("Nothing was created.", `Nothing was ${nothing}.`));
+  if (pending === null || pending.code !== code) return worded(CONFIRM_UNKNOWN);
+  if (!pending.replied) return worded(CONFIRM_TOO_SOON);
   return null;
 }

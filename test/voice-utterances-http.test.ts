@@ -1,7 +1,8 @@
 import { deferred } from "./helpers/deferred.ts";
-import { VOICE_HELLO_LAPSE_MS, VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS, VOICE_SHELL_REPORT_LAPSE_MS,
-  VOICE_LISTENER_PROTOCOL_VERSION } from "../src/shared/voice.ts";
+import { VOICE_HELLO_LAPSE_MS, VOICE_HOLD_BLOCK_TEXT, VOICE_HOLD_KEPT_TEXT, VOICE_HOLD_NOT_SENT_GRACE_MS, VOICE_RESEND_INSTRUCTION, VOICE_SHELL_REPORT_LAPSE_MS,
+  VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MAX_HOLD_MS, VOICE_LEGACY_HOLD_MS, VOICE_DICTATION_HANDOFF_GRACE_MS } from "../src/shared/voice.ts";
 import type { HeardEntry, VoiceListenerUtterance } from "../src/shared/voice-routing.ts";
+import type { SpokenName } from "../src/shared/voice-names.ts";
 import assert from "node:assert/strict";
 import { beforeEach, test, type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
@@ -448,8 +449,11 @@ test("a new call cannot renew a released hold when the shell lease lapse timer i
     "x-voice-capture-start-host-us": "100000", "x-voice-capture-end-host-ms": "250",
   }, body: JSON.stringify(capture("Will stale command")) });
   assert.deepEqual(await delayed.json(), { accepted: false });
-  assert.deepEqual(voiceStateStore.drainingRevisions(), []);
-  assert.deepEqual(await readHeard(), []);
+  assert.deepEqual(voiceStateStore.drainingRevisions(), [], "the release is not renewed");
+  // The lapse withdrew a release the listener was still posting: its words are kept, not delivered.
+  assert.deepEqual((await readHeard()).map(entry => [entry.rule, entry.text, entry.outcome, entry.matchedName]),
+    [["not-sent", "Will stale command", "failed", null]]);
+  assert.deepEqual(queued("Will"), []);
 });
 
 test("a newer idle report closes an inferred hold when key-up predates its first snapshot", async (t) => {
@@ -511,8 +515,12 @@ test("a rapid second press preserves the first release, until a privacy or recip
   const second = voiceStateStore.directive().revision;
   await press(false);
   assert.deepEqual(await submit(first, at), { accepted: true });
+  // An agent leaving the roster is not a reason to lose a released hold: it is routed against the
+  // roster it finds. A name that now belongs to another agent is, so the words cannot follow it.
   voiceStateStore.useRoster(() => roster.slice(1));
   try {
+    assert.deepEqual(await submit(first, at), { accepted: true });
+    voiceStateStore.useRoster(() => [{ ...name("Other"), name: "Will" }, ...roster.filter(entry => entry.name !== "Will")]);
     assert.deepEqual(await submit(first, at), { accepted: false });
     assert.deepEqual(await submit(second, at), { accepted: false });
   } finally { voiceStateStore.useRoster(() => roster); }
@@ -521,6 +529,628 @@ test("a rapid second press preserves the first release, until a privacy or recip
   await press(false);
   await post("/api/voice/mute", { muted: true });
   assert.deepEqual(await submit(third, at), { accepted: false });
+});
+
+// The macOS listener ends a daemon-directed hold whose revision changes while the key is down and
+// posts what it heard under that revision, without a key-up. Those words are kept, in any mode.
+test("a daemon-directed hold whose revision an input change replaces mid-hold keeps its words in Recently heard", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  const config = (inputDevice: string) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ inputDevice }) });
+  const previous = voiceStateStore.directive().inputDevice;
+  try {
+    // A hold during an Always-on call auto-mute is daemon-directed.
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const at = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(held.capture, true);
+    assert.equal(held.localHold, undefined);
+    voiceStateStore.directiveServed(listenerId, held);
+    assert.equal((await config(previous === "system-default" ? "built-in" : "system-default")).status, 200);
+    const next = voiceStateStore.directive();
+    assert.notEqual(next.revision, held.revision);
+    assert.equal(next.capture, true, "the rest of the hold is captured on the new input");
+    // The listener takes each new revision, and the input keeps changing before the first capture posts:
+    // more revisions than any count-bounded record would hold, all in the same press.
+    let served = next;
+    for (let change = 0; change < 20; change++) {
+      voiceStateStore.directiveServed(listenerId, served);
+      assert.equal((await config(change % 2 === 0 ? previous : (previous === "system-default" ? "built-in" : "system-default"))).status, 200);
+      const replacement = voiceStateStore.directive();
+      assert.notEqual(replacement.revision, served.revision);
+      served = replacement;
+    }
+    const response = app.request(utterancePath(held.revision), {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String((at - 1) * 1000), "x-voice-capture-end-host-ms": String(at) },
+      body: JSON.stringify({ ...capture("Steve check the build", "kept-after-change"), capturedAt: at }),
+    });
+    // The key is still down: the shell's heartbeat says so, dated after the capture ended.
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    assert.deepEqual(await (await response).json(), { accepted: false });
+    const rows = (await readHeard()).filter(entry => entry.id === "kept-after-change");
+    assert.deepEqual(rows.map(row => [row.rule, row.text, row.detail]),
+      [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "its words appear once");
+    assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk hold revision replaced changed=input heldPressUs=") &&
+      line.includes(`grant=${held.revision} next=none revision=${next.revision}`)), logged.join("\n"));
+    assert.ok(!logged.join("\n").includes("check the build"), "the log has no words");
+    await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: Date.now() * 1000 }, token);
+  } finally {
+    await config(previous);
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// An input change replaces a daemon-directed hold's revision while the key is down. The listener keeps
+// the first part's words and reopens the microphone under the new revision; what it hears there is the
+// rest of the same hold, delivered at key-up to the agent it names, while the first part stays once in
+// Recently heard.
+test("speech a daemon-directed hold hears after an input change reopens it is delivered at key-up", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  const config = (body: object) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify(body) });
+  const previous = voiceStateStore.directive().inputDevice;
+  const submit = async (revision: string, text: string, id: string, startMs: number, endMs: number) =>
+    (await app.request(utterancePath(revision), { method: "POST", headers: { "content-type": "application/json",
+      "x-harness-token": token, "x-voice-listener-id": listenerId,
+      "x-voice-capture-start-host-us": String(startMs * 1000), "x-voice-capture-end-host-ms": String(endMs) },
+      body: JSON.stringify({ ...capture(text, id), capturedAt: startMs }) })).json();
+  try {
+    await config({ cancelWindow: { enabled: false } });
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const first = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    assert.equal((await config({ inputDevice: previous === "system-default" ? "built-in" : "system-default" })).status, 200);
+    const reopened = voiceStateStore.directive();
+    assert.equal(reopened.capture, true, "the rest of the hold is captured on the new input");
+    voiceStateStore.directiveServed(listenerId, reopened);
+    t.mock.timers.tick(50);
+    const rest = Date.now();
+    t.mock.timers.tick(50);
+    const keyUp = Date.now();
+    const queuedBefore = queued("Steve").length;
+    // The first part posts while the key is still down; the key-up that follows confirms it ended
+    // before key-up, so its words are kept whole.
+    const beforeReopen = submit(held.revision, "Steve check the build", "before-reopen", first, first + 1);
+    await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: keyUp * 1000 }, token);
+    assert.deepEqual(await beforeReopen, { accepted: false });
+    assert.deepEqual(await submit(reopened.revision, "Steve run the tests", "after-reopen", rest, keyUp), { accepted: true });
+    assert.equal(queued("Steve").length, queuedBefore + 1);
+    assert.equal(queued("Steve").at(-1), "run the tests", "the reopened part reaches Steve at key-up");
+    const kept = (await readHeard()).filter(entry => entry.id === "before-reopen");
+    assert.deepEqual(kept.map(row => [row.rule, row.text]), [["not-sent", "Steve check the build"]], "the first part stays once");
+  } finally {
+    await config({ inputDevice: previous });
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// The same input change, but the key comes up before the listener polls again, so the listener still
+// has the replaced revision's capture open. That poll still carries the key-up for it, so the listener
+// ends it at key-up and no audio after the key came up reaches the words kept in Recently heard.
+test("a daemon-directed revision replaced while held carries its key-up when the key comes up before the next poll", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  const config = (inputDevice: string) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ inputDevice }) });
+  const previous = voiceStateStore.directive().inputDevice;
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const held = voiceStateStore.directive();
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    assert.equal((await config(previous === "system-default" ? "built-in" : "system-default")).status, 200);
+    voiceStateStore.directive();
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision)?.whileHeld, true);
+    t.mock.timers.tick(40);
+    const keyUp = Date.now();
+    await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: keyUp * 1000 }, token);
+    // Only now does the listener, still on the replaced revision, poll.
+    const headers = (await app.request(`/voice/listener/directive?revision=${encodeURIComponent(held.revision)}`,
+      { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } })).headers;
+    assert.equal(headers.get("x-voice-release-revision"), held.revision);
+    assert.equal(headers.get("x-voice-release-host-ms"), String(keyUp), "ended at key-up, not at this poll");
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision)?.whileHeld, true, "still refused with its words");
+    // The listener's next poll, while the old capture still decodes: the daemon keeps listing it, so the
+    // listener keeps it and posts its words. (A poll naming the current revision would long-poll until a
+    // change; the header is the same either way, so this one asks without a revision and returns at once.)
+    assert.ok(voiceStateStore.listenerDrainingRevisions().includes(held.revision));
+    const followUp = (await app.request("/voice/listener/directive",
+      { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } })).headers;
+    assert.ok(followUp.get("x-voice-draining-revisions")?.split(",").includes(held.revision),
+      `still drained on the follow-up poll: ${followUp.get("x-voice-draining-revisions")}`);
+  } finally {
+    await config(previous);
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// The same late key-up, but the capture's upload reaches the daemon before the shell's key-up report
+// does. The daemon cannot yet tell whether the capture ran past key-up, so its words wait for the next
+// shell report, however late it comes within the shell's lease:
+// - a key-up, however long after the post: the listener is sent back to clip, and only the words
+//   before key-up are kept;
+// - the heartbeat saying the key is still down: the capture ended before key-up, so its words are kept
+//   whole, with no clip;
+// - no report before the wait ends: nothing says when the key came up, so the notice says so and
+//   keeps no words, which could run past it.
+for (const outcome of ["key-up at once", "key-up after a second", "still down", "no report"] as const) {
+  test(`a replaced daemon-directed hold uploaded before its key-up is reported: ${outcome}`, async t => {
+    t.mock.timers.enable({ apis: outcome === "no report" ? ["Date", "setTimeout"] : ["Date"],
+      now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+    const logged: string[] = [];
+    t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+    const config = (inputDevice: string) => app.request("/api/voice/config", { method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ inputDevice }) });
+    const previous = voiceStateStore.directive().inputDevice;
+    const id = "upload-before-key-up-" + outcome.replaceAll(" ", "-");
+    const submit = (revision: string, text: string, startMs: number, endMs: number) =>
+      app.request(utterancePath(revision), { method: "POST", headers: { "content-type": "application/json",
+        "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String(startMs * 1000), "x-voice-capture-end-host-ms": String(endMs) },
+        body: JSON.stringify({ ...capture(text, id), capturedAt: startMs }) });
+    const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
+    const rows = async () => (await readHeard()).filter(entry => entry.id === id);
+    try {
+      await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+      t.mock.timers.tick(2);
+      const start = Date.now();
+      const held = voiceStateStore.directive();
+      assert.equal(held.localHold, undefined, "daemon-directed");
+      voiceStateStore.directiveServed(listenerId, held);
+      t.mock.timers.tick(40);
+      const keyUp = Date.now();
+      t.mock.timers.tick(40);
+      assert.equal((await config(previous === "system-default" ? "built-in" : "system-default")).status, 200);
+      voiceStateStore.directive();
+      const endedAt = Date.now();
+      assert.equal(voiceStateStore.keyStateFor(held.revision, endedAt), "pending", "the capture ended after the latest shell report");
+      const text = outcome === "still down" ? "Steve check the build" : "Steve check the build and this tail";
+      const pending = submit(held.revision, text, start, endedAt);
+      // The post reaches the daemon and waits for the shell.
+      await settle();
+      if (outcome !== "no report") await new Promise(resolve => setTimeout(resolve, outcome === "key-up after a second" ? 1500 : 100));
+      assert.deepEqual(await rows(), [], "nothing is kept while it waits");
+      if (outcome === "key-up at once" || outcome === "key-up after a second") {
+        await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: keyUp * 1000 }, token);
+        const past = await pending;
+        assert.deepEqual(await past.json(), { accepted: false });
+        assert.equal(past.headers.get("x-voice-release-revision"), held.revision, "clip and retry");
+        assert.equal(past.headers.get("x-voice-release-host-ms"), String(keyUp), "at the key-up");
+        assert.deepEqual(await rows(), [], "nothing past key-up is kept");
+        assert.deepEqual(await (await submit(held.revision, "Steve check the build", start, keyUp)).json(), { accepted: false });
+        assert.deepEqual((await rows()).map(row => [row.rule, row.text, row.detail]),
+          [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "only the words before key-up, once");
+      } else if (outcome === "still down") {
+        await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+        const kept = await pending;
+        assert.deepEqual(await kept.json(), { accepted: false });
+        assert.equal(kept.headers.get("x-voice-release-revision"), null, "no clip: the key was down when it ended");
+        assert.deepEqual((await rows()).map(row => [row.rule, row.text, row.detail]),
+          [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "its words, whole and once");
+      } else {
+        t.mock.timers.tick(VOICE_SHELL_REPORT_LAPSE_MS);
+        const unconfirmed = await pending;
+        assert.deepEqual(await unconfirmed.json(), { accepted: false }, "the request completes");
+        assert.equal(unconfirmed.headers.get("x-voice-release-revision"), null, "no key-up is known to clip at");
+        assert.deepEqual(await rows(), [], "no words are kept: some could follow key-up");
+        const notice = cards.filter(card => card.reason === "not-sent").at(-1);
+        assert.equal(notice?.detail, "Not sent: Mission Control could not confirm when the talk key came up. Say it again.");
+        assert.deepEqual(notice?.parts.map(part => part.text) ?? [], [], "the notice carries no words");
+        assert.ok(logged.some(line => line.startsWith("[voice] declined a push-to-talk utterance stage=key-up-unconfirmed ")), logged.join("\n"));
+      }
+      assert.ok(!logged.join("\n").includes("check the build"), "the log has no words");
+    } finally {
+      await config(previous);
+      await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+    }
+  });
+}
+
+// The same wait, in dedicated Push-to-talk, where a refusal keeps a message's words, with no shell report
+// while it waits, and either the withdrawal's retention window passing (the record would expire) or the
+// listener's hello lapsing, or the record being cleared outright (as a voice-state reset does). Either way
+// nothing confirmed when the key came up, so the request completes without keeping any words.
+const LAPSE_NAMES = {
+  "withdrawal window": "a replaced hold whose withdrawal would expire while it waits for its key-up still keeps no unconfirmed words",
+  "listener hello": "a replaced hold whose listener lapses while it waits for its key-up still keeps no unconfirmed words",
+  "record cleared": "a replaced hold whose withdrawal record is cleared while it waits for its key-up still keeps no unconfirmed words",
+} as const;
+for (const lapse of ["withdrawal window", "listener hello", "record cleared"] as const) test(LAPSE_NAMES[lapse], async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  let skewMs = 0;
+  const monotonic = performance.now.bind(performance);
+  t.mock.method(performance, "now", () => monotonic() + skewMs);
+  const toggleLocalHolds = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled });
+  const config = (body: object) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify(body) });
+  const previous = voiceStateStore.directive().inputDevice;
+  const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  try {
+    toggleLocalHolds(false);
+    await config({ listeningMode: "push-to-talk" });
+    const shell = { registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+      pushToTalkSession: voiceStateStore.state().pushToTalkSession };
+    await orderedShellReport({ ...shell, pushToTalk: true, pushToTalkPressedAtHostUs: Date.now() * 1000 }, token);
+    t.mock.timers.tick(2);
+    const start = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(voiceStateStore.state().mode, "push-to-talk");
+    assert.equal(held.localHold, undefined, "daemon-directed, in dedicated Push-to-talk");
+    assert.equal(held.capture, true);
+    voiceStateStore.directiveServed(listenerId, held);
+    t.mock.timers.tick(80);
+    assert.equal((await config({ inputDevice: previous === "system-default" ? "built-in" : "system-default" })).status, 200);
+    voiceStateStore.directive();
+    const endedAt = Date.now();
+    assert.equal(voiceStateStore.keyStateFor(held.revision, endedAt), "pending");
+    const pending = app.request(utterancePath(held.revision), { method: "POST", headers: { "content-type": "application/json",
+      "x-harness-token": token, "x-voice-listener-id": listenerId,
+      "x-voice-capture-start-host-us": String(start * 1000), "x-voice-capture-end-host-ms": String(endedAt) },
+      body: JSON.stringify({ ...capture("Steve check the build and this tail", "expires-while-waiting"), capturedAt: start }) });
+    await settle();
+    // While the post waits, no shell report arrives, and the withdrawal's window passes or the
+    // listener's hello lapses.
+    if (lapse === "record cleared") {
+      // The record goes while the post waits, with no shell report: the store's next change ends the wait
+      // with nothing left to say when the key came up.
+      voiceStateStore.forgetWithdrawals();
+      assert.equal(voiceStateStore.withdrawnHoldCause(held.revision), undefined, "the record is gone");
+      voiceStateStore.publish();
+    } else {
+      skewMs += lapse === "withdrawal window" ? 2 * VOICE_MAX_HOLD_MS + 60_000 : VOICE_HELLO_LAPSE_MS + 1_000;
+      t.mock.timers.tick(VOICE_SHELL_REPORT_LAPSE_MS);
+    }
+    const response = await pending;
+    assert.deepEqual(await response.json(), { accepted: false }, "the request completes");
+    assert.equal(response.headers.get("x-voice-release-revision"), null);
+    if (lapse === "listener hello") assert.equal(voiceStateStore.state().mode, "unavailable", "the listener lapsed");
+    assert.deepEqual((await readHeard()).filter(entry => entry.id === "expires-while-waiting"), [], "no unconfirmed words are kept");
+    assert.ok(!queued("Steve").some(text => text.includes("check the build")), "nor delivered");
+  } finally {
+    skewMs = 0;
+    toggleLocalHolds(true);
+    await config({ listeningMode: "always-on", inputDevice: previous });
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// The same wait during an Always-on call auto-mute, where only the withdrawal record says the upload was
+// push-to-talk. Its retention window passes while it waits, and then:
+// - the key-up arrives: the post is sent back to clip, the record is renewed for that retry, and the
+//   clipped retry keeps only the words before key-up, once;
+// - the listener's request is aborted: nothing is kept or delivered, and the record is no longer pinned,
+//   so it expires as any other would.
+// This harness's listener has the legacy 120 s hold limit: a record lasts the hold limit plus the dictation
+// wait (the hold limit and its 30 s grace), 270 s.
+const WINDOW_MS = 2 * VOICE_LEGACY_HOLD_MS + VOICE_DICTATION_HANDOFF_GRACE_MS;
+for (const ending of ["key-up after expiry", "aborted"] as const) {
+  test(`a replaced call auto-mute hold waiting past its withdrawal window: ${ending}`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+    t.mock.method(console, "warn", () => {});
+    let skewMs = 0;
+    const monotonic = performance.now.bind(performance);
+    t.mock.method(performance, "now", () => monotonic() + skewMs);
+    const config = (inputDevice: string) => app.request("/api/voice/config", { method: "PUT",
+      headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ inputDevice }) });
+    const previous = voiceStateStore.directive().inputDevice;
+    const id = "past-window-" + ending.replaceAll(" ", "-");
+    const submit = (revision: string, text: string, startMs: number, endMs: number, signal?: AbortSignal) =>
+      app.request(utterancePath(revision), { method: "POST", signal, headers: { "content-type": "application/json",
+        "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String(startMs * 1000), "x-voice-capture-end-host-ms": String(endMs) },
+        body: JSON.stringify({ ...capture(text, id), capturedAt: startMs }) });
+    const settle = async () => { for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve)); };
+    const rows = async () => (await readHeard()).filter(entry => entry.id === id);
+    try {
+      await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+      t.mock.timers.tick(2);
+      const start = Date.now();
+      const held = voiceStateStore.directive();
+      assert.equal(held.localHold, undefined, "daemon-directed");
+      voiceStateStore.directiveServed(listenerId, held);
+      assert.equal((await config(previous === "system-default" ? "built-in" : "system-default")).status, 200);
+      voiceStateStore.directive();
+      // A long hold: its withdrawal record (window 270 s for this listener's 120 s hold limit) is near its
+      // end, while the shell's heartbeats keep its key-down report fresh.
+      // The listener's hello and the desktop's heartbeat keep coming, as they do every few seconds.
+      const hello = () => post("/voice/listener/hello", { backend: "fluidaudio", version: VOICE_LISTENER_PROTOCOL_VERSION,
+        devices: [], microphone: "granted", modelLoaded: true }, token);
+      for (let elapsed = 0; elapsed < WINDOW_MS - 10_000; elapsed += 10_000) {
+        skewMs += 10_000;
+        await hello();
+        await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+      }
+      assert.equal(voiceStateStore.withdrawnHoldCause(held.revision)?.whileHeld, true, "the record is still in its window");
+      t.mock.timers.tick(40);
+      const keyUp = Date.now();
+      t.mock.timers.tick(40);
+      const endedAt = Date.now();
+      assert.equal(voiceStateStore.keyStateFor(held.revision, endedAt), "pending");
+      const abort = new AbortController();
+      const pending = submit(held.revision, "Steve check the build and this tail", start, endedAt, abort.signal);
+      await settle();
+      // The record's window passes while the post waits; the shell's report, 12 s old, is still fresh.
+      skewMs += 12_000;
+      await hello();
+      if (ending === "key-up after expiry") {
+        await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: keyUp * 1000 }, token);
+        const past = await pending;
+        assert.deepEqual(await past.json(), { accepted: false });
+        assert.equal(past.headers.get("x-voice-release-revision"), held.revision, "clip and retry");
+        assert.equal(past.headers.get("x-voice-release-host-ms"), String(keyUp), "at the key-up");
+        assert.deepEqual(await rows(), [], "nothing past key-up is kept");
+        // The listener re-decodes up to key-up and retries: the record is still there for it.
+        assert.deepEqual(await (await submit(held.revision, "Steve check the build", start, keyUp)).json(), { accepted: false });
+        assert.deepEqual((await rows()).map(row => [row.rule, row.text, row.detail]),
+          [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "only the words before key-up, once");
+      } else {
+        abort.abort();
+        const aborted = await pending;
+        assert.deepEqual(await aborted.json(), { accepted: false }, "the request completes");
+        assert.equal(aborted.headers.get("x-voice-release-revision"), null);
+        assert.deepEqual(await rows(), [], "no words are kept");
+        assert.ok(!queued("Steve").some(text => text.includes("check the build")), "nor delivered");
+        assert.equal(voiceStateStore.withdrawnHoldCause(held.revision), undefined, "the record is no longer pinned and has expired");
+      }
+    } finally {
+      skewMs = 0;
+      await config(previous);
+      await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+    }
+  });
+}
+
+// The same input change, but the listener ends the replaced capture at its poll, after the key came up,
+// because the shell's key-up report reached the daemon only later. When that capture posts, the daemon
+// now knows the key-up: it sends the listener back to clip at key-up, as for a release, and keeps only
+// the words said before the key came up.
+test("a replaced daemon-directed hold posted past a late-reported key-up is clipped before its words are kept", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  const config = (inputDevice: string) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ inputDevice }) });
+  const previous = voiceStateStore.directive().inputDevice;
+  const submit = (revision: string, text: string, startMs: number, endMs: number) =>
+    app.request(utterancePath(revision), { method: "POST", headers: { "content-type": "application/json",
+      "x-harness-token": token, "x-voice-listener-id": listenerId,
+      "x-voice-capture-start-host-us": String(startMs * 1000), "x-voice-capture-end-host-ms": String(endMs) },
+      body: JSON.stringify({ ...capture(text, "late-key-up"), capturedAt: startMs }) });
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const start = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    t.mock.timers.tick(40);
+    const keyUp = Date.now();
+    t.mock.timers.tick(40);
+    // The input change reaches the listener first: it ends the capture at its poll, past the key-up.
+    assert.equal((await config(previous === "system-default" ? "built-in" : "system-default")).status, 200);
+    voiceStateStore.directive();
+    const endedAt = Date.now();
+    await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: keyUp * 1000 }, token);
+    const past = await submit(held.revision, "Steve check the build and this tail", start, endedAt);
+    assert.deepEqual(await past.json(), { accepted: false });
+    assert.equal(past.headers.get("x-voice-release-revision"), held.revision, "clip and retry");
+    assert.equal(past.headers.get("x-voice-release-host-ms"), String(keyUp), "at the key-up");
+    assert.deepEqual((await readHeard()).filter(entry => entry.id === "late-key-up"), [], "nothing past key-up is kept");
+    const clipped = await submit(held.revision, "Steve check the build", start, keyUp);
+    assert.deepEqual(await clipped.json(), { accepted: false });
+    assert.equal(clipped.headers.get("x-voice-release-revision"), null);
+    const rows = (await readHeard()).filter(entry => entry.id === "late-key-up");
+    assert.deepEqual(rows.map(row => [row.rule, row.text, row.detail]),
+      [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "only the words before key-up, once");
+  } finally {
+    await config(previous);
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// An input change ends a daemon-directed hold while its key is down, and the operator then mutes. Muting
+// is a request to stop listening: the hold keeps no words, even when its post arrives after an unmute.
+test("muting after a held hold was withdrawn discards its words, even when its post arrives after an unmute", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  const config = (inputDevice: string) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ inputDevice }) });
+  const previous = voiceStateStore.directive().inputDevice;
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const at = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    assert.equal((await config(previous === "system-default" ? "built-in" : "system-default")).status, 200);
+    voiceStateStore.directive();
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision)?.whileHeld, true, "withdrawn while held");
+    assert.equal((await post("/api/voice/mute", { muted: true })).status, 200);
+    assert.equal(voiceStateStore.state().mode, "muted");
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision), undefined, "the mute discards it");
+    assert.equal((await post("/api/voice/mute", { muted: false })).status, 200);
+    assert.notEqual(voiceStateStore.state().mode, "muted");
+    const late = await app.request(utterancePath(held.revision), {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String((at - 1) * 1000), "x-voice-capture-end-host-ms": String(at) },
+      body: JSON.stringify({ ...capture("Steve check the build", "muted-after-held-withdrawal"), capturedAt: at }),
+    });
+    assert.deepEqual(await late.json(), { accepted: false });
+    assert.deepEqual((await readHeard()).filter(entry => entry.id === "muted-after-held-withdrawal"), [], "no words are kept after a mute");
+  } finally {
+    await post("/api/voice/mute", { muted: false });
+    await config(previous);
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// A daemon-directed hold during an Always-on call auto-mute when the call ends with the key still down:
+// the mode moves to Always-on listening, so the directive has no press, but it is the same press. The
+// listener ends the hold and posts its words; they must reach Recently heard once, delivered to nobody.
+test("a daemon-directed hold whose mode moves off push-to-talk while the key is down keeps its words in Recently heard", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const at = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    t.mock.timers.tick(2);
+    await orderedShellReport({ callActive: false, pushToTalk: true }, token);
+    assert.equal(voiceStateStore.state().mode, "listening");
+    const next = voiceStateStore.directive();
+    assert.notEqual(next.revision, held.revision);
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision)?.whileHeld, true, "the same press, still down");
+    const response = await app.request(utterancePath(held.revision), {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String((at - 1) * 1000), "x-voice-capture-end-host-ms": String(at) },
+      body: JSON.stringify({ ...capture("Steve check the build", "mode-moved-mid-hold"), capturedAt: at }),
+    });
+    assert.deepEqual(await response.json(), { accepted: false });
+    const rows = (await readHeard()).filter(entry => entry.id === "mode-moved-mid-hold");
+    assert.deepEqual(rows.map(row => [row.rule, row.text, row.detail]),
+      [["not-sent", "Steve check the build", VOICE_HOLD_KEPT_TEXT.grant]], "its words appear once");
+    assert.deepEqual(queued("Steve").filter(text => text.includes("check the build")), [], "nobody receives them");
+    assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk hold revision ") && line.includes("changed=mode:listening") &&
+      line.includes(`grant=${held.revision} `)), logged.join("\n"));
+  } finally {
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// A daemon-directed hold during an Always-on call auto-mute is released, and before its transcript
+// posts a different agent takes the name it addresses. The release is withdrawn, so the words cannot
+// follow the name, and the listener still posts them: they must reach Recently heard once, even though
+// the listening mode (Always-on) does not say this was Push-to-talk.
+test("a released daemon-directed hold whose name passes to another agent before it posts keeps its words, delivered to nobody", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const at = Date.now();
+    const held = voiceStateStore.directive();
+    assert.equal(held.capture, true);
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    t.mock.timers.tick(2);
+    await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: Date.now() * 1000 }, token);
+    assert.ok(voiceStateStore.releasedCapture(held.revision), "the release is recorded");
+    // Steve's task is gone and another agent now answers to Steve, while the hold is still decoding.
+    voiceStateStore.useRoster(() => [{ ...name("Other"), name: "Steve" }, ...roster.slice(1)]);
+    voiceStateStore.publish();
+    voiceStateStore.directive();
+    assert.equal(voiceStateStore.releasedCapture(held.revision), undefined, "the release is withdrawn");
+    const post = async () => (await app.request(utterancePath(held.revision), {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String((at - 1) * 1000), "x-voice-capture-end-host-ms": String(at) },
+      body: JSON.stringify({ ...capture("Steve check the build", "released-then-rebound"), capturedAt: at }),
+    })).json();
+    assert.deepEqual(await post(), { accepted: false });
+    assert.deepEqual(await post(), { accepted: false }, "the listener's retry of the same utterance");
+    const rows = (await readHeard()).filter(entry => entry.id === "released-then-rebound");
+    assert.deepEqual(rows.map(row => [row.rule, row.text, row.outcome, row.matchedName, row.detail]), [["not-sent", "Steve check the build", "failed", null,
+      VOICE_HOLD_KEPT_TEXT.released]], "its words appear once, with how to resend them");
+    assert.deepEqual(queued("Steve"), [], "nobody receives them");
+    assert.ok(!cards.some(card => card.parts.some(part => part.target?.key === "task:Other")), "no card offers them to the new Steve");
+    assert.ok(logged.some(line => line.startsWith(`[voice] push-to-talk released hold withdrawn changed=`) && line.includes("roster-rebound") &&
+      line.includes(`revision=${held.revision} next=`)), logged.join("\n"));
+    assert.ok(!logged.join("\n").includes("check the build"), "the log has no words");
+  } finally {
+    voiceStateStore.useRoster(() => roster);
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// A daemon-directed release withdrawn before the listener polls again: the listener still learns the
+// key-up time, so it ends that capture at key-up rather than at the poll, and no audio recorded after
+// the key came up reaches the words kept in Recently heard.
+test("a daemon-directed release withdrawn before the next poll still carries its key-up boundary", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  const poll = async (revision: string) => (await app.request(`/voice/listener/directive?revision=${encodeURIComponent(revision)}`,
+    { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } })).headers;
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const held = voiceStateStore.directive();
+    assert.equal(held.localHold, undefined, "daemon-directed");
+    voiceStateStore.directiveServed(listenerId, held);
+    t.mock.timers.tick(2);
+    await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: Date.now() * 1000 }, token);
+    const keyUp = voiceStateStore.releasedCapture(held.revision)?.at;
+    assert.ok(keyUp, "the release is recorded");
+    voiceStateStore.useRoster(() => [{ ...name("Other"), name: "Steve" }, ...roster.slice(1)]);
+    voiceStateStore.publish();
+    voiceStateStore.directive();
+    assert.equal(voiceStateStore.releasedCapture(held.revision), undefined, "the release is withdrawn before the listener polls");
+    const headers = await poll(held.revision);
+    assert.ok(headers.get("x-voice-draining-revisions")?.split(",").includes(held.revision), "still drained, for its words");
+    assert.equal(headers.get("x-voice-release-revision"), held.revision);
+    assert.equal(headers.get("x-voice-release-host-ms"), String(keyUp), "ended at key-up, not at this poll");
+  } finally {
+    voiceStateStore.useRoster(() => roster);
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
+});
+
+// The same withdrawn release, still decoding, when the operator then mutes: muting is a request to stop
+// listening, so the daemon stops listing it for the listener, which discards it (the listener lifecycle
+// test "mute can cancel a closing tap"), and a post that arrives anyway leaves nothing.
+test("muting after a released hold was withdrawn ends its right to keep decoding, and a late post leaves no words", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
+  t.mock.method(console, "warn", () => {});
+  const directiveHeaders = async () => (await app.request("/voice/listener/directive",
+    { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } })).headers;
+  const poll = async () => (await directiveHeaders()).get("x-voice-draining-revisions")?.split(",") ?? [];
+  try {
+    await orderedShellReport({ callActive: true, pushToTalk: true }, token);
+    t.mock.timers.tick(2);
+    const at = Date.now();
+    const held = voiceStateStore.directive();
+    voiceStateStore.directiveServed(listenerId, held);
+    t.mock.timers.tick(2);
+    await orderedShellReport({ callActive: true, pushToTalk: false, pushToTalkReleasedAtHostUs: Date.now() * 1000 }, token);
+    voiceStateStore.useRoster(() => [{ ...name("Other"), name: "Steve" }, ...roster.slice(1)]);
+    voiceStateStore.publish();
+    voiceStateStore.directive();
+    assert.ok(voiceStateStore.listenerDrainingRevisions().includes(held.revision), "withdrawn, still decoding");
+    assert.ok((await poll()).includes(held.revision));
+    assert.equal((await directiveHeaders()).get("x-voice-stop-listening"), null);
+
+    assert.equal((await post("/api/voice/mute", { muted: true })).status, 200);
+    assert.equal(voiceStateStore.state().mode, "muted");
+    assert.ok(!voiceStateStore.listenerDrainingRevisions().includes(held.revision), "the mute ends its right to drain");
+    assert.ok(!(await poll()).includes(held.revision), "the listener is no longer told to keep it");
+    assert.equal((await directiveHeaders()).get("x-voice-stop-listening"), "1", "and is told to stop listening, direct holds included");
+    assert.equal(voiceStateStore.withdrawnHoldCause(held.revision), undefined);
+    const late = await app.request(utterancePath(held.revision), {
+      method: "POST", headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String((at - 1) * 1000), "x-voice-capture-end-host-ms": String(at) },
+      body: JSON.stringify({ ...capture("Steve check the build", "muted-after-withdrawal"), capturedAt: at }),
+    });
+    assert.deepEqual(await late.json(), { accepted: false });
+    assert.deepEqual((await readHeard()).filter(entry => entry.id === "muted-after-withdrawal"), [], "no words are kept after a mute");
+    assert.deepEqual(queued("Steve"), []);
+  } finally {
+    await post("/api/voice/mute", { muted: false });
+    voiceStateStore.useRoster(() => roster);
+    await orderedShellReport({ callActive: false, pushToTalk: false }, token);
+  }
 });
 
 test("a delayed capture cannot follow a spoken name to a different recipient", async (t) => {
@@ -634,7 +1264,30 @@ test("a delayed capture from before mute cannot reach Recently heard, cards or t
   assert.deepEqual(await (await say("Steve post-mute message")).json(), { accepted: true });
   assert.deepEqual(queued("Steve"), [...beforeQueue, "post-mute message"]);
 });
+// The stop boundary is inclusive. A direct hold whose speech began at the very moment Voice was turned
+// off keeps no words when its upload arrives after Voice is back on, though a refused direct hold
+// otherwise keeps them. A hold begun a millisecond after listening resumed is delivered to its agent.
+test("a hold begun at the stop keeps no words, and one begun after listening resumes is delivered", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.method(console, "warn", () => {});
+  const submitAtStop = await (await directHoldSubmitter())();
+  const stoppedAt = Date.now();
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
+  assert.equal(voiceStateStore.state().mode, "off");
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  assert.equal(voiceStateStore.spokenBeforeListeningStopped(stoppedAt), true, "the stop is recorded at this very moment");
+  const cardsBefore = cards.length;
+  assert.deepEqual(await submitAtStop("begun-at-stop", undefined, { text: "Steve, check the build", words: [] }), { accepted: false });
+  assert.deepEqual((await readHeard()).filter(entry => entry.id === "begun-at-stop"), [], "begun at the stop: no words kept");
+  assert.equal(cards.length, cardsBefore, "and offered to nobody");
 
+  t.mock.timers.tick(1);
+  assert.equal(voiceStateStore.spokenBeforeListeningStopped(Date.now()), false);
+  const submitAfter = await (await directHoldSubmitter())();
+  assert.deepEqual(await submitAfter("begun-after-resume", undefined, { text: "Steve, check the build", words: [] }), { accepted: true });
+  assert.equal(cards.at(-1)?.parts[0]?.target?.key, roster[0]!.key, "begun after the resume: it reaches Steve");
+  assert.equal(cards.at(-1)?.parts[0]?.text, "check the build");
+});
 test("a cancel retried after toggling voice cannot dismiss a new card", async () => {
   await say("Steve old message", "old");
   await say("Steve cancel this one", "cancelled");
@@ -1624,6 +2277,143 @@ async function directHoldSubmitter() {
   };
 }
 
+// Two entries answer to Steve and the router uses the running one. If the running entry switches from
+// one agent to the other before a hold posts, the name now reaches someone it did not reach when the
+// words were spoken, although the set of entries is the same: the words stay in Recently heard instead.
+// Both Steves run, then only A does, and only then is a hold pressed: it is spoken to A. If B alone
+// answers to Steve before it posts, the words must not reach B, although B was on the roster earlier.
+test("a hold opened after a shared name narrowed to one agent keeps its words when the name switches to the other", async t => {
+  const steveA: SpokenName = { ...name("SteveA"), name: "Steve" };
+  const steveB: SpokenName = { ...name("SteveB"), name: "Steve" };
+  if (!registry.getSession(steveB.sessionId!)) {
+    registry.registerSdkSession({ id: steveB.sessionId!, agent: "claude", name: "Steve", cwd: home, agentSessionId: steveB.key });
+  }
+  voiceStateStore.useRoster(() => [steveA, steveB, ...roster.slice(1)]);
+  t.after(() => voiceStateStore.useRoster(() => roster));
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  const hold = await directHoldSubmitter();
+  voiceStateStore.useRoster(() => [steveA, { ...steveB, state: "not-running" }, ...roster.slice(1)]);
+  voiceStateStore.publish();
+  const submit = await hold();
+  voiceStateStore.useRoster(() => [{ ...steveA, state: "not-running" }, steveB, ...roster.slice(1)]);
+  voiceStateStore.publish();
+  assert.deepEqual(await submit("narrowed-then-switched", undefined, { text: "Steve, check the build", words: [] }), { accepted: false });
+  const rows = (await readHeard()).filter(entry => entry.id === "narrowed-then-switched");
+  assert.deepEqual(rows.map(row => [row.rule, row.text, row.outcome, row.matchedName]), [["not-sent", "Steve, check the build", "failed", null]],
+    "the words are kept once");
+  assert.deepEqual(queued("SteveB"), [], "B receives nothing");
+  assert.ok(!cards.some(card => card.parts.some(part => part.target?.key === steveB.key)));
+  assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk grant replaced changed=roster-rebound ")), logged.join("\n"));
+});
+
+test("a shared name whose running entry switches agents before a hold posts keeps the words from the new agent", async t => {
+  const steveA: SpokenName = { ...name("SteveA"), name: "Steve" };
+  const steveB: SpokenName = { ...name("SteveB"), name: "Steve", state: "not-running" };
+  if (!registry.getSession(steveB.sessionId!)) {
+    registry.registerSdkSession({ id: steveB.sessionId!, agent: "claude", name: "Steve", cwd: home, agentSessionId: steveB.key });
+  }
+  voiceStateStore.useRoster(() => [steveA, steveB, ...roster.slice(1)]);
+  t.after(() => voiceStateStore.useRoster(() => roster));
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  const hold = await directHoldSubmitter();
+  const submit = await hold();
+  // A's task finishes and B's resumes: same two entries, a different agent behind the name.
+  voiceStateStore.useRoster(() => [{ ...steveA, state: "not-running" }, { ...steveB, state: "running" }, ...roster.slice(1)]);
+  voiceStateStore.publish();
+  assert.deepEqual(await submit("switched-recipient", undefined, { text: "Steve, check the build", words: [] }), { accepted: false });
+  const rows = (await readHeard()).filter(entry => entry.id === "switched-recipient");
+  assert.deepEqual(rows.map(row => [row.rule, row.text, row.outcome, row.matchedName]), [["not-sent", "Steve, check the build", "failed", null]],
+    "the words are kept once");
+  assert.deepEqual(queued("SteveB"), [], "the new Steve receives nothing");
+  assert.ok(!cards.some(card => card.parts.some(part => part.target?.key === steveB.key)), "no card offers them to the new Steve");
+  assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk grant replaced changed=roster-rebound ")), logged.join("\n"));
+});
+
+// "Steven, ..." reaches Steve by sound when it is spoken. If an agent named exactly Steven joins before
+// the transcript posts, the router would now prefer it: the words stay in Recently heard instead.
+// An unrelated name joining keeps the hold and its delivery (the roster change tests in voice-state).
+test("a new agent with the exact name a held address only sounded like withdraws the hold, and receives nothing", async t => {
+  const steven: SpokenName = name("Steven");
+  registry.registerSdkSession({ id: steven.sessionId!, agent: "claude", name: "Steven", cwd: home, agentSessionId: steven.key });
+  t.after(() => voiceStateStore.useRoster(() => roster));
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  const hold = await directHoldSubmitter();
+  const submit = await hold();
+  voiceStateStore.useRoster(() => [...roster, steven]);
+  voiceStateStore.publish();
+  assert.deepEqual(await submit("exact-name-joined", undefined, { text: "Steven, check the build", words: [] }), { accepted: false });
+  const rows = (await readHeard()).filter(entry => entry.id === "exact-name-joined");
+  assert.deepEqual(rows.map(row => [row.rule, row.text, row.outcome, row.matchedName]), [["not-sent", "Steven, check the build", "failed", null]],
+    "the words are kept once");
+  assert.deepEqual(queued("Steven"), [], "the new Steven receives nothing");
+  assert.deepEqual(queued("Steve"), [], "nor the Steve it sounded like: the hold was withdrawn, not rerouted");
+  assert.ok(!cards.some(card => card.parts.some(part => part.target?.key === steven.key)));
+  assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk grant replaced changed=roster-rebound ")), logged.join("\n"));
+});
+
+// A direct hold is released and still decoding when the operator turns Voice off, then on again. Its
+// upload arrives after listening resumed, with its key-up header intact: turning Voice off asked to
+// stop listening, so its words are neither delivered nor kept in Recently heard.
+test("a direct hold spoken before Voice was turned off keeps no words when its upload arrives after Voice is back on", async t => {
+  t.mock.method(console, "warn", () => {});
+  const hold = await directHoldSubmitter();
+  const submit = await hold();
+  const cardsBefore = cards.length;
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
+  assert.equal(voiceStateStore.state().mode, "off");
+  applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  assert.notEqual(voiceStateStore.state().mode, "off");
+  assert.deepEqual(await submit("spoken-before-voice-off", undefined, { text: "Steve, check the build", words: [] }), { accepted: false });
+  assert.deepEqual((await readHeard()).filter(entry => entry.id === "spoken-before-voice-off"), [], "no words are kept");
+  assert.equal(cards.length, cardsBefore, "no card offers them");
+  assert.ok(!queued("Steve").includes("check the build"), "nobody receives them");
+});
+
+// "Steve, ..." reaches the exact Steve when it is spoken. If Steve leaves before the transcript posts
+// while an agent named Steven stays, the address would now reach Steven by sound: the words stay in
+// Recently heard instead.
+test("an exact name that leaves while a sound-alike stays withdraws the hold, and the sound-alike receives nothing", async t => {
+  const steven: SpokenName = name("Steven");
+  if (!registry.getSession(steven.sessionId!)) {
+    registry.registerSdkSession({ id: steven.sessionId!, agent: "claude", name: "Steven", cwd: home, agentSessionId: steven.key });
+  }
+  voiceStateStore.useRoster(() => [...roster, steven]);
+  t.after(() => voiceStateStore.useRoster(() => roster));
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  const hold = await directHoldSubmitter();
+  const submit = await hold();
+  voiceStateStore.useRoster(() => [...roster.slice(1), steven]);
+  voiceStateStore.publish();
+  assert.deepEqual(await submit("exact-name-left", undefined, { text: "Steve, check the build", words: [] }), { accepted: false });
+  const rows = (await readHeard()).filter(entry => entry.id === "exact-name-left");
+  assert.deepEqual(rows.map(row => [row.rule, row.text, row.outcome, row.matchedName]), [["not-sent", "Steve, check the build", "failed", null]],
+    "the words are kept once, for resend");
+  assert.deepEqual(queued("Steven"), [], "Steven receives nothing");
+  assert.ok(!cards.some(card => card.parts.some(part => part.target?.key === steven.key)), "no card offers them to Steven");
+  assert.ok(logged.some(line => line.startsWith("[voice] push-to-talk grant replaced changed=roster-rebound ")), logged.join("\n"));
+});
+
+// The same agent renamed from Steve to Steven while the key is down is no rebound: both spellings reach
+// that one agent, so the hold keeps its grant and the message goes to it.
+test("renaming the agent a hold addresses to a name that sounds like it keeps the hold and its delivery", async t => {
+  t.after(() => voiceStateStore.useRoster(() => roster));
+  const logged: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { logged.push(line); });
+  const hold = await directHoldSubmitter();
+  const submit = await hold();
+  voiceStateStore.useRoster(() => [{ ...roster[0]!, name: "Steven" }, ...roster.slice(1)]);
+  voiceStateStore.publish();
+  assert.deepEqual(await submit("renamed-same-agent", undefined, { text: "Steven, check the build", words: [] }), { accepted: true });
+  assert.equal(cards.at(-1)?.parts[0]?.target?.key, roster[0]!.key, "the renamed agent receives it");
+  assert.equal(cards.at(-1)?.parts[0]?.text, "check the build");
+  assert.deepEqual((await readHeard()).filter(entry => entry.id === "renamed-same-agent" && entry.rule === "not-sent"), []);
+  assert.ok(!logged.some(line => line.includes("changed=roster-rebound")), logged.join("\n"));
+});
+
 test("a completed hold keeps an Inbox-shaped address correction only when it has a message", async t => {
   voiceStateStore.useRoster(() => [...roster, name("Index")]);
   t.after(() => voiceStateStore.useRoster(() => roster));
@@ -1669,7 +2459,8 @@ test("a direct hold refused because dictation focus is unconfirmed is kept in Re
   assert.ok(row, "the hold is in Recently heard");
   assert.equal(row.rule, "not-sent");
   assert.equal(row.text, "Will wait");
-  assert.match(row.detail ?? "", /^Not sent: Mission Control could not confirm which field to type this into\./u);
+  assert.match(row.detail ?? "", /^Not sent: Mission Control could not confirm which field to type this into\. /u);
+  assert.ok(row.detail?.endsWith(VOICE_RESEND_INSTRUCTION), "its words are kept, so it points to resend");
   assert.ok(logged.some(line => line.startsWith("[voice] declined a push-to-talk utterance stage=focus-unconfirmed local=true ")));
   assert.ok(!logged.join("\n").includes("Will wait"), "the log has no words");
   assert.deepEqual(queued("Will"), []);

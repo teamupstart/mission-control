@@ -3,6 +3,7 @@ import type { SessionControlRequestView } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
 import { authorizeSessionControl, canAuthorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { Tooltip } from "./Tooltip.tsx";
+import { QuestionBody } from "./QuestionBody.tsx";
 
 /**
  * A session's own ask for Control other sessions, raised by its `request_session_control` call
@@ -48,7 +49,7 @@ export function SessionControlRequestCard({ sessionId, request }: {
         <h3>Asks to control your other sessions</h3>
       </div>
       <div className="review-content">
-        <p className="question">{request.reason}</p>
+        <QuestionBody className="question" text={request.reason} />
       </div>
       <p className="session-control-request-note">
         Accepting lets this session read, message and steer your other live sessions on your behalf. Turn it off

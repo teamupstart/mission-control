@@ -12,6 +12,7 @@ import {
   followInboxFocused,
   inboxAvailable,
   inboxJump,
+  inboxRetro,
   inboxToList,
   refreshInboxChords,
   renderInbox,
@@ -22,31 +23,31 @@ import {
   syncInbox,
   type InboxSession,
 } from "./inbox-pane.ts";
-import { dispatchIntentFor } from "@shared/home-dispatch.ts";
-import { intentNudge } from "../../mod/flows/tool.ts";
+import { readMctlRuns, runHint } from "@shared/headless-run-gate.ts";
+import { resetRunGate, runGatePrompt, runGateRefusal, runGateSpend, runGateTurnComplete } from "./run-gate.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import { isPersonReply } from "./launcher-tool.ts";
+import { WORKFLOW_FIX_TOOL_ID, dropPendingWorkflowFix, startWorkflowFix, stopWorkflowFix, workflowFixPromptSubmitted, workflowFixRegistered, workflowFixTool } from "./workflow-fix.ts";
 import {
-  LAUNCHER_TOOL_ID,
-  PICKER_PANE_ID,
+  cycleChipSlot,
   launcherKey,
-  launcherPickerClosed,
-  launcherPromptSubmitted,
   launcherRegistered,
   launcherSubmit,
-  launcherTool,
-  launcherToolReady,
+  launcherLive,
+  launcherSessionId,
+  workerLaunchSections,
   renderLauncherBand,
-  renderLauncherPicker,
   startLauncher,
   stopLauncher,
   headlessRefusal,
   summonLauncher,
   toggleLauncher,
 } from "./launcher.ts";
+import { RETRO_COMMAND, RETRO_FLAG_OFF, RETRO_UNAVAILABLE } from "./retro-command.ts";
 import { noticeText, type Notice } from "./notices.ts";
+import { ADDED_COMMAND, resetBands, showDetails } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
@@ -109,6 +110,7 @@ function stopWiring(): void {
   poller?.stop();
   poller = null;
   stopInbox();
+  stopWorkflowFix();
 }
 
 /**
@@ -191,6 +193,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") announceTrust($, answer.value);
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
+      if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -200,6 +203,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   registerNow = register;
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
+  startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
   startInbox($, { fetcher, sessionId, cwd, register });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
@@ -295,6 +299,10 @@ async function runShortcut($: EngineInterface, target: ShortcutTarget): Promise<
       const refused = await toggleLauncher($);
       return refused === null ? {} : toastRefusal($, refused);
     }
+    case "chip": {
+      const refused = await cycleChipSlot($, target.slot);
+      return refused === null ? {} : toastRefusal($, refused);
+    }
     case "sheet": {
       await refreshInboxChords($);
       if (toggleInboxSheet()) await openInboxFocused($);
@@ -365,6 +373,24 @@ async function saved(write: Promise<unknown>, text: string): Promise<{ text: str
   }
 }
 
+/**
+ * `/mission-retro`: the retro for the worker the pane follows, or a picker when none is followed. The
+ * flag is read fresh from a registration. A refusal says why in a toast and changes nothing, so the
+ * conversation gets no line from it either way; the result is a line on the task's row.
+ */
+async function retroCommand($: EngineInterface): Promise<{ text?: string; exitCode?: number }> {
+  const register = registerNow;
+  if (!register || !inboxAvailable()) return { text: RETRO_UNAVAILABLE, exitCode: 1 };
+  const answer = await register();
+  if (answer.kind !== "ok") return toastRefusal($, answer.kind === "off" ? RETRO_FLAG_OFF : registrationFailedLine(answer));
+  if (answer.value.keyboardShortcuts !== true) return toastRefusal($, RETRO_FLAG_OFF);
+  // The result is drawn on the pane, so it is shown first; the keyboard stays where it is for a followed worker.
+  await showInbox($);
+  const outcome = await inboxRetro($);
+  if (!outcome) return { text: RETRO_UNAVAILABLE, exitCode: 1 };
+  return outcome.kind === "refused" ? toastRefusal($, outcome.text) : {};
+}
+
 /** `/mission-dispatch`: the launcher at any point in the session (`launcher-command.ts`). */
 async function dispatchCommand($: EngineInterface, args: string, requireLauncherFlag = true): Promise<{ text?: string; exitCode?: number }> {
   const command = parseLauncherCommand(args);
@@ -377,7 +403,7 @@ async function dispatchCommand($: EngineInterface, args: string, requireLauncher
   if (command.type === "inbox") return focusInboxCommand($);
   if (command.type === "pane") return toggleComponent($, "inbox");
   const refused = await summonLauncher($, command, { requireLauncherFlag });
-  // An opened launcher answers nothing: the menu or the chip above the prompt is the answer.
+  // An opened launcher answers nothing: the menu or the steps above the prompt are the answer.
   return refused === null ? {} : { text: refused, exitCode: 1 };
 }
 
@@ -395,8 +421,11 @@ export function register(on: On, options: PluginOptions): void {
     );
     await $.command.register(LAUNCHER_COMMAND);
     await $.command.register(CONTROL_DISPATCH_COMMAND);
+    await $.command.register(ADDED_COMMAND);
+    await $.command.register(RETRO_COMMAND);
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
     freshStart = true;
+    resetRunGate();
     launch = { cwd: e.cwd, isInteractive: e.isInteractive };
     await startWiring($, launch);
     return next(e);
@@ -415,6 +444,9 @@ export function register(on: On, options: PluginOptions): void {
   // the session id has changed, so the poller registers the new one with the daemon.
   on("session.load", async ($, e, next) => {
     const result = await next(e);
+    // The tasks of the conversation that is gone are not in the one that loaded.
+    await resetBands($);
+    resetRunGate();
     if (launch && result.id !== undefined) {
       // The directory may have changed since the process started, so the new session registers the
       // one it is bound to now, not the one captured at start-up.
@@ -428,41 +460,50 @@ export function register(on: On, options: PluginOptions): void {
   on("prompt.submit", async ($, e, next) => {
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
     // The person's own message after Claude proposed a task is their reply, which its confirm needs.
-    launcherPromptSubmitted(e);
-    // A task chip from the menu takes the prompt as the task's description; a slash command never is one.
+    workflowFixPromptSubmitted(e);
+    // The steps take the prompt as the task's description; a slash command never is one.
     // Only the person's own message can become a task's description: a prompt from a notification, a
     // peer or a plugin is not them describing the task.
     const taken = isPersonReply(e) ? await launcherSubmit($, e.text) : null;
     if (taken) return taken;
-    // Words that ask for Mission Control nudge Claude to its tool, once it is registered.
-    const intent = dispatchIntentFor(e.text);
-    if (intent && launcherToolReady()) return next({ ...e, context: [...(e.context ?? []), intentNudge(intent)] });
+    // The gate opens only for a prompt the operator typed that asks for Mission Control work; that prompt
+    // also carries the hint that tells Claude to run `mctl run` itself, naming this session.
+    const intent = runGatePrompt(e);
+    // A new dispatch request moves the conversation on: a fix the operator declined must not be approved by the reply to it.
+    if (intent) dropPendingWorkflowFix();
+    const sessionId = launcherSessionId();
+    if (intent && sessionId !== null && launcherLive()) return next({ ...e, context: [...(e.context ?? []), runHint(intent, sessionId)] });
     return next(e);
   });
 
-  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the task chip.
+  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps.
   on("ui.key", { component: "Prompt" }, async ($, e, next) => {
     const taken = await launcherKey($, e);
     return taken ? {} : next(e);
   });
 
-  on("ui.render", { component: "Pane", requestId: PICKER_PANE_ID }, async ($, e, next) => {
-    const drawn = await renderLauncherPicker($, $.ui.resolve(e) as unknown as LauncherElements);
-    return drawn ?? next(e);
-  });
-
-  on("ui.close", { id: PICKER_PANE_ID }, async ($, e, next) => {
-    await launcherPickerClosed($);
+  // Claude starts a task by running `mctl run` itself: this lets one through only in a turn the operator opened.
+  on("tool.call", { tool: "Bash" }, async ($, e, next) => {
+    const refusal = runGateRefusal(e.command, launcherSessionId());
+    if (refusal !== null) return { deny: refusal };
+    // One request starts one task: a live run spends the turn's authority for good. A failed shell call is
+    // not proof that no task was filed (a later command may have failed, or the launch timed out), so
+    // nothing is given back: the operator asks again.
+    if (readMctlRuns(e.command).runs.some((run) => !run.dryRun)) runGateSpend();
     return next(e);
   });
 
-  // The run comes after the person's permission: a first call proposes, a confirm files.
-  on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
+  // The same two-call rule for a fix to a blocked workflow run: a first call proposes, a confirm runs it after the person's reply.
+  on("tool.run", { tool: WORKFLOW_FIX_TOOL_ID }, async ($, e) => ({ result: await workflowFixTool($, e as unknown as Record<string, unknown>) }));
 
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
+  on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
+  on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
 
   on("turn.complete", async ($, e, next) => {
+    // A turn that ends on a question keeps the run gate waiting for the operator's typed reply.
+    runGateTurnComplete(e.answer, e.agentId);
     poller?.noteActivity(await $.clock.now());
     poller?.refresh();
     return next(e);
@@ -496,7 +537,7 @@ export function register(on: On, options: PluginOptions): void {
     if (e.props.hasSurvey) return next(e);
     const [visibility, status] = await Promise.all([read($, visibilityAtom), read($, statusAtom)]);
     const els = $.ui.resolve(e);
-    const launcher = await renderLauncherBand($, els as unknown as LauncherElements);
+    const launcher = await renderLauncherBand($, els as unknown as LauncherElements, e.props.bodyColumns);
     const model = visibility?.banner ? bannerModel(status, e.props.bodyColumns, e.props.maxRows) : null;
     const banner = model && bannerTree(model, {
       Box: els.Box,

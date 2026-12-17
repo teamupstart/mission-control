@@ -240,7 +240,7 @@ test.describe("first-install preflight failure", () => {
     await page.goto(`${daemon.baseURL}/#/settings/setup`); await openSetupFamily(page, "extensions");
     const install = page.getByRole("button", { name: "Install Pi integration" });
     await install.click();
-    const status = page.getByRole("status");
+    const status = page.getByRole("status").filter({ hasText: "Pi integration" });
     await expect(status).toContainText("not published");
     await expect(status).toContainText("manifest hashes");
     expect(existsSync(join(daemon.home, "pi-extension.json"))).toBe(false);

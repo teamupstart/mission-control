@@ -5,7 +5,7 @@ import { authorizeSessionControl, canAuthorizeSessionControl } from "../lib/sess
 import { Tooltip } from "./Tooltip.tsx";
 import { SessionToolbarIcon, SessionToolbarMenu } from "./SessionToolbarMenu.tsx";
 
-export function SessionControlToggle({ session }: { session: Session }): React.JSX.Element | null {
+export function SessionControlToggle({ session, readOnly = false }: { session: Session; readOnly?: boolean }): React.JSX.Element | null {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (session.state === "exited" || session.state === "stopping") return null;
@@ -21,23 +21,33 @@ export function SessionControlToggle({ session }: { session: Session }): React.J
     setBusy(false);
   }
   const enabled = session.sessionControlEnabled === true;
+  const inspecting = session.sessionInspectionOnly === true;
   const available = canAuthorizeSessionControl();
+  const turnOn = readOnly ? "Read-only" : "On";
+  const allow = readOnly ? "Allow this session to inspect other live sessions and workflows"
+    : "Allow this session to control other live sessions";
   return (
-    <SessionToolbarMenu label={`Session control: ${session.sessionInspectionOnly ? "Read-only" : enabled ? "On" : "Off"}`} title="Control other sessions"
+    <SessionToolbarMenu label={`Session control: ${inspecting ? "Read-only" : enabled ? "On" : "Off"}`} title="Control other sessions"
       icon={<SessionToolbarIcon kind="control" />} className={enabled ? "session-control-btn is-active" : "session-control-btn"}>
       {() => <>
-        <p className="session-toolbar-note">{session.sessionInspectionOnly
-          ? "This resident can inspect your other live sessions and workflows."
-          : "Allow this session to message and steer other live sessions on your behalf."}</p>
-        {[false, true].map(value => <Tooltip key={String(value)} label={!available ? "Open the desktop app to change session control." : value ? "Allow this session to control other live sessions" : "Revoke this session’s control of other sessions"}><button type="button" role="menuitemradio"
-          aria-label={value ? "On" : "Off"} aria-checked={!session.sessionInspectionOnly && enabled === value} className="session-toolbar-option"
-          disabled={busy || !available} onClick={event => void change(value, event.nativeEvent.isTrusted)}>
-          <span>{value ? "On" : "Off"}</span><span aria-hidden="true">{!session.sessionInspectionOnly && enabled === value ? "✓" : ""}</span>
-        </button></Tooltip>)}
-        {session.sessionInspectionOnly && <p className="session-toolbar-note">
-          Inspection can resume after a restart if the same resident run and conversation return. Choose Off in the desktop app to revoke it.
-        </p>}
-        {!session.sessionInspectionOnly && <p className="session-toolbar-note session-toolbar-foot">{available
+        <p className="session-toolbar-note">{readOnly
+          ? "Allow this resident to inspect your other live sessions and workflows."
+          : inspecting ? "This resident can inspect your other live sessions and workflows."
+            : "Allow this session to message and steer other live sessions on your behalf."}</p>
+        {[false, true].map(value => {
+          const label = value ? turnOn : "Off";
+          const selected = value ? (readOnly ? inspecting : enabled) : !inspecting && !enabled;
+          return <Tooltip key={label} label={!available ? "Open the desktop app to change session control." : value ? allow : "Revoke this session’s access to other sessions"}>
+            <button type="button" role="menuitemradio" aria-label={label} aria-checked={selected} className="session-toolbar-option"
+              disabled={busy || !available} onClick={event => void change(value, event.nativeEvent.isTrusted)}>
+              <span>{label}</span><span aria-hidden="true">{selected ? "✓" : ""}</span>
+            </button>
+          </Tooltip>;
+        })}
+        {inspecting ? <p className="session-toolbar-note">
+          A launch grant can resume after a restart with the same resident run and conversation.
+          A menu grant ends when the conversation changes or Mission Control restarts. Choose Off to revoke inspection.
+        </p> : <p className="session-toolbar-note session-toolbar-foot">{available
           ? "Resets when this conversation changes or Mission Control restarts."
           : "Open the desktop app to change session control."}</p>}
         {error && <p className="session-toolbar-error" role="alert">{error}</p>}

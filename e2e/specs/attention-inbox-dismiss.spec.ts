@@ -178,7 +178,9 @@ async function dispatchASession(dashboard: Page, daemon: DaemonHandle): Promise<
     .filter({ hasText: "finish without a Workflow" })
     .selectOption("__none");
   await dialog.getByRole("button", { name: "Dispatch now" }).click();
-  await expect(dialog).toBeHidden();
+  // Dispatch closes once the task exists, which waits on its worktree: under a loaded parallel
+  // run that took longer than the default 20 seconds, so it gets the budget other launch waits do.
+  await expect(dialog).toBeHidden({ timeout: 60_000 });
   await expect(
     dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").filter({ hasText: "Check the Linter Config" }),
   ).toBeVisible();
@@ -227,13 +229,51 @@ async function askQuestions(
   return ids;
 }
 
-/** How many questions the dispatched session is still waiting on: answered ones leave this. */
-async function pendingQuestions(daemon: DaemonHandle): Promise<number> {
+/** How many actionable pending reviews and open questions the dispatched session reports. */
+async function sessionAskCounts(daemon: DaemonHandle): Promise<{ pendingReviews: number; openQuestions: number }> {
   const sessions = await (await request(daemon, "/api/sessions")).json() as {
     runtime: string;
     pendingReviews: number;
+    openQuestions: number;
   }[];
-  return sessions.find((session) => session.runtime === "sdk")?.pendingReviews ?? -1;
+  const session = sessions.find((s) => s.runtime === "sdk");
+  return session ? { pendingReviews: session.pendingReviews, openQuestions: session.openQuestions } : { pendingReviews: -1, openQuestions: -1 };
+}
+
+/** Pending review ids still unanswered on the daemon, whether hidden in the Inbox or not. */
+async function pendingReviewIds(daemon: DaemonHandle): Promise<string[]> {
+  const reviews = await (await request(daemon, "/api/reviews")).json() as { id: string; status: string }[];
+  return reviews.filter((r) => r.status === "pending").map((r) => r.id).sort();
+}
+
+/** Raise message-mode `request_input` questions (the shape workflow recovery questions use). */
+async function askMessageQuestions(
+  daemon: DaemonHandle,
+  cwd: string,
+  titles: readonly string[],
+): Promise<string[]> {
+  const token = readFileSync(join(daemon.home, "token"), "utf8").trim();
+  const ids: string[] = [];
+  for (const title of titles) {
+    const res = await fetch(`${daemon.baseURL}/mcp/reviews`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-harness-token": token },
+      body: JSON.stringify({
+        env: {},
+        cwd,
+        kind: "input",
+        snoozable: true,
+        asyncCapable: true,
+        title,
+        body: title,
+      }),
+    });
+    expect(res.status, `the review channel accepted message-mode question ${title}`).toBe(200);
+    const body = (await res.json()) as { id: string; wait: string };
+    expect(body.wait).toBe("message");
+    ids.push(body.id);
+  }
+  return ids;
 }
 
 /**
@@ -839,8 +879,10 @@ test.describe("a session's agent questions", () => {
       ((await (await request(daemon, "/api/attention/dismissals")).json()) as { dismissals: { itemId: string }[] })
         .dismissals.map((entry) => entry.itemId).sort(),
     ).toEqual(ids.map((id) => `review:${id}`).sort());
-    // Hidden, not answered: the agent is still waiting on all three.
-    expect(await pendingQuestions(daemon)).toBe(3);
+    // Hidden, not answered: the reviews remain pending on the daemon, while the session's
+    // actionable attention indicator clears in step with the Inbox.
+    expect(await pendingReviewIds(daemon)).toEqual([...ids].sort());
+    await expect.poll(async () => (await sessionAskCounts(daemon)).pendingReviews).toBe(0);
 
     await dashboard.keyboard.press("Escape");
     await dashboard.reload();
@@ -849,6 +891,366 @@ test.describe("a session's agent questions", () => {
       async () => (await pulseCount(dashboard, "to answer")) === beforeOwed,
       "a dismissed question came back after the reload",
     );
-    expect(await pendingQuestions(daemon)).toBe(3);
+    expect(await pendingReviewIds(daemon)).toEqual([...ids].sort());
+    expect((await sessionAskCounts(daemon)).pendingReviews).toBe(0);
+
+    // Dismissed call-mode questions stay recoverable from the session conversation via Reopen.
+    await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "Check the Linter Config" }).first().click();
+    const callCard = dashboard.locator(".console-detail").getByRole("note", { name: "Asked: Which parser should I use?" });
+    await expect(callCard).toContainText("Dismissed from inbox, not answered");
+    await expect(callCard.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await callCard.getByRole("button", { name: "Reopen" }).click();
+    const callModal = dashboard.getByRole("dialog", { name: "Review request" });
+    await expect(callModal).toBeVisible();
+    await expect(callModal).toContainText("Which parser should I use?");
+    await dashboard.keyboard.press("Escape");
+    await expect(callModal).toBeHidden();
+  });
+});
+
+test.describe("message-mode questions dismissed in the Inbox sync with the session page and card", () => {
+  test("clears actionable session indicators across windows and reloads, while keeping independent and reopened questions active", async ({
+    dashboard,
+    daemon,
+  }) => {
+    test.setTimeout(150_000);
+    await dispatchASession(dashboard, daemon);
+    const cwd = await dispatchedCheckout(daemon);
+    // Wait until the dispatched session settles to idle so open questions turn it amber.
+    await expect.poll(async () => {
+      const sessions = await (await request(daemon, "/api/sessions")).json() as { runtime: string; state: string }[];
+      return sessions.find((s) => s.runtime === "sdk")?.state ?? null;
+    }, { timeout: 60_000 }).toBe("idle");
+
+    const beforeOwed = await pulseCount(dashboard, "to answer");
+    const [q1, q2] = await askMessageQuestions(daemon, cwd, [
+      "Recover blocked workflow run?",
+      "Confirm release target?",
+    ]);
+    await expectToAnswer(dashboard, beforeOwed + 2);
+    await expect.poll(async () => (await sessionAskCounts(daemon)).openQuestions).toBe(2);
+
+    // Second client viewing the session page directly.
+    const other = await dashboard.context().newPage();
+    await other.goto(dashboard.url());
+    await expectDashboardReady(other);
+    await other.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "Check the Linter Config" }).first().click();
+    const detail = other.locator(".console-detail");
+    const header = detail.locator("header.detail-head");
+    await expect(header.getByRole("button", { name: /waiting on your answer/i })).toBeVisible();
+    const q1Card = detail.getByRole("note", { name: "Asked: Recover blocked workflow run?" });
+    const q2Card = detail.getByRole("note", { name: "Asked: Confirm release target?" });
+    await expect(q1Card).toContainText("Stopped, waiting on this answer");
+    await expect(q1Card.getByRole("button", { name: "Answer" })).toBeVisible();
+    await expect(q2Card).toContainText("Stopped, waiting on this answer");
+    await expect(q2Card.getByRole("button", { name: "Answer" })).toBeVisible();
+    await shoot(other, "session-page-before-inbox-dismiss", detail);
+
+    // Dismiss Q1 from the Inbox on the first window.
+    const inbox = await openInbox(dashboard);
+    const pane = inbox.getByRole("region", { name: "Selected item" }).locator(".inbox-reviews").filter({ hasText: "Check the Linter Config" });
+    await expect(pane).toContainText("Recover blocked workflow run?");
+    await pane.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" }).click();
+
+    await expectToAnswer(dashboard, beforeOwed + 1);
+    await expect.poll(async () => (await sessionAskCounts(daemon)).openQuestions).toBe(1);
+    // Live propagation to the second client: Q1 clears while independent Q2 stays active.
+    await expect(q1Card).toContainText("Dismissed from inbox, not answered");
+    await expect(q1Card).not.toContainText("Stopped, waiting on this answer");
+    await expect(q1Card.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await expect(q2Card).toContainText("Stopped, waiting on this answer");
+    await expect(q2Card.getByRole("button", { name: "Answer" })).toBeVisible();
+    await expect(header.getByRole("button", { name: /waiting on your answer/i })).toBeVisible();
+
+    // Opening the review modal from the session page shows ONLY the remaining active question Q2.
+    await header.getByRole("button", { name: /waiting on your answer/i }).click();
+    const modal = other.getByRole("dialog", { name: "Review request" });
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("1 pending");
+    await expect(modal).toContainText("Confirm release target?");
+    await expect(modal).not.toContainText("Recover blocked workflow run?");
+    await other.keyboard.press("Escape");
+    await expect(modal).toBeHidden();
+
+    // Dismiss Q2 from the Inbox too: the session page clears completely without answering either question.
+    await expect(pane).toContainText("Confirm release target?");
+    await pane.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" }).click();
+    await expect(pane).toHaveCount(0);
+    await expectToAnswer(dashboard, beforeOwed);
+    await expect.poll(async () => (await sessionAskCounts(daemon)).openQuestions).toBe(0);
+
+    await expect(header.getByRole("button", { name: /waiting on your answer/i })).toHaveCount(0);
+    await expect(header.locator(".badge")).toContainText("idle");
+    await expect(q2Card).toContainText("Dismissed from inbox, not answered");
+    await expect(q2Card.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await shoot(other, "session-page-after-inbox-dismiss", detail);
+
+    // Both reviews stay pending on the daemon (hidden, NOT answered or approved).
+    expect(await pendingReviewIds(daemon)).toEqual([q1!, q2!].sort());
+
+    // Consistent across full reloads in both windows.
+    await dashboard.keyboard.press("Escape");
+    await expect(inbox).toBeHidden();
+    await Promise.all([dashboard.reload(), other.reload()]);
+    await expectDashboardReady(dashboard);
+    await expectDashboardReady(other);
+    await holdsSteady(
+      async () => (await pulseCount(dashboard, "to answer")) === beforeOwed,
+      "dismissed message-mode questions came back in Inbox after reload",
+    );
+    await other.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "Check the Linter Config" }).first().click();
+    const reloadedDetail = other.locator(".console-detail");
+    const reloadedQ1Card = reloadedDetail.getByRole("note", { name: "Asked: Recover blocked workflow run?" });
+    const reloadedQ2Card = reloadedDetail.getByRole("note", { name: "Asked: Confirm release target?" });
+    await expect(reloadedDetail.locator("header.detail-head").getByRole("button", { name: /waiting on your answer/i })).toHaveCount(0);
+    await expect(reloadedDetail.locator("header.detail-head .badge")).toContainText("idle");
+    await expect(reloadedQ1Card).toContainText("Dismissed from inbox, not answered");
+    await expect(reloadedQ1Card.getByRole("button", { name: "Reopen" })).toBeVisible();
+    await expect(reloadedQ2Card).toContainText("Dismissed from inbox, not answered");
+    await expect(reloadedQ2Card.getByRole("button", { name: "Reopen" })).toBeVisible();
+    expect(await pendingReviewIds(daemon)).toEqual([q1!, q2!].sort());
+
+    // Recover Q2 directly from the dashboard via Reopen and answer it without any API shortcut.
+    await reloadedQ2Card.getByRole("button", { name: "Reopen" }).click();
+    const recoverQ2Modal = other.getByRole("dialog", { name: "Review request" });
+    await expect(recoverQ2Modal).toBeVisible();
+    await expect(recoverQ2Modal).toContainText("Confirm release target?");
+    await expect(recoverQ2Modal).not.toContainText("Recover blocked workflow run?");
+    await recoverQ2Modal.getByRole("textbox").fill("v2.6.0");
+    await recoverQ2Modal.getByRole("button", { name: "Send answer" }).click();
+    await expect(recoverQ2Modal).toBeHidden();
+    await expect.poll(async () => pendingReviewIds(daemon)).toEqual([q1!]);
+    await expect(reloadedQ2Card).toContainText("Answered");
+    await expect(reloadedQ2Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
+
+    // Recover Q1 directly from the dashboard via Reopen to set a reminder, then wake it from the Inbox.
+    await reloadedQ1Card.getByRole("button", { name: "Reopen" }).click();
+    const recoverQ1Modal = other.getByRole("dialog", { name: "Review request" });
+    await expect(recoverQ1Modal).toBeVisible();
+    await expect(recoverQ1Modal).toContainText("Recover blocked workflow run?");
+    await recoverQ1Modal.getByRole("button", { name: /Remind me later/ }).click();
+    const snoozeSheet = recoverQ1Modal.getByRole("group", { name: "Remind me later" });
+    await snoozeSheet.getByRole("button", { name: /^Remind me / }).click();
+    await expect(recoverQ1Modal).toBeHidden();
+
+    // Wake Q1 from its Snoozed card in the conversation via Answer now: Q1 returns to both Inbox and session page.
+    const snoozedCard = reloadedDetail.getByRole("note", { name: "Snoozed: Recover blocked workflow run?" });
+    await expect(snoozedCard).toBeVisible();
+    await snoozedCard.getByRole("button", { name: "Answer now" }).click();
+
+    await expectToAnswer(dashboard, beforeOwed + 1);
+    await expect.poll(async () => (await sessionAskCounts(daemon)).openQuestions).toBe(1);
+    await expect(reloadedDetail.locator("header.detail-head").getByRole("button", { name: /waiting on your answer/i })).toBeVisible();
+    await expect(reloadedQ1Card).toContainText("Stopped, waiting on this answer");
+    await expect(reloadedQ1Card.getByRole("button", { name: "Answer" })).toBeVisible();
+    await expect(reloadedQ1Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
+    await other.close();
+  });
+
+  test("does not flash Answer or expose dismissed questions in the review modal while stored dismissals are loading", async ({
+    dashboard,
+    daemon,
+  }) => {
+    test.setTimeout(150_000);
+    await dispatchASession(dashboard, daemon);
+    const cwd = await dispatchedCheckout(daemon);
+    await expect.poll(async () => {
+      const sessions = await (await request(daemon, "/api/sessions")).json() as { runtime: string; state: string }[];
+      return sessions.find((s) => s.runtime === "sdk")?.state ?? null;
+    }, { timeout: 60_000 }).toBe("idle");
+
+    const beforeOwed = await pulseCount(dashboard, "to answer");
+    await askMessageQuestions(daemon, cwd, [
+      "Dismissed before reload?",
+      "Still active after reload?",
+    ]);
+    await expectToAnswer(dashboard, beforeOwed + 2);
+
+    // Dismiss Q1 in the Inbox while leaving Q2 active.
+    const inbox = await openInbox(dashboard);
+    const pane = inbox.getByRole("region", { name: "Selected item" }).locator(".inbox-reviews").filter({ hasText: "Check the Linter Config" });
+    await expect(pane).toContainText("Dismissed before reload?");
+    await pane.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" }).click();
+    await expectToAnswer(dashboard, beforeOwed + 1);
+    await expect.poll(async () => (await sessionAskCounts(daemon)).openQuestions).toBe(1);
+    await dashboard.keyboard.press("Escape");
+
+    // Open a fresh window where GET /api/attention/dismissals is delayed in flight.
+    const refreshed = await dashboard.context().newPage();
+    let releaseDismissals!: () => void;
+    const heldDismissals = new Promise<void>((resolve) => (releaseDismissals = resolve));
+    let heldCount = 0;
+    await refreshed.route("**/api/attention/dismissals", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      heldCount++;
+      await heldDismissals;
+      await route.continue();
+    });
+
+    await refreshed.goto(dashboard.url());
+    await expectDashboardReady(refreshed);
+    await expect.poll(() => heldCount).toBeGreaterThanOrEqual(1);
+    await refreshed.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "Check the Linter Config" }).first().click();
+
+    const detail = refreshed.locator(".console-detail");
+    const q1Card = detail.getByRole("note", { name: "Asked: Dismissed before reload?" });
+    const q2Card = detail.getByRole("note", { name: "Asked: Still active after reload?" });
+    // Before dismissals arrive: neither card may flash "Stopped, waiting on this answer", Answer, or Reopen.
+    await expect(q1Card).toContainText("Checking inbox status…");
+    await expect(q1Card).not.toContainText("Stopped, waiting on this answer");
+    await expect(q1Card.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await expect(q1Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
+    await expect(q2Card).toContainText("Checking inbox status…");
+    await expect(q2Card.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await expect(q2Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
+
+    // Clicking the header review badge while dismissals are still loading must not open the modal with dismissed Q1.
+    await detail.locator("header.detail-head").getByRole("button", { name: /waiting on your answer/i }).click();
+    const modal = refreshed.getByRole("dialog", { name: "Review request" });
+    await expect(modal).toHaveCount(0);
+
+    // Once stored dismissals arrive: Q1 stays dismissed (never showed Answer), while Q2 opens in the modal and conversation.
+    releaseDismissals();
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("1 pending");
+    await expect(modal).toContainText("Still active after reload?");
+    await expect(modal).not.toContainText("Dismissed before reload?");
+    await refreshed.keyboard.press("Escape");
+    await expect(modal).toBeHidden();
+    await expect(q1Card).toContainText("Dismissed from inbox, not answered");
+    await expect(q1Card.getByRole("button", { name: "Answer" })).toHaveCount(0);
+    await expect(q1Card.getByRole("button", { name: "Reopen" })).toBeVisible();
+    await expect(q2Card).toContainText("Stopped, waiting on this answer");
+    await expect(q2Card.getByRole("button", { name: "Answer" })).toBeVisible();
+    await expect(q2Card.getByRole("button", { name: "Reopen" })).toHaveCount(0);
+    await refreshed.unroute("**/api/attention/dismissals");
+    await refreshed.close();
+  });
+
+  test("dismissing a question clears its Board card and session indicators while keeping a separate genuinely blocked workflow visible", async ({
+    dashboard,
+    daemon,
+  }) => {
+    test.setTimeout(180_000);
+    await dispatchASession(dashboard, daemon);
+    let sessionId = "";
+    let cwd = "";
+    await expect.poll(async () => {
+      const sessions = await (await request(daemon, "/api/sessions")).json() as {
+        id: string;
+        runtime: string;
+        state: string;
+        cwd: string | null;
+      }[];
+      const live = sessions.find((s) => s.runtime === "sdk");
+      sessionId = live?.id ?? "";
+      cwd = live?.cwd ?? "";
+      return live?.state ?? null;
+    }, { timeout: 60_000 }).toBe("idle");
+
+    // Drive a real separate workflow run on this session into `status: "blocked"` (round_limit).
+    const reviewer = await (await request(daemon, "/api/personas", "POST", {
+      name: "Strict blocker",
+      guidanceMarkdown: "# Strict blocker\n\nE2E_FAIL_VERDICT",
+    })).json() as { id: string };
+    const wf = await (await request(daemon, "/api/workflows", "POST", {
+      name: "Separate Blocked Review",
+      draft: {
+        nodes: [
+          { id: "session-node", kind: "session", position: { x: 0, y: 0 } },
+          { id: "reviewer", kind: "persona", personaId: reviewer.id, position: { x: 220, y: 0 } },
+          { id: "end-node", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
+        ],
+        edges: [
+          { id: "e-submit", source: "session-node", sourcePort: "submitted", target: "reviewer", targetPort: "activate" },
+          { id: "e-pass", source: "reviewer", sourcePort: "pass", target: "end-node", targetPort: "terminal" },
+          { id: "e-fail", source: "reviewer", sourcePort: "fail", target: "session-node", targetPort: "return_for_changes" },
+        ],
+      },
+    })).json() as { workflow: { id: string } };
+    const published = await (await request(daemon, `/api/workflows/${wf.workflow.id}/publish`, "POST", {
+      expectedDraftRevision: 1,
+    })).json() as { version: { id: string } };
+    const binding = await (await request(daemon, "/api/workflow-bindings", "POST", {
+      workflowVersionId: published.version.id,
+      sessionId,
+      deliveryMode: "preview",
+      maxRepairRounds: 1,
+    })).json() as { id: string };
+    const submitted = await (await request(daemon, `/api/workflow-bindings/${binding.id}/submit`, "POST", {
+      requestId: "e2e-separate-blocked-1",
+    })).json() as { run: { id: string } };
+    const blockedRunId = submitted.run.id;
+    const runStatus = async () =>
+      ((await (await request(daemon, `/api/workflow-runs/${blockedRunId}`)).json()) as { run: { status: string } }).run.status;
+    await expect.poll(runStatus, { timeout: 40_000 }).toBe("waiting_for_session");
+    const r2 = await request(daemon, `/api/workflow-runs/${blockedRunId}/resubmit`, "POST", {
+      requestId: "e2e-separate-blocked-2",
+      resubmitUnchanged: true,
+    });
+    expect(r2.status, await r2.text()).toBe(200);
+    await expect.poll(runStatus, { timeout: 40_000 }).toBe("waiting_for_session");
+    const r3 = await request(daemon, `/api/workflow-runs/${blockedRunId}/resubmit`, "POST", {
+      requestId: "e2e-separate-blocked-3",
+      resubmitUnchanged: true,
+    });
+    expect(r3.status).toBe(409);
+    await expect.poll(runStatus, { timeout: 20_000 }).toBe("blocked");
+
+    // File a message-mode recovery question on the same session for a different run.
+    const beforeOwed = await pulseCount(dashboard, "to answer");
+    const [recoveryQuestionId] = await askMessageQuestions(daemon, cwd, [
+      "Recover unrelated workflow run?",
+    ]);
+    await expectToAnswer(dashboard, beforeOwed + 1);
+    await expect.poll(async () => (await sessionAskCounts(daemon)).openQuestions).toBe(1);
+
+    // Switch to Board view to verify the Board card before and after Inbox dismissal.
+    const layoutRes = await request(daemon, "/api/ui/config", "PUT", { layout: "board" });
+    expect(layoutRes.ok, await layoutRes.text()).toBe(true);
+    await dashboard.reload();
+    await expectDashboardReady(dashboard);
+    await expect(dashboard.locator("main.board")).toBeVisible();
+
+    const tile = dashboard.locator(".tile").filter({ hasText: "Check the Linter Config" });
+    await expect(tile).toHaveClass(/tone-attention/);
+    await expect(tile.locator(".tile-flag.tf-question")).toHaveText("1 question open");
+    await expect(tile).toContainText("Separate Blocked Review");
+
+    // Dismiss the question in the Inbox.
+    const inbox = await openInbox(dashboard);
+    const pane = inbox.getByRole("region", { name: "Selected item" }).locator(".inbox-reviews").filter({ hasText: "Check the Linter Config" });
+    await expect(pane).toContainText("Recover unrelated workflow run?");
+    await pane.getByRole("button", { name: "Dismiss Check the Linter Config from the inbox" }).click();
+    await expect(pane).toHaveCount(0);
+    await expectToAnswer(dashboard, beforeOwed);
+    await expect.poll(async () => (await sessionAskCounts(daemon)).openQuestions).toBe(0);
+    await dashboard.keyboard.press("Escape");
+    await expect(inbox).toBeHidden();
+
+    // Board card clears the dismissed question flag and leaves amber Needs you, while keeping the
+    // separate genuinely blocked workflow visibly shown.
+    await expect(tile.locator(".tile-flag.tf-question")).toHaveCount(0);
+    await expect(tile).toHaveClass(/tone-idle/);
+    await expect(tile).toContainText("Separate Blocked Review");
+    await expect(tile).toContainText("Workflow blocked");
+    await shoot(dashboard, "board-card-separate-blocked-workflow-after-dismiss", tile);
+
+    // Open the session page: question badge cleared, Asked card muted, header and Workflows tab still show the blocked run.
+    await tile.locator(".tile-name").click();
+    const detail = dashboard.locator(".cdetail");
+    await expect(detail.locator("header.detail-head").getByRole("button", { name: /waiting on your answer/i })).toHaveCount(0);
+    await expect(detail.locator("header.detail-head .badge")).toContainText("idle");
+    await expect(detail.locator("header.detail-head")).toContainText("Workflow blocked");
+    await expect(detail.getByRole("note", { name: "Asked: Recover unrelated workflow run?" })).toContainText("Dismissed from inbox, not answered");
+    await shoot(dashboard, "session-page-separate-blocked-workflow-after-dismiss", detail);
+    await detail.getByRole("tab", { name: /Workflows/i }).click();
+    await expect(detail).toContainText("Separate Blocked Review");
+    await expect(detail.getByText("Blocked", { exact: true })).toBeVisible();
+    await shoot(dashboard, "session-workflows-tab-separate-blocked-after-dismiss", detail);
+
+    // Underlying review stays pending and separate blocked workflow remains blocked (not restarted).
+    expect(await pendingReviewIds(daemon)).toEqual([recoveryQuestionId!]);
+    expect(await runStatus()).toBe("blocked");
   });
 });

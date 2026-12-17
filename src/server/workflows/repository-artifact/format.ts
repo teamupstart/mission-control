@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { cleanupBinding, openPublicationFile } from "./cleanup-native.ts";
-import type { RepositoryArtifactStorage } from "./storage.ts";
+import { snapshotWrite, type RepositoryArtifactStorage, type RepositorySnapshotWriteError } from "./storage.ts";
 import {
   RepositoryViewFieldsSchema,
   RepositoryViewDescriptorSchema,
@@ -34,11 +34,18 @@ export const objectBytes = (type: string, body: Buffer) =>
 
 export class RepositoryArtifactUnavailable extends Error {
   readonly code = "artifact_unavailable";
-  constructor(options?: ErrorOptions) {
-    super("Repository artifact unavailable", options);
+  constructor(options?: ErrorOptions & { write?: RepositorySnapshotWriteError | null }) {
+    const change = options?.write?.change;
+    super(options?.write
+      ? "Repository snapshot write failed. Check that Mission Control can write to its data volume before capturing again."
+        + (change ? ` Concurrent checkout change detected (${change.input}).` : "")
+      : "Repository artifact unavailable", options);
   }
 }
-export class RepositoryCaptureChanged extends RepositoryArtifactUnavailable {}
+/** Safe to report in run events. Never put checkout paths, contents or raw Git errors here. */
+export class RepositoryCaptureChanged extends RepositoryArtifactUnavailable {
+  constructor(readonly input: string) { super(); }
+}
 export class RepositoryContentMismatch extends RepositoryArtifactUnavailable {}
 export const unavailable = (): never => {
   throw new RepositoryArtifactUnavailable();
@@ -151,7 +158,7 @@ async function ordinaryFile(root: VerificationRoot, name: string, mode: number, 
     if (!stat.isFile() || (stat.mode & 0o777) !== mode ||
         (typeof expected === "number" && stat.size !== expected)) unavailable();
     const data = await readFileBytes(fd, stat.size, expected, signal);
-    if (syncFiles) await fd.sync();
+    if (syncFiles) await snapshotWrite(() => fd.sync());
     return data;
   } finally {
     await fd.close();

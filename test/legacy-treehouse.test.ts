@@ -8,7 +8,7 @@ import { tempDir } from "./temp-root.mjs";
 const home = realpathSync(tempDir("mission-legacy-treehouse-"));
 process.env.HARNESS_HOME = home;
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { teardownWorktree } = await import("../src/server/dispatcher.ts");
 const { CheckLeaseManager, CheckLeaseStore } = await import("../src/server/workflows/check-lease.ts");
@@ -31,7 +31,10 @@ const checks = new CheckLeaseStore(db);
 afterEach(() => {
   db.exec("DELETE FROM workflow_check_leases; DELETE FROM task_repos; DELETE FROM tasks;");
 });
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 function jsonTree(over: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
   return {
@@ -98,7 +101,7 @@ const emptyOccupancy = async (paths: readonly string[]) =>
   new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }]));
 const cleanGit = { inspect: async (path: string) => ({
   ok: true as const,
-  value: { path, head: "a".repeat(40), dirty: false, commonDirectory: home, detached: true },
+  value: { path, head: "a".repeat(40), dirty: false, dirtyForRemoval: false, commonDirectory: home, detached: true },
 }) };
 
 test("v2.1.1 JSON parsing keeps stable identity, time, and bounded process hints", () => {
@@ -530,7 +533,9 @@ test("dirty, occupied, and unknown occupancy all block exact return", async () =
     {
       name: "dirty",
       occupancy: emptyOccupancy,
-      git: { inspect: async () => ({ ok: true as const, value: { path, head: "a".repeat(40), dirty: true, commonDirectory: home, detached: true } }) },
+      git: { inspect: async () => ({ ok: true as const, value: {
+        path, head: "a".repeat(40), dirty: true, dirtyForRemoval: true, commonDirectory: home, detached: true,
+      } }) },
     },
     {
       name: "occupied",
@@ -596,12 +601,14 @@ test("execute rechecks process and dirty safety after preview before forced retu
       git: {
         inspect: async () => {
           dirtyReads += 1;
+          const dirty = kind === "dirty" && dirtyReads > 1;
           return {
             ok: true as const,
             value: {
               path,
               head: "a".repeat(40),
-              dirty: kind === "dirty" && dirtyReads > 1,
+              dirty,
+              dirtyForRemoval: dirty,
               commonDirectory: home,
               detached: true,
             },

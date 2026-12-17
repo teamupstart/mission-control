@@ -13,12 +13,16 @@ const home = tempDir("mission-async-input-dashboard-");
 process.env.MISSION_HOME = home;
 
 const {
+  closeDb,
   openDb, insertReview, snoozeReviewRow, wakeReviewRow, updateReviewStatus, loadConversationResolvedReviews, loadHumanResolvedReviews,
   conversationQuestionRecordSql,
 } = await import("../src/server/db.ts");
 const { isConversationQuestionRecord } = await import("../src/shared/review-item.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 let seq = 0;

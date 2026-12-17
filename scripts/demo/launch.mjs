@@ -430,8 +430,12 @@ export function prepareStateRoot(root) {
 // --- daemon boot (factored apart from opening the dashboard, so Phase 2's seeder can
 // drive this quietly, per the cross-phase contract) ----------------------------------------
 
-export function buildDaemonEnv(root, port, bins) {
-  return {
+/**
+ * `overrides` are applied last; a key set to `undefined` is removed, so a caller can drop a
+ * variable the demo sets (the docs capture drops `MISSION_WORKSPACE_DIRS`).
+ */
+export function buildDaemonEnv(root, port, bins, overrides = {}) {
+  const env = {
     ...process.env,
     HOME: root,
     MISSION_HOME: root,
@@ -456,7 +460,10 @@ export function buildDaemonEnv(root, port, bins) {
     // Belt and braces: if some path ever escaped the fake bins, an unset key fails loudly
     // instead of quietly spending.
     ANTHROPIC_API_KEY: "",
+    ...overrides,
   };
+  for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
+  return env;
 }
 
 async function fetchHealth(baseURL) {

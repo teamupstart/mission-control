@@ -14,7 +14,10 @@ const db = await import("../src/server/db.ts");
 const store = await import("../src/server/residents/store.ts");
 const { residentLaunchInput } = await import("../src/shared/residents.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const tables = (): string[] =>
   (db.openDb().prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
@@ -69,4 +72,20 @@ test("a schema 134 database gains the empty override and supervision tables and 
   const reopened = db.openDb();
   assert.equal((reopened.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
   assert.ok(columns("resident_runs").includes("system_live_slot"));
+});
+
+test("schema 158 supervision keeps its run and gains a nullable shutdown target", () => {
+  const d = db.openDb();
+  d.exec(`
+    ALTER TABLE system_resident_supervision DROP COLUMN closing_session_id;
+    INSERT INTO system_resident_supervision (profile_id, run_id, updated_at) VALUES ('builtin:copilot', 'previous', 1);
+    PRAGMA user_version = 158;
+  `);
+  db.closeDb();
+  const upgraded = db.openDb();
+  assert.equal(upgraded.prepare("PRAGMA user_version").get()?.user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
+  assert.ok(tables().includes("gemini_recovery_note_evidence"));
+  const row = upgraded.prepare("SELECT run_id, closing_session_id FROM system_resident_supervision WHERE profile_id = 'builtin:copilot'").get();
+  assert.equal(row?.run_id, "previous");
+  assert.equal(row?.closing_session_id, null);
 });

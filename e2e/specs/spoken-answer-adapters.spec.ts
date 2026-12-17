@@ -4,18 +4,19 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFil
 import { join, resolve } from "node:path";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { tempDir } from "../../test/temp-root.mjs";
-import { expect, test } from "../fixtures/test.ts";
+import { expect } from "../fixtures/test.ts";
+import { beSpeaker, enableVoice } from "../fixtures/voice.ts";
+import { test } from "../fixtures/voice-replies.ts";
 import type { Session } from "../../src/shared/types.ts";
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 // A private socket keeps discovery and pane writes inside this fixture's terminal server.
-// oxlint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
-test.use({ outsideSessions: true, daemonEnv: async ({}, provide) => {
+test.use({ outsideSessions: true, daemonEnv: async ({ daemonEnv }, provide) => {
   const dir = tempDir("spoken-adapter-tmux-");
   const tmux = join(dir, "tmux");
   writeFileSync(tmux, "#!/bin/sh\nexec tmux -S " + quote(join(dir, "socket")) + ' "$@"\n', { mode: 0o755 });
   try {
-    await provide({ MISSION_TMUX_BIN: tmux, MISSION_POLL_MS: "350", MISSION_PI_EXTENSION: resolve("dist/pi-integration/extension.js"),
+    await provide({ ...daemonEnv, MISSION_TMUX_BIN: tmux, MISSION_POLL_MS: "350", MISSION_PI_EXTENSION: resolve("dist/pi-integration/extension.js"),
       MC_E2E_SPOKEN_PI_EXTENSION: "installed", MISSION_MCP_SERVER: resolve("dist/mcp/server.mjs") });
   } finally { spawnSync(tmux, ["kill-server"]); }
 } });
@@ -25,8 +26,12 @@ for (const agent of ["claude", "codex", "pi"] as const) for (const runtime of ["
     test.setTimeout(90_000);
     test.skip(runtime === "terminal" && spawnSync("tmux", ["-V"]).status !== 0, "requires a real tmux PTY");
     const api = (path: string) => daemon.baseURL + path;
-    const response = await request.put(api("/api/feature-flags"), { data: { kind: "flag", id: "voice-spoken-replies", enabled: true } });
-    expect(response.ok()).toBe(true);
+    // Request markers require a playable voice. Use the fixture model and supervised player.
+    await enableVoice(daemon);
+    const download = await request.post(api("/api/voice/speech/model/download"));
+    expect(download.status(), await download.text()).toBe(202);
+    await expect.poll(async () => (await (await request.get(api("/api/voice/mute"))).json()).state.speech.model.status,
+      { timeout: 30_000 }).toBe("ready");
     if (agent === "pi") {
       const installed = await request.post(api("/api/setup/install"), { data: { id: "pi-integration" } });
       expect(installed.ok(), await installed.text()).toBe(true);
@@ -40,6 +45,7 @@ for (const agent of ["claude", "codex", "pi"] as const) for (const runtime of ["
     const sessions = async () => (await (await request.get(api("/api/sessions"))).json()) as Session[];
     let sessionId = "";
     let taskId = "";
+    const speaker = await beSpeaker(daemon);
     try {
       if (runtime === "sdk") {
         const task = await request.post(api("/api/tasks"), { data: { kind: "ship", agent, title: name,
@@ -112,6 +118,9 @@ for (const agent of ["claude", "codex", "pi"] as const) for (const runtime of ["
       }
       console.log(withDaemonDb(daemon, db => db.prepare("SELECT reply_kind, request_seen, final_record_id, caller_identity IS NOT NULL AS identified FROM operator_request_deliveries WHERE session_id = ?").all(sessionId)));
       throw error;
-    } finally { if (runtime === "terminal") spawnSync(tmux, ["kill-session", "-t", name]); }
+    } finally {
+      if (runtime === "terminal") spawnSync(tmux, ["kill-session", "-t", name]);
+      await speaker.exit();
+    }
   });
 }

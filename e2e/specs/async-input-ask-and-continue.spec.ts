@@ -136,9 +136,9 @@ test("a filed question lets the agent keep working, turns it amber only once it 
   await inbox.getByRole("radio", { name: /eslint/ }).check();
   await capture(inbox, "inbox-answer", page);
   await inbox.getByRole("button", { name: /^Submit/ }).click();
-  await expect(inbox.getByText("Nothing to answer")).toBeVisible();
-  await page.keyboard.press("Escape");
+  // Submitting the last item closes the inbox. Escape here can clear the session selection.
   await expect(inbox).toBeHidden();
+  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0);
 
   // The answer reaches the agent as a message, which starts its next turn.
   // The message opens with the review marker line, then exactly the answer text.

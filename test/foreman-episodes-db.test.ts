@@ -87,7 +87,10 @@ seedPreFeatureDb();
 const db = await import("../src/server/db.ts");
 const { MAX_ASK_PREVIEW } = await import("../src/shared/foreman-ask.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // The moment of truth for the ordering rule: on a pre-feature database this either
 // migrates cleanly or throws.

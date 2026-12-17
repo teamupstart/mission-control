@@ -2,7 +2,7 @@
  * The Local Inspector's diff cap follows the review model the WorkflowEngine selects.
  *
  * Drives the real path: WorkflowEngine -> runCheck -> runLocalInspector -> RepositoryReview ->
- * LocalPersonaWorkloadExecutor -> a fake Claude provider, against the real WorkflowStore and a
+ * LocalPersonaWorkloadExecutor -> a fake provider, against the real WorkflowStore and a
  * captured repository artifact. The same ~500 KB submission blocks under a 200k-window model
  * (400,000-byte cap) and is reviewed under a 1M-window model (1,000,000-byte cap), so an engine
  * that stopped passing the Inspector's model to the stage would block both.
@@ -18,10 +18,6 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-local-inspector-cap-engine-");
 process.env.MISSION_HOME = home;
-after(async () => {
-  await settleRepositoryArtifacts();
-  rmSync(home, { recursive: true, force: true });
-});
 
 const CAP_KEYS = ["INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MAX_DIFF_BYTES", "FLEET_INSPECTOR_MAX_DIFF_BYTES",
   "HARNESS_INSPECTOR_MAX_DIFF_BYTES", "MISSION_INSPECTOR_MODEL"];
@@ -44,6 +40,12 @@ applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: tr
 after(() => {
   setInspectorConfig(prior);
   applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: false });
+});
+const { closeDb } = await import("../src/server/db.ts");
+after(async () => {
+  await settleRepositoryArtifacts();
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
 });
 
 /** A submitted commit over origin/main whose patch is about 500 KB. The caller removes `repo`. */
@@ -72,35 +74,33 @@ async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> 
   }
 }
 
-async function review(t: TestContext, id: string, model: string, timing?: {
+async function review(t: TestContext, id: string, runner: "codex" | "claude", model: string, timing?: {
   simulatedReviewMs: number;
   timeoutMs: number | null;
 }) {
-  setInspectorConfig({ enabled: true, localReview: true, runner: "claude", model });
+  setInspectorConfig({ enabled: true, localReview: true, runner, model });
   const source = largeSubmission(t);
   const store: Store = seed(id, source.repo);
   const submissionId = `submission-${id}`;
   await capture(store, submissionId, source);
   const launched: ProviderLaunch["request"]["execution"][] = [];
   const wallNow = Date.now;
+  const provider = async (launch: ProviderLaunch) => {
+    launched.push(launch.request.execution);
+    await audit(launch);
+    // Advance wall time to the provider's return so the real executor and supervisor
+    // check the verdict against the deadline without a 15-minute test.
+    if (timing) t.mock.method(Date, "now", () => wallNow() + timing.simulatedReviewMs);
+    return { verdict: clean, usage };
+  };
   const executor = new LocalPersonaWorkloadExecutor({
     materializer: WorkflowRepositoryArtifactService.forRoot(store),
     repositoryMcpBundle: "/fixture/repository-mcp.mjs",
     nodeBinary: process.execPath,
     gitBinary: "/usr/bin/git",
-    providerBinary: async () => "/fixture/claude",
+    providerBinary: async () => `/fixture/${runner}`,
     providerEnvironment: async () => ({}),
-    providers: {
-      claude: async (launch: ProviderLaunch) => {
-        launched.push(launch.request.execution);
-        await audit(launch);
-        // Advance wall time to the provider's return so the real executor and supervisor
-        // check the verdict against the deadline without a 15-minute test.
-        if (timing) t.mock.method(Date, "now", () => wallNow() + timing.simulatedReviewMs);
-        return { verdict: clean, usage };
-      },
-      codex: async () => { throw new Error("Local Inspector is configured for Claude"); },
-    },
+    providers: { claude: provider, codex: provider },
   });
   const engine = new WorkflowEngine(store, undefined, {
     workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: [source.repo] }),
@@ -117,19 +117,20 @@ async function review(t: TestContext, id: string, model: string, timing?: {
   return { attempt: latest(), launched, run: store.getRun(`run-${id}`) };
 }
 
-test("a 200k-window review model blocks a 500 KB submission at the 400,000-byte cap", { timeout: 30_000 }, async t => {
-  const { attempt, launched, run } = await review(t, "cap-narrow", "claude-sonnet-4-5");
+test("Codex on gpt-6-luna blocks a 500 KB submission at the 400,000-byte cap", { timeout: 30_000 }, async t => {
+  const { attempt, launched, run } = await review(t, "cap-narrow", "codex", "gpt-6-luna");
   assert.equal(attempt?.state, "error");
   assert.match(attempt?.error ?? "", /diff exceeds the Inspector byte cap/);
   assert.equal(run?.status, "blocked");
   assert.deepEqual(launched, [], "the provider never runs");
 });
 
-test("a 1M-window review model reviews the same submission under the 1,000,000-byte cap", { timeout: 30_000 }, async t => {
-  const { attempt, launched } = await review(t, "cap-wide", "claude-sonnet-5");
+test("Codex on gpt-6.1-terra reviews the same submission under the 1,000,000-byte cap", { timeout: 30_000 }, async t => {
+  const { attempt, launched } = await review(t, "cap-wide", "codex", "gpt-6.1-terra");
   assert.equal(attempt?.state, "completed", attempt?.error ?? "");
   assert.match(JSON.stringify(attempt?.output), /"status":"passed"/);
-  assert.equal(launched[0]?.model, "claude-sonnet-5", "the engine's selected model is the one the review ran on");
+  assert.equal(launched[0]?.provider, "codex");
+  assert.equal(launched[0]?.model, "gpt-6.1-terra", "the engine's selected model is the one the review ran on");
 });
 
 for (const { id, timeoutMs, state } of [
@@ -139,7 +140,7 @@ for (const { id, timeoutMs, state } of [
   test(`Local Inspector Sonnet 5.5 xhigh: a simulated 15-minute review is ${state === "error" ? "rejected at the old deadline" : "accepted with the new default"}`, { timeout: 30_000 }, async t => {
     const model = "claude-sonnet-5-5";
     const simulatedReviewMs = 15 * 60_000;
-    const { attempt, launched } = await review(t, id, model, { simulatedReviewMs, timeoutMs });
+    const { attempt, launched } = await review(t, id, "claude", model, { simulatedReviewMs, timeoutMs });
     assert.deepEqual(launched, [{ provider: "claude", model, effort: "xhigh" }]);
     assert.equal(attempt?.state, state, attempt?.error ?? "");
     if (state === "error") assert.match(attempt?.error ?? "", /deadline/);

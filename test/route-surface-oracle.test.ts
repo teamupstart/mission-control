@@ -43,6 +43,9 @@ process.env.MISSION_WORKSPACE_DIRS = repos;
 // does not exist, so the fixture records "no advisor configured" on every machine.
 process.env.CLAUDE_SETTINGS_PATH = join(repos, "no-claude-settings.json");
 
+// Pin Voice off. Live voice routes share mutable listener state and advance revisions on reads and writes.
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -53,11 +56,13 @@ const { buildApp } = await import("../src/server/routes.ts");
 // those routes answer while the integration is hidden.
 const { overrideConductorIntegrationForTests } = await import("../src/server/pipelines/availability.ts");
 overrideConductorIntegrationForTests(true);
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { RELEASED_CARDS } = await import("../src/server/whats-new-release.ts");
 const { reconcileSkills } = await import("../src/server/skills/config.ts");
 const { stubRun } = await import("../src/server/util/exec.ts");
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   rmSync(repos, { recursive: true, force: true });
 });
@@ -83,6 +88,7 @@ const ORACLE = fileURLToPath(new URL("./fixtures/route-surface.json", import.met
  * Keep this list short, and justify additions.
  */
 const HOST_PROBING = new Set([
+  "GET /api/service", // reads launchd and the daemon here: whether this machine has a background service
   "GET /api/open-targets", // enumerates browsers and editors installed here
   "GET /api/terminal-targets", // enumerates terminal emulators installed here
   // `savedDirectories` carries the home-relative defaults (~/workspace, ~/code) with a status
@@ -219,6 +225,15 @@ async function bodyContent(key: string, res: Response): Promise<string> {
   if (text === null) {
     await res.body?.cancel().catch(() => undefined);
     return "stream";
+  }
+  if (key === "GET /api/ui/config" && res.ok) {
+    // Fresh installs have seen every card shipped with this version, even behind a flag.
+    // Check that history exactly, then compare the stable preferences with the fixture.
+    const view = JSON.parse(text);
+    const { whatsNewSeen, ...config } = view.config;
+    const released = RELEASED_CARDS.map(card => card.id);
+    assert.deepEqual(whatsNewSeen, released.length ? released : undefined);
+    return JSON.stringify(normalize({ ...view, config }));
   }
   return content(key, text);
 }

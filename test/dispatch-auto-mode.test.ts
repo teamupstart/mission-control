@@ -26,11 +26,14 @@ const home = tempDir("mission-dispatch-auto-");
 // Set before importing anything that resolves the state dir / opens the db.
 process.env.HARNESS_HOME = join(home, "state");
 
-const { dispatchPermissionModeArgs } = await import("../src/server/dispatcher.ts");
+const { dispatchPermissionMode, dispatchPermissionModeArgs } = await import("../src/server/dispatcher.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 beforeEach(() => {
   openDb().exec("DELETE FROM app_config");
@@ -41,14 +44,23 @@ test("setting ON + claude: the launch carries --permission-mode auto", () => {
   assert.deepEqual(dispatchPermissionModeArgs("claude"), ["--permission-mode", "auto"]);
 });
 
-test("setting ON + codex: a mode is resolved, and no flag is rendered for it", async () => {
+test("setting ON + codex: a mode is resolved, and no flag is rendered for it", () => {
   setHarnessesConfig({ autoModeOnDispatch: true });
   // The two halves have to be checked together, because the risk is that naming an
   // `onDispatch` mode for the embedded runtime quietly starts changing the terminal argv.
   // It cannot: `launchArgs` is null for Codex and `dispatchPermissionModeArgs` gates on it.
-  const { dispatchPermissionMode } = await import("../src/server/dispatcher.ts");
   assert.equal(dispatchPermissionMode("codex"), "approveForMe");
   assert.deepEqual(dispatchPermissionModeArgs("codex"), []);
+});
+
+test("Gemini dispatch requests Auto when enabled and leaves agy's mode alone when disabled", () => {
+  setHarnessesConfig({ autoModeOnDispatch: true });
+  assert.equal(dispatchPermissionMode("gemini"), "auto");
+  assert.deepEqual(dispatchPermissionModeArgs("gemini"), []);
+
+  setHarnessesConfig({ autoModeOnDispatch: false });
+  assert.equal(dispatchPermissionMode("gemini"), null);
+  assert.deepEqual(dispatchPermissionModeArgs("gemini"), []);
 });
 
 test("setting ON + pi: no flag - pi declares no permission modes", () => {

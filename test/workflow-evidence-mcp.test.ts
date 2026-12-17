@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { submitWorkflowEvidenceToDaemon } from "../src/mcp/workflow-evidence.ts";
+import { SubmitWorkflowEvidenceSchema } from "../src/shared/protocol.ts";
+import { DAEMON_PROTOCOL_CAPABILITIES } from "../src/shared/daemon-protocol.ts";
 
 const identity = { env: {}, sessionId: "session-1", cwd: "/repo" };
 const coverage = [{
@@ -70,6 +72,60 @@ test("legacy evidence remains usable without probing an unsupported daemon", asy
     commandOutputs: [],
     coverage: [],
   });
+});
+
+test("combined repair requires both replacement and coverage mutation support before a single evidence POST", async () => {
+  const input = {
+    artifacts: [{ ...artifact, replacesClientItemId: "failed-log" }],
+    coverage: [{ ...coverage[0]!, criterionId: "canonical-1", supersedes: ["prior-claim"],
+      links: [{ clientItemId: artifact.clientItemId, role: "execution" as const }] }],
+  };
+  const { workflowEvidenceReplacements, workflowCoverageMutations } = DAEMON_PROTOCOL_CAPABILITIES;
+  for (const capabilities of [[workflowEvidenceReplacements], [workflowCoverageMutations],
+    [workflowEvidenceReplacements, workflowCoverageMutations]]) {
+    const calls: Call[] = [];
+    const result = await submitWorkflowEvidenceToDaemon(input, identity, async (path, method, body) => {
+      calls.push({ path, method, body });
+      return Response.json(path === "/api/health" ? { service: "mission-control", capabilities } : { generation: 3 });
+    });
+    assert.deepEqual(calls[0], { path: "/api/health", method: "GET", body: undefined });
+    if (capabilities.length === 1) {
+      assert.equal(result.isError, true);
+      assert.equal(calls.length, 1);
+      continue;
+    }
+    assert.equal(result.isError, false);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], { path: "/mcp/workflow-evidence", method: "POST", body: {
+      ...identity, artifacts: [{ kind: "text", ...input.artifacts[0] }], images: [], commandOutputs: [], coverage: input.coverage,
+    } });
+    const parsed = SubmitWorkflowEvidenceSchema.parse(calls[1]!.body);
+    assert.equal(parsed.artifacts[0]?.replacesClientItemId, "failed-log");
+    assert.deepEqual(parsed.coverage, input.coverage);
+  }
+});
+
+test("explicit replacement links survive MCP and daemon parsing for images and text, or fail before posting", async () => {
+  const input = {
+    images: [{ ...artifact, clientItemId: "image-2", path: ".evidence/new.png", replacesClientItemId: "image-1" }],
+    artifacts: [{ ...artifact, replacesClientItemId: "old-log" }],
+  };
+  const old = requester(true);
+  const refused = await submitWorkflowEvidenceToDaemon(input, identity, old.request);
+  assert.equal(refused.isError, true);
+  assert.match(refused.text, /replacement links/);
+  assert.deepEqual(old.calls.map(call => call.path), ["/api/health"]);
+  let posted: unknown;
+  const result = await submitWorkflowEvidenceToDaemon(input, identity, async (path, _method, body) => {
+    if (path === "/api/health") return Response.json({ service: "mission-control",
+      capabilities: [DAEMON_PROTOCOL_CAPABILITIES.workflowEvidenceReplacements] });
+    posted = body;
+    return Response.json({ generation: 2 });
+  });
+  assert.equal(result.isError, false);
+  const parsed = SubmitWorkflowEvidenceSchema.parse(posted);
+  assert.equal(parsed.images[0]?.replacesClientItemId, "image-1");
+  assert.equal(parsed.artifacts[0]?.replacesClientItemId, "old-log");
 });
 
 /**

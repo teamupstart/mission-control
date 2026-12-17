@@ -304,84 +304,32 @@ test('the glance layer as drawn: banner, band with its 1 button, pane, and a toa
   expect(frame.bannerAfter.join(' ')).toMatch(/2 waiting/)
 })
 
-// ---------------------------------------------------------------- P11: the command, the tool, the nudge
-// The command, the tool and the intent nudge reach the flows through the real hooks module. Dialogs
+// ---------------------------------------------------------------- P11: the command
+// The command reaches the flows through the real hooks module. Dialogs
 // (`$.ui.ask`) ride the engine's AskUserQuestion tool call, which this kit answers through a `tool.call`
 // hook; the tests near the end of this file complete a dispatch that way (a pick, and text typed under
-// Other) through the registered command. Tool execution on a post-permission host and the flows are
+// Other) through the registered command. The flows are
 // covered with the fake host in `test/home-dispatch-mod-flows.test.ts`.
 
 function dispatchWorld(on) {
   const seen = world(on, { flag: true })
   seen.registered = []
-  seen.tools = []
   on('command.register', (_, e) => { seen.registered.push(e.name); return { value: { command: e.name } } })
-  on('tool.register', (_, e) => {
-    const tool = `mcp__mission-control__${e.name}`
-    seen.tools.push({ name: e.name, tool })
-    return { value: { tool } }
-  })
   return seen
 }
 
 const COMMAND = (args) => ({ command: 'mission-dispatch', args, origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 180 } })
 
-test('the command and the tool are registered, and the inbox argument opens the pane on Needs you', async ($, on) => {
+test('the command is registered, and the inbox argument opens the pane on Needs you', async ($, on) => {
   const seen = dispatchWorld(on)
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => Boolean(seen.state.inbox))
   expect(seen.registered).toEqual(['mission-dispatch'])
-  expect(seen.tools.map(({ name }) => name)).toEqual(['start_dispatch'])
 
   const before = seen.openArgs.length
   await $.command.run(COMMAND('inbox'))
   await settle(() => seen.openArgs.length > before)
   expect(seen.openArgs.at(-1).focus).toBe(true)
-})
-
-test('a denied start_dispatch sends no draft or context to the daemon', async ($, on) => {
-  const seen = dispatchWorld(on)
-  const tool = 'mcp__mission-control__start_dispatch'
-  on('tool.check', { tool }, () => ({ decision: 'deny', reason: 'Dispatch is blocked by policy' }))
-  // The test host supplies the permission stage that follows the mod's tool.call hook.
-  on('tool.call', { tool }, async ($, e) => {
-    const { tool: name, ...input } = e
-    const decision = await $.tool.check({ tool: name, input })
-    return { deny: decision.reason }
-  })
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const outcome = await $.tool.call({ tool: seen.tools[0].tool, brief: 'a private brief', context: 'private conversation context' })
-  expect(seen.urls.some(url => url.includes('/dispatch/drafts'))).toBe(false)
-  expect(JSON.stringify(outcome)).toMatch(/blocked by policy/)
-})
-
-test('a host without tool.run directs the person to the slash command without creating a draft', async ($, on) => {
-  const seen = dispatchWorld(on)
-  const tool = 'mcp__mission-control__start_dispatch'
-  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
-  const text = 'mission-control registered the tool start_dispatch but no tool.call hook answered this call'
-  on('tool.call', { tool }, () => ({ isError: true, text, result: text }))
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const outcome = await $.tool.call({ tool: seen.tools[0].tool, brief: 'private brief', context: 'private context' })
-  expect(JSON.stringify(outcome)).toMatch(/person to run \/mission-dispatch/)
-  const nextPrompt = await $.prompt.submit({ text: 'run this in mission control', origin: { kind: 'composer' } })
-  expect(nextPrompt.context.join(' ')).toContain('/mission-dispatch')
-  expect(nextPrompt.context.join(' ')).not.toContain('start_dispatch')
-  expect(seen.urls.some(url => url.includes('/dispatch/drafts'))).toBe(false)
-})
-
-test('the intent nudge is attached only when the prompt names Mission Control with a verb', async ($, on) => {
-  const seen = dispatchWorld(on)
-  // The engine's own end of the prompt: it echoes what entered, as core does.
-  on('prompt.submit', (_, e) => ({ text: e.text, context: e.context }))
-  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
-  await settle(() => Boolean(seen.state.inbox))
-  const nudged = await $.prompt.submit({ text: 'run this in mission control', origin: { kind: 'composer' } })
-  expect(JSON.stringify(nudged)).toContain('Call start_dispatch with intent now')
-  const plain = await $.prompt.submit({ text: 'rename the helper', origin: { kind: 'composer' } })
-  expect(JSON.stringify(plain)).not.toContain('start_dispatch')
 })
 
 test('when the engine refuses prompt.fill, the description is asked in a dialog, not left to a log line (S12)', async ($, on) => {
@@ -549,15 +497,14 @@ test('a second dispatch while one is open is refused, so only one draft is made'
   release()
 })
 
-test('a command or tool the engine refuses to register is logged on the debug channel', async ($, on) => {
+test('a command the engine refuses to register is logged on the debug channel', async ($, on) => {
   const seen = world(on, { flag: true })
   const logs = []
-  // No command.register or tool.register implementation: the engine refuses both, as it would a bad schema.
+  // No command.register implementation: the engine refuses it, as it would a bad schema.
   on('ui.log', (_, e) => { logs.push(e.text); return { value: undefined } })
   await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
   await settle(() => Boolean(seen.state.inbox))
   expect(logs.some((t) => /could not register the mission-dispatch command: /.test(t))).toBe(true)
-  expect(logs.some((t) => /could not register the start_dispatch tool: /.test(t))).toBe(true)
 })
 
 test('a draft left waiting for its description does not outlive its session', async ($, on) => {
@@ -927,7 +874,7 @@ test('the launcher: Just chat leaves the first prompt exactly as typed, and no s
   expect(seen.asked).toEqual(['Mission Control: What do you want to do?'])
   const sent = await $.prompt.submit({ text: 'fix the flaky logging test', origin: { kind: 'composer' } })
   expect(sent.text).toBe('fix the flaky logging test')
-  expect(JSON.stringify(sent.context ?? [])).not.toMatch(/start_dispatch/)
+  expect(sent.context ?? []).toEqual([])
   expect(seen.asked).toEqual(['Mission Control: What do you want to do?'])
 })
 

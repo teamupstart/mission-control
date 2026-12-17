@@ -25,8 +25,12 @@ import type {
 import { visibleSetupFamilyIds } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
 import { formatBytes } from "@shared/format-bytes.ts";
+import { OPERATOR_NAME_ANCHOR } from "@shared/settings-controls.ts";
+import { OperatorName } from "./OperatorName.tsx";
 import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
-import type { VoiceState } from "@shared/voice.ts";
+import { VOICE_FLAG, type VoiceState } from "@shared/voice.ts";
+import { VoiceActivation } from "./VoiceActivation.tsx";
+import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { formatChord } from "@shared/keyboard-chords.ts";
 import { confirmedVoiceHotkey } from "./VoiceIndicators.tsx";
 import { voiceModelSetupStatus } from "@shared/voice-models.ts";
@@ -59,6 +63,7 @@ import {
   TerminalPreferencePicker,
 } from "./TerminalPreferencePicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { TrustedFoldersOfferCard } from "./TrustedFoldersOfferCard.tsx";
 import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
@@ -1040,6 +1045,7 @@ export function familyForAnchor(
   if ((Object.values(SETUP_REPOSITORY_ANCHORS) as string[]).includes(anchor)) return "repositories";
   // Likewise the Terminals family's outside-sessions switch, which is not a row either.
   if (anchor === SETUP_EXTERNAL_SESSIONS_ANCHOR) return "terminals";
+  if (anchor === OPERATOR_NAME_ANCHOR && setupFamilyFlagOn("voice", flagOn)) return "voice";
   const listed = rows.find((row) => setupRowAnchor(row.rowId) === anchor)?.family;
   if (listed) return listed;
   // An environment-check row exists only while its check warns, and the snapshot on screen
@@ -1185,12 +1191,15 @@ function VerdictHeader({
 export function SetupPanel({
   state,
   voice = null,
+  voiceActivation,
   jumpAnchor = null,
   jumpRequestId = null,
 }: {
   state: SetupChecksState;
   /** `MissionState.voice`, which the Voice family's speech model row follows live. */
   voice?: VoiceState | null;
+  /** Practice can open the Voice pane to enable addressing before its checks exist. */
+  voiceActivation?: FeatureFlagsSettings;
   /** A deep link asking for one row or one family. See `familyForAnchor`. */
   jumpAnchor?: string | null;
   jumpRequestId?: number | null;
@@ -1239,7 +1248,12 @@ export function SetupPanel({
     return flagged.map((row) => (row.remedy.kind === "voice-model-download" ? { ...row, status: voiceModelSetupStatus(liveModel) } : row));
   }, [readRows, flagOn, liveModel]);
   const home = state.view?.home ?? "";
-  const families = useMemo(() => visibleSetupFamilyIds(rows, undefined, flagOn), [rows, flagOn]);
+  // Only the rail and its deep links can show the activation pane. The live flag still
+  // gates every check, count and remedy, including rows from an older snapshot.
+  const showVoiceActivation = !!voiceActivation && !flagOn(VOICE_FLAG);
+  const railFlagOn = useCallback((flag: FeatureFlagId) =>
+    (flag === VOICE_FLAG && showVoiceActivation) || flagOn(flag), [flagOn, showVoiceActivation]);
+  const families = useMemo(() => visibleSetupFamilyIds(rows, undefined, railFlagOn), [rows, railFlagOn]);
 
   // A remedy that settles in the daemon re-reads the machine itself, so the row it repaired
   // reports the new truth rather than waiting for the operator to press Re-check on a
@@ -1265,8 +1279,8 @@ export function SetupPanel({
   // explicit request to look at one thing. Keyed on the request id so the same anchor asked
   // for twice still moves the rail back after the operator has clicked elsewhere.
   const jumpFamily = useMemo(
-    () => (jumpAnchor ? familyForAnchor(jumpAnchor, rows, flagOn) : null),
-    [jumpAnchor, rows, flagOn],
+    () => (jumpAnchor ? familyForAnchor(jumpAnchor, rows, railFlagOn) : null),
+    [jumpAnchor, rows, railFlagOn],
   );
 
   // Applied during render rather than only in the effect below, and both are needed.
@@ -1294,6 +1308,7 @@ export function SetupPanel({
 
   const info = SETUP_FAMILY_INFO[active];
   const activeRows = rows.filter((row) => row.family === active);
+  const activation = active === "voice" && showVoiceActivation ? voiceActivation : null;
   // Polled only while its family is on screen, like every other Settings reader: the index
   // walks the filesystem, and nothing else in Setup needs its directory list.
   const repoIndex = useRepoIndex(active === "repositories");
@@ -1312,6 +1327,7 @@ export function SetupPanel({
         recheckRef={recheckTourRef}
       />
       {state.error && <p className="settings-error">{state.error}</p>}
+      {!families.includes("voice") && <OperatorName anchor={OPERATOR_NAME_ANCHOR} />}
       <div className="setup-split" ref={dependenciesTourRef}>
         <nav className="setup-rail" aria-label="Setup families">
           {/* A family emptied by a hidden integration (Pipelines, while ai-conductor is
@@ -1365,6 +1381,12 @@ export function SetupPanel({
           {active === "agents" && flagOn(ENTERPRISE_PACKAGES_FLAG) && state.view?.packageCatalogError && (
             <p className="settings-error" role="alert">{state.view.packageCatalogError}</p>
           )}
+          {activation && (
+            <VoiceActivation activation={activation}>
+              Turn it on for all windows using your saved listening mode. Then check the speech model and microphone access here.
+            </VoiceActivation>
+          )}
+          {active === "voice" && <OperatorName anchor={OPERATOR_NAME_ANCHOR} />}
           {active === "runtime" && (
             <div className="setup-row" aria-label="Serving runtime">
               <div className="setup-row-main">
@@ -1389,6 +1411,8 @@ export function SetupPanel({
               onInstalled={onRepaired}
             /></>
           )}
+          {/* The one-time Trusted folders offer an upgraded install gets, before the rows. */}
+          {active === "repositories" && <TrustedFoldersOfferCard />}
           {/* One sentence for the whole family: the choosers share one hook, so a refusal
               printed per row would repeat itself on every multiplexer. */}
           {active === "terminals" && terminals.error && (
@@ -1427,7 +1451,7 @@ export function SetupPanel({
                   })}
                 </div>
               )
-            : <p className="setup-loading">{state.error ? "No result" : "Checking this machine..."}</p>}
+            : !activation && <p className="setup-loading">{state.error ? "No result" : "Checking this machine..."}</p>}
           {/* Outside the row list, so it is there before the machine check answers: it is a
               setting about what the dashboard shows, not a dependency of this machine. */}
           {active === "terminals" && <ExternalSessionsSetting terminals={terminals} />}

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { LongAnswerLevel } from "./voice-direct-answers.ts";
 
 // Spoken replies held during a call (`docs/voice.md#holding-spoken-replies-during-a-call-preview`).
 // While a call is detected, every line a session or resident would speak is kept here instead of
@@ -33,6 +34,8 @@ export interface HeldLine {
   kind: HeldLineKind;
   /** The line as it would have been spoken, before any call sign. */
   text: string;
+  /** The original budget for a multi-part answer. Absent for brief and pre-upgrade lines. */
+  level?: LongAnswerLevel;
   /** About how long it takes to say (`estimatedSpeechMs`). */
   estimatedMs: number;
   /** When it was played to the end or marked read; null while it still waits. */

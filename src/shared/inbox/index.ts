@@ -9,6 +9,20 @@ export {
   type InboxCategory,
 } from "./categories.ts";
 export {
+  DEFAULT_INBOX_WRITTEN_DETAIL,
+  INBOX_WRITTEN_DETAIL_LABELS,
+  INBOX_WRITTEN_DETAILS,
+  isInboxWrittenDetail,
+  mergeInboxConfig,
+  type InboxWrittenDetail,
+} from "./written-detail.ts";
+export {
+  buildInboxWrittenPreview,
+  inboxListPreview,
+  type InboxPreviewReference,
+  type InboxWrittenPreview,
+} from "./preview.ts";
+export {
   BLOCKED_LABEL,
   blockedDrawingOf,
   boardColumnCount,
@@ -53,11 +67,14 @@ export {
   INBOX_CATEGORY_OF_KIND,
   INBOX_SECTION_ORDER,
   isReportDismissed,
+  isReviewDismissed,
   launchFailureItemId,
   isStallDismissed,
   legacyStallDismissalUpgrade,
   pipelineSessionDisplay,
+  questionOccurrence,
   reportDismissalKey,
+  reviewDismissalId,
   stallDismissalKey,
   stallRuleDismissalKey,
   stallRuleDismissalPrefix,

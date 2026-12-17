@@ -14,7 +14,7 @@ import test from 'node:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { prepareStagedInstall } from '../scripts/install-staged-app.mjs';
-import { migrationRollbackMessage, prepareInPlaceInstall, runMigration, readMigrationJournal } from '../scripts/install-migration.mjs';
+import { migrationRollbackMessage, prepareInPlaceInstall, recoverMigration, runMigration, readMigrationJournal } from '../scripts/install-migration.mjs';
 import { MIGRATION_IN_PROGRESS_NOTICE, migrationStartupGate } from '../scripts/migration-runtime.mjs';
 import { waitForBundleExit, type MacAppOps } from '../scripts/mac-app-lifecycle.mjs';
 import { CHECK_SUPERVISOR_MARKER } from '../src/shared/owned-runtime.mjs';
@@ -162,4 +162,49 @@ test('a no-nonce launch of the in-place target while the helper is alive is told
   release();
   const result = await running;
   assert.equal(result.committed, true, result.error);
+});
+
+// The opt-in background service on the app-name (rename) transaction: same order as in place.
+function withService(f: ReturnType<typeof inPlaceFixture>) {
+  const ports = f.ports as unknown as Record<string, unknown>;
+  const at = (label: string) => f.events.push(label + ':' + (readMigrationJournal(f.stateDirectory)?.service?.state ?? 'none'));
+  Object.assign(ports, {
+    suspendService: async () => { f.events.push('service-stop'); return {jobs: ['com.mission-control.foreman', 'com.mission-control.daemon'], failures: []}; },
+    stopService: async () => { at('service-stop-recorded'); return {ok: true, failures: []}; },
+    resumeService: async () => { at('service-start'); return {ok: true, failures: []}; },
+    waitForBundle: async () => { at('bundle-empty'); },
+  });
+}
+
+test('a rename stops and records the service before the bundle wait and restarts it from the renamed app before launch', async (t) => {
+  const f = inPlaceFixture(t, {rename: true});
+  withService(f);
+  const ports = f.ports as unknown as Record<string, () => Promise<unknown>>;
+  ports.launchTarget = async () => { f.events.push('launch-target'); return {pid: 987654, identity: 'fixture'}; };
+  const result = await runMigration(f.plan, f.ports);
+  assert.equal(result.committed, true, result.error);
+  assert.deepEqual(f.events, ['service-stop', 'bundle-empty:stopped', 'service-start:restarted-from-target', 'launch-target']);
+});
+
+test('a failed rename stops the service before the rollback and starts it from the old-name app before it reopens', async (t) => {
+  const f = inPlaceFixture(t, {rename: true});
+  withService(f);
+  f.ports.waitForReady = async () => { throw new Error('renamed app never confirmed readiness'); };
+  const result = await runMigration(f.plan, f.ports);
+  assert.equal(result.committed, false);
+  assert.deepEqual(f.events, ['service-stop', 'bundle-empty:stopped', 'service-start:restarted-from-target',
+    'service-stop-recorded:restarted-from-target', 'stop-target', 'service-start:restarted-from-source', 'launch-source']);
+});
+
+test('crash recovery of an uncommitted rename stops the recorded jobs and starts them from the old-name app', async (t) => {
+  const f = inPlaceFixture(t, {rename: true});
+  withService(f);
+  (f.ports as {checkpoint?: (stage: string) => void}).checkpoint = (stage) => { if (stage === 'target-launched') throw Object.assign(new Error('crash'), {migrationCrash: true}); };
+  await assert.rejects(runMigration(f.plan, f.ports), /crash/);
+  f.events.length = 0;
+  (f.ports as {checkpoint?: unknown}).checkpoint = undefined;
+  const journal = await recoverMigration(f.stateDirectory, f.ports);
+  assert.equal(journal?.stage, 'restored');
+  assert.deepEqual(f.events.filter((e) => e.startsWith('service-') || e === 'launch-source'),
+    ['service-stop-recorded:restarted-from-target', 'service-start:restarted-from-source', 'launch-source']);
 });

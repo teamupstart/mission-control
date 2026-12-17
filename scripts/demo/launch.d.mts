@@ -67,6 +67,8 @@ export function buildDaemonEnv(
   root: string,
   port: number,
   bins: { claude: string; codex: string; pi: string },
+  /** Applied last; `undefined` removes a variable the demo would set. */
+  overrides?: Record<string, string | undefined>,
 ): Record<string, string>;
 
 export interface DemoDaemon {

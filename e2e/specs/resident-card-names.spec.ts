@@ -75,6 +75,9 @@ test("a resident's card keeps its call sign as the title and adds its profile na
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await enableVoice(daemon);
+  // The flag is on by default; this test starts from an operator's explicit off and turns it on.
+  // An untouched install is covered by flag-graduation-defaults.spec.ts.
+  await setFlag(daemon, false);
   const profile = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: PROFILE, description: "Cuts the weekly release", referenceName: CALL_SIGN },
     persona: { personaId: PERSONA_ID },

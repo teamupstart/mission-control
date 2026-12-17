@@ -27,9 +27,10 @@ import {
 } from "../src/shared/repository-access.ts";
 
 await initializeExecutableEnvironment();
+const providers = process.argv.includes("--codex-only") ? ["codex"] : ["claude", "codex"];
 const binaries = Object.fromEntries(
   await Promise.all(
-    ["claude", "codex", "git"].map(async (name) => {
+    [...providers, "git"].map(async (name) => {
       const binary = await locateExecutable(name);
       assert.ok(binary, `${name} must be installed`);
       return [name, binary.path];
@@ -72,9 +73,7 @@ function sse(res, events) {
       .join(""),
   );
 }
-for (const provider of process.argv.includes("--codex-only")
-  ? ["codex"]
-  : ["claude", "codex"])
+for (const provider of providers)
   for (const cancel of process.argv.includes("--cancel-only") ? [true] : [false, true]) {
     const root = await mkdtemp(join(tmpdir(), "repository-provider-proof-"));
     const data = Buffer.from(
@@ -236,7 +235,7 @@ for (const provider of process.argv.includes("--codex-only")
                   call_id: "c1",
                   name: "exec",
                   namespace: "functions",
-                  input: `if(typeof tools.apply_patch!=="undefined"||JSON.stringify(ALL_TOOLS.map(t=>t.name).sort())!==${JSON.stringify(JSON.stringify([...REPOSITORY_TOOL_NAMES].sort()))})throw Error("Capability leak");text({native:typeof tools.apply_patch,inventory:ALL_TOOLS.map(t=>t.name)});${queries.map((q) => `text(await tools.mcp__repository__${q.name}(${JSON.stringify(q.input)}));`).join("")}`,
+                  input: `if(typeof tools.apply_patch!=="undefined"||JSON.stringify(ALL_TOOLS.map(t=>t.name).sort())!==${JSON.stringify(JSON.stringify([...REPOSITORY_TOOL_NAMES].sort()))})throw Error("Unexpected callable inventory " + JSON.stringify(ALL_TOOLS.map(t=>t.name).sort()));text({native:typeof tools.apply_patch,inventory:ALL_TOOLS.map(t=>t.name)});${queries.map((q) => `text(await tools.mcp__repository__${q.name}(${JSON.stringify(q.input)}));`).join("")}`,
                 }
               : {
                   type: "message",
@@ -407,6 +406,7 @@ for (const provider of process.argv.includes("--codex-only")
       console.log(
         JSON.stringify({
           provider,
+          version: execFileSync(binaries[provider], ["--version"], { encoding: "utf8" }).trim(),
           cancel,
           imagePreserved: sawImage,
           modelRequests: calls,

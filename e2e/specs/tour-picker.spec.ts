@@ -2,15 +2,18 @@ import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { mkdirSync } from "node:fs";
 import type { Page, Route } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
+import { pinSidebarTourLinks } from "../fixtures/tours.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { startDevDashboard } from "../fixtures/dev-dashboard.ts";
 import { availableTourEntries } from "../../src/web/tour/entries.ts";
 import { TOUR_DEFINITIONS } from "../../src/web/tour/definitions.ts";
 
-// The catalog this daemon offers: voice is off here, so voice practice, a page tour that needs
-// voice, is not listed. `voice-practice.spec.ts` covers it with voice on.
+// The catalog this daemon offers. Voice is on by default, so each test first switches it off, as an
+// operator can: voice practice, a page tour that needs voice, is then not listed.
+// `voice-practice.spec.ts` and `voice-default-on.spec.ts` cover the catalog with voice on.
 const OFFERED = availableTourEntries({ voice: false });
 
 const NAME = "Explore Mission Control";
@@ -21,6 +24,7 @@ const checkbox = (page: Page) => picker(page).getByRole("checkbox", { name: PREF
 const hash = (page: Page) => page.evaluate(() => location.hash);
 
 test.use({ startupPicker: true });
+test.beforeEach(async ({ daemon }) => { await setFeatureFlag(daemon.baseURL, "voice", false); });
 
 async function config(daemon: DaemonHandle) {
   const response = await fetch(`${daemon.baseURL}/api/ui/config`);
@@ -146,6 +150,8 @@ test("reload and a second window offer again, but an SSE reconnect does not", as
 });
 
 test("opt-out persists across reload, daemon restart and a second window; both manual entries work", async ({ page, daemon, context }) => {
+  // The sidebar's Browse tours is one of the manual entries: Guided tours in Setup, on by default, is switched off.
+  await pinSidebarTourLinks(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
   await checkbox(page).uncheck();
   await expect(checkbox(page)).toBeEnabled();
@@ -310,6 +316,8 @@ for (const entry of OFFERED) {
 }
 
 test("keyboard selection, focus containment and manual dismissal preserve the invoker", async ({ page, daemon }) => {
+  // The invoker is the sidebar's Browse tours: Guided tours in Setup, on by default, is switched off.
+  await pinSidebarTourLinks(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
   await picker(page).getByRole("button", { name: "Dismiss", exact: true }).click();
   const invoker = page.getByRole("button", { name: "Browse tours", exact: true });

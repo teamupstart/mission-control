@@ -13,6 +13,7 @@ import type {
 // Phase 0 collapsed.
 import { AGENT_IDENTITY } from "./agent.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import { splitAgyModelId } from "./model.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { StandingInstructionsMechanism } from "./standing-instructions.ts";
 
@@ -83,9 +84,6 @@ export interface PermissionModeSpec {
    * what a human may choose, this is what the setting promises on the operator's behalf.
    */
   onDispatch: PermissionMode | null;
-  /** The SDK can enforce sandboxed workspace commands and automatic review on a
-   * resident handoff in this mode. Edit-only approval is insufficient. */
-  residentWorkspaceMode?: PermissionMode;
   /**
    * How to start a session already in `mode`, as launch argv - or null when this harness
    * can only reach a mode by walking its TUI after launch.
@@ -459,6 +457,16 @@ export interface EffortSpec {
    * projection" is a fact about the harness rather than a branch on an agent name.
    */
   driverApplies: "now" | "next-turn" | null;
+  /** The SDK driver owns the live level and accepts an absolute choice even before reporting one. */
+  driverOwnsEffort?: boolean;
+  /**
+   * Split a legacy effort-suffixed model id into its base model id and separate effort when
+   * this harness's older builds stored effort inside the model id.
+   */
+  normalizeModelSelection?: (
+    model: string,
+    effort: ThinkingLevel | null,
+  ) => { model: string; effort: ThinkingLevel | null };
   /** The harness's own session-scoped effort control, or null when it has none. */
   sessionPicker:
     | {
@@ -732,8 +740,13 @@ interface HarnessCapabilitiesBase {
    * A system resident (Copilot) runs only on a harness that declares it, because its read-only
    * boundary covers those tools as well as Mission MCP calls (`residentSystemBoundaryForTask`).
    * Null for a harness whose native tools cannot be withheld at launch.
+   *
+   * `toolSearch` names the built-in that loads MCP tool definitions on demand. Every limited
+   * launch keeps it, because without it the harness sends every connector's full definition on
+   * every request: a resident with the operator's native connectors then overflows its context
+   * window before its first word. It is a search over tool schemas, not a way to act.
    */
-  builtinToolAllowlist: { mechanism: "sdk-tools-option" } | null;
+  builtinToolAllowlist: { mechanism: "sdk-tools-option"; toolSearch: string } | null;
   /**
    * Whether an Agent SDK launch can hold the harness's own built-in tools inside a read-only
    * sandbox with no network, and report the sandbox it applied so the launch can check it. The
@@ -742,6 +755,31 @@ interface HarnessCapabilitiesBase {
    * (Phase 5): its primary runs where `builtinToolAllowlist` removes the tools instead.
    */
   systemResidentSandbox: { mechanism: "app-server-read-only" } | null;
+  /**
+   * How a resident's start preflight measures its first request against the model's context
+   * window (`docs/residents.md#when-a-launch-would-not-fit`).
+   *
+   * - `harness`: the harness reports its own request before any turn (`sdk-context-usage`: Claude
+   *   Code's `getContextUsage`), per MCP server, so the preflight can name what is large. When it
+   *   cannot (an older CLI, a transport without the control, a failed read), the preflight falls
+   *   back to the same estimate an `estimate` harness uses, from this entry's numbers.
+   * - `estimate`: nothing is reported before a turn, so Mission Control estimates the request:
+   *   `baseTokens` for the harness's own system prompt and built-in tool definitions, measured
+   *   from its first turns; the standing instructions at three bytes a token; and
+   *   `perServerTokens` for each MCP server the launch names, the entry a harness that sends no
+   *   tool definitions up front still lists. Neither estimating harness sends per-tool MCP
+   *   definitions before a tool is used: Codex lists each server's name, and agy reaches every MCP
+   *   tool through its one `call_mcp_tool` tool.
+   *
+   * `alwaysLoad`: whether the harness's MCP configuration has an `alwaysLoad` setting that sends a
+   * server's tools on every request, so the fix a message gives may say to turn it off.
+   *
+   * Null for a harness that runs no resident.
+   */
+  contextReport:
+    | { source: "harness"; mechanism: "sdk-context-usage"; baseTokens: number; perServerTokens: number; alwaysLoad: boolean }
+    | { source: "estimate"; baseTokens: number; perServerTokens: number; alwaysLoad: boolean }
+    | null;
   /** Matches this entry's key in `HARNESS_CAPABILITIES`. */
   id: AgentType;
   /** Preview flag gating visibility and new dispatches for this harness, or null when generally available. */
@@ -809,7 +847,7 @@ interface HarnessCapabilitiesBase {
   artifactPublishing: ArtifactPublishingSpec;
 }
 
-const CODEX_EFFORT_LEVELS = THINKING_LEVELS.filter((level) => level !== "max");
+const EFFORT_LEVELS_THROUGH_XHIGH = THINKING_LEVELS.filter((level) => level !== "max");
 
 /**
  * Claude Code's skills capability, named so `claudeSkillsDir` can reach it without a
@@ -867,7 +905,6 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       pickable: ["default", "acceptEdits", "plan", "bypassPermissions", "auto"],
       liveControl: { kind: "cycle" },
       onDispatch: "auto",
-      residentWorkspaceMode: "auto",
       // `--permission-mode <mode>` starts Claude in that mode (verified against 2.1.219;
       // choices: acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). One token
       // differs from our `PermissionMode`: the default mode is `default` on Claude's hooks
@@ -919,8 +956,13 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     clearContext: { command: "/clear" },
     residentCompaction: { betweenIterations: true, nativeBackstop: false },
     // The Agent SDK `tools` option (`--tools`): a list names every built-in the session keeps.
-    builtinToolAllowlist: { mechanism: "sdk-tools-option" },
+    // An empty list also removes ToolSearch, which turns Claude Code's tool search off.
+    builtinToolAllowlist: { mechanism: "sdk-tools-option", toolSearch: "ToolSearch" },
     systemResidentSandbox: null,
+    // Its fallback base: Claude Code 2.1.346's own breakdown of a resident's preset system prompt
+    // with every built-in tool and its bundled skills, about 13,000 tokens (3,200 with tool search
+    // alone, as Copilot launches).
+    contextReport: { source: "harness", mechanism: "sdk-context-usage", baseTokens: 13_000, perServerTokens: 100, alwaysLoad: true },
     mcp: { cli: "claude", scope: "user", envFlag: "-e", serverName: "mission-control", migration: { kind: "jsonc", homeFile: ".claude.json", key: "mcpServers" } },
     missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: {
@@ -1069,7 +1111,6 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       // reviewer. That is the autonomous posture this setting promises; a request the
       // reviewer declines to approve still reaches the card.
       onDispatch: "approveForMe",
-      residentWorkspaceMode: "approveForMe",
       launchArgs: null,
     },
     // A skills directory of its own (`~/.agents/skills`), and no reload command: Codex
@@ -1139,6 +1180,10 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // A system resident's thread starts `read-only` with approvals `never`, and the launch refuses
     // a thread that reports any sandbox but `{ type: "readOnly", networkAccess: false }`.
     systemResidentSandbox: { mechanism: "app-server-read-only" },
+    // Codex sends each MCP server's name up front and loads a tool's definition when it is used.
+    // Its base: the first-turn input of 15 local Codex rollouts, fitted against the size of their
+    // messages, comes to about 8,000 tokens before any message.
+    contextReport: { source: "estimate", baseTokens: 8_000, perServerTokens: 100, alwaysLoad: false },
     // `codex mcp add <name> --env K=V -- <cmd>`: a different CLI and a different config
     // file from Claude's, which is what `cli` and `envFlag` carry. `scope: null` is the
     // real difference - Codex writes one registration and has no `-s user|project` to
@@ -1146,7 +1191,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     mcp: { cli: "codex", scope: null, envFlag: "--env", serverName: "mission-control", migration: { kind: "cli-json", homeFile: ".codex/config.toml", homeVariable: "CODEX_HOME" } },
     missionTools: { mechanism: "mcp-client", scope: "launch" },
     effort: {
-      levels: CODEX_EFFORT_LEVELS,
+      levels: EFFORT_LEVELS_THROUGH_XHIGH,
       levelsFor: (modelId) => {
         const id = modelId?.toLowerCase() ?? "";
         return id.startsWith("gpt-6.2-astra") ||
@@ -1157,7 +1202,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
           id.startsWith("gpt-5.6-sol") ||
           id.startsWith("gpt-5.6-terra")
           ? THINKING_LEVELS
-          : CODEX_EFFORT_LEVELS;
+          : EFFORT_LEVELS_THROUGH_XHIGH;
       },
       // `-c` parses its value as TOML, falling back to a raw string. The level is a
       // closed enum, so every value rendered here is valid for that parser.
@@ -1307,6 +1352,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     residentCompaction: null,
     builtinToolAllowlist: null,
     systemResidentSandbox: null,
+    contextReport: null,
     // Null: pi has no MCP client at all - it extends via in-process TS extensions, not MCP - so
     // the installer says so rather than shelling out to a registration CLI that does not exist.
     mcp: null,
@@ -1381,6 +1427,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     residentCompaction: { betweenIterations: true, nativeBackstop: false },
     builtinToolAllowlist: null,
     systemResidentSandbox: null,
+    // agy reaches MCP tools through its own `call_mcp_tool` (spike answer 19). Its base: the first
+    // turn of the recorded agy 1.5.28 probe, a one-line prompt, used about 17,500 input tokens.
+    contextReport: { source: "estimate", baseTokens: 17_500, perServerTokens: 100, alwaysLoad: false },
     // SDK only (D5, D12): `geminiSdk` (`HARNESSES.gemini.sdk`), the Agent Client Protocol over
     // stdio. A saved `terminal` runtime choice is read as `sdk` (`resolveSessionRuntime`).
     runtimes: ["sdk"],
@@ -1400,7 +1449,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       // An embedded session changes mode live through ACP's `session/set_mode`, which the
       // picker reaches through the driver, not this field.
       liveControl: null,
-      onDispatch: "acceptEdits",
+      onDispatch: "auto",
       // No terminal launch: the driver renders the mode itself.
       launchArgs: null,
     },
@@ -1451,7 +1500,28 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // Per session: ACP `session/new` and `session/resume` take `mcpServers`, so the driver
     // registers Mission's server for that one session, beside a Resident's pinned servers.
     missionTools: { mechanism: "mcp-client", scope: "launch" },
-    effort: null,
+    // agy acp has no --effort flag. Select the model first, then set thought_level over ACP.
+    effort: {
+      levels: EFFORT_LEVELS_THROUGH_XHIGH,
+      levelsFor: (model) => {
+        if (model && /^gemini-pro-orchestrator(?:-|$)/.test(model)) return [];
+        return /^gemini-4-(?:neon|hydrogen)(?:-|$)/.test(model ?? "")
+          ? EFFORT_LEVELS_THROUGH_XHIGH : ["low", "medium", "high"];
+      },
+      launchArgs: () => [],
+      driverApplies: "now",
+      driverOwnsEffort: true,
+      normalizeModelSelection: (model, effort) => {
+        const { baseId, effort: suffixEffort } = splitAgyModelId(model);
+        if (!suffixEffort) return { model, effort };
+        const offered = HARNESS_CAPABILITIES.gemini.effort?.levelsFor(baseId) ?? [];
+        return {
+          model: baseId,
+          effort: effort ?? (offered.includes(suffixEffort) ? suffixEffort : null),
+        };
+      },
+      sessionPicker: null,
+    },
     advisor: null,
     // ACP `session/new` `additionalDirectories`, advertised by agy 1.5.28's session capabilities.
     multiRepoDispatch: { kind: "session-field", field: "additionalDirectories", sdk: true },
@@ -1531,6 +1601,26 @@ export function launchEffortLevels(
   return HARNESS_CAPABILITIES[agent].effort?.levelsFor(modelId) ?? [];
 }
 
+/** A driver with model-specific effort controls can only confirm a level offered by that model. */
+export function effortPickerLevels(agent: AgentType, model: string | null): readonly ThinkingLevel[] {
+  const effort = HARNESS_CAPABILITIES[agent].effort;
+  return effort?.driverOwnsEffort ? effort.levelsFor(model) : effort?.levels ?? [];
+}
+
+/**
+ * Normalize a harness's stored or requested `(model, effort)` pair so legacy effort-suffixed
+ * Gemini (Antigravity) model ids become a base model plus a separate effort.
+ */
+export function normalizeHarnessModelSelection(
+  agent: AgentType,
+  model: string | null,
+  effort: ThinkingLevel | null,
+): { model: string | null; effort: ThinkingLevel | null } {
+  if (!model) return { model: null, effort };
+  const normalize = HARNESS_CAPABILITIES[agent].effort?.normalizeModelSelection;
+  return normalize ? normalize(model, effort) : { model, effort };
+}
+
 /**
  * The effort levels EVERY harness offers at launch, for a caller that does not yet know
  * which one it will get.
@@ -1577,6 +1667,7 @@ export function sessionEffortLevels(
 ): readonly ThinkingLevel[] {
   const effort = HARNESS_CAPABILITIES[agent].effort;
   const picker = effort?.sessionPicker;
+  if (effort?.driverOwnsEffort) return effort.levelsFor(modelId);
   if (!effort || !picker || !current) return [];
   const levels = effort.levelsFor(modelId);
   const currentIndex = levels.indexOf(current);

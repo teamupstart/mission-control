@@ -18,7 +18,10 @@ const { streamRegistryEvents } = await import("../src/server/sse.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { buildReport, renderReportMarkdown } = await import("../src/server/report.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 // What an agent writes reaches the browser with every task id shown as the task's title -
 // one the registry holds live, and one finished long enough ago to live only in the durable

@@ -9,6 +9,7 @@ import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { nativeListener } from "../fixtures/voice-native-listener.ts";
 import { prefixPlaylist } from "../fixtures/voice-prefix-fixtures.ts";
 import { RESEND_DEV_CASES, RESEND_HOLDOUT_CASES, scoreResend, type ResendCase, type ResendOutcome } from "../../test/fixtures/voice-resend-corpus.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // Resending a lost voice message (docs/voice.md#resending-a-lost-message): "send that to Luna" sends
 // the words of the last undelivered voice message to Luna, after a card that always counts down.
@@ -19,6 +20,10 @@ async function evidence(target: Page | Locator, name: string) {
   mkdirSync(dir, { recursive: true });
   await target.screenshot({ path: join(dir, name + ".png") });
 }
+
+// These tests compare the delivered words exactly. Spoken inbox announcements is on by default and
+// adds its spoken-reply request line to a spoken message, so every test here switches it off.
+test.beforeEach(async ({ daemon }) => { await setFeatureFlag(daemon.baseURL, "voice-spoken-replies", false); });
 
 test("send that to Luna resends a message a stopped resident never received, once, and Recently heard links the two",
   async ({ dashboard: page, daemon }) => {

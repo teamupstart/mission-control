@@ -14,7 +14,11 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { blockersFor, readyBacklog } = await import("../src/shared/backlog.ts");
 const { CompleteTaskSchema } = await import("../src/shared/protocol.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /**
  * The operator's escape hatch out of a permanently blocked dependency graph.

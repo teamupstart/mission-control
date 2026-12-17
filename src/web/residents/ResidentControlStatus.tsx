@@ -16,20 +16,23 @@ export function residentControlBadge(granted: boolean): string {
  * shares its line with the run controls and Open. The status keeps its full sentence as its
  * accessible name, so a screen reader hears the same words the band prints.
  */
-export function ResidentControlStatus({ session, name, badge = false }: {
+export function ResidentControlStatus({ session, name, badge = false, readOnly = false }: {
   session: Session;
   name: string;
   badge?: boolean;
+  readOnly?: boolean;
 }): React.JSX.Element {
   if (session.sessionInspectionOnly) return <span className="resident-control-state" role="status">Read-only inspection</span>;
   const granted = session.sessionControlEnabled === true;
-  const status = granted ? "control granted" : "control not granted";
+  const status = granted ? "control granted" : readOnly ? "inspection not granted" : "control not granted";
   return (
     <span className={`resident-control${granted ? " is-granted" : ""}${badge ? " is-badge" : ""}`}>
       <Tooltip
         label={granted
           ? `${name} can read and steer your other live sessions. Turn it off from the session control menu.`
-          : "Only a Launch click in the Mission Control desktop app gives a resident session control. The session control menu grants it for this conversation only."}
+          : readOnly
+            ? "Use the desktop session control menu to allow read-only inspection for this conversation."
+            : "Only a Launch click in the Mission Control desktop app gives a resident session control. The session control menu grants it for this conversation only."}
         focusable
       >
         <span className="resident-control-state" role="status" aria-label={badge ? status : undefined}>
@@ -42,7 +45,7 @@ export function ResidentControlStatus({ session, name, badge = false }: {
           </> : status}
         </span>
       </Tooltip>
-      {!granted && <SessionControlToggle session={session} />}
+      {!granted && <SessionControlToggle session={session} readOnly={readOnly} />}
     </span>
   );
 }

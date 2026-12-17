@@ -61,13 +61,16 @@ function seedPrePhaseDb(): void {
 
 seedPrePhaseDb();
 
-const { openDb, getTask: getDurableTask, getInspectorPr, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
+const { closeDb, openDb, getTask: getDurableTask, getInspectorPr, recordInspectorPrLineage, updateInspectorPr } = await import("../src/server/db.ts");
 const { declaredBlockers } = await import("../src/shared/backlog.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { logicalConfigValue, settingPayloadForEntry, mergeSettingPayload } = await import("../src/server/settings-backups/config-registry.ts");
 const { setShippingConfig, getShippingConfig } = await import("../src/server/shipping/config.ts");
 const { renderSessionAction, renderPrHandoff } = await import("../src/server/workflows/feedback.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 openDb();
 
 test("a pre-phase task reads as unstacked, and its stored edge as inherit-and-unstamped", () => {
@@ -121,7 +124,7 @@ test("a PR packet carries the stacked base only when one is given", () => {
   const base = {
     origin: { kind: "run" as const, workflowName: "W", workflowVersion: 1, runId: "r1", repoRoot: null },
     actionName: "Pull request", promptMarkdown: "Open it.", skillCommand: null, workflowEvidence: false,
-    pullRequestPolicy: true,
+    completionKind: "pull_request" as const,
   };
   const plain = renderSessionAction(base);
   const nulled = renderSessionAction({ ...base, stackInstruction: null });

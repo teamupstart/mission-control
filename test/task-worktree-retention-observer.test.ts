@@ -19,7 +19,11 @@ const {
   RETENTION_NUDGE_DELAY_MS,
 } = await import("../src/server/task-worktree-retention.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;

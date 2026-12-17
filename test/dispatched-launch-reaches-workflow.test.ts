@@ -39,9 +39,12 @@ const home = tempDir("mission-dispatched-launch-workflow-");
 process.env.MISSION_HOME = home;
 process.env.MISSION_GOAL_POLL_MS = "10";
 process.env.MISSION_GOAL_REFRESH_MS = "0";
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
-const { openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
+const { closeDb, openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -710,7 +713,7 @@ test("Foreman rejects a decision change after the final read at the completion t
     assert.equal(reads.length, 2, "the worker already checked the decision history again after verifying");
     // Settle the operator's review at the last boundary before the daemon takes the write lock.
     insertReview({
-      id: reviewId, sessionId: d.sessionId, kind: "input", title: question, body: "", workflowDecisionEligible: true,
+      id: reviewId, sessionId: d.sessionId, taskId: "task-decision-claim-race", kind: "input", title: question, body: "", workflowDecisionEligible: true,
       status: "pending", response: null, createdAt: now + 1, resolvedAt: null,
     });
     updateReviewStatus(reviewId, "answered", answer, now + 2, null, "human", null, true);

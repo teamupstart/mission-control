@@ -25,6 +25,7 @@ import {
   type StallEvent,
 } from "../src/server/loop-watchdog-policy.ts";
 import {
+  CLOCK_OFFSET_ROUNDS,
   MainThreadSampler,
   measureProfileClockOffsetUs,
   pruneLoopStallReports,
@@ -962,6 +963,33 @@ test("the clock offset is measured on this machine, agrees with a profile starte
   assert.equal(measureProfileClockOffsetUs("clock_offset"), null);
 });
 
+/** `process.hrtime` in us, with `shift(call)` added to its `call`th read (counted from 1). */
+function shiftedHrUs(shift: (call: number) => number): () => number {
+  let call = 0;
+  return () => {
+    call += 1;
+    return Number(process.hrtime.bigint() / 1000n) + shift(call);
+  };
+}
+
+test("a round whose thread was preempted inside both calls does not cost the clock offset: a later round settles it", () => {
+  // The two after-reads of the first round come back 60 ms late, as when the thread lost the CPU
+  // inside each call. Either reading alone then spans 60 ms, past what the offset may be uncertain over.
+  const preemptedFirstRound = (call: number) => (call === 2 || call === 4 ? 60_000 : 0);
+  assert.equal(measureProfileClockOffsetUs(null, shiftedHrUs(preemptedFirstRound), 1), null, "one round is not enough");
+  const offset = measureProfileClockOffsetUs(null, shiftedHrUs(preemptedFirstRound));
+  const honest = measureProfileClockOffsetUs();
+  assert.ok(offset !== null && honest !== null, `measured ${offset} and ${honest}`);
+  assert.ok(Math.abs(offset - honest) <= CLOCK_OFFSET_MAX_BRACKET_US, `${offset} against ${honest}`);
+});
+
+test("rounds that contradict each other, as when the machine slept between them, still measure no offset", () => {
+  // From the second round on, hrtime is 1135 s further ahead of the profile clock than in the first.
+  const sleptAfterFirstRound = (call: number) => (call === 2 || call === 4 ? 60_000 : call > 4 ? 1_135_000_000 : 0);
+  assert.equal(measureProfileClockOffsetUs(null, shiftedHrUs(sleptAfterFirstRound)), null);
+  assert.ok(CLOCK_OFFSET_ROUNDS > 1);
+});
+
 test("a clock offset that cannot be measured leaves the profile unbounded, says why, and a profile alone does not capture", async () => {
   const reportDir = join(tempDir("mission-loop-watchdog-clock-offset-fault-"), "loop-stalls");
   const stalls: LoopStallRecord[] = [];
@@ -1008,6 +1036,34 @@ function workAfterTheStallRecoveredOnASleptMac(ms: number): number {
   return spins;
 }
 
+/** The report in `dir` holds a snapshot: the profile started, and the snapshot landed, inside the stall. */
+function snapshotWritten(dir: string): boolean {
+  const name = existsSync(dir) ? readdirSync(dir).find((n) => n.endsWith(".json")) : undefined;
+  if (!name) return false;
+  try {
+    return (JSON.parse(readFileSync(join(dir, name), "utf8")) as LoopStallReport).snapshot !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Blocks the main thread until the watchdog has profiled the stall, rather than for a fixed time:
+ * on a loaded runner `Profiler.start` can land more than a second after detection, past the end of
+ * a fixed block, and the profile would then hold no sample of the stall. Checks every 10ms, so the
+ * samples land in this spin rather than in the check, and gives up after `maxMs`.
+ */
+function blockUntilTheStallIsProfiled(reportDir: string, maxMs = 20_000): boolean {
+  const deadline = Date.now() + maxMs;
+  let nextCheck = 0;
+  while (Date.now() < deadline) {
+    if (Date.now() < nextCheck) continue;
+    if (snapshotWritten(reportDir)) return true;
+    nextCheck = Date.now() + 10;
+  }
+  return false;
+}
+
 /** `process.hrtime` ahead of V8's profile clock by the 1135 s of sleep seen on the reporting Mac. */
 const SLEPT_MAC_HRTIME_AHEAD_US = 1_135_000_000;
 
@@ -1023,12 +1079,16 @@ for (const [label, hrtimeAheadUs, recoveredWork] of [
     const watchdog = startLoopWatchdog({
       thresholdMs: 1_000, reportDir, onStall: (r) => stalls.push(r), log: () => {}, workerLogsToStdout: false,
       hrtimeAheadUsForTest: hrtimeAheadUs,
+      // The stop lands well after the stall, so the profile is certain to hold the recovered work.
+      // Left to the worker's first poll after the stall, it could land before the sampler took one
+      // sample of that work, and the case below would then hold no work to leave out.
+      inspectorFaultForTest: "profile_stop_late",
     });
     try {
       await settle(600);
-      blockTheMainThreadSynchronously(1_500);
+      assert.equal(blockUntilTheStallIsProfiled(reportDir), true, "the snapshot landed inside the stall");
       // Scheduled as the block ends, so it is due after the overdue heartbeat and runs right after
-      // it: recovered work, which spins long enough for the profile's stop to land inside it. (A
+      // it: recovered work, which spins long enough for the late stop to land inside it. (A
       // timer that fell due before the heartbeat would run inside the busy period, and count as the
       // stall's: the watchdog's stall ends at the first heartbeat.)
       setTimeout(() => recoveredWork(1_000), 0);

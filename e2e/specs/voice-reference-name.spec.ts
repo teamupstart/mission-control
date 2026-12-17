@@ -9,7 +9,8 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { beListener, enableVoice, say } from "../fixtures/voice.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { heardCellName, openNamesAndRoutingSection, openVoiceTab } from "../fixtures/voice-settings.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 // The roster includes stopped residents, so these fixtures only need profiles.
 
@@ -88,6 +89,8 @@ test("a voice practice call sign is refused as a reference name, with the reason
 test("a reference name set on a resident's profile is checked as it is typed, survives a restart, and the roster says it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });
+  // Voice addressing is on by default. This test starts from an operator who switched it off.
+  await setFeatureFlag(daemon.baseURL, "voice", false);
   const captain = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: { loop: { enabled: true },
     identity: { name: "Release Captain", description: "Cuts the weekly release" },
     persona: { personaId: PERSONA_ID },
@@ -144,7 +147,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
 
   await daemon.shutdown();
   await daemon.restart();
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const row = roster.getByRole("row").filter({ has: page.getByRole("cell", { name: '"Marlowe"', exact: true }) });
   await expect(row.getByRole("cell")).toHaveText(["Release Captain", "Resident", '"Marlowe"', "Not running", "Distinct"]);
@@ -168,7 +171,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
     const profile = profiles.find((candidate) => candidate.id === captain.id);
     return profile ? [profile.revision, profile.settings.identity.referenceName ?? ""] : null;
   }, { message: "a new revision with no reference name" }).toEqual([3, ""]);
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   await expect(roster.getByRole("row").filter({ has: page.getByRole("cell", { name: "Release Captain", exact: true }) }).getByRole("cell"))
     .toHaveText(["Release Captain", "Resident", "Release Captain", "Not running", "Distinct"]);
 });
@@ -204,7 +207,7 @@ test("a warned reference name is saved as typed, and the roster lists it with it
   const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
   expect(profiles.find((profile) => profile.id === captain.id)?.settings.identity.referenceName).toBe("Stevie");
 
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   await expect(roster.getByRole("row").filter({ has: page.getByRole("cell", { name: '"Stevie"', exact: true }) }).getByRole("cell"))
     .toHaveText(["Release Captain", "Resident", '"Stevie"', "Not running", /Sounds like Steve$/]);
@@ -299,12 +302,12 @@ test("Recently Heard quotes only the reference name after exact resident matches
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const history = page.getByRole("region", { name: "Recently heard" });
   for (const { identity, utterance, label } of residents) {
-    await openVoiceTab(page, "Names & routing");
+    await openNamesAndRoutingSection(page, "Addressable names");
     const resident = roster.getByRole("row").filter({ hasText: identity.name });
     await expect(resident.getByRole("cell", { name: "Running", exact: true })).toBeVisible();
     expect(await (await say(daemon, utterance)).json()).toEqual({ accepted: true });
     await openVoiceTab(page, "Recently heard");
-    const row = history.getByRole("row").filter({ has: page.getByRole("cell", { name: utterance, exact: true }) });
+    const row = history.getByRole("row").filter({ has: page.getByRole("cell", { name: heardCellName(utterance) }) });
     await expect(row.getByRole("cell", { name: `${label}, exactly`, exact: true })).toBeVisible();
     await expect(row.getByRole("cell", { name: `Routed to ${label}`, exact: true })).toBeVisible();
   }

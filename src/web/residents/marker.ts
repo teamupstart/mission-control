@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import {
   residentMarker,
+  residentSessionMenuScope,
   type ResidentMarker,
   type ResidentLoopStatus,
   type ResidentMarkerColorId,
@@ -49,8 +50,10 @@ export interface ResidentSessionMark extends ResidentChipMark {
   changedTo: number | null;
   /** The pinned revision's Control other sessions: whether this run asks for session control. */
   controlOtherSessions: boolean;
+  readOnlyMenu?: boolean;
   /** What its fallback chip says, when the run is on its fallback. Absent or null on its primary. */
   fallback?: ResidentRunSummary["fallback"];
+  fallbackProblem?: string;
 }
 
 /**
@@ -199,7 +202,9 @@ export function residentSessionMark(
     revision: run.profileRevision,
     changedTo: profile && profile.revision > run.profileRevision ? profile.revision : null,
     controlOtherSessions: run.settings.authority.controlOtherSessions,
+    ...(residentSessionMenuScope(run.settings.authority) === "read" ? { readOnlyMenu: true } : {}),
     fallback: run.fallback,
+    ...(run.fallbackProblem && { fallbackProblem: run.fallbackProblem }),
   };
 }
 

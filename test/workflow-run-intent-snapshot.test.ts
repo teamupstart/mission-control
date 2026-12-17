@@ -38,7 +38,10 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-workflow-run-intent-");
 process.env.MISSION_HOME = home;
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
@@ -56,7 +59,7 @@ const { freezeWorkflowRunIntent, workflowRunIntentFingerprint } =
 const { WorkflowContextSnapshotSchema, WorkflowOperatorAnswersSchema, WorkflowRunIntentSnapshotSchema } =
   await import("../src/shared/protocol.ts");
 const { getWorkflowPolicy, setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
-const { insertReview, loadReview, openDb, updateReviewStatus } = await import("../src/server/db.ts");
+const { closeDb, insertReview, loadReview, openDb, updateReviewStatus } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -112,6 +115,11 @@ function bindingFor(registry: InstanceType<typeof Registry>, id: string): {
     } as WorkflowBinding,
   };
 }
+
+const { editIntent } = await import("../src/server/intent/edit.ts");
+const { readSessionIntent } = await import("../src/server/intent/read.ts");
+const { inSessionGoalTransaction, loadSessionIntentChanges } = await import("../src/server/db.ts");
+const { INTENT_ADOPT_ERRORS } = await import("../src/shared/intent.ts");
 
 test("a run reviews the ask it froze, and no later prompt can reach it", async () => {
   const transcriptPath = join(home, "frozen-intent.jsonl");
@@ -2752,10 +2760,6 @@ test("steering is bounded by count, UTF-8 bytes and the snapshot's remaining ser
 // Editable intent, phase 3 (docs/plans/editable-intent/phase-3-run-adoption.md): a run in progress
 // reviews the intent the operator approved. A clicked change is applied to the run with the Goal
 // and its log row; any other change leaves the run behind until the operator applies it.
-const { editIntent } = await import("../src/server/intent/edit.ts");
-const { readSessionIntent } = await import("../src/server/intent/read.ts");
-const { inSessionGoalTransaction, loadSessionIntentChanges } = await import("../src/server/db.ts");
-const { INTENT_ADOPT_ERRORS } = await import("../src/shared/intent.ts");
 
 const ASK_V1 = "Make the diff link settle once the diff loads";
 const ASK_V2 = "Make the diff link settle and keep the keyboard shortcut working";
@@ -3146,3 +3150,64 @@ test("a round is judged against the intent it began with, and an adoption applie
   const round3 = await h.repair(3);
   assert.equal(round3.primaryGoal.rawPrompt, ASK_V3);
 });
+
+for (const { label, note, edited, eligible, leaveBlocked = false } of [
+  { label: "alone does not invalidate its own submission", note: "", edited: false, eligible: false },
+  { label: "with operator context requires a fresh review", note: "Also review the new requirement", edited: false, eligible: true },
+  { label: "with an edited question and no extra text requires a fresh review", note: "", edited: true, eligible: true },
+  { label: "form keeps an exact Leave blocked answer decision-eligible", note: "", edited: false, eligible: true, leaveBlocked: true },
+]) {
+  test(`verified recovery retry ${label}`, async t => {
+    const { recoveryChoicesFor } = await import("../src/shared/workflow-recovery-moves.ts");
+    const { formatResponse, decisionLead } = await import("../src/shared/review-item.ts");
+    let calls = 0;
+    const h = await repairHarness(t, "operational-retry-" + (leaveBlocked ? "leave" : edited ? "edited" : note.length), async raw => fallbackWorkflowContext(raw, null),
+      undefined, { check: "upstream", engine: {
+        workflowPolicy: () => ({ ...getWorkflowPolicy(), checksEnabled: true }),
+        workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), defaultCommand: ["node", "--version"], onUnavailable: "block", maxRuns: 2 }),
+        checkDeps: () => ({ execute: async () => ++calls === 1 ? { kind: "unavailable", note: "fixture unavailable" }
+          : { kind: "exited", exitCode: 0, output: "verified", truncatedBytes: 0 } }),
+      } });
+    const reviews = new ReviewManager(h.registry);
+    const app = buildApp({ registry: h.registry, reviews, tasks: new TaskManager(h.registry),
+      queues: new QueueManager(h.registry), workflows: h.manager, authorizeWorkflowDecision: async () => true });
+    const initial = await h.manager.submit(h.binding.id, { requestId: "initial" }, Date.now() - 1000);
+    assert.ok(initial.ok);
+    const { run, submission } = initial.value;
+    await waitFor(() => h.store.getRun(run.id)?.status === "blocked", "expected a recoverable check failure");
+    const found = h.manager.run(run.id);
+    assert.equal(found.kind, "found");
+    const offer = recoveryChoicesFor(found.detail);
+    assert.ok(offer?.ask);
+    const retry = offer.choices[0]!;
+    assert.equal(retry.mode, "session");
+    assert.equal(retry.kind, "retry");
+    const form = requestInputReview(offer.ask);
+    if (edited) form.decisions![0]!.question = "Retry and include the new requirement in this review?";
+    const review = reviews.create(h.binding.sessionId!, "input", form.title, form.body, form.decisions!,
+      { workflowDecisionEligible: true, snoozable: true });
+    const decision = form.decisions![0]!;
+    const option = decision.options.find(item => item.label === (leaveBlocked ? "Leave blocked" : retry.label));
+    assert.ok(option);
+    const selections = [{ decisionId: decision.id, selected: [option.id], other: note || null }];
+    const response = formatResponse(form.decisions!, selections, decisionLead("input"));
+    const resolved = await app.request(`/api/reviews/${review.id}/resolve`, {
+      method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      body: JSON.stringify({ action: "answer", by: "human", selections, response,
+        workflowDecisionRequestId: "f2345678-1234-4234-8234-123456789abc" }),
+    });
+    assert.equal(resolved.status, 200);
+    assert.equal(loadReview(review.id)?.workflowDecisionVerified, true);
+    assert.equal(loadReview(review.id)?.workflowDecisionEligible, eligible);
+    if (leaveBlocked) {
+      assert.equal(loadReview(review.id)?.response, response);
+      assert.equal(h.store.getRun(run.id)?.status, "blocked");
+      assert.equal(calls, 1);
+      return;
+    }
+    assert.ok(h.manager.retry(run.id, { requestId: retry.request.parameters.requestId }).ok);
+    await waitFor(() => h.store.getRun(run.id)?.status === "waiting_for_session", "retry did not settle");
+    assert.equal(h.store.getRun(run.id)?.currentPhase, eligible ? WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE : "persona_feedback");
+    assert.deepEqual(h.store.getSubmission(submission.id)?.context, submission.context);
+  });
+}

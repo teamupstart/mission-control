@@ -44,6 +44,7 @@ process.env.MISSION_HOME = home;
 
 const db = await import("../src/server/db.ts");
 const store = await import("../src/server/schedules/store.ts");
+const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
@@ -56,7 +57,10 @@ const {
   MISSION_SESSION_CLOSURE_ESCALATE_MS,
   MISSION_SESSION_CLOSURE_STOP_TIMEOUT_MS,
 } = await import("./helpers/task-manager-fixture.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  db.closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 db.openDb();
 
@@ -289,7 +293,9 @@ for (const state of ["open", "merged", "closed"] as const) {
   });
 }
 
-test("a non-chat recurring mission with a tracked PR completes and closes its session", async () => {
+test("a non-chat recurring mission with a tracked PR completes and closes its session", async (t) => {
+  // Exercise the task closure ledger. Enrolled sessions use managed shutdown instead.
+  overrideFeatureFlag(t, "managed-session-completion", false);
   const mission = terminalMission();
   const { registry, tasks, taskId, sessionId, kill } = mission;
   const url = observeMissionPr(mission, "open");
@@ -1490,6 +1496,7 @@ test("retirement survives continuous discovery and restart while failed cleanup 
 });
 
 test("retired mission prompt refusal uses pane, registered id, native id, and unique cwd identity", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: T0 });
   const f = terminalMission({}, killRecorder({ ok: false, error: "stop refused" }));
   const pane = "%1077";
@@ -1526,6 +1533,7 @@ test("retired mission prompt refusal uses pane, registered id, native id, and un
 });
 
 test("retired mission prompt refusal preserves live pane precedence and cross-agent rejection", async (t) => {
+  overrideFeatureFlag(t, "managed-session-completion", false);
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: T0 });
   const f = terminalMission({}, killRecorder({ ok: false, error: "stop refused" }));
   const pane = "%1078";

@@ -1,4 +1,4 @@
-import { COPILOT_GREETING, COPILOT_PRIVACY_NOTE, COPILOT_STARTERS } from "../../src/shared/copilot-console.ts";
+import { COPILOT_GREETING, COPILOT_STARTERS } from "../../src/shared/copilot-console.ts";
 import { copilotRegion, evidence, startCopilot, waitForCopilotIdle } from "../fixtures/copilot.ts";
 import { expect, test } from "../fixtures/test.ts";
 
@@ -37,7 +37,11 @@ test("the first run greets, and a starter chip sends a question the fake SDK ans
   await page.getByRole("button", { name: "Open Copilot", exact: true }).click();
   const console = copilotRegion(page);
   await expect(console.getByText(COPILOT_GREETING, { exact: true })).toBeVisible();
-  await expect(console.getByText(COPILOT_PRIVACY_NOTE, { exact: true })).toBeVisible();
+  // Read from the shipped profile: Daily wake on, a $10 spend cap.
+  await expect(console.getByText(
+    "Copilot reads Mission Control's own records, never the content of your sessions. It starts with Mission Control and checks in once a day, within a $10 cap per rolling 24 hours.",
+    { exact: true },
+  )).toBeVisible();
   const starters = console.getByRole("group", { name: "Starter questions" }).getByRole("button");
   await expect(starters).toHaveText([...COPILOT_STARTERS]);
   await expect(console.getByRole("textbox", { name: "Message Copilot" })).toBeFocused();

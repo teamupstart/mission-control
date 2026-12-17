@@ -7,14 +7,19 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-workflow-store-");
 process.env.HARNESS_HOME = join(home, "state");
 
-const { openDb } = await import("../src/server/db.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { WorkflowStore, clearWorkflowTables } = await import("../src/server/workflows/store.ts");
 const { registerWorkflowMutationObserver } = await import("../src/server/workflows/mutations.ts");
+const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { normalizePersonaName, normalizeWorkflowName } = await import("../src/shared/workflow.ts");
 
 const db = openDb();
 const store = new WorkflowStore(db);
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 beforeEach(() => clearWorkflowTables(db));
 
 const draft = {
@@ -205,6 +210,30 @@ test("Publish snapshots exact Persona bytes, is idempotent per draft, and never 
     assert.equal(old.persona.guidanceMarkdown, exact);
     assert.equal(latest.persona.guidanceMarkdown, "# Changed");
     assert.equal(latest.persona.sourceRevision, 2);
+  }
+});
+
+test("a new binding to an older authored version captures the default judge policy with the preview enabled", () => {
+  const preview = (enabled: boolean) => applyFeatureFlagIntent({
+    kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
+  });
+  assert.ok(preview(false).ok);
+  assert.ok(seed().ok);
+  const published = store.publishWorkflow("w1", 1, "legacy-version", 3);
+  assert.ok(published.ok);
+  assert.equal(published.version.bindingDefaults.judgeRepairPolicy, undefined);
+
+  try {
+    assert.ok(preview(true).ok);
+    const binding = store.insertBinding({
+      id: "new-binding", workflowVersionId: published.version.id, noteKey: "legacy-workflow-note",
+      sessionId: "session-1", sessionAgent: "claude", sessionName: "Review",
+      sessionCwd: "/repo", sessionRepoRoot: "/repo", ...published.version.bindingDefaults, now: 4,
+    });
+    assert.deepEqual(store.getBinding(binding.id)?.judgeRepairPolicy, { maxRounds: 7, exhaustion: "skip" });
+    assert.equal(store.getWorkflowVersionById(published.version.id)?.bindingDefaults.judgeRepairPolicy, undefined);
+  } finally {
+    preview(false);
   }
 });
 

@@ -8,6 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { LocalPersonaWorkloadExecutorOptions } from "../../src/server/workflows/persona-workload/executor.ts";
 import type { PublishedWorkflowGraph, WorkflowContextSnapshot } from "../../src/shared/workflow.ts";
 import { FIXTURE_RUN_INTENT } from "./workflow-run-intent.ts";
 import { tempDir } from "../temp-root.mjs";
@@ -107,9 +108,9 @@ export function repository(baseFiles: Record<string, string> = {}) {
 }
 
 /** Capture the submitted checkout as the submission's active repository artifact. */
-export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true) {
+export async function capture(store: Store, submissionId: string, source: Source, localInspectorEnabled = true, automatic = false) {
   const evidence = { ...context.evidence, headSha: source.head, reviewCommit: source.head,
-    localInspectorEnabled, contentTreeOid: source.tree };
+    localInspectorEnabled, ...(automatic && { localInspectorPolicy: "automatic-v1" }), contentTreeOid: source.tree };
   const artifacts = WorkflowRepositoryArtifactService.forRoot(store);
   store.setSubmissionState(submissionId, "capturing");
   const candidate = await artifacts.prepare({ checkout: source.repo, sourceBase: source.base }, new AbortController().signal);
@@ -152,6 +153,7 @@ export type Source = ReturnType<typeof repository>;
 export function localExecutor(
   store: Store, codex: RepositoryProvider, providerBinary: () => Promise<string> = async () => "/fixture/codex",
   mcp?: { bundle: string; gitBinary: string },
+  providerEnvironment: LocalPersonaWorkloadExecutorOptions["providerEnvironment"] = async () => ({}),
 ) {
   return new LocalPersonaWorkloadExecutor({
     materializer: WorkflowRepositoryArtifactService.forRoot(store),
@@ -159,7 +161,7 @@ export function localExecutor(
     nodeBinary: process.execPath,
     gitBinary: mcp?.gitBinary ?? "/usr/bin/git",
     providerBinary,
-    providerEnvironment: async () => ({}),
+    providerEnvironment,
     providers: {
       claude: async () => { throw new Error("Local Inspector is configured for Codex"); },
       codex,

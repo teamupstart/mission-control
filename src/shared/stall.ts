@@ -13,6 +13,7 @@
 import { isActiveTask } from "./task-status.ts";
 import type { Session } from "./types.ts";
 import { hasBlocker, isAwaiting, reportBucket } from "./session.ts";
+import { heldBySnoozedPlan } from "./async-input.ts";
 import { workflowRunIsOpen, workflowRunParkedOnSession, workflowRunResumesItself } from "./workflow.ts";
 import type { WorkflowExternalSourceKind, WorkflowRunSummary } from "./workflow.ts";
 import { unpushedClause } from "./unpushed.ts";
@@ -159,12 +160,11 @@ export type StallFacts =
     workflowName: string;
     status: WorkflowRunSummary["status"];
     round: number;
-    /** Whether Resubmit can open the next round: a manual or Preview run, not external. */
+    /** Whether Resubmit can open the next round: a parked review the source no longer owns. */
     resubmittable: boolean;
     /**
-     * The orchestrator that started this run (an ensemble), or null for a run an operator or
-     * Foreman started. Such a run reviews one exact external result: only its source can submit
-     * again, so neither Resubmit nor the session's next turn moves it.
+     * The external source that still owns submission, if any. Live handoffs release
+     * that responsibility once the first capture finishes.
      */
     externalSource: WorkflowExternalSourceKind | null;
     /** Commits the remote has not seen, zero when none or not observed. */
@@ -257,14 +257,10 @@ export function openStallQueueCount(s: Session): number {
   return q && q.openCount > 0 && !q.drained ? q.openCount : 0;
 }
 
-/**
- * Whether Resubmit can move a parked run. Only a round parked in `waiting_for_session` that
- * will not pick itself back up: a `waiting_for_new_head` run waits on a push and the manager
- * refuses to resubmit it, and an externally started run is refused too
- * (`WorkflowManager.resubmit`).
- */
+/** Workflow decides which operations are allowed. Stalls only offer Resubmit for a manual wait. */
 function resubmittable(run: WorkflowRunSummary): boolean {
-  return run.status === "waiting_for_session" && !workflowRunResumesItself(run) && !run.externalSource;
+  return run.status === "waiting_for_session" && !workflowRunResumesItself(run)
+    && run.recovery?.operations.includes("resubmit") === true;
 }
 
 function factsFor(
@@ -291,7 +287,7 @@ function factsFor(
         status: run!.status,
         round: run!.round,
         resubmittable: resubmittable(run!),
-        externalSource: run!.externalSource?.kind ?? null,
+        externalSource: run!.deliveryMode === "live" ? null : run!.externalSource?.kind ?? null,
         unpushedCommits: observed?.state === "ahead" ? observed.commits : 0,
       };
     }
@@ -461,7 +457,11 @@ export function detectStall(
   //    on the card. It is not stuck, it is waiting on someone else. A session awaiting its own
   //    background process is exempt until the deadline it declared, and only until then: past
   //    it this rule applies again, so a watcher that died cannot hide a stalled session.
+  //    A session holding on a plan form the operator snoozed is exempt too: its idleness is the
+  //    gate doing its job, and the operator chose when to be asked again, so a Stuck row would
+  //    put the deferred plan back in the inbox under another name.
   const outstanding = reportBucket(s, sessions) === "idle" && !hasBlocker(s) && !isAwaiting(s, now)
+    && !heldBySnoozedPlan(s)
     ? workOutstanding(s, runs)
     : null;
   if (outstanding) {

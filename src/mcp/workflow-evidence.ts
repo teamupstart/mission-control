@@ -11,12 +11,14 @@ import type {
 type WorkflowEvidenceToolInput = {
   images?: Array<{
     clientItemId: string;
+    replacesClientItemId?: string;
     path: string;
     caption: string;
     repositoryScope: string;
   }>;
   artifacts?: Array<{
     clientItemId: string;
+    replacesClientItemId?: string;
     path: string;
     caption: string;
     repositoryScope: string;
@@ -74,14 +76,21 @@ export async function submitWorkflowEvidenceToDaemon(
   const needsMutations = Boolean(withdrawClientCriterionIds?.length
     || coverage?.some((claim) => claim.criterionId || claim.supersedes?.length));
   try {
-    if (needsMutations || workflowEvidenceNeedsCriterionMappedCapability({ coverage, commandOutputs })) {
+    const needsReplacement = [...images ?? [], ...artifacts ?? []].some(item => item.replacesClientItemId !== undefined);
+    const needsCoverage = needsMutations || workflowEvidenceNeedsCriterionMappedCapability({ coverage, commandOutputs });
+    if (needsReplacement || needsCoverage) {
       const health = await request("/api/health", "GET");
-      const supported = health.ok && daemonHealthSupports(
-        await health.json() as unknown,
+      const status: unknown = health.ok ? await health.json() : null;
+      if (needsReplacement && !daemonHealthSupports(status, DAEMON_PROTOCOL_CAPABILITIES.workflowEvidenceReplacements)) {
+        return {
+          text: "The running daemon cannot preserve evidence replacement links. Restart Mission Control before registering proof at a new path.",
+          isError: true,
+        };
+      }
+      if (needsCoverage && !daemonHealthSupports(status,
         needsMutations ? DAEMON_PROTOCOL_CAPABILITIES.workflowCoverageMutations
           : DAEMON_PROTOCOL_CAPABILITIES.criterionMappedWorkflowEvidence,
-      );
-      if (!supported) {
+      )) {
         return {
           text: "Mission Control's running daemon does not support criterion-mapped workflow evidence. "
             + "Restart Mission Control so the daemon and agent evidence tool use the same build.",

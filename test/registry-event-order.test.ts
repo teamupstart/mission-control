@@ -22,7 +22,11 @@ const home = tempDir("mission-event-order-");
 process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 
-after(() => rmSync(home, { recursive: true, force: true }));
+const { closeDb } = await import("../src/server/db.ts");
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 test("a change announced from inside a delivery is sent AFTER the one that caused it", () => {
   const registry = new Registry();
@@ -101,4 +105,12 @@ test("storage config invalidation is content-free and delivered synchronously", 
   registry.subscribe((event) => seen.push(event));
   registry.emitStorageConfigChanged();
   assert.deepEqual(seen, [{ type: "storage_config_changed" }]);
+});
+
+test("repository clone invalidation carries only the job id and is delivered synchronously", () => {
+  const registry = new Registry();
+  const seen: ServerEvent[] = [];
+  registry.subscribe((event) => seen.push(event));
+  registry.emitRepoCloneChanged("job-1");
+  assert.deepEqual(seen, [{ type: "repo_clone_changed", id: "job-1" }]);
 });

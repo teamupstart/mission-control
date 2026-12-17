@@ -22,12 +22,13 @@ process.env.MISSION_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { worktreeSlotPath } = await import("../src/server/dispatcher.ts");
-const { bindTaskWorkEpisode, getTaskWorktreeRetention } = await import("../src/server/db.ts");
+const { closeDb, bindTaskWorkEpisode, getTaskWorktreeRetention } = await import("../src/server/db.ts");
 const { ArchiveManager } = await import("../src/server/archives/manager.ts");
 const { ArchiveCaptureStore } = await import("../src/server/archives/capture-store.ts");
 const { checkoutArchiveSegments } = await import("../src/server/archives/checkout-capture-plan.ts");
 const { disposableWorktreeCensus } = await import("../src/server/worktrees/disposable-census.ts");
 const { homeAbsenceEstablished } = await import("../src/server/terminal/home.ts");
+const { WorktreeHolding } = await import("../src/server/worktrees/holding.ts");
 const { tmuxMultiplexer } = await import("../src/server/terminal/tmux.ts");
 const { herdrMultiplexer } = await import("../src/server/terminal/herdr.ts");
 const {
@@ -36,7 +37,10 @@ const {
 const {
   createDaemonRetentionObserver, backgroundWorktreeRetentionStatus, RETENTION_WINDOW_MS: WEEK,
 } = await import("../src/server/task-worktree-retention.ts");
-after(() => rmSync(home, { recursive: true, force: true }));
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
 
 /** Direct removal for a checkout with no local-only files: the guard only lets the delete run. */
 function removeWithoutArchive(
@@ -152,6 +156,31 @@ function world(t: TestContext, options: WorldOptions = {}) {
 function enable(t: TestContext): void {
   setPreview(t, undefined);
 }
+
+test("with automatic cleanup's holding area, a due orphan is held as a folder under its slot and restores", async (t) => {
+  enable(t);
+  const w = world(t);
+  const area = new WorktreeHolding({
+    root: join(home, "holding-orphans"), now: () => w.state.now, measure: async () => 1,
+    remove: async (path) => rmSync(path, { recursive: true }),
+  });
+  w.manager.useCheckoutHolding({
+    enabled: () => true,
+    hold: async () => { throw new Error("a registered checkout was not expected"); },
+    holdFolder: async (source, originalPath) => {
+      await area.hold({ source, originalPath, kind: "folder", class: "task-checkout", holdMs: 3 * 24 * 60 * 60 * 1000 });
+    },
+  });
+  await w.observer.runPass();
+  w.state.now = w.row()!.cleanupDueAt;
+  assert.deepEqual((await w.observer.runPass()).cleanups, { reclaimed: 1 });
+  assert.equal(existsSync(w.path), false);
+  assert.equal(w.task().worktreePath, null);
+  const [held] = await area.list();
+  assert.equal(held?.originalPath, w.path, "held under the slot it came from, not its private set-aside name");
+  await area.restore(held!.id);
+  assert.ok(existsSync(join(w.path, ".git")), "the orphan's files are back");
+});
 
 test("a clean orphan equal to its base commit earns a deadline and is removed", async (t) => {
   enable(t);

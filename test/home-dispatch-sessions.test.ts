@@ -60,6 +60,16 @@ const registration = (over: Record<string, unknown> = {}) => ({
 const register = (body: unknown) =>
   app.request("/dispatch/sessions", { method: "POST", headers, body: JSON.stringify(body) });
 
+test("dispatchIntentFor reads ship and scout as orders, never as questions", () => {
+  const f = shared.dispatchIntentFor;
+  assert.equal(f("Ship this in Mission Control: fix the retry test"), "now");
+  assert.equal(f("Scout this in Mission Control: why the test flakes"), "now");
+  assert.equal(f("What happens when I ship a change in Mission Control?"), null);
+  assert.equal(f("How does Mission Control ship a change?"), null);
+  assert.equal(f("Can I ship this in Mission Control?"), null);
+  assert.equal(f("Does Mission Control scout before it ships?"), null);
+});
+
 test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule word wins", () => {
   const f = shared.dispatchIntentFor;
   assert.equal(f("run this in Mission Control"), "now");
@@ -79,6 +89,44 @@ test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule
   assert.equal(f("a delegated mission control task"), null, "a verb is a whole word");
   assert.equal(f(""), null);
   assert.equal(sessions.dispatchIntentFor, shared.dispatchIntentFor, "one detector, re-exported");
+});
+
+test("dispatchIntentFor ignores work that is only about Mission Control", () => {
+  const f = shared.dispatchIntentFor;
+  assert.equal(f("users run a retro in headless mode like in the Mission Control Electron app"), null, "too far apart");
+  assert.equal(f("Please run the tests. Mission Control is the app we are building."), null, "two unrelated sentences");
+  assert.equal(f("Explain how the intent matcher interferes with my prompts in Mission Control"), null);
+  assert.equal(f("```\nrun this in Mission Control\n```"), null, "fenced code");
+  assert.equal(f("> run this in Mission Control"), null, "quoted line");
+  assert.equal(f("the docs say `run this in Mission Control`"), null, "inline code");
+  assert.equal(f("```\nx\n```\nrun this in Mission Control"), "now", "text after a fence still counts");
+  assert.equal(f("Mission Control, please run this"), "now", "either order");
+  assert.equal(f("run one two three four five in Mission Control"), "now", "six words apart");
+  assert.equal(f("run one two three four five six in Mission Control"), null, "seven words apart");
+  assert.equal(f("in Mission Control one two three four five six later"), "backlog", "six words apart, schedule word");
+  assert.equal(f("in Mission Control one two three four five six seven later"), null, "seven words apart, schedule word");
+  // Maintenance of the app itself is not a request to hand it work.
+  assert.equal(f("Start Mission Control locally and check the logs"), null);
+  assert.equal(f("Fix the Mission Control backlog view"), null);
+  assert.equal(f("Run the redesign as a task in Mission Control"), "now", "an explicit hand-off still matches");
+  assert.equal(f("Put this on the Mission Control backlog"), "backlog", "on, as the backlog's destination");
+  assert.equal(f("Put this on Mission Control\u2019s backlog"), "backlog", "curly possessive");
+  assert.equal(f("Put this on Mission Control's backlog"), "backlog", "straight possessive");
+  assert.equal(f("Work on the Mission Control backlog view"), null, "on without a filing verb is app work");
+  assert.equal(f("Schedule this as a Mission Control task"), "backlog", "the task-filing phrase");
+  assert.equal(f("Run this as a Mission Control task"), "now");
+  assert.equal(f("Fix the bug as a Mission Control developer would"), null, "as a ... without task is not a filing");
+  assert.equal(f("Use Mission Control to run this"), "now", "an explicit use-to hand-off");
+  assert.equal(f("Use Mission Control and run the tests"), null, "use without to is not a hand-off");
+  // Periods inside file names and versions stay inside the sentence.
+  assert.equal(f("Run the dispatch.test.ts suite in Mission Control"), "now");
+  // Fences close only on a full closing line of the same marker, at least as long.
+  assert.equal(f("~~~text\n~~~not-a-close\nrun this in Mission Control\n~~~"), null);
+  assert.equal(f("````\n```\nrun this in Mission Control\n````"), null, "a shorter marker does not close");
+  assert.equal(f("Explain the `~~~` marker, then run the parser tests in Mission Control"), "now", "an inline marker is not a fence");
+  // Inline code opens and closes with equal-length backtick runs.
+  assert.equal(f("the docs say ``run the checks in Mission Control``"), null);
+  assert.equal(f("a ` stray tick, then run this in Mission Control"), "now", "an unmatched run stays text");
 });
 
 const facts = (over: Record<string, unknown> = {}, reg: Record<string, unknown> = {}) => ({
@@ -108,7 +156,7 @@ test("the launcher is offered only when every condition of 7.4 holds", () => {
   for (const [why, f] of refused) assert.equal(shouldOfferLauncher(f), false, why);
 });
 
-test("a client that draws the modv2 menu is offered it only with the modv2-launcher flag on", () => {
+test("a client that draws the modv2 menu is offered it only with Headless mode on", () => {
   assert.equal(shouldOfferLauncher(facts({}, { launcherMenu: true })), false, "flag off");
   assert.equal(shouldOfferLauncher(facts({ menuEnabled: true }, { launcherMenu: true })), true, "flag on");
   assert.equal(shouldOfferLauncher(facts({ menuEnabled: true }, { launcherMenu: true, source: "resume" })), false, "every other condition still holds");
@@ -385,7 +433,7 @@ test("a session bound to a task while the repository lookup was awaited is refus
   }
 });
 
-test("task rules: a home session sees its repository, the cli names one and answers only mctl tasks", () => {
+test("task rules: the narrow read rule scopes the worker route and the cli; a home session follows and messages any task", () => {
   const home1 = { surface: "home-session" as const, sessionId: "s", repoRoot: repo };
   const cli = { surface: "cli" as const, repoRoot: repo };
   const own = { originSurface: "home-session" as const, originRepo: repo };
@@ -393,6 +441,7 @@ test("task rules: a home session sees its repository, the cli names one and answ
   const mctl = { originSurface: "mctl" as const, originRepo: repo };
   const dashboard = { originSurface: null, originRepo: null };
 
+  // The narrow rule, kept for the worker-id launch-context route and the command line.
   assert.equal(sessions.canReadTask(home1, own), null);
   assert.equal(sessions.canReadTask(home1, mctl), null);
   assert.equal(sessions.canReadTask(home1, other)?.status, 403);
@@ -402,15 +451,21 @@ test("task rules: a home session sees its repository, the cli names one and answ
   assert.equal(sessions.canReadTask(home1, other, { residentVisible: true }), null, "a resident run the session can see");
   assert.equal(sessions.canAnswerTask(home1, own), null);
 
+  // The follow and message rule: the inbox is global, so a home session reaches every origin.
+  for (const task of [own, other, mctl, dashboard]) {
+    assert.equal(sessions.canFollowTask(home1, task), null);
+    assert.equal(sessions.canMessageTask(home1, task), null);
+  }
+
   assert.equal(sessions.canReadTask(cli, own), null, "the cli reads home-session tasks of the named repository");
   assert.equal(sessions.canReadTask(cli, mctl), null);
   assert.equal(sessions.canReadTask(cli, other)?.status, 403);
   assert.equal(sessions.canReadTask(cli, dashboard)?.status, 403);
+  assert.equal(sessions.canFollowTask(cli, dashboard)?.status, 403, "the cli follow rule is its read rule");
+  assert.equal(sessions.canFollowTask(cli, other)?.status, 403);
   assert.equal(sessions.canAnswerTask(cli, mctl), null);
   assert.equal(sessions.canAnswerTask(cli, own)?.status, 403, "the cli never answers a home session's task");
   assert.equal(sessions.canMessageTask(cli, mctl)?.status, 403, "the cli never messages a session");
-  assert.equal(sessions.canMessageTask(home1, own), null);
-  assert.equal(sessions.canMessageTask(home1, other)?.status, 403);
 });
 
 test("task rules: a session outside a repository reads its own tasks and not another such session's", () => {
@@ -422,6 +477,7 @@ test("task rules: a session outside a repository reads its own tasks and not ano
   assert.equal(sessions.canMessageTask(bare, mine), null);
   assert.equal(sessions.canReadTask(bare, theirs)?.status, 403);
   assert.match(sessions.canReadTask(bare, theirs)?.reason ?? "", /outside a repository/);
+  assert.equal(sessions.canFollowTask(bare, theirs), null, "a session outside a repository still follows the global inbox");
   assert.equal(sessions.canReadTask(bare, { originSurface: "home-session", originRepo: repo, originSessionId: "s-other" })?.status, 403,
     "another session's repository task is not read from outside a repository");
   assert.equal(sessions.canReadTask(bare, { originSurface: "home-session", originRepo: repo, originSessionId: "s-bare" }), null,
@@ -514,16 +570,16 @@ test("a session outside a repository trusts nothing and its answer carries no tr
   assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
 });
 
-test("registration tells the mod whether the modv2-keys flag numbers its cards", async () => {
-  const set = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "modv2-keys", enabled }).ok, true);
-  try {
-    set(false);
-    const off = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "keys-off" }))).json());
-    assert.equal(off.keyboardShortcuts, false);
-    set(true);
-    const on = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "keys-on" }))).json());
-    assert.equal(on.keyboardShortcuts, true);
-  } finally {
-    set(false);
-  }
+test("registration tells the mod the launcher menu and shortcuts follow headless-mode alone", async () => {
+  const answer = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "one-flag" }))).json());
+  assert.equal(answer.launcherMenu, true);
+  assert.equal(answer.keyboardShortcuts, true);
+});
+
+test("a fresh interactive v2 session is offered the startup menu with only headless-mode on", async () => {
+  const answer = shared.HomeSessionRegistrationAnswerSchema.parse(
+    await (await register(registration({ sessionId: "v2-startup", launcherMenu: true }))).json(),
+  );
+  assert.equal(answer.offerLauncher, true);
+  assert.equal(answer.launcherMenu, true);
 });

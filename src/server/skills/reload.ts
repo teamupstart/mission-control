@@ -1,5 +1,5 @@
 import type { Session } from "@shared/types.ts";
-import type { SkillsConfig } from "@shared/protocol.ts";
+import type { SkillsDeliveryConfig } from "./config.ts";
 import { activePaneDialog } from "@shared/session.ts";
 import { harnessFor } from "../harness/index.ts";
 import { hasPane } from "../foreman/queue-machine.ts";
@@ -18,7 +18,7 @@ import {
 import type { PaneModeLine } from "../discovery/pane-mode.ts";
 import { noteKeyFor } from "../registry.ts";
 import type { Registry } from "../registry.ts";
-import { getSkillsConfig } from "./config.ts";
+import { getSkillsDeliveryConfig } from "./config.ts";
 import { unref } from "../util/timers.ts";
 
 /*
@@ -81,7 +81,7 @@ const SETTLE_MS = resolveSettleMs();
 export function reloadTargets(
   sessions: Session[],
   acks: Map<string, number>,
-  cfg: SkillsConfig,
+  cfg: SkillsDeliveryConfig,
   now: number,
   settleMs = SETTLE_MS,
 ): Session[] {
@@ -102,7 +102,7 @@ export function reloadTargets(
  * currently attributable file, so the counter never promises a reload for a session
  * whose passive idle source cannot be tied to that pane.
  */
-function reloadOwedBase(s: Session, acks: Map<string, number>, cfg: SkillsConfig): boolean {
+function reloadOwedBase(s: Session, acks: Map<string, number>, cfg: SkillsDeliveryConfig): boolean {
   // 1. This harness has no skills to reload - no directory we symlink into, and no
   //    command that would make a running session notice if there were. Typing one anyway
   //    would put a stray line in someone's prompt and change nothing.
@@ -145,7 +145,7 @@ function hasCurrentReloadIdleSource(s: Session): boolean {
   return harness.transcript?.locate(s) !== null;
 }
 
-export function reloadOwed(s: Session, acks: Map<string, number>, cfg: SkillsConfig): boolean {
+export function reloadOwed(s: Session, acks: Map<string, number>, cfg: SkillsDeliveryConfig): boolean {
   return reloadOwedBase(s, acks, cfg) && hasCurrentReloadIdleSource(s);
 }
 
@@ -153,7 +153,7 @@ export function reloadOwed(s: Session, acks: Map<string, number>, cfg: SkillsCon
 export function reloadNeeded(
   s: Session,
   acks: Map<string, number>,
-  cfg: SkillsConfig,
+  cfg: SkillsDeliveryConfig,
   now: number,
   settleMs = SETTLE_MS,
 ): boolean {
@@ -184,7 +184,7 @@ function ackOf(s: Session, acks: Map<string, number>): number {
  * pick-up that never comes. A session that is merely busy is owed one and the human
  * should be told so; a session nothing can ever reload is not, and must not be counted.
  */
-export function pendingReloads(sessions: Session[], acks: Map<string, number>, cfg: SkillsConfig): number {
+export function pendingReloads(sessions: Session[], acks: Map<string, number>, cfg: SkillsDeliveryConfig): number {
   if (cfg.generation === 0) return 0;
   return sessions.filter((s) => reloadOwed(s, acks, cfg)).length;
 }
@@ -352,7 +352,7 @@ export function startSkillsReloader(registry: Registry): () => void {
   const tick = async (): Promise<void> => {
     if (stopped) return;
     try {
-      const cfg = getSkillsConfig();
+      const cfg = getSkillsDeliveryConfig();
       const acks = getSkillsAcks();
       const targets = reloadTargets(registry.sessionList(), acks, cfg, Date.now());
 

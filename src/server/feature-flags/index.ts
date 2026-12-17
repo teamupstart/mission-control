@@ -1,12 +1,41 @@
 import type { Context, MiddlewareHandler } from "hono";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import {
   applyFeatureFlagIntent as applyIntent, FEATURE_FLAGS_DEFAULTS, FeatureFlagsConfigSchema,
-  resolveFeatureFlags, sameFeatureFlagsConfig,
-  type FeatureFlagId, type FeatureFlagIntent,
+  isFeatureFlagReleased, resolveFeatureFlags, sameFeatureFlagsConfig,
+  type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagIntent,
   type FeatureFlagIntentResult, type FeatureFlagsConfig,
 } from "@shared/feature-flags.ts";
+import { VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
 import { getAppConfig, openDb, setAppConfig } from "../db.ts";
+
+const FLAG_DEFINITIONS_BY_ID = new Map<string, FeatureFlagDefinition>(
+  (FEATURE_FLAGS as readonly FeatureFlagDefinition[]).map((flag) => [flag.id, flag]),
+);
+
+export function featureFlagGateOpen(id: string): boolean {
+  const definition = FLAG_DEFINITIONS_BY_ID.get(id);
+  if (!definition) return false;
+  if (isFeatureFlagReleased(definition)) return true;
+  return id === VOICE_SURFACE_PLACEMENT_FLAG && process.env.MISSION_VOICE_SURFACE_PLACEMENT_TEST === "1";
+}
+
+export function voiceSurfacePlacementGateOpen(): boolean {
+  return featureFlagGateOpen(VOICE_SURFACE_PLACEMENT_FLAG);
+}
+
+function withPreReleaseConfigGate(config: FeatureFlagsConfig): FeatureFlagsConfig {
+  let overrides: Record<string, boolean> | undefined;
+  for (const id of Object.keys(config.overrides)) {
+    const definition = FLAG_DEFINITIONS_BY_ID.get(id);
+    if (definition && !featureFlagGateOpen(id)) {
+      if (!overrides) overrides = { ...config.overrides };
+      delete overrides[id];
+    }
+  }
+  return overrides ? immutable({ enableAll: config.enableAll, overrides }) : config;
+}
 
 // A connection owns its cached config and listeners. Closing/reopening a database cannot
 // inherit either, and isolated test workers never share an operator's settings.
@@ -48,8 +77,9 @@ function publish(config: FeatureFlagsConfig): FeatureFlagsConfig {
   state.publishing = true;
   try {
     for (let next = state.pending.shift(); next; next = state.pending.shift()) {
+      const published = withPreReleaseConfigGate(next.config);
       for (const listener of next.listeners) {
-        try { listener(next.config); }
+        try { listener(published); }
         catch (error) { console.warn("[feature-flags] change listener failed:", error); }
       }
     }
@@ -58,9 +88,10 @@ function publish(config: FeatureFlagsConfig): FeatureFlagsConfig {
   }
   return state.config;
 }
-export function getFeatureFlagsConfig(): FeatureFlagsConfig { return store().config; }
-export function reloadFeatureFlags(): FeatureFlagsConfig { return publish(readConfig()); }
+export function getFeatureFlagsConfig(): FeatureFlagsConfig { return withPreReleaseConfigGate(store().config); }
+export function reloadFeatureFlags(): FeatureFlagsConfig { return withPreReleaseConfigGate(publish(readConfig())); }
 export function featureEnabled(id: FeatureFlagId): boolean {
+  if (!featureFlagGateOpen(id)) return false;
   const resolved = store().resolved;
   return Object.hasOwn(resolved, id) && resolved[id] === true;
 }
@@ -70,12 +101,15 @@ export function onFeatureFlagsChanged(listener: (config: FeatureFlagsConfig) => 
   return () => { listeners.delete(listener); };
 }
 export function applyFeatureFlagIntent(intent: FeatureFlagIntent): FeatureFlagIntentResult {
-  const result = applyIntent(getFeatureFlagsConfig(), intent);
+  if (intent.kind === "flag" && !featureFlagGateOpen(intent.id)) {
+    return { ok: false, error: "unknown_flag" };
+  }
+  const result = applyIntent(store().config, intent);
   if (!result.ok) return result;
   // Enforce the stored bound too: a single new choice can grow a full overrides record.
   const config = FeatureFlagsConfigSchema.parse(result.config);
   setAppConfig(APP_CONFIG_ENTRIES.featureFlags, config);
-  return { ok: true, config: publish(config) };
+  return { ok: true, config: withPreReleaseConfigGate(publish(config)) };
 }
 export function disabledFeatureResponse(c: Context, id: FeatureFlagId) {
   if (!featureEnabled(id)) return c.json({ error: "This feature is disabled.", feature: id }, 404);

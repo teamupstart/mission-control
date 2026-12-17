@@ -8,6 +8,7 @@ import type { Source as InspectorCheckout } from "./local-inspector-accounting-f
 import type { DiscoveredSession } from "../../src/server/discovery/correlate.ts";
 import type { LlmRunner } from "../../src/shared/llm.ts";
 import type { Session } from "../../src/shared/types.ts";
+import type { SessionActionCompletionKind } from "../../src/shared/workflow.ts";
 import type { InjectDeps, PromptWriteGuard } from "../../src/server/actions.ts";
 import type { WorkflowManagerOptions } from "../../src/server/workflows/manager.ts";
 import type { SessionActionAdoptedPullRequest } from "../../src/server/workflows/session-action-adapters.ts";
@@ -21,8 +22,10 @@ process.env.MISSION_HOME = home;
 // The Foreman worker reads its settle window at import. Its own decision still requires a
 // settled idle; this file states that idle through hooks rather than waiting ten seconds.
 process.env.FOREMAN_QUEUE_SETTLE_MS = "0";
+const { closeDb } = await import("../../src/server/db.ts");
 after(async () => {
   await settleRepositoryArtifacts();
+  closeDb();
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -141,8 +144,8 @@ export async function waitFor(check: () => boolean, message: string): Promise<vo
 }
 
 export interface HarnessOptions {
-  /** Actions in pipeline order, each a `session_turn` action unless it names a skill. */
-  actions?: Array<{ id: string; prompt: string; skillId?: string | null }>;
+  /** Actions in pipeline order, with optional per-action completion overrides. */
+  actions?: Array<{ id: string; prompt: string; skillId?: string | null; completion?: SessionActionCompletionKind }>;
   /**
    * Give every action the `pull_request` completion instead of `session_turn`.
    *
@@ -151,6 +154,7 @@ export interface HarnessOptions {
    * arranging one on GitHub.
    */
   pullRequest?: boolean;
+  checkout?: string;
   inspectedCheckout?: InspectorCheckout;
   unchangedRepository?: boolean;
   unchangedRepositoryProblem?: string;
@@ -165,6 +169,7 @@ export interface HarnessOptions {
   omitContentTree?: boolean;
   inspector?: boolean;
   inspectorFindingsPolicy?: "restart_workflow" | "inspector_only";
+  inspectorMissingPrAction?: "wait" | "offer_prepare_pr" | "prepare_pr";
   resumptionPolicy?: "manual" | "auto";
   trackCiFailures?: () => boolean;
   deliveryMode?: "preview" | "live";
@@ -174,7 +179,11 @@ export interface HarnessOptions {
   publicationCheckoutRevision?: WorkflowManagerOptions["publicationCheckoutRevision"];
   readEvidenceProbe?: WorkflowManagerOptions["readEvidenceProbe"];
   readIntentSnapshot?: WorkflowManagerOptions["readIntentSnapshot"];
+  useFrozenIntentDecisions?: boolean;
   readPublishedCheckout?: WorkflowManagerOptions["readPublishedCheckout"];
+  capturePullRequestCandidateCheckout?: WorkflowManagerOptions["capturePullRequestCandidateCheckout"];
+  repositoryHeadOid?: string;
+  publicationEvidence?: boolean;
   resolveCommit?: WorkflowManagerOptions["resolveCommit"];
   /** A reviewer AFTER the last action, so downstream activation is observable. */
   downstream?: boolean | "nonreader";
@@ -182,6 +191,8 @@ export interface HarnessOptions {
   upstreamJoin?: boolean;
   /** Exercise the published fresh-evidence preflight on every evaluator-bound submission. */
   evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
+  reconcileContext?: WorkflowManagerOptions["reconcileContext"];
+  assessPullRequestDraft?: WorkflowManagerOptions["assessPullRequestDraft"];
   verdict?: () => "pass" | "fail";
   /**
    * Wire both actions off Session directly rather than in a chain, so they become ready in
@@ -202,27 +213,31 @@ export interface HarnessOptions {
   requireSkill?: (session: Session, id: string) => { ok: true; command: string } | { ok: false; message: string };
   /** The GitHub re-read a Recheck makes of a closed or retired pull request. */
   reobservePullRequest?: WorkflowManagerOptions["reobservePullRequest"];
+  /** Fresh GitHub evidence reader for Option 2 post-review repair attribution. */
+  readPostReviewRepairEvidence?: WorkflowManagerOptions["readPostReviewRepairEvidence"];
+  /** Resolve a checkout's GitHub origin repository (`owner/repo`). */
+  resolveGitHubOrigin?: WorkflowManagerOptions["resolveGitHubOrigin"];
   publicationReadbackTimeoutMs?: number;
   /** Runs inside every checkout HEAD read, so a test can change state during that await. */
   onReadRepositoryHead?: () => void;
 }
 
 export async function harness(sessionId: string, options: HarnessOptions = {}) {
-  const actionSpecs = options.actions
+  const actionSpecs: NonNullable<HarnessOptions["actions"]> = options.actions
     ?? (options.parallelActions
       ? [
           { id: "first", prompt: "# First\n\nDo the first thing.\n" },
           { id: "second", prompt: "# Second\n\nDo the second thing.\n" },
         ]
       : [{ id: "act", prompt: "# Tidy\n\nRun the tidy pass.\n" }]);
-  const root = options.inspectedCheckout?.repo ?? "/repo";
+  const root = options.inspectedCheckout?.repo ?? options.checkout ?? "/repo";
   let registry = new Registry();
   registry.applyDiscovery([discovered(sessionId, root)]);
   const personas = new PersonaManager(registry);
   const store = personas.store;
   const actionsManager = new SessionActionManager(registry, store);
   const injected: string[] = [];
-  const head = { sha: options.inspectedCheckout?.head ?? "head-1" };
+  const head = { sha: options.inspectedCheckout?.head ?? options.repositoryHeadOid ?? "head-1" };
   /**
    * The repository and the adoption ledger, as facts a test states rather than arranges.
    *
@@ -231,7 +246,7 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
    * 40-character object id, so the fixture keeps the two spellings of one commit distinct and
    * `resolveCommit` maps between them exactly as `resolveCapturedCommit` does against git.
    */
-  const full = (sha: string): string => options.inspectedCheckout && FULL_COMMIT.test(sha) ? sha :
+  const full = (sha: string): string => FULL_COMMIT.test(sha) ? sha :
     ([...sha].map((char) => char.charCodeAt(0).toString(16)).join("") + "0".repeat(40)).slice(0, 40);
   const contentTree = { oid: options.inspectedCheckout?.tree ?? full("reviewed-tree") };
   const commitTrees = new Map<string, string>();
@@ -252,6 +267,11 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     trackCiFailures: options.trackCiFailures,
     readIntentSnapshot: options.readIntentSnapshot,
     reobservePullRequest: options.reobservePullRequest,
+    readPostReviewRepairEvidence: options.readPostReviewRepairEvidence
+      ?? (options.realLedger ? undefined : async () => null),
+    ...(options.resolveGitHubOrigin
+      ? { resolveGitHubOrigin: options.resolveGitHubOrigin }
+      : (!options.checkout && !options.inspectedCheckout ? { resolveGitHubOrigin: async () => "owner/repo" } : {})),
     publicationReadbackTimeoutMs: options.publicationReadbackTimeoutMs,
     publicationCheckoutRevision: options.publicationCheckoutRevision ?? ((_cwd, _retained, _deadline, expectedHead) =>
       expectedHead && full(head.sha) !== expectedHead ? null : contentTree.oid),
@@ -300,6 +320,10 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     readPublishedCheckout: options.readPublishedCheckout ?? (async () => ({
       treeOid: contentTree.oid, headOid: full(head.sha), publicationTreeOid: contentTree.oid, unpublishedPaths: [],
     })),
+    capturePullRequestCandidateCheckout: options.capturePullRequestCandidateCheckout ?? (async () => ({
+      headOid: captureHead.sha ?? head.sha,
+      treeOid: options.localReport ? full("tree-with-report") : contentTree.oid,
+    })),
     requireSkill: options.requireSkill
       ?? (() => ({ ok: true, command: "/mission-pull-request" })),
     inject: (async (
@@ -336,7 +360,7 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
       return { ok: true, pasted: true, submitVerified: options.submitVerified ?? true };
     }) as never,
     recordInjection: (() => {}) as never,
-    readContextRaw: async (_registry, binding) => {
+    readContextRaw: async (_registry, binding, _priorFeedback, _deliveredAnchors, frozenIntent) => {
       if (options.beforeReadContext) await options.beforeReadContext();
       const session = _registry.getSession(binding.sessionId!);
       const located = session ? sessionMessages(session) : null;
@@ -344,7 +368,7 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
       const transcriptSize = located?.read.size(located.path) ?? null;
       const raw = {
         primaryGoal: { rawPrompt: "Ship it", refined: null, sourceNoteKey: binding.noteKey },
-        humanDecisions: [],
+        humanDecisions: options.useFrozenIntentDecisions ? [...(frozenIntent?.decisions ?? [])] : [],
         priorPersonaFeedback: [],
         session: { agent: "claude" as const, name: sessionId, cwd: binding.sessionCwd, branch: "feature" },
         evidence: {
@@ -352,6 +376,9 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
           ...(options.omitContentTree ? {} : {
             contentTreeOid: options.localReport ? full("tree-with-report") : contentTree.oid,
           }),
+          ...(options.publicationEvidence ? {
+            publication: { version: 1 as const, treeOid: contentTree.oid, unpublishedPaths: [], pathsTruncated: false, localArtifacts: [] },
+          } : {}),
           ...(options.localReport ? {
             publication: {
               version: 1 as const, treeOid: contentTree.oid, unpublishedPaths: [], pathsTruncated: false,
@@ -392,6 +419,10 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
       };
     },
     boundaryChanged: async () => false,
+    reconcileContext: options.reconcileContext,
+    assessPullRequestDraft: options.assessPullRequestDraft ?? (async () => ({
+      kind: "ok", value: { verdict: "pass", summary: "The draft follows the selected instructions." },
+    })),
     compactContext: async (raw) => options.evidenceReadinessPolicy === "criterion_mapped_v1"
       ? {
           ...fallbackWorkflowContext(raw, null),
@@ -450,7 +481,7 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
       description: "",
       promptMarkdown: spec.prompt,
       requiredSkillId: spec.skillId ?? null,
-      completion: { kind: options.pullRequest ? "pull_request" : "session_turn" },
+      completion: { kind: spec.completion ?? (options.pullRequest ? "pull_request" : "session_turn") },
     });
     assert.equal(created.ok, true, `session action ${spec.id} was refused`);
     return created.ok ? created.action.id : "";
@@ -535,7 +566,11 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     description: "",
     draft: { nodes, edges } as never,
     completionPolicy: options.inspector
-      ? { kind: "inspector", onFindings: options.inspectorFindingsPolicy ?? "restart_workflow", missingPrAction: "wait" }
+      ? {
+          kind: "inspector",
+          onFindings: options.inspectorFindingsPolicy ?? "restart_workflow",
+          missingPrAction: options.inspectorMissingPrAction ?? "wait",
+        }
       : { kind: "none" },
     evidenceReadinessPolicy: options.evidenceReadinessPolicy ?? "off",
     // Opt into the observer only when the test drives automatic resumption itself.
@@ -807,7 +842,7 @@ export async function observeCleanInspectorReview(h: Harness, number: number, he
   const url = `https://github.com/owner/repo/pull/${number}`;
   adoptInspectorPr({
     key, url, owner: "owner", repo: "repo", number,
-    repoRoot: "/repo", cwd: "/repo", sessionId: h.sessionId, source: "hook", state: "open",
+    repoRoot: h.repository.root, cwd: h.repository.root, sessionId: h.sessionId, source: "hook", state: "open",
     headSha: head, reviewPosture: "live", round: 1, lastReviewedAt: now, lastError: null,
     failCount: 0, lastFailKind: null, nextAttemptAt: null, lastAttemptSha: head,
     mergedAt: null, mergeBlock: null, observedHeadSha: head, observedState: "OPEN", observedAt: now,

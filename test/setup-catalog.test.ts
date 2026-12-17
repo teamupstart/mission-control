@@ -13,7 +13,7 @@ import {
 
 test("the setup catalog is exhaustive, append-only, and carries usable remedies", () => {
   assert.deepEqual(Object.keys(SETUP_DEPENDENCY_INFO), [...ACTIVE_SETUP_DEPENDENCY_IDS]);
-  assert.deepEqual(SETUP_DEPENDENCY_IDS.slice(-16), ["coderabbit-cli", "claude-mcp-trust", "codex-mcp-trust", "acli-cli", "acli-auth", "coderabbit-auth", "voice-previews", "voice-model", "voice-microphone", "macos-terminal", "factory-droid-cli", "factory-droid-key", "gemini-cli", "gemini-mcp-trust", "agy-cli", "agy-auth"], "new persisted ids append after existing entries");
+  assert.deepEqual(SETUP_DEPENDENCY_IDS.slice(-17), ["coderabbit-cli", "claude-mcp-trust", "codex-mcp-trust", "acli-cli", "acli-auth", "coderabbit-auth", "voice-previews", "voice-model", "voice-microphone", "macos-terminal", "factory-droid-cli", "factory-droid-key", "gemini-cli", "gemini-mcp-trust", "agy-cli", "agy-auth", "agy-mcp-trust"], "new persisted ids append after existing entries");
   // The speech model and the microphone are optional Voice rows, with remedies the dashboard
   // runs itself rather than a command.
   for (const id of ["voice-model", "voice-microphone"] as const) {
@@ -64,6 +64,8 @@ test("a follow-up step renders directly beneath the row it follows, in its famil
   assert.deepEqual([...SETUP_DEPENDENCY_DISPLAY_ORDER].sort(), [...ACTIVE_SETUP_DEPENDENCY_IDS].sort());
   const at = SETUP_DEPENDENCY_DISPLAY_ORDER.indexOf("coderabbit-cli");
   assert.equal(SETUP_DEPENDENCY_DISPLAY_ORDER[at + 1], "coderabbit-auth");
+  const codexTrustAt = SETUP_DEPENDENCY_DISPLAY_ORDER.indexOf("codex-mcp-trust");
+  assert.equal(SETUP_DEPENDENCY_DISPLAY_ORDER[codexTrustAt + 1], "agy-mcp-trust");
   for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
     const after = SETUP_DEPENDENCY_INFO[id].after;
     if (after) assert.equal(SETUP_DEPENDENCY_INFO[after].family, SETUP_DEPENDENCY_INFO[id].family, id);

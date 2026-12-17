@@ -5,6 +5,11 @@ import { randomUUID, createHash } from "node:crypto";
 import { readFile, appendFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  INSPECTOR_UNIT_CAPABILITY,
+  InspectorUnitProviderResultSchema,
+  InspectorWorkloadProviderResultSchema,
+  PersonaWorkloadProviderResultSchema,
+  repositoryResultContract,
   PersonaWorkloadRequestSchema,
   PERSONA_WORKLOAD_PROMPT_CHARS,
   PersonaWorkloadEventSchema,
@@ -24,11 +29,13 @@ import {
   isSupportedProviderBuild,
   REPOSITORY_PROVIDERS,
   repositoryWorkerResult,
+  repositoryOutputSchema,
   runCodexRepositoryWorkload,
   REPOSITORY_TOOL_NAMES,
   type RepositoryProvider,
   type RepositoryProviderLaunch,
 } from "../src/server/workflows/persona-workload/providers.ts";
+import { providerJsonSchema } from "../src/server/llm/json-schema.ts";
 import { WORKFLOW_COMMAND_TIMEOUT_MAX_MS } from "../src/shared/workflow.ts";
 import { tempDirAsync } from "./temp-root.mjs";
 
@@ -133,6 +140,38 @@ const pass = {
   approvalDetails: { reason: "Checked", evidence: [] },
   confidence: 1,
 };
+test("one result contract per request governs the provider schema, worker verdict and expected kind", () => {
+  const persona = request();
+  const inspector = PersonaWorkloadRequestSchema.parse({
+    ...persona, persona: undefined, accounting: { ...persona.accounting, purpose: "inspector_review" },
+  });
+  const unitId = "1".repeat(64);
+  const unit = PersonaWorkloadRequestSchema.parse({ ...inspector,
+    inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: "3".repeat(64), unitId, generation: 1, role: "single" },
+  });
+  const cases = [
+    [persona, PersonaWorkloadProviderResultSchema, "persona_verdict", pass],
+    [inspector, InspectorWorkloadProviderResultSchema, "inspector_verdict", { summary: "Reviewed", findings: [], resolved: [] }],
+    [unit, InspectorUnitProviderResultSchema, "inspector_unit_v1", {
+      version: 1, unitId, summary: "Reviewed", saturated: false,
+      items: [{ id: "2".repeat(64), evidence: randomUUID(), assessment: "Checked", confirmed: [] }],
+      findings: [], resolved: [], interactions: [], gaps: [],
+    }],
+  ] as const;
+  for (const [req, schema, expected, verdict] of cases) {
+    const contract = repositoryResultContract(req);
+    assert.equal(contract.kind, expected);
+    assert.deepEqual(repositoryOutputSchema(req), providerJsonSchema(schema));
+    // Check the discriminator before the adapter unwraps the bare verdict for the worker.
+    for (const [, , kind] of cases)
+      assert.equal(contract.providerSchema.safeParse({ result: { kind, verdict } }).success, kind === expected);
+    const worker = repositoryWorkerResult(req, { verdict, usage: {} });
+    assert.equal(worker.status, "completed");
+    assert.deepEqual(worker.result, { kind: expected, verdict });
+    assert.equal(repositoryWorkerResult(req, { verdict: undefined, usage: {} }).status, "failed");
+  }
+});
+
 function executor(
   provider: RepositoryProvider,
   overrides: Partial<LocalPersonaWorkloadExecutorOptions> = {},
@@ -396,12 +435,14 @@ test("Codex capability config disables native action tools and registers only re
     env: {},
   });
   assert.equal(config.features.shell_tool, false);
+  assert.equal("tools" in config, false);
   assert.equal(config.features.view_image, false);
   assert.equal(config.web_search, "disabled");
   assert.deepEqual(config.features.code_mode.excluded_tool_namespaces, [
     "functions",
     "clock",
     "collaboration",
+    "message_user",
   ]);
   assert.equal(config.agents.enabled, false);
   assert.deepEqual(Object.keys(config.mcp_servers), ["repository"]);
@@ -413,7 +454,7 @@ test("Codex capability config disables native action tools and registers only re
 async function capabilityFixture(
   t: TestContext,
   provider: "codex" | "claude",
-  capabilities: { version: string; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean },
+  capabilities: { version: string; inventoryError?: string; holdInventory?: boolean; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean; reply?: unknown },
 ) {
   const cwd = await tempDirAsync("repository-provider-");
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -437,6 +478,44 @@ async function capabilityFixture(
 }
 
 for (const provider of ["codex", "claude"] as const) {
+  test(`${provider} SDK sends the Inspector unit schema and accepts only a unit reply on the fake CLI`, async (t) => {
+    const unitId = "1".repeat(64);
+    const verdict = {
+      version: 1, unitId, summary: "Reviewed", saturated: false,
+      items: [{ id: "2".repeat(64), evidence: randomUUID(), assessment: "Consistent", confirmed: [] }],
+      findings: [], resolved: [], interactions: [], gaps: [],
+    };
+    for (const result of [
+      { kind: "inspector_unit_v1", verdict },
+      { kind: "inspector_verdict", verdict: { summary: "Legacy pass", findings: [], resolved: [] } },
+    ]) {
+      const fixture = await capabilityFixture(t, provider, {
+        version: provider === "codex" ? "codex-cli 0.166.0" : "2.1.319 (Claude Code)",
+        tools: [...REPOSITORY_TOOL_NAMES, "StructuredOutput"],
+        servers: [{ name: "repository", enabled: true }],
+        reply: { result },
+      });
+      const base = fixture.launch.request;
+      fixture.launch.request = PersonaWorkloadRequestSchema.parse({
+        ...base, persona: undefined, accounting: { ...base.accounting, purpose: "inspector_review" },
+        inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: "3".repeat(64), unitId, generation: 1, role: "content" },
+      });
+      const output = await fixture.run();
+      const schema = JSON.parse(await readFile(join(fixture.launch.cwd, "outbound-schema.json"), "utf8"));
+      assert.deepEqual(schema, providerJsonSchema(InspectorUnitProviderResultSchema));
+      const worker = repositoryWorkerResult(fixture.launch.request, output);
+      if (result.kind === "inspector_unit_v1") {
+        assert.deepEqual(output.verdict, verdict);
+        assert.equal(worker.status, "completed");
+        assert.deepEqual(worker.result, result);
+      } else {
+        assert.equal(output.verdict, undefined);
+        assert.equal(worker.status, "failed");
+        assert.equal(worker.code, "invalid_verdict");
+      }
+    }
+  });
+
   test(`${provider} rejects an unverified CLI build before starting a review session`, async (t) => {
     const fixture = await capabilityFixture(t, provider, { version: "unverified fixture build" });
     await assert.rejects(fixture.run, { reason: "unverified_build" });
@@ -448,7 +527,7 @@ for (const provider of ["codex", "claude"] as const) {
 const providerBuildCases = {
   codex: {
     banner: (v: string) => `codex-cli ${v}`,
-    accepted: ["0.166.0", "0.166.1", "0.167.0", "0.172.0", "0.1000.0", "1.0.0"],
+    accepted: ["0.166.0", "0.166.1", "0.167.0", "0.172.0", "0.174.0", "0.177.4", "0.1000.0", "1.0.0"],
     refused: ["0.165.9", "0.165.999", "0.99.0", "0.9.0"],
   },
   claude: {
@@ -531,6 +610,60 @@ test("Claude hands the repository server over --mcp-config, which every accepted
   const config = JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!);
   assert.deepEqual(Object.keys(config.mcpServers), ["repository"]);
   assert.equal(config.mcpServers.repository.command, fixture.launch.mcp.command);
+});
+
+test("Codex preserves cancellation during inventory preflight and never starts the review session", async (t) => {
+  const fixture = await capabilityFixture(t, "codex", {
+    version: "codex-cli 0.177.4",
+    holdInventory: true,
+  });
+  const controller = new AbortController();
+  fixture.launch.signal = controller.signal;
+  const reason = new Error("cancel the active inventory probe");
+  await Promise.all([
+    assert.rejects(fixture.run, { name: "AbortError", code: "ABORT_ERR", cause: reason }),
+    t.waitFor(async () => assert.deepEqual(await fixture.launches(), ["version", "mcp list"]), { timeout: 5_000 })
+      .finally(() => controller.abort(reason)),
+  ]);
+  assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
+});
+
+test("Codex reports the rejected inventory configuration key without the launch arguments", async (t) => {
+  const fixture = await capabilityFixture(t, "codex", {
+    version: "codex-cli 0.177.4",
+    inventoryError: "unknown configuration field `tools.view_image`",
+  });
+  await assert.rejects(fixture.run, {
+    message: "Codex mcp list --json failed (unknown configuration field tools.view_image). Check the Codex CLI version and run the repository provider isolation probe.",
+  });
+  assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
+});
+
+for (const [failure, cause, message] of [
+  ["malformed TOML", "1: TOML parse error at line 1, column 8\n   1 | private-value = [",
+    "Codex mcp list --json failed to parse the configuration. Correct the TOML syntax and run the repository provider isolation probe."],
+  ["unreadable configuration", "Failed to read config file /private-marker/config.toml: Permission denied (os error 13)",
+    "Codex mcp list --json could not read the configuration file. Check its location and read permissions, then run the repository provider isolation probe."],
+] as const) {
+  test(`Codex reports ${failure} without disclosing configuration paths or contents`, async (t) => {
+    const fixture = await capabilityFixture(t, "codex", {
+      version: "codex-cli 0.177.4",
+      inventoryError: `Error: failed to load bootstrap configuration\n\nCaused by:\n    ${cause}`,
+    });
+    await assert.rejects(fixture.run, { message });
+    assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
+  });
+}
+
+test("Codex gives version and probe guidance without stderr or launch arguments on a generic inventory failure", async (t) => {
+  const fixture = await capabilityFixture(t, "codex", {
+    version: "codex-cli 0.177.4",
+    inventoryError: "inventory unavailable: private-stderr-marker",
+  });
+  await assert.rejects(fixture.run, {
+    message: "Codex mcp list --json failed. Check the Codex CLI version and run the repository provider isolation probe.",
+  });
+  assert.deepEqual(await fixture.launches(), ["version", "mcp list"]);
 });
 
 test("Codex refuses an extra enabled MCP server before starting a review session", async (t) => {

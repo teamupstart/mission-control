@@ -1,5 +1,3 @@
-import { RESIDENT_MODEL_FALLBACK_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { isSystemResident, residentLoops, type ResidentRun } from "@shared/residents.ts";
 import { COPILOT_DIGEST } from "../copilot/knowledge.generated.ts";
@@ -7,10 +5,10 @@ import { COPILOT_BUILTIN_TOOLS } from "@shared/copilot.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { SERVICE_VERSION } from "../version.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
-import type { AgentType, PermissionMode, SessionRuntime, Task } from "@shared/types.ts";
+import type { AgentType, SessionContextNotice, SessionRuntime, Task } from "@shared/types.ts";
 import { taskRepoManifest } from "../repo-manifest.ts";
-import type { ResidentHarnessAvailability } from "./fallback.ts";
-import type { ResidentMcpLaunch } from "../harness/types.ts";
+import type { ResidentMcpLaunch, SdkContextPreflight } from "../harness/types.ts";
+import { estimateRequestFit, preflightOutcome, withOpening, type ContextFit, type ContextFixPlace } from "@shared/context-fit.ts";
 import { appendStandingSections } from "../instructions/compose.ts";
 import { ensureResidentState, residentStateDir } from "./state.ts";
 import { residentMcpLaunchForRun } from "./mcp-launch.ts";
@@ -231,52 +229,6 @@ export function residentStandingRestatement(run: ResidentRun, task?: Task): stri
   ].join("\n\n");
 }
 
-type WorkspaceVerifier = NonNullable<ResidentHarnessAvailability["verifyResidentWorkspace"]>;
-type LaunchWorkspace = Omit<Parameters<WorkspaceVerifier>[1], "model" | "residentStateDir"> & { residentStateDir?: string };
-
-/** Check the pinned primary without starting a turn or borrowing another run's policy. */
-export async function verifyInitialFallback(run: ResidentRun, workspace?: LaunchWorkspace, verify?: WorkspaceVerifier): Promise<void> {
-  const { residentProfileRevision } = await import("./store.ts");
-  const { defaultResidentHarnessAvailability, residentPermissionProblem } = await import("./fallback.ts");
-  const primary = residentProfileRevision(run.profileId, run.profileRevision)?.execution;
-  const inspect = verify ?? defaultResidentHarnessAvailability.verifyResidentWorkspace;
-  if (!primary || primary.fallback?.agent !== run.settings.execution.agent
-    || !workspace || workspace.residentStateDir !== residentStateDir(run.profileId)
-    || !await inspect?.(primary.agent, { ...workspace, residentStateDir: workspace.residentStateDir, model: primary.model ?? null })) {
-    throw new Error("Cannot verify the primary sandbox for this fallback. Restore the primary and sign in, or configure automatic review, workspace-only writes and no direct network access on the primary.");
-  }
-  const problem = residentPermissionProblem(primary.agent) ?? residentPermissionProblem(run.settings.execution.agent);
-  if (problem) throw new Error(problem);
-}
-
-/** Recheck at the driver boundary, including a restore between launch and settlement. */
-export async function residentWorkspaceForTask(agent: AgentType, taskId: string | null, mode: PermissionMode | null, workspace?: LaunchWorkspace, verify?: WorkspaceVerifier): Promise<true | "observe" | undefined> {
-  if (!taskId) return undefined;
-  const { residentRunForTask, residentMove } = await import("./store.ts");
-  const run = residentRunForTask(taskId)?.run;
-  if (!run || isSystemResident(run)) return undefined;
-  const move = residentMove(run.id);
-  // An interrupted pre-upgrade dispatch can reach the driver without a new
-  // reservation. Leave already launched sessions on their restore path.
-  if (run.launchState === "pending" && run.executionSlot === "fallback" && !move) {
-    if (run.settings.execution.agent !== agent) throw new Error("The fallback harness changed before dispatch.");
-    await verifyInitialFallback(run, workspace, verify);
-  }
-  const required = capabilitiesFor(agent).permissionModes?.residentWorkspaceMode;
-  if (!move && run.executionSlot !== "fallback") {
-    // Fallback eligibility must never change a primary's own command policy.
-    // Inspect its native settings on launch and restore, fail only the move.
-    const fallback = run.settings.execution.fallback;
-    if (!fallback || !featureEnabled(RESIDENT_MODEL_FALLBACK_FLAG_ID) || run.settings.mcp.nativeSources === "all"
-      || !required || mode !== required || !capabilitiesFor(fallback.agent).permissionModes?.residentWorkspaceMode) return undefined;
-    return "observe";
-  }
-  if (!required || mode !== required) {
-    throw new Error(`Cannot enforce the resident workspace sandbox with ${mode ?? "unknown"} permissions. Restore ${required ?? "a supported automatic review mode"} and relaunch.`);
-  }
-  return true;
-}
-
 /** Both fresh launch and SDK restore use the same pinned contributor list. */
 export async function residentNativeCompactionForTask(taskId: string | null, tokenLimit?: number) {
   if (!taskId) return undefined;
@@ -290,8 +242,9 @@ export async function residentNativeCompactionForTask(taskId: string | null, tok
 
 /**
  * How a system resident's own harness tools are kept inside its read-only boundary. On its
- * primary, a harness that removes them (`builtinToolAllowlist`) launches with Copilot's list
- * (`builtinTools`). On its fallback, a harness that cannot remove them may run it inside a
+ * primary, a harness that removes them (`builtinToolAllowlist`) launches with Copilot's list plus
+ * the harness's tool search (`builtinTools`), so its connectors' definitions load on demand
+ * rather than all on every request. On its fallback, a harness that cannot remove them may run it inside a
  * read-only sandbox with no network (`systemResidentSandbox`), by the operator's choice for
  * Copilot's GPT Terra fallback (Phase 5): its shell can read but cannot write or reach the daemon.
  */
@@ -311,8 +264,9 @@ export async function residentSystemBoundaryForTask(agent: AgentType, taskId: st
   if (!run || !isSystemResident(run)) return undefined;
   const problem = systemResidentHarnessProblem(agent, run.executionSlot);
   if (problem) throw new Error(problem);
-  return capabilitiesFor(agent).builtinToolAllowlist
-    ? { kind: "builtin-tools", runId: run.id, builtinTools: COPILOT_BUILTIN_TOOLS }
+  const allowlist = capabilitiesFor(agent).builtinToolAllowlist;
+  return allowlist
+    ? { kind: "builtin-tools", runId: run.id, builtinTools: [...COPILOT_BUILTIN_TOOLS, allowlist.toolSearch] }
     : { kind: "read-only-sandbox", runId: run.id };
 }
 
@@ -325,9 +279,12 @@ export async function residentSystemBoundaryForTask(agent: AgentType, taskId: st
  */
 export async function systemResidentWakeToolRefusal(runId: string, missionServer: string): Promise<(toolName: string) => string | null> {
   const { residentTurnOrigin } = await import("./loop-store.ts");
-  const own = `mcp__${missionServer}__`;
+  const { copilotRequirementTools } = await import("../mission-mcp.ts");
+  // A native server name may itself contain "__". Only exact Mission tools
+  // qualify for the daemon-side check, never a matching prefix.
+  const own = new Set(copilotRequirementTools().map(tool => `mcp__${missionServer}__${tool}`));
   return (toolName) => {
-    if (toolName.startsWith(own)) return null;
+    if (own.has(toolName)) return null;
     return residentTurnOrigin(runId) === "wake"
       ? `Copilot may not call ${toolName} on a wake turn: a wake only suggests, and never acts through a connector. Keep it as a suggestion for the next time the person talks to you.`
       : null;
@@ -353,4 +310,147 @@ export async function residentStateForTask(taskId: string | null): Promise<strin
   const { residentRunForTask } = await import("./store.ts");
   const run = residentRunForTask(taskId)?.run;
   return run ? ensureResidentState(run.profileId) : undefined;
+}
+
+/**
+ * Where an operator fixes a resident whose request would not fit: its MCP servers card, and how
+ * it starts again. A system resident restarts from its own page; any other is launched again.
+ */
+export function residentContextPlace(run: ResidentRun): ContextFixPlace {
+  const name = run.settings.identity.name;
+  return isSystemResident(run)
+    ? { name, mcpCard: `Residents → ${name} → MCP servers`, relaunch: `restart ${name}` }
+    : { name, mcpCard: `the ${name} profile's MCP servers card`, relaunch: "launch it again" };
+}
+
+/**
+ * A resident task's start preflight (`SdkLaunchOptions.contextPreflight`), re-derived from durable
+ * run ownership for fresh launches and every SDK restore; undefined for every other task.
+ *
+ * A system resident that would not fit starts with Mission Control's tools only, for that start:
+ * it is how the operator learns Mission Control and asks what went wrong, so it is never left
+ * stopped by a connector set it was given by default. Any other resident stays stopped with the
+ * reason, because it was launched to do work its connectors may be essential to. Neither moves to
+ * the model fallback: an over-long request is not an unavailable or exhausted provider
+ * (`docs/residents.md#model-fallback`), and the same profile carries the same connectors there.
+ */
+export async function residentContextPreflightForTask(taskId: string | null): Promise<SdkContextPreflight | undefined> {
+  if (!taskId) return undefined;
+  const { residentRunForTask } = await import("./store.ts");
+  const run = residentRunForTask(taskId)?.run;
+  if (!run) return undefined;
+  return { onOverflow: isSystemResident(run) ? "mission-only" : "refuse", place: residentContextPlace(run) };
+}
+
+/**
+ * Mission Control's own estimate of a launch's first request, for a harness that reports nothing
+ * before a turn (`contextReport.source: "estimate"`), against the model's known window
+ * (`defaultWindowForModel`). Its parts are the four a request carries before any conversation:
+ *
+ * - the harness's own system prompt and built-in tool definitions, `baseTokens`, measured from its
+ *   first turns (see `contextReport`);
+ * - the standing instructions, at three bytes a token (`estimateCopilotTokens`, measured at 3.02
+ *   against Claude's tokenizer on dense Markdown);
+ * - each MCP server the launch names, `perServerTokens` for its listed entry and instructions;
+ * - no per-tool MCP definitions, because neither estimating harness sends one before the tool is
+ *   used.
+ *
+ * A server the harness loads from its own configuration is not named to Mission Control and is not
+ * counted, but would add only its entry.
+ */
+export function estimatedContextFit(
+  agent: AgentType,
+  model: string | null,
+  standingInstructions: string | null,
+  servers: readonly string[] = [],
+  /** On a resume, the size of the last request the harness recorded for the conversation. */
+  resumedRequestTokens: number | null = null,
+  missionServer: string | null = null,
+  resumedFixedTokens: number | null = null,
+  /** A resume whose conversation has answered turns but no readable record. */
+  resumedUnreadable = false,
+): ContextFit {
+  const report = capabilitiesFor(agent).contextReport;
+  return estimateRequestFit({
+    baseTokens: report?.baseTokens ?? 0,
+    perServerTokens: report?.perServerTokens ?? 0,
+    model, standingInstructions, servers, missionServer, resumedRequestTokens, resumedFixedTokens, resumedUnreadable,
+    harness: { name: AGENT_IDENTITY[agent].label, alwaysLoad: report?.alwaysLoad ?? false },
+  });
+}
+
+/** What an estimating harness's start does, by the resident's policy (`SdkContextPreflight`). */
+export type EstimatedContextDecision =
+  /** `fixedTokens` is absent when no estimate applied (no preflight, or a harness that measures itself). */
+  | { kind: "fits"; fixedTokens?: number }
+  /** Start with Mission Control's server alone, for this start, and show why. */
+  | { kind: "mission-only"; residentMcp: ResidentMcpLaunch; notice: SessionContextNotice; fixedTokens: number }
+  | { kind: "refuse"; message: string };
+
+/**
+ * A run's MCP set reduced to Mission Control's own server: pinned, so the harness reads none of
+ * its native configuration, and with none of the run's own servers. Its private directory stays
+ * the run's, for the per-run configuration a harness writes there.
+ */
+export function missionOnlyResidentMcp(original: ResidentMcpLaunch): ResidentMcpLaunch {
+  return {
+    nativeSources: "pinned",
+    disableClaudeAiConnectors: true,
+    names: [],
+    forStart: () => [],
+    prepareStart: () => ({ entries: [], issue: () => {}, revoke: () => {} }),
+    preview: () => [],
+    privateDir: original.privateDir,
+  };
+}
+
+/**
+ * The start preflight for a harness that cannot measure itself (`contextReport.source:
+ * "estimate"`), checked before the driver starts, on launch and on restore; a harness that
+ * measures its own request is checked by its driver instead (`claudeContextFit`).
+ *
+ * Decided by the same policy as the driver's, `preflightOutcome`: a request that fits starts as it
+ * is. One that does not starts a system resident with Mission Control's server alone when that
+ * would fit, and is otherwise refused with the estimate in plain words.
+ */
+export function estimatedContextDecision(input: {
+  agent: AgentType;
+  preflight: SdkContextPreflight | undefined;
+  model: string | null;
+  standingInstructions: string | null;
+  missionServer: string | null;
+  residentMcp: ResidentMcpLaunch | null;
+  /**
+   * On a resume, the size of the last request the harness recorded for the conversation (its
+   * transcript's own token reading, `RuntimeMetaRead.contextTokens`), or null on a fresh start or
+   * when the harness recorded none.
+   */
+  resumedRequestTokens?: number | null;
+  /** On a fresh start, the opening message its first request sends; null on a resume. */
+  openingPrompt?: string | null;
+  /** On a resume, the fixed part that last request was sent with, as its start recorded it. */
+  resumedFixedTokens?: number | null;
+  /** On a resume, a conversation with answered turns whose transcript could not be read. */
+  resumedUnreadable?: boolean;
+  now?: number;
+}): EstimatedContextDecision {
+  const { agent, preflight, model, standingInstructions } = input;
+  if (!preflight || capabilitiesFor(agent).contextReport?.source !== "estimate") return { kind: "fits" };
+  const mission = input.missionServer ? [input.missionServer] : [];
+  const servers = input.residentMcp?.names ?? [];
+  const resumed = input.resumedRequestTokens ?? null;
+  const resumedFixed = input.resumedFixedTokens ?? null;
+  const fit = withOpening(estimatedContextFit(agent, model, standingInstructions, [...mission, ...servers], resumed, input.missionServer, resumedFixed, input.resumedUnreadable ?? false), input.openingPrompt);
+  // The one launch policy (`preflightOutcome`), as the Claude driver's own check applies it.
+  const outcome = preflightOutcome(fit, { ...preflight, canDropConnectors: !!input.residentMcp && servers.length > 0 });
+  if (outcome.kind === "fits") return { kind: "fits", fixedTokens: fit.fixedTokens };
+  if (outcome.kind === "refuse") return outcome;
+  // The same start with Mission Control's entry alone, for the figure its resume reckons from.
+  const alone = estimatedContextFit(agent, model, standingInstructions, mission, resumed, input.missionServer, resumedFixed);
+  return {
+    kind: "mission-only",
+    fixedTokens: alone.fixedTokens,
+    residentMcp: missionOnlyResidentMcp(input.residentMcp!),
+    notice: { kind: "connectors_dropped", message: outcome.message, at: input.now ?? Date.now() },
+  };
 }

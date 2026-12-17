@@ -21,7 +21,7 @@ process.env.HARNESS_HOME = home;
 // A binary that exists, so resolving it is never what fails a launch here.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 
-const { openDb, markWorkEpisodeMerged } = await import("../src/server/db.ts");
+const { closeDb, openDb, markWorkEpisodeMerged } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -43,6 +43,7 @@ type Tracker = ReturnType<typeof startAchievementTracker>;
 type SignalOf = Parameters<typeof noteAchievementSignal>[0];
 
 after(() => {
+  closeDb();
   rmSync(home, { recursive: true, force: true });
   delete process.env.MISSION_CLAUDE_BIN;
 });
@@ -118,6 +119,11 @@ test("ten working sessions earn Ten at once, and Command deck only with a contro
   assert.deepEqual(concurrencyUnlocks([...ten, grant], none), ["three-at-once", "ten-at-once"], "a grant without a resident");
   assert.deepEqual(concurrencyUnlocks([...ten, resident], none), ["three-at-once", "ten-at-once"], "a resident without a grant");
   assert.deepEqual(concurrencyUnlocks([...ten, grant, resident], none), ["three-at-once", "ten-at-once", "command-deck"]);
+  // Copilot is not a resident the person runs, nor work of theirs: it counts toward nothing.
+  const copilot = mkSession({ id: "c", state: "working", task: mkTaskSummary({ id: "copilot", kind: "resident" }) });
+  const isCopilot = (session: { id: string }) => session.id === "c";
+  assert.deepEqual(concurrencyUnlocks([...ten, grant, copilot], none, isCopilot), ["three-at-once", "ten-at-once"]);
+  assert.deepEqual(concurrencyUnlocks([...ten.slice(0, 9), copilot], none, isCopilot), ["three-at-once"]);
   const exitedResident = { ...resident, state: "exited" as const };
   assert.deepEqual(concurrencyUnlocks([...ten.slice(0, 9), grant, exitedResident], none), ["three-at-once"],
     "nine working, and a resident that has left");

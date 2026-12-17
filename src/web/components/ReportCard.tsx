@@ -4,13 +4,15 @@ import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
 import { useContext, type ReactNode } from "react";
 import { reportUpdatedNote, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
+import { hasInlineExternalLink, plainLinkText, safeExternalHref } from "@shared/inbox-links.ts";
 import { useReportAuthorIdentity, type ReportPublishState } from "../lib/sessionReports.ts";
 import { relativeTime } from "../lib/format.ts";
 import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
 import { InboxHead } from "./InboxHead.tsx";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxAnswer } from "./InboxAnswer.tsx";
-import { PlanView } from "./PlanView.tsx";
+import { InboxWrittenPreview } from "./InboxWrittenPreview.tsx";
+import { InlineLinks } from "./InlineLinks.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -101,12 +103,12 @@ export function ReportCard({
   /** Injectable so a render test can own the clock. */
   now?: number;
   /**
-   * Dismiss, under the `inbox-title-bar` preview: remove this report, and every later version that
+   * Dismiss, under the `inbox-title-bar` flag: remove this report, and every later version that
    * replaces it, from the inbox without marking it read. Absent draws no Dismiss.
    */
   onDismiss?: () => void;
   /**
-   * Under the `inbox-title-bar` preview a mute silences notifications only, and a muted author's
+   * Under the `inbox-title-bar` flag a mute silences notifications only, and a muted author's
    * reports stay listed, so the Mute copy says that instead.
    */
   mutesNotifyOnly?: boolean;
@@ -118,6 +120,8 @@ export function ReportCard({
   const speaker = useContext(VoiceRosterContext).find(r => r.key === report.author.key || r.taskId && r.taskId === report.taskId || r.sessionId === report.sessionId);
   const updated = reportUpdatedNote(report.version);
   const bodyId = `report-body-${report.id}`;
+  const reportHref = safeExternalHref(report.url);
+  const displayTitle = plainLinkText(report.title);
   // A report opened from its notification may already be read; there is nothing to mark.
   const markRead = (drafting: boolean) => report.readAt === null ? (
     <InboxActionButton
@@ -171,7 +175,7 @@ export function ReportCard({
     </div>
   );
   return (
-    <article data-voice-kind={voice && open ? "report" : undefined} data-voice-id={report.id} data-voice-session={report.sessionId} data-voice-key={speaker?.key} className={`agent-report-card${open ? " is-open" : ""}`} aria-label={`Report: ${report.title}, from ${inboxSubjectText(subject)}`}>
+    <article data-voice-kind={voice && open ? "report" : undefined} data-voice-id={report.id} data-voice-session={report.sessionId} data-voice-key={speaker?.key} className={`agent-report-card${open ? " is-open" : ""}`} aria-label={`Report: ${displayTitle}, from ${inboxSubjectText(subject)}`}>
       <InboxHead
         subject={subject}
         lead={<span className="inbox-glyph" aria-hidden>✉</span>}
@@ -181,7 +185,7 @@ export function ReportCard({
         <InboxActionButton
           action="toggle"
           name={author}
-          label={report.title}
+          label={displayTitle}
           className="agent-report-toggle"
           tooltip={open ? "Hide this report" : "Show this report. Opening it does not mark it read"}
           ariaExpanded={open}
@@ -191,11 +195,16 @@ export function ReportCard({
       </div>
       {open && (
         <div className="agent-report-body" id={bodyId}>
-          <PlanView markdown={report.body} />
-          {report.url && (
+          {hasInlineExternalLink(report.title) && (
+            <p className="agent-report-title-links">
+              <InlineLinks text={report.title} />
+            </p>
+          )}
+          <InboxWrittenPreview key={report.id} id={`report-${report.id}`} markdown={report.body} author={author} />
+          {reportHref && (
             <p className="agent-report-link">
               <Tooltip label="Open the link the agent attached, in your browser">
-                <a href={report.url} target="_blank" rel="noreferrer noopener">{report.url}</a>
+                <a href={reportHref} target="_blank" rel="noreferrer noopener">{reportHref}</a>
               </Tooltip>
             </p>
           )}

@@ -939,12 +939,12 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
       ),
     );
 
-    // Fresh install resolves uniformly to top-center
-    assert.deepEqual(resolvedVoicePlacements(getUiConfig().voice), {
-      countdown: "top-center",
-      notices: "top-center",
-      picker: "top-center",
-    });
+    const defaultPlacements = {
+      countdown: "bottom-right",
+      notices: "bottom-right",
+      picker: "bottom-right",
+    };
+    assert.deepEqual(resolvedVoicePlacements(getUiConfig().voice), defaultPlacements, "fresh installs use the bottom-right default");
 
     // Shared SSE frame reader used for opening snapshots, live voice_indicators, and reconnect tests.
     const readSseFrame = async (
@@ -1017,13 +1017,7 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
     assert.deepEqual(getAfterSseMigration.config.voice?.placements, expectedToastMigration);
     assert.deepEqual(getAfterSseMigration.voiceIndicatorVersion, migratedSnapshot.voiceIndicatorVersion);
 
-    // 2. Stored voice object omitting `confirmation` (relying on schema default "pill") while preview is already active:
-    // HTTP-first and SSE-first reads must each perform migration themselves and produce the identical result.
-    const expectedDefaultMigration = {
-      countdown: "top-center",
-      notices: "top-center",
-      picker: "top-center",
-    };
+    // 2. HTTP-first and SSE-first reads both migrate an indicators-only record using the toast default.
 
     // HTTP-first on unmigrated indicators-only voice record (omitting confirmation)
     setAppConfig(APP_CONFIG_ENTRIES.ui, {
@@ -1039,18 +1033,18 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
       config: { voice?: { confirmation?: string; indicators?: string[]; placements?: Record<string, string> } };
       voiceIndicatorVersion?: { source: string; revision: number };
     };
-    assert.equal(httpFirstDefault.config.voice?.confirmation, "pill");
+    assert.equal(httpFirstDefault.config.voice?.confirmation, "toast");
     assert.deepEqual(
       httpFirstDefault.config.voice?.placements,
-      expectedDefaultMigration,
+      defaultPlacements,
       "HTTP-first GET must migrate indicators-only voice records using defaulted confirmation",
     );
     const sqliteAfterHttpFirst = getAppConfig(APP_CONFIG_ENTRIES.ui) as { voice?: { confirmation?: string; placements?: unknown } };
-    assert.equal(sqliteAfterHttpFirst.voice?.confirmation, "pill");
-    assert.deepEqual(sqliteAfterHttpFirst.voice?.placements, expectedDefaultMigration);
+    assert.equal(sqliteAfterHttpFirst.voice?.confirmation, "toast");
+    assert.deepEqual(sqliteAfterHttpFirst.voice?.placements, defaultPlacements);
     const sseAfterHttpFirst = await readOpeningSnapshot();
-    assert.equal(sseAfterHttpFirst.voiceConfirmation, "pill");
-    assert.deepEqual(sseAfterHttpFirst.voicePlacements, expectedDefaultMigration);
+    assert.equal(sseAfterHttpFirst.voiceConfirmation, "toast");
+    assert.deepEqual(sseAfterHttpFirst.voicePlacements, defaultPlacements);
     assert.deepEqual(sseAfterHttpFirst.voiceIndicatorVersion, httpFirstDefault.voiceIndicatorVersion);
 
     // SSE-first on unmigrated indicators-only voice record (omitting confirmation)
@@ -1064,16 +1058,16 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
       "raw SQLite must hold no placements before SSE-first /events",
     );
     const sseFirstDefault = await readOpeningSnapshot();
-    assert.equal(sseFirstDefault.voiceConfirmation, "pill");
-    assert.deepEqual(sseFirstDefault.voicePlacements, expectedDefaultMigration);
+    assert.equal(sseFirstDefault.voiceConfirmation, "toast");
+    assert.deepEqual(sseFirstDefault.voicePlacements, defaultPlacements);
     const sqliteAfterSseFirst = getAppConfig(APP_CONFIG_ENTRIES.ui) as { voice?: { confirmation?: string; placements?: unknown } };
-    assert.equal(sqliteAfterSseFirst.voice?.confirmation, "pill");
-    assert.deepEqual(sqliteAfterSseFirst.voice?.placements, expectedDefaultMigration);
+    assert.equal(sqliteAfterSseFirst.voice?.confirmation, "toast");
+    assert.deepEqual(sqliteAfterSseFirst.voice?.placements, defaultPlacements);
     const httpAfterSseFirst = await (await json("/api/ui/config")).json() as {
       config: { voice?: { confirmation?: string; placements?: Record<string, string> } };
       voiceIndicatorVersion?: { source: string; revision: number };
     };
-    assert.deepEqual(httpAfterSseFirst.config.voice?.placements, expectedDefaultMigration);
+    assert.deepEqual(httpAfterSseFirst.config.voice?.placements, defaultPlacements);
     assert.deepEqual(httpAfterSseFirst.voiceIndicatorVersion, sseFirstDefault.voiceIndicatorVersion);
 
     // Upgrade migration for stored pill, toast, and popover

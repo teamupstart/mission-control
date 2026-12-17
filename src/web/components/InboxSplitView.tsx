@@ -7,6 +7,7 @@ import type { ReportItem } from "@shared/reports.ts";
 import { plainLinkText } from "@shared/inbox-links.ts";
 import { relativeTime } from "../lib/format.ts";
 import { dialogSubmitButton } from "../lib/dialog-default.ts";
+import { hasPreservedReplyDraft } from "../lib/reportDrafts.ts";
 import {
   INBOX_SPLIT_KIND_LABELS,
   INBOX_SPLIT_TAB_LABELS,
@@ -149,10 +150,12 @@ export function InboxSplitView({
   }
   const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
   if (change) {
-    if (change.emptied && !held && submitted.current !== null && submitted.current === selected) setEmptied(true);
+    const vanishedReplyId = selected?.startsWith("reply:") ? selected.slice("reply:".length) : null;
+    const preservedDraft = vanishedReplyId !== null && hasPreservedReplyDraft(vanishedReplyId);
+    if (change.emptied && !held && submitted.current !== null && submitted.current === selected && !preservedDraft) setEmptied(true);
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
-      setMovedOn(change.movedOn);
+      setMovedOn(change.movedOn && !preservedDraft);
       if (!change.movedOn) setDetail(true);
     }
     if (change.showAll) setTab("all");

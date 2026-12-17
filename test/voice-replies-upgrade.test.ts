@@ -119,3 +119,58 @@ test("upgrading from schema 152 keeps held replies and their read marks with the
       { text: "CI passed.", read_at: 2, spoken_level: null });
   } finally { d.close(); }
 });
+
+test("upgrading from schema 157 adds Phase 2 nullable reply, hold-proof and diagnostic columns without altering old rows", () => {
+  const d = new DatabaseSync(join(home, "focused-inbox-phase2.db"));
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`DROP INDEX idx_voice_replies_held_line;
+            DROP INDEX idx_voice_call_holds_reply_request;
+            ALTER TABLE voice_replies DROP COLUMN conversation_key;
+            ALTER TABLE voice_replies DROP COLUMN filing_policy;
+            ALTER TABLE voice_replies DROP COLUMN coverage_complete;
+            ALTER TABLE voice_replies DROP COLUMN delivery_reason;
+            ALTER TABLE voice_replies DROP COLUMN held_line_id;
+            ALTER TABLE voice_call_holds DROP COLUMN reply_request_id;
+            ALTER TABLE voice_call_holds DROP COLUMN reply_conversation_key;
+            ALTER TABLE voice_call_holds DROP COLUMN reply_spoken_version;
+            ALTER TABLE voice_call_holds DROP COLUMN reply_coverage_complete;
+            ALTER TABLE voice_call_holds DROP COLUMN reply_filing_policy;
+            ALTER TABLE voice_call_holds DROP COLUMN reply_render_fingerprint;
+            ALTER TABLE voice_call_holds DROP COLUMN reply_playback_finished_at;
+            ALTER TABLE voice_call_holds DROP COLUMN reply_proof_epoch;
+            ALTER TABLE voice_call_hold_state DROP COLUMN proof_epoch;
+            ALTER TABLE operator_request_deliveries DROP COLUMN reply_outcome;
+            ALTER TABLE operator_request_deliveries DROP COLUMN reply_outcome_at;
+            ALTER TABLE operator_request_deliveries DROP COLUMN reply_failure_author;
+            ALTER TABLE operator_request_deliveries DROP COLUMN reply_failure_dismissed_at;
+            INSERT INTO voice_replies (request_id, session_id, caller_identity, state, staged_at, confirmed_at, filed_at, written_text)
+              VALUES ('legacy-reply', 's-1', '[null,"native-1","/repo","ep-1",null]', 'filed', 10, 11, 12, 'Old reply.');
+            INSERT INTO voice_call_holds (id, held_at, speaker, name, voice_id, kind, text, estimated_ms, read_at)
+              VALUES ('legacy-hold', 20, 'session:s-1', 'Finch', 'supertonic-3/F1', 'reply', 'Old held line.', 1000, NULL);
+            INSERT INTO operator_request_deliveries (request_id, session_id, channel, delivered_at, caller_identity)
+              VALUES ('legacy-reply', 's-1', 'voice', 9, '[null,"native-1","/repo","ep-1",null]');
+            PRAGMA user_version = 157`);
+    assert.ok(!columns(d, "voice_replies").includes("conversation_key"));
+    assert.ok(!columns(d, "voice_call_holds").includes("reply_request_id"));
+    assert.ok(!columns(d, "operator_request_deliveries").includes("reply_outcome"));
+    upgradeDatabaseToCurrentSchema(d);
+    assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 158);
+    assert.ok(exists(d, "idx_voice_replies_held_line") && exists(d, "idx_voice_call_holds_reply_request"));
+    const replyRow = d.prepare("SELECT written_text, conversation_key, filing_policy, coverage_complete, delivery_reason, held_line_id FROM voice_replies WHERE request_id = 'legacy-reply'").get() as Record<string, unknown>;
+    assert.deepEqual({ ...replyRow }, {
+      written_text: "Old reply.",
+      conversation_key: null,
+      filing_policy: null,
+      coverage_complete: null,
+      delivery_reason: null,
+      held_line_id: null,
+    });
+    const holdRow = d.prepare("SELECT text, reply_request_id, reply_render_fingerprint, reply_playback_finished_at, reply_proof_epoch FROM voice_call_holds WHERE id = 'legacy-hold'").get() as Record<string, unknown>;
+    assert.deepEqual({ ...holdRow }, { text: "Old held line.", reply_request_id: null, reply_render_fingerprint: null, reply_playback_finished_at: null, reply_proof_epoch: null });
+    assert.ok(columns(d, "voice_call_hold_state").includes("proof_epoch"));
+    const deliveryRow = d.prepare("SELECT reply_outcome, reply_outcome_at, reply_failure_author, reply_failure_dismissed_at FROM operator_request_deliveries WHERE request_id = 'legacy-reply'").get() as Record<string, unknown>;
+    assert.deepEqual({ ...deliveryRow }, { reply_outcome: null, reply_outcome_at: null, reply_failure_author: null, reply_failure_dismissed_at: null });
+  } finally { d.close(); }
+});

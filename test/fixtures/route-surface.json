@@ -23,6 +23,7 @@
   "DELETE /api/voice/heard/log": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/voice/held": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/voice/model/download": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "DELETE /api/voice/replies/failures/:id": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/voice/replies/mutes/:sourceKey": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/voice/speech/model/download": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/workflow-bindings/:id": "503 {\"error\":\"Workflow manager unavailable\"}",

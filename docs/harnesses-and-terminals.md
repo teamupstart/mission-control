@@ -83,18 +83,43 @@ still passes the separate MCP bundle `initialize` and `tools/list` verification.
 
 ### Factory Droid SDK probe
 
-From a source checkout with dependencies installed, export `FACTORY_API_KEY` in the
-current shell and run `node --import tsx scripts/probe-factory-sdk.ts`. Install the
-Droid CLI separately. Pass its absolute path as the script's first argument to
-select a specific binary. The probe uses the CLI's streaming JSON-RPC transport,
-which Factory also uses in its Node SDK. [Droid Exec protocol](https://docs.factory.com/droid-exec/overview#interactive-stream-jsonrpc-mode)
+From a source checkout with dependencies installed, export a disposable
+`FACTORY_API_KEY` in a dedicated shell and run `node --import tsx scripts/probe-factory-sdk.ts`.
+Install Droid separately. Pass its absolute path as the first argument to select
+an exact binary. The probe uses the CLI's streaming JSON-RPC transport, not an
+installed Factory Node SDK. [Droid Exec protocol](https://docs.factory.com/droid-exec/overview#interactive-stream-jsonrpc-mode)
 
-The probe asks Droid for its model catalog, then opens, closes and resumes a
-session in an empty scratch directory. It sends no model prompts and removes
-the scratch directory and its private Droid home when it finishes. It reports the
+The probe asks Droid for its model catalog, then opens, closes and resumes the same
+native ID with autonomy off in an empty scratch directory. It sends no model
+prompts and removes the scratch directory and private Droid home. It reports the
 catalog count and the session round trip. A credentialed model turn provides a
 separate check of account access. The probe is a development entry point for
 [Factory dispatch support](https://github.com/teamupstart/mission-control/issues/1945).
+
+#### Dispatch release gate
+
+The [Factory release gate](https://github.com/teamupstart/mission-control/issues/2393)
+is not yet met. No real CLI and protocol combination is certified for Dispatch.
+The client sends protocol `1.406.0` and the required legacy API version `1.0.0`.
+
+| Runtime and peer | Evidence | Not established |
+| --- | --- | --- |
+| Offline CLI fixture, standalone Node on Linux | Catalog, assigned cwd, same native ID, autonomy off, turns and interrupt. Resume bounds the history read; an oversized UTF-8 frame retires the connection. A timed-out approval cannot be answered or replayed. Shutdown stops the owned process group. | Vendor behavior or security isolation. |
+| Droid `1.35.0`, Linux x64, peer protocol `1.473.0` | A disposable invalid sentinel produced `-32001` for catalog and initialization over client protocol `1.406.0`. The binary hash was unchanged for the probe; no turn was sent. | Authenticated catalog, settings, resume, interrupt, update behavior during an owned turn, or child credential isolation. |
+| Packaged macOS Electron | `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` exercises the shipped bundle with a fake Droid. | No packaged macOS app or real CLI was exercised on the Linux test host. |
+
+Droid starts with the [vendor auto-update guard](https://docs.factory.com/droid-cli/cli-reference)
+and folder trust required. Those are not security boundaries. A private `HOME` plus an
+allowlisted environment does not stop Droid or code running under the same account
+from reading the key. A successful response likewise does not prove project configuration
+was ignored. Before registration, verify a disposable credential with a real binary on
+both hosts: inspect argv, logs, settings exports, transcripts/events, and run separate
+sentinel checks for shell tools, hooks/plugins, and MCP children in both a private home and
+a fixture checkout with inherited project configuration. Record only presence booleans and
+version/results, never raw responses or key values. Verify a live opt-in turn, interrupt,
+same-ID resume, and cleanup including descendants. The process group does not contain
+children that create a new session. Until these checks pass and the credential boundary is
+enforceable, keep Dispatch unavailable. Setup reports presence, not authenticated readiness.
 
 The server-side Factory session client keeps one verified Droid process open for
 a bounded caller. The client can stream text from serial turns. A turn settles

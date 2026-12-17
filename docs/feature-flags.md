@@ -827,7 +827,10 @@ Coverage lives in the storage ledger and usage unit tests and the Storage browse
 preview that starts off. Turn it on in **Settings > Feature flags** with **Focused Inbox** or
 **Enable all feature flags** (unless switched off individually). Only the operator can toggle it
 because enabling it appends writing-style guidance to new sessions' `post_report` tool
-description.
+description. Turning it off restores legacy request markers and legacy Report substitution for new
+work (while the shared `spoken_reply` tool description and `covers` field guidance stay updated),
+fences in-flight held-playback callbacks, and clears persisted held proofs without deleting
+existing filed Replies, held audio lines, or saved preferences.
 
 Turning **Focused Inbox** off immediately restores the prior Inbox presentation, Settings > Inbox
 layout, and new-session Report guidance without erasing saved `ui.inbox.writtenDetail`, category,

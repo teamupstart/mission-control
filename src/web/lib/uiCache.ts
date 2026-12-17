@@ -15,6 +15,7 @@ import {
 } from "@shared/protocol.ts";
 import { isSkinId, type SkinId } from "@shared/skins.ts";
 import { VOICE_UI_DEFAULTS, VoiceUiConfigSchema } from "@shared/voice.ts";
+import { isInboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigSchema } from "@shared/copilot-console.ts";
 import type {
   ConversationView,
@@ -229,7 +230,12 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     },
     // Every category on unless the cache stored an explicit `false`: a cache from before a
     // category existed reads it on, exactly as the daemon's schema does.
-    inbox: { categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, ...booleansOf(raw?.inbox?.categories) } },
+    inbox: {
+      categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, ...booleansOf(raw?.inbox?.categories) },
+      writtenDetail: isInboxWrittenDetail(raw?.inbox?.writtenDetail)
+        ? raw.inbox.writtenDetail
+        : UI_CONFIG_DEFAULTS.inbox.writtenDetail,
+    },
     inboxCategoriesSeeded: raw?.inboxCategoriesSeeded === true,
     richText: raw?.richText ?? UI_CONFIG_DEFAULTS.richText,
     keybindingHints: raw?.keybindingHints ?? UI_CONFIG_DEFAULTS.keybindingHints,

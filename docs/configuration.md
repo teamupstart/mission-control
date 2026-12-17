@@ -878,6 +878,109 @@ link works as before.
 This is not **Trust repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds
 one repository at a time to the Workflows allowlist when a Claude Code session first starts in it.
 
+## Clone repositories from GitHub (preview)
+
+**Clone repositories from GitHub** (`repository-clone`, a preview) gives the daemon one safe way
+for a repository to arrive: clone a GitHub repository by `owner/name` through your own `gh`
+into your clone folder, index it, and apply only the trust you chose. Every later surface (the
+first-run card, the Repo field, the GitHub group in the picker, `mctl clone`) is a client of the
+routes below; none clones or trusts on its own. With the flag off every route answers 404 and no
+clone can start. The one thing that still runs is the cleanup at daemon start, which removes the
+partial folders an interrupted clone left behind (see **Jobs** below). Turning the flag on needs the
+operator: sessions cannot, because a clone writes into folders that may be trusted.
+
+**The clone folder** (`repoClone.directory`) is where clones land. One clone folder serves
+every owner, and each checkout gets its own folder inside it: `<folder>/<name>`, or
+`<folder>/<owner>-<name>` when that name is taken by something else. It is
+empty until you confirm one, and until then Mission Control suggests the folder that directly holds
+the most indexed checkouts (a tie goes to the shallower folder, then the name), or, with nothing
+indexed, the first of `~/workspace`, `~/code`, `~/dev` and `~/upstart` that exists, otherwise
+`~/code`. Starting a clone as the operator with exactly the suggested folder saves it. The folder
+is created by the first clone, and removed again if that clone is cancelled or fails and left it
+empty. Every save and every clone checks it: absolute after `~`, not the filesystem root, not at or
+above your home directory, not inside Mission Control's state, not inside a git repository's work
+tree, and an existing folder rather than a file. While `MISSION_WORKSPACE_DIRS` sets the indexed
+directories it must be one of them or inside one, because a clone the index cannot see would be
+invisible. The setting is protected: sessions cannot read or change it through `mission_settings`,
+and its **Clone folder** control is declared but withheld from Settings search, because the Settings
+row it would jump to is drawn by a later phase. Until then the folder is saved through
+`PUT /api/repos/clone/config` or by confirming the suggestion when starting a clone. It names a folder on this machine, so settings
+backups neither capture nor restore it.
+
+**What a clone does, in order.**
+
+1. **Resolve.** The reference goes through the same parser as every surface
+   (`parseGitHubRepositoryReference`), which accepts only `github.com` and refuses any other host,
+   a local path and a URL carrying credentials before any process starts. Then `gh repo view`
+   proves the repository exists and the signed-in account can read it, and supplies its owner,
+   visibility, fork parent, archived state, size and your permission. A repository `gh` cannot
+   read is "not found, or `<login>` cannot read it", with `gh auth switch` as the remedy; an
+   organization that enforces SAML SSO answers `sso` with gh's authorize link. The other codes are
+   `gh-missing`, `gh-outdated` (older than 2.100.0), `gh-auth` and `unparseable`.
+2. **Where it lands.** If an indexed checkout already has the repository's GitHub origin (only
+   folders named `<name>` or `<owner>-<name>` are checked), nothing is cloned and the job ends as
+   done at that path. A destination holding the same repository that is not indexed yet is used
+   and indexed. A destination holding anything else is refused, never overwritten or merged into,
+   and `<folder>/<owner>-<name>` is offered.
+3. **Clone.** `gh repo clone owner/name <hidden> -- --progress --config protocol.file.allow=never`
+   into `<folder>/.<name>.mission-clone-<id>`, which the scanner never enters, with
+   `GH_HOST=github.com`, `GH_PROMPT_DISABLED=1` and `GIT_TERMINAL_PROMPT=0`, git's repository
+   selectors removed, and no submodules. Full history. The percentage follows git's own
+   `Receiving objects` (0 to 90) and `Resolving deltas` (90 to 100) lines. The timeout is 10
+   minutes plus one per 100 MB of repository, at most two hours.
+4. **Finish.** The folder joins the index when no indexed directory covers it (refused up front
+   when the index is full or managed by the environment), the hidden folder is renamed into
+   place, and every window is told the index moved. Then the trust you chose is applied through
+   the same writers and post-save effects as Trust: `repository` gives that checkout Foreman,
+   Workflows and GitHub Inspector; `folder` trusts the clone folder and is refused while Trusted
+   folders is off. Never YOLO merges, and indexing never grants. A trust write that is refused
+   leaves the clone in place with the reason on the job.
+5. **Say what it configures.** The done job lists the agent configuration the clone carries, with
+   absolute paths: `.claude/settings.json` and `.claude/settings.local.json` (and whether each
+   defines `hooks`, which run shell commands on the first dispatch), `.mcp.json`, `AGENTS.md`,
+   `CLAUDE.md` and `.codex/`. A symlink is never followed and a file is read at most 64 KiB, but a
+   symlinked entry is still listed, marked as a link, and a symlinked settings file is reported as
+   defining hooks, since a harness reads it through the link. It is a notice, not a gate.
+
+**Jobs.** A clone is a job with a state (`queued`, `resolving`, `cloning`, `finishing`, `done`,
+`failed`, `cancelled`, `interrupted`), a percentage and a phase. A second request for the same
+`owner/name` while one is running joins it, and an operator's trust request upgrades a job started
+without trust until it is finishing. Cancel stops `gh` and every process it started, then removes
+the hidden folder, before the job reads as cancelled. A failure does the same and keeps its reason
+(`network`, `sso`, `not-found`, `disk-full`, `timeout`, `gh-missing`, `gh-auth`); **Retry** is a
+new job. Jobs are in memory and the last 20 finished ones are kept. Each hidden clone folder is
+written to a small journal in the state directory (`repo-clone-journal.json`, folder paths only)
+before anything is cloned into it (a clone whose entry cannot be saved is not started and fails
+with the reason), and struck off once it is renamed into place or removed. When
+the daemon starts it removes stale `.*.mission-clone-*` folders in the saved clone folder, in the
+suggestion while the preview is on, and in every folder the journal names, wherever the caller chose
+to clone and whether or not the preview is still on. An entry whose folder could not be removed
+stays on the journal for the next start. A window that asks sees each swept folder as `interrupted`.
+
+**Routes** (all behind the flag; writes need `application/json` and a loopback origin):
+
+| Route | Does |
+|---|---|
+| `GET /api/repos/clone/config` | The folder in use, whether it is `saved` or `suggested`, the suggestion and why, and `indexManagedBy` |
+| `PUT /api/repos/clone/config` | Save the folder (operator only) |
+| `POST /api/repos/clone/resolve` | What `gh` proved and where a clone would land |
+| `POST /api/repos/clone` | Start or join a clone: `{ repository, directory?, layout?, trust? }`; 202 for a new job |
+| `GET /api/repos/clones` | Active jobs, then the last finished ones |
+| `POST /api/repos/clones/:id/cancel` | Stop a job and remove what it wrote |
+
+Each change to a job emits the content-free `repo_clone_changed` event carrying only its id; see
+[Event stream](event-stream.md).
+
+**Who may grant trust.** A request that carries the harness token, a scout credential or the agent
+actor header is treated as an agent or a CLI, by the same rule session control uses. It may
+resolve, list, cancel and start a clone with `trust: "none"` only, and may not save the clone
+folder; asking it for trust is refused with 403 "Only the operator can grant trust while cloning."
+That is a convention against Mission Control's own agent and CLI clients, not a boundary: every
+`/api` route is protected by a loopback check alone, so a local process that omits those headers is
+treated as the operator, as it is on every other dashboard write. A real operator credential is the
+job of the agent-trust security task, which replaces this rule. Agents can still clone with their
+own tools; Mission Control grants those clones nothing.
+
 ## Mission Control MCP trust
 
 After installing the Mission Control MCP integration, open **Settings > Setup > Agent
@@ -1021,3 +1124,12 @@ timed rotation. The default enables recursive file-change tracking on macOS.
 `MISSION_STORAGE_WATCH=on` explicitly enables it on another platform, including
 for small test fixtures. On Linux Node implements recursive watching by
 traversing directories.
+
+## Focused Inbox preference
+
+With the `focused-inbox` preview enabled, `ui.inbox.writtenDetail` (`concise` by default, or
+`detailed`) is stored per machine inside the `ui` app-config record and backed up with the `ui`
+settings backup domain. Partial updates to `inbox.categories` and `inbox.writtenDetail` preserve
+sibling values. See the [session settings inventory](session-settings-inventory.md) for session
+read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) for
+dashboard behavior.

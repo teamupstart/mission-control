@@ -130,6 +130,13 @@ the list it already has. When the daemon cannot read its index config, the snaps
 carries `REPO_INDEX_IDENTITY_UNKNOWN` instead of omitting the field: the window drops its list,
 since nothing vouches for it, and takes the next real answer.
 
+A repository clone (`/api/repos/clones`, behind the `repository-clone` preview) emits the
+content-free `repo_clone_changed`, carrying only the job's id, each time a job starts, moves, ends
+or is swept after a restart. The hook's `repoCloneRevision` counter, bumped on that event and on
+every reconnect (jobs ride no snapshot), makes the hook that holds the list re-read the route. A
+clone that lands also moves the index, which `repo_index_changed` announces as for a save in
+Settings. See [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview).
+
 The backup config is not part of that aggregate. Saving it through
 `PUT /api/storage/backups/config` emits the content-free `storage_config_changed`, and the
 hook's `storageConfigRevision` counter, bumped on that event and on every reconnect, makes each

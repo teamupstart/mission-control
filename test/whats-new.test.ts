@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { after, test } from "node:test";
-import { WHATS_NEW_CARDS } from "../src/server/whats-new-registry.ts";
+import { RETIRED_WHATS_NEW_CARD_IDS, WHATS_NEW_CARDS } from "../src/server/whats-new-registry.ts";
 import { releasedCards } from "../src/server/whats-new-release.ts";
 import { freshUiConfigSeed, readUiConfigSeed } from "../src/server/ui-config-seed.ts";
 import { parseReleaseVersion } from "../src/shared/update.ts";
-import { FEATURE_FLAGS, TRUSTED_FOLDERS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { availableCardCategory, cardEnabled, WhatsNewAckAllSchema, type WhatsNewCard } from "../src/shared/whats-new.ts";
-import { VOICE_CONVERSATION_FLAG } from "../src/shared/voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG } from "../src/shared/voice.ts";
 import { withOverlayHost } from "./helpers/overlay-host.ts";
 import { WhatsNew } from "../src/web/components/WhatsNew.tsx";
 import { tempDir } from "./temp-root.mjs";
@@ -17,18 +17,32 @@ import { tempDir } from "./temp-root.mjs";
 process.env.MISSION_HOME = tempDir("mission-whats-new-");
 const { closeDb, setAppConfig } = await import("../src/server/db.ts");
 const { getUiConfig, setUiConfig, uiConfigView } = await import("../src/server/ui-config.ts");
-const { acknowledgeCards } = await import("../src/server/whats-new.ts");
+const { acknowledgeCard, acknowledgeCards, whatsNewSnapshot } = await import("../src/server/whats-new.ts");
 const { RELEASED_CARDS } = await import("../src/server/whats-new-release.ts");
 const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
 const { UiConfigPatchSchema, UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
 after(closeDb);
 
-test("shipped cards have unique ids, valid release and flag references, and bounded reconnect copy", () => {
+const KEPT_2_6_CARD_IDS = [
+  "copilot-default-on",
+  "achievements-default-on",
+  "inbox-title-bar-default-on",
+  "voice-on-by-default",
+] as const;
+
+test("shipped cards have unique ids, valid release and flag references, no retired-id reuse, and bounded reconnect copy", () => {
   assert.ok(Buffer.byteLength(JSON.stringify(WHATS_NEW_CARDS)) < 64 * 1024);
+  const retired = new Set<string>();
+  for (const id of RETIRED_WHATS_NEW_CARD_IDS) {
+    assert.match(id, /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
+    assert.ok(!retired.has(id), id);
+    retired.add(id);
+  }
   const ids = new Set<string>();
   for (const card of WHATS_NEW_CARDS) {
     assert.match(card.id, /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/);
     assert.ok(!ids.has(card.id), card.id);
+    assert.ok(!retired.has(card.id), `reused retired card id: ${card.id}`);
     ids.add(card.id);
     assert.ok(parseReleaseVersion(card.introducedIn));
     assert.ok(card.title.trim() && card.body.trim());
@@ -51,35 +65,67 @@ test("the timed live run card waits for its shipping release and needs no featur
   assert.match(card.body, /waiting for your input can keep the run open/);
 });
 
-test("the 2.6.0 let’s talk card follows the default-off conversation preview, Enable all and individual overrides", () => {
-  const card = releasedCards(WHATS_NEW_CARDS, "2.6.0").find(c => c.id === "voice-conversation-lets-talk");
-  assert.ok(card);
-  assert.equal(card.featureFlag, VOICE_CONVERSATION_FLAG);
-  for (const enableAll of [false, true]) {
-    assert.equal(cardEnabled(card, { enableAll, overrides: {} }), enableAll);
-    assert.equal(cardEnabled(card, { enableAll, overrides: { [VOICE_CONVERSATION_FLAG]: true } }), true);
-    assert.equal(cardEnabled(card, { enableAll, overrides: { [VOICE_CONVERSATION_FLAG]: false } }), false);
+
+test("skipped-version upgrades to 2.6.1 only release the kept 2.6.0 subset and never retired cards", () => {
+  assert.deepEqual(releasedCards(WHATS_NEW_CARDS, "2.5.0"), []);
+  const releasedAt260 = releasedCards(WHATS_NEW_CARDS, "2.6.0");
+  const releasedAt261 = releasedCards(WHATS_NEW_CARDS, "2.6.1");
+  assert.deepEqual(releasedAt260.map(card => card.id), [...KEPT_2_6_CARD_IDS]);
+  assert.deepEqual(releasedAt261.map(card => card.id), [...KEPT_2_6_CARD_IDS]);
+
+  const allOn: FeatureFlagsConfig = {
+    enableAll: true,
+    overrides: {
+      [VOICE_CONVERSATION_FLAG]: true,
+      [VOICE_FORM_FILL_FLAG]: true,
+    },
+  };
+  assert.deepEqual(releasedAt261.filter(card => cardEnabled(card, FEATURE_FLAGS_DEFAULTS)).map(card => card.id), [...KEPT_2_6_CARD_IDS]);
+  assert.deepEqual(releasedAt261.filter(card => cardEnabled(card, allOn)).map(card => card.id), [...KEPT_2_6_CARD_IDS]);
+  for (const retiredId of RETIRED_WHATS_NEW_CARD_IDS) {
+    assert.equal(releasedAt261.some(card => card.id === retiredId), false);
   }
+
+  const inbox = releasedAt261.find(card => card.id === "inbox-title-bar-default-on");
+  assert.ok(inbox);
+  assert.equal(availableCardCategory(inbox, FEATURE_FLAGS_DEFAULTS), "inbox");
+  assert.equal(availableCardCategory(inbox, { ...FEATURE_FLAGS_DEFAULTS, overrides: { "inbox-title-bar": false } }), null);
 });
 
-test("the trusted-folders new-arrival card waits for its release and its flag, and then opens Trust", () => {
-  const card = WHATS_NEW_CARDS.find(c => c.id === "trusted-folders-new-arrivals-preview");
-  assert.ok(card);
-  assert.equal(card.featureFlag, TRUSTED_FOLDERS_FLAG_ID);
-  // Not released to a build older than the one it ships in, whatever the flag says.
-  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.5.0").includes(card));
-  const released = releasedCards(WHATS_NEW_CARDS, "2.6.0");
-  assert.ok(released.includes(card));
-  // Released, it is eligible only with the flag on, and its shortcut opens Trust only then.
-  const off: FeatureFlagsConfig = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [TRUSTED_FOLDERS_FLAG_ID]: false } };
-  const on: FeatureFlagsConfig = { ...FEATURE_FLAGS_DEFAULTS, overrides: { [TRUSTED_FOLDERS_FLAG_ID]: true } };
-  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), true, "the flag ships default-on");
-  assert.equal(cardEnabled(card, off), false);
-  assert.equal(availableCardCategory(card, off), null);
-  assert.equal(cardEnabled(card, on), true);
-  assert.equal(availableCardCategory(card, on), "trust");
-  assert.deepEqual(released.filter(c => cardEnabled(c, off)).map(c => c.id).includes(card.id), false);
-  assert.deepEqual(released.filter(c => cardEnabled(c, on)).map(c => c.id).includes(card.id), true);
+test("fresh installs seed kept ids and already-upgraded 2.6.0 installs preserve seen state with retired ids", () => {
+  // Fresh 2.6.1 install: seeded with the kept card ids, unconfigured, nothing shown.
+  assert.deepEqual(getUiConfig(false).whatsNewSeen, [...KEPT_2_6_CARD_IDS]);
+  assert.equal(uiConfigView().configured, false);
+  assert.deepEqual(whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS), { whatsNew: [] });
+
+  // Skipped-version upgrade from <2.6.0: no whatsNewSeen stored -> only the 4 kept cards show.
+  setAppConfig(APP_CONFIG_ENTRIES.ui, { richText: false } as never);
+  assert.deepEqual(whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id), [...KEPT_2_6_CARD_IDS]);
+
+  // Already upgraded to 2.6.0 with mixed kept + retired dismissals: dismissed kept cards stay
+  // hidden, unread kept cards remain visible, and retired ids stay harmlessly recorded.
+  const partial260Seen = [
+    "copilot-default-on",
+    "inbox-title-bar-default-on",
+    "setup-tours-default-on",
+    "setup-skill-every-package",
+  ];
+  setAppConfig(APP_CONFIG_ENTRIES.ui, { richText: false, whatsNewSeen: partial260Seen } as never);
+  assert.deepEqual(
+    whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id),
+    ["achievements-default-on", "voice-on-by-default"],
+  );
+  assert.equal(acknowledgeCard("setup-tours-default-on", FEATURE_FLAGS_DEFAULTS), null);
+  assert.deepEqual(acknowledgeCard("achievements-default-on", FEATURE_FLAGS_DEFAULTS), { availableCategory: "achievements" });
+  assert.deepEqual(getUiConfig(false).whatsNewSeen, [...partial260Seen, "achievements-default-on"]);
+  assert.deepEqual(whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS).whatsNew?.map(card => card.id), ["voice-on-by-default"]);
+
+  // Fresh 2.6.0 install upgraded to 2.6.1 (seed-only record holding all 10 original 2.6.0 ids).
+  const full260Seed = [...KEPT_2_6_CARD_IDS, ...RETIRED_WHATS_NEW_CARD_IDS];
+  setAppConfig(APP_CONFIG_ENTRIES.ui, freshUiConfigSeed(full260Seed));
+  assert.equal(uiConfigView().configured, false);
+  assert.deepEqual(getUiConfig(false).whatsNewSeen, full260Seed);
+  assert.deepEqual(whatsNewSnapshot(FEATURE_FLAGS_DEFAULTS), { whatsNew: [] });
 });
 
 test("release eligibility includes the installed version, preserves order and compares numeric components", () => {

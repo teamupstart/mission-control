@@ -6255,6 +6255,8 @@ export class TaskManager {
       };
     }
 
+    // Admit the reset separately from the task's prompt. Once the reset starts, finish
+    // retiring the old conversation's work even if the deadline later refuses the prompt.
     if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, scope: "task" };
     const done = await reset(s);
     if (!done.ok) {
@@ -6516,12 +6518,12 @@ export class TaskManager {
         );
       } catch (err) {
         // The write callback may already have run. A transport exception cannot prove
-        // that nothing reached the pane, so only a confirmed non-paste releases the hold.
+        // that nothing reached the pane. Release only on a known non-paste or submit refusal.
         discardScoutPromptBoundary(boundary);
         if (err instanceof LiveRunDraining) return { ok: false, error: err.message, scope: "session" };
         throw err;
       }
-      if (r.pasted === false) releaseSubmission?.();
+      if (r.pasted === false || r.submitRefused) releaseSubmission?.();
       // The boundary is discarded on anything short of a VERIFIED submit, which is a wider
       // refusal than the task's own. `injectPrompt` returns `{ ok: true, submitVerified: false }`
       // on two reachable paths - a harness that renders no pending-paste placeholder, and a run

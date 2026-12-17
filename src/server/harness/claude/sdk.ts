@@ -566,9 +566,10 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * Run the start check on a query that is already attached, so its pump is reading the
    * process's own output and the check can see an authentication failure in it. A refusal ends
    * the session with the check's reason BEFORE the process is closed: closing first would let the
-   * pump end the session with a generic reason of its own.
+   * pump end the session with a generic reason of its own. A replacement recovery may retain
+   * a drain-refused query for daemon shutdown; an initial unadopted launch still closes it.
    */
-  async checkStart(query: ClaudeSdkQuery): Promise<void> {
+  async checkStart(query: ClaudeSdkQuery, retainOnDrain = false): Promise<void> {
     if (!this.startCheck) return;
     try {
       await this.startCheck(query, {
@@ -577,7 +578,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       });
     } catch (error) {
       // Timed refusal ends admission, not ownership. Shutdown still owns this query.
-      if (error instanceof LiveRunDraining) throw error;
+      if (retainOnDrain && error instanceof LiveRunDraining) throw error;
       this.finish(error instanceof Error ? error.message : String(error));
       await query.return(undefined).catch(() => {});
       throw error;
@@ -724,7 +725,7 @@ class ClaudeSdkSession implements SdkSessionHandle {
       this.attach(fresh);
       // Attached first, so the replacement's own output - an authentication failure included -
       // is read while it is checked, exactly as the first start's is.
-      await this.checkStart(fresh);
+      await this.checkStart(fresh, true);
     } catch (error) {
       if (error instanceof LiveRunDraining) {
         // No new turn was accepted. Keep the query owned, including an already-started

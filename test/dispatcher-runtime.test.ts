@@ -872,7 +872,7 @@ test("a drain-refused SDK startup keeps its original refusal when cleanup fails"
   assert.equal(registry.getTask(task.id)?.status, "backlog");
 });
 
-test("a drained retry restores its earlier launch failure record", async () => {
+for (const sessionKept of [false, true]) test(`a drained retry restores its earlier launch failure with session kept=${sessionKept}`, async () => {
   const { newLaunchFailure } = await import("../src/shared/launch-failure.ts");
   const registry = new Registry();
   const before = mkTask({ id: "failed-launch-retry-drain", status: "failed" });
@@ -880,10 +880,10 @@ test("a drained retry restores its earlier launch failure record", async () => {
   const latest = { ...before, status: "dispatching" as const, launchFailure: null };
   registry.upsertTask(latest);
   const dispatcher = new Dispatcher(registry);
-  const defer = dispatcher as unknown as { recordDeferredLaunch(before: ReturnType<typeof mkTask>, latest: ReturnType<typeof mkTask>, error: string): void };
-  defer.recordDeferredLaunch(before, latest, "draining");
+  const defer = dispatcher as unknown as { recordDeferredLaunch(before: ReturnType<typeof mkTask>, latest: ReturnType<typeof mkTask>, error: string, sessionKept: boolean): void };
+  defer.recordDeferredLaunch(before, latest, "draining", sessionKept);
   assert.equal(registry.getTask(before.id)?.status, "failed");
-  assert.deepEqual(registry.getTask(before.id)?.launchFailure, before.launchFailure);
+  assert.deepEqual(registry.getTask(before.id)?.launchFailure, { ...before.launchFailure, sessionKept });
 });
 
 test("drain leaves queued dispatch untouched and defers a launch whose preparation crosses the deadline", async (t) => {

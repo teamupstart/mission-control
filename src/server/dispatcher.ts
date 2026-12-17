@@ -3167,7 +3167,9 @@ export class Dispatcher {
   private recordDeferredLaunch(before: Task, latest: Task, error: string | null, sessionKept = false): void {
     if (before.status === "failed" || (before.kind === "pipeline" && before.status === "running")) {
       this.patch(latest.id, { status: before.status, error, dispatchedAt: before.dispatchedAt,
-        ...(before.status === "failed" ? { launchFailure: before.launchFailure } : {}) });
+        ...(before.status === "failed" ? { launchFailure: before.launchFailure
+          ? { ...before.launchFailure, sessionKept: before.launchFailure.sessionKept || sessionKept }
+          : sessionKept ? this.launchFailureFor(latest, true) : null } : {}) });
     } else if (taskAllowsBacklog(latest)) {
       this.patch(latest.id, { status: "backlog", error, dispatchedAt: before.dispatchedAt });
     } else {

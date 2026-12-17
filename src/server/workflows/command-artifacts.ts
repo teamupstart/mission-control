@@ -1,3 +1,4 @@
+import { codeRabbitSessionOutput } from "./coderabbit-session-output.ts";
 import { LocalInspectorFindingSchema, type LocalInspectorFinding } from "@shared/inspector-review.ts";
 import { canonicalJson } from "@shared/shaping.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -548,10 +549,67 @@ export class WorkflowCommandArtifactService {
     ).all(attemptId) as unknown as ArtifactRow[]).map(descriptor);
   }
 
+  /**
+   * Whether this attempt's retained output may carry findings CodeRabbit could not verify, which a
+   * session must not read. Deliberately NOT keyed on the parsed count alone: a record the parser
+   * rejected (a bad line range, say) is in the raw stream but in no count, and the attempt that
+   * rejected it is the one an operator most needs to inspect and a session least needs to read.
+   */
+  private mayCarryUnverified(row: ArtifactRow): boolean {
+    const attempt = this.db.prepare("SELECT output_json, check_run_slot FROM workflow_node_attempts WHERE id = ?")
+      .get(row.attempt_id) as { output_json: string | null; check_run_slot: string | null } | undefined;
+    if (attempt?.output_json) {
+      try {
+        const output = JSON.parse(attempt.output_json) as { review?: { unverified?: unknown } } | null;
+        if (typeof output?.review?.unverified === "number" && output.review.unverified > 0) return true;
+      } catch { /* fall through to the stream itself */ }
+    }
+    if (row.kind !== "stdout" || !row.storage_key) return false;
+    // Only a CodeRabbit review has this record type. The raw stream is the authority on what it holds.
+    if (attempt?.check_run_slot !== "coderabbit") return false;
+    // Fail closed. The parser reads JSON, so the guard must too: a byte search for the literal type misses
+    // a record whose type is JSON-escaped (`unverified_f\u0069nding`) that the parser still decodes and
+    // rejects. The stream is safe for a session only when EVERY line is a JSON record and none of them is an
+    // unverified finding; a line that cannot be read as a record, or a stream that cannot be read at all,
+    // is not shown to a session.
+    let text: string;
+    try { text = readFileSync(this.bodyPath(row.storage_key), "utf8"); } catch { return true; }
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let record: unknown;
+      try { record = JSON.parse(line); } catch { return true; }
+      if (typeof record !== "object" || record === null || Array.isArray(record)) return true;
+      if ((record as { type?: unknown }).type === "unverified_finding") return true;
+      // The completion's own count of them is the operator's too, even when no matching record was sent
+      // (a count with no events is itself an incomplete review that a session should not read about).
+      if ("unverifiedFindings" in record) return true;
+    }
+    return false;
+  }
+
+  /** Whether a retained stream belongs to a CodeRabbit review, the only one with records to project. */
+  private isCodeRabbitStream(row: ArtifactRow): boolean {
+    const attempt = this.db.prepare("SELECT check_run_slot FROM workflow_node_attempts WHERE id = ?").get(row.attempt_id) as { check_run_slot: string | null } | undefined;
+    return attempt?.check_run_slot === "coderabbit";
+  }
+
+  /** Where the verified rows of a findings body end: the first unverified row, or the whole body. */
+  private verifiedBodyEnd(row: ArtifactRow): number {
+    if (!row.storage_key) return row.retained_bytes;
+    try {
+      const body = readFileSync(this.bodyPath(row.storage_key));
+      const marker = Buffer.from('{"type":"unverified_finding"');
+      for (let at = body.indexOf(marker); at >= 0; at = body.indexOf(marker, at + 1)) {
+        if (at === 0 || body[at - 1] === 0x0a) return at;
+      }
+    } catch { /* an unreadable body is refused by the read below */ }
+    return row.retained_bytes;
+  }
+
   read(input: {
     runId: string; attemptId: string; artifactId: string;
     cursor?: string | null; limit?: number;
-  }): WorkflowCommandOutputPage {
+  }, audience: "operator" | "session" = "operator"): WorkflowCommandOutputPage {
     const row = this.db.prepare(
       `SELECT * FROM workflow_command_artifacts
         WHERE id = ? AND run_id = ? AND attempt_id = ?`,
@@ -565,13 +623,35 @@ export class WorkflowCommandArtifactService {
         "command_output_unavailable", row.unavailable_reason ?? "Retained Command output is unavailable", 409,
       );
     }
+    // What a session may see: the raw stream interleaves unverified rows with the verified ones, so
+    // it is not served at all, and the findings stream ends where the unverified rows begin. The
+    // operator's dashboard route reads everything. Messages say only that the output is the operator's.
+    let end = row.retained_bytes;
+    let projectedBody: Buffer | null = null;
+    if (audience === "session") {
+      if (row.kind === "stdout" && this.mayCarryUnverified(row)) {
+        throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
+      }
+      // Always cut: a findings body with no unverified rows is returned whole.
+      if (row.kind === "findings") end = this.verifiedBodyEnd(row);
+      // A CodeRabbit stdout that passed the guard is still raw vendor output: unknown events, extra fields,
+      // messages, banners. A session reads it through the approved-field projection, paged over the
+      // projected text (the cursor counts projected bytes). The operator's retained copy is untouched.
+      if (row.kind === "stdout" && this.isCodeRabbitStream(row)) {
+        let raw: string;
+        try { raw = readFileSync(this.bodyPath(row.storage_key), "utf8"); } catch { throw new CommandArtifactReadError("command_output_unavailable", "Retained Command output could not be opened safely", 409); }
+        const projected = codeRabbitSessionOutput(raw);
+        projectedBody = Buffer.from(projected ? projected + "\n" : "");
+        end = projectedBody.length;
+      }
+    }
     const cursor = decodeCursor(input.cursor);
     if (!cursor) throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is invalid", 400);
     if (input.cursor && (cursor.id !== row.id || cursor.sha256 !== row.sha256)) {
       throw new CommandArtifactReadError("command_output_cursor", "Command output cursor names another artifact", 400);
     }
     const position = cursor.position;
-    if (position > row.retained_bytes) {
+    if (position > end) {
       throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is past the retained body", 400);
     }
     const limit = Math.max(WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMin, Math.min(
@@ -581,13 +661,20 @@ export class WorkflowCommandArtifactService {
     const path = this.bodyPath(row.storage_key);
     let fd: number | null = null;
     try {
-      if (lstatSync(path).isSymbolicLink()) throw new Error("symbolic link");
-      fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-      const data = Buffer.alloc(Math.min(limit, row.retained_bytes - position));
-      const bytes = readSync(fd, data, 0, data.length, position);
-      const available = data.subarray(0, bytes);
+      let available: Buffer;
+      let bytes: number;
+      if (projectedBody) {
+        available = projectedBody.subarray(position, position + Math.min(limit, end - position));
+        bytes = available.length;
+      } else {
+        if (lstatSync(path).isSymbolicLink()) throw new Error("symbolic link");
+        fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+        const data = Buffer.alloc(Math.min(limit, end - position));
+        bytes = readSync(fd, data, 0, data.length, position);
+        available = data.subarray(0, bytes);
+      }
       const safeLength = safeUtf8Length(available);
-      if (safeLength < bytes && position + bytes === row.retained_bytes) {
+      if (safeLength < bytes && position + bytes === end) {
         throw new CommandArtifactReadError(
           "command_output_encoding",
           "Retained Command output ends with incomplete UTF-8",
@@ -596,7 +683,7 @@ export class WorkflowCommandArtifactService {
       }
       const slice = available.subarray(0, safeLength);
       const nextPosition = position + slice.length;
-      if (nextPosition === position && position < row.retained_bytes) {
+      if (nextPosition === position && position < end) {
         throw new CommandArtifactReadError(
           bytes === 0 ? "command_output_unavailable" : "command_output_encoding",
           bytes === 0
@@ -617,9 +704,9 @@ export class WorkflowCommandArtifactService {
       }
       const sanitized = sanitize(text, cursor.sanitizerState);
       return {
-        artifact: descriptor(row),
+        artifact: end === row.retained_bytes ? descriptor(row) : { ...descriptor(row), retainedBytes: end, observedBytes: end },
         text: sanitized.text,
-        nextCursor: nextPosition < row.retained_bytes
+        nextCursor: nextPosition < end
           ? encodeCursor(row.id, row.sha256, nextPosition, sanitized.state)
           : null,
       };

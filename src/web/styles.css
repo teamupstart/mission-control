@@ -3592,6 +3592,25 @@ button.wf-run-version:focus-visible {
   line-height: 1.5;
 }
 
+/* CodeRabbit findings it could not verify: advisory, so they sit in an amber-ruled block under
+   the verified counts rather than among them. The rule is the only decoration. */
+.wf-run-unverified {
+  border-left: 2px solid var(--attention);
+  padding-left: 8px;
+}
+
+.wf-run-unverified p {
+  margin: 0 0 2px;
+}
+
+.wf-run-unverified ul {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .wf-run-meta,
 .wf-run-confidence {
   color: var(--dim);

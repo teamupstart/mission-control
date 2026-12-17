@@ -146,11 +146,38 @@ export function controlRequest(target: string, command: SingleRequestControlActi
  * machine token and a signed agent credential identify an agent, not the operator. Both doors
  * that consume a desktop click - this route and a resident launch - ask this first.
  */
+/**
+ * Whether a request identifies an agent rather than the operator's dashboard: the machine token and
+ * a signed agent credential are what an agent carries, and the dashboard's own browser sends
+ * neither. The one definition of the line, shared by every route whose answer differs by audience.
+ */
+export function isAgentCaller(c: Context): boolean {
+  return Boolean(c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
+    || c.req.header("x-mission-operation-actor") === "agent");
+}
+
+/**
+ * Whether a request is demonstrably the operator's dashboard: no agent marker, and the browser says it
+ * is a same-origin request (`Sec-Fetch-Site`, which a page cannot forge and which a bare local client
+ * does not send) or names the daemon's own origin. The default for what only the operator may read is
+ * the OTHER answer: a request that cannot show this - a script, a curl, an agent that simply omits its
+ * token - gets the session's view.
+ *
+ * A CONTEXT check, not authentication, by the operator's decision: the daemon has no operator credential
+ * a refreshing page could carry (the private shell channel is single-use per click), so a process on this
+ * machine that forges a same-origin browser request is served the dashboard's view. See docs/workflows.md.
+ */
+export function isOperatorDashboardRequest(c: Context): boolean {
+  if (isAgentCaller(c)) return false;
+  if (c.req.header("sec-fetch-site") === "same-origin") return true;
+  const origin = c.req.header("origin");
+  const host = c.req.header("host");
+  if (!origin || !host) return false;
+  try { return new URL(origin).host === host; } catch { return false; }
+}
+
 export function sessionControlCallerRefusal(c: Context): string | null {
-  if (c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
-    || c.req.header("x-mission-operation-actor") === "agent") {
-    return "Only the operator can change session control";
-  }
+  if (isAgentCaller(c)) return "Only the operator can change session control";
   const origin = c.req.header("origin");
   if (origin) {
     try {

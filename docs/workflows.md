@@ -25,7 +25,17 @@ Command attempts in that detail carry bounded artifact descriptors, never full o
 Read one stream with
 `read_workflow_command_output({runId, attemptId, artifactId, cursor?, limit?})`, using the
 opaque ids from run detail and following `nextCursor` until it is null. A page is at most 64
-KiB. The same owning-session and **Control other sessions** authorization applies.
+KiB. The same owning-session and **Control other sessions** authorization applies. A CodeRabbit
+attempt's `findings` stream lists verified findings first, then any findings CodeRabbit could not
+verify as `unverified_finding` rows labelled `unverified, may be wrong`. That full stream is the
+operator's, read in the dashboard with **Load findings**. A session reading through this tool sees
+the verified findings only (the stream ends where the unverified rows begin). The attempt's raw stdout
+is served to it only as the same approved-field projection the repair output tail uses (a finding's
+severity, file, lines, title, comment and instructions, and the completion's status and gate counts;
+unknown events, other properties, `message` text and stderr are dropped), paged over the projected
+text, and not at all when it holds, or may hold, an unverified record. The dashboard's retained copy is
+the whole raw stream. Act on the verified findings; the unverified
+rows are never part of the gate and are not a reason to change code.
 
 `configure_workflow_command({runId, slot, command})` sets the argv one slot (`test`, `lint`,
 `typecheck`, `build`, or `documentation`) runs for the repository of the caller's **own** run. The
@@ -4124,13 +4134,62 @@ findings, incomplete reviews and skips never supply a reusable pass. A refusal b
 review starts leaves previous review evidence available once the preflight problem is fixed.
 
 A complete gate, explicit full coverage and matching exit code pass or return findings for
-repair. The CLI reports coverage in one of two shapes: CLI 0.9.1 prints an unreviewed-file count,
+repair. A review can also finish with findings CodeRabbit could not verify (CLI 0.9.5). Its
+`complete` event then reports `gate.status: incomplete` and an `unverifiedFindings` count, beside
+`unverified_finding` events that carry a file, line range and comment but no severity. Verified
+findings decide that review exactly as they decide any other: at or above the severity threshold
+it fails and the owning session is handed those findings to repair, otherwise it passes. It passes
+**with a warning**, never as a clean pass: the run card shows **Passed with warning**, says how many
+findings could not be verified (with stronger wording when nothing at all was verified), and no
+execution is spent on a retry. Unverified findings are for the operator only. They are retained in
+the findings stream as `unverified, may be wrong` rows, listed in a labelled block on the card, and
+never counted toward the gate or the threshold. They never start a repair round, and they are kept
+out of everything the owning session or a Persona reads: the verdict, its summary, the check evidence,
+the repair packet, the command output tail, the retained output the session can read through
+`read_workflow_command_output` (see above), and the run detail it reads through `get_workflow_run` and
+`list_workflow_runs`, which omit the unverified count, titles and warning, and replace any incomplete
+diagnostic that speaks of unverified findings (a count that disagrees with the events, a rejected record)
+with "did not complete consistently; the cause is recorded for the operator", wherever it appears in
+the record. The same view applies to any
+request that cannot show it is the dashboard, on every `/api/workflow-runs` route and on retained output
+reads: only a same-origin browser request without the machine token or an agent credential is served the
+full record, so calling the API directly, with a token or with nothing at all, shows a session no more
+than the tools do. This is a context check, not authentication, and its limit is deliberate: the daemon
+has no operator credential for a page that refreshes, so a program on the same machine that forges a
+same-origin browser request is served the dashboard's view. The operator chose that over a desktop-shell
+credential (which would hide the findings from a plain browser) or never serving them. The private shell
+channel the daemon uses for decisions is single-use per click and does not fit a read. The guard on a CodeRabbit attempt's raw stdout does not depend on the parsed unverified
+count and reads the stream as JSON the way the parser does, failing closed: a stream is served to a
+session only when every line is a JSON record and none is an unverified finding, so a record Mission
+Control rejected, whatever its spelling, stays operator-only too. The
+dashboard and the raw stream stay intact for the operator.
+They are also not reused as a clean review on a later unchanged head. An unverified finding is
+accepted only in the documented shape: `verificationUnavailable: true`, a file, both ends of its line
+range and a comment, and no severity. A gate-incomplete completion must also report its verified `findings`
+count and list its `reviewedFiles`; without either it stays incomplete. The command output tail a session or
+Persona reads is projected onto approved fields of the two record types a repair needs (a finding's
+severity, file, lines, title, comment and instructions, and the completion's status and gate counts);
+unknown events, other properties, nested objects, `message` text and stderr are dropped by construction. A record missing a line, or carrying a severity, keeps the
+review incomplete with a diagnostic naming that defect. The review is accepted this way only when the
+completion is otherwise consistent: `completed` outcome, coverage agreeing with the pinned
+comparison, not reused, `unverifiedFindings` equal to the number of events, the gate threshold and
+blocking count matching the verified findings, no error, authentication, usage or rate-limit event,
+and an exit code the CLI defines (0, 1 or 2). Mission Control does not retain the CLI's exit code,
+so it could not be read from the operator's history. By operator decision the requirement is to handle
+the exit code without needing to know it, and a narrower rule would re-block the very review this accepts. Verified findings alone decide pass or fail, whatever the code was, and the
+observed code stays on the recorded outcome (`exit N` on the card) so a later look can settle it. A
+completion that fails any condition stays incomplete. The CLI reports coverage in one of two shapes: CLI 0.9.1 prints an unreviewed-file count,
 which must be zero, and later CLIs print the list of reviewed files instead. Mission Control never
 trusts that list on its own word. Before the review starts it lists the pinned comparison's changed
 files with `git diff --name-status --no-renames <merge-base> <head>`, and the list must name every
 path that exists at the head and nothing outside the comparison. A deleted path, or the old side of
 a rename, may appear but is never required. Missing completion or coverage, reused review,
-incomplete coverage, contradictory output, semantic limits or lost findings storage block. Raw-log truncation alone does not invalidate independently retained findings.
+incomplete coverage, contradictory output, semantic limits or lost findings storage block, and each
+says its own cause: no completion event (with the process exit code), a review the CLI reported
+as failed, N changed files left unreviewed, an earlier review reused, a gate that was incomplete
+for a reason other than unverified findings, an unverified count that disagrees with the events,
+a vendor rate limit, authentication, usage or credit, action-required, connection or other error event (each worded separately), a gate threshold, blocking count, findings count or exit code that disagrees with the parsed findings (each named separately), a no-change result that disagrees with the pinned comparison, or coverage that disagrees with the pinned comparison. These diagnostics carry numbers and fixed
+wording only, never the CLI's own message text. Raw-log truncation alone does not invalidate independently retained findings.
 Run detail shows comparison provenance, severity counts, remaining allowance and diagnostics.
 **Load findings** pages the complete retained normalized findings, including advisory severities;
 the attributed `read_workflow_command_output` tool uses the same bounded authorized reader.

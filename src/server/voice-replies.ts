@@ -565,7 +565,9 @@ export class ReplyManager {
   /** Bounded retries to persist content-free failure notices when SQLite was unavailable at exhaustion. */
   private readonly failurePersistRetries = new Map<string, { timer: unknown; generation: number }>();
   /** Bounded retries to clear a filed Reply whose held-playback clearance UPDATE failed after markRead. */
-  private readonly heldClearRetries = new Map<string, { timer: unknown; proofGeneration: number; fileFallbackOnRollback?: boolean }>();
+  private readonly heldClearRetries = new Map<string, { timer: unknown; proofGeneration: number }>();
+  /** Request IDs deferred during startup reconciliation (retained even if retries exhaust so Focused-only rollback can resume filing). */
+  private readonly deferredStartupReconciles = new Set<string>();
   /** Bounded retries to delete a suppressed row when immediate-playback discard failed transiently. */
   private readonly discardRetries = new Map<string, { timer: unknown; generation: number }>();
   /** Bounded retry timer to finish durable proof cleanup after a failed preview rollback write. */
@@ -633,6 +635,7 @@ export class ReplyManager {
     this.failurePersistRetries.clear();
     for (const retry of this.heldClearRetries.values()) this.timers.clear(retry.timer);
     this.heldClearRetries.clear();
+    this.deferredStartupReconciles.clear();
     for (const retry of this.discardRetries.values()) this.timers.clear(retry.timer);
     this.discardRetries.clear();
     if (this.proofCleanupTimer !== undefined) this.timers.clear(this.proofCleanupTimer);
@@ -1535,12 +1538,14 @@ export class ReplyManager {
     reconcile: () => boolean,
     generation: number,
     attempt = 0,
+    trackForRollback = true,
   ): void {
     if (!this.enabled || this.generation !== generation) return;
+    if (trackForRollback) this.deferredStartupReconciles.add(requestId);
     const delayMs = STORAGE_RETRY_DELAYS_MS[attempt];
     if (delayMs === undefined) {
       // Do not file on retry exhaustion: a failed reconciliation does not establish ineligibility,
-      // so retain the durable completion for the next startup pass instead of risking a duplicate.
+      // so retain the durable completion (and deferredStartupReconciles entry) instead of risking a duplicate.
       this.clearHeldClearRetry(requestId);
       return;
     }
@@ -1553,16 +1558,19 @@ export class ReplyManager {
       }
       this.heldClearRetries.delete(requestId);
       try {
-        if (!reconcile()) {
+        if (reconcile()) {
+          this.deferredStartupReconciles.delete(requestId);
+        } else {
           // Completion did not qualify or Focused Inbox turned off; resume ordinary filing if unfiled.
+          this.deferredStartupReconciles.delete(requestId);
           this.fileRow(requestId, { reason: "restart-recovery" });
         }
       } catch (error) {
         console.warn("[voice-replies] reconcile-held retry failed:", error instanceof Error ? error.message : String(error));
-        this.scheduleStartupReconcileRetry(requestId, reconcile, generation, attempt + 1);
+        this.scheduleStartupReconcileRetry(requestId, reconcile, generation, attempt + 1, trackForRollback);
       }
     }, delayMs);
-    this.heldClearRetries.set(requestId, { timer, proofGeneration: this.proofGeneration, fileFallbackOnRollback: true });
+    this.heldClearRetries.set(requestId, { timer, proofGeneration: this.proofGeneration });
   }
 
   private reconcileVerifiedHeldAtStartup(): Set<string> {
@@ -1790,17 +1798,20 @@ export class ReplyManager {
     return deferred;
   }
 
-  private immediatePlaybackFinishedAt(requestId: string): number | null {
+  private immediatePlaybackFinishedAt(requestId: string): { kind: "finished"; finishedAt: number } | { kind: "none" } | { kind: "error" } {
     try {
       const row = openDb().prepare("SELECT reply_outcome, reply_outcome_at FROM operator_request_deliveries WHERE request_id = ?")
         .get(requestId) as { reply_outcome: string | null; reply_outcome_at: number | null } | undefined;
       if (row?.reply_outcome === "playback-finished") {
-        return typeof row.reply_outcome_at === "number" ? row.reply_outcome_at : this.now();
+        return { kind: "finished", finishedAt: typeof row.reply_outcome_at === "number" ? row.reply_outcome_at : this.now() };
       }
+      const fenceTime = immediateCompletionFenceTime(requestId);
+      return fenceTime !== null ? { kind: "finished", finishedAt: fenceTime } : { kind: "none" };
     } catch {
-      /* Fall back to the content-free completion fence if SQLite cannot be read. */
+      /* Fall back to the content-free completion fence if SQLite cannot be read; if absent there too, treat as unreadable. */
+      const fenceTime = immediateCompletionFenceTime(requestId);
+      return fenceTime !== null ? { kind: "finished", finishedAt: fenceTime } : { kind: "error" };
     }
-    return immediateCompletionFenceTime(requestId);
   }
 
   private fileAwaitingAtStartup(skipRequestIds: ReadonlySet<string> = new Set()): void {
@@ -1833,16 +1844,36 @@ export class ReplyManager {
       }
       // If complete immediate playback already finished under unspoken and settlement writes failed
       // before restart, finish recording the diagnostic and deleting the suppressed row instead of
-      // filing a duplicate Reply.
-      const finishedAt = this.immediatePlaybackFinishedAt(row.request_id);
-      if (finishedAt !== null) {
-        recordDiagnostic(row.request_id, "playback-finished", finishedAt);
+      // filing a duplicate Reply. If the diagnostic lookup itself cannot be read, defer filing and retry.
+      const immediate = this.immediatePlaybackFinishedAt(row.request_id);
+      if (immediate.kind === "error") {
+        this.scheduleStartupReconcileRetry(
+          row.request_id,
+          () => {
+            const check = this.immediatePlaybackFinishedAt(row.request_id);
+            if (check.kind === "error") throw new Error("playback-finished diagnostic still unreadable");
+            if (check.kind === "finished") {
+              recordDiagnostic(row.request_id, "playback-finished", check.finishedAt);
+              this.discard(row.request_id);
+              clearImmediateCompletionFence(row.request_id);
+              return true;
+            }
+            return false;
+          },
+          this.generation,
+          0,
+          false,
+        );
+        continue;
+      }
+      if (immediate.kind === "finished") {
+        recordDiagnostic(row.request_id, "playback-finished", immediate.finishedAt);
         try {
           this.discard(row.request_id);
           clearImmediateCompletionFence(row.request_id);
         } catch (error) {
           console.warn("[voice-replies] startup discard failed:", error instanceof Error ? error.message : String(error));
-          this.scheduleDiscardRetry(row.request_id, finishedAt, this.generation);
+          this.scheduleDiscardRetry(row.request_id, immediate.finishedAt, this.generation);
         }
         continue;
       }
@@ -2056,6 +2087,23 @@ export class ReplyManager {
   handleHeldPlayback(heldLine: HeldLine, proof: HeldLineProof): boolean {
     if (!this.shouldRecordVerifiedHeldCompletion(heldLine, proof)) return false;
     const now = this.now();
+    // Mark any matching pending held-filing retry as verified BEFORE the first Reply read so a
+    // transient read error cannot let the filing retry publish an unread duplicate while playback
+    // settlement is retrying.
+    const pendingBeforeRead = this.storageRetries.get(proof.requestId);
+    const heldFilingBeforeRead = pendingBeforeRead?.heldFiling;
+    if (
+      pendingBeforeRead
+      && heldFilingBeforeRead
+      && pendingBeforeRead.generation === this.generation
+      && heldFilingBeforeRead.proofGeneration === this.proofGeneration
+      && heldFilingBeforeRead.filingPolicy === "unspoken"
+      && heldFilingBeforeRead.coverageComplete
+      && heldFilingBeforeRead.heldLineId === heldLine.id
+    ) {
+      heldFilingBeforeRead.settledAt = now;
+      heldFilingBeforeRead.settledConversationKey = proof.conversationKey;
+    }
     let row: Row | undefined;
     try {
       row = readRow(proof.requestId);
@@ -2585,6 +2633,7 @@ export class ReplyManager {
       this.failurePersistRetries.clear();
       for (const retry of this.heldClearRetries.values()) this.timers.clear(retry.timer);
       this.heldClearRetries.clear();
+      this.deferredStartupReconciles.clear();
       for (const retry of this.discardRetries.values()) this.timers.clear(retry.timer);
       this.discardRetries.clear();
       const cleared = this.options.callHolds?.().clearAllProof();
@@ -2592,12 +2641,14 @@ export class ReplyManager {
       const beforeEpoch = cleared?.epoch;
       this.registry.clearVoiceReplies();
       let unfiledIds: string[] = [];
+      let unfiledScanFailed = false;
       try {
         unfiledIds = (openDb().prepare(
           "SELECT request_id FROM voice_replies WHERE state IN ('staged', 'awaiting-outcome')",
         ).all() as Array<{ request_id: string }>).map(row => row.request_id);
       } catch {
         unfiledIds = [];
+        unfiledScanFailed = true;
       }
       let unfiledDeleted = true;
       let repliesCleared = true;
@@ -2607,7 +2658,7 @@ export class ReplyManager {
         if (deleted) this.emptyWalSoon();
       } catch (error) {
         unfiledDeleted = false;
-        recordDisabledReplyFence(unfiledIds);
+        recordDisabledReplyFence(unfiledIds, unfiledScanFailed || unfiledIds.length > 512 ? this.now() : null);
         console.warn("[voice-replies] disable delete failed:", error instanceof Error ? error.message : String(error));
       }
       repliesCleared = this.clearStaleHeldLinks(beforeEpoch);
@@ -2627,12 +2678,10 @@ export class ReplyManager {
           retry.heldFiling.settledConversationKey = null;
         }
       }
-      const deferredStartupIds: string[] = [];
-      for (const [reqId, retry] of this.heldClearRetries) {
-        this.timers.clear(retry.timer);
-        if (retry.fileFallbackOnRollback) deferredStartupIds.push(reqId);
-      }
+      for (const retry of this.heldClearRetries.values()) this.timers.clear(retry.timer);
       this.heldClearRetries.clear();
+      const deferredStartupIds = [...this.deferredStartupReconciles];
+      this.deferredStartupReconciles.clear();
       for (const reqId of deferredStartupIds) {
         try {
           this.fileRow(reqId, { reason: "restart-recovery", heldLineId: null });

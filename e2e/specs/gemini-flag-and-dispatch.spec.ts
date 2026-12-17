@@ -79,17 +79,21 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   await expect(geminiCard.locator(".harness-card-note")).not.toContainText("Continue in terminal");
   const model = geminiCard.getByRole("combobox", { name: "Default model for dispatched Gemini (Antigravity) sessions" });
   await expect(model).toBeVisible();
-  // The installed model list is a subset of the bundled catalog. Both windows share the
-  // daemon's successful discovery, so the peer may see its cached result.
-  await expect(model.locator('option[value="gemini-4-neon-high"]')).toHaveCount(1);
+  // The installed model list collapses agy's effort-suffixed rows into one base model per
+  // family, leaving effort to the separate Effort picker.
+  await expect(model.locator('option[value="gemini-4-neon"]')).toHaveCount(1);
+  await expect(model.locator('option[value="gemini-4-neon"]')).toHaveText("Gemini 4 Neon");
+  await expect(model.locator('option[value="gemini-4-carbon"]')).toHaveCount(1);
+  await expect(model.locator('option[value="gemini-4-neon-high"]')).toHaveCount(0);
   await expect(model.locator('option[value="gemini-4-neon-medium"]')).toHaveCount(0);
+  await expect(model.locator('option[value="gemini-4-carbon-medium"]')).toHaveCount(0);
   await expect(model.locator('option[value="gemini-2.5-pro"]')).toHaveCount(0);
   const effort = geminiCard.getByRole("combobox", { name: "Default effort for dispatched Gemini (Antigravity) sessions" });
   await expect(effort).toBeVisible();
   await expect(effort.locator('option[value="high"]')).toHaveCount(1);
-  await model.selectOption("gemini-4-neon-high");
+  await model.selectOption("gemini-4-neon");
   await expect(effort.locator('option[value="xhigh"]')).toHaveCount(1);
-  await model.selectOption("gemini-4-carbon-medium");
+  await model.selectOption("gemini-4-carbon");
   await expect(effort.locator('option[value="xhigh"]')).toHaveCount(0);
   // agy acp is Gemini's only runtime, so its card offers no runtime choice; Codex still has one.
   await expect(
@@ -144,24 +148,38 @@ test("Gemini Dispatch with Default effort launches Neon at saved xhigh and Carbo
   await geminiFlagToggle(page).click();
   await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
 
+  // A legacy effort-suffixed Gemini default normalizes to its base model while keeping the
+  // explicit effort separate, so Dispatch shows "Default - Gemini 4 Neon" beside "Default - xhigh".
   const saved = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, {
-    data: { defaultEffort: { gemini: "xhigh" }, kindDefaults: { ship: { agent: null, model: null, effort: null } } },
+    data: {
+      defaultModel: { gemini: "gemini-4-neon-high" },
+      defaultEffort: { gemini: "xhigh" },
+      kindDefaults: { ship: { agent: null, model: null, effort: null } },
+    },
   });
   expect(saved.ok(), await saved.text()).toBe(true);
-  expect(await saved.json()).toMatchObject({ defaultEffort: { gemini: "xhigh" }, kindDefaults: { ship: { effort: null } } });
+  expect(await saved.json()).toMatchObject({
+    defaultModel: { gemini: "gemini-4-neon" },
+    defaultEffort: { gemini: "xhigh" },
+    kindDefaults: { ship: { effort: null } },
+  });
 
   await page.goto(`${daemon.baseURL}/#/fleet`);
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   const model = dialog.getByRole("combobox", { name: /^Model/ });
   const effort = dialog.getByRole("combobox", { name: /^Effort for dispatched Gemini/ });
+  const selectedDefaultModel = model.locator('option[value=""]:checked');
   const selectedDefault = effort.locator('option[value=""]:checked');
-  const neon = "gemini-4-neon-high";
-  for (const [modelId, expected] of [[neon, "xhigh"], ["gemini-4-carbon-medium", "medium"]] as const) {
+  const neon = "gemini-4-neon";
+  for (const [modelId, expected] of [[neon, "xhigh"], ["gemini-4-carbon", "medium"]] as const) {
     await page.getByRole("button", { name: "Dispatch" }).click();
     await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
     await page.keyboard.press("Escape");
     await dialog.getByLabel("Kind").selectOption("ship");
     await dialog.getByLabel("Agent").selectOption("gemini");
+    await expect(selectedDefaultModel).toHaveText("Default - Gemini 4 Neon");
+    await expect(model.locator("option", { hasText: /\((Low|Medium|High|XHigh|Max)\)/i })).toHaveCount(0);
+    if (modelId === neon) await shoot(page, "default-normalized-crew");
     await dialog.getByPlaceholder("What should this agent do?").fill(`AGY_EFFORT check ${modelId}`);
     await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
     // Keep Effort on Default while switching from a compatible model to an incompatible one.

@@ -1,5 +1,8 @@
 # Voice addressing for agents
 
+The current default for confirmation cards is the bottom-right corner toast, as shipped in
+[#2423](https://github.com/teamupstart/mission-control/pull/2423). The floating pill was the original default recorded below.
+
 Status: decisions adopted from the operator's reviews of 2026-11-22; phased in `phased-plan.md`.
 This task delivers the plan and its phases only. No product code changes here.
 

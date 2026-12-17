@@ -37,6 +37,7 @@ import {
 import { ACTIONS } from "../src/shared/keyboard-settings.ts";
 import { formatChord } from "../src/shared/keyboard-chords.ts";
 import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
+import { releasedFeatureFlags } from "../src/shared/feature-flags.ts";
 import { SETTINGS_CATEGORIES, SETTINGS_GROUPS, settingsCategoryFlag, settingsCategoryInBuild } from "../src/shared/settings-registry.ts";
 import { BUILTIN_RESIDENTS } from "../src/server/residents/builtin-residents.ts";
 import { residentProfileFlag } from "../src/shared/residents.ts";
@@ -276,10 +277,12 @@ function renderKeyboard(): string {
 }
 
 function renderFlags(): string {
-  const rows = [...FEATURE_FLAGS].sort(byLabel((flag) => flag.id)).map((flag) => {
-    const stage = flag.stage === "default-on" ? "on by default" : "optIn" in flag && flag.optIn ? "opt-in preview" : "preview";
-    return `| \`${flag.id}\` | ${cell(flag.label)} | ${stage} | ${cell(flag.description)} |`;
-  });
+  const rows = [...releasedFeatureFlags(FEATURE_FLAGS)]
+    .sort(byLabel((flag) => flag.id))
+    .map((flag) => {
+      const stage = flag.stage === "default-on" ? "on by default" : "optIn" in flag && flag.optIn ? "opt-in preview" : "preview";
+      return `| \`${flag.id}\` | ${cell(flag.label)} | ${stage} | ${cell(flag.description)} |`;
+    });
   return [
     "Turn any of these on or off in Settings > Feature flags (`#/settings/feature-flags`); a change applies at once in every window. A preview is off until switched on, or until **Enable all** is on. An opt-in preview stays off under Enable all: only its own switch turns it on.",
     "",

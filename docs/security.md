@@ -365,34 +365,21 @@ the session, conversation and directory against the stored SDK session before
 allowing a return without that text.
 Copilot never participates in grant transfer.
 
-Ordinary automatic moves require [compatible sandbox and approval controls](residents.md#model-fallback)
-on both harnesses. The original primary keeps its native policy on launch and resume.
-For launch-time fallback from signed-out Claude Code, the daemon opens a temporary
-CLI query without a prompt, tools, hooks or MCP servers. It supplies no sandbox
-override. It checks the accepted review mode, live permission rules, workspace
-directories and merged sandbox against the required policy before consuming a
-desktop authorization and repeats the check in the final worktree before starting
-Codex. Missing or incompatible reports block launch. A consumed click cannot
-grant access to a failed launch.
-Neither a dispatch mode nor another session's policy can authorize workspace writes.
-Copilot uses its own read-only system boundary.
-The original primary driver observes its policy without injecting sandbox settings. A missing report
-or incompatible network policy prevents takeover and leaves the primary available.
-Fallback and return drivers enforce the compatible boundary at startup and resume. Permission mode labels cannot establish compatibility.
-The live driver must confirm the policy before a move and again at takeover. Codex must report workspace writes limited to the launch roots, no direct network
-access and on-request automatic review. Claude Code must run in auto mode with command
-sandboxing required, no unsandboxed fallback and an empty network allowlist. A missing
-Claude Code settings report or a merged sandbox override fails the check.
-The write roots may appear in any order. Each additional workspace and the
-resident state directory must still appear explicitly. The Console and daemon
-log report sandbox and permission checks separately, without copying rule
-contents or raw SDK errors into the refusal.
-The daemon refreshes Claude's live permission rules and workspace directories
-before dispatch and at takeover. Claude must report every tool approval supplied by Mission Control
-and the denial of `AskUserQuestion` that routes questions to the attention inbox.
-Each rule must be active and match its launch argument exactly once. Unavailable, withheld or
-incomplete reports, custom tool rules and unexpected directories block the move. These controls
-apply to command execution. External MCP servers retain their separately authorized access.
+Ordinary automatic moves require **Auto mode on dispatch** and that both the running session
+and destination harness match their autonomous dispatch permission mode (`auto` on Claude Code
+and Gemini, `approveForMe` on Codex). A session manually switched into another mode (such as
+`plan` or `readOnly`) is not moved automatically. Mission Control passes the resident's workspace,
+attached repositories and resident state directory to the destination driver, but it does **not**
+inject a command sandbox on Claude Code or verify cross-harness filesystem write confinement,
+network restrictions or custom permission rules on either harness. Each harness runs under
+whatever command sandbox, network access and tool permission rules its own native configuration
+provides (for example, a Claude Code fallback or return without a native sandbox runs Bash in
+`auto` mode without write confinement, and Codex follows its native `sandbox_workspace_write`
+configuration). Copilot keeps its own separately enforced read-only system boundary. For
+launch-time fallback, the initial policy and MCP checks run before consuming a desktop
+authorization click. After every ordinary harness switch (launch-time fallback, mid-run fallback
+or return), Mission Control posts a non-blocking Inbox notice explaining that the destination
+harness's native sandbox and permission rules apply and may differ from the previous harness.
 
 The replacement has fresh session credentials. Pinned server definitions and their secret
 values stay in daemon storage under the new run. Scoped launchers receive single-use tickets

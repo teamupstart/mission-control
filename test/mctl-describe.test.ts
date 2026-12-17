@@ -18,6 +18,8 @@ const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+const { provisionScoutSubmissionCredential, provisionSessionScoutCredential } = await import("../src/server/scouts/submission-auth.ts");
+const { readFileSync } = await import("node:fs");
 const { bindTaskWorkEpisode, closeDb, insertStandingInstructions, recordAgentBinding } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
@@ -273,12 +275,13 @@ test("an exited session that lingers in the registry is read from the stored rec
   addTask({ id: "exited-1", title: "Exited one", callSign: "Ghost", status: "done", kind: "ship", sessionId: worker });
   discovered.pop();
   registry.applyDiscovery(discovered);
-  const state = registry.getSession(worker)?.state;
-  // Whether the registry still holds it or has dropped it, the answer is the stored-record path.
-  assert.ok(state === undefined || state === "exited", `state ${state}`);
+  // Departed from discovery: the registry keeps the card, greyed out, until its linger ends.
+  assert.equal(registry.getSession(worker)?.state, "exited", "still held by the registry, in the exited state");
+  insertStandingInstructions({ noteKey: worker, text: "Kept for the exited worker.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }], createdAt: 1, repoTaskSkills: null });
   const answer = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Ghost", cwd: operatorDir })).json());
   assert.equal(answer.liveSession, false);
   assert.match(answer.notice ?? "", /not live/);
+  assert.equal(answer.launch.sections.find((s) => s.id === "standing")!.text, "Kept for the exited worker.", "read from the stored record, not the lingering session");
 });
 
 test("a live session on a newer conversation is not read as an older task's launch", async () => {
@@ -319,4 +322,35 @@ test("a live session that moved on to another task is not read as the first task
   const b = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Bravo", cwd: operatorDir })).json());
   assert.equal(b.liveSession, true);
   assert.equal(b.launch.sections.find((s) => s.id === "standing")!.text, "Task B's text.");
+});
+
+// ---- the caller's signed credential ----
+
+const withCredential = (task: string, credential: string) =>
+  app.request("/dispatch/launch-context?" + new URLSearchParams({ task, cwd: operatorDir }).toString(), { headers: { ...headers, "x-mission-mcp-caller": credential } });
+
+test("a verified credential bound to a task is refused as a worker, whatever session and cwd the request claims", async () => {
+  addTask({ id: "cred-target", title: "Cred target", callSign: "CredTarget", status: "done", kind: "ship", sessionId: "cred-target-s" });
+  const taskBound = provisionScoutSubmissionCredential("some-task", operatorDir);
+  const res = await withCredential("CredTarget", taskBound);
+  assert.equal(res.status, 403);
+  const answer = await body(res);
+  assert.equal(answer.code, "worker_refused");
+  assert.match(answer.error, /bound to a Mission Control task/);
+});
+
+test("a verified credential naming a live worker session is refused, and one naming an unknown session reads", async () => {
+  addTask({ id: "cred-target-2", title: "Cred target two", callSign: "CredTwo", status: "done", kind: "ship", sessionId: "cred-target-2-s" });
+  const worker = liveSession("w-cred");
+  addTask({ id: "cred-worker", title: "Cred worker", status: "running", kind: "ship", sessionId: worker });
+  const tokenFor = (sessionId: string) => {
+    const [path] = provisionSessionScoutCredential({ taskId: null, sessionId, episodeId: "ep-cred", pid: 0, agentSessionId: null, cwd: operatorDir });
+    return readFileSync(path!, "utf8").trim();
+  };
+  const refused = await withCredential("CredTwo", tokenFor(worker));
+  assert.equal(refused.status, 403);
+  assert.equal((await body(refused)).code, "worker_refused");
+  const hand = await withCredential("CredTwo", tokenFor("hand-started-unknown"));
+  assert.equal(hand.status, 200, await hand.clone().text());
+  assert.equal((await body(hand)).task.id, "cred-target-2");
 });

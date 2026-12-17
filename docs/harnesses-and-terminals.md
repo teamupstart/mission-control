@@ -133,9 +133,19 @@ The script creates a new network and PID namespace per trial, with temporary
 filesystem state, no host HOME or daemon state, and a fake model on private loopback.
 It generates its own invalid marker. Do not supply a key. It sends one synthetic
 turn at autonomy off and approves only the fixed fixture command. It does not run
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:397f445ee97a1f72cec20b840e2fb84d3c1aac241416660dbdd2558b22aabc9e -->
+
 Mission Control or contact Factory. Output contains the binary SHA-256, versions,
-and boolean receipts, not CLI output, protocol bodies, or credentials. Success
-means the exposure was reproduced, not that the boundary passed.
+and sanitized receipt outcomes, not CLI output, protocol bodies, or credentials.
+The probe checks MCP status before shutting down Droid: a connecting server fails
+the trial, and only a reported policy block can explain a missing MCP receipt.
+Missing hook and plugin receipts are inconclusive because the probe has no runtime
+policy decision for those surfaces. The historical observations below describe
+which receipts were produced; a missing receipt alone cannot pass the probe.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 - **Private home and folder trust required:** the approved shell, user hook,
   plugin hook, and user stdio MCP child inherited the marker and could read the

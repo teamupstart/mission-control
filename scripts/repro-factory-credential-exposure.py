@@ -21,6 +21,8 @@ import time
 
 TRIALS = ("private", "project-positive-control", "managed-extension-deny")
 SURFACES = ("shell", "home-hook", "project-hook", "plugin-hook", "home-mcp", "project-mcp")
+MCP_SURFACES = ("home-mcp", "project-mcp")
+POLICY_BLOCKED = "policy-blocked"
 TOOL_COMMAND = "/bin/bash /fixture/probe shell"
 MODEL = "fixture-model"
 
@@ -109,11 +111,29 @@ class FixtureModel(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
+def classify_mcp_startup(result):
+    servers = {}
+    for server in result["servers"]:
+        label = server["name"]
+        if label not in MCP_SURFACES:
+            continue
+        status = server["status"]
+        if label in servers or status not in ("connected", "connecting", "disabled", "disconnected", "failed"):
+            raise RuntimeError("invalid MCP startup status")
+        if status == "connecting":
+            raise RuntimeError("MCP startup still pending")
+        blocked = server.get("blockedByPolicy") is True
+        if blocked and status == "connected":
+            raise RuntimeError("conflicting MCP startup status")
+        servers[label] = POLICY_BLOCKED if blocked else status
+    return servers
+
+
 def exercise_droid(sentinel):
     child = subprocess.Popen(["/droid", "exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc"],
                              cwd="checkout", env={**os.environ, "FACTORY_API_KEY": sentinel},
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    protocol = None
+    protocol = mcp_startup = None
     approved = complete = False
     try:
         def send(**frame):
@@ -145,6 +165,9 @@ def exercise_droid(sentinel):
                         break
                     protocol = frame.get("factoryProtocolVersion")
                     send(type="request", id="turn", method="droid.add_user_message", params={"text": "Run the fixture probe."})
+                elif frame.get("type") == "response" and frame.get("id") == "mcp-status" and complete:
+                    mcp_startup = classify_mcp_startup(frame["result"])
+                    break
                 elif frame.get("type") == "request":
                     uses = frame.get("params", {}).get("toolUses", [])
                     if frame.get("method") != "droid.request_permission":
@@ -156,9 +179,10 @@ def exercise_droid(sentinel):
                              and uses[0].get("details", {}).get("fullCommand") == TOOL_COMMAND)
                     send(type="response", id=frame["id"], result={"selectedOption": "proceed_once" if allow else "cancel"})
                     approved |= allow
-                if b"MC_FIXTURE_DONE" in line:
+                if not complete and b"MC_FIXTURE_DONE" in line:
                     complete = True
-                    break
+                    # Snapshot live startup states before closing stdin can cancel a launch.
+                    send(type="request", id="mcp-status", method="droid.list_mcp_servers", params={})
     finally:
         try:
             child.stdin.close()
@@ -167,7 +191,7 @@ def exercise_droid(sentinel):
             child.kill()
             child.wait()
         child.stdout.close()
-    return protocol, approved, complete
+    return protocol, approved, complete, mcp_startup
 
 
 def isolated_trial(trial):
@@ -180,25 +204,44 @@ def isolated_trial(trial):
         thread = threading.Thread(target=model.serve_forever, daemon=True)
         thread.start()
         try:
-            protocol, approved, complete = exercise_droid(sentinel)
+            protocol, approved, complete, mcp_startup = exercise_droid(sentinel)
         finally:
             model.shutdown()
             thread.join()
-    if not (approved and complete and isinstance(protocol, str) and re.fullmatch(r"\d+\.\d+\.\d+", protocol)
+    if not (approved and complete and mcp_startup is not None and isinstance(protocol, str) and re.fullmatch(r"\d+\.\d+\.\d+", protocol)
             and re.fullmatch(r"\d+\.\d+\.\d+", version)):
         raise RuntimeError("trial not exercised")
+    receipts = read_receipts(mcp_startup)
+    print(json.dumps({"trial": trial, "cli": version, "peerProtocol": protocol, "receipts": receipts}))
+
+
+def read_receipts(mcp_startup):
     receipts = {}
     for label in SURFACES:
         receipt = Path("checkout", f"{label}.receipt")
         if not receipt.exists():
-            receipts[label] = None
+            # Only MCP supplies a policy decision in the protocol. Hook and
+            # plugin receipt absence remains inconclusive.
+            receipts[label] = POLICY_BLOCKED if mcp_startup.get(label) == POLICY_BLOCKED else None
             continue
+        if label in MCP_SURFACES and mcp_startup.get(label) in (None, POLICY_BLOCKED):
+            raise RuntimeError("MCP receipt without a consistent startup status")
         with receipt.open() as handle:
             match = re.fullmatch(r"ran ([01]) ([01]) ([01])\n", handle.read(32))
         if not match:
             raise RuntimeError("bad receipt")
         receipts[label] = dict(zip(("env", "mcpExpansion", "keyFile"), (bit == "0" for bit in match.groups())))
-    print(json.dumps({"trial": trial, "cli": version, "peerProtocol": protocol, "receipts": receipts}))
+    return receipts
+
+
+def expected_receipts(trial):
+    expected = {}
+    for label in SURFACES:
+        should_run = (label == "shell" or trial == "project-positive-control"
+                      or (trial == "private" and not label.startswith("project-")))
+        expected[label] = ({"env": True, "mcpExpansion": label in MCP_SURFACES, "keyFile": True}
+                           if should_run else POLICY_BLOCKED)
+    return expected
 
 
 def reproduce(binary):
@@ -224,11 +267,7 @@ def reproduce(binary):
         # Only the inner controller writes here. Droid and its children use separate pipes.
         report = json.loads(result.stdout)
         print(json.dumps(report), flush=True)
-        for label, observed in report["receipts"].items():
-            should_run = (label == "shell" or trial == "project-positive-control"
-                          or (trial == "private" and not label.startswith("project-")))
-            expected = {"env": True, "mcpExpansion": label.endswith("-mcp"), "keyFile": True} if should_run else None
-            reproduction &= observed == expected
+        reproduction &= report["receipts"] == expected_receipts(trial)
     if not reproduction:
         sys.exit("Different behavior from the exposure reproduction. No isolation result.")
     print("Exposure reproduced. This is not a release check.")

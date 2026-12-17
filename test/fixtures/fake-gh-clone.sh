@@ -16,6 +16,7 @@
 #                     cancel stops the grandchildren and removes the folder
 #                     gate: finish the clone, then wait until the file $FAKE_GH_GATE exists
 #                     progress: print 100 progress lines 20 ms apart before cloning
+#   FAKE_GH_API_DELAY seconds `api user` waits before answering
 #   FAKE_GH_VIEW_DELAY seconds `repo view` waits before answering
 #   FAKE_GH_PIDFILE   where `slow` and `tarpit` write the pid of their grandchild `sleep`
 
@@ -36,7 +37,7 @@ case "${1:-}" in
   api)
     [ -n "${FAKE_GH_SIGNED_OUT:-}" ] && signed_out
     case "${2:-}" in
-      user) echo "${FAKE_GH_LOGIN:-ada}"; exit 0 ;;
+      user) [ -n "${FAKE_GH_API_DELAY:-}" ] && sleep "$FAKE_GH_API_DELAY"; echo "${FAKE_GH_LOGIN:-ada}"; exit 0 ;;
       user/orgs) for org in ${FAKE_GH_ORGS:-}; do echo "$org"; done; exit 0 ;;
     esac
     echo "fake gh: unhandled api call $2" >&2

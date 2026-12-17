@@ -62,7 +62,7 @@ export interface RepoCloneRequest {
 
 export type StartOutcome =
   | { ok: true; job: RepoCloneJob; joined: boolean }
-  | { ok: false; status: 400 | 409; error: RepoCloneError };
+  | { ok: false; status: 400 | 409 | 503; error: RepoCloneError };
 
 interface ActiveJob {
   job: RepoCloneJob;
@@ -165,8 +165,8 @@ const liveStores = new Set<RepoCloneJobs>();
  * this they would go on writing into a folder nobody is watching, and the startup sweep would be
  * the only thing to clean up after them.
  */
-export async function abortAllRepoClones(graceMs = 5000): Promise<void> {
-  const running = [...liveStores].flatMap((store) => store.abortAll());
+export async function abortAllRepoClones(graceMs = 5000, stores: Iterable<RepoCloneJobs> = liveStores): Promise<void> {
+  const running = [...stores].flatMap((store) => store.abortAll());
   if (running.length === 0) return;
   await Promise.race([Promise.allSettled(running), new Promise((resolve) => setTimeout(resolve, graceMs).unref())]);
 }
@@ -179,8 +179,15 @@ export class RepoCloneJobs {
     liveStores.add(this);
   }
 
-  /** Abort every job that has not put its clone in place; the promises resolve once each has ended. */
+  /** Set at shutdown, before the abort snapshot: the HTTP server is still open then, and a clone it accepts would outlive the daemon. */
+  private stopping = false;
+
+  /**
+   * Stop taking clones, then abort every job that has not put its clone in place; the promises
+   * resolve once each has ended. Starts and joins are refused from here on.
+   */
   abortAll(): Promise<void>[] {
+    this.stopping = true;
     return [...this.active.values()].filter((entry) => !entry.committed).map((entry) => {
       entry.abort.abort();
       return entry.done;
@@ -195,6 +202,13 @@ export class RepoCloneJobs {
 
   /** Start a clone, or join the one already running for the same repository. */
   start(request: RepoCloneRequest): StartOutcome {
+    if (this.stopping) {
+      return {
+        ok: false,
+        status: 503,
+        error: { code: "unknown", message: "Mission Control is shutting down, so it is not starting clones. Try again once it is back." },
+      };
+    }
     const refusal = this.refuse(request);
     if (refusal) return { ok: false, status: refusal.code === "directory" ? 400 : 409, error: refusal };
 
@@ -225,6 +239,7 @@ export class RepoCloneJobs {
       this.fail(entry, { code: "unknown", message: error instanceof Error ? error.message : String(error) });
     }).finally(() => this.settle(key, entry));
     this.active.set(key, entry);
+    console.log(`[repo-clone] event=job_started job=${job.id} layout=${request.layout} trust=${request.trust}`);
     this.deps.changed(job.id);
     return { ok: true, job: structuredClone(job), joined: false };
   }
@@ -376,6 +391,8 @@ export class RepoCloneJobs {
   private end(entry: ActiveJob, state: "done" | "failed" | "cancelled", patch: Partial<RepoCloneJob> = {}): void {
     if (REPO_CLONE_TERMINAL_STATES.includes(entry.job.state)) return;
     this.update(entry, { state, endedAt: Date.now(), ...patch });
+    const { job } = entry;
+    console.log(`[repo-clone] event=job_ended job=${job.id} state=${job.state} code=${job.error?.code ?? "none"} trusted=${job.trusted} ms=${(job.endedAt ?? Date.now()) - job.startedAt}`);
   }
 
   private fail(entry: ActiveJob, error: RepoCloneError): void {

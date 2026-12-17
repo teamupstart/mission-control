@@ -55,7 +55,13 @@ function firstLine(text: string): string {
  */
 export function classifyGhFailure(run: GhRun, target: string): RepoCloneError {
   if (run.notStarted) {
-    return { code: "gh-missing", message: "The GitHub CLI (gh) is not installed. Install it in Setup, then try again." };
+    // Only a confirmed absence is "not installed": a gh that is there but cannot start (permissions,
+    // a bad interpreter) needs fixing, not installing, and its own reason is what says which.
+    if (/was not found in the executable environment|ENOENT/.test(run.stderr)) {
+      return { code: "gh-missing", message: "The GitHub CLI (gh) is not installed. Install it in Setup, then try again." };
+    }
+    const reason = firstLine(run.stderr);
+    return { code: "unknown", message: `The GitHub CLI (gh) could not be started${reason ? `: ${reason}` : "."}` };
   }
   if (run.timedOut) {
     return { code: "timeout", message: `GitHub did not answer for ${target} in time. Check the connection and retry.` };

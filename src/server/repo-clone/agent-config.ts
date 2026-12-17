@@ -59,9 +59,9 @@ function definesHooks(path: string): boolean {
       const hooks = parsed && typeof parsed === "object" ? (parsed as { hooks?: unknown }).hooks : undefined;
       return hooks !== null && typeof hooks === "object" && Object.keys(hooks).length > 0;
     } catch {
-      // Cut at the read limit or not valid JSON: say so when the file even mentions hooks, because
-      // the notice's job is to warn, and a file too odd to parse is no reason to stay quiet.
-      return /"hooks"\s*:/.test(text);
+      // Not valid JSON, or cut at the read limit with whatever follows unread: the notice's job is
+      // to warn, so a file that may hold hooks beyond what was read is reported as holding them.
+      return read >= MAX_READ_BYTES || /"hooks"\s*:/.test(text);
     }
   } catch {
     return false;

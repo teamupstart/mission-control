@@ -19,10 +19,18 @@ const API_TIMEOUT_MS = 20_000;
 
 let cached: { viewer: RepoCloneViewer; at: number } | null = null;
 let inFlight: Promise<ViewerResult> | null = null;
+/** Advances on every forget, so a read that started before one never stores what it learned. */
+let generation = 0;
 
-/** Forget the cached identity, e.g. after the operator signs in as someone else. */
+/**
+ * Forget the cached identity, e.g. after the operator signs in as someone else. A read already in
+ * flight is detached too: it still answers its own callers, but it does not fill the cache, and no
+ * caller from now on joins it.
+ */
 export function forgetRepoCloneViewer(): void {
   cached = null;
+  inFlight = null;
+  generation += 1;
 }
 
 function logins(stdout: string): string[] {
@@ -58,10 +66,14 @@ export async function getRepoCloneViewer(options: { fresh?: boolean; signal?: Ab
   if (!options.fresh && cached && Date.now() - cached.at < VIEWER_TTL_MS) return { ok: true, viewer: cached.viewer };
   // Callers share one in-flight read, bounded by gh's own timeouts. A caller's signal only stops
   // that caller waiting for it: the read goes on for the others and fills the cache.
-  inFlight ??= readViewer().then((result) => {
-    if (result.ok) cached = { viewer: result.viewer, at: Date.now() };
-    return result;
-  }).finally(() => { inFlight = null; });
+  if (!inFlight) {
+    const mine = generation;
+    const pending: Promise<ViewerResult> = readViewer().then((result) => {
+      if (result.ok && generation === mine) cached = { viewer: result.viewer, at: Date.now() };
+      return result;
+    }).finally(() => { if (inFlight === pending) inFlight = null; });
+    inFlight = pending;
+  }
   const read = inFlight;
   const { signal } = options;
   if (!signal) return read;

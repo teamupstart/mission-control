@@ -32,7 +32,7 @@ const { resolveRepoClone } = await import("../src/server/repo-clone/resolve.ts")
 const { validateCloneDirectory, saveCloneDirectory, savedCloneDirectory, cloneConfigView } = await import("../src/server/repo-clone/config.ts");
 const { journaledHiddenClones, recordHiddenClone } = await import("../src/server/repo-clone/journal.ts");
 const { classifyGhFailure } = await import("../src/server/repo-clone/gh.ts");
-const { forgetRepoCloneViewer } = await import("../src/server/repo-clone/viewer.ts");
+const { forgetRepoCloneViewer, getRepoCloneViewer } = await import("../src/server/repo-clone/viewer.ts");
 const { detectAgentConfig } = await import("../src/server/repo-clone/agent-config.ts");
 const { grantCloneTrust } = await import("../src/server/trust/folder-routes.ts");
 const { getRepoIndexConfig } = await import("../src/server/repo-index-config.ts");
@@ -352,17 +352,25 @@ test("cancel stops gh and its children and leaves nothing on disk", async () => 
   assert.equal(existsSync(join(src, "tool")), false);
 });
 
-test("daemon shutdown aborts a running clone and removes its folder", async () => {
+test("daemon shutdown aborts a running clone, removes its folder and takes no new clone", async () => {
   installFakeGh({ FAKE_GH_CLONE: "tarpit" });
-  const started = startJob();
+  const stopping = new RepoCloneJobs({ changed: () => {}, indexChanged: () => {}, grantTrust: async () => ({ ok: true }), trustedFoldersEnabled: () => true });
+  const started = stopping.start({ owner: "ada", name: "tool", directory: src, layout: "name", trust: "none" });
+  assert.ok(started.ok);
   const deadline = Date.now() + 10_000;
   while (hiddenFolders(src).length === 0) {
     assert.ok(Date.now() < deadline, "the fake clone never started");
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  await abortAllRepoClones();
-  assert.equal((await settled(started.job.id)).state, "cancelled");
+  await abortAllRepoClones(5000, [stopping]);
+  assert.equal(stopping.list().find((job) => job.id === started.job.id)?.state, "cancelled");
   assert.equal(existsSync(src), false);
+  // The server is still open while the daemon winds down: a clone it is asked for now, or a join, is refused.
+  const late = stopping.start({ owner: "ada", name: "other", directory: src, layout: "name", trust: "none" });
+  assert.ok(!late.ok);
+  assert.equal(late.status, 503);
+  assert.match(late.error.message, /shutting down/);
+  assert.equal(existsSync(src), false, "nothing was started");
 });
 
 test("trusting the clone folder for a checkout that lives elsewhere says so and trusts nothing", async () => {
@@ -498,11 +506,13 @@ test("cancel while the job is still asking GitHub answers at once and stops that
 
 test("daemon shutdown reaches a job that is still asking GitHub", async () => {
   installFakeGh({ FAKE_GH_VIEW_DELAY: "30" });
-  const started = startJob();
+  const stopping = new RepoCloneJobs({ changed: () => {}, indexChanged: () => {}, grantTrust: async () => ({ ok: true }), trustedFoldersEnabled: () => true });
+  const started = stopping.start({ owner: "ada", name: "tool", directory: src, layout: "name", trust: "none" });
+  assert.ok(started.ok);
   await waitForGhView();
   const began = Date.now();
-  await abortAllRepoClones();
-  assert.equal((await settled(started.job.id)).state, "cancelled");
+  await abortAllRepoClones(5000, [stopping]);
+  assert.equal(stopping.list().find((job) => job.id === started.job.id)?.state, "cancelled");
   assert.ok(Date.now() - began < 8000);
 });
 
@@ -515,6 +525,40 @@ test("progress reaches windows through the whole receiving phase, not only when 
   // not, would let none through but the phase changes (about six events in all).
   const events = changes.filter((id) => id === job.id).length;
   assert.ok(events >= 10, `expected a throttled stream of events, saw ${events}`);
+});
+
+test("a gh that is there but cannot start is not reported as not installed", async () => {
+  const run = (stderr: string) => ({ code: null, signal: null, stdout: "", stderr, timedOut: false, aborted: false, notStarted: true });
+  assert.equal(classifyGhFailure(run('executable "gh" was not found in the executable environment'), "ada/tool").code, "gh-missing");
+  assert.equal(classifyGhFailure(run("spawn /opt/homebrew/bin/gh ENOENT"), "ada/tool").code, "gh-missing");
+  const denied = classifyGhFailure(run("spawn /opt/homebrew/bin/gh EACCES"), "ada/tool");
+  assert.equal(denied.code, "unknown");
+  assert.match(denied.message, /could not be started: spawn .*EACCES/);
+});
+
+test("a settings file cut at the read limit is reported as holding hooks, one fully read and hook-free is not", () => {
+  const repo = join(root, "padded");
+  mkdirSync(join(repo, ".claude"), { recursive: true });
+  // Valid JSON whose hooks come after more than 64 KiB of padding: the read stops before them.
+  writeFileSync(join(repo, ".claude", "settings.json"), `{"padding":"${"x".repeat(70 * 1024)}","hooks":{"Stop":[]}}`);
+  assert.equal(detectAgentConfig(repo)[0]?.definesHooks, true);
+  writeFileSync(join(repo, ".claude", "settings.json"), `{"padding":"${"x".repeat(1024)}","model":"m"}`);
+  assert.equal(detectAgentConfig(repo)[0]?.definesHooks, false);
+});
+
+test("forgetting the account while it is being read keeps the old answer out of the cache", async () => {
+  installFakeGh({ FAKE_GH_API_DELAY: "1", FAKE_GH_LOGIN: "ada" });
+  const pending = getRepoCloneViewer();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  // The operator switches account while the read for the old one is still running.
+  process.env.FAKE_GH_LOGIN = "grace";
+  delete process.env.FAKE_GH_API_DELAY;
+  forgetRepoCloneViewer();
+  const stale = await pending;
+  assert.ok(stale.ok && stale.viewer.login === "ada", "the read in flight still answers its own caller");
+  const next = await getRepoCloneViewer();
+  assert.ok(next.ok);
+  assert.equal(next.viewer.login, "grace", "the old answer never reached the cache");
 });
 
 test("a failed clone removes its partial folder and says why", async () => {

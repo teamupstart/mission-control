@@ -36,7 +36,11 @@ is served to it only as the same approved-field projection the repair output tai
 severity, file, lines, title, comment and instructions, and the completion's status and gate counts;
 unknown events, other properties, `message` text and stderr are dropped), paged over the projected
 text, and not at all when it holds, or may hold, an unverified record. The dashboard's retained copy is
-the whole raw stream. Act on the verified findings; the unverified
+the whole raw stream, stdout and stderr, exactly as Mission Control has always kept and shown it: it is
+the operator's own diagnostic copy (it is what "Inspect this attempt's retained CodeRabbit output" opens),
+so the rule that stderr, account data and vendor text are not surfaced governs what a session, a
+Persona, a diagnostic or a live event stream carries, not this viewer. The operator decided to keep it.
+Act on the verified findings; the unverified
 rows are never part of the gate and are not a reason to change code.
 
 `configure_workflow_command({runId, slot, command})` sets the argv one slot (`test`, `lint`,

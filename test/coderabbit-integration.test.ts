@@ -587,7 +587,9 @@ test("a session reads a clean CodeRabbit stdout only through the approved-field 
  const read = (audience: "operator" | "session", extra: { cursor?: string | null; limit?: number } = {}) =>
   service.read({ runId: input.runId, attemptId: input.attemptId, artifactId: stdout.id, ...extra }, audience);
 
- // The operator's retained copy is the whole raw stream.
+ // The operator's retained copy is the whole raw stream. That is the long-standing diagnostic viewer and the operator
+ // chose to keep it: the rule against surfacing stderr, account data and vendor prose binds what a session or a
+ // Persona reads, which is what the rest of this test asserts.
  const operator = read("operator").text;
  for (const prose of ["Synthetic vendor message", "Synthetic extra prose", "Synthetic account data", "Synthetic gate prose"]) assert.match(operator, new RegExp(prose));
  // A session reads only the approved fields: the verified comment stays, every piece of vendor prose goes.

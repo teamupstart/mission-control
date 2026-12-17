@@ -101,7 +101,7 @@ import {
   checkOutcomeOf,
   checkStatus,
   hasUnverifiedWarning,
-  checkStatusView,
+  checkOutcomeSentence,
   completionClaimOutcomeSentences,
   completionClaimStatus,
   continuationSourceAttempt,
@@ -526,7 +526,6 @@ function CheckCard({
   attempt: WorkflowNodeAttempt;
   outcome: WorkflowCheckOutcome;
 }): React.JSX.Element {
-  const view = checkStatusView(outcome.status);
   const chip = checkChip(outcome);
   const parts = [
     outcome.slot === "inspector" ? null : outcome.command ? formatCheckCommand(outcome.command) : outcome.slot === "coderabbit" ? "review not executed" : "no command configured",
@@ -557,7 +556,7 @@ function CheckCard({
       {outcome.review && <CodeRabbitReview summary={outcome.review} />}
       {outcome.localInspector && <LocalInspectorReviewDetails value={outcome.localInspector} />}
 
-      {outcome.slot !== "inspector" && <p className="wf-run-check-sentence">{outcome.slot === "coderabbit" && ["skipped", "budget_spent"].includes(outcome.status) ? "CodeRabbit did not complete a review. See the recorded warning and configuration." : view.sentence}</p>}
+      {outcome.slot !== "inspector" && <p className="wf-run-check-sentence">{outcome.slot === "coderabbit" && ["skipped", "budget_spent"].includes(outcome.status) ? "CodeRabbit did not complete a review. See the recorded warning and configuration." : checkOutcomeSentence(outcome)}</p>}
       {outcome.output && (
         <div className="wf-run-card-body">
           <h5>{outcome.slot === "inspector" ? "Local Inspector findings" : "Command output"}</h5>

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView, WORKFLOW_COMMAND_DEFAULT_TIMEOUT_MS, type CodeRabbitComparison } from "../src/shared/workflow.ts";
+import { defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView, WORKFLOW_COMMAND_DEFAULT_TIMEOUT_MS, type CodeRabbitComparison, type WorkflowCommandOutputPage } from "../src/shared/workflow.ts";
 import type { RunCheckInput, CheckRunDeps } from "../src/server/workflows/checks.ts";
 import { withProcessEnv } from "./helpers/process-env.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -664,4 +664,192 @@ test("CodeRabbit's stderr is operator-only for a session; another slot's stderr 
  assert.match(service.read({ runId: "run-err", attemptId: "attempt-err-cr", artifactId: cr.stderr.id }, "operator").text, /Synthetic stderr prose/);
  const other = prepare("attempt-err-test", "test");
  assert.match(service.read({ runId: "run-err", attemptId: "attempt-err-test", artifactId: other.stderr.id }, "session").text, /Synthetic stderr prose/);
+});
+
+test("a session read never follows a link: the stream is opened once, without following, and that is what is checked and served", async () => {
+ const { symlinkSync } = await import("node:fs");
+ const db = openDb();
+ const root = join(home, "bodies-symlink");
+ const service = new WorkflowCommandArtifactService(db, root);
+ const target = join(home, "symlink-target.ndjson");
+ // A structured, harmless-looking record in a file that belongs to no attempt.
+ writeFileSync(target, JSON.stringify({ type: "finding", severity: "major", comment: "Synthetic foreign record" }) + "\n");
+ const prepare = (id: string, kind: "stdout" | "findings") => {
+  db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+    VALUES (?, 'sub-link', 'n', 1, 'completed', 'fp', 1, 1, '{}', 'coderabbit')`).run(id);
+  const ids = { runId: "run-link", submissionId: "sub-link", attemptId: id };
+  const capture = service.beginCapture({ ...ids, semanticBytes: 4 * 1024 * 1024 });
+  capture.push("stdout", Buffer.from(JSON.stringify({ type: "finding", comment: "Synthetic own record" }) + "\n"));
+  const artifacts = capture.finalize(true);
+  const artifact = kind === "findings" ? service.publishFindings(ids, Buffer.from(JSON.stringify({ type: "finding", comment: "Synthetic own record" }) + "\n"), true)
+    : artifacts.find(a => a.kind === "stdout")!;
+  return { ids, artifact };
+ };
+ const swapForLink = (artifactId: string) => {
+  const key = (db.prepare("SELECT storage_key FROM workflow_command_artifacts WHERE id = ?").get(artifactId) as { storage_key: string }).storage_key;
+  const path = join(root, "retained", key);
+  rmSync(path, { force: true });
+  symlinkSync(target, path);
+ };
+ for (const kind of ["stdout", "findings"] as const) {
+  const { ids, artifact } = prepare("attempt-link-" + kind, kind);
+  const read = (audience: "operator" | "session") => service.read({ runId: ids.runId, attemptId: ids.attemptId, artifactId: artifact.id }, audience);
+  assert.match(read("session").text, /Synthetic own record/, kind + " reads before the swap");
+  swapForLink(artifact.id);
+  for (const audience of ["session", "operator"] as const) {
+   assert.throws(() => read(audience), (error: Error) => /could not be opened safely/.test(error.message) && !/Synthetic foreign record/.test(error.message), kind + " " + audience);
+  }
+ }
+});
+
+test("a session's findings pages are served from the bytes that were checked, not from a second read of the file", async () => {
+ const { openSync, writeSync, closeSync, constants } = await import("node:fs");
+ const db = openDb();
+ const root = join(home, "bodies-checked");
+ const verified = JSON.stringify({ type: "finding", comment: "Synthetic verified one" }) + "\n";
+ const second = JSON.stringify({ type: "finding", comment: "Synthetic verified two" }) + "\n";
+ const hidden = JSON.stringify({ type: "unverified_finding", comment: "Synthetic hidden comment" }) + "\n";
+ // The same length as the verified range, so a write cannot be told apart by the byte count.
+ const tamper = "X".repeat(Buffer.byteLength(verified) - 1) + "\n";
+ // A service that rewrites the retained file in place at the one point between the check and the first page.
+ let tamperPath = "";
+ class Hostile extends WorkflowCommandArtifactService {
+  protected override afterSessionBodyChecked(): void {
+   if (!tamperPath) return;
+   const fd = openSync(tamperPath, constants.O_WRONLY);
+   writeSync(fd, tamper, 0);
+   closeSync(fd);
+  }
+ }
+ const service = new Hostile(db, root);
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES ('attempt-checked', 'sub-checked', 'n', 1, 'completed', 'fp', 1, 1, '{}', 'coderabbit')`).run();
+ const ids = { runId: "run-checked", submissionId: "sub-checked", attemptId: "attempt-checked" };
+ service.beginCapture({ ...ids, semanticBytes: 4 * 1024 * 1024 }).finalize(true);
+ const findings = service.publishFindings(ids, Buffer.from(verified + second + hidden), true);
+ const key = (db.prepare("SELECT storage_key FROM workflow_command_artifacts WHERE id = ?").get(findings.id) as { storage_key: string }).storage_key;
+ const read = (cursor: string | null = null) => service.read({ ...ids, artifactId: findings.id, cursor }, "session");
+
+ // Before any tampering the session sees the two verified rows and not the hidden one.
+ assert.equal(read().text, verified + second);
+ // With the file rewritten in place between the check and the page, the page is still the CHECKED bytes.
+ tamperPath = join(root, "retained", key);
+ const served = read();
+ assert.equal(served.text, verified + second, "the tampered bytes are never served");
+ assert.doesNotMatch(served.text, /XXXX/);
+ // The operator's read is a plain read of the retained file and is not the subject of the invariant.
+ assert.match(service.read({ ...ids, artifactId: findings.id }, "operator").text, /XXXX/);
+});
+
+test("a session is refused CodeRabbit stderr before the retained file is touched", () => {
+ const db = openDb();
+ const root = join(home, "bodies-stderr-absent");
+ const service = new WorkflowCommandArtifactService(db, root);
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES ('attempt-stderr-gone', 'sub-gone', 'n', 1, 'completed', 'fp', 1, 1, '{}', 'coderabbit')`).run();
+ const ids = { runId: "run-gone", submissionId: "sub-gone", attemptId: "attempt-stderr-gone" };
+ const capture = service.beginCapture(ids);
+ capture.push("stderr", Buffer.from("Synthetic stderr prose\n"));
+ const stderr = capture.finalize(true).find(a => a.kind === "stderr")!;
+ const key = (db.prepare("SELECT storage_key FROM workflow_command_artifacts WHERE id = ?").get(stderr.id) as { storage_key: string }).storage_key;
+ const path = join(root, "retained", key);
+ const read = (audience: "operator" | "session") => service.read({ ...ids, artifactId: stderr.id }, audience);
+ // With the body present or gone, or replaced by a directory the open would not be a plain file, a session
+ // is told the same thing, from the row alone.
+ for (const state of ["present", "absent", "directory"] as const) {
+  if (state === "absent") rmSync(path, { force: true });
+  if (state === "directory") mkdirSync(path);
+  assert.throws(() => read("session"), (error: Error & { code?: string }) => error.code === "command_output_operator_only" && /available to the operator only/.test(error.message), state);
+ }
+ // The operator's raw viewer is unchanged: with the body gone it reports the missing file, not the refusal.
+ assert.throws(() => read("operator"), (error: Error & { code?: string }) => error.code !== "command_output_operator_only");
+});
+
+test("a later page of a session's CodeRabbit findings is the next verified bytes and never an unverified row", () => {
+ const db = openDb();
+ const service = new WorkflowCommandArtifactService(db, join(home, "bodies-pages"));
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES ('attempt-pages', 'sub-pages', 'n', 1, 'completed', 'fp', 1, 1, '{}', 'coderabbit')`).run();
+ const ids = { runId: "run-pages", submissionId: "sub-pages", attemptId: "attempt-pages" };
+ service.beginCapture({ ...ids, semanticBytes: 4 * 1024 * 1024 }).finalize(true);
+ const row = (kind: string, n: number) => JSON.stringify({ type: kind, comment: "Synthetic " + kind + " row number " + n }) + "\n";
+ const verified = [1, 2, 3, 4].map(n => row("finding", n)).join("");
+ const hidden = row("unverified_finding", 1) + row("unverified_finding", 2);
+ const findings = service.publishFindings(ids, Buffer.from(verified + hidden), true);
+ const limit = 70;
+ assert.ok(Buffer.byteLength(verified) > limit * 2, "the verified rows span more than two pages");
+ const pages: string[] = [];
+ let cursor: string | null = null;
+ do {
+  const page: WorkflowCommandOutputPage = service.read({ ...ids, artifactId: findings.id, cursor, limit }, "session");
+  pages.push(page.text);
+  cursor = page.nextCursor;
+ } while (cursor && pages.length < 50);
+ assert.ok(pages.length >= 3, "several pages were read");
+ // Each page is the exact next slice of the verified bytes; together they are all of them and nothing more.
+ const whole = Buffer.from(verified);
+ pages.forEach((text, i) => assert.equal(text, whole.subarray(i * limit, (i + 1) * limit).toString("utf8"), "page " + (i + 1)));
+ assert.equal(pages.join(""), verified);
+ assert.doesNotMatch(pages.join(""), /unverified/);
+ // The operator's read of the same artifact still reaches the hidden rows.
+ assert.match(service.read({ ...ids, artifactId: findings.id }, "operator").text, /unverified_finding/);
+});
+
+test("a session is refused stdout the attempt already records as carrying unverified findings before the retained file is touched", () => {
+ const db = openDb();
+ const root = join(home, "bodies-stdout-absent");
+ const service = new WorkflowCommandArtifactService(db, root);
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES ('attempt-stdout-gone', 'sub-sgone', 'n', 1, 'completed', 'fp', 1, 1, ?, 'coderabbit')`).run(JSON.stringify({ review: { status: "passed", unverified: 2 } }));
+ const ids = { runId: "run-sgone", submissionId: "sub-sgone", attemptId: "attempt-stdout-gone" };
+ const capture = service.beginCapture(ids);
+ capture.push("stdout", Buffer.from(JSON.stringify({ type: "finding", comment: "Synthetic verified one" }) + "\n"));
+ const stdout = capture.finalize(true).find(a => a.kind === "stdout")!;
+ const key = (db.prepare("SELECT storage_key FROM workflow_command_artifacts WHERE id = ?").get(stdout.id) as { storage_key: string }).storage_key;
+ const path = join(root, "retained", key);
+ const read = (audience: "operator" | "session") => service.read({ ...ids, artifactId: stdout.id }, audience);
+ const refused = (error: Error & { code?: string }) => error.code === "command_output_operator_only" && /available to the operator only/.test(error.message);
+ for (const state of ["present", "absent", "directory"] as const) {
+  if (state === "absent") rmSync(path, { force: true });
+  if (state === "directory") mkdirSync(path);
+  assert.throws(() => read("session"), refused, state);
+ }
+ // The operator's raw viewer is unchanged: with the body gone it reports the missing file, not the refusal.
+ assert.throws(() => read("operator"), (error: Error & { code?: string }) => error.code !== "command_output_operator_only");
+});
+
+test("a session's stdout projection is built from the bytes that were checked, not from a second read of the file", async () => {
+ const { openSync, writeSync, closeSync, constants } = await import("node:fs");
+ const db = openDb();
+ const root = join(home, "bodies-stdout-checked");
+ const checkedRow = JSON.stringify({ type: "finding", severity: "major", comment: "Synthetic checked comment" }) + "\n";
+ // The same length as the checked row, so a rewrite cannot be told apart by the byte count, and a verified
+ // record the guard would also accept: only a second read could make it appear.
+ const tamper = JSON.stringify({ type: "finding", severity: "major", comment: "Synthetic TAMPERED comment" }).padEnd(Buffer.byteLength(checkedRow) - 1, " ") + "\n";
+ let tamperPath = "";
+ class Hostile extends WorkflowCommandArtifactService {
+  protected override afterSessionBodyChecked(): void {
+   if (!tamperPath) return;
+   const fd = openSync(tamperPath, constants.O_WRONLY);
+   writeSync(fd, tamper, 0);
+   closeSync(fd);
+  }
+ }
+ const service = new Hostile(db, root);
+ db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES ('attempt-stdout-checked', 'sub-schecked', 'n', 1, 'completed', 'fp', 1, 1, '{}', 'coderabbit')`).run();
+ const ids = { runId: "run-schecked", submissionId: "sub-schecked", attemptId: "attempt-stdout-checked" };
+ const capture = service.beginCapture(ids);
+ capture.push("stdout", Buffer.from(checkedRow));
+ const stdout = capture.finalize(true).find(a => a.kind === "stdout")!;
+ const key = (db.prepare("SELECT storage_key FROM workflow_command_artifacts WHERE id = ?").get(stdout.id) as { storage_key: string }).storage_key;
+ const read = (audience: "operator" | "session") => service.read({ ...ids, artifactId: stdout.id }, audience);
+
+ assert.match(read("session").text, /Synthetic checked comment/);
+ tamperPath = join(root, "retained", key);
+ const served = read("session");
+ assert.match(served.text, /Synthetic checked comment/, "the checked bytes are what is projected");
+ assert.doesNotMatch(served.text, /TAMPERED/, "bytes written after the check are never served");
+ // The operator's read is a plain read of the retained file and is not the subject of the invariant.
+ assert.match(read("operator").text, /TAMPERED/);
 });

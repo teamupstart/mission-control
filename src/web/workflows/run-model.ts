@@ -2384,6 +2384,29 @@ export function checkStatusView(status: WorkflowCheckStatus): { label: string; s
 }
 
 /**
+ * The sentence under a check outcome, agreeing with the exit code the card shows beside it. A pass whose
+ * command exited non-zero is real for CodeRabbit: a review with unverified findings exits non-zero while its
+ * verified findings alone decide the result, so "exited zero" would contradict `exit N` on the same card.
+ */
+export function checkOutcomeSentence(outcome: Pick<WorkflowCheckOutcome, "status" | "exitCode" | "slot">): string {
+  const code = outcome.exitCode;
+  if (outcome.slot === "coderabbit" && code !== null) {
+    // The CLI's exit code does not decide a review that finished with unverified findings: the verified findings
+    // do, so the same verdict can sit beside exit 0, 1 or 2. Say the recorded code, whatever the verdict.
+    if (outcome.status === "passed" && code !== 0) {
+      return `The review ran and the CLI exited with code ${code}. Its verified findings, not the exit code, decided this result.`;
+    }
+    if (outcome.status === "failed") {
+      return `The review ran and the CLI exited with code ${code}. A verified finding at or above the threshold, not the exit code, failed this review. Its output is below.`;
+    }
+  }
+  if (outcome.status === "passed" && code !== null && code !== 0) {
+    return `The configured command ran in this repository and exited with code ${code}.`;
+  }
+  return checkStatusView(outcome.status).sentence;
+}
+
+/**
  * The first words of the note on a proved check run whose worktree could not be handed back:
  * the result it stands on. Only a Command that exited carries `handBack`, so it passed or failed.
  */

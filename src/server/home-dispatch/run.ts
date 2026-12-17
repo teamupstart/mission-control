@@ -253,17 +253,14 @@ function refusalOf(refused: Refused): RunRefusal {
 export const UNKNOWN_CALLING_SESSION = "the calling session is not a live Mission Control home session";
 
 /**
- * The registered home session that is asking, else null: unregistered, a worker, or known to the
- * registry as exited. A session the registry never matched is not treated as ended: terminal Claude
- * sessions are not always bound to their Claude session id, and the launcher re-registers right
- * before it files a run, so absence from the registry says nothing about liveness.
+ * The registered home session that is asking, else null: unregistered, or a worker.
+ * Liveness is deliberately not checked. The registry does not bind every terminal session to its
+ * Claude session id, so "known to the registry" cannot tell a live session from an undiscovered
+ * one, and the launcher re-registers immediately before it files a run.
  */
 function callingSession(deps: HomeDispatchDeps, sessionId: string): HomeSessionRow | null {
   const home = requireHomeSession(deps, sessionId);
-  if (!home.ok) return null;
-  const known =
-    deps.registry.getSession(sessionId) ?? deps.registry.sessionList().find((s) => s.agentSessionId === sessionId);
-  return known?.state === "exited" ? null : home.session;
+  return home.ok ? home.session : null;
 }
 
 export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => async (c) => {

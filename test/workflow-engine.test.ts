@@ -6847,6 +6847,10 @@ test("live duration drains the running Persona, keeps its normal verdict and lea
   let admitting = true;
   t.mock.method(liveRun, "allowsStart", () => admitting);
   const store = seedSubmission("duration-drain", graph);
+  const response = JSON.stringify({
+    verdict: "pass", summary: "Completed normally during drain",
+    approvalDetails: { reason: "Intent met", evidence: [] }, confidence: 0.9,
+  });
   let finish!: (value: string) => void;
   let calls = 0;
   const result = new Promise<string>(resolve => { finish = resolve; });
@@ -6858,19 +6862,26 @@ test("live duration drains the running Persona, keeps its normal verdict and lea
       model: { id: "fake-model", source: "config" },
     }),
   });
-  t.after(() => engine.stop());
-  // Expiry leaves queued work behind by design; cancel it so no later engine claims it.
-  t.after(() => { store.cancelRun("run-duration-drain", "test_cleanup"); });
+  t.after(async () => {
+    // Even a failed setup may leave the Persona waiting on this fake provider.
+    admitting = false;
+    finish(response);
+    await engine.stop();
+    // Expiry leaves queued work behind by design; cancel it so no later engine claims it.
+    store.cancelRun("run-duration-drain", "test_cleanup");
+  });
   engine.start();
   engine.activateSubmission("submission-duration-drain");
   await waitFor(() => calls === 1);
   admitting = false;
   assert.equal(engine.hasInFlightWork(), true);
-  finish(JSON.stringify({ verdict: "pass", summary: "Completed normally during drain", approvalDetails: { reason: "Intent met", evidence: [] }, confidence: 0.9 }));
+  finish(response);
   await waitFor(() => !engine.hasInFlightWork());
   const attempts = store.listAttempts("submission-duration-drain").filter(attempt => attempt.nodeId === "p1" || attempt.nodeId === "p2");
   assert.equal(calls, 1, "a scheduler slot released after expiry cannot start its queued sibling");
-  assert.equal(attempts.filter(attempt => attempt.state === "completed").length, 1);
+  const completed = attempts.filter(attempt => attempt.state === "completed");
+  assert.equal(completed.length, 1);
+  assert.partialDeepStrictEqual(completed[0]?.verdict, { verdict: "pass" });
   assert.equal(attempts.filter(attempt => attempt.state === "queued").length, 1);
   assert.equal(Number((openDb().prepare("SELECT count(*) AS n FROM workflow_llm_calls WHERE run_id = ? AND state = ?").get("run-duration-drain", "succeeded") as { n: number }).n), 1);
   // Restarting the worker reuses admission, rather than granting another live window.

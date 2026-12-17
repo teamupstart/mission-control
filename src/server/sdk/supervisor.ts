@@ -2522,7 +2522,12 @@ export class SdkSupervisor {
         if (evt.kind === "bound") {
           recordSdkSessionBinding(id, evt.agentSessionId, evt.modelId);
           if (evt.cleared) {
-            if (acceptance) acceptance.observedWorking = false;
+            if (acceptance) {
+              acceptance.observedWorking = false;
+              // A clear can bind after the next send reserved its slot. That send's
+              // refusal must not restore recovery for the conversation just replaced.
+              acceptance.recoverySettled = true;
+            }
             this.unfinishedTurns.set(id, 0);
             this.recordTurnInProgress(id, false);
           }

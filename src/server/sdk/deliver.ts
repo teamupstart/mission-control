@@ -113,7 +113,7 @@ export async function injectPromptForRuntime(
         // A fast turn can start and finish before the paste returns.
         if (phase === "write") releaseSubmission = onTerminalSubmission?.(session.id, Date.now());
       });
-      if (result.pasted === false) releaseSubmission?.();
+      if (result.pasted === false || result.submitRefused) releaseSubmission?.();
       return result;
     } catch (error) {
       if (error instanceof LiveRunDraining) {

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { injectPrompt, type InjectDeps } from "../src/server/actions.ts";
 import { bindSession } from "../src/server/terminal/registry.ts";
+import { injectPromptForRuntime } from "../src/server/sdk/deliver.ts";
 import type { TerminalExec } from "../src/server/terminal/exec.ts";
 import { hasPendingCommand, hasPendingPaste } from "../src/server/discovery/pane-paste.ts";
 import { HARNESSES } from "../src/server/harness/index.ts";
@@ -81,6 +82,7 @@ function harness(clearsAfterEnters = 1, wrapExec = (exec: TerminalExec) => exec)
       // tmux commands rather than about a stand-in nobody ships.
       pane: (session) =>
         bindSession(session, wrapExec(async (bin, args, opts) => {
+          opts?.beforeSpawn?.();
           const argv = [bin, ...args].join(" ");
           const event = { kind: "exec", argv, input: opts?.input } as const;
           events.push(event);
@@ -247,11 +249,19 @@ for (const outcomeUnknown of [false, true]) {
       }
       return exec(bin, args, options);
     });
-    const result = await injectPrompt(tmuxSession(), "a\nb", deps);
+    const session = tmuxSession();
+    const retained: string[] = [];
+    let released = 0;
+    const result = await injectPromptForRuntime(undefined, session, "a\nb", deps, undefined, "human", (id) => {
+      retained.push(id);
+      return () => { released++; };
+    });
     assert.equal(result.ok, false);
     assert.equal(result.pasted, true);
     assert.equal(result.submitVerified, false);
     assert.equal(result.submitRefused, outcomeUnknown ? undefined : true);
+    assert.deepEqual(retained, [session.id], "the write starts with one drain hold");
+    assert.equal(released, outcomeUnknown ? 0 : 1, "only positive refusal releases the hold");
   });
 }
 
@@ -264,11 +274,16 @@ test("a later Enter refusal does not erase an earlier possible submission", asyn
     }
     return exec(bin, args, options);
   });
-  const result = await injectPrompt(tmuxSession(), "a\nb", deps);
+  let retained = 0;
+  const result = await injectPromptForRuntime(undefined, tmuxSession(), "a\nb", deps, undefined, "human", () => {
+    retained++;
+    return () => { retained--; };
+  });
   assert.equal(entersSent, 2);
   assert.equal(result.ok, false);
   assert.equal(result.pasted, true);
   assert.equal(result.submitRefused, undefined, "the first Enter may still be picked up");
+  assert.equal(retained, 1, "the first Enter still has a drain owner");
 });
 
 // ---- recovery: press Enter again, never paste again ----

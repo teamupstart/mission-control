@@ -5370,6 +5370,42 @@ test("recovery owed by a resumed SDK session survives errors and idle-only refus
   assert.equal(supervisor.hasInFlightWork(), false);
 });
 
+for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a refusal cannot revive recovery from a cleared conversation`, async t => {
+  // Claude can accept /clear before the CLI reports the new conversation identity.
+  const clearContext = t.mock.fn(async () => {});
+  const handle = Object.assign(fakeHandle(), { clearContext });
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  const id = session.id;
+  handle.push({ kind: "bound", agentSessionId: "before-clear", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  // A resumed session whose continuation was refused owes durable recovery but has no live turn.
+  setSdkSessionTurnInProgress(id, true);
+  assert.equal(supervisor.hasInFlightWork(), false);
+  assert.equal(await supervisor.clearContext(id), true);
+  assert.equal(clearContext.mock.callCount(), 1);
+  assert.equal(getSdkSession(id)?.turnInProgress, true, "clear has not bound its replacement yet");
+
+  const consumeClear = async () => {
+    handle.push({ kind: "bound", cleared: true, agentSessionId: "after-clear", transcriptPath: null, modelId: null, pid: null });
+    await drain();
+    assert.equal(getSdkSession(id)?.agentSessionId, "after-clear");
+    assert.equal(getSdkSession(id)?.turnInProgress, false);
+  };
+  const replacement = "not accepted in the replacement conversation";
+  if (path === "send") {
+    t.mock.method(handle, "send", async () => { await consumeClear(); throw new Error("driver refused"); });
+    await assert.rejects(supervisor.send(id, { text: replacement }), /driver refused/);
+  } else {
+    t.mock.method(handle, "sendIfIdle", async () => { await consumeClear(); return null; });
+    assert.equal(await supervisor.sendWhenIdle(id, { text: replacement }), null);
+  }
+  assert.equal(getSdkSession(id)?.turnInProgress, false, "rollback must not revive the older conversation's recovery");
+});
+
 test("a successful active SDK turn persists completion after live expiry before shutdown", async (t) => {
   const { liveRun } = await import("../src/server/live-run.ts");
   const handle = fakeHandle();

@@ -712,8 +712,12 @@ test("a review refused at the live deadline preserves its budgets and resumes fr
     assert.deepEqual(ensembleReviewChargeCounts(store.listStageAttempts(run.id), stageId), { model: 0, infrastructure: 0 });
     assert.equal(readReviewAttemptReceipt(reviewAttempts(store, run.id).at(-1)!.output).kind, "draining");
     assert.equal(modelCalls(), i);
-    assert.ok(store.listEvaluations(run.id).every((evaluation) => evaluation.status === "interrupted"));
-    assert.ok(store.listLlmCalls(run.id).every((call) => call.state === "interrupted" && call.errorCode === "live_run_draining"));
+    const evaluations = store.listEvaluations(run.id);
+    const calls = store.listLlmCalls(run.id);
+    assert.equal(evaluations.length, i);
+    assert.equal(calls.length, i);
+    assert.ok(evaluations.every((evaluation) => evaluation.status === "interrupted"));
+    assert.ok(calls.every((call) => call.state === "interrupted" && call.errorCode === "live_run_draining"));
     await engine.wake(run.id);
     assert.equal(await engine.retryStage(run.id, stageId), false);
     assert.equal(reviewAttempts(store, run.id).length, i);

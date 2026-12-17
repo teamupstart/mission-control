@@ -52,6 +52,7 @@ ensureNativeStateLockAddon();
 type TreehouseCli = import("./helpers/modeled-check-provider.ts").TreehouseCli;
 type CheckTreeProvider = import("../src/server/workflows/check-lease.ts").CheckTreeProvider;
 type CheckSpawnOutcome = import("../src/server/workflows/check-supervisor.ts").CheckSpawnOutcome;
+type CheckRuntimeDeps = import("../src/server/workflows/check-runtime.ts").CheckRuntimeDeps;
 type ArtifactService = InstanceType<typeof WorkflowCommandArtifactService>;
 
 const db = openDb();
@@ -189,7 +190,7 @@ interface Fixture {
 /** Timings the ladder is driven with here: the same shape, in test time rather than build time. */
 const TEARDOWN = { graceMs: 300, confirmMs: 3_000, pollMs: 20 };
 
-function fixture(over: { slots?: number } = {}): Fixture {
+function fixture(over: { slots?: number; supervise?: CheckRuntimeDeps["supervise"] } = {}): Fixture {
   const { repoRoot, headSha } = gitRepo();
   const pool = fakePool(repoRoot, over.slots ?? 2);
   const leases = new CheckLeaseManager(db, {
@@ -198,7 +199,7 @@ function fixture(over: { slots?: number } = {}): Fixture {
     verifyBase: verifyPinnedBase,
     acquisitionProvider: modeledProvider(pool.cli),
   });
-  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs: 30_000 });
+  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs: 30_000, supervise: over.supervise });
   return { repoRoot, headSha, pool, leases, runtime };
 }
 
@@ -2117,7 +2118,9 @@ test("lease-owned slot state: the engine reports a proved run's verdict instead 
 
 test("a check that crosses the live deadline during lease preparation releases its tree without spawning", { skip: !SUPPORTED }, async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
-  const f = fixture();
+  // Model the later supervisor gate: the result would still be a drain refusal if the early guard regressed.
+  const supervise = t.mock.fn(async () => { throw new LiveRunDraining(); });
+  const f = fixture({ supervise });
   let admitting = true;
   t.mock.method(liveRun, "allowsStart", () => admitting);
   const acquire = f.leases.acquireForAttempt.bind(f.leases);
@@ -2126,8 +2129,9 @@ test("a check that crosses the live deadline during lease preparation releases i
     admitting = false;
     return path;
   });
-  const { ref, result } = run(f, { command: [process.execPath, "-e", "throw new Error('must not run')"] });
+  const { ref, result } = run(f);
   await assert.rejects(result, LiveRunDraining);
+  assert.equal(supervise.mock.callCount(), 0);
   assert.equal(leaseRows.get(ref.attemptId), null);
   assert.deepEqual(f.pool.trees.filter(tree => tree.state === "leased"), []);
 });

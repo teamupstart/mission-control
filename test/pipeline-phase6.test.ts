@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -1298,9 +1298,12 @@ for (const action of ["cancellation", "live drain", "live drain during host clai
   });
   const supervisor = fakeSupervisor(registry);
   const tasks = new TaskManager(registry, undefined, supervisor);
+  const stateHomes: string[] = [];
   const dispatcher = new Dispatcher(registry, undefined, {
     supervisor,
-    missionMcpDescriptor: async () => {
+    missionMcpDescriptor: async (_cwd, stateHome) => {
+      assert.ok(stateHome && existsSync(stateHome));
+      stateHomes.push(stateHome);
       markDescriptorStarted();
       await descriptorReleased;
       return {
@@ -1320,6 +1323,9 @@ for (const action of ["cancellation", "live drain", "live drain during host clai
     }),
   });
 
+  t.after(() => {
+    for (const stateHome of stateHomes) rmSync(stateHome, { recursive: true, force: true });
+  });
   const dispatching = dispatcher.dispatch(taskId);
   await descriptorStarted;
   if (action === "cancellation") {
@@ -1337,7 +1343,11 @@ for (const action of ["cancellation", "live drain", "live drain during host clai
   let admitting = action === "live drain during host claim";
   const gate = t.mock.method(liveRun, "allowsStart", () => admitting);
   if (action === "live drain during host claim") {
-    t.mock.method(registry, "claimPipelineEngineerHostLaunch", () => { admitting = false; return null; });
+    const claim = registry.claimPipelineEngineerHostLaunch.bind(registry);
+    t.mock.method(registry, "claimPipelineEngineerHostLaunch", (id: string) => {
+      admitting = false;
+      return claim(id);
+    });
   }
   releaseDescriptor();
   await dispatching;
@@ -1347,6 +1357,9 @@ for (const action of ["cancellation", "live drain", "live drain during host clai
   assert.notEqual(registry.pipelineCommission(deferred.pipelineCommissionId!)?.lifecycle, "cancelled");
   assert.deepEqual(cancelledRunIds, []);
   assert.equal(supervisor.starts.length, 0);
+  assert.equal(stateHomes.length, 1);
+  assert.equal(existsSync(stateHomes[0]!), false, "the unstarted host no longer owns a disposable state home");
+  assert.equal(getPipelineCommission(deferred.pipelineCommissionId!)?.attempts[0]?.engineerRunId, reservedRun.engineerRunId);
   assert.notEqual(registry.pipelineCommission(deferred.pipelineCommissionId!)?.recovery?.state, "launching_host",
     "a never-launched host remains retryable");
   gate.mock.restore();
@@ -1692,7 +1705,7 @@ test("a lost retry reservation response retains one attempt and an explicit unkn
   assert.match(held.recovery?.error ?? "", /provider timed out/);
 });
 
-test("a restarted bound retry inspects its exact provider run without creating another", async (t) => {
+test("a restarted bound retry keeps its exact provider run through a pre-host drain", async (t) => {
   const taskId = "pipeline-retry-bound-restart";
   const repoRoot = "/repo/retry-bound-restart";
   const registry = new Registry();
@@ -1849,6 +1862,7 @@ test("a restarted bound retry inspects its exact provider run without creating a
   };
   let createCalls = 0;
   let inspectCalls = 0;
+  const cancel = t.mock.fn(async () => ({ ok: true as const, value: { ...boundSnapshot, state: "cancelled" as const } }));
   const originalLifecycle = PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle;
   PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle = {
     capability: async () => ({ ok: true, value: capabilities }),
@@ -1866,11 +1880,15 @@ test("a restarted bound retry inspects its exact provider run without creating a
       return { ok: true, value: [boundSnapshot] };
     },
     replay: async () => ({ ok: true, value: [] }),
-    cancel: async () => ({ ok: true, value: { ...boundSnapshot, state: "cancelled" } }),
+    cancel,
   };
   t.after(() => {
     PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle = originalLifecycle;
   });
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  let expireDuringVerification = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
   const supervisor = fakeSupervisor(registry);
   const dispatcher = new Dispatcher(registry, undefined, {
     supervisor,
@@ -1880,7 +1898,10 @@ test("a restarted bound retry inspects its exact provider run without creating a
       args: ["/dist/mcp/server.mjs"],
       env: {},
     }),
-    verifyMissionMcpTools: async () => ({ ok: true }),
+    verifyMissionMcpTools: async () => {
+      if (expireDuringVerification) admitting = false;
+      return { ok: true };
+    },
     pipelineLaunch: async () => ({
       ok: true,
       commissioned: true,
@@ -1892,9 +1913,21 @@ test("a restarted bound retry inspects its exact provider run without creating a
   });
 
   await dispatcher.dispatch(taskId);
+  const deferred = getPipelineCommission(created.id);
+  assert.equal(registry.getTask(taskId)?.status, "running", "drain restores the commissioned task's prior status");
+  assert.equal(registry.getTask(taskId)?.sessionId, null);
+  assert.equal(supervisor.starts.length, 0);
+  assert.equal(deferred?.recovery?.state, "host_launch_failed");
+  assert.match(deferred?.recovery?.error ?? "", /draining/);
+  assert.equal(deferred?.recovery?.attempt, 2);
+  assert.equal(deferred?.attempts[1]?.engineerRunId, boundSnapshot.engineerRunId);
+  assert.equal(cancel.mock.callCount(), 0);
 
+  admitting = true;
+  expireDuringVerification = false;
+  await dispatcher.dispatch(taskId);
   assert.equal(createCalls, 0, "a bound recovery must not reserve another provider run");
-  assert.equal(inspectCalls, 1, "the persisted provider run is revalidated before host launch");
+  assert.equal(inspectCalls, 2, "each dispatch revalidates the same persisted provider run");
   assert.equal(supervisor.starts.length, 1);
   assert.equal(registry.pipelineCommission(created.id)?.attempts[1]?.engineerRunId, "engineer-bound-retry");
   assert.equal(registry.pipelineCommission(created.id)?.recovery?.state, "complete");

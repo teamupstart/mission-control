@@ -2126,38 +2126,33 @@ export class Dispatcher {
       const personaStanding = pipelineHostStanding(persona, task.agent, "agent-sdk");
       const personaInTurn = personaStanding.mechanism === "prompt-prefix";
       const hostPrompt = markPrompt(personaInTurn ? `${engineerPrompt}\n\n${personaStanding.text}` : engineerPrompt);
-      if ("provider" in launch) {
-        while (true) {
-          const cancellation = this.registry.claimPipelineEngineerHostLaunch(taskId);
-          if (!cancellation) break;
-          await cancellation;
-          if (await this.abortIfSettled(taskId)) {
-            cleanupDisposableAgentStateHome(stateHome);
-            return;
-          }
-        }
-        liveRun.assertCanStart();
-        if (engineerCommissionId && engineerRecoveryAttempt !== null) {
-          const launching = updatePipelineCommissionRecovery({
-            commissionId: engineerCommissionId,
-            attempt: engineerRecoveryAttempt,
-            state: "launching_host",
-            error: null,
-          });
-          if (launching) this.registry.upsertPipelineCommission(launching);
-        }
-      }
-      // Persist the exact host identity before launch. The driver can invoke MCP before
-      // `start` returns, so assigning it afterward would create a valid-tool race window.
-      this.patch(taskId, { sessionId });
-      this.registry.registerManagedPipelineCaller(
-        taskId,
-        sessionId,
-        launch.cwd,
-        callerCredential,
-      );
       let session: Session & SdkLaunchReceipt;
       try {
+        if ("provider" in launch) {
+          while (true) {
+            const cancellation = this.registry.claimPipelineEngineerHostLaunch(taskId);
+            if (!cancellation) break;
+            await cancellation;
+            if (await this.abortIfSettled(taskId)) {
+              cleanupDisposableAgentStateHome(stateHome);
+              return;
+            }
+          }
+          liveRun.assertCanStart();
+          if (engineerCommissionId && engineerRecoveryAttempt !== null) {
+            const launching = updatePipelineCommissionRecovery({
+              commissionId: engineerCommissionId,
+              attempt: engineerRecoveryAttempt,
+              state: "launching_host",
+              error: null,
+            });
+            if (launching) this.registry.upsertPipelineCommission(launching);
+          }
+        }
+        // Persist the exact host identity before launch. The driver can invoke MCP before
+        // `start` returns, so assigning it afterward would create a valid-tool race window.
+        this.patch(taskId, { sessionId });
+        this.registry.registerManagedPipelineCaller(taskId, sessionId, launch.cwd, callerCredential);
         liveRun.assertCanStart();
         this.registry.beginManagedPipelineLaunch(taskId, sessionId, launch.cwd);
         const problem = taskPlanInputProblem(task);
@@ -2197,7 +2192,13 @@ export class Dispatcher {
         engineerHostStarted = true;
       } catch (error) {
         this.registry.endManagedPipelineCaller(taskId, sessionId, callerCredential);
-        if (error instanceof LiveRunDraining) cleanupDisposableAgentStateHome(stateHome);
+        if (error instanceof LiveRunDraining) {
+          try {
+            cleanupDisposableAgentStateHome(stateHome);
+          } catch (cleanupError) {
+            console.warn(`[dispatch] ${taskId}: could not clean up refused Pipeline launch state:`, cleanupError);
+          }
+        }
         const current = this.registry.getTask(taskId);
         // This preallocated ID never became a registered session. A concurrent
         // completion owns every settlement field, but not this failed launch's

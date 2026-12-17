@@ -988,7 +988,7 @@ async function publishedTools(descriptor: MissionMcpDescriptor): Promise<Publish
  */
 export type MissionMcpToolCheck =
   | { ok: true }
-  | { ok: false; reason: string; cause?: "unbuilt" | "unreachable" | "missing-tools" };
+  | { ok: false; reason: string; cause?: "unbuilt" | "unreachable" | "missing-tools" | "stale-session" };
 
 /**
  * Assert that every tool a launch DECLARES is one the resolved bundle actually publishes.
@@ -1096,6 +1096,7 @@ export async function verifyMissionMcpToolsForRunningSession(
     if (descriptor && written !== null && startedAt !== null && written > startedAt) {
       return {
         ok: false,
+        cause: "stale-session",
         reason:
           `Mission Control's MCP server at ${descriptor.args[0]} was rebuilt after this agent ` +
           `started, so the agent is still running the previous build and this cannot establish ` +

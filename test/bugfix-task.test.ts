@@ -484,6 +484,7 @@ test("assigning a backlog bugfix task verifies request_input before reset and de
     },
   });
   assert.equal(wfRefused.ok, false);
+  assert.equal(wfRefused.scope, "task");
   assert.deepEqual([...wfCheckedTools], ["request_input", "submit_workflow_evidence"]);
   assert.equal(
     wfRefused.error,
@@ -492,6 +493,29 @@ test("assigning a backlog bugfix task verifies request_input before reset and de
   assert.equal(wfResetCalled, false, "must refuse before reset when workflow-enabled bugfix lacks request_input");
   assert.equal(wfInjectCalled, false, "must not inject prompt when workflow-enabled bugfix lacks request_input");
   tasks.registerWorkflowEvidenceEligibility(() => false);
+
+  // Rebuilt-after-start refusal is session-scoped so Foreman parks the stale session and tries another target.
+  r.upsertTask(mkTask({
+    id: "t-bug-stale-session",
+    kind: "bugfix",
+    status: "backlog",
+    repoRoot: fixture.clone,
+    intent: "Fix login timeout",
+  }));
+  const staleSessionRefused = await tasks.assign("t-bug-stale-session", disc.syntheticId, {
+    paneReady: async () => ({ ok: true }),
+    confirmReset: true,
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpToolsForRunningSession: async () => ({
+      ok: false as const,
+      cause: "stale-session" as const,
+      reason: "Mission Control's MCP server was rebuilt after this agent started",
+    }),
+    reset: cleanReset,
+    inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
+  });
+  assert.equal(staleSessionRefused.ok, false);
+  assert.equal(staleSessionRefused.scope, "session");
 
   // Healthy MCP server checks request_input and delivers bugfix guidance.
   r.upsertTask(mkTask({ id: "t-bug-ok", kind: "bugfix", status: "backlog", repoRoot: fixture.clone, intent: "Fix login timeout" }));
@@ -517,7 +541,84 @@ test("assigning a backlog bugfix task verifies request_input before reset and de
   assertBugfixGuidance(typedPrompt, "Fix login timeout");
 });
 
-test("scripted bugfix SDK session invokes request_input via Mission MCP, waits on receipt, resumes from operator choice, and implements and verifies that option", async () => {
+test("assigning a backlog bugfix task to a Pi session checks the installed extension instead of the daemon MCP bundle", async () => {
+  const fixture = mkOriginAndClone("bugfix-assign-pi-");
+  cleanupRoots.push(fixture.root);
+  const r = new Registry();
+  let extensionAvailable = false;
+  const tasks = new TaskManager(r, undefined, undefined, undefined, undefined, {
+    missionTools: async () =>
+      extensionAvailable
+        ? { available: true, reason: null }
+        : { available: false, reason: "Pi extension is not installed" },
+  });
+  const piSession: DiscoveredSession = {
+    syntheticId: "sid-bugfix-pi",
+    agent: "pi",
+    name: "pi-worker",
+    nameSource: "process",
+    cwd: fixture.clone,
+    gitBranch: "main",
+    gitRoot: fixture.clone,
+    repoRoot: fixture.clone,
+    pid: 23456,
+    tty: "ttys5",
+    terminals: [],
+    startedAt: 1000,
+  };
+  r.applyDiscovery([piSession]);
+  r.applyHook({
+    agent: "pi",
+    sessionId: "agent-bugfix-pi-1",
+    cwd: fixture.clone,
+    transcriptPath: null,
+    env: {},
+    event: "Stop",
+    ts: Date.now(),
+  });
+  const cleanReset = async (): Promise<ResetResult> => ({
+    ok: true,
+    cleared: true,
+    workIdentityReady: true,
+    detached: false,
+    error: null,
+    root: fixture.clone,
+  });
+
+  r.upsertTask(mkTask({ id: "t-bug-pi-missing", kind: "bugfix", agent: "pi", status: "backlog", repoRoot: fixture.clone, intent: "Fix Pi retry bug" }));
+  let resetCalled = false;
+  const refused = await tasks.assign("t-bug-pi-missing", piSession.syntheticId, {
+    paneReady: async () => ({ ok: true }),
+    confirmReset: true,
+    missionMcpDescriptor: async () => null,
+    reset: async () => {
+      resetCalled = true;
+      return cleanReset();
+    },
+    inject: async () => ({ ok: true, pasted: true, submitVerified: true }),
+  });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error ?? "", /Pi extension is not installed/);
+  assert.equal(resetCalled, false, "must refuse Pi bugfix assignment before reset when extension is unavailable");
+
+  extensionAvailable = true;
+  let piTypedPrompt: string | null = null;
+  const accepted = await tasks.assign("t-bug-pi-missing", piSession.syntheticId, {
+    paneReady: async () => ({ ok: true }),
+    confirmReset: true,
+    missionMcpDescriptor: async () => null,
+    reset: cleanReset,
+    inject: async (_session, prompt) => {
+      piTypedPrompt = prompt;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  assert.equal(accepted.ok, true, accepted.error);
+  assert.ok(piTypedPrompt !== null);
+  assertBugfixGuidance(piTypedPrompt, "Fix Pi retry bug");
+});
+
+test("scripted bugfix SDK session invokes request_input via Mission MCP, waits on receipt, resumes from operator choice, and implements and verifies that option", async (t) => {
   const repo = join(home, "bugfix-e2e-decision-repo");
   seedGitRepo(repo, {
     branch: "main",
@@ -546,6 +647,9 @@ test("scripted bugfix SDK session invokes request_input via Mission MCP, waits o
   const token = ensureToken();
   let appFetch: (request: Request) => Response | Promise<Response> = () => new Response(null, { status: 503 });
   const httpServer = serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => appFetch(req) });
+  t.after(() => {
+    httpServer.close();
+  });
   await new Promise<void>((resolve) => (httpServer.listening ? resolve() : httpServer.once("listening", resolve)));
   const address = httpServer.address();
   assert.ok(address && typeof address !== "string");
@@ -911,7 +1015,6 @@ test("scripted bugfix SDK session invokes request_input via Mission MCP, waits o
     pendingTurns.stop();
     if (activeSessionId) await supervisor.stop(activeSessionId);
     HARNESSES.claude.sdk = realClaudeSdk;
-    httpServer.close();
   }
 });
 

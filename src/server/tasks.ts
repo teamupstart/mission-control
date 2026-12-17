@@ -5978,10 +5978,21 @@ export class TaskManager {
     const grillsFirst = taskGrillsFirst(t);
     const kindTools = assignmentKindMissionMcpTools(t.kind);
     const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
-    const mcpDescriptor = requiresSubmissionTool
+    const usesInstalledExtension = capabilitiesFor(s.agent).missionTools?.mechanism === "installed-extension";
+    if (requiresSubmissionTool && usesInstalledExtension) {
+      const tools = await (this.startupDeps.missionTools ?? missionToolsAvailability)(s.agent);
+      if (!tools.available) {
+        return {
+          ok: false,
+          error: tools.reason ?? "Required Mission Control tools are unavailable.",
+          scope: "task",
+        };
+      }
+    }
+    const mcpDescriptor = requiresSubmissionTool && !usesInstalledExtension
       ? await (opts.missionMcpDescriptor ?? missionMcpDescriptor)(s.cwd ?? undefined)
       : null;
-    if (requiresSubmissionTool && !mcpDescriptor) {
+    if (requiresSubmissionTool && !usesInstalledExtension && !mcpDescriptor) {
       return {
         ok: false,
         error: t.kind === "scout"
@@ -6011,7 +6022,7 @@ export class TaskManager {
     // MCP server is a child it spawned at launch, so the file on disk only speaks for it while
     // the two are the same build - see `verifyMissionMcpToolsForRunningSession`. Interrogating
     // the current file after a rebuild would report on a process this agent is not using.
-    if (requiresSubmissionTool) {
+    if (requiresSubmissionTool && !usesInstalledExtension) {
       // Handed the descriptor resolved just above rather than a second resolution of it, so
       // this reports on the very bundle the check above admitted - and asked about EVERY tool
       // this assignment needs rather than one of them. The two requirements are independent:
@@ -6051,7 +6062,7 @@ export class TaskManager {
                 + `and ${published.reason}, so the agent could not `
                 + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
               : `this workflow accepts image evidence, and ${published.reason}`,
-          scope: "task",
+          scope: published.cause === "stale-session" ? "session" : "task",
         };
       }
     }

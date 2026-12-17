@@ -125,12 +125,16 @@ function CloneFolderRow(): React.JSX.Element {
             spellCheck={false}
             onChange={(event) => setDraft(event.target.value)}
           />
-          <button className="btn btn-primary" type="submit" disabled={saving || !draft.trim()}>
-            {CLONE_COPY.folderSave}
-          </button>
-          <button className="btn btn-ghost" type="button" onClick={() => { setEditing(false); setError(null); }}>
-            {CLONE_COPY.folderCancel}
-          </button>
+          <Tooltip label="Save this folder as where clones go">
+            <button className="btn btn-primary" type="submit" disabled={saving || !draft.trim()}>
+              {CLONE_COPY.folderSave}
+            </button>
+          </Tooltip>
+          <Tooltip label="Close this editor without saving">
+            <button className="btn btn-ghost" type="button" onClick={() => { setEditing(false); setError(null); }}>
+              {CLONE_COPY.folderCancel}
+            </button>
+          </Tooltip>
         </form>
       ) : (
         <p className="ri-clone-folder-line">
@@ -139,14 +143,16 @@ function CloneFolderRow(): React.JSX.Element {
           {config && (
             <>
               {" "}
-              <button
-                className="settings-link"
-                type="button"
-                aria-label="Change clone folder"
-                onClick={() => { setDraft(config.directory); setError(null); setEditing(true); }}
-              >
-                {CLONE_COPY.folderChange}
-              </button>
+              <Tooltip label="Choose a different folder for clones">
+                <button
+                  className="settings-link"
+                  type="button"
+                  aria-label="Change clone folder"
+                  onClick={() => { setDraft(config.directory); setError(null); setEditing(true); }}
+                >
+                  {CLONE_COPY.folderChange}
+                </button>
+              </Tooltip>
             </>
           )}
         </p>
@@ -154,7 +160,9 @@ function CloneFolderRow(): React.JSX.Element {
       {config === null && readError !== null && (
         <p className="settings-error" role="alert">
           {CLONE_COPY.folderReadFailed(readError)}{" "}
-          <button className="settings-link" type="button" onClick={reload}>{CLONE_COPY.retry}</button>
+          <Tooltip label="Read the clone folder from Mission Control again">
+            <button className="settings-link" type="button" onClick={reload}>{CLONE_COPY.retry}</button>
+          </Tooltip>
         </p>
       )}
       {managed && <p className="settings-hint">{CLONE_COPY.folderManagedByEnvironment}</p>}

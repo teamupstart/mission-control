@@ -210,6 +210,10 @@ const GH_MENTIONS: Readonly<Record<string, readonly GhMention[]>> = {
   ],
   "src/shared/setup-catalog.ts": [
     { fn: "<module>", line: 'argv: ["brew", "install", "gh"],', why: "the install remedy's package name" },
+    { fn: "<module>", line: 'argv: ["gh", "auth", "login", "--web", "--hostname", "github.com"],', why: "the gh-auth sign-in remedy Setup shows with the `repository-clone` preview; it signs in to github.com and names no repository" },
+  ],
+  "src/server/setup/install.ts": [
+    { fn: "<module>", line: '{ executable: "gh", argv: ["gh", "auth", "login", "--web", "--hostname", "github.com"], daemonHome: true },', why: "the approved sign-in argv the install route opens in a visible terminal; it signs in to github.com and names no repository" },
   ],
   "scripts/distribution-github.mjs": [
     { fn: "githubDistributionTransport", line: "export function githubDistributionTransport({command = 'gh', env = process.env} = {}) {", why: "every call it makes names `BINARY_REPO`: `api` on `repos/${BINARY_REPO}/...` and `release upload --repo BINARY_REPO`" },

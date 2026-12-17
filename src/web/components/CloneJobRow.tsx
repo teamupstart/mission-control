@@ -254,22 +254,28 @@ function JobRow({
             {job.trust === "folder" && folderDraft.trim() !== job.directory && (
               <div className="cr-folder-trust">
                 <label className="frc-trust-box">
-                  <input
-                    type="checkbox"
-                    checked={trustedReplacement === folderDraft.trim()}
-                    onChange={(event) => setTrustedReplacement(event.target.checked ? folderDraft.trim() : null)}
-                  />
+                  <Tooltip label="Trust every repository in this folder for Foreman, Workflows and GitHub Inspector. Never turns on YOLO merges">
+                    <input
+                      type="checkbox"
+                      checked={trustedReplacement === folderDraft.trim()}
+                      onChange={(event) => setTrustedReplacement(event.target.checked ? folderDraft.trim() : null)}
+                    />
+                  </Tooltip>
                   <span>{CLONE_COPY.trustFolderLabel(folderDraft.trim() || "this folder")}</span>
                 </label>
                 <span className="frc-trust-note">{CLONE_COPY.retryFolderTrustNote}</span>
               </div>
             )}
-            <button className="btn btn-primary" type="submit" disabled={acting || !folderDraft.trim()}>
-              {CLONE_COPY.retryInFolder}
-            </button>
-            <button className="btn btn-ghost" type="button" onClick={() => setEditingFolder(false)}>
-              {CLONE_COPY.folderCancel}
-            </button>
+            <Tooltip label="Start this clone again in the folder typed here, keeping its repository and layout">
+              <button className="btn btn-primary" type="submit" disabled={acting || !folderDraft.trim()}>
+                {CLONE_COPY.retryInFolder}
+              </button>
+            </Tooltip>
+            <Tooltip label="Close this editor without retrying">
+              <button className="btn btn-ghost" type="button" onClick={() => setEditingFolder(false)}>
+                {CLONE_COPY.folderCancel}
+              </button>
+            </Tooltip>
           </form>
         )}
         {(job.state === "cancelled" || job.state === "interrupted") && (
@@ -346,18 +352,26 @@ export function CloneRefusal({
       <span className="cr-fail-actions">
         {actions.includes("sign-in") && <GhSignInAction />}
         {actions.includes("authorize") && error.authorizeUrl && (
-          <a className="btn btn-primary" href={error.authorizeUrl} target="_blank" rel="noreferrer">
-            {CLONE_COPY.authorize}
-          </a>
+          <Tooltip label="Open GitHub to authorize this token for the organization, then retry">
+            <a className="btn btn-primary" href={error.authorizeUrl} target="_blank" rel="noreferrer">
+              {CLONE_COPY.authorize}
+            </a>
+          </Tooltip>
         )}
         {actions.includes("open-setup") && onOpenSetup && (
-          <button type="button" className="btn" onClick={() => onOpenSetup(error.code)}>{CLONE_COPY.openSetup}</button>
+          <Tooltip label="Open the Setup row where this is repaired">
+            <button type="button" className="btn" onClick={() => onOpenSetup(error.code)}>{CLONE_COPY.openSetup}</button>
+          </Tooltip>
         )}
         {actions.includes("change-folder") && onChangeFolder && (
-          <button type="button" className="btn" onClick={onChangeFolder}>Change folder</button>
+          <Tooltip label="Choose another clone folder for this repository">
+            <button type="button" className="btn" onClick={onChangeFolder}>Change folder</button>
+          </Tooltip>
         )}
         {actions.includes("retry-untrusted") && onRetryUntrusted && (
-          <button type="button" className="btn" disabled={acting} onClick={onRetryUntrusted}>{CLONE_COPY.retryUntrusted}</button>
+          <Tooltip label="Start this clone again without trusting anything; trust it from Trust when you are ready">
+            <button type="button" className="btn" disabled={acting} onClick={onRetryUntrusted}>{CLONE_COPY.retryUntrusted}</button>
+          </Tooltip>
         )}
         {actions.includes("retry") && onRetry && (
           <Tooltip label="Try again">

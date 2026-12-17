@@ -242,7 +242,9 @@ export function FirstRunCloneCard({
               <span className="frc-refusal">
                 <span className="cr-line is-error" role="alert">{CLONE_COPY.folderReadFailed(configError)}</span>
                 <span className="cr-fail-actions">
-                  <button type="button" className="btn" onClick={reload}>{CLONE_COPY.retry}</button>
+                  <Tooltip label="Read the clone folder from Mission Control again">
+                    <button type="button" className="btn" onClick={reload}>{CLONE_COPY.retry}</button>
+                  </Tooltip>
                 </span>
               </span>
             )}
@@ -262,19 +264,23 @@ export function FirstRunCloneCard({
                   spellCheck={false}
                   onChange={(event) => setFolderDraft(event.target.value)}
                 />
-                <button className="btn btn-primary" type="submit" disabled={savingFolder || !folderDraft.trim()}>
-                  {CLONE_COPY.folderSave}
-                </button>
-                <button
-                  className="btn btn-ghost"
-                  type="button"
-                  onClick={() => {
-                    setEditingFolder(false);
-                    setFolderError(null);
-                  }}
-                >
-                  {CLONE_COPY.folderCancel}
-                </button>
+                <Tooltip label="Save this folder as where clones go">
+                  <button className="btn btn-primary" type="submit" disabled={savingFolder || !folderDraft.trim()}>
+                    {CLONE_COPY.folderSave}
+                  </button>
+                </Tooltip>
+                <Tooltip label="Close this editor without saving">
+                  <button
+                    className="btn btn-ghost"
+                    type="button"
+                    onClick={() => {
+                      setEditingFolder(false);
+                      setFolderError(null);
+                    }}
+                  >
+                    {CLONE_COPY.folderCancel}
+                  </button>
+                </Tooltip>
               </form>
             ) : readFailed ? null : (
               <span className="frc-folder-row">
@@ -293,17 +299,19 @@ export function FirstRunCloneCard({
                   </Tooltip>
                 )}
                 {config && (
-                  <button
-                    className="settings-link"
-                    type="button"
-                    onClick={() => {
-                      setFolderDraft(directory);
-                      setFolderError(null);
-                      setEditingFolder(true);
-                    }}
-                  >
-                    {CLONE_COPY.folderChange}
-                  </button>
+                  <Tooltip label="Choose a different folder for clones">
+                    <button
+                      className="settings-link"
+                      type="button"
+                      onClick={() => {
+                        setFolderDraft(directory);
+                        setFolderError(null);
+                        setEditingFolder(true);
+                      }}
+                    >
+                      {CLONE_COPY.folderChange}
+                    </button>
+                  </Tooltip>
                 )}
               </span>
             )}
@@ -329,9 +337,11 @@ export function FirstRunCloneCard({
           {resolution && (
             <CloneJobRow subject={{ kind: "resolved", resolution }}>
               {destination?.collision === "other" && destination.alternative && layout === "name" && !resolution.onDisk && (
-                <button type="button" className="btn" onClick={() => setLayout("owner-name")}>
-                  {CLONE_COPY.cloneIntoAlternative(destination.alternative)}
-                </button>
+                <Tooltip label="Clone under the owner-and-name folder instead, leaving the existing folder untouched">
+                  <button type="button" className="btn" onClick={() => setLayout("owner-name")}>
+                    {CLONE_COPY.cloneIntoAlternative(destination.alternative)}
+                  </button>
+                </Tooltip>
               )}
             </CloneJobRow>
           )}
@@ -340,7 +350,9 @@ export function FirstRunCloneCard({
           {box?.kind === "offer" && (
             <div className="frc-trust">
               <label className="frc-trust-box">
-                <input type="checkbox" checked={isTicked} onChange={(event) => setTicked(event.target.checked)} />
+                <Tooltip label="Give this clone Foreman, Workflows and GitHub Inspector. Never turns on YOLO merges">
+                  <input type="checkbox" checked={isTicked} onChange={(event) => setTicked(event.target.checked)} />
+                </Tooltip>
                 <span>{box.label}</span>
               </label>
               {box.note && <span className="frc-trust-note">{box.note}</span>}
@@ -367,14 +379,16 @@ export function FirstRunCloneCard({
       )}
 
       <div className="frc-elsewhere">
-        <button
-          type="button"
-          className="settings-link"
-          aria-expanded={elsewhereOpen}
-          onClick={() => setElsewhereOpen((open) => !open)}
-        >
-          {CLONE_COPY.elsewhereTab}
-        </button>
+        <Tooltip label="Index a folder that already holds your checkouts instead of cloning">
+          <button
+            type="button"
+            className="settings-link"
+            aria-expanded={elsewhereOpen}
+            onClick={() => setElsewhereOpen((open) => !open)}
+          >
+            {CLONE_COPY.elsewhereTab}
+          </button>
+        </Tooltip>
         {elsewhereOpen && (
           <form className="ri-add" onSubmit={(event) => void addElsewhere(event)}>
             <input
@@ -387,9 +401,11 @@ export function FirstRunCloneCard({
               disabled={index.writing || index.view?.managedBy === "environment"}
               onChange={(event) => setElsewhere(event.target.value)}
             />
-            <button className="btn btn-primary" type="submit" disabled={index.writing || !elsewhere.trim()}>
-              {CLONE_COPY.elsewhereAdd}
-            </button>
+            <Tooltip label="Add this folder to repository discovery. Indexing grants nothing">
+              <button className="btn btn-primary" type="submit" disabled={index.writing || !elsewhere.trim()}>
+                {CLONE_COPY.elsewhereAdd}
+              </button>
+            </Tooltip>
           </form>
         )}
         {elsewhereOpen && <p className="frc-trust-note">{CLONE_COPY.elsewhereHint}</p>}

@@ -258,8 +258,8 @@ export const VoiceConfigSchema = z.object({
   hotkey: ChordSchema.nullable().default("cmd+ctrl+alt+v"),
   autoMuteDuringCalls: z.boolean().default(true),
   showTranscript: z.boolean().default(true),
-  transcriptWords: TranscriptWords.default(20),
-  transcriptStyle: TranscriptStyle.default("card"),
+  transcriptWords: TranscriptWords.default(50),
+  transcriptStyle: TranscriptStyle.default("capsule"),
   transcriptCorner: TranscriptCorner.default("bottom-right"),
   /** How long a routed message waits for "cancel" before it is delivered. */
   cancelWindow: CancelWindowSchema,
@@ -392,12 +392,16 @@ export const VoiceIndicatorSelectionSchema = z.object({
   enabled: z.boolean(),
 }).strict();
 
-/** The bound on `ui.voice.indicators`, far above the five ids that exist. */
-export const VOICE_INDICATORS_MAX = 32;
+/**
+ * The bound on `ui.voice.indicators`, far above the five ids that exist. Raised from 32 to 34
+ * for schema 154 so migrating any valid pre-154 list enables `status-line` and `edge` without
+ * discarding any unrelated stored indicator id.
+ */
+export const VOICE_INDICATORS_MAX = 34;
 
 export const VOICE_UI_DEFAULTS = Object.freeze({
-  confirmation: "pill" as VoiceConfirmationPlacement,
-  indicators: Object.freeze(["status-line"]) as readonly string[],
+  confirmation: "toast" as VoiceConfirmationPlacement,
+  indicators: Object.freeze(["status-line", "edge"]) as readonly string[],
 });
 
 /**

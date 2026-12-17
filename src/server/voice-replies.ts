@@ -565,7 +565,7 @@ export class ReplyManager {
   /** Bounded retries to persist content-free failure notices when SQLite was unavailable at exhaustion. */
   private readonly failurePersistRetries = new Map<string, { timer: unknown; generation: number }>();
   /** Bounded retries to clear a filed Reply whose held-playback clearance UPDATE failed after markRead. */
-  private readonly heldClearRetries = new Map<string, { timer: unknown; proofGeneration: number }>();
+  private readonly heldClearRetries = new Map<string, { timer: unknown; proofGeneration: number; fileFallbackOnRollback?: boolean }>();
   /** Bounded retries to delete a suppressed row when immediate-playback discard failed transiently. */
   private readonly discardRetries = new Map<string, { timer: unknown; generation: number }>();
   /** Bounded retry timer to finish durable proof cleanup after a failed preview rollback write. */
@@ -717,8 +717,9 @@ export class ReplyManager {
   ): ReplyFiling | null {
     if (!this.enabled) return null;
     const inert: ReplyFiling = { ...INERT, cue: REPLY_IN_CONVERSATION };
+    const pinnedCallerIdentity = this.registry.operatorReplyIdentity(sessionId) ?? null;
     try {
-      const tracked = this.track(sessionId, requestId, final, evidence, queuedLine, queuedAnswer, options);
+      const tracked = this.track(sessionId, requestId, final, evidence, queuedLine, queuedAnswer, { ...options, pinnedCallerIdentity });
       return tracked.kind === "tracked" ? tracked.filing : inert;
     } catch (error) {
       // Never log final text; stop promising Inbox delivery, persist a content-free failure marker
@@ -732,7 +733,7 @@ export class ReplyManager {
         recordPendingSaveFailureFence({ requestId, sessionId, authorName, failedAt: now });
       }
       this.scheduleStorageRetry(requestId, sessionId, authorName, this.generation, deadline, () => {
-        const retried = this.track(sessionId, requestId, final, evidence, queuedLine, queuedAnswer, options);
+        const retried = this.track(sessionId, requestId, final, evidence, queuedLine, queuedAnswer, { ...options, pinnedCallerIdentity });
         switch (retried.kind) {
           case "tracked":
             retried.filing.file(evidence === "unstaged-single-input" ? "unstaged" : "not-admitted");
@@ -783,7 +784,7 @@ export class ReplyManager {
     evidence: WrittenFinalEvidence,
     queuedLine: string,
     queuedAnswer: string | null,
-    options: { conversation?: boolean; coverageText?: string } = {},
+    options: { conversation?: boolean; coverageText?: string; pinnedCallerIdentity?: string | null } = {},
   ): TrackOutcome {
     const d = openDb();
     const delivery = d.prepare("SELECT channel, resident_run_id FROM operator_request_deliveries WHERE request_id = ? AND session_id = ?")
@@ -821,7 +822,9 @@ export class ReplyManager {
     const written = boundedReplyText(final.text);
     const who = sessionReportAuthor(this.registry, session);
     const now = this.now();
-    const callerIdentity = this.registry.operatorReplyIdentity(sessionId) ?? null;
+    const callerIdentity = options.pinnedCallerIdentity !== undefined
+      ? options.pinnedCallerIdentity
+      : (this.registry.operatorReplyIdentity(sessionId) ?? null);
     const conversationKey = deriveConversationKey(
       sessionId,
       requestId,
@@ -1558,7 +1561,7 @@ export class ReplyManager {
         this.scheduleStartupReconcileRetry(requestId, reconcile, generation, attempt + 1);
       }
     }, delayMs);
-    this.heldClearRetries.set(requestId, { timer, proofGeneration: this.proofGeneration });
+    this.heldClearRetries.set(requestId, { timer, proofGeneration: this.proofGeneration, fileFallbackOnRollback: true });
   }
 
   private reconcileVerifiedHeldAtStartup(): Set<string> {
@@ -1591,7 +1594,7 @@ export class ReplyManager {
           && row.coverage_complete === 1
           && row.held_line_id === line.id
         ) {
-          this.clearFiledFromHeldPlayback(proof.requestId, proof.conversationKey, line.id, finishedAt, false);
+          this.clearFiledFromHeldPlayback(proof.requestId, proof.conversationKey, line.id, finishedAt, true);
           return true;
         }
         return false;
@@ -1702,7 +1705,7 @@ export class ReplyManager {
           && row.coverage_complete === 1
           && row.held_line_id === entry.heldLineId
         ) {
-          this.clearFiledFromHeldPlayback(entry.requestId, entry.conversationKey, entry.heldLineId, entry.finishedAt, false);
+          this.clearFiledFromHeldPlayback(entry.requestId, entry.conversationKey, entry.heldLineId, entry.finishedAt, true);
           return true;
         }
         return false;
@@ -2579,8 +2582,15 @@ export class ReplyManager {
       this.storageRetries.clear();
       for (const retry of this.failurePersistRetries.values()) this.timers.clear(retry.timer);
       this.failurePersistRetries.clear();
-      for (const retry of this.heldClearRetries.values()) this.timers.clear(retry.timer);
+      const deferredStartupIds: string[] = [];
+      for (const [reqId, retry] of this.heldClearRetries) {
+        this.timers.clear(retry.timer);
+        if (retry.fileFallbackOnRollback) deferredStartupIds.push(reqId);
+      }
       this.heldClearRetries.clear();
+      for (const reqId of deferredStartupIds) {
+        this.guard("file", () => this.fileRow(reqId, { reason: "restart-recovery", heldLineId: null }));
+      }
       for (const retry of this.discardRetries.values()) this.timers.clear(retry.timer);
       this.discardRetries.clear();
       const cleared = this.options.callHolds?.().clearAllProof();
@@ -2623,8 +2633,15 @@ export class ReplyManager {
           retry.heldFiling.settledConversationKey = null;
         }
       }
-      for (const retry of this.heldClearRetries.values()) this.timers.clear(retry.timer);
+      const deferredStartupIds: string[] = [];
+      for (const [reqId, retry] of this.heldClearRetries) {
+        this.timers.clear(retry.timer);
+        if (retry.fileFallbackOnRollback) deferredStartupIds.push(reqId);
+      }
       this.heldClearRetries.clear();
+      for (const reqId of deferredStartupIds) {
+        this.guard("file", () => this.fileRow(reqId, { reason: "restart-recovery", heldLineId: null }));
+      }
       this.registry.clearVoiceReplyFailures();
       const cleared = this.options.callHolds?.().clearAllProof();
       const holdsCleared = cleared ? cleared.ok : true;

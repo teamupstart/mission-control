@@ -106,9 +106,14 @@ function readFenceStateStrict(path: string): FenceReadResult {
   }
   try {
     const parsed = JSON.parse(raw) as Partial<FenceFileState> | null;
-    const proofEpoch = typeof parsed?.proofEpoch === "number" && Number.isSafeInteger(parsed.proofEpoch) && parsed.proofEpoch >= 0
-      ? parsed.proofEpoch
-      : 0;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { kind: "error" };
+    if (
+      parsed.proofEpoch !== undefined
+      && (typeof parsed.proofEpoch !== "number" || !Number.isSafeInteger(parsed.proofEpoch) || parsed.proofEpoch < 0)
+    ) {
+      return { kind: "error" };
+    }
+    const proofEpoch = parsed.proofEpoch ?? 0;
     const completedImmediate: ImmediateCompletionEntry[] = [];
     if (Array.isArray(parsed?.completedImmediate)) {
       for (const entry of parsed.completedImmediate) {

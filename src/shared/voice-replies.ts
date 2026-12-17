@@ -393,7 +393,7 @@ function tokenizeForCoverage(text: string): string[] {
         continue;
       }
       if (token === ":") {
-        if (raw.length > 0 && raw.at(-1) !== ":" && raw.at(-1) !== CLAUSE_BREAK && raw.at(-1) !== "?") {
+        if (raw.length > 0 && raw.at(-1) !== CLAUSE_BREAK && raw.at(-1) !== "?") {
           raw.push(":");
           rawQuoted.push(false);
         }

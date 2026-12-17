@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { createElement } from "react";
@@ -161,6 +161,14 @@ test("strict coverage predicate narrows standalone and/or, keeps unfamiliar slas
   );
   assert.equal(
     replyComplete(covering("CI passed."), "takeaway", "CI passed!", { strict: true }),
+    true,
+  );
+  assert.equal(
+    replyComplete(covering("Use std:vector."), "takeaway", "Use std::vector.", { strict: true }),
+    false,
+  );
+  assert.equal(
+    replyComplete(covering("Use std::vector."), "takeaway", "Use std::vector.", { strict: true }),
     true,
   );
   assert.deepEqual(
@@ -4080,9 +4088,14 @@ test("unreadable rollback sidecar withholds proofs while keeping audio playable,
     stop() {},
   };
 
-  // 1. Toggle-off fence advances strictly past a sidecar-only rollback epoch.
+  // 1. Toggle-off fence advances strictly past a sidecar-only rollback epoch, and malformed proofEpoch rejects as error.
   const fencePath = join(dirname(openDb().location()!), "voice-reply-fence.json");
   assert.equal(writeProofEpochFence(42), true);
+  assert.deepEqual(readProofEpochFenceStrict(), { kind: "ok", epoch: 42 });
+  const savedFenceJson = readFileSync(fencePath, "utf8");
+  writeFileSync(fencePath, "{\"proofEpoch\":\"8\"}\n", "utf8");
+  assert.deepEqual(readProofEpochFenceStrict(), { kind: "error" });
+  writeFileSync(fencePath, savedFenceJson, "utf8");
   assert.deepEqual(readProofEpochFenceStrict(), { kind: "ok", epoch: 42 });
   applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false });
   const afterToggleFence = getAppConfig(APP_CONFIG_ENTRIES.voiceReplyFence);

@@ -25,8 +25,6 @@ const PERSONA_ID = "builtin:code-risk-reviewer";
 const PROFILE = "Fleet Steward";
 const EVIDENCE = artifactsDir("residents-session-control");
 
-test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1" } });
-
 async function capture(target: Page | Locator, name: string): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });

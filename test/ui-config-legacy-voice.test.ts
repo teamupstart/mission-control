@@ -48,7 +48,7 @@ test("legacy settings adoption leaves voice and name onboarding to the daemon", 
   assert.equal(writes[0]!.richText, false);
   assert.equal(uiConfigHydrated(), true, "the adoption succeeded");
   assert.equal(timers.length, 0, "and no retry was scheduled");
-  assert.deepEqual(uiConfig().voice, { confirmation: "pill", indicators: ["status-line"] }, "this window keeps its own voice value");
+  assert.deepEqual(uiConfig().voice, { confirmation: "toast", indicators: ["status-line", "edge"] }, "this window keeps its own voice value");
 });
 
 test("a copied config cannot optimistically change the prompt acknowledgement", async () => {

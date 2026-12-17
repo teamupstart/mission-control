@@ -56,6 +56,7 @@ export function registerVoiceCardNotifications(
     if (!ownsMainFrame(event, owner) || !NativeNotification.isSupported()) return null;
     const parsed = VoiceCardNoticeSchema.safeParse(input);
     if (!parsed.success) return null;
+    if (parsed.data.kind !== "countdown") return null;
     const { id, title, body, remainingMs, scope } = parsed.data;
     const ms = Math.min(VOICE_CANCEL_WINDOW_SECONDS.max * 1000, remainingMs);
     const deadline = performance.now() + ms;

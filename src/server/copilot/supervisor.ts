@@ -102,8 +102,9 @@ export interface CopilotSupervisorDeps {
   /** How long a restart or state reset waits for the ended run's runtime to stop. */
   shutdownWait?: { attempts: number; intervalMs: number };
   /**
-   * Stop a session's runtime. Completing a task leaves its session open, and a state reset is
-   * refused while any run's session is, so a reset stops the ended run's session first.
+   * Stop a session's runtime. A state reset is refused while any run's session is still open,
+   * so a reset awaits stopping every ended run's session first rather than waiting for the
+   * background closure sweep.
    */
   stopSession?: (sessionId: string) => Promise<void>;
 }
@@ -265,7 +266,7 @@ export class CopilotSupervisor {
   restartSystemResident(
     profileId: string,
     reason: "restart" | "reset" | "self-edit",
-    options: { resetState?: boolean; runId?: string; expectedRevision?: number } = {},
+    options: { resetState?: boolean; runId?: string; expectedRevision?: number; sessionDeparted?: boolean } = {},
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     if (profileId !== this.profileId) return Promise.resolve({ ok: false, error: "not a supervised system resident" });
     if (!this.deps.enabled()) return Promise.resolve({ ok: false, error: "Copilot is turned off" });
@@ -291,7 +292,7 @@ export class CopilotSupervisor {
       // A temporarily rebound session can be idle while the original turn
       // is still working. Keep its queued replacement or retry on refusal.
       const pending = this.predecessor?.runId === live ? this.predecessor : undefined;
-      if (live && !options.resetState && !this.liveRunIdle(live, pending)) {
+      if (live && !options.resetState && !this.liveRunIdle(live, pending, options.sessionDeparted)) {
         return { ok: false as const, error: "Wait for Copilot to finish its current turn before restarting." };
       }
       writeSystemResidentSupervision(this.profileId, { failures: 0, stoppedReason: null, stoppedAt: null }, this.now());
@@ -300,7 +301,7 @@ export class CopilotSupervisor {
       if (live) {
         const target = options.resetState ? undefined : this.bindPredecessor(live);
         const outcome = reason === "reset" ? "Restarted with its state reset." : COPILOT_RESTART_OUTCOMES.manual;
-        if (await this.endLiveRun(outcome, target) !== "ended") {
+        if (await this.endLiveRun(outcome, target, options.sessionDeparted) !== "ended") {
           return { ok: false as const, error: "Copilot could not safely finish the previous conversation." };
         }
       }
@@ -310,9 +311,9 @@ export class CopilotSupervisor {
       this.waitingForIdle = null;
       let resetError: string | null = null;
       if (options.resetState) {
-        // The reset is refused while any run of the profile has a session open, and completing a
-        // task leaves its session open: so stop every ended run's session, not only the one this
-        // restart ended. An earlier run that turning the flag off completed is one.
+        // The reset is refused while any run of the profile still has a live runtime, and the
+        // closure sweep settles asynchronously: await stopping every ended run's session here
+        // before resetting state.
         for (const sessionId of this.endedRunSessions(endingSession)) {
           try {
             await this.deps.stopSession!(sessionId);
@@ -491,8 +492,12 @@ export class CopilotSupervisor {
     return { target: this.bindPredecessor(runId), kind: "restart", stale };
   }
 
-  private liveRunIdle(runId: string, target?: Predecessor): boolean {
+  private liveRunIdle(runId: string, target?: Predecessor, allowDeparted = false): boolean {
     const { task, session } = this.runBinding(runId);
+    if (allowDeparted && !session && task?.status === "running" && task.sessionId) {
+      if (target && (target.runId !== runId || (target.sessionId && target.sessionId !== task.sessionId))) return false;
+      return !this.deps.hasOutstandingTurn(task.sessionId) && getSdkSession(task.sessionId)?.status === "exited";
+    }
     if (target && (!target.sessionId || target.runId !== runId || session?.id !== target.sessionId
       || task?.status !== "running" || session.runtime !== "sdk" || session.task?.id !== task.id)) return false;
     return sessionIdle(session) && (!session || !this.deps.hasOutstandingTurn(session.id));
@@ -500,11 +505,11 @@ export class CopilotSupervisor {
 
   // ---- actions ----
 
-  private async endLiveRun(outcome: string, target?: Predecessor): Promise<"ended" | "waiting" | "failed"> {
+  private async endLiveRun(outcome: string, target?: Predecessor, allowDeparted = false): Promise<"ended" | "waiting" | "failed"> {
     const live = liveSystemResidentRunId(this.profileId);
     const run = live ? getResidentRun(live)?.run : undefined;
     if (!run || (target && target.runId !== run.id)) return "failed";
-    if (target && !this.liveRunIdle(run.id, target)) return "waiting";
+    if (target && !this.liveRunIdle(run.id, target, allowDeparted)) return "waiting";
     let closureCommitted = false;
     this.endingOwnRun = true;
     try {
@@ -514,7 +519,7 @@ export class CopilotSupervisor {
       if (liveSystemResidentRunId(this.profileId) !== run.id) return "failed";
       let closeSessionId: string | undefined;
       if (target) {
-        if (!target.sessionId || !this.liveRunIdle(run.id, target)) return "waiting";
+        if (!target.sessionId || !this.liveRunIdle(run.id, target, allowDeparted)) return "waiting";
         closeSessionId = target.sessionId;
       }
       // ResidentManager ends the run on the terminal task_upsert. By then the

@@ -82,5 +82,9 @@ export function acceptedInspectorRepair(input: {
   if (gate.targetHeadSha !== headSha || gate.observedHeadSha !== headSha || run.inspectorHeadSha !== headSha) {
     return null;
   }
+  if (gate.postReviewRepair
+    && (gate.postReviewRepair.ciChecks !== "passing" || gate.postReviewRepair.verifiedHeadSha !== headSha)) {
+    return null;
+  }
   return { published, headSha, failedBaseHeadSha: failedBaseHeadSha! };
 }

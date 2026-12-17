@@ -2,7 +2,7 @@ import { transferHold } from "./session-transfers/store.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { readInventory } from "./terminal/inventory.ts";
-import type { PermissionMode, ResetPreview, ResetResult, Session, Task, ThinkingLevel } from "@shared/types.ts";
+import type { PermissionMode, ResetPreview, ResetResult, SdkSendDisposition, Session, Task, ThinkingLevel } from "@shared/types.ts";
 import type { FormOutcome } from "@shared/protocol.ts";
 import { capturePaneText } from "./discovery/pane-capture.ts";
 import { parsePaneModeLine, readPaneModeLine, type PaneModeLine } from "./discovery/pane-mode.ts";
@@ -376,7 +376,10 @@ async function writeText(
 }
 
 /** The SDK can reject a queued send before it reaches its serialized write boundary. */
-export type PromptWriteGuard = (phase?: "preflight" | "submit", receiptTarget?: Pick<SdkTurn, "clientMessageId">) => string | null;
+export type PromptWriteGuard = (
+  phase?: "preflight" | "submit",
+  receiptTarget?: Pick<SdkTurn, "clientMessageId" | "turnLifecycle">,
+) => string | null;
 
 async function sendKeys(
   pane: BoundPane,
@@ -834,6 +837,8 @@ export interface InjectResult extends ActionResult {
    * never trigger a second paste.
    */
   submitVerified: boolean;
+  /** How an embedded SDK driver accepted the turn; absent for terminal pane sends. */
+  delivery?: SdkSendDisposition;
 }
 
 /**

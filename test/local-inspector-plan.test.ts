@@ -183,7 +183,8 @@ test("Git stdout counts chunks cumulatively and withholds the first chunk exceed
   assert.ok(git);
   const spawn = childProcess.spawn;
   const hook = t.mock.method(childProcess, "spawn", (command: string, args: string[], options: SpawnOptions) => {
-    if (command !== git.path || !args.includes("cat-file")) return spawn(command, args, options);
+    const target = command === "/usr/sbin/taskpolicy" && args[0] === "-b" && args[1] === "--" ? args[2] : command;
+    if (target !== git.path || !args.includes("cat-file")) return spawn(command, args, options);
     const bytes = execFileSync(command, args, { cwd: options.cwd, env: options.env });
     // Preserve the three chunk boundaries regardless of OS pipe buffering.
     return gitOutput([bytes.subarray(0, 3), bytes.subarray(3, 6), bytes.subarray(6)]);
@@ -253,7 +254,8 @@ for (const [stop, response, expectedExit] of [
     const events: string[] = [];
     const spawn = childProcess.spawn;
     const hook = t.mock.method(childProcess, "spawn", (command: string, args: string[], options: SpawnOptions) => {
-      if (command !== git.path || !args.includes("cat-file")) return spawn(command, args, options);
+      const target = command === "/usr/sbin/taskpolicy" && args[0] === "-b" && args[1] === "--" ? args[2] : command;
+      if (target !== git.path || !args.includes("cat-file")) return spawn(command, args, options);
       // EOF can precede exit. A stubborn child instead keeps the pipe open until forced to stop.
       const child = spawn(process.execPath, ["-e", `
         const fs = require("node:fs");

@@ -444,7 +444,8 @@ advertises that the listener can update the open capture in place. A 4.0 listene
 original directive throughout a capture, including when a countdown opens or expires, so its
 microphone keeps the buffered phrase. A listener can also submit a previously issued poll
 revision from the same automatic capture grant. Muting or changing the input or roster revokes
-all revisions of that grant. The Swift listener
+all revisions of that grant. A push-to-talk hold is not bound to the roster this way: see
+[A hold that captured nothing](#a-hold-that-captured-nothing). The Swift listener
 updates the open microphone's silence boundary in place. When a shorter delay closes a phrase
 immediately, up to 150 ms of quiet audio after the new boundary supplies the next phrase's lead-in.
 Sherpa reprocesses unfinished recording audio with the new delay. During silence it retains
@@ -483,7 +484,61 @@ the daemon checks the original key-down timestamp. It rejects a press that preda
 issuance even if the listener later opened the microphone. Daemon-directed capture for
 that hold depends on the daemon processing the shell's key-down report while the hold is active.
 If a grant is withdrawn during a direct hold, the microphone closes for the rest of that
-press. Release the shortcut and press it again to capture with the new input or mode.
+press. A listener that heard speech in the hold ends it at that moment instead of discarding it:
+it posts what it heard under the withdrawn grant's revision, with that moment as
+`x-voice-local-release-us`, and logs `event=hold-ended reason=directive-change`. The daemon refuses
+the revision and keeps the words in a **Not sent** row that the resend command can send. Release
+the shortcut and say the rest in a new hold, which captures with the new input or mode.
+
+A daemon-directed hold (Direct push-to-talk off, or a hold during an Always-on call auto-mute)
+whose revision the daemon replaces or withdraws while the key is down is kept the same way: the
+listener ends that capture at the change, posts what it heard under the old revision without a
+key-up header, and logs `event=hold-ended reason=directive-change`. The daemon refuses it and keeps
+the words in a **Not sent** row, in any listening mode. That includes the mode moving off Push-to-talk
+while the shell still reports the same key down, such as a call ending during a call auto-mute hold: the
+new directive carries no press, but the daemon records the old revision against the press still down
+(`changed=mode:listening`). The listener keeps at most eight ended holds decoding, whatever ended them, a
+key-up included: a ninth evicts the oldest, reported as not sent, or as unconfirmed when its upload was already in flight. When the new revision still captures, such
+as after an input change, the listener opens the microphone again under it, so the rest of the
+hold is heard and delivered at key-up as usual.
+
+A released hold the daemon can no longer deliver, because its release was withdrawn before its
+transcript posted (a spoken name passing to another agent, an input change, a lapsed shell lease),
+keeps its words too, direct or daemon-directed and in any listening mode. The daemon logs
+`push-to-talk released hold withdrawn`, keeps listing the revision in `x-voice-draining-revisions` so
+the listener finishes decoding and posts it, and keeps sending its key-up in `x-voice-release-revision`
+and `x-voice-release-host-ms` when the listener polls for it, so a release withdrawn before that poll
+still ends its capture at key-up and none of the audio after it reaches the words, for as long as such a post could arrive (the hold limit
+plus the dictation wait), then refuses the post into a **Not sent** row: “Not sent:
+voice capture changed before this message could be delivered. Say “send that to” and a name to
+resend it.” The same key-up reaches the
+listener for a daemon-directed revision an input change replaced while the key was down, when the key
+comes up before the listener polls again: that poll carries the key-up for the replaced revision too.
+When the shell's key-up report reaches the daemon only after the listener ended that capture, its post
+gets the same release headers and is clipped and retried before any words are kept. Its words are
+kept only once a shell report covers the capture's end (`keyStateFor` in
+`src/server/voice/state.ts`). A post that ended after the latest shell report, while the key still
+reads down, waits for the next report, for as long as the shell's lease
+(`VOICE_SHELL_REPORT_LAPSE_MS`). Its withdrawal record stays until the post is decided, even past the
+record's own retention window, so expiring mid-wait cannot let the words through unconfirmed:
+- A key-up, however late, clips it as above. Sending the listener back to clip restarts the record's
+  retention window, so the clipped retry still finds the key-up and still counts as push-to-talk.
+- The heartbeat still saying the key is down means the capture ended before key-up, so its words are
+  kept whole.
+- If no report arrives in that time, nothing says when the key came up. The notice reads “Not sent:
+  Mission Control could not confirm when the talk key came up. Say it again.” and keeps no words,
+  since some of them could have been spoken after it.
+
+A mute or turning Voice
+off is a request to stop listening: those still discard a released hold that has not posted, including
+one already withdrawn and still decoding, which leaves the draining list at once. Every withdrawal the
+daemon recorded goes with them, for holds still held as well as released ones, so a post that arrives
+after an unmute is an ordinary refusal that keeps no words. The daemon also remembers when listening
+last stopped: any speech that began by then keeps no words when its post arrives after listening
+resumed, a direct hold with its key-up header included, so it is neither delivered nor kept. While muted or off,
+every directive carries `x-voice-stop-listening: 1`, so the listener discards a released direct hold not
+in `x-voice-draining-revisions` too, and a hold still open is discarded instead of being ended and
+posted; the daemon keeps no words from a post that arrives anyway.
 
 The listener can also submit live transcript samples under the served grant and press revision
 while the shell key-down report is pending. On release or cancellation it posts
@@ -541,7 +596,9 @@ last callback, the helper finishes that hold with the audio already buffered thr
 releases the tap and opens the next hold. Daemon-directed capture rechecks the directive after closure.
 A second key press can record while the helper
 finishes decoding previous holds in spoken order. The daemon lists up to eight authorized
-released revisions in `x-voice-draining-revisions`. A poll that missed an intervening key-up
+released revisions in `x-voice-draining-revisions`, plus withdrawn releases it will refuse into
+Recently heard; `x-voice-stop-listening: 1` (muted or off) tells the listener to discard every released
+capture not listed, direct holds included. A poll that missed an intervening key-up
 also receives the release time for its queried revision. An ordinary capture stop discards unfinished work.
 The native helper dates the samples from the input tap's audio timestamp on the shared host
 clock, so a delayed callback still includes speech recorded before key-up. A gap in
@@ -674,8 +731,9 @@ commands, picks and cancels. Comparisons involving Unix-only captures use wall t
 Recently heard displays the original Unix `capturedAt`. If a POST races key-up
 and extends past it, the daemon returns `accepted: false` and the release headers. The
 helper transcribes the clipped PCM again before retrying. Successive key presses during the
-same call preserve the release exception. Manual mute, a change of recipient, listener or input,
-or leaving the call revokes it. When the shell lease lapses, a new call cannot
+same call preserve the release exception. Manual mute, a spoken name passing to another agent, a
+change of listener or input, or leaving the call revokes it. Agents starting or finishing do not. A
+revoked release that has not posted yet keeps its words in Recently heard, unless a mute revoked it. When the shell lease lapses, a new call cannot
 restore an earlier call's released revisions.
 With the window off the daemon acknowledges the capture as soon as it claims delivery.
 The card reports the final outcome when the queue or interrupt handler finishes.
@@ -1259,7 +1317,8 @@ in a push-to-talk hold it shows “Not sent. No agent answers to “Orion”.”
 **Which message.** The source is the latest message in Recently heard heard at or before the
 command, in memory only. The heard log on disk is never read. A message is an entry the router
 treated as one: an addressed message or stop, an unaddressed utterance, a near miss, an unsure or
-recipient card, or the push-to-talk “Not sent” notice for a hold nobody could be offered.
+recipient card, the push-to-talk “Not sent” notice for a hold nobody could be offered, or a
+push-to-talk “Not sent” row that kept its words, such as a hold whose grant changed mid-hold.
 Commands, picks, answers, plan-form fills, inbox actions, notices and resend commands are passed
 over. That entry is then judged in this order, and the first rule that applies decides:
 
@@ -2550,6 +2609,7 @@ adds "More is in your inbox." after the budget check, the way it adds the call s
 line. With the preview off every line is unchanged.
 
 **Settings.** **Settings > Voice > Spoken replies > Inbox replies** holds three settings, above the **Muted replies** list.
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length** independent of **Written detail**.
 `mission_settings` can find and read them, and only the dashboard changes them, because they
 decide what operator reply text is stored and for how long.
 
@@ -2766,8 +2826,10 @@ resident lines and focus confirmations are dropped, a routing question stays sil
 
 The call is the one the desktop shell already detects for **Auto-mute on calls**: another app
 holding the microphone. Mission Control does not tell one calling app from another, so the panel
-says "Call detected". The hold follows the detection whatever **Auto-mute on calls** says; that
-switch decides only whether listening turns off too.
+says "Call detected", and any app that has the microphone running counts. The log names those
+apps ([Reading a call from the log](#reading-a-call-from-the-log)). The hold follows the
+detection whatever **Auto-mute on calls** says; that switch decides only whether listening turns
+off too.
 
 **What is held.** Every producer's line: direct answers and their fallback, Work started,
 Completion acknowledgment, inbox question and decision form announcements, and report
@@ -2829,6 +2891,36 @@ Turning Voice or the preview off deletes the whole list because no panel or rout
 or clear it. The daemon also clears the list if it starts with either off. A session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
 because it is what stores the words.
 
+#### Reading a call from the log
+
+A hold that starts with no call you recognize, a line heard as its name alone, or a sample that
+played during a call can be explained from `daemon.log`. These lines carry names of apps, counts,
+durations and causes. They never carry a spoken word, a speaker's call sign or a title.
+
+```sh
+grep -E "Voice call|\[voice\] (call|speech)" ~/.mission-control/daemon.log
+```
+
+| Line | Written by |
+|---|---|
+| `Voice call detected apps=...` | The desktop, when the microphone check first sees another app with input running. `apps` lists up to eight distinct bundle identifiers or process names (`us.zoom.xos`; two processes of one app are one name), or `unknown` when none could be read. A holder whose two name lookups (bundle identifier, then process name) both fail is left out of the list rather than given a stand-in name, so a call held only by such apps shows `unknown` and can never replace the last holder that was identified, which the end lines still name. The names come from the same scan that found the call, so they are the apps that held the microphone when it was seen. The log is private to your account (mode 0600), and only app names are written: no window title, no audio. |
+| `Voice call apps changed apps=...` | The desktop, when a call goes on but a different set of apps holds the microphone. The same apps listed in another order are no change. |
+| `Voice call cleared durationMs=... apps=...` | The desktop, when no other app has input running. Detection looks at the microphone every 500 ms and has no delay in either direction. |
+| `Voice call detection failed, keeping callActive=...: ...` and `Voice call detection recovered callActive=...` | The desktop, once each, when the microphone query starts and stops failing. While it fails the last reading is kept, so a call can look stuck. The settings row says "Retrying microphone check". |
+| `[voice] call detected holding=... autoMute=... detection=... apps=...` | The daemon, when it first sees a call in a fresh shell report. `holding` says whether lines are being held, `detection` is `failing` while the shell's query fails, and `apps` is the holder list in that report (`callApps`, marked `last-known:` while `detection=failing`). A holders message sampled after that report is written as `confirmed=... apps=unattached:...`, as the hold lines below explain. The daemon keeps only letters, digits, `_`, `.`, `-` and space in a name, turning anything else into `?`, and ignores a list of more than eight names or a name over 100 characters, so a report cannot add a line or a field to the log. |
+| `[voice] call cleared durationMs=... unread=... reason=... apps=...` | The daemon, when the call ends. `apps` is the last holder list the shell named during the call, which is not carried over from an earlier call. `unread` is the held list's unread count at that moment, whether or not lines were held when the call began. `reason=shell-report-lapsed` means the shell stopped reporting for 15 seconds, so the daemon ended the call itself. |
+| `[voice] call hold started reason=... unread=... apps=...` and `[voice] call hold ended reason=... durationMs=... unread=... apps=...` | The daemon, each time lines start or stop being held. A hold normally follows the call, but it can start or end on its own while a call continues, so it has lines of its own. `reason` lists every condition that changed since the last publication: `call-started` or `call-ended`, `setting-on` or `setting-off` (**Hold spoken replies during calls**), `preview-on` or `preview-off` (Spoken inbox announcements), `voice-on` or `voice-off`, joined with `+`, `startup` for the first publication, or `other` when the hold changed while none of those did. `apps` is who holds the microphone in the latest report while the call goes on, `unknown` when it names nobody or leaves the list out altogether (never an earlier call's or an earlier sample's name), `last-known:` followed by the names while the shell's microphone query is failing (it keeps its last reading then, so the names are not confirmed), and the last holder once the call has ended. A call whose shell report lapsed before a newer report arrived is ended in the log (`call cleared reason=shell-report-lapsed`, with the holder its last report or an earlier sample named, never a holder sampled after that report) before that report is applied, and the new report then has its own `call detected` line. Hold lines are written only when the held list itself starts or ends, so a hold that carries on across the late report has no hold line at that point and follows the same lifecycle it always did. The shell refreshes the list from every 500 ms sample while a call lasts, and carries it in every report the shell already sends (a change in the call or the capability, the hotkey, and the 5 second heartbeat). When only the holder changes while the call goes on, the shell sends the names alone in a holders message (`POST /voice/shell-holders`), never as a report, so call detection and holds last exactly as long as without the diagnostics. A line written while a call goes on, whether the call-start line or a hold line, names the holder in the latest report, unless the shell sampled a holders message after that report. Such a message cannot be told from one the next call sent while this call's report (a delayed start or a delayed end) is still in flight, so the line writes `confirmed=` followed by what the latest report itself read, then `apps=unattached:` followed by the newer names (`confirmed=us.zoom.xos apps=unattached:com.example.dictation`). `confirmed` is that report's own reading: `last-known:` followed by its names when its microphone query was failing, and `unknown` when it named nobody, never an older reading filling in. The next report covers the message, and later lines name it plainly. The lines that end a call keep their own rule below. Every holder reading, from a report or a holders message, is kept in the order the shell sampled it, and a call reads the readings inside it: from the report that started it to its end. A message from an earlier call, or one sampled after a lapsed call's last report, never names the call it was not sampled in, however late or early it arrives. One older than the report lifetime is dropped. The `last-known:` mark comes from the reading that supplied the names: a holders message is always a successful scan, so it is never marked. One that reaches the daemon before the report that starts the call is kept, since the shell may have sampled it after that report: it starts no call by itself and is read only while a report says a call is on. The last holder that the end lines name is likewise ordered by when the shell sampled it, not by when it arrived, so a heartbeat delayed behind a newer holders message does not put the earlier holder back. The daemon keeps the 32 newest readings and, beyond them, the newest identified one it dropped, so a call held for a long stretch of unresolved readings still names its last identified holder at its end, and the next call, which starts after that reading, never does. |
+| `[voice] speech playback purpose=... outcome=... cause=... handedOff=... heard=... sinceStartMs=... durationMs=... textChars=... nameChars=... part=... voice=... kind=... speaker=... call=... job=...` | The daemon, once for every spoken line when it ends, with the `job` of its `started` line. A `handed` line with no `started` line means the listener never reported a start, which can be a line it did not play, one still waiting, or a report that did not arrive. A `started` line with no `playback` line yet may belong to a line that is still playing. One that never gets its `playback` line is consistent with the daemon having stopped before the line ended (a daemon start-up line after the `started` line would say so), but the log alone does not prove it. `heard=yes` means the listener reported it started, so `heard=yes` with `outcome=stopped` is a line that started and was interrupted. `sinceStartMs` is the daemon's elapsed time from that first started report to the line being finalized; for a start the listener reported only in its end receipt, it is the interval that receipt records between the recovered start and the end, or `-` when the two times do not order. It is not audio time: it includes any wait for the listener to acknowledge a stop and the gaps between the parts of a long answer. `sinceStartMs` well under `durationMs` (the synthesized length of the current part) is consistent with a cut-off, but neither it nor the character counts can say which words were heard: `nameChars` and `textChars` are lengths, not a position in the audio. `outcome` is `finished`, `stopped`, `failed`, `timed-out` or `dropped`. `cause` says why the daemon ended it (`call-hold`, `call`, `call-auto-mute`, `no-longer-valid`, `text-changed`, `talk-key`, `muted`, `push-to-talk`, `playback-off`, `voice-off`, `withdrawn`, `card-closed`, `yielded-to-next-line`, `next-part-failed`, `handoff-not-ready`, `invalid-before-start`, `invalid-before-handoff`, `over-budget`, `no-target`, `listener-changed`, `claim-refused`, `conversation-ended`), or `-` when the listener or a timer ended it. A routing question that call auto-mute interrupts says `call-auto-mute`, apart from `muted` (the microphone mute) and `push-to-talk` (the listening mode), since only the first is the call detector's doing. |
+| `[voice] speech opened purpose=... textChars=... call=... job=...` | The daemon, when a routing question, a sample or a focus line opens. These take no row in `voice_announcements`, so this line is their only record. `job` is the line's random identifier, shared with its `started` and `playback` lines and never derived from its words. |
+| `[voice] speech handed purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when a line is handed to the listener (the same moment `voice_announcements.handed_at` is written, and for every purpose, including routing questions and samples that write no row). It is written at that moment, so a handoff stays discoverable even if no start or outcome follows. It records only that the daemon offered the line to the listener: not that the listener fetched it, started it or played any of it. |
+| `[voice] speech started purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when the listener first reports a line started (later parts of a long answer add no line). It is written at that moment, so a daemon that exits before the line ends still leaves it. It records the listener's report that playback began and nothing more: not which words were audible, and not that audio came out. A start the listener reported only in its end receipt is logged when that receipt arrives, which can be after the call cleared, so it reads `recovered=yes startUs=<the receipt's start time> callAtReceipt=...` in place of `call=`: `callAtReceipt` is what the daemon saw when the receipt arrived, never the state when playback began. |
+
+`voice_announcements.handed_at` is written before the listener plays a line, so a row says a line
+was handed to speech, not that it was heard. The playback line records what the listener reported
+(that a line started, and how it ended) and the daemon's elapsed time between those two events. It
+cannot show which words reached the operator, or that audio came out at all. When the listener itself
+exits, its `Voice listener close pid=... code=...` line shows the same second.
+
 `GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`
 takes `{ ids? }` (all unread lines when absent) and answers 409 with a `reason` when it cannot
 play. `POST /api/voice/held/stop`, `POST /api/voice/held/read` (`{ ids? }`) and
@@ -2885,12 +2977,14 @@ The helper loads on demand and exits after ten idle minutes or at daemon shutdow
 A synthesis request has five seconds,
 including one retry after a helper crash. A resolving card can warm the helper
 when Voice can ask aloud using a neural voice. Speech travels over private IPC as
-16-bit mono PCM WAV. The daemon caches the last 32 text and voice pairs in memory.
+16-bit mono PCM WAV. The daemon caches the last 32 text, voice and speed combinations in memory.
 
 The daemon forks `dist/voice-speaker/synth.mjs` with the verified revision directory
 as its argument. A `{ id, type: "warm" }` message is acknowledged after model load.
-A `{ id, type: "synthesize", text, voice }` message names a catalog voice such as
-`supertonic-3/F4`. The reply carries the matching ID, WAV bytes and exact
+A `{ id, type: "synthesize", text, voice, speed }` message names a catalog voice such as
+`supertonic-3/F4`. The helper synthesizes Supertonic 3 at 1x and applies pitch-preserving
+time-stretching when `speed` differs from 1, so faster playback keeps every word without
+clipping or shifting pitch. The reply carries the matching ID, WAV bytes and exact
 `durationMs`, or `failed: true`.
 
 ## Spoken names
@@ -3353,6 +3447,7 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
   `{ "complete": true }` allows early completion only if the same turn and pause are still
   current. Ignore the result if speech resumes, ownership or generation changes, or the
   deadline passes. On `{ "complete": false }` or a failed check, keep the local deadline.
+- `POST /voice/shell-holders { callApps, reportedAtHostUs }` carries only who holds the microphone while a call lasts (at most eight bundle identifiers or process names, each limited to letters, digits, `_`, `.`, `-` and space, so the daemon log cannot be given a line or a field). It is not a shell report: the daemon never reads it for the call, the microphone permission or the key and it renews nothing a report renews, so it cannot lengthen a call or a hold. Only the daemon's call and hold log lines read it, and only when the shell sampled it after the latest report.
 - `POST /voice/shell-report { capabilities, microphone, callActive, pushToTalk, pushToTalkSession?, reportedAtHostUs?, pushToTalkPressedAtHostUs?, pushToTalkReleasedAtHostUs?, pushToTalkUndelivered?, registeredHotkey, hotkeyError }`,
   sent by the desktop shell. `pushToTalkUndelivered: true` says the desktop could not write the dated
   press to the listener's hold pipe; it is sent only then and read only while `localHoldPolicy` is
@@ -4665,9 +4760,50 @@ and went with other apps' input, which the desktop samples every 500 ms.
 
 Every hold that ends without a message now says so in Recently heard, with the reason:
 
-- **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, recipient
-  or speech-model change) or a reply held the speaker. The indicator switches to **Not listening**
-  while the key is down.
+- **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, capture
+  length, mode, microphone permission or speech-model change, or a spoken name passing to another
+  agent) or a reply held the speaker. The indicator switches to **Not listening** with “Voice capture
+  changed during this hold. Release, then press and hold again.” while the key is down: after release a
+  dedicated hold waits for the key, so the next attempt starts with a new press. Words the listener
+  already heard are kept: the Recently heard row and its notice show them under “Not sent: voice
+  capture changed during this hold. Say “send that to” and a name to resend it.”, and “send that to
+  Luna” sends them. When a spoken reply took the speaker it reads “Not sent: a spoken reply started
+  during this hold. Say “send that to” and a name to resend it.” A hold that kept nothing still ends
+  “Say it again.” (`VOICE_HOLD_KEPT_TEXT` and `VOICE_HOLD_BLOCK_TEXT` in `src/shared/voice.ts`). There are
+  two exceptions. Losing microphone permission: the listener stops processing audio at once,
+  discards the hold, including a released one still being transcribed, and exits. The hold's row
+  says the microphone was not available, without words. And a mute or Voice turned off, which is
+  the operator asking to stop listening rather than a change they did not make: the listener
+  discards the open hold and any withdrawn one still decoding, and the daemon keeps no words from a
+  post that arrives anyway, even after an unmute. A mode change the operator did not ask for, such
+  as a call ending during a call auto-mute hold, keeps the words like any other change.
+- **Agents starting or finishing never end a hold.** A hold keeps its grant while tasks start,
+  finish or move to a new session elsewhere, before and after key-up, because the message is routed
+  against the roster it finds when it is delivered. The names a held listener primes with change at
+  key-up. Only a name that now reaches an agent it did not reach when the hold began withdraws the
+  grant (`changed=roster-rebound`), so words meant for one agent never follow its name to another. A
+  name that first appears during the hold is bound from then on, and a shared name losing one of its
+  entries (a finished task leaving while the running one stays) keeps the hold. A name binds to the
+  agents the router would reach with it, so for a shared name its running entries: the running entry
+  switching from one agent to another withdraws the hold even though the same entries remain. Each
+  roster step is also compared with the one just before it, so a shared name that narrows to one
+  agent and then switches to the other withdraws a hold spoken while only the first answered. The
+  binding holds for as long as a Direct push-to-talk grant is served, because the listener can be
+  recording a hold before the shell's key-down reaches the daemon; a name that left the roster is
+  unbound once it has been gone longer than any hold could still post (the hold limit plus the
+  dictation wait), even when its return under a new owner is the first change the daemon sees. A name
+  that comes back under its own owner ends that absence, so a later absence is timed afresh. A new
+  name that sounds like a bound one (Steven beside Steve) is a rebound too when it reaches a different
+  agent: the router prefers an exact name, so it could take an address that reached the bound agent by
+  sound. Steve's own task renamed Steven keeps the hold, since both spellings reach that one agent. So
+  is an exact name leaving while a name that sounds like it stays (Steve's task removed while Steven
+  runs): "Steve, ..." would now reach Steven by sound, so the hold is withdrawn and the words wait in
+  Recently heard for a resend. None of this applies in a
+  connected Push-to-talk conversation: its holds go to the conversation, which binds a spoken switch to
+  the roster at onset and says “I couldn’t switch.” when the call sign moved. Before
+  this, any roster change withdrew a hold's grant, and the listener discarded the words already
+  said: 14 of 16 such losses on one Mac between December 11 and 16, 2026 fell within 2.5 seconds of
+  a session starting, a task completing or a workflow ending.
 - **The listener could not take the press.** A direct hold opens on the hold pipe edge, so a press
   the desktop could not write to that pipe (no listener process, or its pipe closed) is never
   captured, whatever the directive says. The desktop logs it and marks that press
@@ -4676,14 +4812,15 @@ Every hold that ends without a message now says so in Recently heard, with the r
   “Not sent: the voice listener was not ready during this hold. Say it again.” after the same grace. At key-up the daemon waits `VOICE_HOLD_NOT_SENT_GRACE_MS` (1.5 seconds,
   longer while the listener still reports open dictation) for the listener's own outcome. If none
   names that press, it records one **Not sent** row, for example “Not sent: voice capture changed
-  during this hold, so it was not heard. Say it again.”
+  during this hold. Say it again.” The listener's own report of such a hold uses the same sentence.
 - **The microphone heard nothing.** A released hold of 500 ms or longer with no speech onset and no
   phrase is reported as `no-speech`: “Not sent: no speech was heard during this hold. Say it again.”
   A shorter tap is logged only.
 - **No dictation field could be confirmed.** A direct hold the daemon refuses because the dashboard
   could not confirm where to type it (two windows each report a focused field, or a window does not
   answer the focus probe within 3 seconds) keeps its words in a row that reads “Not sent: Mission
-  Control could not confirm which field to type this into. Say it again.” A poster other than the
+  Control could not confirm which field to type this into. Say “send that to” and a name to
+  resend it.” A poster other than the
   native listener may retry the same utterance and gets the `x-voice-focus-unconfirmed` header alone.
 
 Dictation into a focused dashboard field is typed into that field and is not a Recently heard row.
@@ -4704,7 +4841,11 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   counted. While any is open, no spoken line of any purpose is handed
   to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
   by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops
-  reporting cannot silence replies. In Push-to-talk a line also waits while a message counts down in its
+  reporting cannot silence replies. A line handed over while a hold is still open anyway (once that
+  wait has expired, or by an older daemon) needs the speaker, so the microphone closes: a hold that
+  heard speech ends there and posts its words (`event=hold-ended reason=speech-to-play`), and the
+  daemon keeps them in a **Not sent** row that reads “Not sent: a spoken reply started during this
+  hold. Say “send that to” and a name to resend it.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
   it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
@@ -4716,7 +4857,9 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   treated as heard while speaking, even when clock skew dates its first frame a moment before the end.
 - **What cannot be sent says why.** A hold the listener discards, or a push-to-talk message the
   daemon declines (including one heard while a reply played), shows a **Not sent** notice and a Recently heard row with the rule `not-sent`
-  (“not sent”) and the reason. A declined message keeps its words. A released hold keeps decoding
+  (“not sent”) and the reason. A declined message keeps its words, so a refusal the daemon decides
+  ends “Say “send that to” and a name to resend it.” (`refusedHoldDetail` in
+  `src/server/voice/routes.ts`); a hold that kept nothing ends “Say it again.” A released hold keeps decoding
   and posting through a grant change or a reply, because its audio is already captured. A hold
   past the hold limit gets the capture-limit notice, as Always-on speech past the capture limit
   does.
@@ -4726,12 +4869,15 @@ can be traced afterwards from the log alone. None carries transcript text:
 
 | Line | Written by |
 |---|---|
-| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `hold-ended` (`reason=directive-change`: a withdrawn grant or replaced revision ended a direct or daemon-directed hold that heard speech, and its words are posted; `reason=speech-to-play` or `playback-busy`: a spoken reply took the speaker, likewise), `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
 | `Voice push-to-talk press not forwarded pressUs=… mode=… microphone=…` | The desktop, when a dedicated Push-to-talk press is not sent to the listener's pipe. |
 | `Voice push-to-talk press not delivered to the listener pressUs=… listener=…` | The desktop, when it forwarded a press but no running listener could read it. |
-| `[voice] push-to-talk hold has no capture reason=… pressUs=…` | The daemon, when a dedicated hold that is down loses capture, or never had it, with the `pushToTalkBlocked` reason. |
+| `[voice] push-to-talk grant withdrawn changed=… heldPressUs=… grant=… next=… revision=…` (or `replaced`) | The daemon, when a Direct push-to-talk grant it served stops covering the listener. `changed` lists what moved, comma-separated: `session`, `conversation`, `microphone`, `speaker`, `input`, `capture-length`, `mode:<mode>`, `roster-rebound`, `listener`, or `other`. `heldPressUs` is the press down at the time, or `none`; `next` is the grant that follows, or `none`, and `revision` the directive that carries it. |
+| `[voice] push-to-talk hold revision replaced changed=… heldPressUs=… grant=… next=none revision=…` (or `withdrawn`) | The daemon, when the revision a daemon-directed hold was captured under is replaced (the new directive still captures) or withdrawn while the same key is down. `grant` is the old revision and `revision` the new one; `changed` uses the list above, plus `custom-words`. |
+| `[voice] push-to-talk released hold withdrawn changed=… revision=… next=…` | The daemon, when a directive change takes the delivery right from a released hold that may still post (not after a mute or with Voice off). `revision` is the hold's, `next` the directive that withdrew it; `changed` uses the list above. Its post is then refused into a **Not sent** row with its words. |
+| `[voice] push-to-talk hold has no capture reason=… pressUs=… changed=…` | The daemon, when a dedicated hold that is down loses capture, or never had it, with the `pushToTalkBlocked` reason. For `reason=grant` it adds the withdrawal's `changed`, `grant`, `next` and `nextRevision`, or `changed=none` when no served grant of this press was withdrawn (the press came before the grant was served). A key-down the daemon hears only after it withdrew the grant the listener was already recording under names that withdrawal: the grant whose served interval covered the press, even when later grants were served and replaced before the report arrived. |
 | `[voice] push-to-talk hold not sent reason=… holdMs=… pressUs=…` | The daemon, when it records the **Not sent** row for such a hold. |
-| `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. |
+| `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. For `reason=directive-change` it adds what withdrew that hold's grant, as above, or `changed=none`. |
 | `[voice] declined a push-to-talk utterance stage=… local=… revision=…` | The daemon, when it refuses a push-to-talk message. `stage` is `classify`, `after-focus`, `while-speaking` or `focus-unconfirmed`. |
 | `[voice] speech handoff waited for dictation purpose=… waitedMs=… dictationOpen=… draining=…` | The daemon, when a spoken line was handed over after waiting for dictation, or with dictation still open once the wait expired (`waitExpired=true`). |
 | `[voice] talk key interrupted a spoken reply pressUs=…` | The daemon, when a press stopped a reply. |

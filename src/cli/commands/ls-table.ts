@@ -17,6 +17,7 @@ function repoAtBranch(row: SessionRow): string {
 
 const COLUMNS: readonly TableColumn[] = [
   { header: "NAME", flexible: true, minWidth: 8 },
+  { header: "KIND" },
   { header: "STATE" },
   { header: "PROVIDER" },
   { header: "MODEL", flexible: true, minWidth: 6 },
@@ -39,6 +40,7 @@ export function tableRow(row: SessionRow, now: number, wide: boolean, color: boo
   const style = (apply: (text: string) => string) => (color ? { style: apply } : {});
   const base: TableRow = [
     { text: row.name, ...(color && row.needsYou ? style(bold) : {}) },
+    row.kind,
     { text: stateLabel(row), ...style(stateStyle(row.state)) },
     row.provider,
     row.model ?? NONE,

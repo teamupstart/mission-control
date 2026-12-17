@@ -2429,8 +2429,9 @@ the Goal line under the title, to open it. The Foreman drawer's intent section b
 summary with an **Open the Intent tab** button. With the flag off, none of this appears and the
 drawer and Goal line work as described above.
 
-The tab shows the intent the session is judged against as a document, with its version and the
-last change. **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
+The tab shows the intent the session is judged against as a document, with its version, the
+last change, and a compact **?** help button explaining how Foreman uses task intent to judge
+completion and workflow submission eligibility (and how edits and proposals apply). **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
 session is sent an **Intent notice** in its conversation with the new text, and its byline says
 Intent notice rather than you, so the notice is never read back as a new instruction. If the
 session cannot take messages, the tab says the version is saved but the session was not
@@ -2506,7 +2507,9 @@ open, its message stays unresolved, so the Goal reads as reconciling and Foreman
 session, and the classifier reads no further messages for that conversation: they wait in order
 and are classified once you answer. The tactical focus still updates at once.
 
-The inbox and review modal lead with a one-sentence **AI summary** of what would change.
+The inbox and review modal lead with a one-sentence **AI summary** of what would change, with a
+compact **?** help button beside the heading explaining why you review task intent and how approving
+or keeping affects Foreman wrap-up and workflow submission.
 When a card is filed, Mission Control asks the [Goal model](models.md) to compare the current
 and proposed wording. All windows share the result. A daemon restart can regenerate it for
 an open card. Identical wording needs no model call. If the proposal becomes stale, the card
@@ -4052,7 +4055,15 @@ and reset it, in Settings > **Reports**
 child reads it once as it starts (`GET /mcp/reports/guidance`, with a short timeout and the
 default on any failure), so a change reaches sessions started afterwards and a running session
 keeps what it started with. Progress stays on `report_status`, and anything urgent or needing
-your decision is a `request_input` question; that half of the description never changes.
+your decision is a `request_input` question; that half of the description never changes. When the
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) preview is on,
+`GET /mcp/reports/guidance` also supplies a separate `style` paragraph matching
+`ui.inbox.writtenDetail` (**Concise** or **Detailed**): for reports posted under your guidance
+above (such as requested results or review-worthy findings), it asks agents to update the same
+unread result with `replaces` and follow the selected writing detail while explicitly deferring
+to your saved posting instructions and any explicit operator request for more or less detail.
+Your custom posting policy, editable 2,000-character guidance budget, ordinary conversation
+answers, and spoken answer length stay unchanged.
 
 - **Stored apart from questions.** A report has its own table and never becomes a review: the
   session does not turn amber, nothing counts toward **need you** or **to answer**, completion is

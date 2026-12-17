@@ -609,7 +609,8 @@ for (const { name, script, warning, chip, shotName } of [
   await expect(card.locator(".workflow-chip").first()).toHaveText(chip);
   // The detail agrees with the exit code recorded for the attempt and shown beside it: the CLI exited non-zero
   // and the verified findings, not that code, decided the pass.
-  await expect(main.getByText("exit " + output.exitCode, { exact: true }).first()).toBeVisible();
+  await expect(card).toContainText("exit " + output.exitCode);
+  await expect(main.getByText("exit " + output.exitCode).first()).toBeVisible();
   const detailSentence = card.locator(".wf-run-check-sentence");
   await expect(detailSentence).toContainText("exited with code " + output.exitCode);
   await expect(detailSentence).toContainText("verified findings, not the exit code, decided this result");

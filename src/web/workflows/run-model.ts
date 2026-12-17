@@ -82,6 +82,7 @@ export {
   carriedStatus,
   checkOutcomeOf,
   checkStatus,
+  hasUnverifiedWarning,
   continuationSourceAttempt,
   inheritedAttempts,
   inheritedPasses,

@@ -1906,6 +1906,8 @@ export type SessionActionContinuationExpectation =
       acceptedContentTreeOid?: string | null;
       /** Historical merge satisfaction requires this tree at continuation capture too. */
       mergedContentTreeOid?: string | null;
+      /** Base commit OID pinned at publication handoff (for both unchanged and repaired heads) so the final gate can detect base drift. */
+      verifiedBaseSha?: string | null;
       /** When that observation was made, so provenance can say how fresh the proof was. */
       observedAt: number;
     };
@@ -2934,6 +2936,27 @@ export interface WorkflowInspectorGateState {
     treeOid: string;
     publishedTreeOid: string;
   };
+  /**
+   * Present once attribution proof has verified that the first PR push matched the
+   * Persona-reviewed tree and every subsequent push up to `verifiedHeadSha` was an attributable
+   * CI or GitHub Inspector repair. Establishes repair attribution and preserves Persona review
+   * provenance strictly on `reviewedSubmissionId` / `reviewedTreeOid` (never claiming later edits
+   * received Persona review). This record can exist while `ciChecks` is `failing`, `pending`, or
+   * `none` and before GitHub Inspector is clean; see `docs/inspector-and-shipping.md` (Completion
+   * and status) for final gate completion requirements.
+   */
+  postReviewRepair?: {
+    reviewedSubmissionId: string;
+    reviewedHeadSha: string | null;
+    reviewedTreeOid: string;
+    initialPushHeadSha: string;
+    publishedTreeOid: string;
+    verifiedHeadSha: string;
+    verifiedBaseRef: string | null;
+    verifiedBaseSha?: string | null;
+    verifiedAt: number;
+    ciChecks: "passing" | "failing" | "pending" | "none";
+  };
   prKey: string | null;
   prUrl: string | null;
   targetHeadSha: string | null;
@@ -3222,12 +3245,48 @@ export interface CodeRabbitComparison {
   maxRuns: number;
   error: string | null;
 }
+/** What every surface calls a finding CodeRabbit reported but could not verify. */
+export const CODERABBIT_UNVERIFIED_LABEL = "unverified, may be wrong";
+
+/** Verified findings at or above the threshold. The only count that can fail a review. */
+export function codeRabbitBlockingCount(counts: Readonly<Record<CodeRabbitSeverity | "none", number>>, threshold: CodeRabbitSeverity): number {
+  return CODERABBIT_SEVERITIES.slice(0, CODERABBIT_SEVERITIES.indexOf(threshold) + 1).reduce((n, severity) => n + counts[severity], 0);
+}
+
+/**
+ * The warning a review that finished with unverified findings carries. Stronger wording when
+ * the review verified nothing at all, because a pass then rests on no verified result.
+ */
+export function codeRabbitUnverifiedWarning(unverified: number, verified: number): string {
+  const noun = unverified === 1 ? "finding" : "findings";
+  return verified === 0
+    ? `CodeRabbit could not verify any of its ${unverified} ${noun}, so nothing in this review was verified. Treat this as an unreviewed pass and read the ${CODERABBIT_UNVERIFIED_LABEL} notes`
+    : `${unverified} ${noun} could not be verified by CodeRabbit and ${unverified === 1 ? "was" : "were"} not counted toward the gate (${CODERABBIT_UNVERIFIED_LABEL})`;
+}
+
+/**
+ * Whether a recorded review is a clean, unqualified pass that a later unchanged head may reuse:
+ * complete, nothing verified found, and nothing unverified either. A pass that carries unverified
+ * findings is a warning, so reusing it would silently drop the warning on the next round.
+ */
+export function codeRabbitReviewIsClean(review: Pick<CodeRabbitReviewSummary, "status" | "counts" | "unverified">): boolean {
+  return review.status === "complete" && Object.values(review.counts).every((count) => count === 0) && !review.unverified;
+}
+
 export interface CodeRabbitReviewSummary {
   comparison: CodeRabbitComparison;
   status: "complete" | "incomplete" | "skipped";
+  /** Verified findings only. Unverified findings never enter these counts or the gate. */
   counts: Record<CodeRabbitSeverity | "none", number>;
   diagnostic: string;
   titles: string[];
+  /**
+   * Findings CodeRabbit reported but could not verify. Advisory: never counted toward the gate
+   * and never the reason for a fix round. Absent when there were none and on older rows.
+   */
+  unverified?: number;
+  /** Up to 8 one-line renderings of the unverified findings, each labelled by the reader. */
+  unverifiedTitles?: string[];
   remainingRuns?: number;
   retryableConnection?: true;
   retryAt?: number;

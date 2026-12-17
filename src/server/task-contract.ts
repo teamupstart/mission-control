@@ -13,6 +13,7 @@ import { planContractAppendix, planWorkflowEvidenceAppendix, type PlanSkillInvoc
 import { scoutReportAppendix } from "./scouts/prompt.ts";
 import { scoutRepoSlots } from "./scouts/repos.ts";
 import { executionAuthorizationContract } from "./execution-authorization.ts";
+import { bugfixTaskAppendix } from "./bugfix/prompt.ts";
 import { documentTaskAppendix } from "./documentation/prompt.ts";
 import { grillFirstAppendix, type GrillFirstDelivery } from "./grill-first.ts";
 import {
@@ -123,7 +124,7 @@ function requireCompletionContract(kind: TaskKind): TaskCompletionContract {
 const KIND_CONTRACT: Record<TaskKind, (task: Task, inputs: TaskContractInputs) => string | null> = {
   document: (_task, inputs) => documentTaskAppendix(inputs.workflowEvidence === true),
   ship: () => SHIP_COMPLETION_HANDOFF,
-  bugfix: () => SHIP_COMPLETION_HANDOFF,
+  bugfix: () => bugfixTaskAppendix(),
   scout: (task, inputs) => scoutReportAppendix(scoutRepoSlots(task, inputs.fallbackRoot ?? null)),
   plan: (task, inputs) => [
     planContractAppendix(requirePlanSkills(task, inputs), task.workflowId !== null, task.planPolicy?.storage),

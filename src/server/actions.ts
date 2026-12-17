@@ -976,10 +976,11 @@ async function awaitPasteSubmitted(
   pasteWasPending: boolean,
   deps: InjectDeps,
 ): Promise<ActionResult & Pick<InjectResult, "submitVerified" | "submitRefused">> {
+  let earlierEnterAccepted = false;
   const unverified = ({ outcomeUnknown, ...result }: Awaited<ReturnType<typeof pressEnter>>) => ({
     ...result,
     submitVerified: false,
-    ...(!result.ok && !outcomeUnknown ? { submitRefused: true as const } : {}),
+    ...(!result.ok && !outcomeUnknown && !earlierEnterAccepted ? { submitRefused: true as const } : {}),
   });
   // No placeholder means this harness renders nothing that could ever show a pending
   // paste, so every poll would read "clear" from a blank screen and every retry would be
@@ -999,6 +1000,7 @@ async function awaitPasteSubmitted(
   for (let attempt = 1; attempt <= MAX_SUBMIT_ENTERS; attempt++) {
     const entered = await pressEnter();
     if (!entered.ok) return unverified(entered);
+    earlierEnterAccepted = true;
 
     // Re-armed per Enter, because the next one is only safe while THIS wait is still
     // looking at a pending paste. Evidence from a wait ago is stale by a second and more.
@@ -1019,7 +1021,7 @@ async function awaitPasteSubmitted(
     }
     if (!pendingThisWait) return { ok: true, submitVerified: false };
   }
-  return { ok: false, error: PASTE_NOT_SUBMITTED, submitVerified: false, submitRefused: true };
+  return { ok: false, error: PASTE_NOT_SUBMITTED, submitVerified: false };
 }
 
 /**

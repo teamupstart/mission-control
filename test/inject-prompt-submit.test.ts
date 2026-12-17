@@ -255,6 +255,22 @@ for (const outcomeUnknown of [false, true]) {
   });
 }
 
+test("a later Enter refusal does not erase an earlier possible submission", async () => {
+  let entersSent = 0;
+  const { deps } = harness(99, exec => async (bin, args, options) => {
+    if (/send-keys .* -- Enter$/.test(args.join(" "))) {
+      entersSent++;
+      if (entersSent === 2) return { ...stubRun({ code: 1, stderr: "later Enter refused" }), outcomeUnknown: false };
+    }
+    return exec(bin, args, options);
+  });
+  const result = await injectPrompt(tmuxSession(), "a\nb", deps);
+  assert.equal(entersSent, 2);
+  assert.equal(result.ok, false);
+  assert.equal(result.pasted, true);
+  assert.equal(result.submitRefused, undefined, "the first Enter may still be picked up");
+});
+
 // ---- recovery: press Enter again, never paste again ----
 
 test("a paste still in the composer gets another Enter - and never a second paste", async () => {

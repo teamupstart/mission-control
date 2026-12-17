@@ -1178,16 +1178,16 @@ export class PendingTurnManager {
    * refuse the timer at exactly the moment it is needed, and an embedded session, whose
    * driver events are the only thing that ever pokes its card, would never ask again.
    */
-  private terminalRetryAuthorized(session: Session, boundary: TerminalDrainBoundary): boolean {
-    return boundary.retryAuthorized === true && boundary.sessionId === session.id &&
+  private terminalRetryAuthorized(session: Session, boundary: TerminalDrainBoundary, selectedTurnId?: string): boolean {
+    return selectedTurnId === boundary.turnId && boundary.retryAuthorized === true && boundary.sessionId === session.id &&
       session.pendingTurns.some(turn => turn.id === boundary.turnId && (turn.state === "queued" || turn.state === "sending"));
   }
 
-  private canDrain(session: Session, ownTurnId?: string): boolean {
+  private canDrain(session: Session, ownTurnId?: string, retryTurnId?: string): boolean {
     return (
       !this.stopped &&
       !Array.from(this.terminalDrainBoundaries.get(noteKeyFor(session)) ?? [])
-        .some(boundary => !this.terminalRetryAuthorized(session, boundary) && (!ownTurnId || boundary.turnId !== ownTurnId)) &&
+        .some(boundary => !this.terminalRetryAuthorized(session, boundary, retryTurnId) && (!ownTurnId || boundary.turnId !== ownTurnId)) &&
       session.stateConfirmed &&
       session.state === "idle" &&
       // `activePaneDialog`, not the raw field, because that helper is where this codebase
@@ -1233,7 +1233,7 @@ export class PendingTurnManager {
     // whose submissions all have pickup evidence can steer or interrupt beforehand.
     const key = noteKeyFor(session);
     for (const boundary of this.terminalDrainBoundaries.get(key) ?? []) {
-      if (session.state === "idle" && this.terminalRetryAuthorized(session, boundary)) continue;
+      if (session.state === "idle" && this.terminalRetryAuthorized(session, boundary, boundary.turnId)) continue;
       if (session.state !== "working" || boundary.sessionId !== session.id || boundary.activityObservedAt === null) return false;
     }
     return !this.stopped && !this.interruptHolds.has(session.id) && session.stateConfirmed &&
@@ -1337,8 +1337,9 @@ export class PendingTurnManager {
     }
     const stages = this.stages(session);
     const due = stages.find(stage => stage.at <= this.deps.now());
-    if (this.canDrain(session)) {
-      const turn = due?.turn ?? first;
+    const selected = due?.turn ?? first;
+    if (this.canDrain(session, undefined, selected.id)) {
+      const turn = selected;
       const idleAt = (session.lastActivity ?? session.firstSeen) + this.deps.idleSettleMs;
       const retryAt = turn.spokenWords !== undefined && turn.lastError === SPOKEN_PROOF_RETRY ? turn.updatedAt + SPOKEN_PROOF_RETRY_MS : 0;
       return { turn, at: Math.max(idleAt, retryAt), action: "idle" };
@@ -1366,9 +1367,9 @@ export class PendingTurnManager {
     return ahead.length ? Math.min(...ahead) : null;
   }
 
-  private readyToDrain(session: Session, ownTurnId?: string): boolean {
+  private readyToDrain(session: Session, ownTurnId?: string, retryTurnId?: string): boolean {
     return (
-      this.canDrain(session, ownTurnId) &&
+      this.canDrain(session, ownTurnId, retryTurnId) &&
       settledIdle(session, this.deps.now(), this.deps.idleSettleMs)
     );
   }
@@ -2251,7 +2252,7 @@ export class PendingTurnManager {
         current.runtime !== "terminal" ||
         noteKeyFor(current) !== turn.noteKey ||
         this.registry.sessionForNoteKey(turn.noteKey)?.id !== session.id ||
-        this.spokenBlocked(current, turn) || !this.readyToDrain(current, boundaryCrossed ? turn.id : undefined)
+        this.spokenBlocked(current, turn) || !this.readyToDrain(current, boundaryCrossed ? turn.id : undefined, turn.id)
       ) {
         return "The agent became busy or opened a dialog before delivery.";
       }

@@ -234,12 +234,13 @@ function terminalFixture(
 }
 
 test("live expiry during terminal buffer preparation keeps the unsent outbox row queued", async (t) => {
-  const { liveRun } = await import("../src/server/live-run.ts");
+  const liveRun = await enableTerminalDrainHolds(t);
   let admitting = true;
   let pasted = false;
   t.mock.method(liveRun, "allowsStart", () => admitting);
   const f = terminalFixture("outbox-paste-drain", async (_text, _beforeWrite, beforePaste) => {
     beforePaste?.("prepare");
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "the admitted attempt already holds drain");
     admitting = false;
     beforePaste?.("write");
     pasted = true;
@@ -322,6 +323,12 @@ for (const action of ["retry", "resolve"] as const) test(`explicit ${action} pre
   assert.equal(f.manager.hasInFlightTerminalWork(), true, "operator resolution is not completion evidence");
   assert.equal(listPendingTurns(f.key)[0]?.state, action === "retry" ? "queued" : undefined);
   if (action === "retry") {
+    const scheduling = f.manager as unknown as { nextDelivery(session: Session): { turn: { id: string } } | null };
+    const current = f.registry.getSession(f.id)!;
+    const unrelated = { ...current.pendingTurns[0]!, id: "unrelated-older-row" };
+    assert.notEqual(scheduling.nextDelivery({ ...current, pendingTurns: [unrelated, ...current.pendingTurns] })?.turn.id,
+      unrelated.id, "retry cannot admit an unrelated selected row");
+    assert.equal(scheduling.nextDelivery(current)?.turn.id, row.id);
     t.mock.timers.tick(1);
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(f.injected.length, 2, "the explicit retry is not blocked by its earlier hold");

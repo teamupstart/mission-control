@@ -1101,6 +1101,10 @@ export class SdkSupervisor {
           });
         }
         const disposition = await handle.send(turn, () => liveRun.assertCanStart());
+        if (this.handles.get(id) !== handle || this.acceptingTurns.get(id) !== acceptance) {
+          if (humanEcho) releaseHumanEcho(humanEcho);
+          return disposition;
+        }
         this.retireSupersededRetry(id, retry, acceptance, disposition);
         if (acceptedGoal) this.captureAcknowledgedGoal(id, acceptedGoal, humanEcho, disposition);
         if (disposition === "steered") {
@@ -1129,7 +1133,7 @@ export class SdkSupervisor {
         this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
-        this.acceptingTurns.delete(id);
+        if (this.acceptingTurns.get(id) === acceptance) this.acceptingTurns.delete(id);
       }
     });
   }
@@ -1163,6 +1167,7 @@ export class SdkSupervisor {
       const retry = this.capacityRetries.get(id);
       try {
         const disposition = await handle.sendIfIdle(turn, () => liveRun.assertCanStart());
+        if (this.handles.get(id) !== handle || this.acceptingTurns.get(id) !== acceptance) return disposition;
         if (disposition === "started") this.retireSupersededRetry(id, retry, acceptance, disposition);
         if (disposition === null) this.rollbackTurnReservation(id, handle, acceptance, deferredRecovery);
         return disposition;
@@ -1171,7 +1176,7 @@ export class SdkSupervisor {
         this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
-        this.acceptingTurns.delete(id);
+        if (this.acceptingTurns.get(id) === acceptance) this.acceptingTurns.delete(id);
       }
     });
   }

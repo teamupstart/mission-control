@@ -5287,6 +5287,39 @@ for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: late refusa
   assert.equal(getSdkSession(session.id)?.turnInProgress, true, "the observed turn remains recoverable");
 });
 
+test("a late steer acknowledgement cannot change a replacement driver", async t => {
+  const old = fakeHandle();
+  const fake = withFakeDriver(async () => old);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start(START);
+  const entered = deferred();
+  const release = deferred();
+  t.after(release.resolve);
+  old.send = async () => { entered.resolve(); await release.promise; return "steered"; };
+  const pending = supervisor.send(session.id, { text: "old steer" });
+  await entered.promise;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  old.end();
+  await drain();
+  t.mock.timers.tick(9_000);
+  assert.equal(registry.getSession(session.id), undefined);
+  const replacement = fakeHandle();
+  supervisor.adopt({ registration: { id: session.id, agent: "claude", name: "replacement", cwd: START.cwd },
+    handle: replacement, durable: { taskId: null, model: null, effort: null, turnInProgress: true } });
+  assert.equal(supervisor.hasInFlightWork(), true);
+  release.resolve();
+  assert.equal(await pending, "steered");
+  assert.equal(supervisor.handleFor(session.id), replacement);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  replacement.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
 test("a refused send cannot revive recovery already completed by a driver turn", async t => {
   const { handle, supervisor, session } = await startWorking(t);
   t.after(() => supervisor.stopAll());

@@ -845,9 +845,10 @@ one repository at a time to the Workflows allowlist when a Claude Code session f
 for a repository to arrive: clone a GitHub repository by `owner/name` through your own `gh`
 into your clone folder, index it, and apply only the trust you chose. Every later surface (the
 first-run card, the Repo field, the GitHub group in the picker, `mctl clone`) is a client of the
-routes below; none clones or trusts on its own. With the flag off every route answers 404 and
-nothing here runs. Turning it on needs the operator: sessions cannot, because a clone writes into
-folders that may be trusted.
+routes below; none clones or trusts on its own. With the flag off every route answers 404 and no
+clone can start. The one thing that still runs is the cleanup at daemon start, which removes the
+partial folders an interrupted clone left behind (see **Jobs** below). Turning the flag on needs the
+operator: sessions cannot, because a clone writes into folders that may be trusted.
 
 **The clone folder** (`repoClone.directory`) is where clones land, one folder for every owner:
 `<folder>/<name>`, or `<folder>/<owner>-<name>` when that name is taken by something else. It is

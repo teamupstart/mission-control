@@ -17,6 +17,7 @@ interface FactoryConnectionOptions extends Pick<SdkLaunchOptions, "childOwner" |
   /** Private Droid home. Reuse it when resuming a session. */
   home: string;
   cwd: string;
+  signal?: AbortSignal;
 }
 
 type Request = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -131,7 +132,7 @@ const textDeltaSchema = z.object({
 });
 const turnAcknowledgmentSchema = z.object({});
 
-class FactorySelectionError extends Error {}
+export class FactorySelectionError extends Error {}
 
 /** One Droid process, with serial JSON-RPC calls and an optional session observer. */
 async function withFactoryTransport<T>(
@@ -144,6 +145,7 @@ async function withFactoryTransport<T>(
   const execPath = await resolveBinPath(options.executable ?? "droid");
   if (!execPath) throw new Error("Droid CLI is unavailable. Install droid or supply its executable path.");
 
+  options.signal?.throwIfAborted();
   const child = spawnSdkChild(execPath, ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc"], {
     ...processLifetime.treeRootOptions,
     cwd: options.cwd,
@@ -179,6 +181,7 @@ async function withFactoryTransport<T>(
     pending?.reject(diagnostic ?? new Error(failure));
     stop();
   };
+  options.signal?.addEventListener("abort", fail, { once: true });
   const closed = new Promise<void>((resolve) => child.once("close", () => {
     closing = true;
     clearTimeout(killTimer);
@@ -278,6 +281,7 @@ async function withFactoryTransport<T>(
     if (error instanceof FactorySelectionError || error instanceof FactoryDiagnostic) throw error;
     throw new Error(failure);
   } finally {
+    options.signal?.removeEventListener("abort", fail);
     stop();
     await closed;
   }

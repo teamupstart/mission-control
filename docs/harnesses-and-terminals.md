@@ -137,16 +137,21 @@ Droid selects. On resume, explicit settings must match the saved session.
 Omit both options to use Droid's default or saved settings without a catalog
 lookup. [Droid stream JSON-RPC reference](https://docs.factory.com/droid-exec/stream-jsonrpc-reference)
 
-The [internal SDK driver](../src/server/factory-droid/sdk.ts) uses that same client.
-It checks the [preview and private key](feature-flags.md#factory-droid-readiness-preview)
-before launch and passes any requested model and effort through the catalog checks.
-Each session keeps a private home and a display transcript under
-`factory-droid-<native UUID>` in the daemon state directory. Resume requires that
-home, the original checkout and autonomy set to off. It sends no initial prompt.
-An interrupt stops the active turn and leaves the session available for another
-message. A lost connection ends the driver without reporting a completed turn.
-Only the matching turn's token counts reach the supervisor. This driver is
-unregistered and does not enable dispatch or background jobs.
+The [managed SDK driver](../src/server/factory-droid/sdk.ts) uses that same client.
+Dispatch checks the [preview and private key](feature-flags.md#factory-droid-readiness-preview)
+before acquiring a worktree. The driver checks again at startup and confirms any
+pinned model and effort with Droid before sending turn one. An interrupted session
+resumes the native conversation without sending a recovery prompt.
+
+Each native conversation keeps its private home and display transcript under
+`factory-droid-<native UUID>` in the daemon state directory. Fresh startup failure
+removes the just-created home after the child drains. A failed resume leaves the
+original home untouched. Normal stop, daemon restart, archive capture and Registry
+eviction also retain it: those events do not prove the native conversation or its
+transcript is safe to delete. Do not remove that directory while its conversation
+is needed. Resume requires the same home, the original checkout and autonomy off.
+Interrupt stops the active turn without closing the session. A lost connection
+ends the driver without reporting a completed turn.
 
 The driver forwards blocking AskUser questions and supported tool approvals to
 the attention inbox. Only an operator can answer the current request. Execute,

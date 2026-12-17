@@ -7,7 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "./useFeatureFlag.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
@@ -233,6 +233,7 @@ export function ModelCatalogProvider({
   store?: BrowserModelCatalogStore;
 }): React.JSX.Element {
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  const factoryEnabled = useFeatureFlag(FACTORY_DROID_PREVIEW_FLAG_ID);
   const [store] = useState(() => suppliedStore ?? new BrowserModelCatalogStore());
   const snapshot = useSyncExternalStore(
     store.subscribe,
@@ -244,7 +245,7 @@ export function ModelCatalogProvider({
     // The daemon probes Gemini only while its preview is enabled. Re-read when that changes.
     void store.start();
     return () => store.stop();
-  }, [store, geminiEnabled]);
+  }, [store, geminiEnabled, factoryEnabled]);
 
   const resolve = useCallback<ResolveHarnessModelCatalog>(
     (agent, current) => resolveHarnessModelCatalog(snapshot.catalogs[agent], current),

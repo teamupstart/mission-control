@@ -184,7 +184,7 @@ test("every capability's null path is exercised, by a real harness or a named fi
   // declarer, so it moved here exactly as `interrupt` did. Phase 3 then gave Gemini a skills
   // directory and Mission tools, the last real `skills: null` and `missionTools: null`, so
   // both moved here too: the codex fixtures below are their null paths now.
-  const BY_FIXTURE: readonly SplitCap[] = ["clearContext", "interrupt", "workQueue", "skills", "missionTools"];
+  const BY_FIXTURE: readonly SplitCap[] = ["interrupt"];
   for (const cap of [
     "extensions",
     "permissionModes",
@@ -376,6 +376,7 @@ test("when a level takes effect is declared by the harness, not inferred from it
     // model, but the request already in flight was built with the old level.
     pi: "next-turn",
     gemini: "now",
+    factory: "now",
   });
 });
 

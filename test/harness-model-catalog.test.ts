@@ -35,6 +35,7 @@ function specs(piDiscover: ModelCatalogSpecs["pi"]["discover"]): ModelCatalogSpe
     codex: { shipped: MODEL_CATALOG.codex, discover: null },
     pi: { shipped: MODEL_CATALOG.pi, discover: piDiscover },
     gemini: { shipped: MODEL_CATALOG.gemini, discover: null },
+    factory: { shipped: MODEL_CATALOG.factory, discover: null },
   };
 }
 
@@ -50,6 +51,7 @@ test("the shared response is exhaustive and rejects every bounded field outside 
     codex: { ...catalog, source: "shipped", refreshedAt: null },
     pi: catalog,
     gemini: { ...catalog, source: "shipped", refreshedAt: null },
+    factory: { ...catalog, choices: [], source: "shipped", refreshedAt: null },
   };
   assert.equal(HarnessModelCatalogsSchema.safeParse(valid).success, true);
   assert.equal(HarnessModelCatalogsSchema.safeParse({ ...valid, pi: undefined }).success, false);

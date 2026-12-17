@@ -477,6 +477,46 @@ test("rolling back puts an index that holds an alias row back exactly as it was"
   assert.equal(existsSync(src), false);
 });
 
+async function waitForGhView(): Promise<void> {
+  for (const deadline = Date.now() + 10_000; !readFileSync(ghLog, "utf8").includes("ARGV: repo view") && Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.match(readFileSync(ghLog, "utf8"), /ARGV: repo view/, "gh was asked about the repository");
+}
+
+test("cancel while the job is still asking GitHub answers at once and stops that gh", async () => {
+  installFakeGh({ FAKE_GH_VIEW_DELAY: "30" });
+  const started = startJob();
+  await waitForGhView();
+  const began = Date.now();
+  const cancelled = await jobs.cancel(started.job.id);
+  assert.ok(cancelled.found && cancelled.cancelled);
+  assert.equal(cancelled.job.state, "cancelled");
+  assert.ok(Date.now() - began < 8000, "the cancel did not wait out the 30 s gh call");
+  assert.equal(existsSync(src), false, "nothing was written");
+});
+
+test("daemon shutdown reaches a job that is still asking GitHub", async () => {
+  installFakeGh({ FAKE_GH_VIEW_DELAY: "30" });
+  const started = startJob();
+  await waitForGhView();
+  const began = Date.now();
+  await abortAllRepoClones();
+  assert.equal((await settled(started.job.id)).state, "cancelled");
+  assert.ok(Date.now() - began < 8000);
+});
+
+test("progress reaches windows through the whole receiving phase, not only when the phase changes", async () => {
+  installFakeGh({ FAKE_GH_CLONE: "progress" });
+  const started = startJob();
+  const job = await settled(started.job.id);
+  assert.equal(job.state, "done", JSON.stringify(job.error));
+  // A hundred lines arrive 20 ms apart. A throttle clock that restarted on every line, emitted or
+  // not, would let none through but the phase changes (about six events in all).
+  const events = changes.filter((id) => id === job.id).length;
+  assert.ok(events >= 10, `expected a throttled stream of events, saw ${events}`);
+});
+
 test("a failed clone removes its partial folder and says why", async () => {
   installFakeGh({ FAKE_GH_CLONE: "network" });
   mkdirSync(src, { recursive: true });

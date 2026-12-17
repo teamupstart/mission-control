@@ -29,7 +29,7 @@ import { detectAgentConfig } from "./agent-config.ts";
 import { forgetHiddenClone, journaledHiddenClones, recordHiddenClone, settleJournal } from "./journal.ts";
 import { classifyGhFailure, runGh } from "./gh.ts";
 import { forgetRepoCloneViewer } from "./viewer.ts";
-import { resolveRepoClone } from "./resolve.ts";
+import { destinationFolderName, entryKind, resolveRepoClone } from "./resolve.ts";
 
 /** The most finished jobs kept in memory. */
 export const FINISHED_JOBS_KEPT = 20;
@@ -75,14 +75,6 @@ interface ActiveJob {
 }
 
 const keyOf = (owner: string, name: string) => `${owner}/${name}`.toLowerCase();
-
-function entryKind(path: string): "missing" | "directory" | "other" {
-  try {
-    return lstatSync(path).isDirectory() ? "directory" : "other";
-  } catch {
-    return "missing";
-  }
-}
 
 /** The topmost folder `mkdir -p directory` would create, or null when it already exists. */
 function topmostMissing(directory: string): string | null {
@@ -216,7 +208,7 @@ export class RepoCloneJobs {
       owner: request.owner,
       name: request.name,
       directory: request.directory,
-      destination: join(request.directory, request.layout === "owner-name" ? `${request.owner}-${request.name}` : request.name),
+      destination: join(request.directory, destinationFolderName(request.owner, request.name, request.layout)),
       state: "queued",
       percent: null,
       phaseText: "Waiting to start",
@@ -330,7 +322,7 @@ export class RepoCloneJobs {
         message: "Trusting the clone folder needs the Trusted folders feature, which is off. Trust only this repository, or turn it on in Settings > Feature flags.",
       };
     }
-    const destination = join(request.directory, request.layout === "owner-name" ? `${request.owner}-${request.name}` : request.name);
+    const destination = join(request.directory, destinationFolderName(request.owner, request.name, request.layout));
     if (indexedRootFor(destination, indexedDirectories()) !== null) return null;
     const override = repositoryIndexEnvironmentOverride();
     if (override) {
@@ -403,6 +395,7 @@ export class RepoCloneJobs {
       repository: `${request.owner}/${request.name}`,
       directory: request.directory,
       layout: request.layout,
+      signal: abort.signal,
     });
     if (abort.signal.aborted) return this.end(entry, "cancelled", { phaseText: "Cancelled" });
     if (!resolved.ok) return this.fail(entry, resolved.error);
@@ -543,9 +536,11 @@ export class RepoCloneJobs {
           const progress = progressFromLine(line);
           if (!progress || (progress.percent === job.percent && progress.phaseText === job.phaseText)) return;
           const now = Date.now();
-          const phaseChanged = progress.phaseText !== job.phaseText;
-          this.update(entry, progress, phaseChanged || now - lastEmit >= PROGRESS_EMIT_MS);
-          lastEmit = now;
+          const emit = progress.phaseText !== job.phaseText || now - lastEmit >= PROGRESS_EMIT_MS;
+          this.update(entry, progress, emit);
+          // Only an emitted update restarts the clock: git prints a line per percent, often faster
+          // than the throttle, and a clock that moved on every line would never let one through.
+          if (emit) lastEmit = now;
         },
       },
     );

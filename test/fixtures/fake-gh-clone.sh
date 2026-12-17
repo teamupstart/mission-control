@@ -15,6 +15,8 @@
 #                     tarpit: write a partial folder, then hold the group; used to prove that a
 #                     cancel stops the grandchildren and removes the folder
 #                     gate: finish the clone, then wait until the file $FAKE_GH_GATE exists
+#                     progress: print 100 progress lines 20 ms apart before cloning
+#   FAKE_GH_VIEW_DELAY seconds `repo view` waits before answering
 #   FAKE_GH_PIDFILE   where `slow` and `tarpit` write the pid of their grandchild `sleep`
 
 log() { printf '%s\n' "$*" >> "${FAKE_GH_LOG:-/dev/null}"; }
@@ -60,6 +62,7 @@ case "${1:-}" in
             exit 1
             ;;
         esac
+        [ -n "${FAKE_GH_VIEW_DELAY:-}" ] && sleep "$FAKE_GH_VIEW_DELAY"
         owner="${target%%/*}"
         printf '{"nameWithOwner":"%s","visibility":"PUBLIC","isFork":false,"parent":null,"isArchived":false,"diskUsage":%s,"defaultBranchRef":{"name":"main"},"viewerPermission":"WRITE","owner":{"login":"%s"}}\n' \
           "$target" "${FAKE_GH_SIZE_KB:-120}" "$owner"
@@ -87,6 +90,10 @@ case "${1:-}" in
             exit 1
             ;;
         esac
+        if [ "$mode" = "progress" ]; then
+          # A line per percent, faster than any throttle, as git prints on a fast link.
+          for i in $(seq 1 100); do printf 'Receiving objects: %3d%% (%d/100)\r' "$i" "$i" >&2; sleep 0.02; done
+        fi
         printf 'Cloning into '"'"'%s'"'"'...\n' "$dest" >&2
         printf 'Receiving objects:  50%% (1/2)\r' >&2
         # Own a real git child, as `gh repo clone` does, so the process group has a grandchild.

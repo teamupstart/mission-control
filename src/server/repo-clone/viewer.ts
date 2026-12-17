@@ -54,12 +54,21 @@ async function readViewer(): Promise<ViewerResult> {
 }
 
 /** The signed-in account, from cache when it is under ten minutes old, else from `gh`. */
-export async function getRepoCloneViewer(options: { fresh?: boolean } = {}): Promise<ViewerResult> {
+export async function getRepoCloneViewer(options: { fresh?: boolean; signal?: AbortSignal } = {}): Promise<ViewerResult> {
   if (!options.fresh && cached && Date.now() - cached.at < VIEWER_TTL_MS) return { ok: true, viewer: cached.viewer };
-  // Callers share one in-flight read, bounded by gh's own timeouts rather than any one caller's signal.
+  // Callers share one in-flight read, bounded by gh's own timeouts. A caller's signal only stops
+  // that caller waiting for it: the read goes on for the others and fills the cache.
   inFlight ??= readViewer().then((result) => {
     if (result.ok) cached = { viewer: result.viewer, at: Date.now() };
     return result;
   }).finally(() => { inFlight = null; });
-  return inFlight;
+  const read = inFlight;
+  const { signal } = options;
+  if (!signal) return read;
+  const cancelled: ViewerResult = { ok: false, error: { code: "unknown", message: "Cancelled while asking GitHub." } };
+  if (signal.aborted) return cancelled;
+  return Promise.race([
+    read,
+    new Promise<ViewerResult>((resolve) => signal.addEventListener("abort", () => resolve(cancelled), { once: true })),
+  ]);
 }

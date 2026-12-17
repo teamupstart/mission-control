@@ -64,7 +64,8 @@ export function destinationFolderName(owner: string, name: string, layout: RepoC
   return layout === "owner-name" ? `${owner}-${name}` : name;
 }
 
-function entryKind(path: string): "missing" | "directory" | "other" {
+/** What is at `path`, without following a link. */
+export function entryKind(path: string): "missing" | "directory" | "other" {
   try {
     return lstatSync(path).isDirectory() ? "directory" : "other";
   } catch {
@@ -143,6 +144,8 @@ export async function resolveRepoClone(input: {
   repository: string;
   directory?: string;
   layout?: RepoCloneLayout;
+  /** Stops waiting on GitHub: the `gh` call is ended and the answer is a refusal nobody reads. */
+  signal?: AbortSignal;
 }): Promise<ResolveOutcome> {
   const reference = parseGitHubRepositoryReference(input.repository);
   if (!reference) {
@@ -157,10 +160,10 @@ export async function resolveRepoClone(input: {
   }
   const target = `${reference.owner}/${reference.name}`;
 
-  const viewer = await getRepoCloneViewer();
+  const viewer = await getRepoCloneViewer({ signal: input.signal });
   if (!viewer.ok) return { ok: false, status: statusForRepoCloneError(viewer.error), error: viewer.error };
 
-  const view = await runGh(["repo", "view", target, "--json", VIEW_FIELDS], { timeoutMs: VIEW_TIMEOUT_MS });
+  const view = await runGh(["repo", "view", target, "--json", VIEW_FIELDS], { timeoutMs: VIEW_TIMEOUT_MS, signal: input.signal });
   if (view.code !== 0) {
     const error = classifyGhFailure(view, target);
     // The remedies for these name another account (`gh auth switch`), so the next try must read who

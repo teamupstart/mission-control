@@ -1117,6 +1117,9 @@ protocol SegmentTranscriber {
     var decoding: Task<Void, Never>?
     var localReleaseUs: Int64?
     var releasedAt: Int64?
+    /// A hold the daemon stopped authorizing while its key was down, ended there so that what it heard
+    /// still posts. The daemon refuses it and keeps the words in Recently heard.
+    var endedByChange = false
     var releasedSegments: [Segment] = []
     var onInputClosed: (() -> Void)?
     /// Follows live directive edits, like the end-of-speech delay.
@@ -1538,24 +1541,46 @@ protocol SegmentTranscriber {
                 discard(batch, .holdLimit, event: "hold-cancelled")
                 return
             }
-            latestPress = end
-            batch.localReleaseUs = end
-            if draining.count >= 8 {
-                // An upload already in flight may have arrived: say delivery is unconfirmed, not unsent.
-                let evicted = draining.removeFirst()
-                discard(evicted, evicted.posting ? .postFailed : .queueFull, event: "decode-cancelled")
-            }
-            // Into `draining` before leaving `current`: open dictation never reads zero between the two.
-            draining.append(batch)
-            current = nil
-            batch.release(at: end / 1000)
+            endDirectHold(batch, at: end)
         }
     }
 
-    /// Ends capture. A hold still open is discarded: its microphone must close. A released hold keeps
+    /// Ends a direct hold at `end` (host microseconds): its key-up, or the moment its grant was withdrawn.
+    /// The capture then decodes and posts what it heard through `end`.
+    private func endDirectHold(_ batch: Capture, at end: Int64) {
+        latestPress = max(latestPress, end)
+        batch.localReleaseUs = end
+        // Into `draining` before leaving `current`: open dictation never reads zero between the two.
+        enqueueDraining(batch)
+        if current === batch { current = nil }
+        batch.release(at: end / 1000)
+    }
+
+    /// Queues a hold that stopped listening to decode and post, behind at most seven others: a ninth
+    /// evicts the oldest with its notice, so decoding that falls behind never grows the queue.
+    private func enqueueDraining(_ batch: Capture) {
+        if draining.count >= 8 {
+            // An upload already in flight may have arrived: say delivery is unconfirmed, not unsent.
+            let evicted = draining.removeFirst()
+            discard(evicted, evicted.posting ? .postFailed : .queueFull, event: "decode-cancelled")
+        }
+        draining.append(batch)
+    }
+
+    /// The reasons a hold still open that heard speech is ended and posted rather than discarded: a
+    /// change the operator did not make by releasing the key, which still leaves its audio intact.
+    /// Shutdown, a lost microphone permission and the hold limit still discard it.
+    private static let endsHoldKeepingSpeech: Set<DictationLoss> = [.directiveChange, .speechToPlay, .playbackBusy]
+
+    /// Ends capture. A hold still open is discarded, since its microphone must close, unless it heard
+    /// speech and `reason` is in `endsHoldKeepingSpeech`: then it ends there and posts. A released hold keeps
     /// decoding and posting for every reason but shutdown and a lost microphone permission, because
     /// its audio is already captured and nothing it does can hear a spoken reply.
-    func close(_ reason: DictationLoss = .shutdown) {
+    func close(_ reason: DictationLoss = .shutdown) { closeCapture(reason, keepSpeech: true) }
+
+    /// `close`, but `keepSpeech` false discards an open hold even for a reason that would keep it: the
+    /// daemon said stop listening.
+    private func closeCapture(_ reason: DictationLoss, keepSpeech: Bool) {
         armed = nil
         // A press that interrupted a reply outlives the reply's own closes, until a grant serves it.
         if !(pressDuringPlayback && (reason == .speechToPlay || reason == .playbackBusy)) {
@@ -1563,7 +1588,27 @@ protocol SegmentTranscriber {
             pressDuringPlayback = false
         }
         deadline?.cancel()
-        if let current { discard(current, reason, event: "hold-cancelled") }
+        if let current {
+            if keepSpeech, Self.endsHoldKeepingSpeech.contains(reason), current.held, current.heardSpeech, !current.keyReleased,
+               microphonePermission() == "granted" {
+                // The daemon withdrew this hold's grant, or a spoken reply needs the speaker, while the key
+                // was down. What was said is already captured: end the hold here and post it under its own
+                // revision. The daemon refuses it and keeps the words in Recently heard, where they can be resent.
+                current.endedByChange = true
+                let end = hostTimeUs()
+                if current.direct {
+                    endDirectHold(current, at: end)
+                } else {
+                    enqueueDraining(current)
+                    self.current = nil
+                    current.release(at: end / 1000)
+                }
+                logDictation("hold-ended", reason: reason.rawValue, revision: current.revision, holdMs: current.holdMs,
+                             phrases: current.phrases, released: false)
+            } else {
+                discard(current, reason, event: "hold-cancelled")
+            }
+        }
         current = nil
         let keepReleased = reason != .shutdown && reason != .microphonePermission
         draining.removeAll { previous in
@@ -1736,7 +1781,9 @@ protocol SegmentTranscriber {
                 revision = next.revision
                 continue
             }
-            if armed != nil && next.localHold != armed?.localHold { close(.directiveChange) }
+            // A mute or Voice off says stop listening: an open hold is discarded, never moved into decoding.
+            let stopListening = http.value(forHTTPHeaderField: "x-voice-stop-listening") == "1"
+            if armed != nil && next.localHold != armed?.localHold { closeCapture(.directiveChange, keepSpeech: !stopListening) }
             let canArm = hasHoldPipe && next.localHold != nil && next.speak == nil && !playback.busy && microphonePermission() == "granted"
             if canArm, let grant = next.localHold?.grant, let check = http.value(forHTTPHeaderField: "x-voice-onset-check"),
                let deadline = http.value(forHTTPHeaderField: "x-voice-onset-deadline-us").flatMap(Int64.init) {
@@ -1755,8 +1802,11 @@ protocol SegmentTranscriber {
                 if let releasedRevision { allowed.insert(releasedRevision) }
                 draining.removeAll { previous in
                     // A released direct hold's audio is already captured: it posts, and a daemon that no
-                    // longer accepts it says so in Recently heard, with its words.
-                    if (allowed.contains(previous.revision) || (previous.direct && previous.releasedAt != nil)) &&
+                    // longer accepts it says so in Recently heard, with its words. So does a hold that a
+                    // directive change ended while its key was down, and any revision the daemon lists here
+                    // only so its words reach Recently heard. A mute or a lost permission discards the rest,
+                    // and a daemon that says stop listening (muted, or Voice off) discards direct holds too.
+                    if (allowed.contains(previous.revision) || (!stopListening && (previous.direct || previous.endedByChange) && previous.releasedAt != nil)) &&
                         microphonePermission() == "granted" { return false }
                     discard(previous, microphonePermission() == "granted" ? .directiveChange : .microphonePermission, event: "decode-cancelled")
                     return true
@@ -1776,6 +1826,15 @@ protocol SegmentTranscriber {
                    let time = http.value(forHTTPHeaderField: "x-voice-release-host-ms").flatMap(Int64.init) {
                     current.release(at: time)
                     draining.append(current)
+                } else if let current, !stopListening, current.held, current.heardSpeech, !current.keyReleased, microphonePermission() == "granted" {
+                    // The daemon replaced or withdrew this daemon-directed hold's revision while the key was
+                    // down. Keep what it heard: end it here and post it, as a direct hold does. A revision
+                    // that still captures opens a new microphone below, so the rest of the hold is heard too.
+                    current.endedByChange = true
+                    enqueueDraining(current)
+                    current.release(at: hostTimeUs() / 1000)
+                    logDictation("hold-ended", reason: DictationLoss.directiveChange.rawValue, revision: current.revision,
+                                 holdMs: current.holdMs, phrases: current.phrases, released: false)
                 } else if let current {
                     discard(current, .directiveChange, event: "hold-cancelled")
                 }

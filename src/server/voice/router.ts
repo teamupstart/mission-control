@@ -564,8 +564,11 @@ export class VoiceRouter {
   notSent(detail: string, entry: { id?: string; time?: number; text?: string } = {}): void {
     const id = entry.id ?? randomUUID();
     const text = entry.text ?? "";
-    this.heard.record({ id, time: entry.time ?? Date.now(), text, outcome: "failed", matchedName: null,
-      rule: "not-sent", pauseMs: null, detail });
+    const heard: HeardEntry = { id, time: entry.time ?? Date.now(), text, outcome: "failed", matchedName: null,
+      rule: "not-sent", pauseMs: null, detail };
+    this.heard.record(heard);
+    // Words kept from a hold that was not sent are a message nobody received: "send that to Luna" sends them.
+    if (text) this.setMessage(heard, [messagePart(text, null, "failed")]);
     this.publishNotSent(id, detail, text);
   }
 

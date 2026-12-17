@@ -782,7 +782,9 @@ class GeminiSdkSession implements SdkSessionHandle {
       unconfirmedTargets: new Set(),
       confirmed: null,
     };
-    const currentModel = opened?.models?.currentModelId ?? null;
+    const rawCurrentModel = opened?.models?.currentModelId ?? null;
+    const currentModel = configuredModel(opened)
+      ?? (rawCurrentModel ? modelFamily(rawCurrentModel) : null);
     let defaultEffort: ThinkingLevel | null;
     this.config = { ...this.config, selectedModels: new Set() };
     if (this.config.model) {
@@ -795,7 +797,7 @@ class GeminiSdkSession implements SdkSessionHandle {
       }
       this.modelId = this.config.model;
     } else {
-      defaultEffort = thoughtLevel(opened) ?? modelEffort(currentModel);
+      defaultEffort = thoughtLevel(opened) ?? modelEffort(rawCurrentModel);
       this.modelId = currentModel || null;
       if (currentModel) this.config.selectedModels.add(currentModel);
     }

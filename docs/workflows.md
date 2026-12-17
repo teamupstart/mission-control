@@ -883,8 +883,15 @@ round, and automatically recaptures and reruns Preflight once the session revise
 draft, registers supporting evidence, or submits structured `contestations` for unsupported
 findings. Automatic Preflight repairs are bounded to 3 attempts; if unresolved after the retry
 limit, the run escalates to `blocked` (`pull_request_draft_preflight_exhausted`) with the latest
-findings and any author contestations. Genuine capture failures such as missing staged drafts,
-pin mismatches, or an unavailable assessment model remain distinct in `capture_error`, and an
+findings and any author contestations. When an auto-resuming live binding fails capture only because
+the required pull request draft was not staged or became stale after a checkout edit, the run parks
+in `blocked` (`pull_request_draft_capture`) with bounded `preparationRecovery` (up to 3 attempts, or
+stalling after 15 idle minutes), suppresses generic dashboard-only recovery notes while pending,
+delivers an actionable `pull_request_draft_capture_repair` packet naming the repository slot and
+staging tools, preserves the failed submission's reserved evidence and coverage, and automatically
+resumes in a same-round `pull_request_draft_capture` segment once the session stages the matching
+draft and settles. Non-repairable capture failures such as pin or scope mismatches, missing
+repository slots, or an unavailable assessment model remain distinct in `capture_error`, and an
 unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different

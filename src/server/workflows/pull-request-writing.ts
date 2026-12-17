@@ -7,7 +7,11 @@ import {
 import type { PrState, Session } from "@shared/types.ts";
 import type { PullRequestEditTarget } from "@shared/pr-command.mjs";
 import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
-import { workflowInspectorGate } from "@shared/workflow-lifecycle.ts";
+import {
+  PULL_REQUEST_DRAFT_MISSING_CODE,
+  PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE,
+  workflowInspectorGate,
+} from "@shared/workflow-lifecycle.ts";
 import { workflowHasUnpublishedChanges, workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { workflowHasPendingPullRequestAction } from "@shared/workflow.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
@@ -57,12 +61,46 @@ export class PullRequestDraftPreflightUnavailable extends PullRequestDraftError 
   }
 }
 
+export type PullRequestDraftStagingCode =
+  | typeof PULL_REQUEST_DRAFT_MISSING_CODE
+  | typeof PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE;
+
+export class PullRequestDraftStagingRequired extends PullRequestDraftError {
+  readonly code: PullRequestDraftStagingCode;
+  readonly repoSlot: string;
+  readonly repoRoot: string;
+  readonly checkout: string;
+  readonly writingDigest: string | null;
+  readonly priorStagedRevision: number;
+
+  constructor(
+    message: string,
+    info: {
+      code: PullRequestDraftStagingCode;
+      repoSlot: string;
+      repoRoot: string;
+      checkout: string;
+      writingDigest: string | null;
+      priorStagedRevision: number;
+    },
+  ) {
+    super(message);
+    this.code = info.code;
+    this.repoSlot = info.repoSlot;
+    this.repoRoot = info.repoRoot;
+    this.checkout = info.checkout;
+    this.writingDigest = info.writingDigest;
+    this.priorStagedRevision = info.priorStagedRevision;
+  }
+}
+
 export type ReviewedPullRequest = { kind: "legacy" } | { kind: "unchanged" } | { kind: "reviewed"; draft: PullRequestDraft };
 export interface PullRequestDraftCapture {
   value: PullRequestDraft | null | undefined;
   checkout?: PullRequestCandidateCheckout;
   replacesCheckoutCheckpoint?: boolean;
   contestations?: PullRequestDraftContestation[];
+  stagedRevision?: number;
 }
 
 function requireCandidateRestaging() {
@@ -658,6 +696,7 @@ export class WorkflowPullRequestWriting {
     const staged = {
       candidate: input.candidate,
       candidateCheckout: { headOid, treeOid },
+      stagedRevision: (draft.stagedRevision ?? 0) + 1,
       ...(input.contestations?.length ? { contestations: input.contestations } : {}),
     };
     if (run && binding && this.forRun(run, binding)) {
@@ -742,7 +781,17 @@ export class WorkflowPullRequestWriting {
     }
     const draft = pinned ?? this.store.readStagedPullRequestDraft(anchor.id, scope.repoSlot);
     if (!draft?.candidate) {
-      throw new PullRequestDraftError(`Prepare and stage the pull request draft for ${scope.repoSlot} before review using get_pull_request_writing and stage_pull_request_draft.`);
+      throw new PullRequestDraftStagingRequired(
+        `Prepare and stage the pull request draft for ${scope.repoSlot} before review using get_pull_request_writing and stage_pull_request_draft.`,
+        {
+          code: PULL_REQUEST_DRAFT_MISSING_CODE,
+          repoSlot: scope.repoSlot,
+          repoRoot: scope.repoRoot,
+          checkout: scope.checkout,
+          writingDigest: draft?.writing.digest ?? null,
+          priorStagedRevision: 0,
+        },
+      );
     }
     this.requireScope(draft, scope);
     if (!pinned) this.store.claimPullRequestDraft(anchor.id, binding.id, run.id, scope.repoSlot);
@@ -751,9 +800,69 @@ export class WorkflowPullRequestWriting {
     const prior = snapshotDraft(submission) === undefined ? undefined : WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence;
     const replacesCheckoutCheckpoint = !!prior && !candidateMatchesCheckout(draft.candidateCheckout, prior);
     return { checkout: draft.candidateCheckout, replacesCheckoutCheckpoint,
+      stagedRevision: draft.stagedRevision ?? 0,
       ...(draft.contestations?.length ? { contestations: draft.contestations } : {}),
       value: { repoSlot: scope.repoSlot, repoRoot: scope.repoRoot, checkout: scope.checkout,
       writing: draft.writing, candidate: draft.candidate } };
+  }
+
+  /** Whether the owning session staged or restaged a matching draft after a capture refusal. */
+  async draftRepairReady(
+    run: Pick<WorkflowRun, "id">,
+    binding: WorkflowBinding,
+    session: Session,
+    failure: { code?: unknown; repoSlot?: unknown; priorStagedRevision?: unknown },
+  ): Promise<{ revision: number } | null> {
+    try {
+      const scope = this.scopeForBinding(session, binding);
+      const anchor = this.store.activeBindingForNote(binding.noteKey);
+      if (!scope || !anchor || anchor.sessionId !== session.id) return null;
+      if (typeof failure.repoSlot === "string" && failure.repoSlot !== scope.repoSlot) return null;
+      const pinned = this.store.readRunPullRequestDraft(binding.id, run.id);
+      const draft = pinned ?? this.store.readStagedPullRequestDraft(anchor.id, scope.repoSlot);
+      if (!draft?.candidate || !draft.candidateCheckout) return null;
+      if (draft.episode !== scope.episode || draft.repoSlot !== scope.repoSlot
+        || draft.repoRoot !== scope.repoRoot || draft.checkout !== scope.checkout) {
+        return null;
+      }
+      const revision = draft.stagedRevision ?? 1;
+      if (failure.code === PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE) {
+        const prior = typeof failure.priorStagedRevision === "number" ? failure.priorStagedRevision : 0;
+        if ((draft.stagedRevision ?? 0) <= prior) return null;
+      }
+      const liveCheckout = await this.captureCandidateCheckout(scope.checkout);
+      if (liveCheckout.headOid !== draft.candidateCheckout.headOid
+        || liveCheckout.treeOid !== draft.candidateCheckout.treeOid) {
+        return null;
+      }
+      return { revision };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Read any already-pinned or staged writing digest for a repair packet without mutating state. */
+  draftWritingDigestForRepair(
+    run: Pick<WorkflowRun, "id">,
+    binding: WorkflowBinding,
+    session: Session | null,
+    repoSlot: string,
+  ): string | null {
+    try {
+      const pinned = this.store.readRunPullRequestDraft(binding.id, run.id);
+      if (pinned) return pinned.writing.digest;
+      if (!session) return null;
+      const anchor = this.store.activeBindingForNote(binding.noteKey);
+      if (!anchor || anchor.sessionId !== session.id) return null;
+      const scope = this.scopeForBinding(session, binding);
+      if (!scope || scope.repoSlot !== repoSlot) return null;
+      const staged = this.store.readStagedPullRequestDraft(anchor.id, scope.repoSlot);
+      if (!staged || staged.episode !== scope.episode || staged.repoRoot !== scope.repoRoot
+        || staged.checkout !== scope.checkout) return null;
+      return staged.writing.digest;
+    } catch {
+      return null;
+    }
   }
 
   /** The mutable staging row establishes the source identity. Only the submission supplies the candidate. */
@@ -765,10 +874,25 @@ export class WorkflowPullRequestWriting {
     return this.reviewedState(run, binding, value);
   }
 
-  validateCaptureDraft(run: WorkflowRun, binding: WorkflowBinding, { value, checkout }: PullRequestDraftCapture,
+  validateCaptureDraft(run: WorkflowRun, binding: WorkflowBinding, { value, checkout, stagedRevision }: PullRequestDraftCapture,
     evidence: WorkflowContextSnapshot["evidence"]): PullRequestDraft | null | undefined {
     if (value === undefined) return undefined;
-    if (checkout && !candidateMatchesCheckout(checkout, evidence)) throw requireCandidateRestaging();
+    if (checkout && !candidateMatchesCheckout(checkout, evidence)) {
+      if (value && typeof value === "object") {
+        throw new PullRequestDraftStagingRequired(
+          "The pull request draft was not staged for this checkout state. Restage or reaffirm it using the same writing instructions before review.",
+          {
+            code: PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE,
+            repoSlot: value.repoSlot,
+            repoRoot: value.repoRoot,
+            checkout: value.checkout,
+            writingDigest: value.writing.digest,
+            priorStagedRevision: stagedRevision ?? 0,
+          },
+        );
+      }
+      throw requireCandidateRestaging();
+    }
     return draftForSnapshot(this.reviewedState(run, binding, value)) ?? null;
   }
 

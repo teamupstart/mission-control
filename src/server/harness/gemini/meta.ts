@@ -1,4 +1,4 @@
-import { DEFAULT_CONTEXT_WINDOW, effectiveContextWindow, isLongContext } from "@shared/model.ts";
+import { DEFAULT_CONTEXT_WINDOW, effectiveContextWindow, isLongContext, splitAgyModelId } from "@shared/model.ts";
 import type { RuntimeMetaRead, SessionActivityRead, TranscriptPassiveRead } from "../types.ts";
 import { readTailLines } from "../../util/file-tail.ts";
 
@@ -84,7 +84,8 @@ export function computeAgyRuntimeMeta(list: readonly AgyStep[]): RuntimeMetaRead
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const step = list[i]!;
     if (step.type !== "PLANNER_RESPONSE") continue;
-    const model = typeof step.record.model === "string" && step.record.model.trim() ? step.record.model.trim() : null;
+    const rawModel = typeof step.record.model === "string" && step.record.model.trim() ? step.record.model.trim() : null;
+    const model = rawModel ? splitAgyModelId(rawModel).baseId : null;
     const input = count(step.record.input_tokens);
     const cached = count(step.record.cache_read_tokens) ?? 0;
     const contextTokens = input === null ? null : input + cached;

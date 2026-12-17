@@ -17,7 +17,7 @@ The practical implication is that a schema change is not just a new-table change
 also open safely against an operator's existing database. Keep the migration beside the
 schema and create dependent indexes only after the columns exist.
 
-Schema 162 indexes workflow image paths, retained command keys, rejected Persona
+Schema 163 indexes workflow image paths, retained command keys, rejected Persona
 operations, pull request actions and open runs per binding. An index on run ID and event
 time lets the daemon recheck recent activity before cancelling a blocked run.
 Delivery state, attempt state and workload indexes support retention page checks.

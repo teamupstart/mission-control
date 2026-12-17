@@ -529,8 +529,10 @@ let checkpointer: WalCheckpointer | undefined;
 //      indicators enabled) onto existing stored `voice` and `ui` records. Later changes stick.
 // 161: monotonic post-review repair attribution witnesses on `inspector_comments`
 //      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
-// 162: index workflow lookups and remember the keep limit when paged deletion starts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 162;
+// 162: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
+//      runs so automatic pull request draft capture repair resumes without scanning generic capture errors.
+// 163: index workflow lookups and remember the keep limit when paged deletion starts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 163;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -5481,7 +5483,8 @@ function migrate(d: DatabaseSync): void {
   d.exec(`CREATE INDEX IF NOT EXISTS ${RESUMPTION_INDEX.name}
     ON workflow_runs(updated_at DESC, id DESC) WHERE ${RESUMPTION_INDEX.predicate};
     DROP INDEX IF EXISTS idx_workflow_runs_resumption;
-    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79`);
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79;
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v80`);
   // A parked run's streak ends with the parked state, in the same write that ends it, whoever
   // makes that write. Without this, a run that left `waiting_for_session` and came back before
   // the sweep next looked would carry its old count into the new parked state.
@@ -5671,7 +5674,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "local_inspector_comparison_json", "TEXT");
   addColumn(d, "workflow_submissions", "coderabbit_json", "TEXT");
   addColumn(d, "workflow_node_attempts", "review_rejections_json", "TEXT");
-  // Schema 162. All indexed columns now exist, including those just added to
+  // Schema 163. All indexed columns now exist, including those just added to
   // older databases. Build the indexes together so we only sync the WAL once.
   d.exec("BEGIN IMMEDIATE;");
   try {

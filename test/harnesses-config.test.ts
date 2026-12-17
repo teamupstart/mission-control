@@ -119,6 +119,42 @@ test("a stored config with an unknown key still parses (schema defaults fill the
   assert.equal(config.sessionRuntime.claude, "sdk");
 });
 
+test("legacy effort-suffixed Gemini defaults and kind rows normalize into base model plus effort", () => {
+  openDb()
+    .prepare(`INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)`)
+    .run(
+      "harnesses",
+      JSON.stringify({
+        defaultModel: { gemini: "gemini-4-neon-high" },
+        defaultEffort: { gemini: "low" },
+        kindDefaults: {
+          ship: { agent: "gemini", model: "gemini-4-carbon-medium", effort: null },
+          plan: { agent: "gemini", model: "gemini-4-neon-high", effort: "high" },
+        },
+      }),
+    );
+  const config = getHarnessesConfig();
+  assert.equal(config.defaultModel.gemini, "gemini-4-neon");
+  assert.equal(config.defaultEffort.gemini, "low", "explicit effort wins over model suffix");
+  assert.deepEqual(config.kindDefaults.ship, {
+    agent: "gemini",
+    model: "gemini-4-carbon",
+    effort: "medium",
+  });
+  assert.deepEqual(config.kindDefaults.plan, {
+    agent: "gemini",
+    model: "gemini-4-neon",
+    effort: "high",
+  });
+
+  const saved = setHarnessesConfig({
+    defaultModel: { gemini: "gemini-4-hydrogen-xhigh" },
+    defaultEffort: { gemini: null },
+  });
+  assert.equal(saved.defaultModel.gemini, "gemini-4-hydrogen");
+  assert.equal(saved.defaultEffort.gemini, "xhigh");
+});
+
 test("a config saved before runtime selection keeps its terminal behavior", () => {
   openDb()
     .prepare(`INSERT OR REPLACE INTO app_config (key, value) VALUES (?, ?)`)

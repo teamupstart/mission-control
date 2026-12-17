@@ -2784,8 +2784,8 @@ export class Dispatcher {
    * None of this transfers to the wrap-up, whose instruction pushes: there a second
    * delivery is a second PR, so it never retries. See queue-apply's `auto-wrapup`.
    *
-   * Uninstrumented sessions get one best-effort send: with no hook there is no signal,
-   * and absence of evidence is not evidence.
+   * Uninstrumented sessions get one send, never a retry. A timed run waits for fresh
+   * pickup evidence from the terminal's transcript or a late hook, not mere discovery.
    */
   private async deliverIntent(
     sessionId: string,
@@ -2798,13 +2798,20 @@ export class Dispatcher {
     const observation = new AbortController();
     // A retry timeout cannot rule out pickup. Keep the enclosing dispatch in flight until
     // this session acknowledges the submission, leaves the registry, or the task settles.
-    const submission = instrumented && liveRun.deadline !== null
+    const timed = liveRun.deadline !== null;
+    let submission = instrumented && timed
       ? this.registry.waitForPromptAcceptedAtCwd(cwd, null, observation.signal, sessionId, task.id)
       : null;
+    const observeFallbackWrite = !instrumented && timed ? () => {
+      submission ??= this.waitForFallbackPromptPickup(sessionId, cwd, task.id, observation.signal);
+    } : undefined;
     let submitted = false;
     try {
       // A refused retry says nothing about an earlier write that can still be picked up.
-      await this.retryIntentDelivery(sessionId, intent, cwd, instrumented, task, (sent) => { submitted ||= sent; });
+      await this.retryIntentDelivery(sessionId, intent, cwd, instrumented, task, (sent) => { submitted ||= sent; }, observeFallbackWrite);
+      if (!instrumented && submission && !(await submission) && this.stillDispatching(task.id)) {
+        throw new Error("agent session left before the initial prompt was acknowledged");
+      }
     } catch (error) {
       if (!submitted || !submission) throw error;
       if (await submission) return;
@@ -2815,9 +2822,43 @@ export class Dispatcher {
     }
   }
 
+  private waitForFallbackPromptPickup(sessionId: string, cwd: string, taskId: string, signal: AbortSignal): Promise<boolean> {
+    if (!this.stillDispatching(taskId) || signal.aborted) return Promise.resolve(false);
+    const boundaryAt = Date.now();
+    const previous = this.registry.getSession(sessionId);
+    const previousStart = previous ? this.registry.passiveTurnStartedAt(previous) : null;
+    return new Promise<boolean>(resolve => {
+      const finish = (pickedUp: boolean) => {
+        unsubscribe();
+        signal.removeEventListener("abort", abort);
+        resolve(pickedUp);
+      };
+      const abort = () => finish(false);
+      const unsubscribe = this.registry.subscribe(event => {
+        if ((event.type === "session_remove" && event.id === sessionId)
+          || (event.type === "task_remove" && event.id === taskId)
+          || (event.type === "task_upsert" && event.task.id === taskId && event.task.status !== "dispatching")) {
+          finish(false);
+          return;
+        }
+        if (event.type !== "session_upsert") return;
+        const { session } = event;
+        if (session.id !== sessionId || session.cwd !== cwd || !session.stateConfirmed || session.state === "exited") return;
+        // Discovery presumes working until confirmed. A transcript can also contain an
+        // entire fast turn, in which case its fresh start is evidence even on an idle card.
+        const startedAt = this.registry.passiveTurnStartedAt(session);
+        const freshWorking = session.state === "working" && (session.lastActivity ?? 0) >= boundaryAt &&
+          (previous?.state !== "working" || !previous.stateConfirmed || session.lastActivity !== previous.lastActivity);
+        if (freshWorking || (startedAt !== null && startedAt >= boundaryAt && startedAt !== previousStart)) finish(true);
+      });
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  }
+
   private async retryIntentDelivery(
     sessionId: string, intent: string, cwd: string, instrumented: boolean, task: Task,
     recordSubmission: (sent: boolean) => void,
+    observeFallbackWrite?: () => void,
   ): Promise<void> {
     for (let attempt = 1; ; attempt++) {
       liveRun.assertCanStart();
@@ -2832,6 +2873,7 @@ export class Dispatcher {
         : null;
 
       let sent: Awaited<ReturnType<typeof injectPrompt>>;
+      let fallbackWriteStarted = false;
       try {
         sent = await (this.deps.inject ?? injectPrompt)(
           session,
@@ -2843,9 +2885,17 @@ export class Dispatcher {
             if (phase !== "submit") liveRun.assertCanStart();
             return taskPlanInputProblem(task) ?? this.registry.promptResourceBlockerForSession(session.id);
           },
-          () => liveRun.assertCanStart(),
+          (phase) => {
+            liveRun.assertCanStart();
+            if (phase === "write" && observeFallbackWrite) {
+              observeFallbackWrite();
+              fallbackWriteStarted = true;
+            }
+          },
         );
       } catch (err) {
+        // After crossing the write boundary an exception cannot prove non-delivery.
+        recordSubmission(fallbackWriteStarted);
         acceptanceAbort?.abort();
         throw err;
       }
@@ -3684,6 +3734,7 @@ export async function teardownWorktree(
     branch: string | null;
     provider: WorktreeProvider | null;
     worktreeLeaseId?: string | null;
+    baseSha?: string | null;
     /** Position when this shape names one tree during provisioning unwind. */
     position?: number;
     homeName: string | null;
@@ -3701,6 +3752,7 @@ export async function teardownWorktree(
       branch: string | null;
       provider: WorktreeProvider | null;
       worktreeLeaseId?: string | null;
+      baseSha?: string | null;
     }[];
   },
   legacy: LegacyTreehouseService = new LegacyTreehouseService(),
@@ -3730,6 +3782,7 @@ export async function teardownWorktree(
       branch: task.branch,
       provider: task.provider,
       worktreeLeaseId: task.worktreeLeaseId ?? null,
+      baseSha: task.baseSha ?? null,
       taskId,
       position: task.position ?? 0,
     },
@@ -3739,6 +3792,7 @@ export async function teardownWorktree(
       branch: entry.branch,
       provider: entry.provider,
       worktreeLeaseId: entry.worktreeLeaseId ?? null,
+      baseSha: entry.baseSha ?? null,
       taskId,
       position: index + 1,
     })),
@@ -3805,7 +3859,7 @@ export async function teardownWorktree(
 export interface TeardownExtensions {
   /** Recheck the caller's cleanup authority immediately before closing a terminal. */
   beforeHomeClose?: () => boolean;
-  /** A deferred launch can delete its disposable fallback branch after returning the tree. */
+  /** A deferred launch can delete an unused, unchanged fallback branch after returning the tree. */
   deleteFallbackBranch?: boolean;
   /** Move the preflight's ignored entries to evidence before the strict removal guard. */
   disposableIgnored?: (path: string) => { guard: () => Promise<string | null>; preserve: () => Promise<void> } | undefined;
@@ -3930,6 +3984,7 @@ async function teardownOneWorktree(
     branch: string | null;
     provider: WorktreeProvider | null;
     worktreeLeaseId: string | null;
+    baseSha: string | null;
   },
   legacy: LegacyTreehouseService,
   manager?: WorktreeManager,
@@ -4030,9 +4085,29 @@ async function teardownOneWorktree(
   manager?.reportCheckoutChange(worktreePath, "removed");
   // Our git-fallback trees sit on a throwaway `harness/…` branch; drop it so a
   // retry of the same task can recreate it. Never touch a non-harness branch.
-  if ((!beforeReturn || extensions.deleteFallbackBranch) && task.branch && task.branch.startsWith("harness/")) {
+  if (!task.branch?.startsWith("harness/")) return;
+  if (extensions.deleteFallbackBranch) {
+    // A clean checkout can still have operator commits. Only delete this exact direct
+    // ref at the provisioning base, and only if Git lists no checkout using it.
+    if (task.provider !== "git" || !task.baseSha || !FULL_SHA.test(task.baseSha)) return;
     const branchBlocked = await beforeReturn?.(worktreePath);
     if (branchBlocked) throw new Error(branchBlocked);
+    const ref = `refs/heads/${task.branch}`;
+    const opts = { env: isolatedGitEnvironment(), timeoutMs: GIT_PREFLIGHT_TIMEOUT_MS };
+    const observed = await run("git", ["-C", task.repoRoot, "for-each-ref",
+      "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)", ref], opts);
+    if (observed.code !== 0 || observed.outcomeUnknown || observed.overflowed || observed.stderr ||
+        observed.stdout !== `${ref}\0${task.baseSha}\0\0\n`) return;
+    // Compare under Git's ref lock: a tip observed above is not authority to delete a
+    // commit which arrived after that observation. Never follow a substituted symref.
+    // As with `git branch -D`, the worktree check is a snapshot, not a checkout lock.
+    const deleted = await run("git", ["-C", task.repoRoot, "update-ref", "--no-deref", "-d", ref, task.baseSha], opts);
+    if (deleted.code !== 0 || deleted.outcomeUnknown || deleted.overflowed) {
+      console.warn(`[dispatch] could not delete deferred fallback branch ${task.branch}: ${deleted.stderr.trim() || `exit ${deleted.code}`}`);
+    }
+    return;
+  }
+  if (!beforeReturn) {
     const deleted = await run("git", ["-C", task.repoRoot, "branch", "-D", task.branch], {
       timeoutMs: 15000,
     });

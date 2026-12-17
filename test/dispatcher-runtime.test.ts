@@ -1,10 +1,9 @@
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -887,16 +886,17 @@ for (const sessionKept of [false, true]) test(`a drained retry restores its earl
   assert.deepEqual(registry.getTask(before.id)?.launchFailure, { ...before.launchFailure, sessionKept });
 });
 
-test("drain leaves queued dispatch untouched and defers a launch whose preparation crosses the deadline", async (t) => {
+for (const committedDuringPreparation of [false, true]) test(`drain defers launch with ${committedDuringPreparation ? "operator commits" : "an untouched fallback branch"}`, async (t) => {
   const { liveRun } = await import("../src/server/live-run.ts");
   const registry = new Registry();
-  const repo = seedRepo("duration-repo");
-  const task = mkTask({ id: "duration-preparing", status: "dispatching", repoRoot: repo, title: "Deadline preparation" });
+  const repo = seedRepo(`duration-repo-${committedDuringPreparation}`);
+  const task = mkTask({ id: `duration-preparing-${committedDuringPreparation}`, status: "dispatching", repoRoot: repo, title: "Deadline preparation" });
   registry.upsertTask(task);
   const supervisor = fakeSupervisor(registry);
   let admitting = true;
   t.mock.method(liveRun, "allowsStart", () => admitting);
   let branch: string | null = null;
+  let operatorHead: string | null = null;
   const worktrees = new WorktreeManager(undefined, {
     resolvePolicy: () => ({ enabled: false, maxSlots: 1, setupArgv: null }),
   });
@@ -908,6 +908,12 @@ test("drain leaves queued dispatch untouched and defers a launch whose preparati
         const provisioned = registry.getTask(task.id);
         assert.equal(provisioned?.provider, "git");
         branch = provisioned?.branch ?? null;
+        if (committedDuringPreparation) {
+          assert.ok(provisioned?.worktreePath);
+          gitIn(provisioned.worktreePath, "commit", "--allow-empty", "-qm", "operator work during preparation");
+          operatorHead = gitIn(provisioned.worktreePath, "rev-parse", "HEAD");
+          assert.notEqual(operatorHead, provisioned.baseSha);
+        }
         admitting = false;
       }
       return MISSION_DESCRIPTOR;
@@ -917,7 +923,7 @@ test("drain leaves queued dispatch untouched and defers a launch whose preparati
   await dispatcher.dispatch(task.id);
   assert.ok(branch, "a real fallback branch was created before expiry");
   assert.equal(registry.getTask(task.id)?.worktreePath, null);
-  assert.equal(execFileSync("git", ["-C", repo, "branch", "--list", branch], { encoding: "utf8" }), "");
+  assert.equal(gitIn(repo, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`), operatorHead ?? "");
   assert.equal(registry.getTask(task.id)?.status, "backlog");
   assert.equal(registry.getTask(task.id)?.error, task.error);
   assert.deepEqual(supervisor.starts, [], "no SDK driver starts after preparation exceeds the deadline");
@@ -925,10 +931,12 @@ test("drain leaves queued dispatch untouched and defers a launch whose preparati
   await dispatcher.dispatch(task.id);
   assert.deepEqual(registry.getTask(task.id), before, "queued work is preserved throughout drain");
   assert.equal(liveRun.inFlight, 0);
-  admitting = true;
-  await dispatcher.dispatch(task.id);
-  assert.equal(registry.getTask(task.id)?.status, "running", "restart can recreate the fallback branch");
-  assert.equal(supervisor.starts.length, 1);
+  if (!committedDuringPreparation) {
+    admitting = true;
+    await dispatcher.dispatch(task.id);
+    assert.equal(registry.getTask(task.id)?.status, "running", "restart can recreate the untouched branch");
+    assert.equal(supervisor.starts.length, 1);
+  }
 });
 
 for (const scheduled of [false, true]) {

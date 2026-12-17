@@ -429,6 +429,85 @@ test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd"
   assert.equal(await accepted, false, "someone else's prompt is not evidence about mine");
 });
 
+for (const scenario of [
+  "unbounded", "passive pickup", "fast passive turn", "uncertain write", "refused", "task removed", "session removed",
+] as const) {
+  test(`uninstrumented terminal turn one: ${scenario}`, async (t) => {
+    const { liveRun } = await import("../src/server/live-run.ts");
+    const descriptor = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+    const timed = scenario !== "unbounded";
+    if (timed) Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+    t.after(() => Object.defineProperty(liveRun, "deadline", descriptor));
+    let admitting = true;
+    t.mock.method(liveRun, "allowsStart", () => admitting);
+
+    const registry = new Registry();
+    const task = mkTask({ id: `uninstrumented-${scenario}`, status: "dispatching" });
+    const discovered = mkDiscovered({ syntheticId: task.id });
+    registry.upsertTask(task);
+    registry.applyDiscovery([discovered]);
+    const listeners = registry.listenerCount("event");
+    let sends = 0;
+    let writtenAt = 0;
+    const dispatcher = new Dispatcher(registry, undefined, {
+      inject: async (_session, _intent, _deps, _guard, beforePaste) => {
+        beforePaste?.("prepare");
+        beforePaste?.("write");
+        writtenAt = Date.now();
+        sends++;
+        if (timed) admitting = false;
+        if (scenario === "refused") {
+          return { ok: false, pasted: true, submitVerified: false, submitRefused: true, error: "Enter was refused" };
+        }
+        if (scenario === "uncertain write") throw new Error("transport lost the write receipt");
+        return { ok: true, pasted: true, submitVerified: false };
+      },
+    });
+    const deliver = (dispatcher as unknown as {
+      deliverIntent(id: string, intent: string, cwd: string, instrumented: boolean, task: ReturnType<typeof mkTask>): Promise<void>;
+    }).deliverIntent.bind(dispatcher);
+    let finished = false;
+    const delivery = deliver(discovered.syntheticId, "work", CWD, false, task)
+      .catch((error: unknown) => error)
+      .finally(() => { finished = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(sends, 1);
+    if (scenario === "refused" || !timed) {
+      assert.equal(finished, true, "confirmed refusal and unbounded writes never wait for pickup");
+    } else {
+      assert.equal(finished, false, "dispatch still owns this possibly submitted turn");
+      registry.applyDiscovery([{ ...discovered, name: "another discovery sweep" }]);
+      assert.equal(registry.getSession(discovered.syntheticId)?.state, "working");
+      assert.equal(registry.getSession(discovered.syntheticId)?.stateConfirmed, false);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(finished, false, "discovery's presumed working state is not pickup");
+      if (scenario === "task removed") {
+        registry.removeTask(task.id);
+      } else if (scenario === "session removed") {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        registry.applyDiscovery([]);
+        assert.equal(registry.getSession(discovered.syntheticId)?.state, "exited");
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.equal(finished, false, "a provisional exit does not release a submitted turn");
+        t.mock.timers.runAll();
+        assert.equal(registry.getSession(discovered.syntheticId), undefined);
+      } else {
+        registry.applyPassiveActivity(registry.getSession(discovered.syntheticId)!, {
+          state: scenario === "fast passive turn" ? "idle" : "working",
+          lastActivity: writtenAt + 1,
+          turnStartedAt: writtenAt + 1,
+        });
+        registry.applyDiscovery([discovered]);
+      }
+    }
+    if (scenario === "refused") assert.match(String(await delivery), /Enter was refused/);
+    else if (scenario === "session removed") assert.match(String(await delivery), /left before the initial prompt was acknowledged/);
+    else assert.equal(await delivery, undefined);
+    assert.equal(sends, 1, "fallback delivery never retries");
+    assert.equal(registry.listenerCount("event"), listeners);
+  });
+}
+
 test("terminal turn-one delivery respects expiry and retains submitted prompts after timeouts", async (t) => {
   const { configureLiveRun } = await import("../src/server/live-run.ts");
   configureLiveRun(60_000);

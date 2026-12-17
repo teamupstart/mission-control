@@ -106,3 +106,11 @@ test("storage config invalidation is content-free and delivered synchronously", 
   registry.emitStorageConfigChanged();
   assert.deepEqual(seen, [{ type: "storage_config_changed" }]);
 });
+
+test("repository clone invalidation carries only the job id and is delivered synchronously", () => {
+  const registry = new Registry();
+  const seen: ServerEvent[] = [];
+  registry.subscribe((event) => seen.push(event));
+  registry.emitRepoCloneChanged("job-1");
+  assert.deepEqual(seen, [{ type: "repo_clone_changed", id: "job-1" }]);
+});

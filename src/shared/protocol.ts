@@ -64,6 +64,7 @@ import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
+import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
@@ -1340,10 +1341,17 @@ export const ReportGuidanceUpdateSchema = z.object({
     .transform((text) => (text ? text : null)),
 }).strict();
 
+export const InboxWrittenDetailSchema = z.enum(INBOX_WRITTEN_DETAILS);
+
 /**
- * What the guidance routes answer: the saved text, the text in force, the default and the limit.
- * Every field is required, and the dashboard parses an answer against this rather than filling
- * a missing field in, so a malformed answer reads as a failure and never as an empty editor.
+ * What the dashboard guidance routes (`GET`/`PUT /api/reports/guidance`) answer: the saved text,
+ * the text in force, the default, the limit, and (when `focused-inbox` is on) the separate Report
+ * writing style and active `writtenDetail`. Every base field (`guidance`, `effective`,
+ * `defaultGuidance`, `limit`) is required, and the dashboard parses an answer against this rather
+ * than filling a missing base field in, so a malformed answer reads as a failure and never as an
+ * empty editor; the two Focused Inbox fields (`style`, `writtenDetail`) are optional and omitted
+ * while `focused-inbox` is off. (`GET /mcp/reports/guidance` uses a smaller payload of
+ * `{ guidance, style? }`.)
  */
 export const ReportGuidanceViewSchema = z.object({
   /** The operator's own text, or null while the default is in force. */
@@ -1352,6 +1360,10 @@ export const ReportGuidanceViewSchema = z.object({
   effective: z.string(),
   defaultGuidance: z.string(),
   limit: z.number().int().positive(),
+  /** Effective Report writing style appended while `focused-inbox` is on; omitted when off. */
+  style: z.string().optional(),
+  /** Active `inbox.writtenDetail` preference backing `style`; omitted when `focused-inbox` is off. */
+  writtenDetail: InboxWrittenDetailSchema.optional(),
 });
 export type ReportGuidanceView = z.infer<typeof ReportGuidanceViewSchema>;
 
@@ -3328,6 +3340,9 @@ export const InspectorCommentSchema = z.object({
   legacyPosted: z.enum(INSPECTOR_LEGACY_POSTED).nullable().optional(),
   postRefusals: z.number().int().nonnegative().optional(),
   lastPostError: z.string().nullable().optional(),
+  firstResolvedAt: z.number().int().nullable().optional(),
+  openVerifiedUntil: z.number().int().nullable().optional(),
+  witnessCommentUrl: z.string().nullable().optional(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
@@ -4912,6 +4927,7 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+    writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
   },
   /**
    * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
@@ -5023,8 +5039,9 @@ export const UI_CONFIG_DEFAULTS = {
   /** An unlock plays its chime out of the box. */
   achievementsChime: true,
   /**
-   * Voice's half of the UI config (contract A): the floating pill for confirmations and the
-   * status line as the one in-window indicator. Read only while the `voice` flag is on.
+   * Voice's half of the UI config (contract A): the corner toast for confirmations, and the
+   * status line and edge light as the default in-window indicators. Read only while the `voice`
+   * flag is on.
    */
   voice: VOICE_UI_DEFAULTS,
   /**
@@ -5156,6 +5173,9 @@ export const UiConfigSchema = z.object({
           z.ZodDefault<z.ZodBoolean>
         >)
         .prefault({}),
+      writtenDetail: InboxWrittenDetailSchema
+        .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
+        .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
     })
     .prefault({}),
   /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
@@ -5415,6 +5435,27 @@ export const UiConfigPatchSchema = z.preprocess(
     voice: VoiceUiConfigPatchSchema.optional(),
     // Strict for the same reason: an unknown size or side is a 400, never a stored default.
     copilot: CopilotConsoleConfigPatchSchema.optional(),
+    // Partial inbox update: preserves untouched sibling categories and `writtenDetail`, while
+    // rejecting unknown `writtenDetail` values instead of silently defaulting them.
+    inbox: z
+      .object({
+        categories: z
+          .object(
+            Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, z.boolean().optional()])) as Record<
+              InboxCategory,
+              z.ZodOptional<z.ZodBoolean>
+            >,
+          )
+          .strict()
+          .optional(),
+        writtenDetail: InboxWrittenDetailSchema.optional(),
+      })
+      .strict()
+      .refine(
+        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined,
+        { message: "empty inbox config update" },
+      )
+      .optional(),
   }).refine(
     (o) => Object.keys(o).length > 0,
     { message: "empty config update" },
@@ -7131,6 +7172,7 @@ export const SessionActionContinuationExpectationSchema = z.discriminatedUnion("
     expectedHeadOid: CommitOidSchema.nullable(),
     acceptedContentTreeOid: CommitOidSchema.nullable().optional().default(null),
     mergedContentTreeOid: CommitOidSchema.nullable().optional(),
+    verifiedBaseSha: CommitOidSchema.nullable().optional(),
     observedAt: z.number().int(),
   }),
 ]);
@@ -8027,10 +8069,8 @@ const WorkflowContextSnapshotFields = z.object({
       fingerprint: z.string().min(1).max(200),
     })).max(200),
     standardsTruncated: z.boolean(),
-    images: z.array(WorkflowEvidenceImageSchema).max(WORKFLOW_IMAGE_LIMITS.maxCount).default([]),
-    artifacts: z.array(WorkflowEvidenceTextArtifactSchema)
-      .max(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount)
-      .default([]),
+    images: z.array(WorkflowEvidenceImageSchema).default([]),
+    artifacts: z.array(WorkflowEvidenceTextArtifactSchema).default([]),
     stagedImageGeneration: z.number().int().nonnegative().default(0),
     retention: z.discriminatedUnion("state", [
       z.object({ state: z.literal("full") }),
@@ -8048,6 +8088,18 @@ const WorkflowContextSnapshotFields = z.object({
       }),
     ]).prefault({ state: "full" }),
   }).superRefine((evidence, ctx) => {
+    // Historical ledgers can exceed today's intake limits. Only a fully
+    // pruned manifest may describe more items or bytes than a fresh capture.
+    // The enclosing snapshot's serialized byte ceiling still applies.
+    if (evidence.retention.state === "pruned"
+      && evidence.images.every(image => image.availability === "pruned")
+      && evidence.artifacts.every(artifact => artifact.availability === "pruned")) return;
+    if (evidence.images.length > WORKFLOW_IMAGE_LIMITS.maxCount) {
+      ctx.addIssue({ code: "custom", path: ["images"], message: "Workflow image count exceeds the intake limit" });
+    }
+    if (evidence.artifacts.length > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount) {
+      ctx.addIssue({ code: "custom", path: ["artifacts"], message: "Workflow text artifact count exceeds the intake limit" });
+    }
     const artifactBytes = evidence.artifacts.reduce((sum, artifact) => sum + artifact.bytes, 0);
     if (artifactBytes > WORKFLOW_TEXT_EVIDENCE_LIMITS.maxAggregateBytes) {
       ctx.addIssue({
@@ -8467,6 +8519,20 @@ export const WorkflowInspectorGateStateSchema = z.object({
     treeOid: z.string().min(1).max(100),
     baseRef: z.string().min(1).max(500),
   }).optional(),
+  // Present only when attributable post-review CI or Inspector repairs were accepted after
+  // proving the first PR push matched the Persona-reviewed tree.
+  postReviewRepair: z.object({
+    reviewedSubmissionId: z.string().min(1).max(200),
+    reviewedHeadSha: z.string().min(1).max(100).nullable(),
+    reviewedTreeOid: z.string().min(1).max(100),
+    initialPushHeadSha: z.string().min(1).max(100),
+    publishedTreeOid: z.string().min(1).max(100),
+    verifiedHeadSha: z.string().min(1).max(100),
+    verifiedBaseRef: z.string().min(1).max(500).nullable(),
+    verifiedBaseSha: z.string().min(1).max(100).nullable().optional(),
+    verifiedAt: z.number().int().nonnegative(),
+    ciChecks: z.enum(["passing", "failing", "pending", "none"]),
+  }).optional(),
 });
 
 /**
@@ -8790,7 +8856,8 @@ export const CodeRabbitComparisonSchema = z.object({
 export const CodeRabbitReviewSummarySchema = z.object({
   comparison: CodeRabbitComparisonSchema, status: z.enum(["complete", "incomplete", "skipped"]),
   counts: z.object({critical: z.number(), major: z.number(), minor: z.number(), trivial: z.number(), info: z.number(), none: z.number()}),
-  diagnostic: z.string().max(2000), titles: z.array(z.string().max(250)).max(8), remainingRuns: z.number().int().nonnegative().optional(), retryableConnection: z.literal(true).optional(), retryAt: z.number().nonnegative().optional(), expectedDuration: z.string().max(250).optional(),
+  diagnostic: z.string().max(2000), titles: z.array(z.string().max(250)).max(8),
+  unverified: z.number().int().nonnegative().optional(), unverifiedTitles: z.array(z.string().max(250)).max(8).optional(), remainingRuns: z.number().int().nonnegative().optional(), retryableConnection: z.literal(true).optional(), retryAt: z.number().nonnegative().optional(), expectedDuration: z.string().max(250).optional(),
 });
 
 /** What a Check node recorded, read back out of `workflow_node_attempts.output_json`. */

@@ -71,6 +71,8 @@ export interface TopbarProps {
    * section lists them. Optional so a caller without the feature draws no segment.
    */
   toRead?: number;
+  /** Content-free Reply delivery failures waiting in the inbox under Focused Inbox. */
+  replyFailures?: number;
   onOpenInbox: () => void;
   /**
    * The attention inbox cannot be shown yet: the dashboard's read of the operator's dismissals
@@ -88,6 +90,8 @@ export interface TopbarProps {
     figures: InboxMarkFigures;
     /** The dismissals cannot be read, so the inbox is held: the ring draws a dashed track. */
     held: boolean;
+    /** Undismissed Reply delivery failure notices under Focused Inbox. */
+    replyFailures?: number;
   };
   /**
    * The `need you` segment's tooltip under the preview, which says what it counts and why a
@@ -246,6 +250,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
         inbox={props.inboxMark ? 0 : props.inbox}
         snoozed={props.inboxMark ? 0 : props.snoozed ?? 0}
         toRead={props.inboxMark ? 0 : props.toRead ?? 0}
+        replyFailures={props.inboxMark ? 0 : props.replyFailures ?? 0}
         inboxUnavailable={props.inboxMark ? false : props.inboxUnavailable ?? false}
         {...(props.needYouTip !== undefined ? { needYouTip: props.needYouTip } : {})}
         onOpenInbox={props.onOpenInbox}
@@ -411,6 +416,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
           <InboxMark
             figures={props.inboxMark.figures}
             held={props.inboxMark.held}
+            replyFailures={props.inboxMark.replyFailures ?? 0}
             chord={formatChord(bindings.inbox)}
             onOpen={props.onOpenInbox}
           />
@@ -496,6 +502,7 @@ function FleetPulse({
   inbox,
   snoozed,
   toRead,
+  replyFailures,
   inboxUnavailable,
   needYouTip,
   onOpenInbox,
@@ -532,6 +539,8 @@ function FleetPulse({
   snoozed: number;
   /** See `TopbarProps.toRead`. */
   toRead: number;
+  /** See `TopbarProps.replyFailures`. */
+  replyFailures: number;
   /** See `TopbarProps.inboxUnavailable`. */
   inboxUnavailable: boolean;
   /** See `TopbarProps.needYouTip`. */
@@ -569,7 +578,8 @@ function FleetPulse({
           n={attention}
           label="need you"
           tone="attention"
-          tip={needYouTip ?? `${attention} session${attention === 1 ? " is" : "s are"} waiting on you`}
+          onClick={onOpenInbox}
+          tip={needYouTip ?? `${attention} session${attention === 1 ? " is" : "s are"} waiting on you. Open the inbox`}
         />
       )}
       {working > 0 && (
@@ -613,6 +623,15 @@ function FleetPulse({
           tone="neutral"
           onClick={onOpenInbox}
           tip={`${toRead} agent report${toRead === 1 ? "" : "s"} waiting to be read. Open the inbox`}
+        />
+      )}
+      {replyFailures > 0 && (
+        <PulseStat
+          n={replyFailures}
+          label={replyFailures === 1 ? "reply failed" : "replies failed"}
+          tone="failed"
+          onClick={onOpenInbox}
+          tip={`${replyFailures} reply delivery failure${replyFailures === 1 ? "" : "s"}. Open the inbox to review or dismiss`}
         />
       )}
       {didNotStart > 0 && (

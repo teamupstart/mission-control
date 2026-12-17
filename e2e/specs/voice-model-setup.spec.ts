@@ -99,16 +99,16 @@ test("switching the backend updates the verified model in Voice Setup", async ({
   await row.getByRole("button", { name: "Download" }).click();
   await expectRowStatus(page, MODEL_ROW, "Ready");
   await expect(row).toContainText(`voice/models/fluidaudio/${models.manifest.revision}`);
-  await expect(page.getByRole("button", { name: "Voice: listening. Mute", exact: true })).toBeVisible();
+  await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
 
   await put(daemon, "/api/voice/config", { backend: "sherpa-onnx" });
   expect(await sendHello(daemon, { backend: "fluidaudio" })).toBe(409);
   await expectRowStatus(page, MODEL_ROW, "Missing");
-  await expect(page.getByRole("button", { name: "Voice: not listening. Open Setup", exact: true })).toBeVisible();
+  await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: not listening. Open Setup");
   await row.getByRole("button", { name: "Download" }).click();
   await expectRowStatus(page, MODEL_ROW, "Ready");
   await expect(row).toContainText(`voice/models/sherpa-onnx/${models.manifest.revision} · checksum verified`);
-  await expect(page.getByRole("button", { name: "Voice: not listening. Open Setup", exact: true })).toBeVisible();
+  await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: not listening. Open Setup");
   await capture(page, "sherpa-model-verified");
 
   await put(daemon, "/api/voice/config", { backend: "fluidaudio" });

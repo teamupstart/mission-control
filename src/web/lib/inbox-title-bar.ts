@@ -56,13 +56,14 @@ export const INBOX_HELD_PHRASE = "held until your dismissals and snoozes can be 
  * reports and the snoozed asks. The total is always spelled `N to answer`, at zero too, so a
  * reader of the name can compare it with the Inbox's To answer tab.
  */
-export function inboxMarkName(figures: InboxMarkFigures, held: boolean): string {
+export function inboxMarkName(figures: InboxMarkFigures, held: boolean, replyFailures = 0): string {
   const parts = ["Inbox"];
   if (held) parts.push(INBOX_HELD_PHRASE);
   parts.push(`${figures.asks} to answer`);
   if (figures.asks > 0) parts.push(`${figures.blocking} blocking`, `${figures.stillWorking} still working`);
   if (figures.unreadReports > 0) parts.push(plural(figures.unreadReports, "unread report"));
   if (figures.snoozed > 0) parts.push(`${figures.snoozed} snoozed`);
+  if (replyFailures > 0) parts.push(plural(replyFailures, "reply delivery failure"));
   return parts.join(", ");
 }
 
@@ -70,7 +71,7 @@ export function inboxMarkName(figures: InboxMarkFigures, held: boolean): string 
  * The mark's tooltip: the key that opens it, then the ring decoded in words, so the colours are
  * never the only signal. `chord` is the formatted `inbox` binding; empty when it is unbound.
  */
-export function inboxMarkTooltip(figures: InboxMarkFigures, held: boolean, chord: string): string {
+export function inboxMarkTooltip(figures: InboxMarkFigures, held: boolean, chord: string, replyFailures = 0): string {
   const head = chord ? `Inbox (${chord})` : "Inbox";
   const parts: string[] = [];
   if (held) {
@@ -81,6 +82,7 @@ export function inboxMarkTooltip(figures: InboxMarkFigures, held: boolean, chord
     : "nothing to answer");
   if (figures.unreadReports > 0) parts.push(plural(figures.unreadReports, "unread report"));
   if (figures.snoozed > 0) parts.push(`${figures.snoozed} snoozed`);
+  if (replyFailures > 0) parts.push(plural(replyFailures, "reply delivery failure"));
   return `${head} - ${parts.join(" · ")}`;
 }
 
@@ -239,9 +241,9 @@ const CATEGORY_GAP_PHRASE: Record<Exclude<InboxCategory, "reports" | "replies">,
 export const NEED_YOU_HELD_SENTENCE = "Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet";
 
 /**
- * The `need you` bubble's tooltip: what it counts, that the Board is filtered when it is, and
- * then why any of those sessions adds nothing to the Inbox badge. While the Inbox is held the
- * hold is the one cause named.
+ * The `need you` bubble's tooltip: what it counts, that the Board is filtered when it is,
+ * why any of those sessions adds nothing to the Inbox badge, and that clicking it opens the
+ * Inbox. While the Inbox is held the hold is the one cause named.
  */
 export function needYouTooltip({
   needYou,
@@ -268,5 +270,6 @@ export function needYouTooltip({
     if (gaps.snoozed > 0) sentences.push(`${gaps.snoozed} ${gaps.snoozed === 1 ? "has" : "have"} only a snoozed item`);
     if (gaps.dismissed > 0) sentences.push(`${gaps.dismissed} ${gaps.dismissed === 1 ? "has" : "have"} only a dismissed item`);
   }
+  sentences.push("Open the inbox");
   return sentences.join(". ");
 }

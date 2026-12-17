@@ -1,3 +1,4 @@
+import { redactUnverifiedForSession, redactUnverifiedResponse } from "./session-redaction.ts";
 import type { Context, Hono } from "hono";
 import type { z } from "zod";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
@@ -96,11 +97,19 @@ export function registerWorkflowMcpRoutes(
     const cursor = parsed.data.cursor ? decodeWorkflowRunCursor(parsed.data.cursor) : null;
     if (parsed.data.cursor && !cursor) return c.json({ error: "cursor is invalid" }, 400);
     const caller = current.caller!;
-    return c.json(manager.runPage({ ...parsed.data, limit: parsed.data.limit ?? 50, cursor,
-      // The owner predicate is applied in SQL before LIMIT/cursor selection, not after it.
-      owner: registry.sessionControlEnabled(caller, "read") ? undefined
-        : { sessionId: caller, noteKey: noteKeyFor(registry.getSession(caller)!) },
-    }));
+    const owner = registry.sessionControlEnabled(caller, "read") ? undefined
+      : { sessionId: caller, noteKey: noteKeyFor(registry.getSession(caller)!) };
+    // Apply ownership in SQL before LIMIT/cursor selection. Recheck the
+    // signed caller and current access after the worker releases its snapshot.
+    const page = await manager.runPage({ ...parsed.data, limit: parsed.data.limit ?? 50, cursor, owner });
+    const stillCurrent = callerFor(c, registry);
+    if (stillCurrent.response) return stillCurrent.response;
+    if (!registry.sessionControlEnabled(caller, "read")
+      && (!owner || owner.noteKey !== noteKeyFor(registry.getSession(caller)!)
+        || page.items.some(item => !ownsBinding(registry, caller, manager.store.getBinding(item.bindingId))))) {
+      return denied(c);
+    }
+    return c.json(redactUnverifiedForSession(page));
   });
 
   app.post("/mcp/workflows/read", async (c) => {
@@ -123,7 +132,7 @@ export function registerWorkflowMcpRoutes(
     const mayAct = ownsBinding(registry, caller,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""))
       || registry.sessionControlEnabled(caller);
-    return withRecoveryChoices(response, mayAct);
+    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct);
   });
 
   app.post("/mcp/workflows/read-command-output", async (c) => {
@@ -141,7 +150,7 @@ export function registerWorkflowMcpRoutes(
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""),
     );
     if (!allowed()) return denied(c);
-    const query = new URLSearchParams();
+    const query = new URLSearchParams({ audience: "session" });
     if (parsed.data.cursor) query.set("cursor", parsed.data.cursor);
     if (parsed.data.limit) query.set("limit", String(parsed.data.limit));
     const response = await app.request(

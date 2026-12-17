@@ -7,7 +7,8 @@ import { disabledFeatureResponse } from "./feature-flags/index.ts";
 import { loopbackOriginOnly } from "./loopback.ts";
 import type { FollowUpTaskPort } from "./follow-ups.ts";
 import { parseBody } from "./http-body.ts";
-import { bodyRefusal, operatorRefusal } from "./report-routes.ts";
+import { operatorRefusal } from "./operator-policy.ts";
+import { bodyRefusal } from "./report-routes.ts";
 import type { SubmitOperatorTurn } from "./reports.ts";
 import { ReplyRefusal, type ReplyManager } from "./voice-replies.ts";
 
@@ -80,6 +81,16 @@ export function registerVoiceReplyRoutes(
   app.post("/api/voice/replies/:id/read", gate, write, c => {
     const reply = replies!.markRead(c.req.param("id"));
     return reply ? c.json({ reply }) : c.json({ error: "This reply is not in the inbox." }, 404);
+  });
+
+  app.delete("/api/voice/replies/failures/:id", gate, write, c => {
+    try {
+      const removed = replies!.dismissFailure(c.req.param("id"));
+      return removed ? c.json({ ok: true }) : c.json({ error: "That delivery failure notice is already gone." }, 404);
+    } catch (error) {
+      console.warn("[voice-replies] dismiss failure route failed:", error instanceof Error ? error.message : String(error));
+      return c.json({ error: "Could not save that dismissal. Try again." }, 503);
+    }
   });
 
   // Send reply. Delivered as the operator's own request, so it is echoed and captured exactly as a

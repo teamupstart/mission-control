@@ -18,6 +18,7 @@ import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
+import { reconcileCrashedCopilotSessions, reconcileReplacedCopilotSessions } from "./copilot/recovery.ts";
 import { CopilotMemory } from "./copilot/memory.ts";
 import { readCopilotMemorySettings } from "./copilot/settings.ts";
 import { copilotDailyWakeAt } from "@shared/copilot.ts";
@@ -44,6 +45,7 @@ import { getRequestListener, serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { Server } from "node:http";
 import { closeHttpServer, HTTP_CLOSE_GRACE_MS } from "./http-shutdown.ts";
+import { abortAllRepoClones } from "./repo-clone/jobs.ts";
 import type { Context } from "hono";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -58,7 +60,7 @@ import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { confirmPreviousDaemonRuntimeClosures } from "./managed-episodes.ts";
+import { confirmPreviousDaemonRuntimeClosures, retireEndedSystemResidentEpisodes, runtimeDeparted } from "./managed-episodes.ts";
 import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
@@ -392,7 +394,7 @@ const stopVoiceNames = wireVoiceNameEvents(voiceNames, (roster) => registry.emit
 // The voice state reaches open windows and the shell the same way, behind its flag.
 const stopVoiceState = wireVoiceStateEvents((state) => registry.emitVoiceState(state));
 const stopUiSkin = onUiSkinChanged(() => registry.emitUiSkinChanged());
-const stopVoiceIndicators = onVoiceIndicatorsChanged((indicators) => registry.emitVoiceIndicators(indicators));
+const stopVoiceIndicators = onVoiceIndicatorsChanged((indicators, writeId) => registry.emitVoiceIndicators(indicators, writeId));
 // The shapers folder is read at start, and again at every shaping run: never watched.
 if (featureEnabled("task-shaping")) void announceShaperFolder();
 // Full recovery points are separate from logical Settings snapshots. They capture the whole
@@ -474,6 +476,7 @@ const replies = new ReplyManager(registry, {
   speech: () => voiceStateStore.speech,
   speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
   speechParts: () => voiceStateStore.speechParts(),
+  callHolds: () => voiceStateStore.callHolds,
 });
 // Voice intake connects its coordinator when the routes are built below.
 const conversation = () => voiceStateStore.conversation;
@@ -762,10 +765,13 @@ const workflows = new WorkflowManager(registry, personas.store, {
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflows.supportsImageEvidence(task.workflowId))
 );
+tasks.registerWorkflowPullRequestDraftEligibility((task) =>
+  Boolean(task.workflowId && workflows.preparesPullRequest(task.workflowId))
+);
 tasks.registerWorkflowNames((workflowId) => workflows.workflowName(workflowId));
 // A task's dispatch Persona: creation, editing and launch all read the Library through this.
 tasks.registerPersonaLookup((id) => personas.store.getPersona(id));
-// Reports own durable Inbox notices, including a resident's change of native MCP sources.
+// Reports own durable Inbox notices, including a resident's harness switch.
 // The first snapshot after a restart carries the reports still waiting to be read.
 const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 // Resident profiles and the one resident launch path. It creates its tasks through
@@ -780,8 +786,6 @@ const residents = new ResidentManager({
   persona: (id) => personas.store.getPersona(id),
   launchResponseWaitMs: residentLaunchWaitMs(),
   hasLiveDriver: (id) => sdkSessions.handleFor(id) !== null,
-  refreshResidentWorkspace: (id) => sdkSessions.handleFor(id)?.refreshResidentWorkspace?.(),
-  residentWorkspaceApplied: (id) => sdkSessions.handleFor(id)?.residentWorkspaceApplied === true,
   // The real harness configuration, read only - never written.
   mcpCatalog: new ResidentMcpCatalogCache(readGlobalMcp),
 });
@@ -798,6 +802,7 @@ const residentRecovery = new ResidentRecovery({
   afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
   complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
+  replaceSystemResident: (profileId, runId) => copilot.restartSystemResident(profileId, "restart", { runId, sessionDeparted: true }),
 });
 const residentLoop = new ResidentLoop({
   registry,
@@ -817,7 +822,15 @@ const copilot = new CopilotSupervisor({
   registry,
   residents,
   loop: residentLoop,
-  completeTask: (taskId, outcome) => tasks.complete(taskId, outcome),
+  hasOutstandingTurn: id => sdkSessions.hasOutstandingTurn(id),
+  requestStop: id => !sdkSessions.reopening(id) && sdkSessions.requestStop(id),
+  runtimeStopped: async sessionId => {
+    const owned = () => sdkSessions.handleFor(sessionId) || sdkSessions.reopening(sessionId);
+    return !owned() && await runtimeDeparted({ sessionId, source: { runtime: "sdk" } }) && !owned();
+  },
+  completeTask: (taskId, outcome, closure) => closure
+    ? tasks.completeReplacedResident(taskId, outcome, closure.sessionId, closure, closure.onClosureCommitted)
+    : tasks.complete(taskId, outcome),
   enabled: () => featureEnabled(COPILOT_FLAG_ID),
   onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),
   // Asked before every launch, so a machine with neither Claude Code nor (with its preview on) the
@@ -974,6 +987,11 @@ sessionTransfers.start(true);
 // identity while resuming; that rotation must resolve against the exact handoff commission
 // before generic work-episode ownership decides whether the task was abandoned.
 restorePipelineProjection(registry);
+// Older builds recorded Copilot's outcome without closing its session. Recover the
+// missing closure before SDK restore can launch the obsolete driver.
+reconcileReplacedCopilotSessions(registry);
+await reconcileCrashedCopilotSessions(registry, sdkSessions);
+retireEndedSystemResidentEpisodes();
 // Capture the bounded, inert view of every readable live SDK row BEFORE HTTP can answer.
 // Driver restoration itself starts only after the listener wins the port below. The split
 // removes serial provider handshakes from first paint without weakening the load-bearing
@@ -1633,6 +1651,9 @@ async function shutdown(): Promise<void> {
   // Kill before awaiting workflow workers, or a 120s Persona timeout becomes a 120s
   // daemon shutdown.
   killLiveLlmRuns();
+  // A running clone's `gh` and `git` are detached from us: stop them and remove the hidden folder
+  // they were writing before the process goes.
+  const stoppingRepoClones = abortAllRepoClones();
   // The same reason, for dependency claims: a claim may run for hours inside a dispatch nobody
   // awaits, so it is killed here, long before `worktrees.stop()`, and no lease is granted
   // after this point. Startup marks its slot interrupted.
@@ -1660,6 +1681,7 @@ async function shutdown(): Promise<void> {
   // `workflows.stop()` cancels any live check process group and then waits for its attempt to
   // release its provider-authoritative worktree before native maintenance stops.
   await stoppingWorkflows;
+  await stoppingRepoClones;
   ensembles.stop();
   away.stop();
   achievements.stop();

@@ -291,3 +291,82 @@ test("PR draft preflight needs_changes delivers findings, recovers automatically
   await expect(escalatedBanner).toContainText("Add the required Migration Note section");
   await shoot(dashboard, "03-preflight-escalated");
 });
+
+test("unstaged PR draft capture repairs automatically without operator action and renders segment provenance", async ({
+  dashboard,
+  daemon,
+}) => {
+  test.setTimeout(180_000);
+
+  await api(daemon, "/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
+  await enablePullRequestWritingPreview(dashboard, daemon);
+  const versionId = await publishPrWorkflow(daemon, "E2E PR draft capture repair");
+
+  const sessionId = await dispatchSession(
+    dashboard,
+    daemon,
+    "Implement the change and complete review.",
+    "e2e/pr-capture-repair",
+  );
+  const binding = await api<{ id: string }>(daemon, "/api/workflow-bindings", {
+    workflowVersionId: versionId,
+    sessionId,
+    deliveryMode: "live",
+  });
+
+  // Submit without staging a PR draft first: capture refuses with pull_request_draft_missing,
+  // parks in blocked / pull_request_draft_capture, and automatically delivers the repair packet.
+  const submitRes = await fetch(`${daemon.baseURL}/api/workflow-bindings/${binding.id}/submit`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ requestId: "e2e-pr-capture-repair-1" }),
+  });
+  const submitBody = (await submitRes.json()) as { run?: { id?: string }; error?: string };
+  expect(submitRes.status).toBe(202);
+  expect(submitBody.run?.id).toBeTruthy();
+
+  const runId = submitBody.run!.id!;
+  await expect
+    .poll(async () => {
+      const detail = await api<RunDetailProbe>(daemon, `/api/workflow-runs/${runId}`);
+      const delivered = detail.deliveries.some(
+        (d) => d.kind === "pull_request_draft_capture_repair" && d.state === "delivered",
+      );
+      return `${detail.run.status}:${detail.run.currentPhase}:${delivered}`;
+    }, { message: "unstaged draft should park in pull_request_draft_capture with delivered repair packet", timeout: 45_000 })
+    .toBe("blocked:pull_request_draft_capture:true");
+
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+  const header = dashboard.locator("header.wf-run-head");
+  await expect(header).toContainText(
+    "Automatic pull request draft repair 1 of 3 asks the session to stage the required pull request draft",
+    { timeout: 20_000 },
+  );
+  await expect(header).not.toContainText("capture_error");
+
+  const deliveriesTab = dashboard.getByRole("tab", { name: /^Deliveries/ });
+  await expect(deliveriesTab).toBeVisible({ timeout: 20_000 });
+  await deliveriesTab.click();
+  const deliveriesPanel = dashboard.getByRole("tabpanel", { name: /^Deliveries/ });
+  await expect(deliveriesPanel).toContainText("PR draft capture repair");
+
+  // Session stages the required PR draft without any operator dashboard action.
+  await stageDraftAndWaitIdle(daemon, sessionId, "E2E_PREFLIGHT_FIXED");
+
+  await expect
+    .poll(async () => {
+      const detail = await api<RunDetailProbe>(daemon, `/api/workflow-runs/${runId}`);
+      const latest = detail.submissions[detail.submissions.length - 1];
+      return `${detail.run.status}:${latest?.round}:${latest?.segment}:${latest?.refinementReason}`;
+    }, { message: "staging draft should auto-resume same round and reach waiting_for_action", timeout: 90_000 })
+    .toBe("waiting_for_action:1:1:pull_request_draft_capture");
+
+  // Reload and verify the repaired segment provenance in the Runs UI DOM.
+  await dashboard.reload();
+  const contextLine = dashboard.locator(".wf-run-context");
+  await expect(contextLine).toContainText("no repair round spent", { timeout: 20_000 });
+  await contextLine.getByRole("button", { name: "Why? Explain this round" }).click();
+  await expect(contextLine).toContainText(
+    "Evidence 2 of round 1, captured after staging the pull request draft. This refinement does not spend a Persona repair round.",
+  );
+});

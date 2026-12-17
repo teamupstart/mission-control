@@ -1,7 +1,7 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { isFeatureFlagReleased, resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
 //
@@ -26,6 +26,7 @@ import { ACTIONS } from "./keyboard-settings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
+import { VOICE_SURFACE_PLACEMENT_FLAG, voicePlacementControlId } from "./voice.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -62,6 +63,17 @@ export interface SettingsControl {
   backup: SettingsBackupCoverage;
   /** A preview flag the control is drawn under (a gated shortcut's row): off, search leaves it out. */
   featureFlag?: FeatureFlagId;
+  /** False while an unreleased flag's control is hidden from operators. */
+  released?: boolean;
+  /** Multiple flags that must all resolve on for this control to appear in search. */
+  requiredFlags?: readonly FeatureFlagId[];
+  /**
+   * The control is declared (its setting, its searchable metadata, its backup coverage) before the
+   * page draws its row. Search leaves it out, flag or not: a hit that jumps to nothing is worse
+   * than none. The phase that draws the row deletes this field and its entry in
+   * `ANCHORS_NOT_DRAWN_YET` (`test/settings-search.test.ts`).
+   */
+  withheld?: true;
 }
 
 export const SETUP_TOURS_ANCHOR = "setup/tours";
@@ -130,6 +142,23 @@ export const INBOX_CATEGORY_COPY: Record<InboxCategory, {
   },
 };
 
+/**
+ * Feature flags that must all be enabled for an Inbox category control to be available.
+ * Single source of truth shared by Settings search, session settings owners, and Settings > Inbox.
+ */
+export function inboxCategoryRequiredFlags(category: InboxCategory): readonly FeatureFlagId[] {
+  const categoryFlag = INBOX_CATEGORY_COPY[category].featureFlag;
+  return categoryFlag ? [INBOX_TITLE_BAR_FLAG_ID, categoryFlag] : [INBOX_TITLE_BAR_FLAG_ID];
+}
+
+/** Whether an Inbox category control is available under the supplied feature-flag predicate. */
+export function inboxCategoryAvailable(
+  category: InboxCategory,
+  isEnabled: (flag: FeatureFlagId) => boolean,
+): boolean {
+  return inboxCategoryRequiredFlags(category).every(isEnabled);
+}
+
 const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((category) => ({
   id: `inbox-${category}`,
   label: `Inbox: ${INBOX_CATEGORY_COPY[category].label}`,
@@ -137,10 +166,22 @@ const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((categor
   category: "inbox",
   anchor: `inbox/${category}`,
   keywords: ["inbox", "category", ...INBOX_CATEGORY_COPY[category].keywords],
-  ...(INBOX_CATEGORY_COPY[category].featureFlag ? { featureFlag: INBOX_CATEGORY_COPY[category].featureFlag } : {}),
+  requiredFlags: [...inboxCategoryRequiredFlags(category)],
   kind: "toggle",
   backup: backupDomains("ui"),
 }));
+
+const INBOX_WRITTEN_DETAIL_CONTROL: SettingsControl = {
+  id: "inbox-written-detail",
+  label: "Inbox written detail",
+  description: "Choose Concise or Detailed for Inbox previews and future agents' Report writing guidance. Previews update immediately; running sessions keep their Report guidance.",
+  category: "inbox",
+  anchor: "inbox/written-detail",
+  keywords: ["inbox", "written detail", "concise", "detailed", "preview", "reports", "replies", "length", "verbose", "short"],
+  featureFlag: FOCUSED_INBOX_FLAG_ID,
+  kind: "jump",
+  backup: backupDomains("ui"),
+};
 
 /**
  * The per-harness cards, derived from the harness union rather than hand-listed, so a new
@@ -167,6 +208,7 @@ const FEATURE_FLAG_CONTROLS: SettingsControl[] = (FEATURE_FLAGS as readonly Feat
   id: `feature-flag-${flag.id}`, label: flag.label, description: flag.description,
   category: "feature-flags", anchor: `feature-flags/${flag.id}`,
   keywords: [flag.id, ...flag.keywords], kind: "toggle", backup: backupDomains("feature-flags"),
+  ...(isFeatureFlagReleased(flag) ? {} : { released: false }),
 }));
 
 /**
@@ -754,6 +796,39 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("ui"),
   },
   {
+    id: voicePlacementControlId("countdown"),
+    label: "Send countdown & receipts placement",
+    description: "Choose where active voice send timers and Sent, Queued, or Cancelled receipts appear.",
+    category: "voice",
+    anchor: "voice/confirmation",
+    keywords: ["voice", "placement", "countdown", "timer", "receipt", "sent", "queued", "cancelled", "pill", "corner", "tray"],
+    kind: "jump",
+    featureFlag: VOICE_SURFACE_PLACEMENT_FLAG,
+    backup: backupDomains("ui"),
+  },
+  {
+    id: voicePlacementControlId("notices"),
+    label: "Errors & small notices placement",
+    description: "Choose where voice error alerts, mute failures, stopped-agent notices, and small status notices appear.",
+    category: "voice",
+    anchor: "voice/confirmation",
+    keywords: ["voice", "placement", "errors", "notices", "not sent", "failed", "relaunch", "mute", "toast", "corner", "tray"],
+    kind: "jump",
+    featureFlag: VOICE_SURFACE_PLACEMENT_FLAG,
+    backup: backupDomains("ui"),
+  },
+  {
+    id: voicePlacementControlId("picker"),
+    label: "Recipient picker & larger cards placement",
+    description: "Choose where ambiguous recipient prompts, question pickers, and held message cards appear.",
+    category: "voice",
+    anchor: "voice/confirmation",
+    keywords: ["voice", "placement", "picker", "recipient", "who is this for", "held", "focus", "question", "corner", "tray"],
+    kind: "jump",
+    featureFlag: VOICE_SURFACE_PLACEMENT_FLAG,
+    backup: backupDomains("ui"),
+  },
+  {
     id: "voice-indicators",
     label: "In the window",
     description: "Select voice indicators and preview their modes.",
@@ -978,6 +1053,20 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("repo-index"),
   },
   {
+    id: "repository-clone-folder",
+    label: "Clone folder",
+    description: "Choose the folder repositories cloned from GitHub land in.",
+    category: "setup",
+    anchor: "setup/repositories-clone-folder",
+    keywords: ["clone", "folder", "github", "repository", "directory"],
+    kind: "jump",
+    featureFlag: REPOSITORY_CLONE_FLAG_ID,
+    // Phase 3 (the first-run card) draws this row in Setup > Repositories and removes this line.
+    withheld: true,
+    // A folder on this machine: a snapshot from another one must not point clones at it.
+    backup: backupNotApplicable("machine-local"),
+  },
+  {
     id: "repository-index-rescan",
     label: "Rescan repositories now",
     description: "Drop the repository discovery cache and walk the indexed directories now.",
@@ -1100,6 +1189,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     // restored onto another installation would name agents that never ran there.
     backup: backupNotApplicable("operational-action"),
   },
+  INBOX_WRITTEN_DETAIL_CONTROL,
   ...INBOX_CATEGORY_CONTROLS,
   // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
   // toggles: the off switch shows a note during the preview, and the chime row sits beside its
@@ -1742,9 +1832,21 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
  * category gate, live, never frozen at module load.
  */
 export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsControl[] {
-  return ALL_SETTINGS_CONTROLS.filter((control) =>
-    settingsCategoryAvailable(control.category, flags)
-    && (!control.featureFlag || resolveFeatureFlag(control.featureFlag, flags)));
+  const titleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, flags);
+  return ALL_SETTINGS_CONTROLS
+    .filter((control) =>
+      control.released !== false
+      && !control.withheld
+      && settingsCategoryAvailable(control.category, flags)
+      && (!control.featureFlag || resolveFeatureFlag(control.featureFlag, flags))
+      && (!control.requiredFlags || control.requiredFlags.every((flag) => resolveFeatureFlag(flag, flags))))
+    .map((control) =>
+      control.id === "reports-muted" && titleBar
+        ? {
+            ...control,
+            description: "Agents whose reports raise no notification or spoken announcement. Their reports stay listed in the inbox; unmute one to notify again.",
+          }
+        : control);
 }
 
 /**
@@ -1756,5 +1858,5 @@ export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsCo
  * Whether a control can be bound is a fact about the control, so no flag changes it.
  */
 export const BINDABLE_CONTROL_IDS: readonly string[] = ALL_SETTINGS_CONTROLS.filter(
-  (c) => settingsCategoryInBuild(c.category) && c.kind === "toggle" && !c.risky,
+  (c) => c.released !== false && settingsCategoryInBuild(c.category) && c.kind === "toggle" && !c.risky,
 ).map((c) => c.id);

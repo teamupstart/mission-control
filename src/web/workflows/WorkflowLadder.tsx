@@ -34,6 +34,7 @@ import {
   carriedStatus,
   checkOutcomeOf,
   checkStatus,
+  hasUnverifiedWarning,
   checkStatusView,
   deliveryStateView,
   disabledStatusFor,
@@ -318,7 +319,7 @@ export function WorkflowLadder({
                       actionState?.wait ?? null,
                     )
                   : member.kind === "check"
-                    ? checkStatus(nodeId ? statuses[nodeId] : undefined, outcome?.status ?? null)
+                    ? checkStatus(nodeId ? statuses[nodeId] : undefined, outcome?.status ?? null, hasUnverifiedWarning(outcome))
                     : reviewerStatus(nodeId ? statuses[nodeId] : undefined));
             const name = node
               ? nodeLabel(graph, node, personaNames, actionNames)

@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, VOICE_SURFACE_PLACEMENT_RELEASED } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
@@ -99,6 +99,12 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
 /**
+ * The one owner of the Focused Inbox preview's id. Gates Inbox volume controls, the Inbox
+ * settings link, written detail previews for individual Replies and Reports, and matching Report
+ * style guidance for newly started MCP children. See `docs/attention-and-alerts.md`.
+ */
+export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
+/**
  * Preview flag for direct multiline free-form answers on every request_input and plan decision,
  * plus the stacked free-text-only request_input composer.
  */
@@ -153,6 +159,14 @@ export const COPILOT_FLAG_ID = "copilot" as const;
  * `docs/configuration.md#trusted-folders`.
  */
 export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
+
+/**
+ * The one owner of the repository clone preview's id. While it is on, the daemon's clone routes
+ * (`/api/repos/clone*`, `/api/repos/clones*`) can clone a GitHub repository by `owner/name`
+ * through the operator's `gh` into the clone folder, index it and, when the operator chose it,
+ * trust it. Off, every one of them answers 404. See `docs/configuration.md#clone-repositories-from-github-preview`.
+ */
+export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 
 export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
 
@@ -212,6 +226,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: FOCUSED_INBOX_FLAG_ID,
+    label: "Focused Inbox",
+    description: "Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Focused Inbox because it changes Report writing guidance for future sessions.",
+    keywords: ["inbox", "focused", "written detail", "concise", "detailed", "preview", "reports", "replies", "quiet", "noise"],
   },
   {
     id: INBOX_DIRECT_ANSWERS_FLAG_ID,
@@ -534,6 +556,16 @@ export const FEATURE_FLAGS = [
     keywords: ["voice", "conversation", "push-to-talk", "spoken", "talk to", "let's talk", "microphone"],
   },
   {
+    id: VOICE_SURFACE_PLACEMENT_FLAG,
+    label: "Independent voice surface placement",
+    description: "Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.",
+    stage: "preview",
+    optIn: true,
+    released: VOICE_SURFACE_PLACEMENT_RELEASED,
+    sessionSetting: "Only the operator can enable the independent voice surface placement preview.",
+    keywords: ["voice", "placement", "countdown", "picker", "errors", "toast", "pill", "corner"],
+  },
+  {
     id: VOICE_INBOX_REPLIES_FLAG,
     label: "Voice replies in the inbox",
     description:
@@ -611,6 +643,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can turn on trusted folders, which grant repository trust.",
     keywords: ["trust", "folder", "code", "workspace", "allowlist"],
+  },
+  {
+    id: REPOSITORY_CLONE_FLAG_ID,
+    label: "Clone repositories from GitHub",
+    description: "Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on cloning, which writes into folders that may be trusted.",
+    keywords: ["clone", "github", "repository", "first run"],
   },
   {
     id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,

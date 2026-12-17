@@ -44,7 +44,8 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
-import { registerTrustedFolderRoutes } from "./trust/folder-routes.ts";
+import { grantCloneTrust, registerTrustedFolderRoutes, type TrustedFolderRouteDeps } from "./trust/folder-routes.ts";
+import { registerRepoCloneRoutes } from "./repo-clone/routes.ts";
 import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { COPILOT_TOOL_NOT_ALLOWED, copilotToolGate } from "./copilot/tool-gate.ts";
@@ -58,7 +59,7 @@ import { registerVoiceRoutes, registerVoiceUtteranceRoutes } from "./voice/route
 import { registerSpeakerRoutes } from "./voice/speaker-routes.ts";
 import { registerCallHoldRoutes } from "./voice/held-routes.ts";
 import type { VoiceDecider } from "./voice/decide.ts";
-import { VOICE_FLAG } from "@shared/voice.ts";
+import { VOICE_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "@shared/voice.ts";
 import { inboxDigest, inboxPin } from "@shared/voice-form-inbox.ts";
 import { dispatchForm, dispatchSubmissionDigest, preparedDispatchOperation, VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "@shared/voice-form-targets.ts";
 import { taskShapingForReads } from "./shaping/reads.ts";
@@ -100,8 +101,10 @@ import { isStackPromptKind } from "@shared/stacking.ts";
 import { StackAwaitReplacementSchema, type ForemanConfig } from "@shared/protocol.ts";
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
-  registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
+  isOperatorDashboardRequest, registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
 } from "./session-control.ts";
+import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
+import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
 import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
 import type { ReplyManager } from "./voice-replies.ts";
@@ -166,7 +169,7 @@ import { dismissAttentionItems, listAttentionDismissals } from "./attention-dism
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
-import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -672,7 +675,7 @@ import {
 } from "./foreman/pipeline-triage.ts";
 import { ingestConductorEvents, MAX_INGEST_BYTES } from "./pipelines/ingest.ts";
 import { shellCommand } from "./terminal/shell.ts";
-import { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView } from "./ui-config.ts";
+import { answerNamePrompt, getUiConfig, setUiConfig, uiConfigView, voiceIndicatorVersion, voiceSurfacePlacementActive } from "./ui-config.ts";
 import { environmentCheckViews } from "./environment/index.ts";
 import type { EnvironmentChecksView } from "@shared/environment-checks.ts";
 import {
@@ -3235,7 +3238,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Read-only advisory telemetry over events the engine already appended, on a literal
   // path registered before `/api/workflows/:id` so the id route cannot swallow it.
-  app.get("/api/workflows/test-evidence-audit", (c) => {
+  app.get("/api/workflows/test-evidence-audit", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const raw = c.req.query("limit");
@@ -3245,7 +3248,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         error: `limit must be an integer from 1 through ${TEST_EVIDENCE_AUDIT_SCAN_LIMIT}`,
       }, 400);
     }
-    return c.json(manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
+    return c.json(await manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
   });
   app.put("/api/workflows/config", async (c) => {
     const parsed = await parseBody(c, WorkflowConfigWriteSchema);
@@ -3690,7 +3693,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.reattach(c.req.param("id"), parsed.data.sessionId);
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });
-  app.get("/api/workflow-runs", (c) => {
+  // Findings CodeRabbit could not verify are the operator's alone. Only a request that is demonstrably the
+  // dashboard (same-origin, no machine token or agent credential) sees the whole record of a run; anything
+  // else - an agent with its token, or a bare local client that sends neither - gets the session's view
+  // of every run route. The MCP workflow routes apply the same redaction to what they proxy.
+  const agentRunView: MiddlewareHandler = async (c, next) => {
+    await next();
+    if (!isOperatorDashboardRequest(c)) c.res = await redactUnverifiedResponse(c.res);
+  };
+  app.use("/api/workflow-runs", agentRunView);
+  app.use("/api/workflow-runs/*", agentRunView);
+  app.get("/api/workflow-runs", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const rawLimit = c.req.query("limit");
@@ -3713,7 +3726,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if ((workflowId?.length ?? 0) > 200 || (session?.length ?? 0) > 200) {
       return c.json({ error: "filter is too long" }, 400);
     }
-    return c.json(manager.runPage({
+    return c.json(await manager.runPage({
       limit,
       cursor,
       status: rawStatus as (typeof WORKFLOW_RUN_STATUSES)[number] | undefined,
@@ -3806,7 +3819,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       });
       if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
       try {
-        const page = manager.readCommandOutput(parsed.data);
+        // The MCP tool reads through this route on a session's behalf and marks it; the dashboard does not.
+        const page = manager.readCommandOutput(parsed.data, c.req.query("audience") === "session" || !isOperatorDashboardRequest(c) ? "session" : "operator");
         return page ? c.json(page) : c.json({ error: "Command output service unavailable" }, 503);
       } catch (error) {
         const known = error instanceof CommandArtifactReadError ? error : null;
@@ -5214,6 +5228,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }, 413),
     }),
     async (c) => {
+    const refusal = operatorRefusal(c);
+    if (refusal) {
+      return c.json({ error: "forbidden", message: "Only the operator can restore settings snapshots" }, 403);
+    }
     if (!settingsBackups) return backupUnavailable(c);
     const id = SettingsBackupIdSchema.safeParse(c.req.param("id"));
     if (!id.success) return c.json({ status: "not_found", reason: "Snapshot was not found" }, 404);
@@ -10130,12 +10148,67 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, UiConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
     // `ui.voice` is behind its flag like the voice routes: with it off a write is refused, and
-    // nothing in the patch is saved.
-    if (parsed.data.voice !== undefined && !featureEnabled(VOICE_FLAG)) {
-      return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
+    // nothing in the patch is saved. `ui.voice.placements` follows the same rule for its preview flag.
+    if (parsed.data.voice !== undefined) {
+      const voiceDisabled = disabledFeatureResponse(c, VOICE_FLAG);
+      if (voiceDisabled) return voiceDisabled;
     }
-    setUiConfig(parsed.data);
-    if (parsed.data.operatorName !== undefined) registry.emitSettingsConfigChanged("ui");
+    if (parsed.data.voice?.placements !== undefined) {
+      const placementDisabled = disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
+      if (placementDisabled) return placementDisabled;
+    }
+    // `ui.inbox.writtenDetail` shapes future agents' Report guidance, so only the operator can
+    // write it, and only while `focused-inbox` is enabled.
+    if (parsed.data.inbox?.writtenDetail !== undefined) {
+      if (operatorRefusal(c)) {
+        return c.json({ error: "Only the operator can change Inbox written detail." }, 403);
+      }
+      if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) {
+        return c.json({ error: "This feature is disabled.", feature: FOCUSED_INBOX_FLAG_ID }, 404);
+      }
+    }
+    let nextPatch = parsed.data;
+    if (parsed.data.voice !== undefined) {
+      const { expectedVersion: voiceExpectedVersion, ...voicePatch } = parsed.data.voice;
+      const currentVoice = getUiConfig().voice;
+      const currentVersion = voiceIndicatorVersion(currentVoice);
+      const versionMatches = voiceExpectedVersion !== undefined
+        && voiceExpectedVersion.source === currentVersion.source
+        && voiceExpectedVersion.revision === currentVersion.revision;
+      if (voiceExpectedVersion !== undefined && !versionMatches) {
+        return c.json(
+          {
+            error: "The voice selection changed before these preferences were saved.",
+            ...uiConfigView(),
+          },
+          409,
+        );
+      }
+      if (voicePatch.placements !== undefined) {
+        if (voiceExpectedVersion === undefined) {
+          return c.json(
+            {
+              error: "The voice selection changed before these placements were saved.",
+              ...uiConfigView(),
+            },
+            409,
+          );
+        }
+      } else if (voiceSurfacePlacementActive() && voicePatch.confirmation !== currentVoice.confirmation) {
+        return c.json(
+          {
+            error: "Use PUT /api/voice/confirmation with a current revision to change legacy placement while independent voice placements are active.",
+            ...uiConfigView(),
+          },
+          409,
+        );
+      }
+      nextPatch = { ...parsed.data, voice: voicePatch };
+    }
+    setUiConfig(nextPatch);
+    if (parsed.data.operatorName !== undefined || parsed.data.inbox !== undefined || parsed.data.alerts !== undefined) {
+      registry.emitSettingsConfigChanged("ui");
+    }
     return c.json(uiConfigView());
   });
 
@@ -11110,11 +11183,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
   registerOutcomeLedgerRoutes(app);
-  registerTrustedFolderRoutes(app, {
+  const trustedFolderDeps: TrustedFolderRouteDeps = {
     emitSettingsConfigChanged: domain => registry.emitSettingsConfigChanged(domain),
     foremanSaved: foremanSettingsSaved,
     inspectorSaved: inspectorSettingsSaved,
     repoIndexSaved: () => announceRepoIndexChanged(registry),
+  };
+  registerTrustedFolderRoutes(app, trustedFolderDeps);
+  // Clone a GitHub repository by owner/name through the operator's gh, behind the
+  // `repository-clone` preview. Trust on success goes through the same writers, and the same
+  // post-save effects, as the trust routes above.
+  registerRepoCloneRoutes(app, {
+    changed: id => registry.emitRepoCloneChanged(id),
+    indexChanged: () => {
+      announceRepoIndexChanged(registry);
+      registry.emitSettingsConfigChanged("repoIndex");
+    },
+    grantTrust: grant => grantCloneTrust(trustedFolderDeps, grant),
+    trustedFoldersEnabled: () => featureEnabled(TRUSTED_FOLDERS_FLAG_ID),
   });
 
   // ---- Copilot ----

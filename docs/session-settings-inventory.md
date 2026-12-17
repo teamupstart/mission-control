@@ -53,6 +53,9 @@ follow the dashboard's feature and build gates.
 | `voice-mode` | 3 | Status and actions | Voice runtime readiness, mute and push-to-talk. Capture and setup have operator/device authority. |
 | `voice-roster` | 3 | Status | Voice address roster derived from residents and session call signs |
 | `voice-confirmation` | 3 | Read/write | `ui.voice.confirmation` uses the same placement owner as the dashboard. |
+| `voice-placement-countdown` | 3 | Read/write | `ui.voice.placements.countdown` reads and writes the saved placement preference for send countdowns and receipts when `voice` and `voice-surface-placement` are both enabled. |
+| `voice-placement-notices` | 3 | Read/write | `ui.voice.placements.notices` reads and writes the saved placement preference for errors and small notices when `voice` and `voice-surface-placement` are both enabled. |
+| `voice-placement-picker` | 3 | Read/write | `ui.voice.placements.picker` reads and writes the saved placement preference for recipient pickers and larger cards when `voice` and `voice-surface-placement` are both enabled. |
 | `voice-indicators` | 3 | Read/write | `ui.voice.indicators` exposes one selection intent per registered indicator. |
 | `voice-heard` | 3 | Protected status | Voice's heard text, in memory and in the heard log, may be private |
 | `voice-input-device` | 3 | Read/write | `voice.inputDevice` selects the built-in, system or currently reported input device. |
@@ -77,6 +80,7 @@ follow the dashboard's feature and build gates.
 | `native-worktree-pools` | 3 | Status and actions | Worktree manager leases, adopted directories and pool operations. Cache preferences are under Storage |
 | `repository-index-directories` | 3 | Read/write | `repoIndex.directories` is a versioned replacement through the index owner. A launch environment override takes precedence. |
 | `repository-index-add` | 3 | Read/write | Add, remove or restore roots with a versioned edit of `repoIndex.directories`. Rescanning is an action. |
+| `repository-clone-folder` | 3 | Protected | `repoClone.directory` is where clones from GitHub land. It decides which folder an operator clone may be trusted into, so only the operator changes it: through `PUT /api/repos/clone/config` today, and in Settings > Setup > Repositories once a later phase draws that row; Settings search leaves the control out until then. |
 | `repository-index-rescan` | 3 | Operational | Refresh the repository scan without mutating preferences |
 | `skills-enabled` | 3 | Read/write | `skills.enabled` reconciles the shipped skill links through the skill owner. |
 | `skills-global-install` | 3 | Protected | `skills.globalInstall` is offered while the `session-scoped-skills` flag is on, as it is by default. It writes the skill set into every harness's global skills folder, which reaches sessions Mission Control didn't start, so only the operator changes it in Settings > Skills. |
@@ -89,6 +93,7 @@ follow the dashboard's feature and build gates.
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
+| `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` preview is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
 | `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
 | `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
 | `inbox-ensembleGates` | 2 | Read/write | UI config `inbox.categories.ensembleGates`, offered while the `inbox-title-bar` flag is on |

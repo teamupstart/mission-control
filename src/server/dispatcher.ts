@@ -52,6 +52,7 @@ import {
   capabilitiesFor,
   plainInteractiveDispatch,
   carriesMissionMcp,
+  normalizeHarnessModelSelection,
   skillCommand,
 } from "@shared/harness-capabilities.ts";
 import {
@@ -367,6 +368,7 @@ export class Dispatcher {
       planSkills?: typeof planSkillsForAgent;
       /** Server-owned immutable graph check; kept injectable so this launch layer stays DB-free. */
       workflowEvidenceEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean;
+      workflowPullRequestDraftEnabled?: (task: Pick<Task, "kind" | "workflowId">) => boolean | undefined;
       /**
        * Fired once, when a task first acquires the session it will run on.
        *
@@ -665,6 +667,7 @@ export class Dispatcher {
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
+      const workflowPullRequestDraft = this.deps.workflowPullRequestDraftEnabled?.(task);
       // Read once per launch: the requirement, the prompt's guidance and the SDK pre-approval agree
       // even if the preview is toggled while this launch provisions.
       const editableIntent = featureEnabled(EDITABLE_INTENT_FLAG_ID);
@@ -961,6 +964,7 @@ export class Dispatcher {
           planSkills: planSkills?.ok ? planSkills.commands : null,
           grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
           workflowEvidence,
+          workflowPullRequestDraft,
           planDiscovery,
           editableIntent,
           // A stacked launch was just pinned to its prerequisite's open pull request, so the
@@ -993,13 +997,15 @@ export class Dispatcher {
       // adjacent: a kind's effort is checked against the model THIS launch resolved, because
       // `levelsFor` narrows per model. Passing `task.model` here instead would ask the
       // question about a pin the task may not even carry.
-      const { model, tier } = resolveDispatchModelWithTier(
+      const resolvedModel = resolveDispatchModelWithTier(
         task.agent,
         task.model,
         options.defaultModel ?? null,
         task.kind,
       );
-      const effort = resolveDispatchEffort(task.agent, task.effort, task.kind, model);
+      const resolvedEffort = resolveDispatchEffort(task.agent, task.effort, task.kind, resolvedModel.model);
+      const { model, effort } = normalizeHarnessModelSelection(task.agent, resolvedModel.model, resolvedEffort);
+      const tier = resolvedModel.tier;
       // The advisor, rendered by the harness that declares it on BOTH arms below. Resolved
       // against the model THIS launch resolved, because Settings -> Harnesses chooses it per
       // model. Null renders nothing at all, so an Inherit launch is byte-identical to one

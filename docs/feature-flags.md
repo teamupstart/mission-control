@@ -9,10 +9,12 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
 [Background service](background-service.md#the-preview-flag) (`background-service`),
-**Direct decision answers** (`inbox-direct-answers`) and
-[Display settings hub](ui.md#layout-console-or-board-in-settings) (`display-settings-hub`) as previews.
+**Direct decision answers** (`inbox-direct-answers`),
+[Display settings hub](ui.md#layout-console-or-board-in-settings) (`display-settings-hub`) and
+[Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) (`repository-clone`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
 [Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
@@ -96,8 +98,7 @@ validation without restarting, preserving any draft text already typed.
 The `voice-conversation` preview starts off. Turn it on in **Settings > Feature flags**
 with **Push-to-talk conversations** or **Enable all feature flags**. Turning on **Alpha
 updates** also switches on **Enable all**. An individual Off choice takes precedence.
-Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview. The 2.6.0 What's new
-card is eligible only while the preview is on. Dismissing it keeps it hidden.
+Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview.
 
 The preview needs Voice addressing, Spoken inbox announcements, playback, an available
 speaker and a connected listener. Push-to-talk works with the current desktop listener.
@@ -135,8 +136,8 @@ Achievements, Copilot and Guided tours in Setup moved from `preview` to `default
 An installation that never chose gets each on upgrade, with no Settings change; one that switched
 a flag off keeps it off, and its switch is now under **Advanced**. Switching on Enable all, or
 Alpha updates, keeps that off, as it does for every flag; only Enable all's **Turn them on too**
-answer clears it and turns the flag back on. Each has a **What's new** card, which waits until its
-flag is on. What changes on upgrade:
+answer clears it and turns the flag back on. Achievements and Copilot each have a **What's new**
+card, which waits until its flag is on. What changes on upgrade:
 
 - **Achievements** count from the records already on the machine: the first dashboard opened after
   the upgrade shows one backfill summary dialog. Settings > Achievements gains its own **Show
@@ -665,6 +666,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `voice-answer-length` | default-on | The Brief, Detailed and Extended answer lengths, "in detail" for one message, and sentence-by-sentence playback that the talk key stops. Needs `voice` and `voice-spoken-replies` | [Spoken answer length](voice.md#spoken-answer-length-preview) |
 | `editable-intent` | default-on | Session Intent tab, proposals and their completion holds, Foreman mismatch cards and change list, workflow adoption and task carry-over. An explicit off disables these features while keeping history and prior adoptions. | [Upgrade behavior](#editable-intent-on-upgrade), [The Intent tab](sessions.md#the-intent-tab) |
 | `gemini-integration` | preview | Exposes Gemini on Google's Antigravity CLI across Setup (`agy-cli` and `agy-auth` for the Antigravity CLI's install, version and sign-in, plus `agy-mcp-trust` under Agent extensions to allow `mcp(mission-control/*)` in `~/.gemini/antigravity-cli/settings.json`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini sessions on `agy acp --disable-telemetry`, its only runtime. On, it also offers Gemini as an Ensemble candidate and as a Resident harness (with agy's `mcp_config.json` servers in the Resident catalog), and delivers enabled skills to sessions, with optional global links in `~/.gemini/skills`. Nothing is registered machine-wide: each session receives Mission Control's MCP server at launch. Off, Gemini is hidden from new-selection controls, `agy-mcp-trust` is hidden and refused with 404, Gemini is refused at dispatch and refused when a Resident profile is saved or launched while stored choices remain retained and readable, and Mission Control's skill links are taken back out of `~/.gemini/skills` | [Configuration](configuration.md) |
+| `repository-clone` | preview | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its Settings row and search entry arrive in a later phase), and the `repo_clone_changed` event. Off, every route answers 404 and nothing is cloned. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) |
 | `display-settings-hub` | preview | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.
@@ -832,3 +834,20 @@ walk. On restart with the preview enabled, Storage restores the saved sizes and
 uses the previous daemon's final scheduling handoff. Without a handoff, an
 existing installation waits six hours from startup. See [Storage](storage.md).
 Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.
+
+## Focused Inbox
+
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is an ordinary
+preview that starts off. Turn it on in **Settings > Feature flags** with **Focused Inbox** or
+**Enable all feature flags** (unless switched off individually). Only the operator can toggle it
+because enabling it appends writing-style guidance to new sessions' `post_report` tool
+description. Turning it off restores legacy request markers and legacy Report substitution for new
+work (while the shared `spoken_reply` tool description and `covers` field guidance stay updated),
+fences in-flight held-playback callbacks, and clears persisted held proofs without deleting
+existing filed Replies, held audio lines, or saved preferences.
+
+Turning **Focused Inbox** off immediately restores the prior Inbox presentation, Settings > Inbox
+layout, and new-session Report guidance without erasing saved `ui.inbox.writtenDetail`, category,
+Reply filing, retention, mute, or custom guidance preferences. See
+[Agent reports](sessions.md#agent-reports) for when Report guidance changes take effect for MCP
+sessions.

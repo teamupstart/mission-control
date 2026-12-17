@@ -1,3 +1,4 @@
+import { mergeInboxConfig } from "@shared/inbox/written-detail.ts";
 import { persistConfigPatch } from "./config-patch-storage.ts";
 import { randomUUID } from "node:crypto";
 import {
@@ -15,7 +16,20 @@ import { STATE_DIR } from "./config.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
 import { readUiConfigSeed } from "./ui-config-seed.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { VOICE_FLAG, VOICE_INDICATORS_MAX, VOICE_UI_DEFAULTS, VoiceUiConfigSchema, type VoiceIndicatorId, type VoiceRevision } from "@shared/voice.ts";
+import {
+  VOICE_FLAG,
+  VOICE_INDICATORS_MAX,
+  VOICE_SURFACE_PLACEMENT_FLAG,
+  VOICE_UI_DEFAULTS,
+  VoiceSurfacePlacementsPatchSchema,
+  VoiceUiConfigSchema,
+  resolvedVoicePlacements,
+  surfaceToLegacyPlacement,
+  uniformVoicePlacements,
+  type VoiceIndicatorId,
+  type VoiceRevision,
+  type VoiceSurfacePlacements,
+} from "@shared/voice.ts";
 import { rememberWindowBackground, windowBackgroundPath } from "./window-background.ts";
 
 // The dashboard's own preferences - layout, keybindings, alert delivery, rich text -
@@ -48,14 +62,25 @@ export function onUiConfigChanged(listener: () => void): () => void {
   return () => { configListeners.delete(listener); };
 }
 
-const indicatorListeners = new Set<(indicators: string[]) => void>();
+const indicatorListeners = new Set<(indicators: string[], writeId?: string) => void>();
 const indicatorSource = randomUUID();
 let lastIndicators: string | undefined;
 let indicatorRevision = 0;
 
-/** Reads share a version. A committed choice supersedes older requests even if the value is unchanged. */
+/** True only when both base Voice addressing and the independent surface placement preview are enabled. */
+export function voiceSurfacePlacementActive(): boolean {
+  return featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_SURFACE_PLACEMENT_FLAG);
+}
+
+/** Reads share a version. A committed choice or observed preview-mode change advances the revision. */
 export function voiceIndicatorVersion(voice: UiConfig["voice"], committed = false): VoiceRevision {
-  const key = JSON.stringify([voice.indicators, voice.confirmation]);
+  const placementsActive = voiceSurfacePlacementActive();
+  const key = JSON.stringify([
+    voice.indicators,
+    voice.confirmation,
+    placementsActive,
+    ...(placementsActive ? [resolvedVoicePlacements(voice)] : []),
+  ]);
   if (committed || key !== lastIndicators) {
     lastIndicators = key;
     indicatorRevision++;
@@ -63,15 +88,63 @@ export function voiceIndicatorVersion(voice: UiConfig["voice"], committed = fals
   return { source: indicatorSource, revision: indicatorRevision };
 }
 
-export function onVoiceIndicatorsChanged(listener: (indicators: string[]) => void): () => void {
+export function onVoiceIndicatorsChanged(listener: (indicators: string[], writeId?: string) => void): () => void {
   indicatorListeners.add(listener);
   return () => { indicatorListeners.delete(listener); };
 }
 
+/**
+ * When both `voice` and `voice-surface-placement` are enabled, ensure `ui.voice` carries a
+ * migrated `placements` map (seeded uniformly from legacy `confirmation` on upgrade) and a
+ * synchronized legacy `confirmation` fallback (`surfaceToLegacyPlacement(placements.countdown)`).
+ */
+function reconcileVoiceForPreview(voice: UiConfig["voice"]): UiConfig["voice"] {
+  if (!voiceSurfacePlacementActive()) return voice;
+  if (!voice.placements) {
+    return {
+      ...voice,
+      placements: uniformVoicePlacements(voice.confirmation),
+    };
+  }
+  const syncedConfirmation = surfaceToLegacyPlacement(voice.placements.countdown);
+  return voice.confirmation === syncedConfirmation ? voice : { ...voice, confirmation: syncedConfirmation };
+}
+
+/** Project a voice config for wire delivery, withholding `placements` while the preview is inactive. */
+export function publicVoiceUi(voice: UiConfig["voice"]): UiConfig["voice"] {
+  if (voiceSurfacePlacementActive() || !voice.placements) return voice;
+  const { placements: _withheld, ...withoutPlacements } = voice;
+  return withoutPlacements;
+}
+
 /** Reading the event-stream snapshot must not depend on unrelated dashboard preferences. */
 export function storedVoiceUi() {
-  const voice = VoiceUiConfigSchema.safeParse(getAppConfig(CONFIG_ENTRY)?.voice);
-  return voice.success ? voice.data : { ...VOICE_UI_DEFAULTS, indicators: [...VOICE_UI_DEFAULTS.indicators] };
+  const raw = getAppConfig(CONFIG_ENTRY);
+  const voice = VoiceUiConfigSchema.safeParse(raw?.voice);
+  const parsed = voice.success ? voice.data : { ...VOICE_UI_DEFAULTS, indicators: [...VOICE_UI_DEFAULTS.indicators] };
+  const reconciled = reconcileVoiceForPreview(parsed);
+  // Persist the migrated map or reconciled fallback before publishing a preview-enabled selection
+  // so SSE snapshots, HTTP reads, and downgrades observe one consistent SQLite record regardless
+  // of read order.
+  if (
+    reconciled !== parsed
+    && typeof raw === "object"
+    && raw !== null
+    && !Array.isArray(raw)
+    && typeof raw.voice === "object"
+    && raw.voice !== null
+    && !Array.isArray(raw.voice)
+  ) {
+    setAppConfig(CONFIG_ENTRY, {
+      ...raw,
+      voice: {
+        ...raw.voice,
+        confirmation: reconciled.confirmation,
+        placements: reconciled.placements,
+      },
+    } as UiConfig);
+  }
+  return reconciled;
 }
 
 /**
@@ -129,6 +202,27 @@ function migrateOnboarding(raw: unknown): unknown {
   return { announcedTours: [], namePromptSeen: false, ...stored };
 }
 
+/** Apply `reconcileVoiceForPreview` to a stored `ui.voice` record before schema parsing. */
+function migrateVoicePlacements(raw: unknown): unknown {
+  if (!voiceSurfacePlacementActive()) return raw;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const stored = raw as Record<string, unknown>;
+  const voice = stored.voice;
+  if (typeof voice !== "object" || voice === null || Array.isArray(voice)) return raw;
+  const parsed = VoiceUiConfigSchema.safeParse(voice);
+  if (!parsed.success) return raw;
+  const reconciled = reconcileVoiceForPreview(parsed.data);
+  if (reconciled === parsed.data) return raw;
+  return {
+    ...stored,
+    voice: {
+      ...(voice as Record<string, unknown>),
+      confirmation: reconciled.confirmation,
+      placements: reconciled.placements,
+    },
+  };
+}
+
 /**
  * The stored skin id exactly as written, when it is one this build does not ship - a skin a
  * newer build added, read here after a downgrade. Null for a known id, a missing one, or
@@ -159,17 +253,21 @@ export function getUiConfig(persistMigration = true): UiConfig {
   const stored = getAppConfig(CONFIG_ENTRY);
   const seed = readUiConfigSeed(stored);
   if (stored === undefined || seed) {
-    return UiConfigSchema.parse({ ...seed, namePromptSeen: !getAppConfig(APP_CONFIG_ENTRIES.predatesNamePrompt) });
+    const defaults = UiConfigSchema.parse({ ...seed, namePromptSeen: !getAppConfig(APP_CONFIG_ENTRIES.predatesNamePrompt) });
+    const voice = reconcileVoiceForPreview(defaults.voice);
+    return voice === defaults.voice ? defaults : { ...defaults, voice };
   }
   // `seedHiddenDisplayItems` is shared rather than written here, for the reason its own
   // comment gives: the browser's `localStorage` copy is what the FIRST PAINT reads, so a
   // migration only the daemon performed would show the item switched on for one frame and
   // then correct itself. Runs on the raw record, like the two above, so the absence of its
   // marker still means "written before this build".
-  const migrated = seedHiddenDisplayItems(migrateOnboarding(
+  const migrated = migrateVoicePlacements(seedHiddenDisplayItems(migrateOnboarding(
     migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
-  ));
-  const config = UiConfigSchema.parse(migrated);
+  )));
+  const parsed = UiConfigSchema.parse(migrated);
+  const voice = reconcileVoiceForPreview(parsed.voice);
+  const config = voice === parsed.voice ? parsed : { ...parsed, voice };
   if (persistMigration && migrated !== stored) {
     persistUiConfig(config, stored, false);
   }
@@ -187,7 +285,11 @@ export function uiConfigView(): UiConfigView {
   const stored = getAppConfig(CONFIG_ENTRY);
   const configured = stored !== undefined && !readUiConfigSeed(stored);
   const config = getUiConfig();
-  if (featureEnabled(VOICE_FLAG)) return { configured, config, voiceIndicatorVersion: voiceIndicatorVersion(config.voice) };
+  if (featureEnabled(VOICE_FLAG)) {
+    const version = voiceIndicatorVersion(config.voice);
+    const voice = publicVoiceUi(config.voice);
+    return { configured, config: voice === config.voice ? config : { ...config, voice }, voiceIndicatorVersion: version };
+  }
   // Behind its flag like every voice surface: with it off the response is the one an install
   // without voice gave. The stored value is kept, and returns with the flag.
   const { voice: _withheld, ...withoutVoice } = config;
@@ -216,10 +318,10 @@ export function answerNamePrompt(answer: NamePromptAnswer): boolean {
 
 type DaemonUiPatch = UiConfigPatch & Pick<UiConfig, "whatsNewSeen">;
 
-export function setUiConfig(patch: DaemonUiPatch): UiConfig {
+export function setUiConfig(patch: DaemonUiPatch, voiceWriteId?: string): UiConfig {
   // A full config can satisfy a partial TypeScript type even with extra fields.
   if ("namePromptSeen" in patch) throw new Error("namePromptSeen is owned by the name prompt");
-  return writeUiConfig(patch.operatorName === undefined ? patch : { ...patch, namePromptSeen: true });
+  return writeUiConfig(patch.operatorName === undefined ? patch : { ...patch, namePromptSeen: true }, voiceWriteId);
 }
 
 /**
@@ -231,7 +333,7 @@ export function setUiConfig(patch: DaemonUiPatch): UiConfig {
  * per-key would make a reset-to-default unexpressible - dropping an override is exactly
  * an absent key - and `resetAll` would silently do nothing.
  */
-function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }): UiConfig {
+function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }, voiceWriteId?: string): UiConfig {
   // The stored schema reads an unknown skin as Default (a downgrade must still open), so the
   // merged parse below would quietly store Default for a bad id. Refuse it here instead, as
   // the route's patch schema does, so no caller can write a skin by accident.
@@ -241,8 +343,16 @@ function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }): UiConf
   if (patch.whatsNewSeen !== undefined) {
     patch = { ...patch, whatsNewSeen: [...new Set([...(current.whatsNewSeen ?? []), ...patch.whatsNewSeen])] };
   }
+  // Preserve omitted placements and keep confirmation aligned while the preview is active.
+  if (patch.voice !== undefined) {
+    const mergedVoice = patch.voice.placements === undefined && current.voice.placements !== undefined
+      ? { ...patch.voice, placements: current.voice.placements }
+      : patch.voice;
+    patch = { ...patch, voice: reconcileVoiceForPreview(mergedVoice) };
+  }
   patch = withAnnouncementsAdded(current, patch);
-  const next = UiConfigSchema.parse({ ...current, ...patch });
+  const mergedInbox = mergeInboxConfig(current.inbox, patch.inbox);
+  const next = UiConfigSchema.parse({ ...current, ...patch, ...(patch.inbox ? { inbox: mergedInbox } : {}) });
   // A dismissal can arrive before the browser has adopted its legacy preferences.
   // Keep just the history until the first actual preference write.
   const history = readUiConfigSeed(patch);
@@ -254,7 +364,7 @@ function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }): UiConf
   if (patch.voice) {
     voiceIndicatorVersion(next.voice, true);
     for (const listener of indicatorListeners) {
-      try { listener(next.voice.indicators); }
+      try { listener(next.voice.indicators, voiceWriteId); }
       catch (error) { console.warn("[voice] indicator listener failed:", error); }
     }
   }
@@ -302,10 +412,27 @@ export const uiSkinSetting: SettingDescriptor = {
   write: value => setUiConfig({ skin: SkinIdSchema.parse(value) }).skin,
 };
 
-/** Merge a placement change with the latest indicator selection. */
-export function setVoiceConfirmation(confirmation: UiConfig["voice"]["confirmation"]): UiConfig["voice"] {
+/** Merge a legacy placement change with the latest indicator selection, preserving independent placements while the preview is off. */
+export function setVoiceConfirmation(confirmation: UiConfig["voice"]["confirmation"], writeId?: string): UiConfig["voice"] {
   const current = storedVoiceUi();
-  return setUiConfig({ voice: { ...current, confirmation } }).voice;
+  if (!voiceSurfacePlacementActive()) {
+    return setUiConfig({ voice: { ...current, confirmation } }, writeId).voice;
+  }
+  return setUiConfig({ voice: { ...current, confirmation, placements: uniformVoicePlacements(confirmation) } }, writeId).voice;
+}
+
+/** Merge one or more independent surface placements and keep legacy `confirmation` synced for downgrade safety. */
+export function setVoicePlacements(patch: Partial<VoiceSurfacePlacements>, writeId?: string): UiConfig["voice"] {
+  const validated = VoiceSurfacePlacementsPatchSchema.parse(patch);
+  const current = storedVoiceUi();
+  const base = resolvedVoicePlacements(current);
+  const placements: VoiceSurfacePlacements = {
+    countdown: validated.countdown ?? base.countdown,
+    notices: validated.notices ?? base.notices,
+    picker: validated.picker ?? base.picker,
+  };
+  const confirmation = surfaceToLegacyPlacement(placements.countdown);
+  return setUiConfig({ voice: { ...current, confirmation, placements } }, writeId).voice;
 }
 
 /** The daemon reads and writes synchronously, so independent checkbox edits compose. */
@@ -335,6 +462,15 @@ export function storedSkin(): SkinId {
   } catch (error) {
     console.warn("[ui-config] could not read the stored skin:", error);
     return UI_CONFIG_DEFAULTS.skin;
+  }
+}
+
+/** Reload UI config side effects after a settings backup restore. */
+export function reloadUiConfig(): void {
+  syncWindowBackground();
+  for (const listener of configListeners) {
+    try { listener(); }
+    catch (error) { console.warn("[ui-config] a config change listener failed:", error); }
   }
 }
 

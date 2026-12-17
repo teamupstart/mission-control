@@ -2272,7 +2272,7 @@ export class SdkSupervisor {
           // An idle resume emits a binding but owes no assistant/result frame, so carry the
           // durable no-turn fact into the card that binding confirms. Fresh launches and
           // interrupted restores stay `starting`; the latter receives its recovery turn below.
-          initialState: row.turnInProgress ? "starting" : "idle",
+          initialState: continueInterrupted ? "starting" : "idle",
           permissionMode: row.permissionMode,
           gitBranch: task?.branch ?? null,
           gitRoot: task && !taskHasRepository(task) ? null : row.cwd,

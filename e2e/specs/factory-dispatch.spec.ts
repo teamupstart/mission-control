@@ -106,6 +106,7 @@ test.describe("offline verified release boundary", () => {
     const dialog = await openDocument(page, daemon.repo);
     await expectContentClearsBorder(dialog);
     await dialog.getByLabel("Agent").selectOption("factory");
+    await expect(dialog.getByRole("button", { name: "Add to backlog" })).toHaveCount(0);
     const model = dialog.getByRole("combobox", { name: /^Model/ });
     await expect(model.getByRole("option", { name: "Unavailable fixture model" })).toHaveCount(0);
     await model.selectOption("custom:fixture");
@@ -113,6 +114,11 @@ test.describe("offline verified release boundary", () => {
     await expect(effort.getByRole("option", { name: "low", exact: true })).toHaveCount(0);
     await effort.selectOption("high");
     await dialog.getByPlaceholder("What should this agent do?").fill("request fixture approval");
+    await model.selectOption("");
+    await expect(effort).toHaveValue("");
+    await expect(dialog.getByRole("button", { name: "Dispatch now" })).toBeEnabled();
+    await model.selectOption("custom:fixture");
+    await effort.selectOption("high");
     await setFeatureFlag(daemon.baseURL, flag, false);
     await expect(dialog.getByRole("option", { name: "Factory Droid (unavailable)" })).toHaveAttribute("disabled", "");
     await expect(dialog.getByRole("button", { name: "Dispatch now" })).toBeDisabled();

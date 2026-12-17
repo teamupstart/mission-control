@@ -1488,9 +1488,10 @@ function DispatchModal({
       : editedScheduleId !== null
         ? SCHEDULE_TASK_KINDS
         : BACKLOG_TASK_KINDS;
+  const scoped = capabilitiesFor(draft.agent).interactiveDispatchOnly === true;
   const allowsBacklog = (kind: TaskKind): boolean =>
     taskAllowsBacklog({ kind, scheduleId: editedScheduleId });
-  const backlogCompatible = allowsBacklog(draft.kind);
+  const backlogCompatible = allowsBacklog(draft.kind) && !scoped;
   // A separate question from the one above, and asked of the KIND: a chat a mission filed may
   // sit in the backlog, but a conversation never waits on other work. See
   // `CHAT_DEPENDENCY_REFUSAL`.
@@ -1897,7 +1898,6 @@ function DispatchModal({
   const launchModel = defaults
     ? launchModelFor(defaults, draft.agent, draft.kind, draft.model || null, null)
     : draft.model || null;
-  const scoped = capabilitiesFor(draft.agent).interactiveDispatchOnly === true;
   const factoryAvailable = !editing && !ensembleMode && plainInteractiveDispatch({
     kind: draft.kind, repoRoot: draft.repoRoot, extraCount: draft.extraRepoRoots.length,
     requiresLaunchOptions: Boolean(selectedWorkflowId || draft.personaId || draft.dependencies.length || draft.advisorModel || factoryIntentTools),
@@ -3351,9 +3351,19 @@ function DispatchModal({
 
   function selectModelOrEffort(field: "model" | "effort", patch: Pick<Partial<DispatchDraft>, "model" | "effort">) {
     editVoiceCrew(field);
+    let nextPatch: Partial<DispatchDraft> = patch;
+    if (field === "model" && scoped && draft.effort) {
+      const nextModel = defaults
+        ? launchModelFor(defaults, draft.agent, draft.kind, patch.model || null, null)
+        : patch.model || null;
+      const nextEfforts = modelCatalog.catalogs[draft.agent]?.choices.find((choice) => choice.id === nextModel)?.launchEfforts ?? [];
+      if (!nextEfforts.some((level) => level === draft.effort)) {
+        nextPatch = { ...patch, effort: "" };
+      }
+    }
     // A pending voice Kind change may still land. It cannot clear a newer
     // manual override by making the draft follow a different harness default.
-    update(voiceFill?.status === "processing" ? { ...patch, agentPinned: true } : patch);
+    update(voiceFill?.status === "processing" ? { ...nextPatch, agentPinned: true } : nextPatch);
   }
 
   const uncertain = (id: string) => voiceFill?.unsure.includes(id) || undefined;

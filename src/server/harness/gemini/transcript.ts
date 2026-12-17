@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
 import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
 import type { EmitReplyRecord, TranscriptMessages, TranscriptSession, TranscriptSpec } from "../types.ts";
-import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
+import { inspectJsonlLineTopLevelFields, inspectJsonlLineTopLevelFieldsAsync, jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
+import type { TranscriptSource } from "../../util/file-tail.ts";
 import { TOOL_INPUT_CAP } from "../claude/transcript.ts";
 import { agyPassiveRead, agyStep, type AgyStep } from "./meta.ts";
 
@@ -154,8 +155,53 @@ function agyReplyEvidence(raw: unknown, emit: EmitReplyRecord): void {
   if (decoded.interrupted) emit({ kind: "abort" });
 }
 
+const AGY_OVERSIZED_RECORD_FIELDS = new Set(["type", "status"]);
+
+function classifyAgyNonUserFields(inspected: { end: number; fields: Record<string, string | null> } | null): number | null {
+  if (!inspected) return null;
+  const type = inspected.fields.type;
+  if (type === "GENERIC") return inspected.end;
+  if (type === "PLANNER_RESPONSE") {
+    const status = inspected.fields.status;
+    if (status === undefined) return inspected.end;
+    if (typeof status === "string") {
+      const upper = status.toUpperCase();
+      if (!upper.startsWith("CANCEL") && upper !== "ABORTED") return inspected.end;
+    }
+  }
+  return null;
+}
+
+/**
+ * Verify streamingly that an oversized Gemini transcript line (>16 MiB) is provably incapable
+ * of producing a `role: "user"` message, returning the byte offset past its newline. Any
+ * `USER_INPUT`, cancelled/aborted `PLANNER_RESPONSE`, unknown type, or malformed line fails closed.
+ */
+function skipAgyNonUserOversizedRecord(path: TranscriptSource, start: number, size: number): number | null {
+  return classifyAgyNonUserFields(inspectJsonlLineTopLevelFields(path, start, size, AGY_OVERSIZED_RECORD_FIELDS, true));
+}
+
+async function skipAgyNonUserOversizedRecordAsync(
+  path: TranscriptSource,
+  start: number,
+  size: number,
+  shouldAbort?: () => boolean,
+): Promise<number | null> {
+  const inspected = await inspectJsonlLineTopLevelFieldsAsync(
+    path,
+    start,
+    size,
+    AGY_OVERSIZED_RECORD_FIELDS,
+    shouldAbort,
+    true,
+  );
+  return classifyAgyNonUserFields(inspected);
+}
+
 export const agyMessages: TranscriptMessages = {
   ...jsonlMessages({ parseBatch: (records) => parseAgyMessages(records), narration: () => null }),
+  skipNonUserOversizedRecord: skipAgyNonUserOversizedRecord,
+  skipNonUserOversizedRecordAsync: skipAgyNonUserOversizedRecordAsync,
   replyEvidenceAfter: jsonlReplyEvidence(agyReplyEvidence),
 };
 

@@ -7538,9 +7538,9 @@ process.exit(0);
   assert.equal(freshThreads, null, "readFreshInspectorThreadResolutions must reject partial later thread pages");
 });
 
-test("schema version advances to 158 and expectedAdoptionSequence guards createInspectorOnlySubmission against concurrent intent adoption", async () => {
+test("schema version advances to 159 and expectedAdoptionSequence guards createInspectorOnlySubmission against concurrent intent adoption", async () => {
   const { CURRENT_DATABASE_SCHEMA_VERSION, openDb } = await import("../src/server/db.ts");
-  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 158, "schema version must include migration 158");
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 159, "schema version must include migration 159");
   assert.equal(
     (openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
     CURRENT_DATABASE_SCHEMA_VERSION,

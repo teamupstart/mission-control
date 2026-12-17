@@ -21,8 +21,8 @@ Every write:
 
 ## 2. Entry criteria and dependencies
 
-Phase 2 has merged, which provides `workflowDuplicateInput`, the C6 manager reasons and the
-warnings.
+Phase 2 has merged, which provides `workflowDuplicateInput`, the C6 manager reasons, the
+managers' post-write effects and the warnings.
 
 ## 3. Scope and non-goals
 
@@ -66,11 +66,12 @@ warnings.
     with surface and actor taken from headers.
 - **Copilot lists.** `COPILOT_WAKE_REFUSED_TOOLS` (`mission-mcp.ts` 309) holds per-action tags,
   and the gate refuses them with `copilot_wake_cannot_act`.
-- **Summary refresh.** After every Persona or Session Action write, the `/api` routes call
-  `workflows.refreshSummaries()` (`routes.ts` 2895-3075), not the managers. A Persona or Action
-  change can alter a workflow's diagnostics.
+- **Summary refresh.** A Persona or Action change can alter a workflow's diagnostics. Since
+  Phase 2, the managers' post-write effects refresh workflow summaries after every write (C6),
+  so a write through a manager needs nothing more.
 - **Audit precedent.** `logEvent(sessionId, ts, kind, payload)` is in `db.ts` (8747). Its
-  workflow MCP examples are at `workflows/mcp.ts` 202 and 249.
+  workflow MCP examples are at `workflows/mcp.ts` 202 and 249. It inserts a `session_events` row
+  keyed by session id, and needs no live session.
 
 ## 5. Implementation steps
 
@@ -101,13 +102,15 @@ warnings.
      - `create_session_action`, `update_session_action` and `archive_session_action` act on
        custom Actions.
      - Any write to a built-in is refused with `builtin`, including `builtin:grill` (C10).
-   - After a successful Persona or Session Action write, call
-     `WorkflowManager.refreshSummaries()`, as the `/api` routes do.
+   - Do not call `refreshSummaries()`. The managers' post-write effects already do (C6).
 3. **Error mapping.** Map each store or manager reason to its C2 code. `current` carries the
    live revision and summary after a `revision_conflict`.
-4. **Audit (C7).** Add `logLibraryWrite(caller, {operation, targetKind, targetId,
-   revisionBefore, revisionAfter, proposalReviewId?, outcome})`. Call it for every accepted write (`applied`) and
-   for every refusal after input parsing (`refused`).
+4. **Audit (C7).** Add `src/server/workflows/library-audit.ts` with `logLibraryWrite({sessionId,
+   actor, operation, targetKind, targetId, revisionBefore, revisionAfter, proposalReviewId?,
+   outcome})`. It depends only on `logEvent` and shared types.
+   - The route calls it with the caller's session id and actor `session:<id>`, for every
+     accepted write (`applied`) and every refusal after input parsing (`refused`).
+   - Keep it free of route and caller types, so Phase 4 can call it from the review path.
 5. **Telemetry (C9).**
    - Add `WORKFLOW_LIBRARY_ACTIONS` to `src/shared/workflow-library-mcp.ts`. It reuses the
      `workflow.*` and `persona.*` action ids from `src/shared/workflow-actions.ts`, and adds
@@ -186,7 +189,8 @@ to `/mcp/workflow-library` with its credential, the way its `/mcp/scouts/submit`
 ## 9. Downstream handoff
 
 Phase 4 relies on:
-- `logLibraryWrite`;
+- `logLibraryWrite` in `library-audit.ts`, called with an explicit session id and actor, so card
+  outcomes can be logged after the requester has gone;
 - `WORKFLOW_LIBRARY_ACTIONS`;
 - the write dispatch functions;
 - the `persona_in_use` and Grill `builtin` refusals, which Phase 4 replaces with cards.
@@ -203,3 +207,9 @@ Phase 4 must not change:
 - **Telemetry:** the manifest is keyed by route, so per-operation actions go through
   `WORKFLOW_LIBRARY_ACTIONS`, and the route is listed in `ACTION_EXCLUSIONS` (index finding).
 - **E2E ownership:** this phase owns specs 3 and 4 in the index.
+- **Audit helper (revision 4, Inspector finding on the plan's pull request):** C7 takes the
+  requesting session id and an actor, not the MCP caller, and lives in its own module. Phase 4
+  logs `refused_actor`, `declined`, `stale`, `applied`, `withdrawn` and `superseded` from the
+  review path, where no MCP caller exists, without reshaping the helper.
+- **Summary refresh (revision 4, same review):** Phase 2 moved it into the managers, so this
+  phase's dispatch no longer calls it.

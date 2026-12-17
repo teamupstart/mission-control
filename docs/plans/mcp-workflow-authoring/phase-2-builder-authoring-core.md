@@ -12,8 +12,9 @@ visible before it runs.
 **In the library tool.** `validate` and `get_workflow` return the same warnings.
 
 **Shared groundwork for Phase 3.** Duplicating a workflow has one shared definition. The three
-rules that only the routes enforce today move into their managers, without changing any `/api`
-response.
+rules that only the routes enforce today become standalone checks that the managers call, and
+the workflow summary refresh moves from the routes into the managers' post-write effects. No
+`/api` response changes.
 
 ## 2. Entry criteria and dependencies
 
@@ -26,7 +27,8 @@ Phase 1 has merged: the flag, the route, `validate` and the layout module exist.
 - the Graph and Pipeline validation rails;
 - the read-only `resumptionPolicy` line;
 - `workflowDuplicateInput`, with the builder switched over to it;
-- the C6 manager refusals, with tests showing that `/api` is unchanged;
+- the C6 rule checks and the catalogs' post-write effects, with tests showing that `/api` is
+  unchanged;
 - documentation for the builder changes.
 
 **Not in scope:**
@@ -67,6 +69,16 @@ Phase 1 has merged: the flag, the route, `validate` and the layout module exist.
   - The repository-access gate is at 2893 (create, only when access is `read`) and 2957
     (always). Both return 403 with an `error` string.
   - No manager or store repeats any of these checks.
+- **Summary refresh.**
+  - After every Persona or Session Action write, the route calls
+    `workflows?.refreshSummaries()` (`routes.ts` 2895-3087). The resident hook does the same
+    after `personas.announce` (`routes.ts` 2122). The managers never do.
+  - `PersonaManager` publishes every write through its private `publish` (`personas.ts`
+    445-458), and a write committed elsewhere through `announce` (441).
+    `SessionActionManager` publishes `session_action_upsert` inline (`session-actions.ts` 78
+    and 83).
+  - Both managers are constructed before `WorkflowManager` (`index.ts` 600-718), so they cannot
+    take it as a constructor argument.
 
 ## 5. Implementation steps
 
@@ -119,17 +131,36 @@ Phase 1 has merged: the flag, the route, `validate` and the layout module exist.
      `useWorkflowDraft.duplicate` sends today.
    - `evidenceReadinessReset` is true when the source policy was not `off`.
    - Make `useWorkflowDraft.duplicate` call it. The UI keeps `nextWorkflowName` for the name.
-10. **Manager refusals (C6).**
-    - `WorkflowManager.archive` and `remove` return reason `kind_default` with the kinds.
+10. **Rule checks (C6).** Add `src/server/workflows/authoring-rules.ts` with one standalone
+    check per rule, each returning a refusal or null. Flags are read through `featureEnabled`.
+    - `kindDefaultRule(workflowId, kindDefaults)` returns reason `kind_default` with the kinds.
       `WorkflowManager` takes a `kindDefaults(workflowId)` dependency, built from
-      `kindsDefaultingToWorkflow` (`src/shared/task.ts` 901) as `routes.ts` 3143 does.
-    - `setBuiltinRoundLimit` returns `flag_disabled` for a `judgeRepairPolicy` while
+      `kindsDefaultingToWorkflow` (`src/shared/task.ts` 901) as `routes.ts` 3143 does, and
+      passes it in.
+    - `judgeRepairRule(change)` returns `flag_disabled` for a `judgeRepairPolicy` while
       `workflow-judge-repair-limits` is off.
-    - `PersonaManager.create` and `setRepositoryAccess` return `flag_disabled` under today's
-      `persona-repository-access` conditions.
+    - `repositoryAccessRule(operation, repositoryAccess)` returns `flag_disabled` under today's
+      `persona-repository-access` conditions: on create only when access is `read`, and always on
+      a set.
+    - `WorkflowManager.archive` and `remove`, `setBuiltinRoundLimit`, and `PersonaManager.create`
+      and `setRepositoryAccess` call their check before writing.
     - Each route maps the reason back to today's exact status and body, and its inline check is
       deleted.
-11. **Docs.** In `docs/library-and-line.md`, describe the warnings in the rail and the read-only
+11. **Catalog post-write effects (C6).**
+    - Add `SessionActionManager.announce(action)`, which publishes `session_action_upsert` for a
+      write committed elsewhere, as `PersonaManager.announce` already does. Route the Action
+      manager's own upserts through one private publish path.
+    - Give both managers a `setCatalogChangeListener(fn)`. Each manager's private publish path
+      and its `announce` call the listener once, after their upserts. That covers create,
+      update, archive, repository access, import, reimport and reset.
+      `PersonaManager.refreshExecution` is not a write and does not call it.
+    - In `index.ts`, once `WorkflowManager` exists, set both listeners to
+      `workflows.refreshSummaries()`.
+    - Delete the 11 route calls to `refreshSummaries()`. The resident hook's `publishPersona`
+      becomes `personas.announce(persona)` alone.
+    - The events and their order are unchanged: the upsert, then one `workflow_upsert` per
+      workflow.
+12. **Docs.** In `docs/library-and-line.md`, describe the warnings in the rail and the read-only
     Repair resumption row, and say that both need the preview flag.
 
 ## 6. Data, API and compatibility
@@ -149,8 +180,14 @@ Phase 1 has merged: the flag, the route, `validate` and the layout module exist.
   - parity with today's body, for a custom workflow and for a built-in;
   - `evidenceReadinessReset`.
 - `test/workflow-manager-refusals.test.ts`:
+  - each `authoring-rules.ts` check on its own, with the flag on and off;
   - each C6 reason from the manager;
   - each `/api` route still returns today's status and body.
+- `test/workflow-catalog-effects.test.ts`:
+  - a Persona or Action write through its manager, with no route involved, publishes its
+    upsert and then one `workflow_upsert` per workflow;
+  - `announce` does the same for a write committed elsewhere;
+  - `/api` Persona and Action writes publish the same events, in the same order, as before.
 
   Phase 3 extends this file to MCP.
 
@@ -179,21 +216,27 @@ Phase 1 has merged: the flag, the route, `validate` and the layout module exist.
 - Warnings show in both rails and through MCP while the flag is on, and nowhere while it is
   off.
 - The duplicate button still produces the same body.
-- The three rules live in the managers, and every `/api` response is unchanged.
+- The three rules live in `authoring-rules.ts` and are called from the managers, and every
+  `/api` response is unchanged.
+- The summary refresh runs from the managers' post-write effects, and no route calls it.
 
 ## 9. Downstream handoff
 
 **Phase 3 relies on:**
 - `workflowDuplicateInput`;
 - the C6 manager reasons;
+- the managers' post-write effects, which refresh summaries after every Persona and Action
+  write;
 - the warnings in `validate`.
 
 **Phase 4 relies on:**
-- the `flag_disabled` round-limit reason;
+- `judgeRepairRule` and `repositoryAccessRule`, which its card request and `persist` call;
+- `PersonaManager.announce` and `SessionActionManager.announce`, which its `publish()` calls;
 - the warnings, for the publish card.
 
 **Phases 3 and 4 must not:**
-- move a C6 rule back into a route;
+- move a C6 rule back into a route, or restate one outside `authoring-rules.ts`;
+- call `refreshSummaries()` themselves;
 - make the store's `validateDraft` emit warnings.
 
 ## 10. Cross-phase audit record
@@ -204,3 +247,9 @@ Phase 1 has merged: the flag, the route, `validate` and the layout module exist.
 - **E2E ownership:** this phase owns specs 1 and 2, which set up through `/api`. Spec 3, which
   needs an MCP-authored workflow, belongs to Phase 3.
 - **Flag gating (index decision 2):** each builder addition renders only while the flag is on.
+- **Rules as standalone checks (revision 4, Inspector finding on the plan's pull request):** a
+  card never calls a manager write method, so C6 exports each rule from `authoring-rules.ts`.
+  The manager methods, Phase 4's card request and its `persist` all call the same check.
+- **Summary refresh (revision 4, same review):** the refresh moved from 11 route handlers into
+  the managers' post-write effects. Phase 3's dispatch and Phase 4's `publish()` therefore get it
+  without calling it.

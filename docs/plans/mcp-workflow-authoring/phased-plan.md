@@ -44,7 +44,8 @@ contracts between them. Each phase file stands on its own for the agent that imp
 | The primary-action manifest maps one route to one action, and its scan test does not read `src/server/workflows/*`. | `src/shared/telemetry-sources/primary-actions.ts`, `test/telemetry-primary-actions.test.ts` 171 | Phase 3 adds an operation-keyed action table and extends the scan. |
 | The Inbox groups questions by session and drops those of a session that is settling or gone. | `src/shared/inbox/fold.ts` 757-760 | Phase 4 lists an open card whose requester has gone as its own item (decision 6). |
 | `npm run smoke` compares `tools/list` with `MISSION_MCP_TOOLS`, scraped as quoted names from `mission-mcp.ts`. Tool names must be string literals in `registerTool`. | `scripts/smoke-bundles.mjs` 430-520, `test/mission-mcp.test.ts` 225 | Phase 1 registers `"workflow_library"` as a literal and lists it. |
-| Publishing without a `requestId` treats one version per draft revision as idempotent. | `store.ts` `publishWorkflow` (5276) | Phase 4 always passes the review id, so republishing to refresh snapshots creates a new version. |
+| `refreshSummaries()` runs in 11 route handlers after Persona and Action writes, never in the managers. | `routes.ts` 2122 and 2895-3087 | Phase 2 moves it into the managers' post-write effects (C6), so later phases never call it themselves. |
+| Publishing without a `requestId` treats one version per draft revision as idempotent. With a `requestId`, it reuses a version only when both the draft revision and the snapshot fingerprint match. | `store.ts` `publishWorkflow` (5276) | Phase 4 always passes the review id, and its publish preview follows the same `requestId` rule. Republishing an unchanged draft to refresh snapshots therefore raises a card and creates a new version. |
 
 ## Size and phase count
 
@@ -74,7 +75,7 @@ consumes something the one before it delivers:
 | Phase | File | Delivers | Direct prerequisites |
 |---|---|---|---|
 | 1 | [phase-1-contracts-and-reads.md](phase-1-contracts-and-reads.md) | The preview flag, the tool and its daemon route, the operation registry and `describe`, every read operation, the shared layout module, the draft-input resolver, `personaUses`, Copilot read tags, and docs for reading. | Planning session merge |
-| 2 | [phase-2-builder-authoring-core.md](phase-2-builder-authoring-core.md) | The three warnings and the builder rail, read-only `resumptionPolicy`, shared duplicate, and route-only rules moved into managers with a parity test. | Phase 1 |
+| 2 | [phase-2-builder-authoring-core.md](phase-2-builder-authoring-core.md) | The three warnings and the builder rail, read-only `resumptionPolicy`, shared duplicate, and route-only rules as standalone checks the managers call, and the summary refresh moved into the managers, with a parity test. | Phase 1 |
 | 3 | [phase-3-direct-writes-and-audit.md](phase-3-direct-writes-and-audit.md) | Workflow, Persona and custom Action writes; audit events; per-operation telemetry; Copilot write tags and wake refusals. | Phase 2 |
 | 4 | [phase-4-human-approved-writes.md](phase-4-human-approved-writes.md) | The proposal store and resolve hook; publish (with rebind), round-limit, in-use Persona and Grill cards; `get_proposal`; `published_by_json` and Version history attribution. | Phase 3 |
 
@@ -114,7 +115,7 @@ Each contract is stated here once. The phase files refer to it by number.
   5. the input, giving `invalid_input` with `issues`;
   6. dispatch.
 - The Copilot gate middleware refuses wake-turn writes before the route runs, with its existing
-  `copilot_wake_cannot_act` body.
+  `copilot_wake_cannot_act` body. The route adds no wake check of its own.
 - Success is `{ok: true, ...}`. Failure is `{ok: false, code, message, hint?, issues?, diagnostics?, current?}`.
 - Status codes: 400 for input, 401 for the token, 403 for caller, flag and authority refusals,
   404 for `not_found`, 409 for conflicts and state refusals, and 413 for
@@ -145,21 +146,40 @@ Each contract is stated here once. The phase files refer to it by number.
 - Callers pass these inputs only where warnings are wanted: the builder while the flag is on, and
   the library route, including the publish card. The store's own `validateDraft` leaves them out.
 
-**C6. Manager-owned refusals.**
-- `WorkflowManager.archive` and `remove` refuse with reason `kind_default` and the kinds.
-- `setBuiltinRoundLimit` refuses `flag_disabled` when `judgeRepairPolicy` is sent while
-  `workflow-judge-repair-limits` is off.
-- `PersonaManager.create` and `setRepositoryAccess` refuse `flag_disabled` under today's route
-  conditions for `persona-repository-access`.
+**C6. Manager-owned rules and effects.**
+- `src/server/workflows/authoring-rules.ts` exports one standalone check per rule. Each returns
+  a refusal or null:
+  - `kindDefaultRule(workflowId, kindDefaults)` refuses with reason `kind_default` and the
+    kinds;
+  - `judgeRepairRule(change)` refuses `flag_disabled` when `judgeRepairPolicy` is sent while
+    `workflow-judge-repair-limits` is off;
+  - `repositoryAccessRule(operation, repositoryAccess)` refuses `flag_disabled` under today's
+    route conditions for `persona-repository-access`.
+- The manager write methods call these checks: `WorkflowManager.archive` and `remove`,
+  `setBuiltinRoundLimit`, and `PersonaManager.create` and `setRepositoryAccess`. Phase 4's card
+  request and its `persist` call the same checks. No other module restates a rule.
 - The `/api` routes map these reasons to today's exact status and body. MCP maps them to C2
   codes.
+- `PersonaManager.announce` and a new `SessionActionManager.announce` are the catalogs'
+  post-write effects. Each publishes its upsert, then calls a catalog-change listener that
+  `index.ts` wires to `WorkflowManager.refreshSummaries()`. Routes, the MCP dispatch and Phase
+  4's `publish()` never call `refreshSummaries()` themselves.
 
 **C7. Audit.**
-- A helper in `library-mcp.ts` logs `workflow_library_write`, with
-  `{operation, targetKind, targetId, revisionBefore, revisionAfter, proposalReviewId?, outcome}`.
+- `src/server/workflows/library-audit.ts` exports `logLibraryWrite({sessionId, actor,
+  operation, targetKind, targetId, revisionBefore, revisionAfter, proposalReviewId?, outcome})`.
+  It logs a `workflow_library_write` session event under `sessionId`, with every other field in
+  the payload.
+- `sessionId` is the requesting session: the MCP caller for a direct write or a request, and the
+  proposal's stored requester for every later card outcome, even after that session has gone.
+- `actor` is a `ReviewActor` value. It is `session:<id>` for the caller of a direct write, a
+  request, a withdrawal, or the request that supersedes an earlier card. It is the answering or
+  dismissing actor for `applied`, `declined`, `stale` and `refused_actor`.
 - `outcome` is one of `applied`, `refused`, `pending_approval`, `superseded`, `withdrawn`,
   `declined`, `stale` or `refused_actor`.
-- Phase 3 introduces it, and Phase 4 reuses it.
+- The module depends only on `logEvent` and shared types, never on the route. `library-mcp.ts`,
+  `authoring-proposals.ts` and `reviews.ts` can all call it without an MCP caller.
+- Phase 3 introduces it, and Phase 4 reuses it unchanged.
 
 **C8. Flag gate for UI.** Every builder addition in Phases 2 and 4 renders only while
 `workflow-mcp-authoring` is on. The data underneath is written whether or not the flag is on.
@@ -193,3 +213,21 @@ Each phase runs:
 - its own focused test files and named specs, following the repository's rule against running
   full suites locally;
 - CI for everything else.
+
+## Review reconciliation (revision 4)
+
+GitHub Inspector's four findings on this plan's pull request each tightened a contract. None
+changes an operator decision.
+
+- **Republishing to refresh snapshots.** `publishPreview`'s `alreadyPublished` follows the
+  `requestId` rule that the card's apply takes: a version with this draft revision and this
+  exact snapshot fingerprint. Phase 4 adds an integration case that republishes an unchanged
+  draft after a frozen Persona changed.
+- **Audit outside the route.** C7's helper takes the requesting session id and an actor, not
+  the MCP caller, and lives in its own module, so Phase 4 logs card outcomes from the review
+  path without reshaping it.
+- **One home per rule.** C6 exports each route-only rule as a standalone check that the manager,
+  the card request and `persist` all call. The summary refresh moves into the managers'
+  post-write effects.
+- **One wake gate.** The source plan now matches C2: only the existing Copilot gate refuses
+  wake-turn writes.

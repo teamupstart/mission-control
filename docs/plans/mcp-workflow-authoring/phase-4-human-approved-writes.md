@@ -64,16 +64,19 @@ Phase 3 has merged, which provides the write dispatch, `logLibraryWrite`,
   gone would therefore stay pending without being shown.
 - **Publishing.** `publishWorkflow(id, expectedDraftRevision, versionId, publishedAt,
   requestId?)` (`store.ts` 5276):
-  - it fingerprints the snapshot graph;
-  - it reuses an identical row, or inserts version MAX+1;
+  - without a `requestId`, any version already cut from this draft revision is returned as
+    idempotent;
+  - with a `requestId`, a receipt for that id is returned. Otherwise it fingerprints the
+    snapshot graph, reuses a version only when both its source draft revision and its snapshot
+    fingerprint match, and inserts version MAX+1 when none does;
   - `WorkflowManager.publish` then calls `registry.upsertWorkflow`.
 - **Rebinding.** `WorkflowManager.createBinding` (`manager.ts` 1861-1960):
   - it checks `replaceBindingId`;
   - it calls `store.replaceBindingAndCancel`;
   - it then stops the running check attempts and publishes run and binding events.
-- **Other writes.** `setBuiltinRoundLimit` has no revision. The Persona and Session Action
-  managers publish their upserts right after their store writes. The `/api` routes then call
-  `refreshSummaries()`.
+- **Other writes.** `setBuiltinRoundLimit` has no revision. Since Phase 2, the Persona and
+  Session Action managers publish a committed write through `announce`, which also refreshes
+  workflow summaries (C6).
 - **Backups.** `SettingsBackupWorkflowVersionSchema` is in
   `src/server/settings-backups/catalogs.ts` (124). Restore writes versions in
   `store.restoreSettingsCatalogsInTransaction` (4430).
@@ -94,10 +97,18 @@ Phase 3 has merged, which provides the write dispatch, `logLibraryWrite`,
 3. **Publish preview.** Add `WorkflowStore.publishPreview(id, expectedDraftRevision)`. It returns
    `{version, fingerprint, graph, alreadyPublished}` and writes nothing. It runs the same
    validation and snapshot build as `publishWorkflow`.
+   - `alreadyPublished` follows the `requestId` path that the card's apply takes, never the path
+     without one. It is true only when a version of this workflow already has this source draft
+     revision and this exact snapshot fingerprint.
+   - An unchanged draft whose frozen Persona or Action has changed since its last version has a
+     new fingerprint. It is therefore not already published, and `request_publish` raises a card
+     for version N+1. This is how the operator's "Refreshing snapshots" decision works.
 4. **Change summary.** Add `src/shared/workflow-change-summary.ts` with
    `summarizeWorkflowChange(previous, candidate, catalogs)`, a pure function with bounded output.
 5. **Proposal store.** Create `src/server/workflows/authoring-proposals.ts` with an
-   `AuthoringProposals` class.
+   `AuthoringProposals` class. Every C7 log from this class, and from the withdrawal path in
+   `reviews.ts`, goes through `logLibraryWrite` (`library-audit.ts`) under the proposal's stored
+   requester session id, with the actor C7 names. None needs an MCP caller.
    - **`request(caller, kind, target, payload)`** runs in one transaction:
      1. Settle any open proposal for the target as `superseded`. Close its review through a new
         `ReviewManager.closeSuperseded(id)`. It settles the review the way orphaning does, with
@@ -142,9 +153,9 @@ Phase 3 has merged, which provides the write dispatch, `logLibraryWrite`,
    | Kind | Re-checked in `persist` | Written in `persist` | Done in `publish()` |
    |---|---|---|---|
    | `publish` | The draft revision, `publishPreview`'s fingerprint, and that the next version is still N | `publishWorkflow` with `requestId` set to the review id, plus attribution. Then the rebind's store write, when it still applies (step 7). | `registry.upsertWorkflow`, and the rebind's effects |
-   | `round_limit` | The current values equal the values the card showed, and the judge-repair flag still allows them (C6) | `store.setBuiltinRoundLimit` | `registry.upsertWorkflow` |
-   | `persona_edit` | The Persona's revision, or its access revision. For repository access, also that `persona-repository-access` still allows it (C6). | The store write behind the requested `PersonaManager` method | `upsertPersona`, then `refreshSummaries()` |
-   | `grill_edit` | The Grill revision | The store write behind `SessionActionManager.update` or `reset` | `upsertSessionAction`, then `refreshSummaries()` |
+   | `round_limit` | The current values equal the values the card showed, and `judgeRepairRule` (C6) still allows them | `store.setBuiltinRoundLimit` | `registry.upsertWorkflow` |
+   | `persona_edit` | The Persona's revision, or its access revision. For repository access, also `repositoryAccessRule` (C6). | The store write behind the requested `PersonaManager` method | `PersonaManager.announce` (C6), which also refreshes workflow summaries |
+   | `grill_edit` | The Grill revision | The store write behind `SessionActionManager.update` or `reset` | `SessionActionManager.announce` (C6), which also refreshes workflow summaries |
 
 7. **Rebind (index decision 4).** Split `createBinding`'s replacement path in two:
    - `prepareReplacement` works out the insert and the running attempt ids, and calls
@@ -173,8 +184,10 @@ Phase 3 has merged, which provides the write dispatch, `logLibraryWrite`,
      `already_published` when the preview says so. With `rebindMyBinding`, it records the
      caller's active binding id in the payload. With no active binding, it refuses
      `invalid_input`.
-   - Before raising a card, `request_round_limit` and a carded `set_persona_repository_access`
-     refuse `flag_disabled` under C6.
+   - Before raising a card, `request_round_limit` calls `judgeRepairRule`, and a carded
+     `set_persona_repository_access` calls `repositoryAccessRule` (C6). Either refuses
+     `flag_disabled`. These are the same checks the manager methods and `persist` call, so no
+     rule is written twice.
    - `update_persona`, `archive_persona`, `set_persona_repository_access` and
      `update_session_action` change their gate to `direct_or_carded` (C1).
    - `get_version` adds `publishedBy`, and a change summary from `summarizeWorkflowChange`
@@ -229,6 +242,8 @@ Phase 3 has merged, which provides the write dispatch, `logLibraryWrite`,
     `mctl` are refused;
   - a card outlives its requester's eviction and a daemon restart;
   - a card cannot bypass a C6 flag rule, either when it is raised or when it is applied;
+- every outcome is logged through C7 under the requester's session id, including after the
+  requester has gone;
   - a stale revision, fingerprint, version number and round-limit value each settle `stale`;
   - superseding, withdrawal, decline and dismissal;
   - a requester that has gone still gets the write, with the rebind skipped;
@@ -247,6 +262,12 @@ Phase 3 has merged, which provides the write dispatch, `logLibraryWrite`,
 - the round-limit card;
 - the C6 refusal for judge repair through both surfaces: `/api` keeps today's 404 body, and MCP
   returns `flag_disabled`;
+- republishing to refresh snapshots:
+  1. publish version N, then edit a Persona that version N froze;
+  2. `request_publish` on the unchanged draft returns `pending_approval` for version N+1, not
+     `already_published`;
+  3. a human answer creates version N+1 with the new snapshot;
+  4. with nothing changed since, `request_publish` returns `already_published`;
 - the Persona-in-use card;
 - the Grill update and reset cards;
 - `get_proposal` ownership;
@@ -301,3 +322,13 @@ except its gates.
 - **Round limits:** a built-in round-limit card is checked against the values it showed,
   because there is no revision (index decision 5).
 - **E2E ownership:** this phase owns specs 5 and 6 in the index.
+- **Snapshot refresh (revision 4, Inspector finding on the plan's pull request):**
+  `alreadyPublished` follows the `requestId` rule, a version with this draft revision and this
+  exact fingerprint. The legacy rule of one version per draft revision would have answered
+  `already_published` to every snapshot refresh. The integration tests now republish an
+  unchanged draft after a frozen Persona changed.
+- **Audit (revision 4, same review):** C7 takes the requester's session id and an actor, so every
+  outcome here is logged from the review path without an MCP caller.
+- **Rules and effects (revision 4, same review):** the card request and `persist` call the same
+  C6 checks as the manager methods, and `publish()` calls the managers' `announce`, which
+  refreshes summaries. No rule or refresh is restated in this phase.

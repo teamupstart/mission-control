@@ -53,7 +53,9 @@ The operator settled these over three Grill rounds before drafting. The plan fol
 | Copilot | Full access. Reads at any time; writes only on turns the operator starts. |
 
 At the first plan review (revision 1), the operator chose **Create phased implementation plan**
-as the follow-up. The phase documents sit beside this plan.
+as the follow-up. The phase documents sit beside this plan. The operator approved revision 3.
+Revision 4 answers four review findings on the plan's pull request. Each tightens a contract and
+none changes a decision above.
 
 ## What exists today
 
@@ -94,8 +96,9 @@ Library."
 **What publishing does.**
 - `publishWorkflow` (`store.ts` 5276) freezes Persona and Action snapshots. Check slots resolve
   at run time.
-- Publishing is idempotent by `requestId` or graph fingerprint, and it never touches existing
-  bindings.
+- Publishing never touches existing bindings. With a `requestId`, it reuses a version only when
+  both the draft revision and the graph fingerprint match, and otherwise inserts a new one.
+  Without a `requestId`, any version already cut from the draft revision counts as published.
 - Task and dispatch auto-binds pin the current version.
 - Replacing a binding cancels its active run (`replaceBindingAndCancel`, `store.ts` 5654).
 
@@ -129,7 +132,7 @@ timestamps and revisions.
 ```mermaid
 flowchart LR
   S[Session or Copilot] -->|workflow_library operation, input| M[MCP stdio server]
-  M -->|POST /mcp/workflow-library + signed caller + tag| G[Daemon gate: caller, flag, Copilot tag, wake rule]
+  M -->|POST /mcp/workflow-library + signed caller + tag| G[Daemon gates: Copilot gate refuses wake-turn writes, then the route checks caller and flag]
   G --> R[Operation registry: shared Zod schema per operation]
   R -->|reads| Q[Compact projections]
   R -->|direct writes| W[WorkflowManager / PersonaManager / SessionActionManager]
@@ -142,11 +145,17 @@ flowchart LR
 The adapter calls the same manager methods the `/api` routes call. It does not re-issue HTTP:
 an approved proposal has to apply inside the review's transaction, where a nested HTTP call
 cannot run. To keep a single source of truth, the three rules that today live only in routes
-move into their managers, and both the routes and the adapter reach them there:
+become standalone checks in `src/server/workflows/authoring-rules.ts`:
 
 - refusing to archive or delete a task-kind default;
 - the judge-repair flag gate on round limits;
 - the repository-access flag gate on Persona writes.
+
+The manager write methods call these checks, so the routes and direct writes reach them there.
+A card never calls a manager write method, so the card request and its apply call the same check
+directly. No other module restates a rule. For the same reason, the workflow summary refresh
+that routes run today after a Persona or Action write moves into those managers' post-write
+effects.
 
 A parity test asserts that both surfaces refuse the same request for each rule. `/api` keeps
 today's status and body, and MCP returns its own error code.
@@ -224,6 +233,10 @@ The fixed input schema is deliberately small, and does not grow as operations ar
 - `duplicate_workflow` requires a name for the same reason.
 - Carded writes are idempotent through their proposal: the review id becomes the publish
   `requestId`.
+- `already_published` means a version of the workflow already has this draft revision and this
+  exact snapshot fingerprint, the rule a publish with a `requestId` follows. An unchanged draft
+  whose frozen Persona or Action has changed is not already published, so `request_publish`
+  raises a card for the refreshed version.
 
 ### Draft input: a stage list or a graph
 
@@ -302,8 +315,11 @@ Every failure returns `{ok: false, code, message, hint?, issues?, diagnostics?, 
 - Most codes reuse the store's reasons: `invalid_input`, `not_found`, `revision_conflict`,
   `name_conflict`, `builtin`, `archived`, `not_archived`, `active_binding`, `kind_default`,
   `published`, `validation`, `graph_only_draft`, `unsupported_effort`.
-- Codes for the new rules: `flag_disabled`, `caller_required`, `copilot_wake_cannot_act`,
-  `library_result_too_large`, `already_published`.
+- Codes for the new rules: `flag_disabled`, `caller_required`, `library_result_too_large`,
+  `already_published`.
+- A write on a Copilot wake turn never reaches the route. The existing Copilot gate middleware
+  refuses it first, with its existing `copilot_wake_cannot_act` body, and the route adds no wake
+  check of its own.
 
 ## Authority model
 
@@ -462,8 +478,9 @@ independent reviews, and whichever settles second is refused as `stale` by the r
 (`src/server/mission-mcp.ts` 227).
 
 **Wake turns.**
-- Every write operation joins `COPILOT_WAKE_REFUSED_TOOLS` (309), so on a wake turn a write is
-  refused with `copilot_wake_cannot_act`.
+- Every write operation joins `COPILOT_WAKE_REFUSED_TOOLS` (309). On a wake turn, the existing
+  Copilot gate middleware (`copilotToolGate`, `src/server/copilot/tool-gate.ts` 33) refuses such
+  a write with `copilot_wake_cannot_act` before the route runs.
 - Reads, `describe` and `validate` stay available on wake turns.
 - Carded requests count as writes.
 
@@ -473,7 +490,11 @@ independent reviews, and whichever settles second is refused as `stale` by the r
 - Every accepted write, every proposal created, superseded or settled, and every refused carded
   answer writes a `session_events` row through `logEvent`.
 - The event is `workflow_library_write`, with `{operation, targetKind, targetId,
-  revisionBefore, revisionAfter, proposalReviewId?, outcome}`.
+  revisionBefore, revisionAfter, proposalReviewId?, outcome, actor}`.
+- One helper, `logLibraryWrite` in `src/server/workflows/library-audit.ts`, writes it. It takes
+  the requesting session's id and the actor explicitly rather than the MCP caller, so the review
+  path can log a card's outcome after its requester has gone. The event is logged under the
+  requester's session id, and `actor` names who caused the outcome.
 
 **Who published each version.**
 - `workflow_versions` gains a nullable `published_by_json` column through `addColumn` in
@@ -522,15 +543,17 @@ Five rules keep MCP-written workflows identical to builder-written ones:
 | `src/shared/workflow.ts` | New diagnostic codes, `workflowDuplicateInput`, the `WorkflowVersion.publishedBy` type. |
 | `src/shared/mission-mcp-calls.ts` | `workflow_library: "operation"` in `MISSION_MCP_PER_ACTION_TOOLS`. |
 | `src/shared/feature-flag-registry.ts` | The `workflow-mcp-authoring` preview flag. |
-| `src/server/workflows/library-mcp.ts` (new) | `POST /mcp/workflow-library`: caller, flag and wake gate, operation dispatch, compact projections, audit events. |
+| `src/server/workflows/library-mcp.ts` (new) | `POST /mcp/workflow-library`: caller and flag gate, operation dispatch, compact projections. The existing Copilot gate middleware refuses wake-turn writes before it runs. |
+| `src/server/workflows/authoring-rules.ts` (new) | The three moved rules as standalone checks, called by the managers, the card request and the card's apply. |
+| `src/server/workflows/library-audit.ts` (new) | `logLibraryWrite`, called by the route, the proposal store and the withdrawal path. |
 | `src/server/workflows/authoring-proposals.ts` (new) | Proposal store, card rendering, `resolution()`, `continuationNote()`. |
-| `src/server/workflows/manager.ts`, `personas.ts`, `session-actions.ts` | Take over the three route-only rules. Add `personaUses` (`PersonaManager.uses`) and in-use routing for Persona writes. Split `createBinding`'s replacement path into a store write and post-commit effects. |
+| `src/server/workflows/manager.ts`, `personas.ts`, `session-actions.ts` | Call the three rule checks before writing. Own the workflow summary refresh in the Persona and Action post-write effects (`announce`). Add `personaUses` (`PersonaManager.uses`) and in-use routing for Persona writes. Split `createBinding`'s replacement path into a store write and post-commit effects. |
 | `src/server/reviews.ts`, `src/shared/async-input.ts` | Accept message mode and the requester's withdrawal for the daemon's authoring cards (`isAgentAsk`). Add `closeSuperseded`. Exempt open authoring cards from orphaning, and settle a card's proposal when it is withdrawn. |
 | `src/shared/inbox/fold.ts`, `src/shared/inbox/figures.ts`, `src/web/components/AttentionInbox.tsx` | A new Inbox item kind for an open authoring card whose requester is settling or gone. It is folded, counted, given dismissal keys and rendered answerable in place, whether or not the flag is on. |
 | `src/shared/workflow-mcp.ts`, `src/server/workflows/mcp.ts` | Share the stdio result-size constant, and export `callerFor`. |
 | `src/server/workflows/store.ts` | `published_by_json` read and write; publishing with an attribution. |
 | `src/server/db.ts` | The proposals table, and the `published_by_json` column in `migrate()`. |
-| `src/server/resolve-review.ts`, `routes.ts` | Register the proposal resolution and continuation addendum. Route rules now delegate to the managers. |
+| `src/server/resolve-review.ts`, `routes.ts` | Register the proposal resolution and continuation addendum. Route rules now delegate to the managers, and routes no longer call `refreshSummaries()`. `index.ts` wires the managers' catalog-change listener to it. |
 | `src/mcp/server.ts` | Register `workflow_library` with a fixed small schema. The client pre-checks the byte bound and forwards to the daemon. |
 | `src/server/mission-mcp.ts` | `MISSION_MCP_TOOLS`, `COPILOT_MISSION_MCP_TOOLS`, `COPILOT_WAKE_REFUSED_TOOLS`. |
 | `src/server/settings-backups/` | Carry `published_by_json` in export and restore. |
@@ -607,6 +630,9 @@ a real `buildApp`, a registered SDK session, and a stdio MCP client.
   - the Grill card;
   - a round-limit card;
   - an oversized result.
+- Republishing to refresh snapshots: after version N, edit a Persona that version N froze. Then
+  `request_publish` on the unchanged draft raises a card for version N+1 rather than returning
+  `already_published`, and a human answer creates version N+1 with the new snapshot.
 - A parity test: each rule that moved from a route refuses the same request through `/api` and
   MCP. `/api` keeps today's status and body, and MCP returns the mapped code.
 - Telemetry and audit rows for each write.
@@ -664,7 +690,7 @@ reasons for each boundary. In summary:
 | Phase | Delivers | Depends on |
 |---|---|---|
 | 1. Contracts and reads | The preview flag; the `/mcp/workflow-library` gate (caller, flag, tags, Copilot read tags); the operation registry and `describe`; every read operation, including dry-run `validate`; the shared layout module and the draft-input resolver; `personaUses`; the tool registration and the context-budget test; docs for reading. | none |
-| 2. Builder-compatible authoring core | The three warnings in shared validation, the builder rails and `validate`; the read-only `resumptionPolicy` row; the shared duplicate (the UI switches to it); route-only rules moved into managers, with tests that `/api` is unchanged. Two UI e2e specs. | 1 |
+| 2. Builder-compatible authoring core | The three warnings in shared validation, the builder rails and `validate`; the read-only `resumptionPolicy` row; the shared duplicate (the UI switches to it); route-only rules as standalone checks the managers call, and the summary refresh moved into the managers, with tests that `/api` is unchanged. Two UI e2e specs. | 1 |
 | 3. Direct writes and audit | Workflow create, duplicate, update, delete, archive and restore; Persona create and not-in-use edits; custom Action writes; audit events; telemetry; Copilot write tags and wake refusals. Two e2e specs. | 2 |
 | 4. Human-approved writes | Proposal store and resolve hook; `request_publish` with fingerprint, supersede and rebind; round-limit, in-use Persona and Grill cards, including `reset_session_action`; `get_proposal`; `published_by_json` and Version history attribution; two e2e specs; security and workflows docs completed. | 3 |
 

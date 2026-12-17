@@ -405,10 +405,13 @@ class PiSdkSession implements SdkSessionHandle {
           // throwing. Withheld on the `sendIfIdle` path, where that throw is the point.
           ...(whenBusy ? { streamingBehavior: whenBusy } : {}),
           ...(images ? { images } : {}),
-          preflightResult: (ok) => {
+          preflightResult: (ok, outcome) => {
             if (!ok) return;
             accepted = true;
-            steered = session.streaming;
+            // Pi's own word wins: it marks the run active BEFORE it reports `started`, so
+            // `streaming` is already true for an idle start. `handled` and an absent outcome
+            // keep reading `streaming`, which is right for both (nothing started either way).
+            steered = outcome === "started" ? false : outcome === "queued" ? true : session.streaming;
             if (!steered) {
               this.turnActive = true;
               this.activeUserMessageSeen = false;
@@ -496,7 +499,13 @@ class PiSdkSession implements SdkSessionHandle {
     this.ui.suspend();
     this.aborting = true;
     try {
-      if (!this.session.idle) await this.session.abort();
+      if (!this.session.idle) {
+        await this.session.abort();
+        // Abort ends the run but Pi KEEPS its queued steers and follow-ups and drains them at
+        // the start of the next run. Drop them, or a packet reported below as never delivered
+        // would still land later with no attribution.
+        this.session.clearQueue();
+      }
       this.completeTurn(true);
     } finally {
       this.aborting = false;

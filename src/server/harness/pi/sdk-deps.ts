@@ -297,13 +297,15 @@ function projectSession(session: VendorSession, runtime: ModelRuntime): PiSessio
       return session.prompt(text, {
         ...(options.streamingBehavior ? { streamingBehavior: options.streamingBehavior } : {}),
         ...(options.images?.length ? { images: options.images.map(vendorImage) } : {}),
-        // Pi 1.x reports how it accepted the prompt; this driver only needs to
-        // know that it was accepted. Rejections skip the callback and reject.
-        preflightResult: () => options.preflightResult(true),
+        // Pi 1.x reports how it dispatched the prompt. Rejections skip the callback and reject.
+        preflightResult: (disposition) => options.preflightResult(true, disposition),
       });
     },
     abort() {
       return session.abort();
+    },
+    clearQueue() {
+      session.clearQueue();
     },
     async setModel(ref) {
       await session.setModel(await requireModel(runtime, ref));

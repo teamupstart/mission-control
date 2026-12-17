@@ -1204,3 +1204,61 @@ test("a throwing turnLifecycle callback is logged and neither fails the send nor
     console.error = original;
   }
 });
+
+// ---- Pi 1.10.0 dispatch outcome and interrupt ---------------------------------------------
+
+test("a send is classified by Pi's own dispatch outcome, though Pi marks an idle start's run active first", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    const trace: string[] = [];
+    const lifecycle = (label: string) => ({
+      onSettled: (phase?: string, delivered?: boolean) => trace.push(`${label}:${phase}:${delivered}`),
+    });
+    // The fake reports `streaming: true` at the moment Pi says `started`, as Pi 1.10.0 does, so
+    // reading `streaming` would call this idle packet a steer and never accept it.
+    assert.equal(await handle.send({ text: "idle packet", turnLifecycle: lifecycle("idle") }), "started");
+    assert.deepEqual(trace, ["idle:accepted:true"]);
+
+    // Into the running turn Pi answers `queued`: a steer, accepted only once Pi flushes it.
+    assert.equal(await handle.send({ text: "steered packet", turnLifecycle: lifecycle("steer") }), "steered");
+    assert.deepEqual(trace, ["idle:accepted:true"]);
+    session.emit({ type: "message_end", assistant: null, user: true });
+    session.emit({ type: "message_end", assistant: null, user: true });
+    await settle();
+    assert.deepEqual(trace, ["idle:accepted:true", "steer:accepted:true"]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an interrupt drops the steers Pi keeps across an abort before it reports them undelivered", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    let queuedWhenReported: number | null = null;
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    assert.equal(
+      await handle.send({
+        text: "queued packet",
+        turnLifecycle: {
+          onSettled: (phase, delivered) => {
+            if (phase === "finished" && delivered === false) queuedWhenReported = session.queuedSteers.length;
+          },
+        },
+      }),
+      "steered",
+    );
+    assert.deepEqual(session.queuedSteers, ["queued packet"]);
+
+    await handle.interrupt();
+    await settle();
+
+    // Pi's abort alone leaves the packet queued for the next run. It was reported undelivered
+    // only after the queue was cleared, so the report is true and nothing lands unattributed.
+    assert.equal(queuedWhenReported, 0);
+    assert.deepEqual(session.queuedSteers, []);
+  } finally {
+    await handle.stop();
+  }
+});

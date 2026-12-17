@@ -2508,9 +2508,11 @@ intent", Foreman's mismatch filing is refused (see [Foreman](foreman.md#editable
 and a relayed Goal amendment that changes nothing is refused. Wording is compared ignoring spacing
 and line endings, so a change that only re-spaces the text counts as none; dropping the line
 `Automatic handoff: operator only` is a change and still asks. The classifier's `unclear` card is
-the one exception, because it is a question rather than a proposal. A card of that kind that is
-already open (filed before this rule) is closed as superseded when its session is read or
-answered and when sessions are restored after a restart, and it leaves the inbox and the counts.
+the one exception, because it is a question rather than a proposal: an open `unclear` card stays
+in the inbox until you answer or dismiss it, and is closed as superseded only when it goes stale
+and its session is read or answered. A no-op card filed before this rule is closed as superseded
+when its session is read and when sessions are restored after a restart, and it leaves the inbox
+and the counts.
 
 A message that restricts or releases automatic handoff never files a card. While a card is
 open, its message stays unresolved, so the Goal reads as reconciling and Foreman skips the

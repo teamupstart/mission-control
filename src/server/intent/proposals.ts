@@ -10,6 +10,7 @@ import {
   INTENT_PROPOSAL_ACCEPT,
   INTENT_PROPOSAL_ALTERNATIVES_MAX,
   distinctIntentAlternatives,
+  dropsOperatorHandoffHold,
   INTENT_PROPOSAL_DECISION,
   INTENT_PROPOSAL_KEEP,
   intentChangedNotice,
@@ -99,6 +100,16 @@ export function isUnchangedIntent(current: string, proposed: string): boolean {
 }
 
 /**
+ * Whether `proposed` leaves the intent `current` as it is and lifts nothing: `isUnchangedIntent`, and
+ * not a shortened copy of an over-long `current` that lost the operator's handoff hold in the cut.
+ * That copy is a proposal to lift the hold, so it still asks. What a filing, a session's proposal and
+ * an open card read; Accept of an unedited box reads `isUnchangedIntent`, which keeps the intent.
+ */
+function changesNoIntent(current: string, proposed: string): boolean {
+  return isUnchangedIntent(current, proposed) && !dropsOperatorHandoffHold(current, proposed);
+}
+
+/**
  * Whether a filing asks a question rather than proposes wording: the classifier's `unclear` verdict
  * files a card whose box holds the current intent so the operator can write what they meant.
  */
@@ -114,8 +125,8 @@ export function intentProposalNoop(registry: Registry, p: IntentProposalRecord):
   if (isIntentQuestion(p.source, p.relationship)) return false;
   const current = registry.getGoal(p.sessionId)?.objective;
   if (!current?.trim()) return false;
-  return isUnchangedIntent(current, p.proposed)
-    && distinctIntentAlternatives(p.proposed, p.alternatives).every((a) => isUnchangedIntent(current, a.text));
+  return changesNoIntent(current, p.proposed)
+    && distinctIntentAlternatives(p.proposed, p.alternatives).every((a) => changesNoIntent(current, a.text));
 }
 
 /** Whether the card no longer describes its conversation (see the module comment). */
@@ -284,7 +295,7 @@ export function fileIntentProposal(registry: Registry, reviews: ReviewManager, i
   if (goal.objectiveVersion !== input.objectiveVersion) return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.stale };
   const noteKey = noteKeyFor(session);
   const proposed = input.proposed.trim();
-  if (!isIntentQuestion(input.source, input.relationship) && isUnchangedIntent(goal.objective, proposed)) {
+  if (!isIntentQuestion(input.source, input.relationship) && changesNoIntent(goal.objective, proposed)) {
     return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.unchanged };
   }
   const open = currentOpenProposal(registry, noteKey);
@@ -588,7 +599,7 @@ export function proposeSessionIntent(registry: Registry, reviews: ReviewManager,
   const goal = registry.getGoal(session.id);
   if (!goal?.objective?.trim()) return { kind: "refused", status: 409, reason: INTENT_PROPOSAL_REFUSALS.noObjective };
   const text = proposedIntent.trim();
-  if (isUnchangedIntent(goal.objective, text)) return { kind: "refused", status: 409, reason: SESSION_PROPOSAL_REFUSALS.unchanged };
+  if (changesNoIntent(goal.objective, text)) return { kind: "refused", status: 409, reason: SESSION_PROPOSAL_REFUSALS.unchanged };
   const noteKey = noteKeyFor(session);
   if (alreadyKept(noteKey, goal.objectiveVersion, text)) return { kind: "refused", status: 409, reason: SESSION_PROPOSAL_REFUSALS.kept };
   const input: IntentProposalInput = {
@@ -673,7 +684,7 @@ export function refinerIntentHooks(registry: Registry, reviews: ReviewManager): 
       if (!goal?.objective?.trim()) return { kind: "proceed" };
       // A replace that leaves the wording as it is changes nothing, so it asks nobody, grant or not:
       // the instruction is recorded as steering and the version stands.
-      if (verdict.relationship === "replace" && verdict.objective?.trim() && isUnchangedIntent(goal.objective, verdict.objective)) {
+      if (verdict.relationship === "replace" && verdict.objective?.trim() && changesNoIntent(goal.objective, verdict.objective)) {
         return { kind: "steer", rationale: goalLine(`${INTENT_UNCHANGED_RATIONALE} ${verdict.rationale}`, 480) };
       }
       const taskId = registry.taskForSession(session.id, session.cwd)?.id ?? null;

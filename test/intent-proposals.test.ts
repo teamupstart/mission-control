@@ -1883,6 +1883,45 @@ test("Foreman's filing of the current wording is refused, including the shortene
   }
 });
 
+test("a shortened copy of an over-long intent that lost the handoff hold in the cut is a proposal to lift it, so it still asks", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const filing = (sessionId: string, proposed: string) => proposals.fileIntentProposal(registry, reviews, {
+    sessionId, source: "foreman", proposed, instruction: "why", objectiveVersion: 1,
+    episodeKey: "intent:1:1", mismatchTrigger: "stale", gaps: [],
+  });
+  const unchangedRefusal = { kind: "refused", reason: proposals.INTENT_PROPOSAL_REFUSALS.unchanged };
+
+  // The hold line is the last line: the worker's cut (the first INTENT_MAX characters) loses it, and
+  // the card's stored copy (head and tail) keeps it.
+  const atEnd = opened(registry, "noop-long-hold-end", `${"x".repeat(INTENT_MAX)}\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+  const endObjective = registry.getGoal(atEnd.id)!.objective!;
+  assert.deepEqual(filing(atEnd.id, clampPromptWithin(endObjective, INTENT_MAX)), unchangedRefusal, "the copy that keeps the hold changes nothing");
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, atEnd, endObjective.trim().slice(0, INTENT_MAX), "fits the box").kind,
+    "filed", "the cut that lost it asks");
+  assert.ok(registry.openIntentProposal(noteKeyFor(atEnd)), "the operator is asked about lifting the hold");
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0, "that card is not withdrawn as a no-op");
+
+  // The hold line is between the stored copy's head (INTENT_MAX less its last 1,000 characters) and the
+  // cut's end: the cut keeps it, and the stored copy's elision loses it.
+  const inMiddle = opened(registry, "noop-long-hold-middle",
+    `${"x".repeat(INTENT_MAX - 500)}\n${GOAL_OPERATOR_HANDOFF_ONLY}\n${"y".repeat(1500)}`);
+  const middleObjective = registry.getGoal(inMiddle.id)!.objective!;
+  assert.deepEqual(filing(inMiddle.id, middleObjective.trim().slice(0, INTENT_MAX)), unchangedRefusal, "the cut that keeps the hold changes nothing");
+  assert.equal(filing(inMiddle.id, clampPromptWithin(middleObjective, INTENT_MAX)).kind, "filed", "the stored copy that lost it asks");
+
+  // Without a hold, either copy changes nothing.
+  const plain = opened(registry, "noop-long-plain", `${"x".repeat(INTENT_MAX)}\n\nrestriction`);
+  const plainObjective = registry.getGoal(plain.id)!.objective!;
+  assert.deepEqual(proposals.proposeSessionIntent(registry, reviews, plain, plainObjective.trim().slice(0, INTENT_MAX), "fits the box"),
+    { kind: "refused", status: 409, reason: proposals.SESSION_PROPOSAL_REFUSALS.unchanged });
+
+  // An unedited Accept of the box still reads as a Keep, as before the no-op rule.
+  proposals.resolveIntentProposal(registry, reviews, card(registry, atEnd).id, answer("accept"), "human", OPERATOR);
+  assert.equal(registry.getGoal(atEnd.id)!.objectiveVersion, 1, "the intent is kept, hold and all");
+  assert.equal(registry.getGoal(atEnd.id)!.objective, endObjective);
+});
+
 /** A card the way `fileIntentProposal` stored one before the no-op rule: it refuses one now. */
 function legacyCard(registry: RegistryT, reviews: Reviews, s: Session, over: {
   source: "classifier" | "session" | "foreman";

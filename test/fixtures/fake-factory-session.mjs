@@ -15,7 +15,8 @@ const mode = basename(process.cwd());
 const settings = { modelId: "fixture-model", autonomyLevel: mode === "unsafe" ? "high" : "off" };
 const binding = join(process.env.HOME, "native.json");
 const write = (frame) => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }));
-const notify = (notification) => write({ method: "droid.session_notification", params: { sessionId, notification } });
+const notify = (notification, scope = sessionId) => write({ method: "droid.session_notification", params: { sessionId: scope, notification } });
+const invoke = (id, name = "Execute") => notify({ type: "tool_call", toolUse: { type: "tool_use", id, name, input: { command: "do not record this command" } } });
 const tokenUsage = { inputTokens: 10, outputTokens: 8, cacheReadTokens: 4, cacheCreationTokens: 2, thinkingTokens: 1 };
 let sessionId;
 let turnId;
@@ -26,6 +27,22 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.equal(factoryProtocolVersion, "1.406.0");
   if (type === "response") {
     appendFileSync("calls.jsonl", JSON.stringify({ method: "answer", id, result }) + "\n");
+    if (id === "permission-activity") {
+      writeFileSync("approval-answered", "");
+      while (!existsSync("release-result")) await delay(10);
+      const progress = (update) => notify({ type: "tool_progress_update", toolUseId: "approval-action", toolName: "Execute", update });
+      const result = { type: "tool_result", messageId: "native-result", toolUseId: "approval-action" };
+      progress({ type: "message", text: "fixture output part 1" });
+      progress({ type: "message", text: "fixture output part 2" });
+      progress({ type: "tool_result", fullOutput: "fixture output part 1fixture output part 2", exitCode: 7 });
+      notify(result, "different-session");
+      notify({ ...result, turnId: "different-turn" });
+      writeFileSync("progress-sent", "");
+      while (!existsSync("release-completion")) await delay(10);
+      notify(result);
+      notify(result);
+      notify({ ...result, toolUseId: "other-action", isError: false });
+    }
     if (id !== "interrupt") notify({ type: "agent_turn_completed", turnId, reason: "completed" });
     continue;
   }
@@ -65,6 +82,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     });
     if (params.text.startsWith("permission") || params.text === "interrupt" || params.text === "ask") {
       // Request before the acknowledgement exercises independent request ids and deferred display.
+      const activity = params.text === "permission-activity";
+      if (activity) {
+        delta("Waiting for permission. ");
+        invoke("approval-action");
+        invoke("other-action", "Read");
+      }
       const ask = params.text === "ask";
       write({
         type: "request", factoryApiVersion: "1.0.0", id: params.text,
@@ -73,12 +96,16 @@ for await (const line of createInterface({ input: process.stdin })) {
           toolCallId: "q", questions: [{ index: 7, topic: "Scope", question: "Which tests?", options: ["All", "Unit"] }],
         } : {
           toolUses: [{
-            toolUse: { type: "tool_use", id: "action", name: "Execute", input: { command: "npm test" } },
+            toolUse: { type: "tool_use", id: activity ? "approval-action" : "action", name: "Execute", input: { command: "npm test" } },
             confirmationType: "exec", details: { type: "exec", command: "npm", fullCommand: "npm test" },
           }],
           options: [{ label: "Allow", value: "proceed_once" }, { label: "Never", value: "cancel" }],
         },
       });
+      if (activity) {
+        writeFileSync("early-sent", "");
+        while (!existsSync("release-ack")) await delay(10);
+      }
       write({ id, result: {} });
       if (params.text === "permission-crash") process.stdout.write("", () => process.exit(1));
       continue;
@@ -88,11 +115,19 @@ for await (const line of createInterface({ input: process.stdin })) {
       write({ id, error: { code: -1, message: process.env.FACTORY_API_KEY } });
       continue;
     }
-    if (params.text === "hold" || params.text === "crash") {
+    if (["hold", "crash", "disconnect"].includes(params.text)) {
       write({ id, result: {} });
+      invoke("unfinished-action");
       delta("partial");
       if (params.text === "crash") process.stdout.write("", () => process.exit(1));
+      if (params.text === "disconnect") write({ type: "notification", method: "droid.disconnect", params: {} });
       continue;
+    }
+    if (params.text === "after disconnect") {
+      invoke("unfinished-action");
+      notify({ type: "tool_result", messageId: "stale-result", toolUseId: "unfinished-action", isError: false });
+      invoke("next-action", "Read");
+      notify({ type: "tool_result", messageId: "next-result", toolUseId: "next-action", isError: false });
     }
     if (mode.endsWith("-history")) writeFileSync(join(process.env.HOME, "saved-history"), "h".repeat(2 * 1024 * 1024));
     delta(params.text);

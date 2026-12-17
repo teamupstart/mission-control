@@ -116,6 +116,10 @@ export function transcriptStreamHandler(registry: Registry) {
         return;
       }
       const { read, path } = source;
+      let lastLive: ReturnType<NonNullable<typeof read.live>> | undefined;
+      const liveFields = (live: typeof lastLive) => live === undefined ? {} : {
+        live: live ? titled.transcript([live])[0]! : null,
+      };
       // Re-read per FRAME, not cached for the connection. A terminal dispatch records its
       // marker immediately before the paste, and a person can expand the card in the seconds
       // between discovery and that paste; a connection-scoped null would then draw the launch
@@ -211,6 +215,7 @@ export function transcriptStreamHandler(registry: Registry) {
       };
       const sendWindow = async (state: SpokenState, refreshSpoken: boolean) => {
         const captureWindow = (current: SpokenState) => capture(current, null, end => read.initial(path, end));
+        let live = read.live?.(path);
         let captured = await captureWindow(state);
         while (!stream.aborted) {
           const init = captured.frame;
@@ -219,7 +224,10 @@ export function transcriptStreamHandler(registry: Registry) {
           if (latest?.receipt !== state?.receipt) {
             // The first or last spoken row changes whether this frame needs a verified cursor.
             // A new text receipt on the same history only needs a fresh projection.
-            if (Boolean(latest) !== Boolean(state)) captured = await captureWindow(latest);
+            if (Boolean(latest) !== Boolean(state)) {
+              live = read.live?.(path);
+              captured = await captureWindow(latest);
+            }
             state = latest;
             refreshSpoken = true;
             continue;
@@ -227,8 +235,9 @@ export function transcriptStreamHandler(registry: Registry) {
           await send({
             type: "init", ...page, start: init.start, atStart: init.atStart, pos: init.pos,
             ...(voice && { spokenReceipt: state?.receipt ?? null }), ...(captured.cursor && { spokenCursor: digest(captured.cursor) }),
-            ...(refreshSpoken && { refreshSpoken: true }),
+            ...(refreshSpoken && { refreshSpoken: true }), ...liveFields(live),
           });
+          lastLive = live;
           pos = init.pos;
           cursor = captured.cursor;
           revision = captured.revision;
@@ -247,6 +256,7 @@ export function transcriptStreamHandler(registry: Registry) {
           || (spoken !== null && from === null)
         );
         if (from !== null && !stale) {
+          const live = read.live?.(path);
           const captured = await capture(spoken, from, end => read.appended(path, from, end));
           const resumed = captured.frame;
           if (spoken && captured.before !== heldCursor) {
@@ -262,7 +272,8 @@ export function transcriptStreamHandler(registry: Registry) {
               cursor = captured.cursor;
               revision = captured.revision;
               verifiedVersion = revision?.version;
-              await send({ type: "resume", ...page, pos, ...(cursor && { spokenCursor: digest(cursor) }) });
+              await send({ type: "resume", ...page, pos, ...liveFields(live), ...(cursor && { spokenCursor: digest(cursor) }) });
+              lastLive = live;
             }
           }
         } else {
@@ -299,6 +310,8 @@ export function transcriptStreamHandler(registry: Registry) {
             sinceHeartbeat = 0;
             continue;
           }
+          const live = read.live?.(path);
+          const liveChanged = live !== lastLive;
           const observed = current ? read.snapshot?.(path) : null;
           const size = observed?.size ?? statSync(path).size;
           if (current && observed && revision && cursor) {
@@ -311,7 +324,7 @@ export function transcriptStreamHandler(registry: Registry) {
               await sendWindow(current, true);
               continue;
             }
-            if (!changed) continue;
+            if (!changed && !liveChanged) continue;
           }
           if (size < pos) pos = 0; // truncated / rotated - re-read from the top
           const captured = await capture(current, pos, end => read.appended(path, pos, end), cursor, observed);
@@ -321,7 +334,7 @@ export function transcriptStreamHandler(registry: Registry) {
             continue;
           }
           const advanced = next > pos;
-          if (messages.length > 0 || (current && advanced)) {
+          if (messages.length > 0 || (current && advanced) || liveChanged) {
             const from = pos;
             const page = await projectFrame(messages, captured.revision?.version, next, () => read.appended(path, from, next).messages);
             const latest = spokenState();
@@ -330,8 +343,9 @@ export function transcriptStreamHandler(registry: Registry) {
               sinceHeartbeat = 0;
               continue;
             }
-            await send({ type: "append", ...page, pos: next,
+            await send({ type: "append", ...page, pos: next, ...(liveChanged && liveFields(live)),
               ...(captured.cursor && { spokenCursor: digest(captured.cursor) }) });
+            lastLive = live;
             sinceHeartbeat = 0;
           }
           // Advance after publishing the native frame, including when disclosure verification is deferred.

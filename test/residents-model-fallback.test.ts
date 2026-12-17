@@ -494,6 +494,7 @@ test("launch-time fallback succeeds when the primary is missing or signed out an
   h.clicks.add("mcp-fails");
   const failed = await h.residents.launch(pinned.id, { requestId: "mcp-fails", repoRoot: REPO }, { mayConsumeControlClick: true });
   assert.ok("result" in failed && failed.result.state === "failed", JSON.stringify(failed));
+  assert.equal(failed.result.run.executionSlot, "fallback");
   assert.match(failed.result.error, /cannot read global MCP/);
   assert.equal(h.clicks.has("mcp-fails"), true);
   assert.equal(h.registry.listTasks().length, tasksBefore);

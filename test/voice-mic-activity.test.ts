@@ -104,6 +104,25 @@ test("native CoreAudio process query", { skip: process.platform !== "darwin" }, 
     assert.deepEqual(reversed, forward, "a reordered enumeration is the same reading, so the shell sees no holder change");
   });
 
+  await t.test("eight holders and seven holders are all kept, sorted, in either enumeration order", () => {
+    delete process.env.MC_TEST_MIC_OTHER_RUNNING;
+    process.env.MC_TEST_MIC_ACTIVITY = "crowd";
+    t.after(() => { delete process.env.MC_TEST_MIC_CROWD; delete process.env.MC_TEST_MIC_REVERSE; });
+    const sample = (activity as unknown as { sample(pid: number): { running: boolean; holders: string[] } }).sample;
+    const letters = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    for (const count of [8, 7]) {
+      process.env.MC_TEST_MIC_CROWD = String(count);
+      const expected = letters.slice(0, count).map(letter => "crowd." + letter);
+      delete process.env.MC_TEST_MIC_REVERSE;
+      assert.deepEqual(sample(listenerPid).holders, expected, count + " holders: none dropped by the cap, in order");
+      process.env.MC_TEST_MIC_REVERSE = "1";
+      assert.deepEqual(sample(listenerPid).holders, expected, count + " holders reversed: the same names, sorted");
+    }
+    delete process.env.MC_TEST_MIC_CROWD;
+    delete process.env.MC_TEST_MIC_REVERSE;
+    assert.equal(sample(listenerPid).holders.length, 8, "and nine is still capped at eight");
+  });
+
   await t.test("two processes of one app are one name, and do not use up a slot", () => {
     delete process.env.MC_TEST_MIC_ACTIVITY;
     process.env.MC_TEST_MIC_OTHER_RUNNING = "1";

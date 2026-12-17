@@ -719,3 +719,33 @@ test("a later part stopped before it starts is told apart from one stopped after
   assert.ok(sameJob(after), "every record, for both parts, carries the opened job's id (" + openedId + "):\n" + after.join("\n"));
   assert.match(after.at(-1)!, / heard=yes sinceStartMs=15 .* part=2\/3 /u, "the elapsed time is part 2's, not part 1's:\n" + after.at(-1));
 });
+
+test("a three-part reply that plays to the end logs each part's handoff and start and a finished outcome for the last part", async t => {
+  enable(t);
+  let clock = 1_000;
+  const { store, player } = rig(t, true, undefined, () => clock);
+  await player.start();
+  const outcomes: AnnouncementOutcome[] = [];
+  let openedId = "";
+  const lines = await speechLines(async () => {
+    const job = store.speech.open("announcement", "", null, answer(outcomes));
+    assert.ok(job);
+    await flush();
+    openedId = job.id;
+    for (const part of [1, 2, 3]) {
+      assert.equal((await player.audio(job.id, String(part))).status, 200);
+      assert.equal((await player.event(job.id, { type: "started", part })).status, 200);
+      clock += 10 * part;
+      const last = part === 3;
+      assert.equal((await player.event(job.id, last ? { type: "ended", outcome: "finished", part } : { type: "part-ended", part })).status, 200);
+      await flush();
+    }
+  });
+  const kinds = lines.map(line => line.split(" ")[2] + ":" + (line.match(/ part=(\d+)\/\d+/u)?.[1] ?? "?"));
+  assert.deepEqual(kinds, ["handed:1", "started:1", "handed:2", "started:2", "handed:3", "started:3", "playback:3"], lines.join("\n"));
+  assert.ok(lines.every(line => line.endsWith(" job=" + openedId)), "every record of the three parts carries the opened job's id (" + openedId + "):\n" + lines.join("\n"));
+  const playback = lines.at(-1)!;
+  assert.match(playback, /outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=30 /u, "the last part's own elapsed time, not the whole answer's:\n" + playback);
+  assert.match(playback, / part=3\/3 /u);
+  assert.deepEqual(outcomes, ["finished"]);
+});

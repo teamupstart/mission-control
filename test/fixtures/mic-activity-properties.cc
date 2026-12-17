@@ -15,15 +15,20 @@ bool scenario(const char* name) {
 
 // "crowd": the shell, the listener and nine other apps all running input, listed in the order the test picks
 // (MC_TEST_MIC_REVERSE flips it), to show the cap does not depend on the order CoreAudio lists them in.
-constexpr AudioObjectID crowdFirst = 20, crowdCount = 9;
-UInt32 listBytes() { return scenario("crowd") ? (2 + crowdCount) * sizeof(AudioObjectID) : sizeof(processes); }
+constexpr AudioObjectID crowdFirst = 20, crowdMax = 9;
+AudioObjectID crowdSize() {
+  const char* chosen = std::getenv("MC_TEST_MIC_CROWD");
+  const int size = chosen ? std::atoi(chosen) : static_cast<int>(crowdMax);
+  return size < 1 ? 1 : size > static_cast<int>(crowdMax) ? crowdMax : static_cast<AudioObjectID>(size);
+}
+UInt32 listBytes() { return scenario("crowd") ? (2 + crowdSize()) * sizeof(AudioObjectID) : sizeof(processes); }
 void fillList(void* output) {
   if (!scenario("crowd")) { std::memcpy(output, processes, sizeof(processes)); return; }
   AudioObjectID* out = static_cast<AudioObjectID*>(output);
   out[0] = shell;
   out[1] = listener;
-  for (AudioObjectID i = 0; i < crowdCount; ++i) {
-    out[2 + i] = crowdFirst + (std::getenv("MC_TEST_MIC_REVERSE") ? crowdCount - 1 - i : i);
+  for (AudioObjectID i = 0; i < crowdSize(); ++i) {
+    out[2 + i] = crowdFirst + (std::getenv("MC_TEST_MIC_REVERSE") ? crowdSize() - 1 - i : i);
   }
 }
 bool crowded(AudioObjectID object) { return scenario("crowd") && object >= crowdFirst; }

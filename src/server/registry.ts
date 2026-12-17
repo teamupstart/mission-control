@@ -176,6 +176,7 @@ import {
   parseContextWindowSize,
 } from "@shared/model.ts";
 import type { DiscoveredSession, DiscoveryAdmission, DiscoveryAdmit } from "./discovery/correlate.ts";
+import { originatingAgent } from "./discovery/hook-origin.ts";
 import { getTerminalsConfig } from "./terminals-config.ts";
 import type { TerminalEnumeration } from "./terminal/enumerate.ts";
 import type { SpawnedHome } from "./terminal/home.ts";
@@ -5662,14 +5663,15 @@ export class Registry extends EventEmitter {
     key: string | null,
     options: { includeRetiredMissionTargets?: boolean } = {},
   ): Session | undefined {
-    const s = this.findSessionByEnv(evt.env, evt.sessionId, evt.cwd, key, options);
+    const s = this.findSessionByEnv(evt.env, evt.sessionId, evt.cwd, key, { ...options, agent: evt.agent });
     return s?.agent === evt.agent ? s : undefined;
   }
 
   /**
    * Resolve which live session a hook / MCP call belongs to, using the terminal
    * pane it captured (preferred), then its registered or linked agent session id,
-   * then a unique cwd match. Shared by hook ingest and the MCP review channel. Only prompt
+   * then the agent process the hook came from (exact against a discovered root pid, and
+   * the only exact key a host with no pane env offers), then a unique cwd match. Shared by hook ingest and the MCP review channel. Only prompt
    * refusal opts into retired cleanup targets, using these same identity rules.
    */
   findSessionByEnv(
@@ -5677,7 +5679,7 @@ export class Registry extends EventEmitter {
     agentSessionId?: string | null,
     cwd?: string | null,
     key: string | null = overlayKeyFromEnv(env),
-    options: { includeRetiredMissionTargets?: boolean } = {},
+    options: { includeRetiredMissionTargets?: boolean; agent?: AgentType } = {},
   ): Session | undefined {
     if (agentSessionId && (transferForNote(agentSessionId) || transferForSource(agentSessionId))) return undefined;
     let candidates = new Map([...this.sessions].filter(([id]) => !transferRetiredSource(id)));
@@ -5698,6 +5700,24 @@ export class Registry extends EventEmitter {
       for (const s of candidates.values())
         if (s.agentSessionId === agentSessionId) return s;
     }
+    // The agent process the hook came from, found by walking up from the pid it reported.
+    // Looked up only now, after the pane key and conversation id found nothing. A discovered
+    // session binds when its root pid IS that process. The conversation id is not compared:
+    // a reset (`/clear`) changes it while the process stays, and it is this process identity
+    // that says the new id is the same card's. An origin that is not a session's root (an
+    // undiscovered `claude -p` child under a discovered parent) binds nothing, and a
+    // different agent's process never binds.
+    const origin = env.agentPid ? originatingAgent(env.agentPid) : null;
+    if (origin) {
+      if (options.agent && origin.agent !== options.agent) return undefined;
+      for (const s of candidates.values()) if (s.pid === origin.pid && !transferHold(s)) return s;
+    } else if (env.agentPid) {
+      // No agent found above the reported pid (the Pi extension's own process, a title the
+      // detector does not know): the reported pid itself may still be a session's root.
+      for (const s of candidates.values()) {
+        if (s.pid === env.agentPid && (!options.agent || s.agent === options.agent) && !transferHold(s)) return s;
+      }
+    }
     if (cwd) {
       // Every candidate in that cwd, whatever it runs. The agent was pinned to
       // "claude" here, which was an accident rather than a capability: the caller is a
@@ -5711,8 +5731,14 @@ export class Registry extends EventEmitter {
       // It has no card but still runs hooks, and it would otherwise be bound to the one
       // visible card that shares its directory. With the setting on, nothing is hidden.
       if (this.hiddenCwds.has(cwd)) return undefined;
+      // Uniqueness is judged over every card in the directory, exactly as before: a PID-less
+      // card (an SDK session) beside a terminal parent is still two cards, and the caller
+      // cannot be told apart from either. Only then is the one match vetoed when its root pid
+      // is known and is NOT the originating agent, so a parent sharing the cwd cannot be
+      // mistaken for its own undiscovered child.
       const matches = [...candidates.values()].filter((s) => s.cwd === cwd && !transferHold(s));
-      if (matches.length === 1) return matches[0];
+      const only = matches.length === 1 ? matches[0]! : undefined;
+      if (only && !(origin && only.pid > 0 && only.pid !== origin.pid)) return only;
     }
     return undefined;
   }

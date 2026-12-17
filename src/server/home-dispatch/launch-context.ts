@@ -20,7 +20,7 @@ import { launchPresentationFor, resolveLaunchMarker } from "../launch-presentati
 import { taskHasRepository } from "@shared/task.ts";
 import { utf8Bytes } from "../util/utf8.ts";
 import { missionMcpCredential } from "../copilot/caller.ts";
-import { sessionControlCaller } from "../session-control.ts";
+import { verifyScoutSubmissionCredential } from "../scouts/submission-auth.ts";
 import { resolveCaller } from "./caller.ts";
 import { reach } from "./chat.ts";
 import { repoNameOf } from "./inbox.ts";
@@ -352,7 +352,13 @@ export function launchRecordIds(task: Task): LaunchRecordIds | null {
   const agentSessionIds: string[] = [];
   const consider = (sessionId: string | null | undefined, agentSessionId?: string | null) => {
     add(sessionIds, sessionId);
-    add(noteKeys, agentSessionId ?? (sessionId ? lastAgentBinding(sessionId) : null));
+    // A binding that names its agent conversation is keyed by it alone: the Mission session id
+    // may by now key a newer conversation's record.
+    if (agentSessionId) {
+      add(noteKeys, agentSessionId);
+      return;
+    }
+    add(noteKeys, sessionId ? lastAgentBinding(sessionId) : null);
     add(noteKeys, sessionId);
   };
   consider(task.sessionId);
@@ -367,6 +373,16 @@ export function launchRecordIds(task: Task): LaunchRecordIds | null {
   }
   const sessionId = sessionIds[0];
   return sessionId === undefined ? null : { sessionId, sessionIds, noteKeys, agentSessionIds };
+}
+
+/**
+ * Whether the live session is still working this task. A session that moved on to another task
+ * would otherwise show that task's launch under this one's name; a session the registry binds to
+ * no task falls back to this task's own pointer.
+ */
+export function liveSessionIsOnTask(deps: Pick<HomeDispatchDeps, "registry">, task: Task, live: Session): boolean {
+  const current = deps.registry.taskForSession(live.id, live.cwd);
+  return current ? current.id === task.id : live.id === task.sessionId;
 }
 
 /**
@@ -506,11 +522,19 @@ export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Han
   const { task: name, session, cwd } = query.data;
   // Fail closed: with neither, the caller cannot be shown not to be a worker.
   if (!session && !cwd) return refuseTask(c, 400, "invalid query: send session or cwd so the daemon can tell a worker from an operator", "invalid_query");
-  // A managed MCP caller carries a signed credential naming its own live session: that identity is
-  // checked as well as the claimed one, so a worker cannot pass as an operator by omitting or
-  // changing `session` and `cwd`. A hand-started session has no credential and is the operator.
-  const verified = sessionControlCaller(deps.registry, missionMcpCredential(c));
-  const worker = (verified ? workerRefusal(deps, verified, undefined) : null) ?? workerRefusal(deps, session ?? "", cwd);
+  // A managed MCP caller carries a signed credential. One that is present but does not verify is
+  // refused, never read as "no credential"; one that verifies and names a task is a worker; one
+  // that names only a session is that session, checked as any other. Only a request with no
+  // credential at all (a hand-started session, `mctl`) is judged by the `session` and `cwd` it claims.
+  const credential = missionMcpCredential(c);
+  let worker: ReturnType<typeof workerRefusal> = null;
+  if (credential) {
+    const authority = verifyScoutSubmissionCredential(credential);
+    if (!authority) return refuseTask(c, 403, "the caller's session credential did not verify", TASK_LAUNCH_CONTEXT_CODES.workerRefused);
+    if (authority.taskId) return refuseTask(c, 403, "not available inside a Mission Control worker: this session's credential is bound to a Mission Control task", TASK_LAUNCH_CONTEXT_CODES.workerRefused);
+    if (authority.sessionId) worker = workerRefusal(deps, authority.sessionId, authority.cwd);
+  }
+  worker = worker ?? workerRefusal(deps, session ?? "", cwd);
   if (worker) return refuseTask(c, worker.status as 403, worker.reason, TASK_LAUNCH_CONTEXT_CODES.workerRefused);
   const match = resolveLaunchTask(deps.registry.listTasks(), name);
   if (!match.ok) {
@@ -523,7 +547,7 @@ export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Han
   // An exited session lingers in the registry but its transcript is no longer read: it takes the stored path.
   const live = ids.sessionIds
     .map((id) => deps.registry.getSession(id))
-    .find((s) => s !== undefined && s.state !== "exited" && liveSessionIsLaunch(task, ids, s));
+    .find((s) => s !== undefined && s.state !== "exited" && liveSessionIsLaunch(task, ids, s) && liveSessionIsOnTask(deps, task, s));
   let body: HomeDispatchTaskLaunchContext;
   if (live) {
     body = { task: taskSummary(task), liveSession: true, notice: null, launch: await launchContextFor(app, c, deps, task, live) };

@@ -295,3 +295,28 @@ test("a live session on a newer conversation is not read as an older task's laun
   assert.equal(answer.liveSession, false, "the live session is another conversation");
   assert.equal(answer.launch.sections.find((s) => s.id === "standing")!.text, "From the old conversation.");
 });
+
+test("a credential that does not verify is refused, not read as no credential", async () => {
+  const res = await app.request("/dispatch/launch-context?" + new URLSearchParams({ task: "Elder", cwd: operatorDir }).toString(), {
+    headers: { ...headers, "x-mission-mcp-caller": "forged.credential" },
+  });
+  assert.equal(res.status, 403);
+  assert.equal((await body(res)).code, "worker_refused");
+  assert.match((await body(await app.request("/dispatch/launch-context?" + new URLSearchParams({ task: "Elder", cwd: operatorDir }).toString(), { headers: { ...headers, "x-mission-mcp-caller": "forged.credential" } }))).error, /did not verify/);
+});
+
+test("a live session that moved on to another task is not read as the first task's launch", async () => {
+  const worker = liveSession("w-moved");
+  addTask({ id: "task-a", title: "Task A", callSign: "Alpha", status: "done", kind: "ship", sessionId: null as never });
+  bindTaskWorkEpisode({ taskId: "task-a", episodeId: "ep-a", sessionId: worker, agentSessionId: "conv-a", branch: null, prUrl: null, prHeadSha: null, mergedAt: null, boundAt: 1, updatedAt: 1 });
+  addTask({ id: "task-b", title: "Task B", callSign: "Bravo", status: "running", kind: "ship", sessionId: worker });
+  registry.recordStandingInstructions(worker, { text: "Task B's text.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }] }, { included: [], skipped: [] });
+  const a = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Alpha", cwd: operatorDir })).json());
+  assert.equal(a.liveSession, false);
+  const standingA = a.launch.sections.find((s) => s.id === "standing")!;
+  assert.notEqual(standingA.text, "Task B's text.");
+  assert.equal(standingA.state, "degraded", "conversation A kept no snapshot: not kept, not B's");
+  const b = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Bravo", cwd: operatorDir })).json());
+  assert.equal(b.liveSession, true);
+  assert.equal(b.launch.sections.find((s) => s.id === "standing")!.text, "Task B's text.");
+});

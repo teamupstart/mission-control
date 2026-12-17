@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import {
@@ -22,7 +23,7 @@ import {
 import { parseRequestLine, requestLine, withRequestLine } from "../src/shared/voice-direct-answers.ts";
 import { VoiceShellReportSchema, voiceStateOff } from "../src/shared/voice.ts";
 import { VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
-import { claimNextPendingTurn, createPendingTurn, openDb, retireDeliveredPendingTurnKey } from "../src/server/db.ts";
+import { claimNextPendingTurn, createPendingTurn, getAppConfig, openDb, retireDeliveredPendingTurnKey } from "../src/server/db.ts";
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { setUiConfig } from "../src/server/ui-config.ts";
 import { VoiceConversationCoordinator } from "../src/server/voice/conversation.ts";
@@ -32,7 +33,7 @@ import { markOperatorRequest } from "../src/server/voice/direct-answer-policy.ts
 import { bindWrittenReply, stageWrittenReply } from "../src/server/voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "../src/server/voice/direct-answer-playback.ts";
 import { CallHoldQueue, databaseCallHoldStore, heldRenderFingerprint, type HeldLinePlayer, type HeldPlaybackOutcome } from "../src/server/voice/call-holds.ts";
-import { recordPendingSaveFailureFence } from "../src/server/voice/reply-durability.ts";
+import { readProofEpochFenceStrict, recordPendingSaveFailureFence, writeProofEpochFence } from "../src/server/voice/reply-durability.ts";
 import { voiceStateStore } from "../src/server/voice/state.ts";
 import { ReplyManager } from "../src/server/voice-replies.ts";
 import { ReportManager } from "../src/server/reports.ts";
@@ -99,6 +100,31 @@ test("strict coverage predicate narrows standalone and/or, keeps unfamiliar slas
   assert.deepEqual(
     evaluateReplyCoverage(covering("The balance is 5 dollars."), "takeaway", "The balance is -5 dollars.", { strict: true }),
     { complete: false, reason: "unmatched-number" },
+  );
+  // Unicode digits with leading signs, leading-dot decimals, and colons stay distinct.
+  assert.deepEqual(
+    evaluateReplyCoverage(covering("\uFF15 volts is the limit."), "takeaway", "- \uFF15 volts is the limit.", { strict: true }),
+    { complete: false, reason: "unmatched-number" },
+  );
+  assert.equal(
+    replyComplete(covering("- \uFF15 volts is the limit."), "takeaway", "-\uFF15 volts is the limit.", { strict: true }),
+    true,
+  );
+  assert.deepEqual(
+    evaluateReplyCoverage(covering("5 volts is the limit."), "takeaway", ".5 volts is the limit.", { strict: true }),
+    { complete: false, reason: "unmatched-number" },
+  );
+  assert.equal(
+    replyComplete(covering(".5 volts is the limit."), "takeaway", ".5 volts is the limit.", { strict: true }),
+    true,
+  );
+  assert.equal(
+    replyComplete(covering("Do not. Restart the workers."), "takeaway", "Do not: Restart the workers.", { strict: true }),
+    false,
+  );
+  assert.equal(
+    replyComplete(covering("Do not: Restart the workers."), "takeaway", "Do not: Restart the workers.", { strict: true }),
+    true,
   );
   assert.deepEqual(
     evaluateReplyCoverage(covering("The balance is 5 dollars."), "takeaway", "The balance is \u2212 5 dollars.", { strict: true }),
@@ -4004,4 +4030,125 @@ test("ReplyCard renders safe delivery reason under focused-inbox only, and repor
   assert.equal(reportDraft(replyDraftKey({ id: "r-toggle" })), "Newer draft words.");
   dismissPreservedReplyDraft("r-toggle");
   clearReportDraft(replyDraftKey({ id: "r-toggle" }));
+});
+
+test("unreadable rollback sidecar withholds proofs while keeping audio playable, toggle fence advances past sidecar epoch and surfaces unexpected SQL errors, and held-playback retries transient readRow failures", async t => {
+  withFocusedInbox(t, true);
+  let now = 20_000_000;
+  const f = await fixture(t, { replyFiling: "unspoken" });
+  f.replies.stop();
+  const finishes: Array<(outcome: HeldPlaybackOutcome) => void> = [];
+  const fakePlayer: HeldLinePlayer = {
+    play(_line, done) { finishes.push(done); return null; },
+    stop() {},
+  };
+
+  // 1. Toggle-off fence advances strictly past a sidecar-only rollback epoch.
+  const fencePath = join(dirname(openDb().location()!), "voice-reply-fence.json");
+  assert.equal(writeProofEpochFence(42), true);
+  assert.deepEqual(readProofEpochFenceStrict(), { kind: "ok", epoch: 42 });
+  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false });
+  const afterToggleFence = getAppConfig(APP_CONFIG_ENTRIES.voiceReplyFence);
+  assert.ok(afterToggleFence && afterToggleFence.proofEpoch > 42, `expected toggle fence epoch > 42, got ${afterToggleFence?.proofEpoch}`);
+  applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: true });
+
+  // 2. Unexpected SQL errors (not 'no such table') during toggle-off abort the flag transaction
+  // instead of committing an incomplete disable fence.
+  openDb().exec("CREATE TEMP VIEW voice_call_hold_state AS SELECT 1 AS wrong_col");
+  t.after(() => { try { openDb().exec("DROP VIEW IF EXISTS temp.voice_call_hold_state"); } catch {} });
+  assert.throws(
+    () => applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false }),
+    /no such column/i,
+  );
+  openDb().exec("DROP VIEW IF EXISTS temp.voice_call_hold_state");
+
+  const confirmAndHold = (reqId: string, text: string, queue: CallHoldQueue, manager: ReplyManager) => {
+    createPendingTurn({ noteKey: f.sessionId, id: reqId, text: "Status?", now: ++now, operatorTarget: { sessionId: f.sessionId, answerPolicy: "questions" } });
+    const turn = claimNextPendingTurn(f.sessionId, now)!;
+    retireDeliveredPendingTurnKey(reqId, turn.revision, now, null, f.sessionId, f.identity);
+    openDb().prepare("UPDATE operator_request_deliveries SET channel = 'voice' WHERE request_id = ?").run(reqId);
+    manager.stage(f.sessionId, reqId, { takeaway: text, covers: true });
+    const filing = manager.confirm(f.sessionId, reqId, { recordId: "rec-" + reqId, text }, "receipt", text, null)!;
+    filing.wait();
+    const speakerKey = (openDb().prepare("SELECT speaker_key FROM voice_replies WHERE request_id = ?").get(reqId) as { speaker_key: string }).speaker_key;
+    const proof = filing.heldProof!("takeaway", { text, level: null }) ?? undefined;
+    const held = queue.hold({
+      speaker: speakerKey,
+      name: "Finch",
+      voiceId: "supertonic-3/F1",
+      kind: "reply",
+      text,
+    }, proof);
+    filing.held!(held.id, queue.hasProof(held.id));
+    return held;
+  };
+
+  // 3. Unreadable rollback sidecar on reload keeps held audio playable while withholding proofs.
+  const queueSetup = new CallHoldQueue({ store: databaseCallHoldStore(), wallNow: () => now, changed() {}, player: fakePlayer });
+  const repliesSetup = new ReplyManager(f.registry, { now: () => now, callHolds: () => queueSetup, speakerUnavailable: () => null });
+  t.after(() => repliesSetup.stop());
+
+  const reqUnreadable = "r-sidecar-unreadable";
+  queueSetup.callStarted();
+  const heldLineA = confirmAndHold(reqUnreadable, "Deploy verified cleanly.", queueSetup, repliesSetup);
+  queueSetup.callEnded();
+  assert.equal(state(reqUnreadable), "filed");
+  assert.equal(queueSetup.hasProof(heldLineA.id), true);
+  repliesSetup.stop();
+
+  chmodSync(fencePath, 0o000);
+  t.after(() => { try { chmodSync(fencePath, 0o600); } catch {} });
+  assert.deepEqual(readProofEpochFenceStrict(), { kind: "error" });
+
+  const queueBlocked = new CallHoldQueue({ store: databaseCallHoldStore(), wallNow: () => now, changed() {}, player: fakePlayer });
+  const repliesBlocked = new ReplyManager(f.registry, { now: () => now, callHolds: () => queueBlocked, speakerUnavailable: () => null });
+  t.after(() => repliesBlocked.stop());
+  assert.equal(queueBlocked.list().lines.some(line => line.id === heldLineA.id), true, "held audio stays listed and playable");
+  assert.equal(queueBlocked.proofDisabled, true, "unreadable sidecar disables proof use");
+  assert.equal(queueBlocked.hasProof(heldLineA.id), false, "proofs are withheld while sidecar is unreadable");
+  assert.equal(queueBlocked.play([heldLineA.id]), null);
+  finishes.pop()!("finished");
+  assert.equal(state(reqUnreadable), "filed", "playback while sidecar is unreadable must not clear the written Reply");
+  repliesBlocked.stop();
+  chmodSync(fencePath, 0o600);
+
+  // 4. Transient readRow failure during held-playback settlement schedules a bounded retry that
+  // clears the exact matching Reply once reads recover.
+  const timers: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
+  const queueRetry = new CallHoldQueue({ store: databaseCallHoldStore(), wallNow: () => now, changed() {}, player: fakePlayer });
+  const repliesRetry = new ReplyManager(f.registry, {
+    now: () => now,
+    timers: {
+      set(fn, ms) {
+        const entry = { fn, ms, cleared: false };
+        timers.push(entry);
+        return entry;
+      },
+      clear(handle) { (handle as { cleared: boolean }).cleared = true; },
+    },
+    callHolds: () => queueRetry,
+    speakerUnavailable: () => null,
+  });
+  t.after(() => repliesRetry.stop());
+
+  const reqReadErr = "r-held-read-retry";
+  queueRetry.callStarted();
+  const heldLineB = confirmAndHold(reqReadErr, "All checks passed cleanly.", queueRetry, repliesRetry);
+  queueRetry.callEnded();
+  assert.equal(state(reqReadErr), "filed");
+
+  // Shadow voice_replies with a failing view so readRow throws during handleHeldPlayback.
+  openDb().exec("CREATE TEMP VIEW voice_replies AS SELECT 1 AS wrong_col");
+  t.after(() => { try { openDb().exec("DROP VIEW IF EXISTS temp.voice_replies"); } catch {} });
+  assert.equal(queueRetry.play([heldLineB.id]), null);
+  finishes.pop()!("finished");
+
+  // Restore reads: the row is still filed until the scheduled retry runs, then clears cleanly.
+  openDb().exec("DROP VIEW IF EXISTS temp.voice_replies");
+  assert.equal(state(reqReadErr), "filed");
+  const pendingTimers = timers.filter(entry => !entry.cleared);
+  assert.ok(pendingTimers.length > 0, "transient readRow failure must schedule a held-playback settlement retry");
+  for (const entry of pendingTimers) entry.fn();
+  assert.equal(state(reqReadErr), "handled", "scheduled retry clears the matching Reply once reads recover");
+  assert.equal(diagnosticFor(reqReadErr), "handled-held-playback");
 });

@@ -197,9 +197,9 @@ const OPERATOR_CANONICAL: ReadonlyMap<string, string> = new Map([
 const PLAIN_TITLE_OR_LOWER = /^(?:\p{Lu}?\p{Ll}+(?:'\p{Ll}+)?)$/u;
 
 // Line-start Markdown list markers ("- ", "+ ") must not be stripped when they can be a numeric
-// sign ("- 5 dollars", "-  5 dollars", "+ $5", "- .5", "- five dollars"). Consume the entire
-// horizontal whitespace run (`(?![ \t])`) before checking so the regex cannot backtrack around it.
-const SIGNED_VALUE_LOOKAHEAD = String.raw`(?![ \t]*(?:[$€£¥][ \t]*)?(?:\.?\d|[+-]|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)(?![\p{L}\p{N}\p{M}])))`;
+// sign ("- 5 dollars", "-  5 dollars", "- ５ volts", "+ $5", "- .5", "- five dollars"). Consume the
+// entire horizontal whitespace run (`(?![ \t])`) before checking so the regex cannot backtrack around it.
+const SIGNED_VALUE_LOOKAHEAD = String.raw`(?![ \t]*(?:[$€£¥][ \t]*)?(?:\.?\p{Nd}|[+-]|(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion)(?![\p{L}\p{N}\p{M}])))`;
 const LINE_START_PREFIX_WITH_START = new RegExp(
   String.raw`(?:^|(?<=\n))[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]*|\*[ \t]+|[-+][ \t]+(?![ \t])` + SIGNED_VALUE_LOOKAHEAD + `)`,
   "giu",
@@ -337,11 +337,12 @@ function tokenizeForCoverage(text: string): string[] {
   const raw: string[] = [];
   const rawQuoted: boolean[] = [];
   // Preserve exponentiation/comparison/equality operators, unary & separated numeric signs
-  // ("- 5", "− 5", "- $5", "$ -5"), subtraction & ranges ("8-3", "x-y", "8000–8005"), grouping
-  // brackets, commas, unmatched quotes, question marks ("Deploy to production?" vs
+  // ("- 5", "− 5", "- ５", "- $5", "$ -5", "-.5"), leading-dot decimals (".5"), subtraction &
+  // ranges ("8-3", "x-y", "8000–8005"), grouping brackets, commas, colons ("Do not: Restart" vs
+  // "Do not. Restart"), unmatched quotes, question marks ("Deploy to production?" vs
   // "Deploy to production."), Unicode combining marks ("cafe\u0301" vs "cafe"),
   // currency/percentages, clause/sentence breaks, and Unicode/math symbols.
-  const tokenPattern = /\*\*|<=|>=|!==|===|!=|==|~=|(?<![\p{L}\p{N}\p{M}])(?:[+-][ \t]*(?:[$€£¥][ \t]*)?|[$€£¥][ \t]*[+-][ \t]*)\d+(?:[.:,]\d+)*%?|(?<![\p{L}\p{N}\p{M}])[$€£¥][ \t]*\d+(?:[.:,]\d+)*%?|\d+(?:[.:,]\d+)*%?|[\p{L}\p{N}\p{M}]+(?:'[\p{L}\p{N}\p{M}]+)*|\?+|[.!;:\n]+|,|["'\-*_\u2013\u2014()[\]{}]|[\p{S}%&@#/\\]/gu;
+  const tokenPattern = /\*\*|<=|>=|!==|===|!=|==|~=|(?<![\p{L}\p{N}\p{M}])(?:[+-][ \t]*(?:[$€£¥][ \t]*)?|[$€£¥][ \t]*[+-][ \t]*)(?:\p{Nd}+(?:[.:,]\p{Nd}+)*|\.\p{Nd}+)%?|(?<![\p{L}\p{N}\p{M}])[$€£¥][ \t]*(?:\p{Nd}+(?:[.:,]\p{Nd}+)*|\.\p{Nd}+)%?|(?<![\p{L}\p{N}\p{M}])\.\p{Nd}+%?|\p{Nd}+(?:[.:,]\p{Nd}+)*%?|[\p{L}\p{N}\p{M}]+(?:'[\p{L}\p{N}\p{M}]+)*|\?+|[.!;\n]+|[,:]|["'\-*_\u2013\u2014()[\]{}]|[\p{S}%&@#/\\]/gu;
 
   for (const segment of segments) {
     if (segment.quoted) {
@@ -382,7 +383,14 @@ function tokenizeForCoverage(text: string): string[] {
         }
         continue;
       }
-      if (/^[.!;:\n]+$/u.test(token)) {
+      if (token === ":") {
+        if (raw.length > 0 && raw.at(-1) !== ":" && raw.at(-1) !== CLAUSE_BREAK && raw.at(-1) !== "?") {
+          raw.push(":");
+          rawQuoted.push(false);
+        }
+        continue;
+      }
+      if (/^[.!;\n]+$/u.test(token)) {
         if (raw.length > 0 && raw.at(-1) !== CLAUSE_BREAK && raw.at(-1) !== "?") {
           raw.push(CLAUSE_BREAK);
           rawQuoted.push(false);
@@ -395,7 +403,7 @@ function tokenizeForCoverage(text: string): string[] {
         rawQuoted.push(false);
         continue;
       }
-      if (/^(?:[+-]|[$€£¥]).*\d/u.test(token)) {
+      if (/^(?:[+-]|[$€£¥]).*\p{Nd}/u.test(token)) {
         const compact = token.replace(/[ \t]+/gu, "");
         raw.push(compact.replace(/^([$€£¥])([+-])/u, "$2$1"));
         rawQuoted.push(false);
@@ -454,7 +462,7 @@ function tokenizeForCoverage(text: string): string[] {
 }
 
 function isNumericToken(token: string): boolean {
-  return /\d/u.test(token);
+  return /\p{Nd}/u.test(token);
 }
 
 /**

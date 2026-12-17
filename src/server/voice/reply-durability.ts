@@ -58,8 +58,14 @@ interface FenceFileState {
   pendingSaveFailures: PendingSaveFailureEntry[];
 }
 
+export type ProofEpochReadResult =
+  | { kind: "ok"; epoch: number }
+  | { kind: "missing" }
+  | { kind: "error" };
+
 export interface ProofEpochFence {
   read(): number;
+  readStrict?(): ProofEpochReadResult;
   write(epoch: number): boolean;
 }
 
@@ -263,10 +269,18 @@ export function writeAppConfigProofEpoch(epoch: number): boolean {
   }));
 }
 
-export function readProofEpochFence(): number {
+export function readProofEpochFenceStrict(): ProofEpochReadResult {
   const path = activeFencePath();
-  if (!path) return 0;
-  return readFenceState(path).proofEpoch;
+  if (!path) return { kind: "missing" };
+  const loaded = readFenceStateStrict(path);
+  if (loaded.kind === "missing") return { kind: "missing" };
+  if (loaded.kind === "error") return { kind: "error" };
+  return { kind: "ok", epoch: loaded.state.proofEpoch };
+}
+
+export function readProofEpochFence(): number {
+  const result = readProofEpochFenceStrict();
+  return result.kind === "ok" ? result.epoch : 0;
 }
 
 export function writeProofEpochFence(epoch: number): boolean {
@@ -280,6 +294,7 @@ export function writeProofEpochFence(epoch: number): boolean {
 export function databaseProofEpochFence(): ProofEpochFence {
   return {
     read: readProofEpochFence,
+    readStrict: readProofEpochFenceStrict,
     write: writeProofEpochFence,
   };
 }

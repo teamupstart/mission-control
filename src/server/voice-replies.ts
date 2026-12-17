@@ -1763,6 +1763,88 @@ export class ReplyManager {
     return heldRenderFingerprint(proof.spokenVersion, heldLine.level ?? null, heldLine.text) === proof.renderFingerprint;
   }
 
+  private scheduleHeldPlaybackRetry(
+    heldLine: HeldLine,
+    proof: HeldLineProof,
+    finishedAt: number,
+    proofGen: number,
+    attempt = 0,
+  ): void {
+    if (!this.enabled || !focusedInboxEnabled() || this.proofGeneration !== proofGen) return;
+    const delayMs = STORAGE_RETRY_DELAYS_MS[attempt];
+    if (delayMs === undefined) {
+      this.clearHeldClearRetry(proof.requestId);
+      return;
+    }
+    this.clearHeldClearRetry(proof.requestId);
+    if (this.heldClearRetries.size >= MAX_REPLY_DELIVERY_FAILURES) {
+      const oldest = this.heldClearRetries.keys().next().value;
+      if (oldest !== undefined) this.clearHeldClearRetry(oldest);
+    }
+    const timer = this.timers.set(() => {
+      const current = this.heldClearRetries.get(proof.requestId);
+      if (!current || current.proofGeneration !== this.proofGeneration || !this.enabled || !focusedInboxEnabled()) {
+        this.clearHeldClearRetry(proof.requestId);
+        return;
+      }
+      this.heldClearRetries.delete(proof.requestId);
+      if (proof.generation !== undefined && proof.generation !== this.proofGeneration) return;
+      if (proof.filingPolicy !== "unspoken" || !proof.coverageComplete) return;
+      try {
+        this.settleVerifiedHeldRow(heldLine, proof, finishedAt);
+      } catch (error) {
+        console.warn("[voice-replies] held-playback retry failed:", error instanceof Error ? error.message : String(error));
+        this.scheduleHeldPlaybackRetry(heldLine, proof, finishedAt, proofGen, attempt + 1);
+      }
+    }, delayMs);
+    this.heldClearRetries.set(proof.requestId, { timer, proofGeneration: proofGen });
+  }
+
+  private settleVerifiedHeldRow(heldLine: HeldLine, proof: HeldLineProof, now: number): boolean {
+    const row = readRow(proof.requestId);
+    if (!row) return false;
+    const cutoff = this.now() - settings().replyRetentionDays * REPLY_DAY_MS;
+    if (row.follow_up_task_id !== null || row.reply_request_id !== null) return false;
+    if (!this.proofMatchesRow(row, heldLine, proof)) return false;
+
+    if ((row.state === "staged" || row.state === "awaiting-outcome") && row.confirmed_at !== null) {
+      const age = row.confirmed_at ?? row.staged_at;
+      if (age === null || age <= cutoff) return false;
+      const pending = this.storageRetries.get(proof.requestId);
+      const heldFiling = pending?.heldFiling;
+      if (pending && heldFiling) {
+        if (pending.generation !== this.generation || heldFiling.proofGeneration !== this.proofGeneration) return false;
+        if (heldFiling.filingPolicy !== "unspoken" || !heldFiling.coverageComplete) return false;
+        if (!heldFiling.heldLineId || heldFiling.heldLineId !== heldLine.id) return false;
+      } else {
+        const durable = this.options.callHolds?.().proofForRequest?.(proof.requestId);
+        if (!durable || durable.line.id !== heldLine.id) return false;
+        if (durable.proof.filingPolicy !== "unspoken" || !durable.proof.coverageComplete) return false;
+        if (
+          durable.proof.conversationKey !== proof.conversationKey
+          || durable.proof.spokenVersion !== proof.spokenVersion
+          || durable.proof.renderFingerprint !== proof.renderFingerprint
+        ) {
+          return false;
+        }
+      }
+      if (heldFiling) {
+        heldFiling.settledAt = now;
+        heldFiling.settledConversationKey = proof.conversationKey;
+      }
+      const settled = this.settlePendingHeldPlayback(proof.requestId, proof.conversationKey, now);
+      if (!settled) return false;
+      this.clearStorageRetry(proof.requestId);
+      return true;
+    }
+
+    if (row.state !== "filed" || row.filed_at === null) return false;
+    if (row.filed_at <= cutoff) return false;
+    if (row.filing_policy !== "unspoken" || row.coverage_complete !== 1) return false;
+    if (!row.held_line_id || row.held_line_id !== heldLine.id) return false;
+    return this.clearFiledFromHeldPlayback(proof.requestId, proof.conversationKey, heldLine.id, now, true);
+  }
+
   /**
    * Clear one filed written Reply (or reconcile a pending held-filing retry) after its matching
    * held audio line played completely to the end. Requires live preview + `unspoken` at both
@@ -1772,9 +1854,16 @@ export class ReplyManager {
    */
   handleHeldPlayback(heldLine: HeldLine, proof: HeldLineProof): boolean {
     if (!this.shouldRecordVerifiedHeldCompletion(heldLine, proof)) return false;
-    const row = readRow(proof.requestId);
-    if (!row) return false;
     const now = this.now();
+    let row: Row | undefined;
+    try {
+      row = readRow(proof.requestId);
+    } catch (error) {
+      console.warn("[voice-replies] held-playback read failed:", error instanceof Error ? error.message : String(error));
+      this.scheduleHeldPlaybackRetry(heldLine, proof, now, this.proofGeneration);
+      return false;
+    }
+    if (!row) return false;
     const cutoff = now - settings().replyRetentionDays * REPLY_DAY_MS;
     if (row.follow_up_task_id !== null || row.reply_request_id !== null) return false;
     if (!this.proofMatchesRow(row, heldLine, proof)) return false;

@@ -18,6 +18,7 @@ import {
   writeAppConfigProofEpoch,
   type HeldCompletionFenceEntry,
   type ProofEpochFence,
+  type ProofEpochReadResult,
 } from "./reply-durability.ts";
 
 // The one owner of spoken replies held during a call (schema 125, `voice_call_holds` and
@@ -63,6 +64,7 @@ export interface CallHoldStore {
     verifiedFinishedAt?: ReadonlyMap<string, number>;
     dropped: number;
     proofEpoch?: number;
+    proofFenceUnreadable?: boolean;
   };
   insert(line: HeldLine, proof?: HeldLineProof, proofEpoch?: number): void;
   remove(ids: readonly string[]): void;
@@ -78,6 +80,7 @@ export interface CallHoldStore {
   setProofEpoch?(epoch: number): void;
   /** Durable out-of-band rollback fence used when SQLite rejects writes during rollback. */
   readProofEpochFence?(): number;
+  readProofEpochFenceStrict?(): ProofEpochReadResult;
   setProofEpochFence?(epoch: number): boolean;
   /** Durable out-of-band held-completion fence used when a played row leaves voice_call_holds before Reply clearance commits. */
   writeHeldCompletionFence?(entry: HeldCompletionFenceEntry): boolean;
@@ -153,12 +156,20 @@ export function databaseCallHoldStore(options: {
     return recordFileHeldCompletions(entries);
   };
   const placeholders = (ids: readonly string[]) => ids.map(() => "?").join(", ");
+  const readSidecarEpoch = (): ProofEpochReadResult => {
+    if (fence.readStrict) return fence.readStrict();
+    return { kind: "ok", epoch: fence.read() };
+  };
   const readDbProofEpoch = (d: ReturnType<typeof openDb>): number => {
     const state = d.prepare("SELECT proof_epoch FROM voice_call_hold_state WHERE id = 1").get() as { proof_epoch: number | null } | undefined;
     return Number(state?.proof_epoch ?? 0);
   };
-  const readEffectiveProofEpoch = (d: ReturnType<typeof openDb>): number =>
-    Math.max(readDbProofEpoch(d), readAppConfigProofEpoch(), fence.read());
+  const readEffectiveProofEpoch = (d: ReturnType<typeof openDb>): { ok: true; epoch: number } | { ok: false; epoch: number } => {
+    const base = Math.max(readDbProofEpoch(d), readAppConfigProofEpoch());
+    const sidecar = readSidecarEpoch();
+    if (sidecar.kind === "error") return { ok: false, epoch: base };
+    return { ok: true, epoch: Math.max(base, sidecar.kind === "ok" ? sidecar.epoch : 0) };
+  };
   return {
     load() {
       const d = openDb();
@@ -166,7 +177,25 @@ export function databaseCallHoldStore(options: {
       const rows = d.prepare("SELECT * FROM voice_call_holds ORDER BY held_at, rowid").all() as unknown as Row[];
       const state = d.prepare("SELECT dropped, proof_epoch FROM voice_call_hold_state WHERE id = 1").get() as { dropped: number; proof_epoch: number | null } | undefined;
       const dbEpoch = Number(state?.proof_epoch ?? 0);
-      const proofEpoch = Math.max(dbEpoch, readAppConfigProofEpoch(), fence.read());
+      const effective = readEffectiveProofEpoch(d);
+      const proofEpoch = effective.epoch;
+      if (!effective.ok) {
+        // Fail closed when the rollback sidecar exists but cannot be read/parsed: keep held audio
+        // lines playable, withhold all proofs until the rollback epoch can be established.
+        const lines: HeldLine[] = [];
+        for (const row of rows) {
+          const line = lineFromRow(row);
+          if (line) lines.push(line);
+        }
+        return {
+          lines,
+          proofs: new Map(),
+          verifiedFinishedAt: new Map(),
+          dropped: state?.dropped ?? 0,
+          proofEpoch,
+          proofFenceUnreadable: true,
+        };
+      }
       if (proofEpoch > dbEpoch) {
         // Best-effort sync of a rollback fence recorded outside SQLite during a prior write outage.
         try {
@@ -252,26 +281,29 @@ export function databaseCallHoldStore(options: {
       const mirrorToSidecar: HeldCompletionFenceEntry[] = [];
       try {
         if (preserveProofEpoch !== undefined) {
-          const epoch = Math.max(readEffectiveProofEpoch(d), preserveProofEpoch);
-          const rows = d.prepare(`SELECT * FROM voice_call_holds
-            WHERE read_at IS NOT NULL AND reply_playback_finished_at IS NOT NULL AND reply_request_id IS NOT NULL`).all() as unknown as Row[];
-          const toPreserve: HeldCompletionFenceEntry[] = [];
-          for (const row of rows) {
-            const proof = proofFromRow(row, epoch);
-            if (!proof || typeof row.reply_playback_finished_at !== "number") continue;
-            toPreserve.push({
-              heldLineId: row.id,
-              requestId: proof.requestId,
-              conversationKey: proof.conversationKey,
-              finishedAt: row.reply_playback_finished_at,
-              proofEpoch: epoch,
-            });
-          }
-          if (toPreserve.length) {
-            if (recordAppConfigHeldCompletions(toPreserve)) {
-              mirrorToSidecar.push(...toPreserve);
-            } else if (!writeSidecarBatch(toPreserve)) {
-              throw new Error("Could not preserve verified held completion before clearing held audio");
+          const effective = readEffectiveProofEpoch(d);
+          if (effective.ok) {
+            const epoch = Math.max(effective.epoch, preserveProofEpoch);
+            const rows = d.prepare(`SELECT * FROM voice_call_holds
+              WHERE read_at IS NOT NULL AND reply_playback_finished_at IS NOT NULL AND reply_request_id IS NOT NULL`).all() as unknown as Row[];
+            const toPreserve: HeldCompletionFenceEntry[] = [];
+            for (const row of rows) {
+              const proof = proofFromRow(row, epoch);
+              if (!proof || typeof row.reply_playback_finished_at !== "number") continue;
+              toPreserve.push({
+                heldLineId: row.id,
+                requestId: proof.requestId,
+                conversationKey: proof.conversationKey,
+                finishedAt: row.reply_playback_finished_at,
+                proofEpoch: epoch,
+              });
+            }
+            if (toPreserve.length) {
+              if (recordAppConfigHeldCompletions(toPreserve)) {
+                mirrorToSidecar.push(...toPreserve);
+              } else if (!writeSidecarBatch(toPreserve)) {
+                throw new Error("Could not preserve verified held completion before clearing held audio");
+              }
             }
           }
         }
@@ -298,7 +330,17 @@ export function databaseCallHoldStore(options: {
         ON CONFLICT(id) DO UPDATE SET proof_epoch = MAX(COALESCE(voice_call_hold_state.proof_epoch, 0), excluded.proof_epoch)`).run(epoch);
     },
     readProofEpochFence() {
-      return Math.max(readAppConfigProofEpoch(), fence.read());
+      const sidecar = readSidecarEpoch();
+      return Math.max(readAppConfigProofEpoch(), sidecar.kind === "ok" ? sidecar.epoch : 0);
+    },
+    readProofEpochFenceStrict() {
+      const sidecar = readSidecarEpoch();
+      if (sidecar.kind === "error") return { kind: "error" };
+      const appEpoch = readAppConfigProofEpoch();
+      const epoch = Math.max(appEpoch, sidecar.kind === "ok" ? sidecar.epoch : 0);
+      return sidecar.kind === "missing" && appEpoch === 0
+        ? { kind: "missing" }
+        : { kind: "ok", epoch };
     },
     setProofEpochFence(epoch) {
       const appSaved = writeAppConfigProofEpoch(epoch);
@@ -343,7 +385,9 @@ export function databaseCallHoldStore(options: {
     },
     verifiedCompletions(minEpoch) {
       const d = openDb();
-      const epoch = Math.max(readEffectiveProofEpoch(d), minEpoch ?? 0);
+      const effective = readEffectiveProofEpoch(d);
+      if (!effective.ok) return [];
+      const epoch = Math.max(effective.epoch, minEpoch ?? 0);
       const fenceEntries = readHeldCompletionFences(epoch);
       const fenceByKey = new Map<string, number>();
       for (const entry of fenceEntries) {
@@ -367,7 +411,9 @@ export function databaseCallHoldStore(options: {
     },
     proofForRequest(requestId, minEpoch) {
       const d = openDb();
-      const epoch = Math.max(readEffectiveProofEpoch(d), minEpoch ?? 0);
+      const effective = readEffectiveProofEpoch(d);
+      if (!effective.ok) return null;
+      const epoch = Math.max(effective.epoch, minEpoch ?? 0);
       const row = d.prepare("SELECT * FROM voice_call_holds WHERE reply_request_id = ? ORDER BY held_at DESC, rowid DESC LIMIT 1")
         .get(requestId) as Row | undefined;
       if (!row) return null;
@@ -558,7 +604,11 @@ export class CallHoldQueue {
   private ensureLoaded(): void {
     if (this.loaded) return;
     this.loaded = true;
-    const fenceEpoch = this.deps.store.readProofEpochFence?.() ?? 0;
+    const strictFence = this.deps.store.readProofEpochFenceStrict?.();
+    const fenceUnreadable = strictFence?.kind === "error";
+    const fenceEpoch = strictFence?.kind === "ok"
+      ? strictFence.epoch
+      : (strictFence ? 0 : (this.deps.store.readProofEpochFence?.() ?? 0));
     this.proofEpoch = Math.max(this.proofEpoch, fenceEpoch);
     try {
       const stored = this.deps.store.load();
@@ -566,7 +616,9 @@ export class CallHoldQueue {
       this.lines = stored.lines.sort((a, b) => a.heldAt - b.heldAt);
       this.proofs.clear();
       this.verifiedLineCompletions.clear();
-      if (stored.proofs) {
+      if (fenceUnreadable || stored.proofFenceUnreadable) {
+        this.proofUseDisabled = true;
+      } else if (stored.proofs) {
         for (const [id, proof] of stored.proofs) {
           this.proofs.set(id, { ...proof });
           const finishedAt = stored.verifiedFinishedAt?.get(id);
@@ -752,10 +804,14 @@ export class CallHoldQueue {
     this.ensureLoaded();
     this.proofs.clear();
     this.verifiedLineCompletions.clear();
-    const persistedBefore = this.deps.store.readProofEpochFence?.() ?? 0;
+    const strictFence = this.deps.store.readProofEpochFenceStrict?.();
+    const fenceUnreadable = strictFence?.kind === "error";
+    const persistedBefore = strictFence?.kind === "ok"
+      ? strictFence.epoch
+      : (strictFence ? 0 : (this.deps.store.readProofEpochFence?.() ?? 0));
     const epoch = Math.max(this.proofEpoch + 1, persistedBefore);
     this.proofEpoch = epoch;
-    const alreadyFenced = persistedBefore >= epoch;
+    const alreadyFenced = !fenceUnreadable && persistedBefore >= epoch;
     const hasDbEpoch = typeof this.deps.store.setProofEpoch === "function";
     const hasFence = typeof this.deps.store.setProofEpochFence === "function";
     const dbEpochSaved = hasDbEpoch ? this.persist(store => store.setProofEpoch!(epoch)) : false;
@@ -766,7 +822,7 @@ export class CallHoldQueue {
     }
     const rowsCleared = this.persist(store => store.clearAllProof?.(epoch));
     const fenceRequired = hasDbEpoch || hasFence;
-    const fenceEstablished = !this.unreadableStore && (!fenceRequired || alreadyFenced || dbEpochSaved || fenceEpochSaved);
+    const fenceEstablished = !this.unreadableStore && !fenceUnreadable && (!fenceRequired || alreadyFenced || dbEpochSaved || fenceEpochSaved);
     this.proofUseDisabled = !fenceEstablished;
     return { ok: fenceEstablished && (!hasDbEpoch || dbEpochSaved) && rowsCleared, epoch, fenceEstablished };
   }
@@ -774,7 +830,9 @@ export class CallHoldQueue {
   /** Retry durable proof-epoch and row cleanup ONLY for proofs older than `beforeEpoch`. */
   retryPendingProofCleanup(beforeEpoch: number): boolean {
     this.ensureLoaded();
-    const targetEpoch = Math.max(this.proofEpoch, beforeEpoch);
+    const strictFence = this.deps.store.readProofEpochFenceStrict?.();
+    const fenceUnreadable = strictFence?.kind === "error";
+    const targetEpoch = Math.max(this.proofEpoch, beforeEpoch, strictFence?.kind === "ok" ? strictFence.epoch : 0);
     const hasDbEpoch = typeof this.deps.store.setProofEpoch === "function";
     const hasFence = typeof this.deps.store.setProofEpochFence === "function";
     const dbEpochSaved = hasDbEpoch ? this.persist(store => store.setProofEpoch!(targetEpoch)) : true;
@@ -784,10 +842,10 @@ export class CallHoldQueue {
       catch { fenceEpochSaved = false; }
     }
     const rowsCleared = this.persist(store => store.clearAllProof?.(beforeEpoch));
-    if (!this.unreadableStore && (dbEpochSaved || fenceEpochSaved)) {
+    if (!this.unreadableStore && !fenceUnreadable && (dbEpochSaved || fenceEpochSaved)) {
       this.proofUseDisabled = false;
     }
-    return dbEpochSaved && rowsCleared;
+    return !fenceUnreadable && dbEpochSaved && rowsCleared;
   }
 
   /** Persist verified playback completion on a held line so startup or a later call can still reconcile a failed Reply update. */

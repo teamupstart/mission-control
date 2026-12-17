@@ -11,6 +11,7 @@ import { VOICE_FLAG } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
 import { getAppConfig, inTransaction, openDb, setAppConfig } from "../db.ts";
+import { readProofEpochFenceStrict } from "../voice/reply-durability.ts";
 
 // A connection owns its cached config and listeners. Closing/reopening a database cannot
 // inherit either, and isolated test workers never share an operator's settings.
@@ -70,6 +71,11 @@ function voiceRepliesActive(resolved: Record<string, boolean>): boolean {
     && resolved[VOICE_INBOX_REPLIES_FLAG] === true;
 }
 
+function isMissingTableError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no such table/i.test(message);
+}
+
 /**
  * Persist durable rollback/disable fences in `app_config` inside the same SQLite transaction as a
  * feature-flag change so turning off `focused-inbox` or `voice-inbox-replies` can never leave
@@ -94,10 +100,18 @@ function recordVoiceReplyToggleFence(
   try {
     const state = d.prepare("SELECT proof_epoch FROM voice_call_hold_state WHERE id = 1").get() as { proof_epoch: number | null } | undefined;
     dbHoldEpoch = Number(state?.proof_epoch ?? 0);
-  } catch {
+  } catch (error) {
+    if (!isMissingTableError(error)) throw error;
     dbHoldEpoch = 0;
   }
-  const nextEpoch = Math.max(current.proofEpoch, dbHoldEpoch) + 1;
+  const sidecarFence = readProofEpochFenceStrict();
+  let sidecarEpoch = 0;
+  if (sidecarFence.kind === "ok") {
+    sidecarEpoch = sidecarFence.epoch;
+  } else if (sidecarFence.kind === "error") {
+    console.warn("[feature-flags] could not read voice reply rollback fence sidecar during flag toggle");
+  }
+  const nextEpoch = Math.max(current.proofEpoch, dbHoldEpoch, sidecarEpoch) + 1;
   let disabledRequestIds = [...current.disabledRequestIds];
   let disabledBeforeAt = current.disabledBeforeAt;
   if (repliesTurnedOff) {
@@ -120,8 +134,9 @@ function recordVoiceReplyToggleFence(
           disabledBeforeAt = maxTs > 0 ? maxTs : Date.now();
         }
       }
-    } catch {
-      /* Table may not exist in minimal unit fixtures. */
+    } catch (error) {
+      /* Table may not exist in minimal unit fixtures; surface unexpected SQL errors to roll back the toggle. */
+      if (!isMissingTableError(error)) throw error;
     }
   }
   setAppConfig(APP_CONFIG_ENTRIES.voiceReplyFence, {

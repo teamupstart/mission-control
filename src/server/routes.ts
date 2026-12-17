@@ -44,7 +44,8 @@ import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./r
 import { decideWaitMode, heldBySnoozedPlan } from "@shared/async-input.ts";
 import { registerHomeDispatchRoutes } from "./home-dispatch/routes.ts";
 import { registerOutcomeLedgerRoutes } from "./outcome-ledger/routes.ts";
-import { registerTrustedFolderRoutes } from "./trust/folder-routes.ts";
+import { grantCloneTrust, registerTrustedFolderRoutes, type TrustedFolderRouteDeps } from "./trust/folder-routes.ts";
+import { registerRepoCloneRoutes } from "./repo-clone/routes.ts";
 import { BroadAllowlistEntryError, refuseNewBroadAllowlistEntry } from "./trust/folder-validation.ts";
 import { registerCopilotDocsRoutes, registerCopilotMemoryRoutes, registerCopilotSettingsRoutes, registerCopilotShowRoutes } from "./copilot/routes.ts";
 import { COPILOT_TOOL_NOT_ALLOWED, copilotToolGate } from "./copilot/tool-gate.ts";
@@ -103,6 +104,7 @@ import {
   isOperatorDashboardRequest, registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
 } from "./session-control.ts";
 import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
+import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
 import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
 import type { ReplyManager } from "./voice-replies.ts";
@@ -165,8 +167,9 @@ import {
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
-import { acknowledgeCard } from "./whats-new.ts";
-import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
+import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -1317,13 +1320,15 @@ async function answerDriverRequest(
    * driver answer routes pass these; see `sdk/answered-question.ts` for why only questions
    * are recorded and why a review is the shape they are recorded as.
    */
-  record: { reviews: ReviewManager; by: ReviewActor },
+  record: { reviews: ReviewManager; by: ReviewActor; requestId: string | undefined; operator: boolean },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!supervisor) return { ok: false, error: "this build has no session supervisor" };
   // Held rather than re-read below: answering clears the dialog off the session, and the
   // record must describe the ask the caller was actually shown - the same snapshot the
   // projection verified against.
   const asked = session.paneDialog;
+  if (asked?.operatorInboxOnly && (!record.operator || record.by !== "human" || !record.requestId))
+    return { ok: false, error: "This request needs the operator's answer in the attention inbox" };
   if (asked?.kind === "trust" && record.by !== "human")
     return { ok: false, error: "Project trust requires the operator's decision" };
   const projected = project(asked);
@@ -5220,6 +5225,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }, 413),
     }),
     async (c) => {
+    const refusal = operatorRefusal(c);
+    if (refusal) {
+      return c.json({ error: "forbidden", message: "Only the operator can restore settings snapshots" }, 403);
+    }
     if (!settingsBackups) return backupUnavailable(c);
     const id = SettingsBackupIdSchema.safeParse(c.req.param("id"));
     if (!id.success) return c.json({ status: "not_found", reason: "Snapshot was not found" }, 404);
@@ -7224,7 +7233,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         sdkSessions,
         session,
         (dialog) => driverOptionAnswer(dialog, parsed.data),
-        { reviews, by },
+        { reviews, by, requestId: parsed.data.requestId, operator: isIntentOperator(c) },
       );
       if (r.ok) retireForemanNoteForDialog(registry, session, asked, by);
       observeQuestionResponse(session, r.ok, by, c.req.raw.headers);
@@ -7274,7 +7283,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         sdkSessions,
         session,
         (dialog) => driverFormAnswer(dialog, answers, parsed.data.requestId),
-        { reviews, by },
+        { reviews, by, requestId: parsed.data.requestId, operator: isIntentOperator(c) },
       );
       if (r.ok) retireForemanNoteForDialog(registry, session, asked, by);
       observeQuestionResponse(session, r.ok, by, c.req.raw.headers);
@@ -10140,8 +10149,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (parsed.data.voice !== undefined && !featureEnabled(VOICE_FLAG)) {
       return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
     }
+    // `ui.inbox.writtenDetail` shapes future agents' Report guidance, so only the operator can
+    // write it, and only while `focused-inbox` is enabled.
+    if (parsed.data.inbox?.writtenDetail !== undefined) {
+      if (operatorRefusal(c)) {
+        return c.json({ error: "Only the operator can change Inbox written detail." }, 403);
+      }
+      if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) {
+        return c.json({ error: "This feature is disabled.", feature: FOCUSED_INBOX_FLAG_ID }, 404);
+      }
+    }
     setUiConfig(parsed.data);
-    if (parsed.data.operatorName !== undefined) registry.emitSettingsConfigChanged("ui");
+    if (parsed.data.operatorName !== undefined || parsed.data.inbox !== undefined || parsed.data.alerts !== undefined) {
+      registry.emitSettingsConfigChanged("ui");
+    }
     return c.json(uiConfigView());
   });
 
@@ -10449,6 +10470,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!saved.ok) return c.json({ ...saved.selection, variables: null }, 409);
     const view = await agentEnvironmentPresence(saved.selection);
     return c.json(view, view.variables === null ? 409 : 200);
+  });
+  app.post("/api/whats-new/ack", async (c) => {
+    const parsed = await parseBody(c, WhatsNewAckAllSchema);
+    if (!parsed.ok) return parsed.res;
+    const acknowledgedIds = acknowledgeCards(parsed.data.ids);
+    if (!acknowledgedIds) return c.json({ error: "Card unavailable" }, 404);
+    for (const id of acknowledgedIds) registry.emitWhatsNewSeen(id);
+    return c.json({ ok: true, acknowledgedIds });
   });
   app.post("/api/whats-new/:id/ack", (c) => {
     const id = c.req.param("id");
@@ -11096,11 +11125,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // FR-06: read-only outcome and lesson routes, behind the `outcome-ledger` preview.
   registerOutcomeLedgerRoutes(app);
-  registerTrustedFolderRoutes(app, {
+  const trustedFolderDeps: TrustedFolderRouteDeps = {
     emitSettingsConfigChanged: domain => registry.emitSettingsConfigChanged(domain),
     foremanSaved: foremanSettingsSaved,
     inspectorSaved: inspectorSettingsSaved,
     repoIndexSaved: () => announceRepoIndexChanged(registry),
+  };
+  registerTrustedFolderRoutes(app, trustedFolderDeps);
+  // Clone a GitHub repository by owner/name through the operator's gh, behind the
+  // `repository-clone` preview. Trust on success goes through the same writers, and the same
+  // post-save effects, as the trust routes above.
+  registerRepoCloneRoutes(app, {
+    changed: id => registry.emitRepoCloneChanged(id),
+    indexChanged: () => {
+      announceRepoIndexChanged(registry);
+      registry.emitSettingsConfigChanged("repoIndex");
+    },
+    grantTrust: grant => grantCloneTrust(trustedFolderDeps, grant),
+    trustedFoldersEnabled: () => featureEnabled(TRUSTED_FOLDERS_FLAG_ID),
   });
 
   // ---- Copilot ----

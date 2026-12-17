@@ -18,6 +18,7 @@ import { verifyScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { logEvent } from "./db.ts";
 import { parseBody } from "./http-body.ts";
 import { SESSION_CONTROL_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
+import { operatorRefusal } from "./operator-policy.ts";
 import { sessionControlAuthorization, type AuthorizeSessionControl } from "./session-control-authorization.ts";
 import { SessionControlRequests } from "./session-control-requests.ts";
 
@@ -152,8 +153,7 @@ export function controlRequest(target: string, command: SingleRequestControlActi
  * neither. The one definition of the line, shared by every route whose answer differs by audience.
  */
 export function isAgentCaller(c: Context): boolean {
-  return Boolean(c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
-    || c.req.header("x-mission-operation-actor") === "agent");
+  return operatorRefusal(c) !== null;
 }
 
 /**

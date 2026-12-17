@@ -216,6 +216,7 @@ export interface MissionState {
   featureFlags: FeatureFlagsConfig;
   whatsNew: WhatsNewCard[];
   removeWhatsNewCard: (id: string) => void;
+  removeWhatsNewCards: (ids: readonly string[]) => void;
   /** Observe each confirmed config before React can batch successive stream updates. */
   subscribeFeatureFlags: (listener: (config: FeatureFlagsConfig) => void) => () => void;
   /**
@@ -292,6 +293,12 @@ export interface MissionState {
   worktreesRevision: number;
   /** Content-free invalidation counter for the backup config Settings > Storage edits. */
   storageConfigRevision: number;
+  /**
+   * Content-free invalidation counter for repository clone jobs (`GET /api/repos/clones`). Bumped
+   * on every `repo_clone_changed` and on every (re)connect: jobs ride no snapshot, so one that
+   * moved while the channel was down is otherwise missed.
+   */
+  repoCloneRevision: number;
   /**
    * Content-free invalidation counter for the attention-inbox dismissals
    * (`GET /api/attention/dismissals`). Bumped on every (re)connect as well as on
@@ -385,6 +392,17 @@ export function useEventStream(): MissionState {
     seenWhatsNew.current.add(id);
     setWhatsNew(cards => cards.filter(card => card.id !== id));
   }, []);
+  const removeWhatsNewCards = useCallback((ids: readonly string[]) => {
+    const added = new Set<string>();
+    for (const id of ids) {
+      if (!seenWhatsNew.current.has(id)) {
+        seenWhatsNew.current.add(id);
+        added.add(id);
+      }
+    }
+    if (!added.size) return;
+    setWhatsNew(cards => cards.filter(card => !added.has(card.id)));
+  }, []);
   const [featureFlags, setFeatureFlags] = useState<FeatureFlagsConfig>(FEATURE_FLAGS_DEFAULTS);
   const featureFlagsListeners = useRef(new Set<(config: FeatureFlagsConfig) => void>());
   const subscribeFeatureFlags = useCallback((listener: (config: FeatureFlagsConfig) => void) => {
@@ -476,6 +494,7 @@ export function useEventStream(): MissionState {
   const [harnessesRevision, setHarnessesRevision] = useState(0);
   const [worktreesRevision, setWorktreesRevision] = useState(0);
   const [storageConfigRevision, setStorageConfigRevision] = useState(0);
+  const [repoCloneRevision, setRepoCloneRevision] = useState(0);
   const [attentionDismissalsRevision, setAttentionDismissalsRevision] = useState(0);
   const [archivesRevision, setArchivesRevision] = useState(0);
   const [settingsRestoreNotice, setSettingsRestoreNotice] = useState<SettingsRestoredEvent | null>(null);
@@ -549,6 +568,7 @@ export function useEventStream(): MissionState {
       setHarnessesRevision((n) => n + 1);
       setWorktreesRevision((n) => n + 1);
       setStorageConfigRevision((n) => n + 1);
+      setRepoCloneRevision((n) => n + 1);
       setAttentionDismissalsRevision((n) => n + 1);
       // Same rule for the archive library, which rides no snapshot at all: bundles can be
       // reconciled, refused, or pruned while the channel is down, and a mounted Archives page
@@ -1110,6 +1130,10 @@ export function useEventStream(): MissionState {
         case "repo_index_changed":
           noteRepoIndexIdentity(msg.identity);
           break;
+        // Counted: the frame names only the job, and the hook holding the list re-reads the route.
+        case "repo_clone_changed":
+          setRepoCloneRevision((n) => n + 1);
+          break;
         // Counted: the frame carries no rows, and the hook holding them re-reads the route.
         case "attention_dismissals_changed":
           setAttentionDismissalsRevision((n) => n + 1);
@@ -1136,6 +1160,7 @@ export function useEventStream(): MissionState {
           break;
         case "settings_restored":
           void refreshUiSkin();
+          void refreshUiPreferences();
           // A restore can replace the indexed directories along with everything else.
           forgetCachedRepos();
           latestSettingsRestoreRequestIdRef.current = msg.requestId;
@@ -1258,6 +1283,7 @@ export function useEventStream(): MissionState {
     featureFlags,
     whatsNew,
     removeWhatsNewCard,
+    removeWhatsNewCards,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,
@@ -1275,6 +1301,7 @@ export function useEventStream(): MissionState {
     harnessesRevision,
     worktreesRevision,
     storageConfigRevision,
+    repoCloneRevision,
     attentionDismissalsRevision,
     archivesRevision,
     settingsRestoreNotice,

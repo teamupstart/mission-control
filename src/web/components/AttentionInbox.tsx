@@ -1,8 +1,9 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
-import { INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { PreviewLinksContext } from "./Markdown.tsx";
 import { InboxFilePreview, type InboxFile } from "./InboxFilePreview.tsx";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { ResidentNamesContext, agentNamePairView, agentNameView, type AgentNameView } from "../lib/agent-names.ts";
 import { InboxActionButton } from "./AgentName.tsx";
@@ -44,7 +45,7 @@ import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
-import { INBOX_SPLIT_KIND_LABELS, inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
+import { INBOX_SPLIT_KIND_LABELS, inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry, type InboxViewBookmark } from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
@@ -184,6 +185,8 @@ export function AttentionInbox({
   files,
   onOpenPath,
   rules,
+  initialView = null,
+  onOpenInboxSettings,
 }: {
   fold: AttentionFold;
   voiceFill?: import("../lib/voice-inbox.ts").InboxFill;
@@ -252,14 +255,27 @@ export function AttentionInbox({
   onOpenPath?: (sessionId: string, path: string, line?: number | null) => void;
   /** The `inbox-title-bar` flag's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
+  /** Restored split-view state when returning from Settings > Inbox. */
+  initialView?: InboxViewBookmark | null;
+  /** Open Settings > Inbox with a return path back to the current Inbox state. */
+  onOpenInboxSettings?: (view: InboxViewBookmark) => void;
 }): React.JSX.Element {
   const [initialQuestionId] = useState(() => initialQuestionFocusId(fold, focusSessionId ?? null, titleBar));
   const questionTitle = useRef<HTMLHeadingElement>(null);
+  const inboxSettingsButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
+    if (initialView?.focusTarget === "inbox-settings") {
+      const button = inboxSettingsButton.current;
+      if (button && button.getClientRects().length > 0) {
+        button.focus({ preventScroll: true });
+        return;
+      }
+    }
     const title = questionTitle.current;
     if (!title) return;
     title.focus({ preventScroll: true });
     title.scrollIntoView({ block: "center" });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
   }, []);
   // A refused Mark read, by report, drawn under its card until it is tried again.
   const [readRefused, setReadRefused] = useState<ReadonlyMap<string, string>>(new Map());
@@ -433,13 +449,16 @@ export function AttentionInbox({
       onClick={markAllRead}
     />
   );
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const [writtenDetail] = useInboxWrittenDetail();
+  const captureViewRef = useRef<(() => InboxViewBookmark) | null>(null);
   const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0);
   const didNotStart = fold.items.filter((item) => item.kind === "launch_failure").length;
   const emptyText = snoozedCount > 0
     ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
     : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
   const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
-  const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport);
+  const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport, { focusedInbox, writtenDetail });
 
   const inbox = (
     <Overlay
@@ -477,11 +496,28 @@ export function AttentionInbox({
           {didNotStart > 0 && <span className="dim"> · {didNotStart} did not start</span>}
           {snoozedCount > 0 && <span className="dim"> · {snoozedCount} snoozed</span>}
         </div>
-        <Tooltip label="Close the inbox - nothing is resolved">
-          <button className="btn btn-ghost" onClick={onClose}>
-            Close (esc)
-          </button>
-        </Tooltip>
+        <div className="modal-head-actions">
+          {focusedInbox && onOpenInboxSettings && (
+            <Tooltip label="Open Settings > Inbox to adjust Inbox volume and written detail">
+              <button
+                ref={inboxSettingsButton}
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => onOpenInboxSettings({
+                  ...(captureViewRef.current?.() ?? { tab: "all", selected: null, detail: false, listScrollTop: 0, paneScrollTop: 0 }),
+                  focusTarget: "inbox-settings",
+                })}
+              >
+                Inbox settings
+              </button>
+            </Tooltip>
+          )}
+          <Tooltip label="Close the inbox - nothing is resolved">
+            <button className="btn btn-ghost" onClick={onClose}>
+              Close (esc)
+            </button>
+          </Tooltip>
+        </div>
       </header>
       {/* A notification's report joins the list once it has loaded; until then, or when it could
           not be loaded, this band says so. */}
@@ -496,6 +532,8 @@ export function AttentionInbox({
       <InboxSplitView
         entries={splitEntries}
         voiceFill={preview ? undefined : voiceFill}
+        initialView={initialView}
+        captureViewRef={captureViewRef}
         initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId, {
           focusReviewId: focusItemId ?? null,
           sessionTargeted,
@@ -926,7 +964,7 @@ function InboxItem({
             }
           />
           {dialog ? (
-            <PaneDialogPrompt sessionId={item.session.id} dialog={dialog} note={item.session.note} />
+            <PaneDialogPrompt inInbox sessionId={item.session.id} dialog={dialog} note={item.session.note} />
           ) : (
             <p className="inbox-line">
               {item.prompt ? `Parked on: ${item.prompt}` : "Parked on a menu in its terminal."}

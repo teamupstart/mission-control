@@ -4,7 +4,7 @@ import { modelChoicesFor } from "@shared/model.ts";
 import { skillEnabled } from "@shared/skills.ts";
 import { readCatalog } from "./skills/catalog.ts";
 import { operatorSetting } from "./session-settings-protected.ts";
-import { settingTargetId } from "./session-settings-specialized.ts";
+import { controlMetadata, settingTargetId } from "./session-settings-specialized.ts";
 import { z } from "zod";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -28,10 +28,12 @@ import { StorageLimitsConfigPatchSchema } from "@shared/storage-limits.ts";
 import { EMULATOR_IDS, MULTIPLEXER_IDS } from "@shared/terminal.ts";
 import { TOPBAR_ITEMS, topbarItemAvailable, type TopbarItemContext } from "@shared/topbar-items-settings.ts";
 import { INBOX_CATEGORIES } from "@shared/inbox/categories.ts";
+import { INBOX_WRITTEN_DETAILS } from "@shared/inbox/written-detail.ts";
+import { inboxCategoryAvailable } from "@shared/settings-controls.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, COPILOT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { COPILOT_CONSOLE_DOCKS, COPILOT_CONSOLE_SIZES } from "@shared/copilot-console.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
@@ -52,7 +54,7 @@ import { getDatabaseBackupsConfig } from "./database-backups/config.ts";
 import { getStorageLimitsConfig } from "./storage-limits.ts";
 import { binUnsupportedReason } from "./terminal/bin.ts";
 import { EMULATORS, MULTIPLEXERS } from "./terminal/registry.ts";
-import { InvalidSettingValue, type SettingDescriptor } from "./settings-dispatcher.ts";
+import { InvalidSettingValue, ProtectedSettingValue, type SettingDescriptor } from "./settings-dispatcher.ts";
 import { bindTypedSettings, choices, field } from "./typed-settings.ts";
 
 const inspectorIsPrivate = () => getInspectorConfig().mode !== "live";
@@ -190,12 +192,25 @@ const uiFields = [
       label: `Alerts: ${id}`,
       patch: (config, value) => ({ alerts: { ...config.alerts, [id]: value } }),
     })),
-  // The Inbox categories, one published key each. Offered while the `inbox-title-bar` flag is
-  // on, the only time Settings > Inbox is drawn (its controls' category follows the flag).
+  // The Inbox categories, one published key each. Availability derives from the shared
+  // `inboxCategoryAvailable` rule (`src/shared/settings-controls.ts`). Sends a partial category
+  // patch so `inbox.writtenDetail` and sibling categories stay intact.
   ...INBOX_CATEGORIES.map(id =>
     uiField(`inbox.categories.${id}`, `inbox-${id}`, {
-      patch: (config, value) => ({ inbox: { ...config.inbox, categories: { ...config.inbox.categories, [id]: value } } }),
+      available: () => inboxCategoryAvailable(id, featureEnabled),
+      patch: (_config, value) => ({ inbox: { categories: { [id]: value } } }),
     })),
+  // Inbox written detail (`concise` or `detailed`), offered while `focused-inbox` is on.
+  // Sessions can find and read it; writes are reserved for the operator because it changes
+  // future sessions' Report writing instructions.
+  uiField("inbox.writtenDetail", "inbox-written-detail", {
+    label: "Inbox written detail",
+    choices: choices(INBOX_WRITTEN_DETAILS),
+    available: () => featureEnabled(FOCUSED_INBOX_FLAG_ID),
+    patch: () => {
+      throw new ProtectedSettingValue(controlMetadata("inbox-written-detail").destination);
+    },
+  }),
   ...(["blockingQuestions", "filedQuestions", "reports", "stuck"] as const).map(id =>
     uiField(`alerts.notify.${id}`, "alert-preferences", {
       label: `Notifications: ${id}`,

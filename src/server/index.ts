@@ -44,6 +44,7 @@ import { getRequestListener, serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import type { Server } from "node:http";
 import { closeHttpServer, HTTP_CLOSE_GRACE_MS } from "./http-shutdown.ts";
+import { abortAllRepoClones } from "./repo-clone/jobs.ts";
 import type { Context } from "hono";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1631,6 +1632,9 @@ async function shutdown(): Promise<void> {
   // Kill before awaiting workflow workers, or a 120s Persona timeout becomes a 120s
   // daemon shutdown.
   killLiveLlmRuns();
+  // A running clone's `gh` and `git` are detached from us: stop them and remove the hidden folder
+  // they were writing before the process goes.
+  const stoppingRepoClones = abortAllRepoClones();
   // The same reason, for dependency claims: a claim may run for hours inside a dispatch nobody
   // awaits, so it is killed here, long before `worktrees.stop()`, and no lease is granted
   // after this point. Startup marks its slot interrupted.
@@ -1658,6 +1662,7 @@ async function shutdown(): Promise<void> {
   // `workflows.stop()` cancels any live check process group and then waits for its attempt to
   // release its provider-authoritative worktree before native maintenance stops.
   await stoppingWorkflows;
+  await stoppingRepoClones;
   ensembles.stop();
   away.stop();
   achievements.stop();

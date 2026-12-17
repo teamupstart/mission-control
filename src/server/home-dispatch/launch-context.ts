@@ -336,6 +336,11 @@ interface LaunchRecordIds {
   sessionIds: string[];
   /** Keys to look for the stored snapshot and launch marker under, most likely first. */
   noteKeys: string[];
+  /**
+   * The agent conversations the task's work-episode bindings name. Empty when the task has no
+   * binding, in which case its session pointer is the only record of which conversation it was.
+   */
+  agentSessionIds: string[];
 }
 
 export function launchRecordIds(task: Task): LaunchRecordIds | null {
@@ -344,6 +349,7 @@ export function launchRecordIds(task: Task): LaunchRecordIds | null {
   const add = (list: string[], id: string | null | undefined) => {
     if (id && !list.includes(id)) list.push(id);
   };
+  const agentSessionIds: string[] = [];
   const consider = (sessionId: string | null | undefined, agentSessionId?: string | null) => {
     add(sessionIds, sessionId);
     add(noteKeys, agentSessionId ?? (sessionId ? lastAgentBinding(sessionId) : null));
@@ -351,10 +357,27 @@ export function launchRecordIds(task: Task): LaunchRecordIds | null {
   };
   consider(task.sessionId);
   const current = taskWorkEpisodeForTask(task.id);
-  if (current) consider(current.sessionId, current.agentSessionId);
-  for (const past of historicalTaskWorkEpisodeBindingsForTask(task.id)) consider(past.sessionId, past.agentSessionId);
+  if (current) {
+    consider(current.sessionId, current.agentSessionId);
+    add(agentSessionIds, current.agentSessionId);
+  }
+  for (const past of historicalTaskWorkEpisodeBindingsForTask(task.id)) {
+    consider(past.sessionId, past.agentSessionId);
+    add(agentSessionIds, past.agentSessionId);
+  }
   const sessionId = sessionIds[0];
-  return sessionId === undefined ? null : { sessionId, sessionIds, noteKeys };
+  return sessionId === undefined ? null : { sessionId, sessionIds, noteKeys, agentSessionIds };
+}
+
+/**
+ * Whether a live session is the conversation this task launched in. A Mission session id outlives
+ * a `/clear` or a new agent conversation, so the id alone can name a later conversation's launch
+ * under an earlier task. With work-episode bindings the live conversation must be one of theirs;
+ * without any, the task's own session pointer is all there is.
+ */
+export function liveSessionIsLaunch(task: Task, ids: LaunchRecordIds, live: Pick<Session, "id" | "agentSessionId">): boolean {
+  if (ids.agentSessionIds.length > 0) return ids.agentSessionIds.includes(live.agentSessionId ?? live.id);
+  return live.id === task.sessionId;
 }
 
 /** A section whose record is not kept, in the daemon's words. `degraded` is the existing state for "could not be read". */
@@ -498,7 +521,9 @@ export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Han
   const ids = launchRecordIds(task);
   if (!ids) return refuseTask(c, 409, `${task.title} has not launched, so nothing was injected yet`, TASK_LAUNCH_CONTEXT_CODES.notLaunched);
   // An exited session lingers in the registry but its transcript is no longer read: it takes the stored path.
-  const live = ids.sessionIds.map((id) => deps.registry.getSession(id)).find((s) => s !== undefined && s.state !== "exited");
+  const live = ids.sessionIds
+    .map((id) => deps.registry.getSession(id))
+    .find((s) => s !== undefined && s.state !== "exited" && liveSessionIsLaunch(task, ids, s));
   let body: HomeDispatchTaskLaunchContext;
   if (live) {
     body = { task: taskSummary(task), liveSession: true, notice: null, launch: await launchContextFor(app, c, deps, task, live) };

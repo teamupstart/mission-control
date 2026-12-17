@@ -280,3 +280,18 @@ test("an exited session that lingers in the registry is read from the stored rec
   assert.equal(answer.liveSession, false);
   assert.match(answer.notice ?? "", /not live/);
 });
+
+test("a live session on a newer conversation is not read as an older task's launch", async () => {
+  const worker = liveSession("w-newer");
+  addTask({ id: "older-conv", title: "Older conversation", callSign: "Elder", status: "done", kind: "ship", sessionId: null as never });
+  // The task launched in agent conversation "conv-old"; the Mission session has since moved to another.
+  bindTaskWorkEpisode({
+    taskId: "older-conv", episodeId: "ep-old", sessionId: worker, agentSessionId: "conv-old", branch: null, prUrl: null,
+    prHeadSha: null, mergedAt: null, boundAt: 1, updatedAt: 1,
+  });
+  insertStandingInstructions({ noteKey: "conv-old", text: "From the old conversation.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }], createdAt: 1, repoTaskSkills: null });
+  registry.recordStandingInstructions(worker, { text: "From the NEW conversation.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }] }, { included: [], skipped: [] });
+  const answer = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Elder", cwd: operatorDir })).json());
+  assert.equal(answer.liveSession, false, "the live session is another conversation");
+  assert.equal(answer.launch.sections.find((s) => s.id === "standing")!.text, "From the old conversation.");
+});

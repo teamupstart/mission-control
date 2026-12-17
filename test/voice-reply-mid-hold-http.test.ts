@@ -106,7 +106,7 @@ test("words from a hold a spoken reply interrupted reach Recently heard once, wi
 
   const rows = router.heard.list().filter(entry => entry.rule === "not-sent");
   assert.deepEqual(rows.map(row => [row.text, row.outcome, row.detail]),
-    [[words, "failed", "Not sent: a spoken reply started during this hold. Say it again."]]);
+    [[words, "failed", "Not sent: a spoken reply started during this hold. Say “send that to” and a name to resend it."]]);
   assert.deepEqual(delivered, [], "Steve receives nothing");
   assert.deepEqual(cards.filter(card => card.reason === "not-sent").map(card => card.parts.map(part => part.text)), [[words]]);
   assert.ok(logged.some(entry => entry.startsWith("[voice] push-to-talk grant withdrawn changed=") && entry.includes("speaker") &&

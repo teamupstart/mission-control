@@ -520,9 +520,11 @@ let checkpointer: WalCheckpointer | undefined;
 //      closures during backlog task deletion.
 // 157: preserve original open-ended request_input question (`reviews.question`) and mark
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
-// 158: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
+// 158: `gemini_recovery_note_evidence`, an additive table persisting Gemini workflow
+//      recovery-note transcript boundaries and native turn identities across daemon restarts.
+// 159: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
 //      runs so automatic pull request draft capture repair resumes without scanning generic capture errors.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 159;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4878,6 +4880,7 @@ function migrate(d: DatabaseSync): void {
   migrateHomeDispatch(d);
   migrateTaskWorkUnit(d);
   migrateLaunchWorkUnits(d);
+  migrateGeminiRecoveryNoteEvidence(d);
   // Added within version 41, before it shipped: a database this branch already opened lacks it.
   addColumn(d, "session_review_deliveries", "handed_at", "INTEGER");
   addColumn(d, "task_worktree_retention", "retention_ms", "INTEGER NOT NULL DEFAULT 2592000000");
@@ -7728,6 +7731,30 @@ function migrateLaunchWorkUnits(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_session_launch_work_units_age
       ON session_launch_work_units(created_at);
+  `);
+}
+
+/**
+ * Durable turn-level attribution anchors for Gemini workflow recovery notes, surviving daemon
+ * restarts so later workflow captures still exclude daemon-authored recovery notes while
+ * preserving verbatim operator turns. Additive: an upgraded database gains an empty table.
+ */
+function migrateGeminiRecoveryNoteEvidence(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS gemini_recovery_note_evidence (
+      evidence_id     TEXT PRIMARY KEY,
+      note_key        TEXT NOT NULL,
+      fingerprint     TEXT NOT NULL,
+      transcript_path TEXT,
+      file_id         TEXT,
+      offset          INTEGER,
+      match_index     INTEGER,
+      min_ts          INTEGER,
+      turn_id         TEXT,
+      created_at      INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_gemini_recovery_note_evidence_key
+      ON gemini_recovery_note_evidence(note_key, created_at, evidence_id);
   `);
 }
 
@@ -23450,4 +23477,97 @@ export function finishCodeRabbit(prKey: string, claimId: string, outcome: "deliv
   if (outcome === "refused") record.receipts = record.receipts.filter((r) => r.claimId !== claimId);
   else for (const receipt of record.receipts) if (receipt.claimId === claimId) receipt.outcome = "delivered";
   writeCodeRabbit(prKey, record);
+}
+
+export interface PersistedGeminiRecoveryEvidence {
+  fingerprint: string;
+  evidence: {
+    id: string;
+    transcriptPath?: string;
+    fileId?: string;
+    offset?: number;
+    matchIndex?: number;
+    minTs?: number;
+    turnId?: string;
+  };
+}
+
+export function recordPersistedGeminiRecoveryEvidence(
+  noteKey: string,
+  fingerprint: string,
+  evidence: {
+    id: string;
+    transcriptPath?: string;
+    fileId?: string;
+    offset?: number;
+    matchIndex?: number;
+    minTs?: number;
+    turnId?: string;
+  },
+  createdAt = Date.now(),
+): void {
+  openDb()
+    .prepare(
+      `INSERT OR REPLACE INTO gemini_recovery_note_evidence (
+         evidence_id, note_key, fingerprint, transcript_path, file_id, offset, match_index, min_ts, turn_id, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      evidence.id,
+      noteKey,
+      fingerprint,
+      evidence.transcriptPath ?? null,
+      evidence.fileId ?? null,
+      evidence.offset ?? null,
+      evidence.matchIndex ?? null,
+      evidence.minTs ?? null,
+      evidence.turnId ?? null,
+      createdAt,
+    );
+}
+
+export function deletePersistedGeminiRecoveryEvidence(evidenceId: string): void {
+  if (!evidenceId) return;
+  openDb()
+    .prepare("DELETE FROM gemini_recovery_note_evidence WHERE evidence_id = ?")
+    .run(evidenceId);
+}
+
+export function loadPersistedGeminiRecoveryEvidence(noteKey: string): PersistedGeminiRecoveryEvidence[] {
+  const rows = openDb()
+    .prepare(
+      `SELECT evidence_id, fingerprint, transcript_path, file_id, offset, match_index, min_ts, turn_id
+         FROM gemini_recovery_note_evidence
+        WHERE note_key = ?
+        ORDER BY created_at ASC, evidence_id ASC`,
+    )
+    .all(noteKey) as Array<{
+      evidence_id: string;
+      fingerprint: string;
+      transcript_path: string | null;
+      file_id: string | null;
+      offset: number | null;
+      match_index: number | null;
+      min_ts: number | null;
+      turn_id: string | null;
+    }>;
+  return rows.map((row) => ({
+    fingerprint: row.fingerprint,
+    evidence: {
+      id: row.evidence_id,
+      ...(row.transcript_path !== null ? { transcriptPath: row.transcript_path } : {}),
+      ...(row.file_id !== null ? { fileId: row.file_id } : {}),
+      ...(row.offset !== null ? { offset: row.offset } : {}),
+      ...(row.match_index !== null ? { matchIndex: row.match_index } : {}),
+      ...(row.min_ts !== null ? { minTs: row.min_ts } : {}),
+      ...(row.turn_id !== null ? { turnId: row.turn_id } : {}),
+    },
+  }));
+}
+
+export function rekeyGeminiRecoveryEvidence(fromKey: string, toKey: string): void {
+  if (!fromKey || !toKey || fromKey === toKey) return;
+  openDb()
+    .prepare("UPDATE gemini_recovery_note_evidence SET note_key = ? WHERE note_key = ?")
+    .run(toKey, fromKey);
 }

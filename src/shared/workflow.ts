@@ -184,6 +184,7 @@ export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
+  transcriptTurns: 100,
   verdictJsonBytes: 12_000,
   personaRejectionBytes: 64_000,
   verdictSummary: 2_000,

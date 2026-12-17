@@ -1020,6 +1020,35 @@ const VoiceCapabilityReportSchema = z.object({
   reason: z.string().max(VOICE_LIMITS.reasonChars).nullable().default(null),
 });
 
+/** The most apps a call line names, and the longest name kept. */
+export const VOICE_CALL_APPS_MAX = 8;
+export const VOICE_CALL_APP_CHARS = 100;
+
+/**
+ * Microphone holder names as a log line may carry them: bundle identifiers or process names only.
+ * Anything outside letters, digits, underscore, dot, hyphen and space becomes `?`, so a name can
+ * never carry a line break, a delimiter or a field of its own. The shell applies it before it
+ * reports, and the daemon applies it again where the report arrives.
+ */
+export function micAppNames(names: readonly string[]): string[] {
+  // Distinct names: two processes of one app are one holder, and the set is what a change is read from.
+  return [...new Set(names.slice(0, VOICE_CALL_APPS_MAX)
+    .map(name => name.replace(/[^\w.\- ]/gu, "?").slice(0, VOICE_CALL_APP_CHARS).trim())
+    .filter(name => name.length > 0))];
+}
+
+/**
+ * `POST /voice/shell-holders`: only who holds the microphone while a call lasts, sampled at
+ * `reportedAtHostUs` on the shell's clock. It is not a shell report: the daemon never reads it for the
+ * call, the microphone permission or the key, so it cannot renew or lengthen anything. The daemon's call
+ * and hold log lines read it when it is newer than the latest report.
+ */
+export const VoiceShellHoldersSchema = z.object({
+  callApps: z.array(z.string().max(VOICE_CALL_APP_CHARS)).max(VOICE_CALL_APPS_MAX).transform(micAppNames),
+  reportedAtHostUs: z.number().int().nonnegative(),
+}).strict();
+export type VoiceShellHolders = z.infer<typeof VoiceShellHoldersSchema>;
+
 /**
  * `POST /voice/shell-report`. Capability ids this build does not know are dropped rather than
  * refused, so a newer shell's report still lands on an older daemon.
@@ -1029,6 +1058,11 @@ export const VoiceShellReportSchema = z.object({
   capabilities: boundedRecord(z.string().min(1).max(64), VoiceCapabilityReportSchema, 32).default({}),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS).nullable().default(null),
   callActive: z.boolean().default(false),
+  /**
+   * Names (bundle identifiers or process names, never titles or audio) of the apps that have the
+   * microphone while `callActive`, at most eight. Only the daemon log reads them.
+   */
+  callApps: z.array(z.string().max(VOICE_CALL_APP_CHARS)).max(VOICE_CALL_APPS_MAX).transform(micAppNames).optional().catch(undefined),
   pushToTalk: z.boolean().default(false),
   /** Legacy Unix fields are accepted for compatibility. They cannot authorize release. */
   pushToTalkPressedAt: z.number().int().nonnegative().optional().catch(undefined),

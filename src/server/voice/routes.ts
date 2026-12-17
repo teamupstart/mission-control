@@ -71,6 +71,7 @@ import {
   VoiceMuteRequestSchema,
   VoiceProviderIntentSchema,
   VoiceRevisionSchema,
+  VoiceShellHoldersSchema,
   VoiceShellReportSchema,
   type VoiceRevision,
   type VoicePlaybackWaitResponse,
@@ -720,6 +721,14 @@ export function registerVoiceRoutes(
     }
     if (result.captureOffset !== undefined) c.header(VOICE_CAPTURE_LOCK_HEADER, String(result.captureOffset));
     return c.json({ accepted: true, protocol: result.protocol });
+  });
+  // Who holds the microphone, apart from the shell report: it renews nothing the report renews.
+  app.post("/voice/shell-holders", gate, limitBody, async (c) => {
+    if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, VoiceShellHoldersSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    store.acceptShellHolders(parsed.data);
+    return c.json({ accepted: true });
   });
   app.post("/voice/shell-report", gate, limitBody, async (c) => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);

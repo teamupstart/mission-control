@@ -53,6 +53,7 @@ import {
   type VoiceInputDevice,
   type VoiceListenerHello,
   type VoiceModelState,
+  type VoiceShellHolders,
   type VoiceShellReport,
   type VoiceState,
   type VoiceFormActivity,
@@ -146,6 +147,10 @@ function listenerVocabulary(hello: VoiceListenerHello | undefined, words: VoiceC
   if (!enabled || !hello?.boostsVocabulary || words.length === 0) return undefined;
   return words.map(({ word, heardAs, boost }) => ({ word, heardAs: [...heardAs], boost }));
 }
+
+/** What decides whether a call holds spoken lines. */
+interface HoldInputs { call: boolean; voice: boolean; preview: boolean; setting: boolean }
+const holdRuleMet = (inputs: HoldInputs) => inputs.voice && inputs.preview && inputs.setting && inputs.call;
 
 /**
  * Who each spoken name reaches, by normalized name: the agent keys a message addressed to it can go to.
@@ -363,6 +368,26 @@ export class VoiceStateStore {
   private playbackOff = false;
   /** Whether the last publication was holding lines for a call, so each start and end is seen once. */
   private holdingCall = false;
+  /** When the hold in force began, for the line that says it ended. */
+  private holdSince = 0;
+  /**
+   * Every reading of who holds the microphone the daemon has, from a shell report or a holders message, in the
+   * order the shell sampled them (never the order they arrived), each marked when it came from a failing scan.
+   * A call reads the samples inside it: from the report that started it to its own end.
+   */
+  private holderSamples: { apps: string[]; sampledUs: number; unconfirmed: boolean }[] = [];
+  /**
+   * The newest identified reading pushed out of `holderSamples`, so a call that outlasts the 32 it keeps (a long
+   * run of unresolved readings after a named one) still has its last identified holder for its end lines. One
+   * entry, so it is bounded; a later call never reads it, because its start is after that sample.
+   */
+  private evictedHolder: { apps: string[]; sampledUs: number } | undefined;
+  /** Where the call in force began on the shell's clock: the sample time of the report that started it. */
+  private callFloorUs: number | undefined;
+  /** The sample time of the latest accepted report: its own, or the daemon's reading when it carried none. */
+  private reportSampleUs: number | undefined;
+  /** What decided the hold at the last publication, so the next change can say which condition moved. */
+  private holdConditions: HoldInputs | null = null;
   private held?: CallHoldQueue;
   /** The speech job playing a held line, so Stop can end it. */
   private heldJob?: string;
@@ -423,6 +448,7 @@ export class VoiceStateStore {
       conversation: () => this.conversation?.current?.generation,
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk" || !!this.automaticCall?.open,
+      callDetected: () => this.callActive(),
       // Any spoken line waits while the listener still holds dictation it has not posted, and in
       // Push-to-talk while a message counts down: playback would close the microphone and retire the
       // hold's grant, so a spoken Cancel could neither be heard nor proved absent.
@@ -525,8 +551,13 @@ export class VoiceStateStore {
    * every line a session or resident would speak goes to the held list instead.
    */
   holdingForCall(): boolean {
-    return this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
-      this.deps.config().spokenReplies.holdDuringCalls && this.callActive();
+    return holdRuleMet(this.holdInputs());
+  }
+
+  /** The rule's inputs, read once, so the decision and the log's reason for a change can never read different ones. */
+  private holdInputs(): HoldInputs {
+    return { voice: this.deps.enabled(VOICE_FLAG), preview: this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG),
+      setting: this.deps.config().spokenReplies.holdDuringCalls, call: this.callActive() };
   }
 
   /** The lines held during calls: the one queue, read on first use. */
@@ -603,6 +634,145 @@ export class VoiceStateStore {
       this.heldJob = undefined;
     },
   };
+
+  /** Whether the last publication saw a call, and since when, so each start and end is logged once. */
+  private callLogged: { since: number } | null = null;
+
+  /**
+   * One line when a call is first seen and one when it ends: whether lines are being held, whether the
+   * shell's detection was healthy (a failing query keeps its last reading), who held the microphone,
+   * and for how long. `unread` at the end is the list's real unread count then, whether or not lines
+   * were held when the call began. Never a word of any line.
+   */
+  private logCall(detected: boolean, holding: boolean): void {
+    const now = this.deps.now();
+    if (detected && !this.callLogged) {
+      this.callLogged = { since: now };
+      const detection = this.report?.report.capabilities["call-detection"];
+      console.warn(`[voice] call detected holding=${holding ? "yes" : "no"} autoMute=${this.deps.config().autoMuteDuringCalls ? "on" : "off"} ` +
+        `detection=${detection?.available === false ? "failing" : "ok"} ${this.holderFields(true)}`);
+    } else if (!detected && this.callLogged) {
+      // A report that still says a call but has lapsed ended it here, not at the shell.
+      this.logCallCleared(now, this.report?.report.callActive ? "shell-report-lapsed" : "shell-reported");
+    }
+  }
+
+  private logCallCleared(now: number, reason: "shell-report-lapsed" | "shell-reported", boundaryUs?: number): void {
+    if (!this.callLogged) return;
+    const { since } = this.callLogged;
+    this.callLogged = null;
+    console.warn(`[voice] call cleared durationMs=${Math.round(now - since)} unread=${this.callHolds.summary().unread} ` +
+      `reason=${reason} apps=${this.appsLast(boundaryUs)}`);
+  }
+
+  /**
+   * One line when lines start being held and one when that ends, whatever the call itself did: a
+   * hold can start after the call (the setting or the preview turns on mid-call) or end before it.
+   * `reason` names every condition that changed since the last publication (`call-ended`,
+   * `setting-off`, `preview-off`, `voice-off` and their opposites), `startup` when none did.
+   * `unread` is what the list holds at that moment. Never a word of any line.
+   */
+  private logHold(holding: boolean, now: HoldInputs): void {
+    const at = this.deps.now();
+    const before = this.holdConditions;
+    const labels = { call: ["call-started", "call-ended"], voice: ["voice-on", "voice-off"],
+      preview: ["preview-on", "preview-off"], setting: ["setting-on", "setting-off"] } as const;
+    const changed = before ? (Object.keys(labels) as (keyof typeof labels)[])
+      .filter(key => before[key] !== now[key]).map(key => labels[key][now[key] ? 0 : 1]) : [];
+    // `startup` is the first publication; `other` is a hold that changed while none of the rule's inputs did.
+    const reason = before ? changed.join("+") || "other" : "startup";
+    if (holding) {
+      this.holdSince = at;
+      console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} ${this.holderFields(now.call)}`);
+    } else {
+      // While the call goes on the current holder is the answer; once it has ended, the last one.
+      console.warn(`[voice] call hold ended reason=${reason} durationMs=${Math.round(at - this.holdSince)} ` +
+        `unread=${this.callHolds.summary().unread} ${this.holderFields(now.call)}`);
+    }
+  }
+
+  /**
+   * Who holds the microphone, from the shell's holders-only message. It is a reading like any other, kept
+   * with the rest in sample order, even when it arrives before the report that starts the call or after the
+   * report that ended one: which call it belongs to is decided by when the shell sampled it, never by when it
+   * arrived. One older than the report lapse is dropped. It touches no report and starts no call, so it cannot
+   * renew a call's freshness or lengthen a hold.
+   */
+  acceptShellHolders(update: VoiceShellHolders): void {
+    const ageMs = (this.hostNowUs() - update.reportedAtHostUs) / 1000;
+    if (ageMs < 0 || ageMs >= VOICE_SHELL_REPORT_LAPSE_MS) return;
+    this.addHolderSample(update.callApps, update.reportedAtHostUs, false);
+  }
+
+  private addHolderSample(apps: readonly string[], sampledUs: number, unconfirmed: boolean): void {
+    const samples = this.holderSamples;
+    if (samples.some(sample => sample.sampledUs === sampledUs)) return;
+    let at = samples.length;
+    while (at > 0 && samples[at - 1]!.sampledUs > sampledUs) at--;
+    samples.splice(at, 0, { apps: [...apps], sampledUs, unconfirmed });
+    if (samples.length > 32) {
+      const oldest = samples.shift()!;
+      if (oldest.apps.length && oldest.sampledUs > (this.evictedHolder?.sampledUs ?? -Infinity)) {
+        this.evictedHolder = { apps: oldest.apps, sampledUs: oldest.sampledUs };
+      }
+    }
+  }
+
+  /**
+   * Who the shell says holds the microphone now: the latest sample inside the current call, `unknown` when it
+   * names nobody, never an earlier call's. A sample from a failing scan is the shell's kept last reading, so
+   * its names are marked `last-known:`; a holders message always comes from a successful scan and never is.
+   */
+  private appsNow(): string {
+    if (!this.report?.report.callActive) return "unknown";
+    const floor = this.callFloorUs ?? -Infinity;
+    const latest = this.holderSamples.at(-1);
+    if (!latest || latest.sampledUs < floor || !latest.apps.length) return "unknown";
+    const names = latest.apps.join(",");
+    return latest.unconfirmed ? "last-known:" + names : names;
+  }
+
+  /**
+   * Who held it last during this call, for the lines that say it ended: the last identified sample from the
+   * call's start up to the boundary, which is the report that ends it (or, for a lapse, the last report it
+   * had). A holder the next call sent early, which reached the daemon first, is sampled after that boundary
+   * and so never names the call that ended before it.
+   */
+  private appsLast(boundaryUs: number = this.reportSampleUs ?? Infinity): string {
+    const floor = this.callFloorUs ?? -Infinity;
+    for (let at = this.holderSamples.length - 1; at >= 0; at--) {
+      const sample = this.holderSamples[at]!;
+      if (sample.sampledUs > boundaryUs) continue;
+      if (sample.sampledUs < floor) break;
+      if (sample.apps.length) return sample.apps.join(",");
+    }
+    const evicted = this.evictedHolder;
+    return evicted && evicted.sampledUs >= floor && evicted.sampledUs <= boundaryUs ? evicted.apps.join(",") : "unknown";
+  }
+
+  /**
+   * The holder fields of a call-start or hold line. A holders message sampled after the latest report cannot be
+   * told from one the next call sent while this call's report is still in flight (a delayed start or end), so
+   * the line writes it as `unattached:` and writes beside it, as `confirmed=`, what the latest report itself
+   * read: its names, `last-known:` followed by them when its microphone query was failing, `unknown` when it
+   * named nobody. The next report covers the message, and later lines name it plainly. Once a call has ended
+   * the line names the last identified holder inside it.
+   */
+  private holderFields(callOn: boolean): string {
+    const latest = this.holderSamples.at(-1);
+    const unattached = callOn && !!this.report?.report.callActive && !!latest &&
+      latest.sampledUs > (this.reportSampleUs ?? Infinity);
+    if (!unattached) return `apps=${callOn ? this.appsNow() : this.appsLast()}`;
+    const named = latest.sampledUs >= (this.callFloorUs ?? -Infinity) && latest.apps.length;
+    return `confirmed=${this.reportReading()} apps=${named ? "unattached:" + latest.apps.join(",") : "unknown"}`;
+  }
+
+  /** What the latest report itself read about the holder, never an earlier reading filling in for it. */
+  private reportReading(): string {
+    const reading = this.holderSamples.find(sample => sample.sampledUs === this.reportSampleUs);
+    if (!reading?.apps.length) return "unknown";
+    return (reading.unconfirmed ? "last-known:" : "") + reading.apps.join(",");
+  }
 
   private callActive(): boolean {
     return !!this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS;
@@ -1830,6 +2000,24 @@ export class VoiceStateStore {
     // This revokes its held and released revisions just as the timer would.
     const expired = this.report && at - this.report.at >= VOICE_SHELL_REPORT_LAPSE_MS;
     if (expired) this.directive();
+    // A call that lapsed with no report to say so ends here, logged with its own holder, before the
+    // new report can replace the holder or restore the call: its end lines must not name the next one.
+    // Only the call line moves: a hold line is written when the held list itself starts or ends, which a
+    // late report that keeps the call going does not do.
+    // A call that lapsed with no report to say so ends here, logged with its own holder, before the new report
+    // replaces anything. A report that ends it is the end, and holders sampled after it belong to a later call;
+    // otherwise the lapse is bounded by the last report it had.
+    if (expired && this.report?.report.callActive) {
+      this.logCallCleared(this.deps.now(), "shell-report-lapsed", !report.callActive ? report.reportedAtHostUs : undefined);
+    }
+    // This report is a reading of who holds the microphone, with a sample time of its own: the shell's, or
+    // the daemon's own reading when it carried none. A report that starts a call is where that call begins.
+    const sampleUs = report.reportedAtHostUs ?? this.hostNowUs();
+    if (report.callActive && !this.callActive()) this.callFloorUs = sampleUs;
+    // A report that omits the list (an older shell, or a field the schema discarded) read nobody: it is a reading
+    // like any other, so the current holder is `unknown` and the end lines still fall back to the last identified one.
+    this.addHolderSample(report.callApps ?? [], sampleUs, report.capabilities["call-detection"]?.available === false);
+    this.reportSampleUs = sampleUs;
     const pushToTalk = report.pushToTalk && order !== undefined;
     const lastChange = this.report?.keyChangedHostUs ?? null;
     const heldSince = this.report?.report.pushToTalk && !expired ? lastChange : null;
@@ -1920,32 +2108,38 @@ export class VoiceStateStore {
     const playbackOff = config?.speech.playback === false;
     const becomingOff = playbackOff && !this.playbackOff;
     this.playbackOff = playbackOff;
-    if (becomingOff) this.manager?.stopAll();
+    if (becomingOff) this.manager?.stopAll(undefined, "playback-off");
     else if (muted || config?.listeningMode === "push-to-talk" || (automatic && config.autoMuteDuringCalls &&
         this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
-      this.manager?.stopAll("ask");
+      // A routing question stops for three different reasons: say which one, since only the call is the detector's.
+      this.manager?.stopAll("ask", muted ? "muted" : config?.listeningMode === "push-to-talk" ? "push-to-talk" : "call-auto-mute");
     }
     // A call that holds lines (Hold spoken replies during calls) starts and ends once each. Its
     // start retires every line waiting or playing, keeping each announcement in the held list, and
     // stops Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
-    const holding = enabled && this.holdingForCall();
+    const conditions = this.holdInputs();
+    const holding = holdRuleMet(conditions);
+    // The call itself is logged whether or not Voice is on: only whether lines are held depends on the flags.
+    this.logCall(conditions.call, holding);
     if (holding !== this.holdingCall) {
       this.holdingCall = holding;
+      this.logHold(holding, conditions);
       if (holding) this.callHolds.callStarted();
       else this.callHolds.callEnded();
     }
+    this.holdConditions = conditions;
     if (holding) {
       this.manager?.holdAnnouncementsForCall((announcement, delivered) => { this.holdLine(announcement, delivered); });
-      this.manager?.stopAll();
+      this.manager?.stopAll(undefined, "call-hold");
     } else if (enabled && this.callActive()) {
       // Without the hold, a detected call still silences announcements even with call auto-mute
       // off, and a focus confirmation whatever its stage: one already handed to the listener stops
       // through the listener's stop handshake. Holding the talk key silences a confirmation too.
-      this.manager?.stopAll("announcement");
-      this.manager?.stopAll("reply");
-      this.manager?.stopAll("confirmation");
+      this.manager?.stopAll("announcement", "call");
+      this.manager?.stopAll("reply", "call");
+      this.manager?.stopAll("confirmation", "call");
     } else if (enabled && this.state().mode === "push-to-talk") {
-      this.manager?.stopAll("confirmation");
+      this.manager?.stopAll("confirmation", "push-to-talk");
       // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
       const press = this.report?.keyChangedHostUs;
       const job = this.manager?.live?.id;
@@ -2219,6 +2413,10 @@ export class VoiceStateStore {
     this.held = undefined;
     this.heldJob = undefined;
     this.holdingCall = false;
+    this.holderSamples = [];
+    this.evictedHolder = undefined;
+    this.callFloorUs = undefined;
+    this.reportSampleUs = undefined;
     this.pushToTalkSession = undefined;
     this.directCapture = undefined;
     this.servedOnsetGrants = 0;

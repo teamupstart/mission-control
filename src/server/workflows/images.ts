@@ -54,7 +54,7 @@ import { validateLlmImages } from "../llm/images.ts";
 import { WorkflowImageEvidenceError, withEvidenceItem } from "./evidence-error.ts";
 import { restorePersonaManifest } from "./persona-citations.ts";
 import { workflowLog } from "./log.ts";
-import { cleanupEntries } from "./cleanup-directory.ts";
+import { cleanupEntries, removeCleanupEntry } from "./cleanup-directory.ts";
 import { frozenEvidenceId, legacyLocalReportStagingId, LOCAL_REPORT_STAGING_PREFIX } from "./store.ts";
 import type {
   WorkflowInheritableEvidence,
@@ -1206,7 +1206,7 @@ export async function reconcileWorkflowEvidenceFiles(store: WorkflowStore): Prom
     return;
   }
   for await (const entry of cleanupEntries(TEMP_DIR)) {
-    await rm(join(TEMP_DIR, entry.name), { force: true, recursive: true });
+    await removeCleanupEntry(join(TEMP_DIR, entry.name), { recursive: true });
   }
   await store.processWorkflowImageCleanup((storageRelativePath, trashRelativePath) => {
     const retained = resolveEvidenceStoragePath(storageRelativePath);

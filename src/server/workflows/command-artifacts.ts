@@ -13,7 +13,6 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
-import { rm } from "node:fs/promises";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { constants as fsConstants } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
@@ -26,7 +25,7 @@ import {
 import { STATE_DIR } from "../config.ts";
 import { openDb } from "../db.ts";
 import { retainedCommandSql } from "./lookup-queries.ts";
-import { cleanupEntries } from "./cleanup-directory.ts";
+import { cleanupEntries, removeCleanupEntry } from "./cleanup-directory.ts";
 
 export const WORKFLOW_COMMAND_OUTPUT_DIR = join(STATE_DIR, "workflow-command-output");
 
@@ -681,7 +680,7 @@ export class WorkflowCommandArtifactService {
         checked++;
         const path = join(root, entry.name);
         if (name === "retained" ? referenced.get(entry.name) : this.activeTempPaths.has(path)) continue;
-        await rm(path, { force: true }).catch(() => {});
+        await removeCleanupEntry(path);
       }
     }
   }

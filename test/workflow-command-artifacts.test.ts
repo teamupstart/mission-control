@@ -214,10 +214,12 @@ test("the reader rejects a retained body that ends before its recorded byte coun
   );
 });
 
-test("an obstructed output root starts and reports later capture as unavailable", () => {
+test("an obstructed output root starts and reports later capture as unavailable", async t => {
   const outputRoot = join(home, "obstructed-output-root");
   writeFileSync(outputRoot, "not a directory");
+  const scan = t.mock.method(WorkflowCommandArtifactService.prototype, "reconcile");
   const obstructedService = new WorkflowCommandArtifactService(db, outputRoot);
+  await scan.mock.calls[0]!.result;
   const output = obstructedService.beginCapture({
     runId: "run-obstructed-root",
     submissionId: "submission-obstructed-root",
@@ -234,13 +236,23 @@ test("an obstructed output root starts and reports later capture as unavailable"
   );
 });
 
-test("orphan cleanup failure does not prevent startup or later capture", () => {
+test("orphan cleanup logs a path-free removal failure and continues to temporary files and later capture", async t => {
   const outputRoot = join(home, "orphan-cleanup-failure");
   const orphan = join(outputRoot, "retained", "orphan-directory");
   mkdirSync(orphan, { recursive: true });
   writeFileSync(join(orphan, "child"), "cannot be removed as a file");
 
+  const temporary = join(outputRoot, ".tmp", "remove-me");
+  mkdirSync(join(outputRoot, ".tmp"), { recursive: true });
+  writeFileSync(temporary, "temporary");
+  const warn = t.mock.method(console, "warn", () => {});
+  const scan = t.mock.method(WorkflowCommandArtifactService.prototype, "reconcile");
   const recoveredService = new WorkflowCommandArtifactService(db, outputRoot);
+  await scan.mock.calls[0]!.result;
+  assert.equal(existsSync(orphan), true);
+  assert.equal(existsSync(temporary), false);
+  assert.ok(warn.mock.calls.some(call =>
+    /^\[workflow\] event=cleanup_entry_removal_failed error=\w+$/.test(String(call.arguments[0]))));
   const output = recoveredService.beginCapture({
     runId: "run-orphan-cleanup",
     submissionId: "submission-orphan-cleanup",
@@ -347,12 +359,14 @@ test("command cleanup continues to temporary files after a retained directory re
   writeFileSync(join(retained, "first"), "orphan");
   writeFileSync(join(temporary, "second"), "orphan");
   const iterate = Dir.prototype[Symbol.asyncIterator];
-  t.mock.method(Dir.prototype, Symbol.asyncIterator, async function* (this: Dir) {
+  // Node's method mock does not restore this symbol-keyed iterator.
+  t.after(() => { Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: iterate }); });
+  Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: async function* (this: Dir) {
     for await (const entry of iterate.call(this)) {
       yield entry;
       if (this.path === retained) throw Object.assign(new Error("private path"), { code: "EIO" });
     }
-  });
+  } });
   const warn = t.mock.method(console, "warn", () => {});
   // The constructor already starts one scan. Observe its actual promise.
   const scan = t.mock.method(WorkflowCommandArtifactService.prototype, "reconcile");

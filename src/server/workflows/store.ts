@@ -363,6 +363,12 @@ const retentionEligibility = `r.status IN ('completed', 'cancelled') AND r.compl
     AND NOT EXISTS (${repositoryCleanupForRun})`;
 const retentionEligibleRuns = `FROM workflow_runs r WHERE ${retentionEligibility}`;
 
+// Only terminal runs reach retention. Older archives left session actions
+// waiting even though the fleet observer excludes terminal runs. A waiting
+// repository reader has no action snapshot and must still hold its claim.
+const unsettledRetentionAttempt = `a.state IN ('queued','running','retry_wait','waiting')
+  AND (a.state != 'waiting' OR a.session_action_snapshot_json IS NULL)`;
+
 // A Local Inspector attempt whose provider returned a response. The repository workload's
 // `persona_returned` event is recorded before the reply is judged, so a malformed verdict, a
 // verdict without a verified repository query, an audit failure or an interruption after the
@@ -14201,7 +14207,7 @@ export class WorkflowStore {
     this.db.prepare(`UPDATE workflow_repository_snapshot_claims AS c SET state='released', released_at=?
       WHERE c.submission_id=? AND c.state!='released'
         AND NOT EXISTS (SELECT 1 FROM workflow_node_attempts a WHERE a.submission_id=c.submission_id
-          AND a.state IN ('queued','running','retry_wait','waiting')
+          AND ${unsettledRetentionAttempt}
           AND (? IS NULL OR a.node_id IN (SELECT value FROM json_each(?))))`)
       .run(now, submissionId, readers, readers);
     return true;
@@ -14221,7 +14227,7 @@ export class WorkflowStore {
         WHERE EXISTS (SELECT 1 FROM workflow_repository_snapshot_claims c
           WHERE c.submission_id=packet.value AND c.state!='released')
         OR EXISTS (SELECT 1 FROM workflow_node_attempts a
-          WHERE a.submission_id=packet.value AND a.state IN ('queued','running','retry_wait','waiting'))
+          WHERE a.submission_id=packet.value AND ${unsettledRetentionAttempt})
         LIMIT 1`).get(ids);
       if (held) return "skip";
       // Older external submissions rely on attempts as activation proof.
@@ -15010,7 +15016,8 @@ export class WorkflowStore {
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = 'binding_archived',
                   updated_at = ?, finished_at = COALESCE(finished_at, ?)
             WHERE submission_id IN (SELECT id FROM workflow_submissions WHERE run_id = ?)
-              AND state IN ('queued', 'retry_wait', 'running')`,
+              AND (state IN ('queued', 'retry_wait', 'running')
+                OR (state = 'waiting' AND session_action_snapshot_json IS NOT NULL))`,
         ).run(now, now, active.id);
         this.db.prepare(
           `UPDATE workflow_submissions SET status = 'cancelled', updated_at = ?,

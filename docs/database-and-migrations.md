@@ -75,6 +75,9 @@ readers or releasing its snapshot claim. A malformed later page leaves that clai
 active and the snapshot available. A failed compaction prevents history deletion.
 Before deleting a page the daemon checks each submission for unreleased snapshot
 claims and queued, running, retrying or waiting attempts, even without a workload.
+Archiving cancels waiting session actions. An older terminal run may still have
+one recorded as waiting. Its action snapshot distinguishes it from a waiting
+repository reader, and the observer cannot resume it.
 The submission ID is the claim primary key, so a transaction can release at most
 four claims. A partial index locates live delivery turns.
 Compaction revisits receipts for previously pruned payloads after interruption.
@@ -86,7 +89,9 @@ Deletion starts at the oldest remaining submission and removes the run last. Rel
 a reservation reclaims its staging row in the same transaction if no reference remains.
 
 Command cleanup streams directory entries, checks each key by
-index and yields after at most 64 entries. The retained image reference
+index and yields after at most 64 entries. A failed directory read or temporary
+file removal logs the error code without the storage path. The next sweep
+retries the leftover entries. The retained image reference
 check and rename into trash stay together on the daemon so captures cannot race the move.
 
 `workflow_decision_recording_order` (schema 104) gives human input answers and direct run

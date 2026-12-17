@@ -718,6 +718,31 @@ test("retention preserves unconfirmed external workloads and local owners until 
   assert.deepEqual(sweep(), [run]);
 });
 
+test("archive cancels waiting session actions and retention drains waits left by older archives", () => {
+  seedReusableCatalog();
+  insertRun("archive", "running", null, "session_action");
+  insertSubmission("packet", "archive");
+  store.insertAttempt({ id: "publish", submissionId: "packet", nodeId: "publish", attempt: 1,
+    state: "waiting", persona: null, inputFingerprint: "publication", now: 1,
+    sessionAction: { sourceSessionActionId: "pr", sourceRevision: 1, name: "Pull Request",
+      description: "Publish", promptMarkdown: "Publish the review", requiredSkillId: null,
+      completion: { kind: "pull_request" } } });
+  assert.equal(store.archiveBindingAndCancel("binding", 2)?.cancelledRunId, "archive");
+  assert.equal(store.getAttempt("publish")?.state, "cancelled");
+  assert.equal(store.getAttempt("publish")?.finishedAt, 2);
+  // Replay a pre-fix archive with no version to identify the reader nodes.
+  db.exec(`UPDATE workflow_node_attempts SET state='waiting', error=NULL, finished_at=NULL WHERE id='publish';
+    UPDATE workflow_runs SET workflow_version_id='missing' WHERE id='archive';
+    INSERT INTO workflow_repository_artifacts(digest,locator,metadata_json,state,created_at)
+    VALUES('archived','location','{}','ready',1);
+    INSERT INTO workflow_repository_snapshot_claims(submission_id,digest,state,created_at)
+    VALUES('packet','archived','active',1)`);
+  assert.deepEqual(store.listWaitingActionAttempts(), []);
+  const expiry = { mode: "age-only", rawEvidenceBefore: 3, completedRunsBefore: 3, maxCompletedRuns: 0, now: 4 } as const;
+  assert.deepEqual(store.runRetention(expiry).deletedRunIds, ["archive"]);
+  assert.equal(db.prepare("SELECT state FROM workflow_repository_artifacts WHERE digest='archived'").get()?.state, "cleanup_pending");
+});
+
 test("deletion rechecks snapshot claims and unsettled attempts after discovery without a workload", () => {
   insertRun("held", "completed", 1);
   insertSubmission("packet", "held");

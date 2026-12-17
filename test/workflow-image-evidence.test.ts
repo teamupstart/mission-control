@@ -180,6 +180,37 @@ function context(images: WorkflowContextSnapshot["evidence"]["images"] = []): Wo
   };
 }
 
+test("a failed image temporary removal logs only the code, drains trash and retries later", async t => {
+  const db = openDb();
+  const store = new WorkflowStore(db);
+  const temporary = resolveEvidenceStoragePath(".tmp/failed-entry");
+  const retained = resolveEvidenceStoragePath("retained/queued-entry");
+  await reconcileWorkflowEvidenceFiles(store);
+  writeFileSync(temporary, PNG);
+  writeFileSync(retained, PNG);
+  db.exec(`INSERT INTO workflow_image_cleanup VALUES ('retry-trash','retained/queued-entry',NULL,'pending',1,1)`);
+  const fs = createRequire(import.meta.url)("node:fs/promises") as typeof import("node:fs/promises");
+  const remove = fs.rm;
+  const warn = t.mock.method(console, "warn", () => {});
+  const mock = t.mock.method(fs, "rm", async (...args: Parameters<typeof remove>) => {
+    if (args[0] === temporary) throw Object.assign(new Error(temporary), { code: "EACCES" });
+    await remove(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    await reconcileWorkflowEvidenceFiles(store);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]), ["[workflow] event=cleanup_entry_removal_failed error=EACCES"]);
+  assert.ok(existsSync(temporary));
+  assert.equal(existsSync(retained), false);
+  assert.equal(db.prepare("SELECT 1 FROM workflow_image_cleanup WHERE id='retry-trash'").get(), undefined);
+  await reconcileWorkflowEvidenceFiles(store);
+  assert.equal(existsSync(temporary), false);
+});
+
 test("orphan counting crosses filesystem batches, honors the limit and preserves the files", async t => {
   const db = openDb();
   const store = new WorkflowStore(db);
@@ -201,12 +232,14 @@ test("orphan counting crosses filesystem batches, honors the limit and preserves
   assert.equal(await workflowEvidenceOrphanCount(store, 117), 117);
   const iterate = Dir.prototype[Symbol.asyncIterator];
   let visited = 0;
-  t.mock.method(Dir.prototype, Symbol.asyncIterator, async function* (this: Dir) {
+  // Node's method mock does not restore this symbol-keyed iterator.
+  t.after(() => { Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: iterate }); });
+  Object.defineProperty(Dir.prototype, Symbol.asyncIterator, { value: async function* (this: Dir) {
     for await (const entry of iterate.call(this)) {
       if (this.path === directory) visited++;
       yield entry;
     }
-  });
+  } });
   assert.equal(await workflowEvidenceOrphanCount(store, 1), 1);
   assert.equal(visited, 100, "stop reading the directory as soon as the first batch reaches the limit");
   assert.ok(existsSync(join(directory, "image-224.png")));

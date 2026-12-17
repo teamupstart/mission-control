@@ -157,8 +157,8 @@ If a protocol 4.0 helper is still running during an upgrade, restart it with the
 to use live delay changes.
 
 Settings > Voice > On screen > Confirmation card previews the corner toast, floating pill and tray popover.
-The floating pill is the default. On macOS it appears under the menu bar on the display with
-the pointer, including while the dashboard is minimized. A floating card appears without taking
+The bottom-right corner toast is the default. On macOS, the floating pill appears under the menu bar on the
+display with the pointer, including while the dashboard is minimized. A floating card appears without taking
 keyboard focus. From another app, use **⌘Tab** to switch to Mission Control. Press **⌘⌥V** or
 choose **View > Focus Voice Confirmation** to focus Cancel on a pending message. Use Tab or
 Shift-Tab to reach Send now. The tray popover hangs beneath the

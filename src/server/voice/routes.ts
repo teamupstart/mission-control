@@ -36,7 +36,7 @@ import { createMiddleware } from "hono/factory";
 import {
   VOICE_CONVERSATION_FLAG, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
   heardCaptureMode,
-  VOICE_FLAG, VOICE_FORM_FILL_FLAG,
+  VOICE_FLAG, VOICE_FORM_FILL_FLAG, VOICE_SURFACE_PLACEMENT_FLAG,
   VOICE_BACKENDS,
   VOICE_CAPTURE_LOCK_HEADER, VOICE_CAPTURE_PID_HEADER,
   VOICE_CAPTURE_END_HEADER,
@@ -62,6 +62,7 @@ import {
   VOICE_RECORDING_ID_HEADER,
   VOICE_SPEECH_START_HEADER,
   VoiceUiConfigPatchSchema,
+  VoiceSurfacePlacementsPatchSchema,
   TranscriptSampleSchema,
   VoiceConfigPatchSchema,
   VoiceFormActivitySchema,
@@ -83,7 +84,7 @@ import { settingsControls } from "@shared/settings-controls.ts";
 import { parseBody } from "../http-body.ts";
 import { VoicePracticeUtteranceSchema } from "@shared/voice-practice.ts";
 import { randomUUID } from "node:crypto";
-import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi, voiceIndicatorVersion } from "../ui-config.ts";
+import { publicVoiceUi, setVoiceConfirmation, setVoiceIndicator, setVoicePlacements, storedVoiceUi, voiceIndicatorVersion } from "../ui-config.ts";
 import { getVoiceConfig, providerIntentReceipt, providerIntentWindow, providerRevision, reserveProviderWrite, setVoiceConfig } from "./config.ts";
 import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
 import { voiceStateStore as defaultVoiceStateStore, type VoiceStateStore } from "./state.ts";
@@ -305,24 +306,57 @@ export function registerVoiceRoutes(
     c.set("placementVersion", voiceIndicatorVersion(storedVoiceUi()));
     await next();
   });
+  const commitRevisionedPlacement = (
+    c: Context<{ Variables: { placementVersion: VoiceRevision } }>,
+    options: {
+      expectedVersion?: VoiceRevision;
+      writeId?: string;
+      conflictMessage: string;
+      apply: () => ReturnType<typeof storedVoiceUi>;
+    },
+  ) => {
+    const current = storedVoiceUi();
+    const version = voiceIndicatorVersion(current);
+    const expected = options.expectedVersion ?? c.get("placementVersion");
+    if (expected.source !== version.source || expected.revision !== version.revision) {
+      const writeId = lastPlacementWrite?.revision === version.revision ? lastPlacementWrite.id : undefined;
+      return c.json({ error: options.conflictMessage, ...publicVoiceUi(current), voiceIndicatorVersion: version, writeId }, 409);
+    }
+    const voice = options.apply();
+    const saved = voiceIndicatorVersion(voice);
+    lastPlacementWrite = options.writeId ? { id: options.writeId, revision: saved.revision } : undefined;
+    return c.json({ ok: true, ...publicVoiceUi(voice), voiceIndicatorVersion: saved });
+  };
   app.put("/api/voice/confirmation", gate, observePlacement, limitBody, async (c) => {
     const parsed = await parseBody(c, VoiceUiConfigPatchSchema.pick({ confirmation: true }).extend({
       expectedVersion: VoiceRevisionSchema.optional(),
       writeId: z.uuid().optional(),
     }));
     if (!parsed.ok) return parsed.res;
-    if (!featureEnabled(VOICE_FLAG)) return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
-    const current = storedVoiceUi();
-    const version = voiceIndicatorVersion(current);
-    const expected = parsed.data.expectedVersion ?? c.get("placementVersion");
-    if (expected.source !== version.source || expected.revision !== version.revision) {
-      const writeId = lastPlacementWrite?.revision === version.revision ? lastPlacementWrite.id : undefined;
-      return c.json({ error: "The voice selection changed before this placement was saved.", ...current, voiceIndicatorVersion: version, writeId }, 409);
-    }
-    const voice = setVoiceConfirmation(parsed.data.confirmation);
-    const saved = voiceIndicatorVersion(voice);
-    lastPlacementWrite = parsed.data.writeId ? { id: parsed.data.writeId, revision: saved.revision } : undefined;
-    return c.json({ ok: true, ...voice, voiceIndicatorVersion: saved });
+    const disabled = disabledFeatureResponse(c, VOICE_FLAG);
+    if (disabled) return disabled;
+    return commitRevisionedPlacement(c, {
+      expectedVersion: parsed.data.expectedVersion,
+      writeId: parsed.data.writeId,
+      conflictMessage: "The voice selection changed before this placement was saved.",
+      apply: () => setVoiceConfirmation(parsed.data.confirmation, parsed.data.writeId),
+    });
+  });
+  app.put("/api/voice/placements", gate, requireFeature(VOICE_SURFACE_PLACEMENT_FLAG), observePlacement, limitBody, async (c) => {
+    const parsed = await parseBody(c, z.object({
+      placements: VoiceSurfacePlacementsPatchSchema,
+      expectedVersion: VoiceRevisionSchema.optional(),
+      writeId: z.uuid().optional(),
+    }).strict());
+    if (!parsed.ok) return parsed.res;
+    const postDisabled = disabledFeatureResponse(c, VOICE_FLAG) ?? disabledFeatureResponse(c, VOICE_SURFACE_PLACEMENT_FLAG);
+    if (postDisabled) return postDisabled;
+    return commitRevisionedPlacement(c, {
+      expectedVersion: parsed.data.expectedVersion,
+      writeId: parsed.data.writeId,
+      conflictMessage: "The voice selection changed before these placements were saved.",
+      apply: () => setVoicePlacements(parsed.data.placements, parsed.data.writeId),
+    });
   });
   app.put("/api/voice/indicators", gate, limitBody, async (c) => {
     const parsed = await parseBody(c, VoiceIndicatorSelectionSchema, { strict: true });
@@ -330,7 +364,7 @@ export function registerVoiceRoutes(
     const voice = setVoiceIndicator(parsed.data.id, parsed.data.enabled);
     return voice === null
       ? c.json({ error: "The indicator selection is full." }, 409)
-      : c.json({ ...voice, voiceIndicatorVersion: voiceIndicatorVersion(voice) });
+      : c.json({ ...publicVoiceUi(voice), voiceIndicatorVersion: voiceIndicatorVersion(voice) });
   });
   app.put("/api/voice/config", gate, limitBody, async (c) => {
     const parsed = await parseBody(c, VoiceConfigPatchSchema, { strict: true });

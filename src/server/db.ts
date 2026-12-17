@@ -524,8 +524,13 @@ let checkpointer: WalCheckpointer | undefined;
 // 158: `gemini_recovery_note_evidence`, an additive table persisting Gemini workflow
 //      recovery-note transcript boundaries and native turn identities across daemon restarts.
 // 159: keep the exact system resident SDK shutdown target across task rebinds and daemon restarts.
-// 160: index workflow lookups and remember the keep limit when paged deletion starts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 160;
+// 160: one-time rollout of Voice > On-screen defaults (`transcriptStyle: "capsule"`,
+//      `transcriptWords: 50`, `ui.voice.confirmation: "toast"`, and `status-line` + `edge`
+//      indicators enabled) onto existing stored `voice` and `ui` records. Later changes stick.
+// 161: monotonic post-review repair attribution witnesses on `inspector_comments`
+//      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
+// 162: index workflow lookups and remember the keep limit when paged deletion starts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 162;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -794,6 +799,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);
+  migrateVoiceOnScreenDefaults(d);
   migrateLessonsBeforeApprovalKeys(d);
   migrateActiveTaskDecisionOwnership(d);
   if (databaseSchemaVersion(d) < 63) {
@@ -3176,8 +3182,11 @@ function createSchemaObjects(d: DatabaseSync): void {
       replies             INTEGER NOT NULL DEFAULT 0,
       answered_comment_id INTEGER,           -- newest foreign comment we've answered
       created_at          INTEGER NOT NULL,
-      resolution_pending INTEGER NOT NULL DEFAULT 0,
-      updated_at          INTEGER NOT NULL
+      resolution_pending  INTEGER NOT NULL DEFAULT 0,
+      updated_at          INTEGER NOT NULL,
+      first_resolved_at   INTEGER,
+      open_verified_until INTEGER,
+      witness_comment_url TEXT
     );
     -- No index on (pr_key) alone: it is the leftmost prefix of the unique index below,
     -- so it can serve no query that one cannot, and it costs a write per row.
@@ -4539,6 +4548,132 @@ function migrateCodeRabbitFollowUp(d: DatabaseSync): void {
 }
 
 /**
+ * Schema 160 migration for stored `voice` and `ui.voice` rows.
+ *
+ * Validation stays frozen to the historical fields this migration modifies so future schema
+ * changes to unrelated settings cannot skip schema 160.
+ */
+export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
+  // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
+  if (databaseSchemaVersion(d) >= 160) return;
+  const targetTranscriptStyle = "capsule";
+  const targetTranscriptWords = 50;
+  const targetConfirmation = "toast";
+  const targetIndicators = ["status-line", "edge"] as const;
+  const pre160IndicatorsMax = 32;
+  const isValidHistoricalTranscriptStyle = (value: unknown): boolean =>
+    value === undefined || value === "card" || value === "capsule";
+  const isValidHistoricalTranscriptWords = (value: unknown): boolean =>
+    value === undefined || (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100);
+  const isValidHistoricalConfirmation = (value: unknown): boolean =>
+    value === undefined || value === "pill" || value === "toast" || value === "popover";
+  const isValidHistoricalIndicators = (value: unknown): value is string[] | undefined =>
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length <= pre160IndicatorsMax &&
+      value.every((item) => typeof item === "string" && item.length >= 1 && item.length <= 64));
+
+  const voiceEntry = APP_CONFIG_ENTRIES.voice;
+  const voiceRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(voiceEntry.key) as
+    | { value: string }
+    | undefined;
+  let nextVoiceJson: string | null = null;
+  if (voiceRow) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(voiceRow.value);
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      if (
+        isValidHistoricalTranscriptStyle(record.transcriptStyle) &&
+        isValidHistoricalTranscriptWords(record.transcriptWords)
+      ) {
+        const styleNeedsUpdate =
+          record.transcriptStyle !== undefined && record.transcriptStyle !== targetTranscriptStyle;
+        const wordsNeedsUpdate =
+          record.transcriptWords !== undefined && record.transcriptWords !== targetTranscriptWords;
+        if (styleNeedsUpdate || wordsNeedsUpdate) {
+          const next: Record<string, unknown> = { ...record };
+          if (styleNeedsUpdate) next.transcriptStyle = targetTranscriptStyle;
+          if (wordsNeedsUpdate) next.transcriptWords = targetTranscriptWords;
+          try {
+            nextVoiceJson = JSON.stringify(next);
+          } catch {
+            // Leave excessively nested blobs untouched rather than aborting startup.
+          }
+        }
+      }
+    }
+  }
+
+  const uiEntry = APP_CONFIG_ENTRIES.ui;
+  const uiRow = d.prepare("SELECT value FROM app_config WHERE key = ?").get(uiEntry.key) as
+    | { value: string }
+    | undefined;
+  let nextUiJson: string | null = null;
+  if (uiRow) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(uiRow.value);
+    } catch {
+      parsed = undefined;
+    }
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const rawVoice = record.voice;
+      if (typeof rawVoice === "object" && rawVoice !== null && !Array.isArray(rawVoice)) {
+        const voiceRecord = rawVoice as Record<string, unknown>;
+        if (
+          isValidHistoricalConfirmation(voiceRecord.confirmation) &&
+          isValidHistoricalIndicators(voiceRecord.indicators)
+        ) {
+          const confirmationNeedsUpdate =
+            voiceRecord.confirmation !== undefined && voiceRecord.confirmation !== targetConfirmation;
+          const storedIndicators = voiceRecord.indicators;
+          let updatedIndicators: string[] | null = null;
+          if (storedIndicators) {
+            const missingIndicators = targetIndicators.filter((id) => !storedIndicators.includes(id));
+            if (missingIndicators.length > 0) {
+              updatedIndicators = [...storedIndicators, ...missingIndicators];
+            }
+          }
+          if (confirmationNeedsUpdate || updatedIndicators) {
+            const nextVoice: Record<string, unknown> = { ...voiceRecord };
+            if (confirmationNeedsUpdate) nextVoice.confirmation = targetConfirmation;
+            if (updatedIndicators) nextVoice.indicators = updatedIndicators;
+            try {
+              nextUiJson = JSON.stringify({ ...record, voice: nextVoice });
+            } catch {
+              // Leave excessively nested blobs untouched rather than aborting startup.
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (nextVoiceJson === null && nextUiJson === null) return;
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    if (nextVoiceJson !== null) {
+      d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextVoiceJson, voiceEntry.key);
+    }
+    if (nextUiJson !== null) {
+      d.prepare("UPDATE app_config SET value = ? WHERE key = ?").run(nextUiJson, uiEntry.key);
+    }
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
+}
+
+/**
  * Replace one top-level member's literal value in a JSON object's text, without recursion.
  *
  * A single pass tracks nesting depth and string escapes, so it is safe at any depth. The last
@@ -5536,7 +5671,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "local_inspector_comparison_json", "TEXT");
   addColumn(d, "workflow_submissions", "coderabbit_json", "TEXT");
   addColumn(d, "workflow_node_attempts", "review_rejections_json", "TEXT");
-  // Schema 160. All indexed columns now exist, including those just added to
+  // Schema 162. All indexed columns now exist, including those just added to
   // older databases. Build the indexes together so we only sync the WAL once.
   d.exec("BEGIN IMMEDIATE;");
   try {
@@ -6527,6 +6662,14 @@ function migrate(d: DatabaseSync): void {
   // No index: nothing selects on either column.
   addColumn(d, "inspector_comments", "post_refusals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "inspector_comments", "last_post_error", "TEXT");
+  // Monotonic witnesses for post-review repair attribution, bound to `witness_comment_url`
+  // so a recurring fingerprint posted on a new GitHub comment never inherits witnesses from
+  // an earlier posting. `first_resolved_at` is written once per posting and never cleared or
+  // moved forward on reopen or later reconciliation; `open_verified_until` freezes once
+  // `first_resolved_at` is recorded for that posting.
+  addColumn(d, "inspector_comments", "first_resolved_at", "INTEGER");
+  addColumn(d, "inspector_comments", "open_verified_until", "INTEGER");
+  addColumn(d, "inspector_comments", "witness_comment_url", "TEXT");
   // The adopting session's agent id (its note key), written once at adoption like
   // `session_id`. The session id re-mints on every restart and the agent id does not, so
   // Foreman also matches adopted pull requests on this. NULL when the agent id was not yet
@@ -21995,6 +22138,9 @@ interface InspectorCommentRow {
   legacy_posted: string | null;
   post_refusals: number;
   last_post_error: string | null;
+  first_resolved_at: number | null;
+  open_verified_until: number | null;
+  witness_comment_url: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -22019,6 +22165,9 @@ function rowToInspectorComment(r: InspectorCommentRow): InspectorComment {
     legacyPosted: isInspectorLegacyPosted(r.legacy_posted) ? r.legacy_posted : null,
     postRefusals: r.post_refusals,
     lastPostError: r.last_post_error,
+    firstResolvedAt: r.first_resolved_at,
+    openVerifiedUntil: r.open_verified_until,
+    witnessCommentUrl: r.witness_comment_url,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -22043,13 +22192,18 @@ function rowToInspectorComment(r: InspectorCommentRow): InspectorComment {
  * writer that forgot to carry the refusal record cannot reset a draft's count toward the cap.
  */
 export function upsertInspectorComment(c: InspectorComment): void {
+  const firstResolvedAt = c.firstResolvedAt ?? null;
+  const openVerifiedUntil = c.openVerifiedUntil ?? null;
+  const witnessCommentUrl = c.witnessCommentUrl
+    ?? (firstResolvedAt !== null || openVerifiedUntil !== null ? (c.githubUrl ?? null) : null);
   openDb()
     .prepare(
       `INSERT INTO inspector_comments
          (id, pr_key, fingerprint, path, line, title, body, severity,
           round, status, replies, answered_comment_id, resolution_pending, posted_at, github_url,
-          created_at, updated_at, post_refusals, last_post_error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?18, 0), ?19)
+          created_at, updated_at, post_refusals, last_post_error, first_resolved_at, open_verified_until,
+          witness_comment_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?18, 0), ?19, ?20, ?21, ?22)
        ON CONFLICT(pr_key, fingerprint) DO UPDATE SET
          path = excluded.path,
          line = excluded.line,
@@ -22065,6 +22219,36 @@ export function upsertInspectorComment(c: InspectorComment): void {
          github_url = COALESCE(excluded.github_url, inspector_comments.github_url),
          post_refusals = COALESCE(?18, inspector_comments.post_refusals),
          last_post_error = CASE WHEN ?18 IS NULL THEN inspector_comments.last_post_error ELSE ?19 END,
+         first_resolved_at = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.first_resolved_at
+           ELSE COALESCE(inspector_comments.first_resolved_at, excluded.first_resolved_at)
+         END,
+         open_verified_until = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.open_verified_until
+           WHEN inspector_comments.first_resolved_at IS NOT NULL THEN inspector_comments.open_verified_until
+           WHEN excluded.open_verified_until IS NULL THEN inspector_comments.open_verified_until
+           WHEN inspector_comments.open_verified_until IS NULL THEN excluded.open_verified_until
+           ELSE MAX(inspector_comments.open_verified_until, excluded.open_verified_until)
+         END,
+         witness_comment_url = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.witness_comment_url
+           ELSE COALESCE(inspector_comments.witness_comment_url, excluded.witness_comment_url, excluded.github_url)
+         END,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -22087,7 +22271,86 @@ export function upsertInspectorComment(c: InspectorComment): void {
       c.updatedAt,
       c.postRefusals ?? null,
       c.postRefusals === undefined ? null : (c.lastPostError ?? null),
+      firstResolvedAt,
+      openVerifiedUntil,
+      witnessCommentUrl,
     );
+}
+
+function loadInspectorComment(prKey: string, fingerprint: string): InspectorComment | null {
+  const row = openDb()
+    .prepare("SELECT * FROM inspector_comments WHERE pr_key = ? AND fingerprint = ?")
+    .get(prKey, fingerprint) as unknown as InspectorCommentRow | undefined;
+  return row ? rowToInspectorComment(row) : null;
+}
+
+/**
+ * Persist observed GitHub thread witness fields through the single `upsertInspectorComment`
+ * writer inside a transaction while preserving SQLite's current `status`, `resolutionPending`,
+ * and `updatedAt`, so a delayed poll observation cannot reopen a concurrently resolved row.
+ */
+export function recordInspectorCommentWitness(input: {
+  prKey: string;
+  fingerprint: string;
+  githubUrl?: string | null;
+  firstResolvedAt?: number | null;
+  openVerifiedUntil?: number | null;
+  witnessCommentUrl?: string | null;
+}): InspectorComment | null {
+  return inTransaction(() => {
+    const stored = loadInspectorComment(input.prKey, input.fingerprint);
+    if (!stored) return null;
+    const githubUrl = input.githubUrl ?? null;
+    if (githubUrl && stored.githubUrl && stored.githubUrl !== githubUrl) return stored;
+    const nextGithubUrl = stored.githubUrl ?? githubUrl;
+    const nextFirstResolvedAt = stored.firstResolvedAt ?? input.firstResolvedAt ?? null;
+    let nextOpenVerifiedUntil = stored.openVerifiedUntil ?? null;
+    if (stored.firstResolvedAt == null && input.openVerifiedUntil != null) {
+      nextOpenVerifiedUntil = nextOpenVerifiedUntil == null
+        ? input.openVerifiedUntil
+        : Math.max(nextOpenVerifiedUntil, input.openVerifiedUntil);
+    }
+    const nextWitnessUrl = stored.witnessCommentUrl
+      ?? input.witnessCommentUrl
+      ?? (nextFirstResolvedAt !== null || nextOpenVerifiedUntil !== null ? nextGithubUrl : null);
+    const next: InspectorComment = {
+      ...stored,
+      githubUrl: nextGithubUrl,
+      firstResolvedAt: nextFirstResolvedAt,
+      openVerifiedUntil: nextOpenVerifiedUntil,
+      witnessCommentUrl: nextWitnessUrl,
+    };
+    upsertInspectorComment(next);
+    return loadInspectorComment(input.prKey, input.fingerprint) ?? next;
+  });
+}
+
+/**
+ * Persist a discovered GitHub comment URL through the single `upsertInspectorComment` writer
+ * inside a transaction while preserving SQLite's current `status` and `updatedAt`. Preserves
+ * `resolutionPending` and witnesses when filling an initially unknown URL; clears them only
+ * when the stored posting actually moved to a different GitHub comment URL.
+ */
+export function recordInspectorCommentUrl(
+  prKey: string,
+  fingerprint: string,
+  url: string,
+): InspectorComment | null {
+  return inTransaction(() => {
+    const stored = loadInspectorComment(prKey, fingerprint);
+    if (!stored) return null;
+    const postingChanged = (stored.witnessCommentUrl != null && url !== stored.witnessCommentUrl)
+      || (stored.githubUrl != null && url !== stored.githubUrl);
+    const next: InspectorComment = {
+      ...stored,
+      githubUrl: url,
+      ...(postingChanged
+        ? { resolutionPending: false, firstResolvedAt: null, openVerifiedUntil: null, witnessCommentUrl: null }
+        : {}),
+    };
+    upsertInspectorComment(next);
+    return loadInspectorComment(prKey, fingerprint) ?? next;
+  });
 }
 
 /**

@@ -1,3 +1,4 @@
+import { redactUnverifiedForSession, redactUnverifiedResponse } from "./session-redaction.ts";
 import type { Context, Hono } from "hono";
 import type { z } from "zod";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
@@ -108,7 +109,7 @@ export function registerWorkflowMcpRoutes(
         || page.items.some(item => !ownsBinding(registry, caller, manager.store.getBinding(item.bindingId))))) {
       return denied(c);
     }
-    return c.json(page);
+    return c.json(redactUnverifiedForSession(page));
   });
 
   app.post("/mcp/workflows/read", async (c) => {
@@ -131,7 +132,7 @@ export function registerWorkflowMcpRoutes(
     const mayAct = ownsBinding(registry, caller,
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""))
       || registry.sessionControlEnabled(caller);
-    return withRecoveryChoices(response, mayAct);
+    return withRecoveryChoices(await redactUnverifiedResponse(response), mayAct);
   });
 
   app.post("/mcp/workflows/read-command-output", async (c) => {
@@ -149,7 +150,7 @@ export function registerWorkflowMcpRoutes(
       manager.store.getBinding(manager.store.getRun(parsed.data.runId)?.bindingId ?? ""),
     );
     if (!allowed()) return denied(c);
-    const query = new URLSearchParams();
+    const query = new URLSearchParams({ audience: "session" });
     if (parsed.data.cursor) query.set("cursor", parsed.data.cursor);
     if (parsed.data.limit) query.set("limit", String(parsed.data.limit));
     const response = await app.request(

@@ -26,13 +26,13 @@ import { captureWorktreeTree } from "../git/worktree-tree.ts";
 import { getInspectorPrForTarget } from "../db.ts";
 import { fetchPr, parsePrUrl } from "../inspector/github.ts";
 import { adoptVerifiedPr } from "../inspector/worker.ts";
-import { renderTaskPublicationInstruction, taskPublicationTarget } from "../stacking/lineage.ts";
+import { renderTaskPublicationInstruction, taskPublicationTarget, type PullRequestPublicationBase } from "../stacking/lineage.ts";
 import { scoutRepoSlots } from "../scouts/repos.ts";
 import { relative, sep } from "node:path";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { readWorkflowRepositoryHead, workflowCheckoutPath, type WorkflowRepositoryHead } from "./context.ts";
 import { readUnchangedRepository, unchangedRepositoryMatchesEvidence, type UnchangedRepositoryProof } from "./unchanged-repository.ts";
-import { capturedHead, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
+import { capturedHead, FULL_SHA, resolveCapturedCommit, resolveCommitTree } from "./commit-id.ts";
 import {
   publicationBaseMatches, publicationBranchMatches, publicationSourceMatches, publicationTreeMatches,
   readPullRequestPublication, type PullRequestReadbackResult,
@@ -146,12 +146,29 @@ function containsCheckout(checkout: string, path: string): boolean {
   return subpath !== ".." && !subpath.startsWith(".." + sep);
 }
 
+export type PostReviewRepairAdoptionVerifier = (input: {
+  run: WorkflowRun;
+  binding: WorkflowBinding;
+  submission: WorkflowSubmission;
+  deliveryId: string;
+  prUrl: string;
+  prKey: string;
+  headSha: string;
+  branch: string;
+  repository: string;
+  base: PullRequestPublicationBase;
+  baseRefName: string;
+  baseSha: string | null;
+  reviewedTreeOid: string;
+}) => Promise<{ baseSha: string | null } | null>;
+
 /** One conversation can own several sibling runs, each with its own repository draft. */
 export class WorkflowPullRequestWriting {
   constructor(private readonly store: WorkflowStore, private readonly registry: Registry,
     private readonly captureCandidateCheckout: (checkout: string) => Promise<PullRequestCandidateCheckout> = captureWorktreeTree,
     private readonly readRepositoryHead = readWorkflowRepositoryHead,
-    private readonly readUnchanged = readUnchangedRepository) {}
+    private readonly readUnchanged = readUnchangedRepository,
+    private readonly verifyPostReviewRepair?: PostReviewRepairAdoptionVerifier) {}
 
   private scope(authority: ReturnType<typeof planAuthority>) {
     return {
@@ -448,7 +465,7 @@ export class WorkflowPullRequestWriting {
 
   /** An externally opened PR can join the adoption ledger only after the handoff proves its target. */
   private async verifyExistingPullRequest(session: Session, handoff: PublicationHandoff,
-    policy: PublicationAdoptionPolicy): Promise<PublicationHandoff> {
+    policy: PublicationAdoptionPolicy): Promise<PublicationHandoff & { adoptedPullRequestKey: string; verifiedRepairBaseSha: string | null }> {
     const refuse = () => new PullRequestDraftError("The existing pull request could not be verified on this handoff's reviewed branch, head, and intended base.");
     const { run, binding, submission, scope } = handoff;
     const repoSlot = scope.repoSlot;
@@ -486,9 +503,37 @@ export class WorkflowPullRequestWriting {
     if (!match.ok || !pr || pr.state !== "OPEN"
       || !publicationBranchMatches({ branch, repository }, pr)
       || !publicationBaseMatches(intendedBase, pr.baseRefName, pr.defaultBranch)) throw refuse();
-    const matchesReviewedContent = pr.headSha === checkoutHead.headOid
+    const reviewedTreeOid = workflowPublicationTree(context.data.evidence);
+    const checkoutAtPrHead = pr.headSha === checkoutHead.headOid;
+    let matchesReviewedContent = checkoutAtPrHead
       ? await checkoutMatchesReviewedHead(scope.checkout, context.data.evidence, checkoutHead.headOid)
-      : publicationTreeMatches(pr, workflowPublicationTree(context.data.evidence));
+      : publicationTreeMatches(pr, reviewedTreeOid);
+    let verifiedRepairBaseSha: string | null = typeof pr.baseSha === "string" && FULL_SHA.test(pr.baseSha) ? pr.baseSha : null;
+    const canVerifyPostReviewRepair = !matchesReviewedContent
+      && reviewedTreeOid
+      && this.verifyPostReviewRepair
+      && (checkoutAtPrHead || await checkoutMatchesReviewedHead(scope.checkout, context.data.evidence, checkoutHead.headOid));
+    if (canVerifyPostReviewRepair) {
+      const verified = await this.verifyPostReviewRepair({
+        run,
+        binding,
+        submission,
+        deliveryId: handoff.deliveryId,
+        prUrl: `https://github.com/${repository}/pull/${target.number}`,
+        prKey: target.key,
+        headSha: pr.headSha,
+        branch,
+        repository,
+        base: intendedBase,
+        baseRefName: pr.baseRefName ?? "",
+        baseSha: verifiedRepairBaseSha,
+        reviewedTreeOid,
+      }).catch(() => null);
+      if (verified && (!verifiedRepairBaseSha || (verified.baseSha && verified.baseSha === verifiedRepairBaseSha))) {
+        matchesReviewedContent = true;
+        verifiedRepairBaseSha = verifiedRepairBaseSha ?? verified.baseSha;
+      }
+    }
     if (!matchesReviewedContent) throw refuse();
 
     const [latestHead, latestOrigin] = await Promise.all([
@@ -515,20 +560,31 @@ export class WorkflowPullRequestWriting {
       sessionId: session.id, noteKey: binding.noteKey,
       cwd: binding.sessionCwd ?? scope.checkout, repoRoot: binding.sessionRepoRoot ?? scope.repoRoot,
     }, pr, observationStartedAt, lineage)) throw refuse();
-    return current;
+    if (verifiedRepairBaseSha) {
+      this.store.appendEvent(run.id, "pull_request_adoption_verified", {
+        deliveryId: handoff.deliveryId,
+        prKey: target.key,
+        baseSha: verifiedRepairBaseSha,
+      });
+    }
+    return { ...current, adoptedPullRequestKey: target.key, verifiedRepairBaseSha };
   }
 
   /** Resolve a sole branch candidate, then verify the delivered publication contract. */
   async adoptBranchPullRequest(session: Session, binding: WorkflowBinding, deliveryId: string,
-    stillWaiting: () => boolean): Promise<boolean> {
+    stillWaiting: () => boolean): Promise<{ adopted: true; pullRequestKey: string; verifiedBaseSha: string | null } | null> {
     try {
       const slot = this.repositorySlotForBinding(session, binding);
       const handoff = slot && this.currentPublicationHandoff(session, slot);
-      if (!handoff || handoff.binding.id !== binding.id || handoff.deliveryId !== deliveryId) return false;
-      await this.verifyExistingPullRequest(session, handoff, { kind: "branch_lookup", stillWaiting });
-      return true;
+      if (!handoff || handoff.binding.id !== binding.id || handoff.deliveryId !== deliveryId) return null;
+      const verified = await this.verifyExistingPullRequest(session, handoff, { kind: "branch_lookup", stillWaiting });
+      return {
+        adopted: true,
+        pullRequestKey: verified.adoptedPullRequestKey,
+        verifiedBaseSha: verified.verifiedRepairBaseSha,
+      };
     } catch (error) {
-      if (error instanceof PullRequestDraftError) return false;
+      if (error instanceof PullRequestDraftError) return null;
       throw error;
     }
   }

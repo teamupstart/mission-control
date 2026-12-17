@@ -24,7 +24,7 @@ test("workflow lookup indexes upgrade populated databases twice and seek by path
     DROP INDEX idx_workflow_active_binding_page;
     DROP INDEX idx_workflow_open_binding;
     ALTER TABLE workflow_runs DROP COLUMN retention_delete_keep;
-    PRAGMA user_version = 159;
+    PRAGMA user_version = 161;
     INSERT INTO workflow_submission_images (id, submission_id, staging_id, ordinal, display_name, caption,
       repository_scope, mime_type, bytes, sha256, storage_relative_path, availability, created_at)
     VALUES ('image', 'sub', 'stage', 1, 'image', 'caption', 'repo-01', 'image/png', 1, 'sha', 'retained/shared', 'retained', 1);

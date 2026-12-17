@@ -442,6 +442,59 @@ test("MCP retained Command output uses the same owning-session authorization and
   }, /No such retained Command output/i);
 });
 
+test("a session reading its run over MCP sees no unverified CodeRabbit findings, while the operator's route keeps them", async (t) => {
+  const f = await fixture(t);
+  const own = f.seed(f.caller.id);
+  const comparison = { interpreterVersion: 1, yaml: { source: ".coderabbit.yaml", digest: "a".repeat(64), enabled: true, state: "enabled", diagnostic: "" },
+    baseRef: "main", baseTip: "b".repeat(40), mergeBase: "c".repeat(40), head: "a".repeat(40), empty: false, severity: "major", ruleRevision: 1, timeoutMs: 2_700_000, maxRuns: 10, error: null };
+  f.store.insertAttempt({ id: "cr-unverified", submissionId: own.submission.id, nodeId: "cr", attempt: 1, state: "running",
+    persona: null, inputFingerprint: "fingerprint", now: Date.now() });
+  f.store.finishAttempt("cr-unverified", { state: "completed", output: { slot: "coderabbit", status: "passed", command: ["coderabbit"], exitCode: 1,
+    output: "", truncatedBytes: 0, artifacts: [], timeoutMs: 2_700_000, note: "Complete CodeRabbit review: 0 findings at or above major",
+    warning: "CodeRabbit could not verify any of its 2 findings",
+    review: { comparison, status: "complete", counts: { critical: 0, major: 0, minor: 0, trivial: 0, info: 0, none: 0 }, diagnostic: "Complete CodeRabbit review", titles: [],
+      unverified: 2, unverifiedTitles: ["unverified, may be wrong: Synthetic note 1 (b.ts:1)", "unverified, may be wrong: Synthetic note 2 (b.ts:2)"] } } }, Date.now());
+
+  // The operator's dashboard route keeps everything the card shows.
+  // (The dashboard's own browser says it is a same-origin request and sends no token or agent credential.)
+  const dashboardHeaders = { host: "localhost", "sec-fetch-site": "same-origin" };
+  const operator = await (await f.app.request("/api/workflow-runs/" + own.run.id, { headers: dashboardHeaders })).text();
+  assert.match(operator, /Synthetic note 1/);
+  assert.match(operator, /could not verify any of its 2 findings/);
+  assert.match(await (await f.app.request("/api/workflow-runs/" + own.run.id, { headers: { host: "localhost", origin: "http://localhost" } })).text(), /Synthetic note 1/,
+    "a request naming the daemon's own origin is the dashboard too");
+  // The documented limit, pinned so it is a stated behavior and not an accident: this is a context check, not
+  // authentication. A client that claims the browser's context is served what the dashboard is served, which
+  // is why the request in the next loop that ALSO carries the machine token is not (the token marks an agent).
+  // Anything that cannot show it is the dashboard gets the session's view of every run route without
+  // asking for it: an agent with the machine token or a signed credential, or a bare local client that
+  // sends neither (an agent need only omit its token to look like one).
+  const sentinel = /"unverified":|unverifiedTitles|unverified, may be wrong|could not verify any of its|Synthetic note/;
+  const agentHeaders: Array<Record<string, string>> = [
+    { host: "localhost", "x-harness-token": ensureToken() },
+    { host: "localhost", "x-harness-token": ensureToken(), "sec-fetch-site": "same-origin" },
+    { host: "localhost", "x-mission-scout-credential": String(f.credential()) },
+    { host: "localhost", "x-mission-operation-actor": "agent" },
+    { host: "localhost" },
+    { host: "localhost", origin: "http://evil.example" },
+  ];
+  for (const headers of agentHeaders) {
+    for (const path of ["/api/workflow-runs/" + own.run.id, "/api/workflow-runs?limit=50", "/api/workflow-runs/" + own.run.id + "/events", "/api/workflow-runs/" + own.run.id + "/export"]) {
+      const response = await f.app.request(path, { headers });
+      assert.ok(response.status < 500, path);
+      assert.doesNotMatch(await response.text(), sentinel, path + " with " + Object.keys(headers).join(","));
+    }
+  }
+  // The session's run tools do not.
+  const session = JSON.stringify(await f.call("get_workflow_run", { runId: own.run.id }));
+  assert.match(session, /cr-unverified/, "the attempt itself is still readable");
+  assert.match(session, /Complete CodeRabbit review/);
+  // The built-in workflow's own wording may use the word elsewhere, so name what this review recorded.
+  assert.doesNotMatch(session, /"unverified":|unverifiedTitles|unverified, may be wrong|could not verify any of its|Synthetic note/);
+  const listed = JSON.stringify(await f.call("list_workflow_runs", {}));
+  assert.doesNotMatch(listed, /"unverified":|unverifiedTitles|Synthetic note/);
+});
+
 test("MCP configures the Command for its own run's repository and frees the slot to run again", async (t) => {
   const f = await fixture(t);
   const own = f.seed(f.caller.id);

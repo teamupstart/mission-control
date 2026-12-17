@@ -338,6 +338,8 @@ export class SdkSupervisor {
       || [...this.unfinishedTurns.values()].some(count => count > 0);
   }
   private acceptingTurns = new Map<string, TurnAcceptance>();
+  /** The retiring prefix of unfinishedTurns until the driver reports a cleared binding. */
+  private pendingClears = new Map<string, { retiringTurns: number; accepted: boolean }>();
   /**
    * Accepted launch-window prompts held until the driver reports their native Goal key, each
    * with its follow-up's expected-echo ticket (none for the launch prompt itself).
@@ -1120,8 +1122,11 @@ export class SdkSupervisor {
           const outstanding = this.unfinishedTurns.get(id) ?? 0;
           // A steer uses the active turn's completion. If the driver already began a
           // continuation after capacity failure, the outstanding reservation now owns it.
+          const clear = this.pendingClears.get(id);
           const remaining = unfinished === 0 || acceptance.capacityFailure?.continuing
             ? outstanding : Math.max(0, outstanding - 1);
+          // A steer into otherwise untracked work is not an independent replacement turn.
+          if (clear && unfinished === 0 && remaining > 0) clear.retiringTurns = 1;
           this.unfinishedTurns.set(id, remaining);
           if (remaining === 0 && !this.restoreCapacityRetry(id, handle, acceptance)) {
             this.recordTurnInProgress(id, false);
@@ -1347,17 +1352,23 @@ export class SdkSupervisor {
       // clear. The failed turn is NOT reported finished yet: a completion cannot be taken
       // back, and a refused clear leaves that conversation live with its work unfinished.
       const held = this.holdCapacityRetry(id);
-      const session = held ? this.registry.getSession(id) : undefined;
-      const oldConversation = session ? noteKeyFor(session) : undefined;
+      // Arm before calling the driver: it can report the replacement before returning.
+      const priorClear = this.pendingClears.get(id);
+      const clear = priorClear ?? { retiringTurns: this.unfinishedTurns.get(id) ?? 0, accepted: false };
+      this.pendingClears.set(id, clear);
       try {
         await handle.clearContext();
       } catch (err) {
+        if (!priorClear && this.pendingClears.get(id) === clear) this.pendingClears.delete(id);
         if (held) this.rearmCapacityRetry(id, handle, held);
         throw err;
       }
-      // Recorded against the conversation the turn belonged to: the cleared binding may
-      // already have moved the card to its replacement.
-      if (held && this.cancelCapacityRetry(id, held)) this.settleCapacityRetry(id, oldConversation);
+      // While the driver has only acknowledged the clear, a retry could have appeared
+      // during the await. Do not retire a retry from the replacement after binding.
+      if (this.pendingClears.get(id) === clear) {
+        clear.accepted = true;
+        if (this.cancelCapacityRetry(id)) this.settleCapacityRetry(id);
+      }
       return true;
     });
   }
@@ -2535,6 +2546,7 @@ export class SdkSupervisor {
         if (pid !== observedPid || (evt.kind === "bound" && pid)) captureProcess(pid);
         let deferIdle = false;
         const acceptance = this.acceptingTurns.get(id);
+        const clear = this.pendingClears.get(id);
         if (evt.kind === "bound") {
           const beforeBinding = this.registry.getSession(id);
           const oldConversation = beforeBinding ? noteKeyFor(beforeBinding) : id;
@@ -2550,16 +2562,18 @@ export class SdkSupervisor {
               // refusal must not restore recovery for the conversation just replaced.
               acceptance.recoverySettled = true;
             }
-            // The clear settles the older conversation, not a new send awaiting its
-            // acceptance. Keep that send's own provisional slot until its disposition.
-            const provisional = acceptance ? 1 : 0;
-            this.unfinishedTurns.set(id, provisional);
-            this.recordTurnInProgress(id, provisional > 0);
-            // A held retry can already have been removed by this binding before the
-            // clear call returns. Complete its old logical cycle here, without spending
-            // the new send's provisional slot or completing the replacement context.
+            this.pendingClears.delete(id);
+            // Claude can accept /clear and the next prompt before reporting the new
+            // identity. Drop only retiring work, even if the new send has acknowledged.
+            const remaining = clear
+              ? (this.unfinishedTurns.get(id) ?? 0) - clear.retiringTurns
+              : acceptance ? 1 : 0;
+            this.unfinishedTurns.set(id, remaining);
+            this.recordTurnInProgress(id, remaining > 0);
+            // Complete the old logical cycle, without spending a replacement reservation
+            // or completing the replacement context.
             if (!this.shuttingDown) this.registry.applyDriverEvent(id, { kind: "turn_done", usage: null }, {
-              workCycleKey: oldConversation, deferIdle: provisional > 0,
+              workCycleKey: oldConversation, deferIdle: remaining > 0,
             });
           }
         }
@@ -2571,19 +2585,26 @@ export class SdkSupervisor {
           if (acceptance?.capacityFailure) acceptance.capacityFailure.continuing = true;
           if ((this.unfinishedTurns.get(id) ?? 0) === 0 && (!acceptance || acceptance.capacityFailure)) {
             this.unfinishedTurns.set(id, 1);
+            if (clear) clear.retiringTurns = 1;
           }
           this.recordTurnInProgress(id, true);
         }
         let retryPending: string | null = null;
         let holdWorkCycle = false;
         if (evt.kind === "turn_done" && !this.shuttingDown) {
-          const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 0) - 1);
+          const outstanding = this.unfinishedTurns.get(id) ?? 0;
+          // Spend the oldest reservation. A clear that never rotates must not prevent
+          // subsequent results from settling turns once the retiring prefix is gone.
+          const retiring = clear !== undefined && (clear.retiringTurns > 0 || outstanding === 0);
+          if (clear?.retiringTurns) clear.retiringTurns--;
+          const remaining = Math.max(0, outstanding - 1);
           this.unfinishedTurns.set(id, remaining);
+          const capacityFailure = evt.failure?.kind === "capacity" && !(retiring && clear?.accepted) ? evt.failure : null;
           // An accepted turn still waiting will run anyway and is the retry; only a session
-          // with nothing left to run needs one scheduled.
-          if (evt.failure?.kind === "capacity" && remaining === 0) {
-            retryPending = this.scheduleCapacityRetry(id, handle, evt.failure.message);
-          } else if (evt.failure?.kind === "capacity") {
+          // with nothing left to run needs one scheduled. Do not retry retiring work.
+          if (capacityFailure && remaining === 0) {
+            retryPending = this.scheduleCapacityRetry(id, handle, capacityFailure.message);
+          } else if (capacityFailure) {
             // The queued turn is the retry, and the work is still unfinished until it ends.
             holdWorkCycle = true;
           } else {
@@ -2596,8 +2617,8 @@ export class SdkSupervisor {
             acceptance.observedWorking = false;
             acceptance.deferredIdle = remaining > 0;
             acceptance.recoverySettled = remaining === 0 && retryPending === null;
-            acceptance.capacityFailure = evt.failure?.kind === "capacity" && remaining <= 1 && (holdWorkCycle || retryPending !== null)
-              ? { reason: evt.failure.message, continuing: false, retryScheduled: retryPending !== null } : undefined;
+            acceptance.capacityFailure = capacityFailure && remaining <= 1 && (holdWorkCycle || retryPending !== null)
+              ? { reason: capacityFailure.message, continuing: false, retryScheduled: retryPending !== null } : undefined;
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);
           deferIdle = remaining > 0;
@@ -2661,6 +2682,7 @@ export class SdkSupervisor {
       this.capacityAttempts.delete(id);
       this.unfinishedTurns.delete(id);
       this.acceptingTurns.delete(id);
+      this.pendingClears.delete(id);
       this.pendingLaunchGoalPrompts.delete(id);
       this.launchGoalNoteKeys.delete(id);
       this.pendingContextFixed.delete(id);
@@ -2740,7 +2762,10 @@ export class SdkSupervisor {
     if (this.handles.get(id) !== handle) return;
     // A working event observed during a refused send belongs to a turn already in
     // flight. The pump cannot add a slot while the provisional reservation is present.
-    const remaining = Math.max(acceptance.observedWorking ? 1 : 0, (this.unfinishedTurns.get(id) ?? 1) - 1);
+    const outstanding = this.unfinishedTurns.get(id) ?? 1;
+    const remaining = Math.max(acceptance.observedWorking ? 1 : 0, outstanding - 1);
+    const clear = this.pendingClears.get(id);
+    if (clear && acceptance.observedWorking && outstanding <= 1) clear.retiringTurns = 1;
     this.unfinishedTurns.set(id, remaining);
     // The driver may finish the older work while the replacement still awaits acceptance.
     // Its refusal must not revive recovery that the event pump already settled.
@@ -2887,16 +2912,13 @@ export class SdkSupervisor {
     return this.scheduleCapacityRetry(id, handle, held.reason);
   }
 
-  /**
-   * Report the turn a cancelled retry was holding open as finished after all, against
-   * `workCycleKey` when the conversation it belonged to may no longer be the card's.
-   */
-  private settleCapacityRetry(id: string, workCycleKey?: string): void {
+  /** Report the turn a cancelled retry was holding open as finished after all. */
+  private settleCapacityRetry(id: string): void {
     this.capacityAttempts.delete(id);
     const remaining = this.unfinishedTurns.get(id) ?? 0;
     this.recordTurnInProgress(id, remaining > 0);
     if (!this.shuttingDown && remaining === 0) {
-      this.registry.applyDriverEvent(id, { kind: "turn_done", usage: null }, { workCycleKey });
+      this.registry.applyDriverEvent(id, { kind: "turn_done", usage: null });
     }
   }
 

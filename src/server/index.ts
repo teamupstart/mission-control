@@ -60,7 +60,7 @@ import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { confirmPreviousDaemonRuntimeClosures, runtimeDeparted } from "./managed-episodes.ts";
+import { confirmPreviousDaemonRuntimeClosures, retireEndedSystemResidentEpisodes, runtimeDeparted } from "./managed-episodes.ts";
 import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
@@ -798,6 +798,7 @@ const residentRecovery = new ResidentRecovery({
   afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
   complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
+  replaceSystemResident: (profileId, runId) => copilot.restartSystemResident(profileId, "restart", { runId, sessionDeparted: true }),
 });
 const residentLoop = new ResidentLoop({
   registry,
@@ -986,6 +987,7 @@ restorePipelineProjection(registry);
 // missing closure before SDK restore can launch the obsolete driver.
 reconcileReplacedCopilotSessions(registry);
 await reconcileCrashedCopilotSessions(registry, sdkSessions);
+retireEndedSystemResidentEpisodes();
 // Capture the bounded, inert view of every readable live SDK row BEFORE HTTP can answer.
 // Driver restoration itself starts only after the listener wins the port below. The split
 // removes serial provider handshakes from first paint without weakening the load-bearing

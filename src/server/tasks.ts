@@ -6852,6 +6852,25 @@ export class TaskManager {
   }
 
   /**
+   * Complete a system resident's task and close its SDK session (and managed episode, if any).
+   * A system resident has no worktrees and never surfaces in Session history for manual
+   * completion, so ending its run must close its session and end its managed episode in the
+   * same transaction instead of leaving an orphan session or a Recoverable history card.
+   */
+  completeSystemResident(id: string, outcome: string): Promise<Task | null> {
+    const task = this.registry.getTask(id);
+    if (!task || task.kind !== "resident" || !task.systemResident) return Promise.resolve(null);
+    return this.runCompletion(id, {
+      outcome,
+      closeSessionId: task.sessionId,
+      satisfyDependents: false,
+      requireStopped: false,
+      confirmIncompleteScout: false,
+      inferredFrom: null,
+    });
+  }
+
+  /**
    * Record a final outcome synchronously. Managed worktrees owe durable session closure,
    * archive capture and background reset/return; the initial workflow handoff does not enter
    * this boundary. Assigned sessions without owned trees retain their existing close policy.

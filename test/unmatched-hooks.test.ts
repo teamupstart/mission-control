@@ -1,0 +1,103 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// A hook that reaches the daemon and matches no session used to vanish: `applyHook` took its
+// no-target branch and nothing said so. It is now recorded once per agent session id.
+
+const home = tempDir("mission-unmatched-hooks-");
+process.env.MISSION_HOME = home;
+
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { Registry } = await import("../src/server/registry.ts");
+
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
+
+openDb();
+
+function mkDiscovered(id: string, cwd: string, paneId: string): DiscoveredSession {
+  return {
+    syntheticId: id,
+    agent: "claude",
+    name: id,
+    nameSource: "process",
+    cwd,
+    gitBranch: "feature",
+    pid: 1,
+    tty: "ttys1",
+    terminals: [mkMuxHandle({ session: "s", windowName: "w", windowIndex: 0, paneId })],
+    startedAt: 0,
+  } as DiscoveredSession;
+}
+
+function hook(sessionId: string, cwd: string, event = "Stop") {
+  return { agent: "claude" as const, event, sessionId, cwd, transcriptPath: null, env: {} };
+}
+
+/** Collect `console.warn` lines for the duration of `fn`. */
+function warnings(t: { mock: { method: (o: object, m: string, f: (...a: unknown[]) => void) => unknown } }, fn: () => void): string[] {
+  const lines: string[] = [];
+  t.mock.method(console, "warn", (...a: unknown[]) => void lines.push(a.map(String).join(" ")));
+  fn();
+  return lines;
+}
+
+test("an ambiguous cwd is recorded once per agent session and warned once", (t) => {
+  const registry = new Registry();
+  registry.applyDiscovery([mkDiscovered("a", "/shared", "%1"), mkDiscovered("b", "/shared", "%2")]);
+  const lines = warnings(t, () => {
+    for (let i = 0; i < 4; i++) registry.applyHook(hook("agent-amb", "/shared"));
+  });
+  const summary = registry.unmatchedHookSummary();
+  assert.equal(summary.byReason.ambiguous_cwd, 1);
+  assert.equal(summary.records.length, 1);
+  assert.equal(summary.records[0]?.events, 4);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /ambiguous_cwd/);
+});
+
+test("a hook that matches nothing is recorded once and warned once", (t) => {
+  const registry = new Registry();
+  registry.applyDiscovery([mkDiscovered("a", "/elsewhere", "%1")]);
+  const lines = warnings(t, () => {
+    for (let i = 0; i < 3; i++) registry.applyHook(hook("agent-none", "/nowhere"));
+  });
+  const summary = registry.unmatchedHookSummary();
+  assert.equal(summary.byReason.no_match, 1);
+  assert.equal(summary.records[0]?.events, 3);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /no_match/);
+});
+
+test("a session hidden by discovery admission is counted but never warned", (t) => {
+  const registry = new Registry();
+  registry.applyDiscovery([], [], new Set(["/hidden"]));
+  const lines = warnings(t, () => {
+    for (let i = 0; i < 3; i++) registry.applyHook(hook("agent-hidden", "/hidden"));
+  });
+  const summary = registry.unmatchedHookSummary();
+  assert.equal(summary.byReason.hidden_by_admission, 1);
+  assert.equal(summary.records[0]?.events, 3);
+  assert.deepEqual(lines, []);
+});
+
+test("a bound hook records nothing, and the record stays bounded", () => {
+  const registry = new Registry();
+  registry.applyDiscovery([mkDiscovered("solo", "/solo", "%1")]);
+  registry.applyHook(hook("agent-solo", "/solo"));
+  assert.equal(registry.unmatchedHookSummary().records.length, 0);
+  const quiet = console.warn;
+  console.warn = () => {};
+  try {
+    for (let i = 0; i < 400; i++) registry.applyHook(hook(`agent-flood-${i}`, "/nowhere"));
+  } finally {
+    console.warn = quiet;
+  }
+  assert.equal(registry.unmatchedHookSummary().records.length, 256);
+});

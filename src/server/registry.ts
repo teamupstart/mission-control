@@ -681,6 +681,25 @@ interface LivePrObservation {
   checkDetails?: import("@shared/pr-check-details.ts").PrCheckDetails | null;
 }
 
+/** Why a hook found no session; see `Registry.noteUnmatchedHook`. */
+export type UnmatchedHookReason = "hidden_by_admission" | "ambiguous_cwd" | "no_match";
+/** Out-parameter `findSessionByEnv` fills when its cwd fallback is what found no session. */
+export interface HookMiss {
+  reason?: Exclude<UnmatchedHookReason, "no_match">;
+}
+export interface UnmatchedHookRecord {
+  agent: string;
+  agentSessionId: string;
+  reason: UnmatchedHookReason;
+  cwd: string | null;
+  /** The first event seen from this agent session, which fixed the reason. */
+  event: string;
+  firstAt: number;
+  lastAt: number;
+  events: number;
+}
+/** Most agent session ids `unmatchedHooks` remembers before the oldest leaves. */
+const MAX_UNMATCHED_HOOKS = 256;
 /** How many finished tasks to rehydrate on start, so "recent outcomes" survives a restart. */
 const RECENT_TERMINAL_TASKS = 50;
 const DEFAULT_WORK_BRANCHES = new Set(["main", "master"]);
@@ -1485,6 +1504,14 @@ export class Registry extends EventEmitter {
    * The sweep hands its own set to `applyDiscovery`, which commits it.
    */
   private hiddenCwds: ReadonlySet<string> = new Set<string>();
+  /**
+   * Hooks that reached `applyHook` and matched no session, one entry per agent session id
+   * (`agent:sessionId`), not per event. Insertion-ordered and capped at
+   * `MAX_UNMATCHED_HOOKS`: the oldest entry leaves first, so a long-lived daemon that sees
+   * many hidden sessions holds a bounded amount. An evicted id that hooks again is recorded
+   * (and warned about) afresh, which is the price of the bound.
+   */
+  private unmatchedHooks = new Map<string, UnmatchedHookRecord>();
   /**
    * Launch presentation markers, keyed by the SAME note key. In memory like notes, goals
    * and invites because `launchTurnFor` is consulted once per transcript frame - every SSE
@@ -4947,7 +4974,9 @@ export class Registry extends EventEmitter {
         repoRoot: transfer.facts.repoRoot })) {
       updateSessionTransfer(transfer, { facts: { ...transfer.facts, resumeHookAt: ts } });
     }
-    const target = this.findSessionForHook(evt, key);
+    const miss: HookMiss = {};
+    const target = this.findSessionForHook(evt, key, { miss });
+    if (!target) this.noteUnmatchedHook(evt, ts, miss.reason ?? "no_match");
     if (target && taskSessionClosureForSession(target.id)?.retiredAt != null) return;
     // A hook process starts and POSTs on its own schedule, so one stamped before its
     // conversation's last completion can land after it - an SDK driver's `turn_done` most
@@ -5197,6 +5226,56 @@ export class Registry extends EventEmitter {
       else completeWorkCycle(evt.sessionId, ts, now);
     }
     this.pruneOverlays(now);
+  }
+
+  /**
+   * Record that a hook found no session, once per agent session id. Why it found none is
+   * told apart only where the lookup can say (`findSessionByEnv` reports it through `HookMiss`, so
+   * the candidate rule lives in one place): the cwd belongs to a session discovery hid
+   * (expected while `terminals.externalSessions` is off, so counted but never warned), the
+   * cwd fallback met several candidates and refused to guess, or nothing matched. The last
+   * two are the silent-binding-breakage shapes, so they log one warning to `daemon.log`.
+   * The reason is fixed by an id's first miss; repeated hooks only bump its count.
+   */
+  private noteUnmatchedHook(evt: HookIngest, ts: number, reason: UnmatchedHookReason): void {
+    if (!evt.sessionId) return;
+    const key = `${evt.agent}:${evt.sessionId}`;
+    const seen = this.unmatchedHooks.get(key);
+    if (seen) {
+      seen.events += 1;
+      seen.lastAt = ts;
+      return;
+    }
+    this.unmatchedHooks.set(key, {
+      agent: evt.agent,
+      agentSessionId: evt.sessionId,
+      reason,
+      cwd: evt.cwd ?? null,
+      event: evt.event,
+      firstAt: ts,
+      lastAt: ts,
+      events: 1,
+    });
+    while (this.unmatchedHooks.size > MAX_UNMATCHED_HOOKS) {
+      // Non-empty here (size > cap), so there is always an oldest key.
+      this.unmatchedHooks.delete(this.unmatchedHooks.keys().next().value!);
+    }
+    if (reason !== "hidden_by_admission") {
+      console.warn(
+        `[registry] hook ${evt.event} from ${evt.agent} session ${evt.sessionId} matched no session (${reason}` +
+          `${evt.cwd ? `, cwd ${evt.cwd}` : ""}); further hooks from it are counted, not logged`,
+      );
+    }
+  }
+
+  /** Hooks that matched no session: totals by reason (distinct agent sessions) and the capped records. */
+  unmatchedHookSummary(): {
+    byReason: Record<UnmatchedHookReason, number>;
+    records: readonly UnmatchedHookRecord[];
+  } {
+    const byReason: Record<UnmatchedHookReason, number> = { hidden_by_admission: 0, ambiguous_cwd: 0, no_match: 0 };
+    for (const r of this.unmatchedHooks.values()) byReason[r.reason] += 1;
+    return { byReason, records: [...this.unmatchedHooks.values()].map((r) => ({ ...r })) };
   }
 
   /**
@@ -5661,7 +5740,7 @@ export class Registry extends EventEmitter {
   private findSessionForHook(
     evt: HookIngest,
     key: string | null,
-    options: { includeRetiredMissionTargets?: boolean } = {},
+    options: { includeRetiredMissionTargets?: boolean; miss?: HookMiss } = {},
   ): Session | undefined {
     const s = this.findSessionByEnv(evt.env, evt.sessionId, evt.cwd, key, { ...options, agent: evt.agent });
     return s?.agent === evt.agent ? s : undefined;
@@ -5679,7 +5758,7 @@ export class Registry extends EventEmitter {
     agentSessionId?: string | null,
     cwd?: string | null,
     key: string | null = overlayKeyFromEnv(env),
-    options: { includeRetiredMissionTargets?: boolean; agent?: AgentType } = {},
+    options: { includeRetiredMissionTargets?: boolean; agent?: AgentType; miss?: HookMiss } = {},
   ): Session | undefined {
     if (agentSessionId && (transferForNote(agentSessionId) || transferForSource(agentSessionId))) return undefined;
     let candidates = new Map([...this.sessions].filter(([id]) => !transferRetiredSource(id)));
@@ -5730,7 +5809,10 @@ export class Registry extends EventEmitter {
       // A session discovery hid (outside sessions off) counts toward that uniqueness too.
       // It has no card but still runs hooks, and it would otherwise be bound to the one
       // visible card that shares its directory. With the setting on, nothing is hidden.
-      if (this.hiddenCwds.has(cwd)) return undefined;
+      if (this.hiddenCwds.has(cwd)) {
+        if (options.miss) options.miss.reason = "hidden_by_admission";
+        return undefined;
+      }
       // Uniqueness is judged over every card in the directory, exactly as before: a PID-less
       // card (an SDK session) beside a terminal parent is still two cards, and the caller
       // cannot be told apart from either. Only then is the one match vetoed when its root pid
@@ -5739,6 +5821,7 @@ export class Registry extends EventEmitter {
       const matches = [...candidates.values()].filter((s) => s.cwd === cwd && !transferHold(s));
       const only = matches.length === 1 ? matches[0]! : undefined;
       if (only && !(origin && only.pid > 0 && only.pid !== origin.pid)) return only;
+      if (matches.length > 1 && options.miss) options.miss.reason = "ambiguous_cwd";
     }
     return undefined;
   }

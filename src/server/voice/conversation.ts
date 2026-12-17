@@ -5,6 +5,9 @@ import { ConversationWork, type WorkCue } from "./conversation-work.ts";
 import { canMessage } from "@shared/pane.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, speechSafeTopic } from "@shared/voice-announcements.ts";
 import type { ConversationMutation, VoiceConversation, VoiceState } from "@shared/voice.ts";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import type { Registry } from "../registry.ts";
 import type { ReplyFiling } from "../voice-replies.ts";
 import { resolveSpeaker, type Speaker } from "./announcements.ts";
@@ -318,7 +321,9 @@ export class VoiceConversationCoordinator {
   }
 
   guidance(sessionId: string, requestId: string): string | null {
-    return this.target && this.hasGrant(sessionId, requestId) ? this.target.guidance : null;
+    if (!this.target || !this.hasGrant(sessionId, requestId)) return null;
+    const covers = featureEnabled(VOICE_INBOX_REPLIES_FLAG) && featureEnabled(FOCUSED_INBOX_FLAG_ID);
+    return covers ? conversationGuidance(this.ports.operatorName(), { covers: true }) : this.target.guidance;
   }
 
   /** Ask the authenticated caller once, while the final is still amendable. No autonomous tool-capable turn. */
@@ -334,7 +339,15 @@ export class VoiceConversationCoordinator {
     return true;
   }
 
-  final(sessionId: string, id: string, identity: string, verifiedText: string | null, filing: ReplyFiling | null, stagedAt = Date.now()) {
+  final(
+    sessionId: string,
+    id: string,
+    identity: string,
+    verifiedText: string | null,
+    filing: ReplyFiling | null,
+    stagedAt = Date.now(),
+    verifiedLine?: string | null,
+  ) {
     const target = this.target;
     if (!target || identity !== target.identity) return filing?.file();
     const eligibility = this.replyEligibility(sessionId, id);
@@ -346,7 +359,7 @@ export class VoiceConversationCoordinator {
       this.forget(id);
       return filing?.file();
     }
-    const line = verifiedText && conversationBlock(verifiedText);
+    const line = verifiedLine !== undefined ? verifiedLine : (verifiedText && conversationBlock(verifiedText));
     const key = announcementKey.final(target.sourceKey, id);
     if (line) filing?.wait();
     else filing?.file();

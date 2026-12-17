@@ -4,8 +4,10 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { withAgentTraceContext } from "./agent-trace-context.ts";
 import { withWorkUnit } from "./agent-work-unit.ts";
+import { FactoryDiagnostic, factoryResponseDiagnostic, factoryTurnFailure } from "./factory-droid/diagnostics.ts";
 import type { FactoryInbox } from "./factory-droid/inbox.ts";
 import type { SdkLaunchOptions } from "./harness/types.ts";
+import { processLifetime } from "./platform/process-lifetime.ts";
 import { spawnSdkChild } from "./sdk/spawn-child.ts";
 import { resolveBinPath } from "./util/exec.ts";
 
@@ -15,6 +17,7 @@ interface FactoryConnectionOptions extends Pick<SdkLaunchOptions, "childOwner" |
   /** Private Droid home. Reuse it when resuming a session. */
   home: string;
   cwd: string;
+  signal?: AbortSignal;
 }
 
 type Request = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -44,6 +47,7 @@ export interface FactorySession {
 interface FactoryTextTurnOptions {
   inbox?: FactoryInbox;
   onAccepted?: () => void;
+  onFailure?: (diagnosis: string) => void;
   onUsage?: (usage: z.infer<typeof tokenUsageSchema>) => void;
   onText?: (delta: { messageId: string; blockIndex: number; text: string }) => void;
   signal?: AbortSignal;
@@ -55,7 +59,7 @@ interface FactoryTransport {
   pid: number | null;
   request: Request;
   signal: AbortSignal;
-  invalidate(): void;
+  invalidate(cause?: unknown): void;
   subscribe(listener: (params: unknown) => void, inbox?: FactoryInbox): () => void;
 }
 
@@ -76,7 +80,12 @@ const managedBinding = z.object({
   queuedMessages: z.array(z.unknown()).max(0).optional(),
 });
 
-const MAX_FRAME_CHARS = 1024 * 1024;
+// The documented client dialect, not a claim about the CLI's advertised version.
+const WIRE = { jsonrpc: "2.0", factoryApiVersion: "1.0.0", factoryProtocolVersion: "1.406.0" } as const;
+const MAX_FRAME_BYTES = 1024 * 1024;
+// We need binding metadata, not native history. Leave headroom for that metadata
+// and reject the whole response if an older CLI ignores the history budget.
+const BINDING_HISTORY = { loadAllMessages: false, messageLimit: 1, maxBytes: MAX_FRAME_BYTES / 2 };
 const REQUEST_TIMEOUT_MS = 10_000;
 const TURN_TIMEOUT_MS = 5 * 60_000;
 const CLOSE_GRACE_MS = 1_000;
@@ -123,7 +132,7 @@ const textDeltaSchema = z.object({
 });
 const turnAcknowledgmentSchema = z.object({});
 
-class FactorySelectionError extends Error {}
+export class FactorySelectionError extends Error {}
 
 /** One Droid process, with serial JSON-RPC calls and an optional session observer. */
 async function withFactoryTransport<T>(
@@ -136,13 +145,17 @@ async function withFactoryTransport<T>(
   const execPath = await resolveBinPath(options.executable ?? "droid");
   if (!execPath) throw new Error("Droid CLI is unavailable. Install droid or supply its executable path.");
 
+  options.signal?.throwIfAborted();
   const child = spawnSdkChild(execPath, ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc"], {
+    ...processLifetime.treeRootOptions,
     cwd: options.cwd,
     env: withWorkUnit(withAgentTraceContext({
       HOME: options.home,
       TMPDIR: options.home,
       PATH: process.env.PATH,
       LANG: process.env.LANG,
+      FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
+      FACTORY_REQUIRE_FOLDER_TRUST: "1",
       FACTORY_API_KEY: apiKey,
     }, options.traceContext), options.workUnitId),
   }, options.childOwner);
@@ -156,20 +169,24 @@ async function withFactoryTransport<T>(
     if (closing) return;
     closing = true;
     killTimer = setTimeout(() => {
-      child.kill("SIGKILL");
+      processLifetime.killTree(child);
       child.stdout.destroy();
       child.stderr.destroy();
     }, CLOSE_GRACE_MS);
     child.stdin.end();
   };
-  const fail = () => {
-    lifetime.abort();
-    pending?.reject(new Error(failure));
+  const fail = (cause?: unknown) => {
+    const diagnostic = cause instanceof FactoryDiagnostic ? cause : undefined;
+    lifetime.abort(diagnostic);
+    pending?.reject(diagnostic ?? new Error(failure));
     stop();
   };
+  options.signal?.addEventListener("abort", fail, { once: true });
   const closed = new Promise<void>((resolve) => child.once("close", () => {
     closing = true;
     clearTimeout(killTimer);
+    // A descendant can outlive a clean Droid exit with its stdio redirected.
+    if (child.pid) processLifetime.killTree(child);
     fail();
     resolve();
   }));
@@ -189,8 +206,9 @@ async function withFactoryTransport<T>(
     buffer += chunk;
     let newline: number;
     while ((newline = buffer.indexOf("\n")) !== -1) {
-      if (newline > MAX_FRAME_CHARS) return fail();
-      const line = buffer.slice(0, newline).trim();
+      const rawLine = buffer.slice(0, newline);
+      if (Buffer.byteLength(rawLine) > MAX_FRAME_BYTES) return fail(new FactoryDiagnostic("frame-limit"));
+      const line = rawLine.trim();
       buffer = buffer.slice(newline + 1);
       if (!line) continue;
       try {
@@ -204,35 +222,41 @@ async function withFactoryTransport<T>(
             frame.result !== undefined || frame.error !== undefined || JSON.stringify(frame).includes(apiKey)) return fail();
           active.receive(id, method, params, (result) => {
             if (closing || lifetime.signal.aborted || inbox !== active) throw new Error(failure);
-            child.stdin.write(JSON.stringify({ jsonrpc: "2.0", factoryApiVersion: "1.0.0", type: "response", id, result }) + "\n");
+            child.stdin.write(JSON.stringify({ ...WIRE, type: "response", id, result }) + "\n");
           });
           continue;
         }
         if (frame.method === "droid.session_notification") {
+          if (JSON.stringify(frame.params ?? null).includes(apiKey)) return fail();
           listener?.(frame.params);
           if (lifetime.signal.aborted) return;
           continue;
         }
         const request = pending;
         if (!request || frame.id !== request.id) continue;
-        if (frame.error !== undefined || frame.result === undefined) return fail();
+        if (frame.error !== undefined) {
+          const error = z.object({ code: z.unknown() }).safeParse(frame.error);
+          return fail(error.success ? factoryResponseDiagnostic(error.data.code) : undefined);
+        }
+        if (frame.result === undefined || JSON.stringify(frame.result).includes(apiKey)) return fail();
         pending = undefined;
         request.resolve(frame.result);
       } catch {
         return fail();
       }
     }
-    if (buffer.length > MAX_FRAME_CHARS) fail();
+    if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES) fail(new FactoryDiagnostic("frame-limit"));
   });
 
   const request: Request = async (method, params = {}) => {
+    if (lifetime.signal.reason instanceof FactoryDiagnostic) throw lifetime.signal.reason;
     if (lifetime.signal.aborted || pending) throw new Error(failure);
     const id = randomUUID();
     const timer = setTimeout(fail, REQUEST_TIMEOUT_MS);
     try {
       return await new Promise<unknown>((resolve, reject) => {
         pending = { id, resolve, reject };
-        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", factoryApiVersion: "1.0.0", type: "request", id, method, params }) + "\n");
+        child.stdin.write(JSON.stringify({ ...WIRE, type: "request", id, method, params }) + "\n");
       });
     } finally {
       clearTimeout(timer);
@@ -254,9 +278,10 @@ async function withFactoryTransport<T>(
     });
   } catch (error) {
     // Protocol frames, launch failures and stderr can carry vendor or credential data.
-    if (error instanceof FactorySelectionError) throw error;
+    if (error instanceof FactorySelectionError || error instanceof FactoryDiagnostic) throw error;
     throw new Error(failure);
   } finally {
+    options.signal?.removeEventListener("abort", fail);
     stop();
     await closed;
   }
@@ -301,6 +326,7 @@ export async function withFactorySession<T>(
     const managedId = options.managedId;
     const interactive = Boolean(managedId && options.operatorRequests);
     const sessionOptions = { autoRejectPermissionRequests: !interactive, disableBuiltinSkills: true };
+    const load = (sessionId: string) => request("droid.load_session", { sessionId, ...sessionOptions, ...BINDING_HISTORY });
     let boundModelId: string | null = null;
     const verifyBinding = (result: unknown) => {
       if (!managedId) return;
@@ -312,7 +338,7 @@ export async function withFactorySession<T>(
     let reportedCwd: string | undefined;
     let settings: unknown;
     if (resumeId) {
-      const result = await request("droid.load_session", { sessionId: resumeId, ...sessionOptions });
+      const result = await load(resumeId);
       if (managedId && resumeId !== managedId) throw new Error(failure);
       verifyBinding(result);
       id = resumeId;
@@ -328,11 +354,11 @@ export async function withFactorySession<T>(
       reportedCwd = session.worktree?.path;
       settings = session.settings;
     }
-    try {
+    const useSession = async () => {
       if (reportedCwd === undefined) {
         // Initialization can omit the directory. Reload the fresh session in
         // the same child to read its cwd without changing checkout trust.
-        const result = await request("droid.load_session", { sessionId: id, ...sessionOptions });
+        const result = await load(id);
         verifyBinding(result);
         ({ cwd: reportedCwd, settings } = resumedSchema.parse(result));
       }
@@ -360,9 +386,14 @@ export async function withFactorySession<T>(
           }
         },
       });
-    } finally {
-      await request("droid.close_session");
-    }
+    };
+    const result = await useSession().catch(async (error: unknown) => {
+      // A failed close must not hide why the session was refused.
+      if (!transport.signal.aborted) await request("droid.close_session").catch(() => {});
+      throw error;
+    });
+    await request("droid.close_session");
+    return result;
   });
 }
 
@@ -385,11 +416,12 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
     let completed = false;
     const abort = () => {
       inbox?.close();
-      rejectOutcome(new Error(UNCONFIRMED_TURN));
+      const reason = transport.signal.reason;
+      rejectOutcome(reason instanceof FactoryDiagnostic ? reason : new Error(UNCONFIRMED_TURN));
     };
     transport.signal.addEventListener("abort", abort, { once: true });
     options.signal?.addEventListener("abort", transport.invalidate, { once: true });
-    const timer = setTimeout(transport.invalidate, TURN_TIMEOUT_MS);
+    const timer = setTimeout(() => transport.invalidate(new FactoryDiagnostic("turn-timeout")), TURN_TIMEOUT_MS);
     const unsubscribe = transport.subscribe((params) => {
       if (completed) return;
       const parsed = notificationSchema.safeParse(params);
@@ -413,7 +445,12 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
         const usage = tokenUsageSchema.safeParse(notification.tokenUsage);
         if (usage.success) options.onUsage?.(usage.data);
         const reason = notification.reason;
-        resolveOutcome(reason === "completed" ? "completed" : reason === "cancelled" ? "interrupted" : "failed");
+        if (reason === "completed") resolveOutcome("completed");
+        else if (reason === "cancelled") resolveOutcome("interrupted");
+        else {
+          options.onFailure?.(factoryTurnFailure(reason));
+          resolveOutcome("failed");
+        }
       }
     }, inbox);
     try {
@@ -428,8 +465,9 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
         outcome,
       ]);
       return result;
-    } catch {
+    } catch (error) {
       transport.invalidate();
+      if (error instanceof FactoryDiagnostic) throw error;
       throw new Error(UNCONFIRMED_TURN);
     } finally {
       clearTimeout(timer);
@@ -442,6 +480,7 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
 }
 
 export async function probeFactorySession(options: FactoryConnectionOptions): Promise<void> {
-  const resumeId = await withFactorySession(options, async ({ id }) => id);
-  await withFactorySession({ ...options, resumeId }, async () => {});
+  const managedId = randomUUID();
+  await withFactorySession({ ...options, managedId }, async () => {});
+  await withFactorySession({ ...options, managedId, resumeId: managedId }, async () => {});
 }

@@ -12,7 +12,7 @@ import type {
 // `AGENT_IDENTITY`'s job - a second register on a capability object is the exact defect
 // Phase 0 collapsed.
 import { AGENT_IDENTITY } from "./agent.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
 import { splitAgyModelId } from "./model.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { StandingInstructionsMechanism } from "./standing-instructions.ts";
@@ -784,6 +784,8 @@ interface HarnessCapabilitiesBase {
   id: AgentType;
   /** Preview flag gating visibility and new dispatches for this harness, or null when generally available. */
   previewFlag: FeatureFlagId | null;
+  /** Outside the ordinary harness pickers: supports only a plain-text interactive launch. */
+  interactiveDispatchOnly?: true;
   /**
    * The runtimes this harness can be driven over, in preference order.
    *
@@ -1536,13 +1538,69 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       unavailable: "Gemini has no tool for publishing a file as a shareable page.",
     },
   },
+  factory: {
+    id: "factory",
+    previewFlag: FACTORY_DROID_PREVIEW_FLAG_ID,
+    interactiveDispatchOnly: true,
+    sdkDriverStoppable: true,
+    residentCompaction: null,
+    builtinToolAllowlist: null,
+    systemResidentSandbox: null,
+    contextReport: null,
+    runtimes: ["sdk"],
+    resumes: false,
+    discoversModels: true,
+    modelProviderSignIn: "Factory Droid uses the daemon's private FACTORY_API_KEY file.",
+    permissionModes: null,
+    sessionSkills: null,
+    skills: null,
+    skillSelection: null,
+    mcpSelection: null,
+    extensions: null,
+    workQueue: null,
+    clearContext: null,
+    mcp: null,
+    missionTools: null,
+    effort: {
+      levels: THINKING_LEVELS,
+      // The account catalog, not the model's spelling, narrows launch choices.
+      levelsFor: () => THINKING_LEVELS,
+      launchArgs: () => [],
+      driverApplies: "now",
+      driverOwnsEffort: true,
+      sessionPicker: null,
+    },
+    advisor: null,
+    multiRepoDispatch: null,
+    interrupt: { runtimes: ["sdk"] },
+    steering: null,
+    standingInstructions: { outOfBand: {} },
+    artifactPublishing: { publishes: false, unavailable: "Factory Droid does not publish shareable pages." },
+  },
 };
 
-/** Whether this harness is available for new selections and launches under the current flag state. */
-export function harnessAvailable(agent: AgentType, geminiEnabled: boolean): boolean {
-  const flag = HARNESS_CAPABILITIES[agent].previewFlag;
-  if (!flag) return true;
-  return flag === GEMINI_INTEGRATION_FLAG_ID ? geminiEnabled : true;
+/** Chat requires scheduling and dispatch tools; Document can run without orchestration. */
+export function plainInteractiveDispatch(input: {
+  kind: string;
+  repoRoot: string;
+  extraCount: number;
+  requiresLaunchOptions: boolean;
+}): boolean {
+  return input.kind === "document" && !!input.repoRoot.trim() && input.extraCount === 0 && !input.requiresLaunchOptions;
+}
+
+type HarnessFlags = (flag: FeatureFlagId) => boolean;
+
+/** A preview is positively enabled by its own flag; scoped harnesses need an explicit surface. */
+export function harnessAvailable(
+  agent: AgentType, flags: HarnessFlags | boolean, interactiveDispatchReady = false,
+): boolean {
+  const { previewFlag, interactiveDispatchOnly } = HARNESS_CAPABILITIES[agent];
+  if (interactiveDispatchOnly && !interactiveDispatchReady) return false;
+  // Older callers supply only Gemini's value. It cannot activate another preview.
+  return previewFlag === null || (typeof flags === "function"
+    ? flags(previewFlag)
+    : previewFlag === GEMINI_INTEGRATION_FLAG_ID && flags);
 }
 
 /** Harnesses offered for fresh selection, hiding preview harnesses while their flag is off. */
@@ -1559,12 +1617,16 @@ export function pickableAgentTypes(
   geminiEnabled: boolean,
   current?: AgentType | null,
 ): readonly AgentType[] {
-  return AGENT_TYPES.filter((agent) => harnessAvailable(agent, geminiEnabled) || agent === current);
+  return AGENT_TYPES.filter((agent) => harnessAvailable(agent, geminiEnabled) ||
+    (agent === current && !HARNESS_CAPABILITIES[agent].interactiveDispatchOnly));
 }
 
 /** Refusal sentence when a preview harness is requested while its feature flag is off, or null. */
-export function harnessUnavailableWhy(agent: AgentType, geminiEnabled: boolean): string | null {
-  if (harnessAvailable(agent, geminiEnabled)) return null;
+export function harnessUnavailableWhy(agent: AgentType, flags: HarnessFlags | boolean, interactiveDispatchReady = false): string | null {
+  if (harnessAvailable(agent, flags, interactiveDispatchReady)) return null;
+  if (HARNESS_CAPABILITIES[agent].interactiveDispatchOnly && !interactiveDispatchReady) {
+    return `${AGENT_IDENTITY[agent].label} is unavailable for this launch. Its preview is limited to verified plain-text Document sessions.`;
+  }
   const flag = HARNESS_CAPABILITIES[agent].previewFlag;
   return `${AGENT_IDENTITY[agent].label} is currently behind the ${flag} preview feature flag. Enable it in Settings > Feature flags first.`;
 }

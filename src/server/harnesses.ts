@@ -4,7 +4,7 @@ import {
   type HarnessesConfig,
   type HarnessesConfigPatch,
 } from "@shared/protocol.ts";
-import { normalizeHarnessModelSelection, resolveSessionRuntime } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, normalizeHarnessModelSelection, resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import { mergeAdvisor, resolveLaunchAdvisor } from "@shared/advisor.ts";
 import {
   launchEffortFor,
@@ -38,6 +38,7 @@ const LEGACY_SESSION_RUNTIMES: HarnessesConfig["sessionRuntime"] = {
   pi: "terminal",
   // Gemini runs on `agy acp` alone (D12): an upgrade carries its SDK runtime, not a terminal.
   gemini: "sdk",
+  factory: "sdk",
 };
 
 function isPreRuntimeHarnessesConfig(value: unknown): value is Record<string, unknown> {
@@ -93,6 +94,11 @@ export class HarnessesConfigError extends Error {}
 export function setHarnessesConfig(patch: HarnessesConfigPatch): HarnessesConfig {
   const cur = getHarnessesConfig();
   const kindDefaults = mergeKindDefaults(cur.kindDefaults, patch.kindDefaults);
+  for (const row of Object.values(patch.kindDefaults ?? {})) {
+    if (row?.agent && capabilitiesFor(row.agent).interactiveDispatchOnly) {
+      throw new HarnessesConfigError("Factory Droid cannot be a task kind default; select it in Dispatch.");
+    }
+  }
   // Judged on the MERGE, which is the only place it can be judged. The patch schema catches
   // the contradiction stated in one write (`agent: null` beside a model), but a patch naming
   // only a model is not contradictory on its own - it depends entirely on what the row it
@@ -288,6 +294,9 @@ export function resolveDispatchModelTier(
  */
 export function resolveDispatchRuntime(agent: AgentType): SessionRuntime {
   const resolved = resolveSessionRuntime(agent, getHarnessesConfig().sessionRuntime[agent]);
+  if (capabilitiesFor(agent).interactiveDispatchOnly && (resolved.unsupported || resolved.unknown)) {
+    throw new HarnessesConfigError("Factory Droid only supports the Agent SDK runtime.");
+  }
   if (resolved.unknown) {
     console.warn(
       `[mission-control] the stored session runtime ${JSON.stringify(resolved.unknown)} for ` +

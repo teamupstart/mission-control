@@ -592,8 +592,13 @@ export class VoiceStateStore {
     const line = renderAnnouncement(announcement, this.speechParts());
     if (!line) return false;
     const name = this.speakerName(announcement);
-    this.callHolds.hold({ speaker: announcement.speaker, name, voiceId: announcement.voice.id,
-      kind: announcement.kind, text: line.text, ...(line.level && { level: line.level }) });
+    const proof = announcement.heldProof?.(line) ?? null;
+    const held = this.callHolds.hold(
+      { speaker: announcement.speaker, name, voiceId: announcement.voice.id,
+        kind: announcement.kind, text: line.text, ...(line.level && { level: line.level }) },
+      proof ?? undefined,
+    );
+    announcement.onHeld?.(held.id, this.callHolds.hasProof(held.id));
     return true;
   }
 

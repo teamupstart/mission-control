@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { spawn } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -20,9 +21,10 @@ let sessionId;
 let turnId;
 
 for await (const line of createInterface({ input: process.stdin })) {
-  const { method, params, id, type, result, factoryApiVersion } = JSON.parse(line);
+  const { method, params, id, type, result, factoryApiVersion, factoryProtocolVersion } = JSON.parse(line);
+  assert.equal(factoryApiVersion, "1.0.0");
+  assert.equal(factoryProtocolVersion, "1.406.0");
   if (type === "response") {
-    assert.equal(factoryApiVersion, "1.0.0");
     appendFileSync("calls.jsonl", JSON.stringify({ method: "answer", id, result }) + "\n");
     if (id !== "interrupt") notify({ type: "agent_turn_completed", turnId, reason: "completed" });
     continue;
@@ -43,11 +45,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       settings.modelId = params.modelId ?? settings.modelId;
       settings.reasoningEffort = params.reasoningEffort ?? "low";
       writeFileSync(binding, JSON.stringify({ sessionId, cwd: process.cwd(), settings }), { flag: "wx" });
-      write({ id, result: { sessionId: mode === "mismatch" ? "different" : sessionId, settings } });
+      if (mode === "cleanup-denied") chmodSync(dirname(process.env.HOME), 0o500);
+      write({ id, result: { sessionId: mode === "mismatch" || mode === "cleanup-denied" ? "different" : sessionId, settings } });
     } else {
       const stored = JSON.parse(readFileSync(binding, "utf8"));
       assert.equal(stored.sessionId, sessionId);
-      write({ id, result: { cwd: mode === "elsewhere" ? process.env.HOME : stored.cwd, settings: stored.settings } });
+      assert.equal(params.loadAllMessages, false);
+      assert.equal(params.messageLimit, 1);
+      assert.equal(params.maxBytes, 512 * 1024);
+      const historyPath = join(process.env.HOME, "saved-history");
+      const history = existsSync(historyPath) ? readFileSync(historyPath, "utf8") : "";
+      const messages = history ? [history.slice(mode === "oversized-history" ? -(1024 * 1024) : -params.maxBytes)] : [];
+      write({ id, result: { cwd: mode === "elsewhere" ? process.env.HOME : stored.cwd, settings: stored.settings, messages } });
     }
   } else if (method === "droid.add_user_message") {
     turnId = params.messageId;
@@ -85,10 +94,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (params.text === "crash") process.stdout.write("", () => process.exit(1));
       continue;
     }
+    if (mode.endsWith("-history")) writeFileSync(join(process.env.HOME, "saved-history"), "h".repeat(2 * 1024 * 1024));
     delta(params.text);
     notify({ type: "session_token_usage_changed", tokenUsage });
     notify({
-      type: "agent_turn_completed", turnId, reason: params.text === "error" ? "error" : "completed",
+      type: "agent_turn_completed", turnId, reason: params.text === "error" || params.text.startsWith("model_") ? params.text : "completed",
+      ...(params.text.startsWith("model_") ? { error: "untrusted vendor details" } : {}),
       tokenUsage: params.text === "error" ? { ...tokenUsage, inputTokens: -1 } : tokenUsage,
       cumulativeTokenUsage: { ...tokenUsage, inputTokens: 100 },
     });
@@ -101,6 +112,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     write({ id, result: {} });
   } else if (method === "droid.close_session") {
+    if (mode === "descendant") {
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], { stdio: "ignore" });
+      child.unref();
+      writeFileSync("descendant.pid", String(child.pid));
+    }
     write({ id, result: {} });
   } else {
     assert.fail("unexpected method");

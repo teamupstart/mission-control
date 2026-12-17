@@ -1,25 +1,29 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir } from "node:fs/promises";
+import { lstat, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { withFactorySession, type FactorySession } from "../factory-sdk.ts";
+import { FactorySelectionError, withFactorySession, type FactorySession } from "../factory-sdk.ts";
 import { FactoryStartupError, factoryConnection } from "./startup.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { EventStream } from "../sdk/event-stream.ts";
 import type { LaunchedSdkSession, SdkLaunchOptions, SdkSpec, SdkTurn, SdkUsage, SessionRequestAnswer } from "../harness/types.ts";
+import { FactoryDiagnostic } from "./diagnostics.ts";
 import { FactoryInbox } from "./inbox.ts";
 import { openFactoryTranscript } from "./transcript.ts";
 
 interface FactorySdkConfig {
   enabled(): boolean;
-  stateDir: string;
-  binary?: string;
+  stateDir: string | (() => string);
+  binary?: string | (() => string);
 }
 
 function validateLaunch(opts: SdkLaunchOptions): void {
   if (opts.permissionMode !== null || opts.advisorModel != null
     || opts.scriptedAgent || opts.namedEnvironment || opts.residentStateDir != null || opts.residentCompaction
-    || opts.builtinTools || opts.mcp || opts.residentMcp || opts.missionToolCaller || opts.missionToolsRequired
+    || opts.builtinTools || opts.systemSandbox || opts.contextPreflight || opts.deferResidentOpening
+    // The base retired this launch field; keep refusing it if a legacy caller still supplies it.
+    || ("residentWorkspace" in opts && opts.residentWorkspace)
+    || opts.mcp || opts.residentMcp || opts.missionToolCaller || opts.missionToolsRequired
     || opts.preapprovedMissionTools?.length || opts.extraDirs.length || opts.sessionSkillsDir != null
     || opts.standingInstructions || opts.standingInstructionsPrompt) {
     throw new Error("Unsupported Factory Droid launch options.");
@@ -106,6 +110,7 @@ class FactoryDriver implements LaunchedSdkSession {
     let early: Array<Parameters<Transcript["assistant"]>[0]> | null = [];
     let bytes = 0;
     let usage: SdkUsage | null = null;
+    let failure: string | null = null;
     void this.session.sendText(turn.text, {
       signal: current.abort.signal,
       inbox: current.inbox,
@@ -123,6 +128,7 @@ class FactoryDriver implements LaunchedSdkSession {
         if (bytes > 1024 * 1024) throw new Error("Factory sent too much text before acceptance.");
         early.push(delta);
       },
+      onFailure: (diagnosis) => { failure = diagnosis; },
       onUsage: (tokens) => {
         usage = {
           input: tokens.inputTokens, output: tokens.outputTokens, cacheRead: tokens.cacheReadTokens,
@@ -138,12 +144,12 @@ class FactoryDriver implements LaunchedSdkSession {
       this.transcript.finish();
       this.active = null;
       this.events.emit({ kind: "turn_done", usage });
-      const activity = outcome === "failed" ? "Factory turn failed" : outcome === "interrupted" ? "Interrupted" : null;
+      const activity = outcome === "failed" ? failure : outcome === "interrupted" ? "Interrupted" : null;
       this.events.emit({ kind: "state", state: "idle", activity });
-    }).catch(() => {
+    }).catch((error: unknown) => {
       // Never manufacture turn_done after a lost connection. The supervisor
       // needs the unfinished turn on restore. A prior acceptance stays valid.
-      reject(new Error("Factory did not acknowledge the message."));
+      reject(error instanceof FactoryDiagnostic ? error : new Error("Factory did not acknowledge the message."));
       this.release();
     });
     return accepted;
@@ -173,7 +179,9 @@ class FactoryDriver implements LaunchedSdkSession {
   }
 
   exited(): void {
-    let reason = this.stopping ? "Factory Droid stopped." : "Factory Droid ended unexpectedly.";
+    const diagnostic = this.session.signal.reason;
+    let reason = this.stopping ? "Factory Droid stopped."
+      : diagnostic instanceof FactoryDiagnostic ? diagnostic.message : "Factory Droid ended unexpectedly.";
     try {
       this.transcript.close();
     } catch {
@@ -184,15 +192,17 @@ class FactoryDriver implements LaunchedSdkSession {
   }
 }
 
-/** Internal only. No harness registration yet. */
+/** Adapt the managed native conversation; Dispatch remains gated on the credential boundary (#2393). */
 export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
   return {
     answersRequests: true,
     async launch(opts) {
       validateLaunch(opts);
-      const connection = await factoryConnection({ ...config, enabled: config.enabled() });
+      const binary = typeof config.binary === "function" ? config.binary() : config.binary;
+      const stateDir = typeof config.stateDir === "function" ? config.stateDir() : config.stateDir;
+      const connection = await factoryConnection({ stateDir, binary, enabled: config.enabled() });
       const id = opts.resume ?? randomUUID();
-      const home = await factoryHome(config.stateDir, id, opts.resume === null);
+      const home = await factoryHome(stateDir, id, opts.resume === null);
 
       // withFactorySession owns cleanup. Its callback stays open while the
       // handle is live, including idle time between turns.
@@ -200,6 +210,7 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
         let release!: () => void;
         const done = new Promise<void>((finish) => { release = finish; });
         let driver: FactoryDriver | undefined;
+        let handedOff = false;
         const runtimeClosed: Promise<void> = withFactorySession({
           ...connection, home, cwd: opts.cwd, managedId: id, operatorRequests: true, resumeId: opts.resume ?? undefined,
           model: opts.model ?? undefined, reasoningEffort: opts.effort ?? undefined,
@@ -207,10 +218,25 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
         }, async (session) => {
           driver = new FactoryDriver(session, openFactoryTranscript(home), release, runtimeClosed);
           await driver.start(opts.prompt);
+          handedOff = true;
           resolve(driver);
           await done;
-        }).catch(() => {
-          reject(new FactoryStartupError("startup"));
+        }).catch(async (error: unknown) => {
+          if (!handedOff) {
+            driver?.exited();
+            driver = undefined;
+            if (opts.resume === null) {
+              // Transport has drained. No published session can reference this new home.
+              await rm(home, { recursive: true, force: true }).catch((cleanupError: unknown) => {
+                // Report the filesystem error code, not an arbitrary error message.
+                const code = (cleanupError as NodeJS.ErrnoException | null)?.code;
+                const suffix = code && /^E[A-Z0-9_]+$/u.test(code) ? ` (${code})` : "";
+                console.warn(`[factory] could not remove failed startup home ${home}${suffix}`);
+              });
+            }
+          }
+          reject(error instanceof FactorySelectionError || error instanceof FactoryDiagnostic
+            ? error : new FactoryStartupError("startup"));
         }).finally(() => driver?.exited());
       });
     },

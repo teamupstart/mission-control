@@ -158,6 +158,7 @@ test("status exposes recovery and retention timing with a bounded failure class"
   console.info = () => {};
   try {
     manager.start();
+    await manager.settleBackgroundWork();
     const status = manager.status();
     assert.ok(status.lastRecoveryAt);
     assert.ok(status.lastRetentionAt);
@@ -186,6 +187,7 @@ test("status reports partial retention failures without hiding committed work", 
   console.error = () => {};
   try {
     manager.start();
+    await manager.settleBackgroundWork();
     const status = manager.status();
     assert.equal(status.lastRetentionError, "retention_partial_failure");
     assert.equal(status.lastRetentionCompacted, 1);
@@ -233,7 +235,7 @@ test("artifact reconciliation logs the SQLite error code without its message or 
   registry.applyDiscovery([]);
   try {
     manager.start();
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await manager.settleBackgroundWork();
     const messages = errors.mock.calls.map(call => String(call.arguments[0]));
     assert.ok(messages.includes("[workflow] event=repository_reconcile_failed error=ERR_SQLITE_ERROR"));
     assert.doesNotMatch(messages.join("\n"), /private_missing_table/);

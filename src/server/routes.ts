@@ -513,6 +513,7 @@ import {
 } from "./injections.ts";
 import { runRetro } from "./retro.ts";
 import { harnessFor, sessionMessages, transcriptFor } from "./harness/index.ts";
+import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
 import { prepareTerminalResume, recheckManagedResumes, resumeConversation, type PreparedResume } from "./harness/resume.ts";
 import { resumeContext } from "./resume-context.ts";
 import { TerminalLaunchError } from "./terminal/launch-error.ts";
@@ -521,8 +522,10 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { activePaneDialog, hasBlocker, isAwaiting, sessionWorkspaceRoot } from "@shared/session.ts";
 import { isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import {
+  capabilitiesFor,
   harnessOffersRuntime,
   interruptUnsupportedWhy,
+  plainInteractiveDispatch,
   workQueueBlockedReason,
 } from "@shared/harness-capabilities.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, type AgentType } from "@shared/types.ts";
@@ -3235,7 +3238,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Read-only advisory telemetry over events the engine already appended, on a literal
   // path registered before `/api/workflows/:id` so the id route cannot swallow it.
-  app.get("/api/workflows/test-evidence-audit", (c) => {
+  app.get("/api/workflows/test-evidence-audit", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const raw = c.req.query("limit");
@@ -3245,7 +3248,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         error: `limit must be an integer from 1 through ${TEST_EVIDENCE_AUDIT_SCAN_LIMIT}`,
       }, 400);
     }
-    return c.json(manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
+    return c.json(await manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
   });
   app.put("/api/workflows/config", async (c) => {
     const parsed = await parseBody(c, WorkflowConfigWriteSchema);
@@ -3700,7 +3703,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   };
   app.use("/api/workflow-runs", agentRunView);
   app.use("/api/workflow-runs/*", agentRunView);
-  app.get("/api/workflow-runs", (c) => {
+  app.get("/api/workflow-runs", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const rawLimit = c.req.query("limit");
@@ -3723,7 +3726,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if ((workflowId?.length ?? 0) > 200 || (session?.length ?? 0) > 200) {
       return c.json({ error: "filter is too long" }, 400);
     }
-    return c.json(manager.runPage({
+    return c.json(await manager.runPage({
       limit,
       cursor,
       status: rawStatus as (typeof WORKFLOW_RUN_STATUSES)[number] | undefined,
@@ -10981,6 +10984,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    */
   async function checkDispatch(
     data: TypeOf<typeof DispatchSchema>,
+    operatorRequest = true,
   ): Promise<CheckedDispatch | DispatchRefusal> {
     const prepared = await prepareTaskRepositories({
       primary: data.repoRoot,
@@ -10999,6 +11003,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     const { workflowId, grillFirst } = creationPolicy;
+    if (capabilitiesFor(agent).interactiveDispatchOnly) {
+      if (data.runtime !== undefined && data.runtime !== "sdk") {
+        return { ok: false, status: 400, body: { error: "Factory Droid only supports the Agent SDK runtime." } };
+      }
+      const refused = dispatchHarnessUnavailable(agent, operatorRequest && plainInteractiveDispatch({
+        kind: data.kind, repoRoot, extraCount: extraRepoRoots.length,
+        requiresLaunchOptions: Boolean(data.backlog || data.dependencies.length || data.planInputs.length ||
+          data.personaId || workflowId || grillFirst || featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+      }));
+      if (refused) return { ok: false, status: 400, body: { error: refused } };
+    }
     // Resolved HERE rather than left to `TaskManager.create`, because the checks below
     // - the multi-repo capability, the Workflow dispatch block, and the plan-skill block -
     // are all questions about the harness this task will actually get, and an omitted agent
@@ -11044,7 +11059,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (alongside && !data.backlog) {
       throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
     }
-    const checked = await checkDispatch(data);
+    const checked = await checkDispatch(data, operatorRequest);
     if (!checked.ok) return checked;
     if (authorizeWrite && !authorizeWrite()) {
       return { ok: false, status: 409, body: inactiveVoiceSubmission };

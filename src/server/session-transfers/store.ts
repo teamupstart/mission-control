@@ -34,6 +34,8 @@ export interface TransferFacts {
   sourceName: string;
   sourceRuntime: Session["runtime"];
   sourceEpisodeId: string | null;
+  /** The exact successor work episode observed at adoption, used to split post-transfer resets. */
+  successorEpisodeId?: string | null;
   cwd: string;
   repoRoot: string | null;
   taskIdentity: string | null;

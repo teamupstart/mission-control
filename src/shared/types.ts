@@ -73,7 +73,7 @@ import type {
  * VALUES (a `z.enum`, a `<select>`), and a union alone cannot produce them - which
  * is how three hand-kept copies of two strings came to exist.
  */
-export const AGENT_TYPES = ["claude", "codex", "pi", "gemini"] as const;
+export const AGENT_TYPES = ["claude", "codex", "pi", "gemini", "factory"] as const;
 
 export type AgentType = (typeof AGENT_TYPES)[number];
 
@@ -4277,6 +4277,12 @@ export type ServerEvent =
       voiceReplies?: import("./voice-replies.ts").VoiceReplyItem[];
       /** Speakers whose Replies are muted. `voiceReplies` still carries their Replies; the fold leaves them out. */
       replyMutes?: import("./voice-replies.ts").ReplyMute[];
+      /**
+       * Content-free Reply delivery failure notices when saving a confirmed Reply fails
+       * (`MAX_REPLY_DELIVERY_FAILURES` = 32). Never carries written or spoken text; see
+       * `docs/voice.md` for notice triggers.
+       */
+      voiceReplyDeliveryFailures?: import("./voice-replies.ts").VoiceReplyDeliveryFailure[];
       tasks: Task[];
       personas: PersonaView[];
       /**
@@ -4482,7 +4488,11 @@ export type ServerEvent =
   /** A voice Reply was filed into the inbox's Replies section (`voice-inbox-replies`). */
   | { type: "voice_reply_upsert"; reply: import("./voice-replies.ts").VoiceReplyItem }
   /** A voice Reply left the inbox: handled, expired, or the feature turned off. */
-  | { type: "voice_reply_remove"; id: string }
+  | { type: "voice_reply_remove"; id: string; reason?: import("./voice-replies.ts").ReplyRemovalReason }
+  /** Content-free Reply delivery failure notice when saving a confirmed Reply fails. */
+  | { type: "voice_reply_delivery_failure_upsert"; failure: import("./voice-replies.ts").VoiceReplyDeliveryFailure }
+  /** A content-free Reply storage failure notice was cleared or dismissed. */
+  | { type: "voice_reply_delivery_failure_remove"; id: string }
   /** The whole list of speakers whose Replies are muted, after a mute or an unmute. */
   | { type: "reply_mutes"; mutes: import("./voice-replies.ts").ReplyMute[] }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }

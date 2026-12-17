@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { chmod, copyFile, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -105,12 +106,27 @@ test("binds the selected model and verifies the saved model and effort before re
   assert.equal(first.bound.modelId, selection.model);
   const resume = first.bound.agentSessionId;
   await first.handle.stop();
-  await assert.rejects(launch({ ...selection, resume, effort: "low" }), { code: "startup" });
-  await assert.rejects(launch({ model: "other", prompt: "never" }), { code: "startup" });
+  await assert.rejects(launch({ ...selection, resume, effort: "low" }), /did not confirm the requested Factory model settings/);
+  await assert.rejects(launch({ model: "other", prompt: "never" }), /selected Factory model is unavailable/);
   const restored = await launch({ ...selection, resume });
   assert.equal(restored.bound.modelId, selection.model);
   await restored.handle.stop();
   assert.equal((await calls()).some((call) => call.method === "droid.add_user_message"), false);
+});
+
+test("failed startup-home removal has a safe diagnostic and does not mask startup refusal", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root bypasses directory mode");
+  const { config, launch, owned } = await fixture(t, "cleanup-denied");
+  const warning = t.mock.method(console, "warn", () => {});
+  try {
+    await assert.rejects(launch(), { code: "startup" });
+    assert.equal(owned.size, 0);
+    const diagnostics = warning.mock.calls.map((call) => String(call.arguments[0])).join("\n");
+    assert.match(diagnostics, /could not remove failed startup home.*factory-droid-/i);
+    assert.doesNotMatch(diagnostics, /synthetic-droid-test/);
+  } finally {
+    await chmod(config.stateDir, 0o700);
+  }
 });
 
 test("completion cannot release the turn before the interrupt acknowledgement", async (t) => {
@@ -239,6 +255,79 @@ test("the managed driver correlates native answers and retires each request befo
     { method: "answer", id: "ask", result: { answers: [{ index: 7, question: "Which tests?", answer: "Unit" }] } },
     { method: "answer", id: "interrupt", result: { selectedOption: "cancel" } },
   ]);
+});
+
+test("an unanswered approval expires without replay, late approval, or false completion", async (t) => {
+  const { launch, calls, owned } = await fixture(t);
+  const { handle, next, stream } = await launch();
+  await next("state");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  assert.equal(await handle.send({ text: "permission" }), "started");
+  await next("state");
+  const { request } = await next("request");
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await next("request_resolved")).requestId, request.id);
+  assert.match((await next("exited")).reason, /timed out without a confirmed result/);
+  assert.equal((await stream.next()).done, true);
+  assert.equal(owned.size, 0);
+  await assert.rejects(handle.answer(request.id, { kind: "option", number: 1, label: "Allow once" }));
+  assert.deepEqual((await calls()).flatMap((call) => call.text ?? []), ["permission"]);
+});
+
+test("resume bounds history without replay, and refuses a response that ignores the frame budget", async (t) => {
+  for (const mode of ["bounded-history", "oversized-history"]) {
+    const { launch, calls, owned } = await fixture(t, mode);
+    const first = await launch({ prompt: "once" });
+    await first.next("state");
+    await first.next("turn_done");
+    await first.handle.stop();
+    const resume = first.bound.agentSessionId;
+    assert.equal((await stat(join(dirname(first.bound.transcriptPath!), "saved-history"))).size, 2 * 1024 * 1024);
+    if (mode === "bounded-history") {
+      const restored = await launch({ resume });
+      assert.equal(restored.bound.agentSessionId, resume);
+      await restored.next("state");
+      await restored.handle.stop();
+    } else {
+      await assert.rejects(launch({ resume }), { code: "frame-limit" });
+    }
+    assert.equal(owned.size, 0);
+    assert.deepEqual((await calls()).flatMap((call) => call.text ?? []), ["once"]);
+  }
+});
+
+test("reports stable provider failures as safe actionable turn activity", async (t) => {
+  const { launch } = await fixture(t);
+  const { handle, next } = await launch();
+  await next("state");
+  for (const [reason, diagnosis] of [
+    ["model_authentication_failed", /Check the API key/],
+    ["model_rate_limited", /Wait before retrying/],
+    ["model_usage_exhausted", /Check the account or workstream budget/],
+  ] as const) {
+    await handle.send({ text: reason });
+    await next("state");
+    await next("turn_done");
+    const { activity } = await next("state");
+    assert.match(activity ?? "", diagnosis);
+    assert.doesNotMatch(activity ?? "", /untrusted vendor details/);
+  }
+});
+
+test("clean shutdown terminates same-group descendants even with redirected stdio", async (t) => {
+  const { launch, opts, owned } = await fixture(t, "descendant");
+  const { handle, bound } = await launch();
+  await handle.stop();
+  const descendant = Number(await readFile(join(opts.cwd, "descendant.pid"), "utf8"));
+  assert.ok(descendant > 1);
+  const isAlive = () => {
+    const result = spawnSync("ps", ["-o", "stat=", "-p", String(descendant)], { encoding: "utf8" });
+    return result.status === 0 && !result.stdout.trim().startsWith("Z");
+  };
+  t.after(() => { if (isAlive()) process.kill(descendant, "SIGKILL"); });
+  await t.waitFor(() => assert.equal(isAlive(), false), { timeout: 2000 });
+  assert.equal(owned.size, 0);
+  assert.throws(() => process.kill(bound.pid!, 0), { code: "ESRCH" });
 });
 
 test("loss of Droid retires its request before exit and cannot accept a late approval", async (t) => {

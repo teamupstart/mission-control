@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
+import { useVoiceTranscriptHost } from "../lib/voice-transcript-host.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
@@ -121,13 +122,17 @@ function renderLead(text: string): React.ReactNode {
  * Compact circular `?` button that opens a non-modal contextual help popover explaining why the
  * operator reviews or accepts task intent.
  *
- * The popover portals to `document.body` (above `.modal-backdrop`) so it never clips inside Inbox
- * panes, the review modal, or scroll containers. Keyboard and touch users toggle it with click,
- * tap, Enter, or Space; Escape, tapping outside, the dialog's Close button, or tabbing past it
- * dismisses only this popover without closing an enclosing modal.
+ * When rendered inside an enclosing modal that hosts floating overlays (Attention Inbox or the
+ * per-session Review modal via `useVoiceTranscriptHost`), the popover portals into that modal
+ * panel so it stays inside the `aria-modal` accessibility boundary and modal Tab order while
+ * using fixed viewport positioning to avoid clipping. Elsewhere (such as the Intent tab), it
+ * portals to `document.body`. Keyboard and touch users toggle it with click, tap, Enter, or
+ * Space; Escape, tapping outside, the dialog's Close button, or tabbing past it dismisses only
+ * this popover without closing an enclosing modal.
  */
 export function IntentHelp({ surface }: { surface: IntentHelpSurface }): React.JSX.Element {
   const copy = INTENT_HELP_COPY[surface];
+  const modalHost = useVoiceTranscriptHost();
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState<IntentHelpPlacement>({
     left: INTENT_HELP_INSET,
@@ -182,9 +187,6 @@ export function IntentHelp({ surface }: { surface: IntentHelpSurface }): React.J
     };
 
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" && event.key !== "Tab") return;
-      const active = document.activeElement;
-      if (!inside(active)) return;
       if (event.key === "Escape") {
         // Capture before Overlay or App so Escape peels only this help bubble.
         event.preventDefault();
@@ -192,11 +194,14 @@ export function IntentHelp({ surface }: { surface: IntentHelpSurface }): React.J
         closeAndRefocus();
         return;
       }
-      // Keep Tab predictable inside both regular pages and aria-modal Overlays (where a portalled
-      // popover sits outside Overlay's panel DOM): move into the dialog's Close button on forward
-      // Tab from the dialog itself, and close + restore focus to the trigger when leaving the
-      // popover so the browser continues naturally from the `?` button.
-      if (!event.shiftKey && active === popoverRef.current && closeRef.current) {
+      if (event.key !== "Tab") return;
+      const active = document.activeElement;
+      if (!inside(active)) return;
+      // Keep Tab predictable inside both regular pages and aria-modal Overlays: forward Tab from
+      // the trigger or dialog enters the dialog's Close button, Shift+Tab from Close returns to
+      // the dialog, and leaving the popover unmounts it synchronously before Overlay's bubble
+      // Tab trap measures `modalTabStops` so focus continues naturally from the `?` trigger.
+      if (!event.shiftKey && (active === buttonRef.current || active === popoverRef.current) && closeRef.current) {
         event.preventDefault();
         event.stopImmediatePropagation();
         closeRef.current.focus({ preventScroll: true });
@@ -209,7 +214,7 @@ export function IntentHelp({ surface }: { surface: IntentHelpSurface }): React.J
         return;
       }
       const fromPopover = !!popoverRef.current?.contains(active);
-      setOpen(false);
+      flushSync(() => setOpen(false));
       if (fromPopover) buttonRef.current?.focus({ preventScroll: true });
     };
 
@@ -220,6 +225,13 @@ export function IntentHelp({ surface }: { surface: IntentHelpSurface }): React.J
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [open, closeAndRefocus]);
+
+  const portalTarget =
+    typeof document === "undefined"
+      ? null
+      : modalHost && buttonRef.current && modalHost.contains(buttonRef.current)
+        ? modalHost
+        : document.body;
 
   return (
     <>
@@ -240,7 +252,7 @@ export function IntentHelp({ surface }: { surface: IntentHelpSurface }): React.J
           <span aria-hidden="true">?</span>
         </button>
       </Tooltip>
-      {open && typeof document !== "undefined" &&
+      {open && portalTarget &&
         createPortal(
           <IntentHelpPopover
             dialogId={dialogId}
@@ -252,7 +264,7 @@ export function IntentHelp({ surface }: { surface: IntentHelpSurface }): React.J
             closeRef={closeRef}
             onClose={closeAndRefocus}
           />,
-          document.body,
+          portalTarget,
         )}
     </>
   );

@@ -56,11 +56,11 @@ test("contextual help popover works by keyboard and mouse on Inbox intent cards,
   await expect(cardHelpBtn).toHaveAttribute("aria-haspopup", "dialog");
   await expect(cardHelpBtn).toHaveAttribute("aria-expanded", "false");
 
-  // Open via keyboard Enter; verify dialog, copy, viewport bounds, Tab to Close, Escape peels only popover.
+  // Open via keyboard Enter; verify dialog is hosted inside the Inbox modal boundary, copy, viewport bounds, Tab to Close, Escape peels only popover.
   await cardHelpBtn.focus();
   await dashboard.keyboard.press("Enter");
   await expect(cardHelpBtn).toHaveAttribute("aria-expanded", "true");
-  const cardPopover = dashboard.getByRole("dialog", { name: "Why review task intent?" });
+  const cardPopover = inbox.getByRole("dialog", { name: "Why review task intent?" });
   await expect(cardPopover).toBeVisible();
   await expect(cardPopover).toContainText("Foreman uses task intent to judge when work is complete and whether it is eligible to submit to a workflow.");
   await expect(cardPopover).toContainText("Automatic wrap-up and workflow submission wait until you answer.");
@@ -117,20 +117,37 @@ test("contextual help popover works by keyboard and mouse on Inbox intent cards,
   await expect(tabPopover).toBeHidden();
   await expect(tabHelpBtn).toBeFocused();
 
-  // 3. Per-session ReviewModal (aria-modal Overlay): Escape peels only popover, Tab reaches Close.
+  // 3. Per-session ReviewModal (aria-modal Overlay): popover portals inside the modal host so it
+  // stays inside the accessibility boundary and modal Tab order; Escape peels only the popover.
   await setFlag(dashboard, daemon, "inbox-title-bar", false);
   await detail.getByRole("button", { name: "Open the intent card" }).click();
   const modal = dashboard.getByRole("dialog", { name: "Review request" });
   await expect(modal).toBeVisible();
   const modalHelpBtn = modal.getByRole("button", { name: "Why review task intent?" });
   await modalHelpBtn.click();
-  const modalPopover = dashboard.getByRole("dialog", { name: "Why review task intent?" });
+  const modalPopover = modal.getByRole("dialog", { name: "Why review task intent?" });
   await expect(modalPopover).toBeVisible();
   await expectInsideViewport(dashboard, modalPopover);
   await capture(dashboard, dashboard, "03-review-modal-intent-help-open");
 
+  const modalCloseBtn = modalPopover.getByRole("button", { name: "Close task intent help" });
   await dashboard.keyboard.press("Tab");
-  await expect(modalPopover.getByRole("button", { name: "Close task intent help" })).toBeFocused();
+  await expect(modalCloseBtn).toBeFocused();
+  // Forward Tab from `?` while open also reaches the popover inside the modal's Tab order.
+  await modalHelpBtn.focus();
+  await dashboard.keyboard.press("Tab");
+  await expect(modalCloseBtn).toBeFocused();
+  // Tabbing past the popover's Close button closes the popover and continues inside the modal.
+  await dashboard.keyboard.press("Tab");
+  await expect(modalPopover).toBeHidden();
+  await expect(modal).toBeVisible();
+  const activeInModal = await modal.evaluate((el) => el.contains(document.activeElement) && document.activeElement !== el);
+  expect(activeInModal).toBe(true);
+
+  // Re-open and verify Escape peels only the popover and restores focus to `?`.
+  await modalHelpBtn.focus();
+  await dashboard.keyboard.press("Enter");
+  await expect(modalPopover).toBeVisible();
   await dashboard.keyboard.press("Escape");
   await expect(modalPopover).toBeHidden();
   await expect(modal).toBeVisible();

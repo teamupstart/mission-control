@@ -2100,6 +2100,7 @@ test("a follow-up is durably recoverable before the driver can accept it", async
     await waitFor(() => getSdkSession(session.id)?.turnInProgress === false);
 
     handle.send = async (turn) => {
+      assert.equal(supervisor.hasOutstandingTurn(session.id), true, "acceptance is still pending");
       handle.sent.push(turn);
       assert.equal(
         getSdkSession(session.id)?.turnInProgress,
@@ -2110,10 +2111,70 @@ test("a follow-up is durably recoverable before the driver can accept it", async
     };
 
     assert.equal(await supervisor.send(session.id, { text: "follow up" }), "started");
+    assert.equal(supervisor.hasOutstandingTurn(session.id), true, "accepted before the working event");
     assert.deepEqual(handle.sent, [{ text: "follow up" }]);
+    handle.push({ kind: "turn_done", usage: null });
+    await waitFor(() => !supervisor.hasOutstandingTurn(session.id));
   } finally {
     fake.restore();
   }
+});
+
+async function pendingSend(t: import("node:test").TestContext) {
+  const handle = fakeHandle();
+  t.after(withFakeDriver(async () => handle).restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  const { id } = await supervisor.start(START);
+  handle.push({ kind: "turn_done", usage: null });
+  await waitFor(() => !supervisor.hasOutstandingTurn(id));
+
+  const accepting = deferred();
+  const acknowledge = deferred();
+  handle.send = async () => {
+    accepting.resolve();
+    await acknowledge.promise;
+    return "started";
+  };
+  const sending = supervisor.send(id, { text: "follow up" });
+  await accepting.promise;
+  assert.equal(getSdkSession(id)?.turnInProgress, true);
+  return { handle, supervisor, id, sending, acknowledge };
+}
+
+test("acceptance alone holds the SDK reservation and queues checkout after an early turn_done", async t => {
+  const { handle, supervisor, id, sending, acknowledge } = await pendingSend(t);
+  // The clean completion clears both the unfinished count and any capacity retry.
+  handle.push({ kind: "turn_done", usage: null });
+  await waitFor(() => getSdkSession(id)?.turnInProgress === false);
+  assert.equal(supervisor.hasOutstandingTurn(id), true);
+  const restore = t.mock.fn(async () => "restored");
+  const checkout = supervisor.withIdleCheckout(id, restore);
+  await drain();
+  assert.equal(restore.mock.callCount(), 0);
+  acknowledge.resolve();
+  await sending;
+  assert.equal(supervisor.hasOutstandingTurn(id), false);
+  assert.equal(await checkout, "restored");
+  assert.equal(restore.mock.callCount(), 1);
+});
+
+test("withIdleCheckout requested during SDK turn acceptance refuses restore until the turn finishes", async t => {
+  const { handle, supervisor, id, sending, acknowledge } = await pendingSend(t);
+  const restore = t.mock.fn(async () => "restored");
+  const refused = assert.rejects(supervisor.withIdleCheckout(id, restore), {
+    message: "Wait for the winning SDK turn to finish before retrying.",
+  });
+  // Checkout serializes behind the send and checks the reservation at its turn.
+  await drain();
+  assert.equal(restore.mock.callCount(), 0);
+  acknowledge.resolve();
+  await Promise.all([sending, refused]);
+  assert.equal(restore.mock.callCount(), 0);
+
+  handle.push({ kind: "turn_done", usage: null });
+  await waitFor(() => getSdkSession(id)?.turnInProgress === false);
+  assert.equal(await supervisor.withIdleCheckout(id, restore), "restored");
+  assert.equal(restore.mock.callCount(), 1);
 });
 
 test("a queued send rechecks its target inside session serialization", async () => {
@@ -2322,6 +2383,7 @@ test("a rejected follow-up releases only its recovery reservation", async () => 
       false,
       "a rejected send with no older work does not leave a false recovery latch",
     );
+    assert.equal(supervisor.hasOutstandingTurn(session.id), false);
   } finally {
     fake.restore();
   }

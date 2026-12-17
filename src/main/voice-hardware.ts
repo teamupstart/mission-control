@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { loadVoiceHostClock } from "../server/voice/native-clock.ts";
 import { formatChord } from "../shared/keyboard-chords.ts";
-import { VOICE_CALL_POLL_RETRY, VOICE_LIMITS, VOICE_LEGACY_HOLD_MS, type VoiceCapability, type VoiceHotkeyError, type VoiceMode } from "../shared/voice.ts";
+import { micAppNames, VOICE_CALL_POLL_RETRY, VOICE_LIMITS, VOICE_LEGACY_HOLD_MS, type VoiceCapability, type VoiceHotkeyError, type VoiceMode } from "../shared/voice.ts";
 
 type Edge = (down: boolean, hostUs: number) => void;
 interface Registrar {
@@ -11,7 +11,14 @@ interface Registrar {
   unregister(): void;
   watchVoiceOver?(changed?: () => void): void;
 }
-interface InputActivity { running(listenerPid: number): boolean }
+interface InputActivity {
+  running(listenerPid: number): boolean;
+  /**
+   * `running` and the apps with input running (bundle identifiers or process names, at most eight)
+   * from one scan, so the names belong to the reading that said a call was on.
+   */
+  sample?(listenerPid: number): { running: boolean; holders: string[] };
+}
 type Binding<T> = { value: T; reason?: never } | { value?: never; reason: string };
 
 const available = { available: true, reason: null };
@@ -33,13 +40,20 @@ export class VoiceHardware {
   private holdTimer?: NodeJS.Timeout;
   private pushToTalk = false;
   private callActive = false;
+  private callSinceMs = 0;
+  /** Who held the microphone at the latest sample while a call lasts; reported to the daemon for its hold lines. */
+  private callApps: string[] = [];
+  /** The last names a sample gave during this call, for the line that says it ended. Never reported. */
+  private lastApps: string[] = [];
   private callCapability: VoiceCapability;
   private poll?: NodeJS.Timeout;
   private mode: VoiceMode = "off";
 
   constructor(private registrar: Binding<Registrar>, private activity: Binding<InputActivity>,
     private listenerPid: () => number, private toggle: () => void, private changed: () => void,
-    private clock: () => number) {
+    private clock: () => number, private log: (line: string) => void = () => {},
+    /** Who holds the microphone changed while the call goes on: sent apart from a report, which would renew the call. */
+    private holders: (apps: string[], sampledUs: number) => void = () => {}) {
     registrar.value?.watchVoiceOver?.(() => this.refreshRegistration());
     this.callCapability = activity.value ? available : unavailable(activity.reason);
   }
@@ -120,14 +134,70 @@ export class VoiceHardware {
   private sample() {
     if (!this.activity.value) return;
     let active = this.callActive;
+    let apps: string[] | undefined;
     let capability: VoiceCapability = available;
-    try { active = this.activity.value.running(this.listenerPid()); }
-    catch (error) { capability = unavailable((VOICE_CALL_POLL_RETRY + reasonOf(error)).slice(0, VOICE_LIMITS.reasonChars)); }
+    try {
+      const activity = this.activity.value;
+      if (activity.sample) {
+        const read = activity.sample(this.listenerPid());
+        active = read.running;
+        apps = micAppNames(read.holders);
+      } else active = activity.running(this.listenerPid());
+    } catch (error) { capability = unavailable((VOICE_CALL_POLL_RETRY + reasonOf(error)).slice(0, VOICE_LIMITS.reasonChars)); }
+    // A holder-only change updates what the next report carries and asks for no report of its own: the
+    // daemon's call freshness is renewed by the reports the shell already sends, exactly as before.
+    if (active && this.callActive && capability.available) this.refreshApps(apps ?? []);
     if (active === this.callActive && capability.reason === this.callCapability.reason) return;
+    this.logTransition(active, capability, apps);
     this.callActive = active;
     this.callCapability = capability;
     if (!active && !this.pushToTalkSession && this.pushToTalk) this.cancelPress();
     this.changed();
+  }
+
+  /** A log line must never change what the shell does, so a failing log is dropped. */
+  private emit(line: string) {
+    try { this.log(line); } catch { /* Diagnostics only. */ }
+  }
+
+  /**
+   * One line per change, in the daemon log: whether a call began or ended and which apps held the
+   * microphone (bundle identifiers or process names, never a window title or any audio), or that
+   * the query failed so the previous reading is being kept. A failure keeps `callActive` as it was.
+   * The names come from the same scan as the reading, never from a second one.
+   */
+  private logTransition(active: boolean, capability: VoiceCapability, apps: string[] | undefined) {
+    if (!capability.available) {
+      if (this.callCapability.available) this.emit(`Voice call detection failed, keeping callActive=${this.callActive}: ${capability.reason}`);
+      return;
+    }
+    if (!this.callCapability.available) this.emit(`Voice call detection recovered callActive=${active}`);
+    if (active === this.callActive) return;
+    const now = Date.now();
+    if (active) {
+      this.callApps = apps ?? [];
+      this.lastApps = this.callApps;
+      this.callSinceMs = now;
+      this.emit(`Voice call detected apps=${this.appsText(this.callApps)}`);
+    } else {
+      this.emit(`Voice call cleared durationMs=${now - this.callSinceMs} apps=${this.appsText(this.lastApps)}`);
+      this.callApps = [];
+      this.lastApps = [];
+    }
+  }
+
+  private appsText(apps: readonly string[]): string {
+    return apps.length ? apps.join(",") : "unknown";
+  }
+
+  /** A call goes on: keep the holder list current, so a hold that changes mid-call names who holds it now. */
+  private refreshApps(apps: string[]) {
+    // Who holds it is a set: the same apps listed in another order are no change.
+    if (apps.length === this.callApps.length && [...apps].sort().join(",") === [...this.callApps].sort().join(",")) return;
+    this.callApps = apps;
+    if (apps.length) this.lastApps = apps;
+    this.emit(`Voice call apps changed apps=${this.appsText(apps)}`);
+    try { this.holders(apps, this.clock()); } catch { /* Diagnostics only. */ }
   }
 
   private edge: Edge = (down, eventUs) => {
@@ -189,7 +259,7 @@ export class VoiceHardware {
       },
       pushToTalkSession: this.pushToTalkSession,
       reportedAtHostUs: this.clock(), registeredHotkey: this.registeredHotkey, hotkeyError: this.hotkeyError,
-      callActive: this.callActive, pushToTalk: this.pushToTalk,
+      callActive: this.callActive, callApps: this.callActive ? this.callApps : [], pushToTalk: this.pushToTalk,
       pushToTalkPressedAtHostUs: this.pushToTalk ? this.press : undefined,
       pushToTalkReleasedAtHostUs: this.release,
     };
@@ -204,7 +274,8 @@ export class VoiceHardware {
   }
 }
 
-export function macVoiceHardware(directory: string, listenerPid: () => number, toggle: () => void, changed: () => void) {
+export function macVoiceHardware(directory: string, listenerPid: () => number, toggle: () => void, changed: () => void,
+  log?: (line: string) => void, holders?: (apps: string[], sampledUs: number) => void) {
   const require = createRequire(join(directory, "voice-hardware.cjs"));
   function load<T>(name: string): Binding<T> {
     try { return { value: require(join(directory, name + ".node")) as T }; }
@@ -213,5 +284,5 @@ export function macVoiceHardware(directory: string, listenerPid: () => number, t
   const [major, minor] = process.getSystemVersion().split(".").map(Number);
   const supported = major! > 14 || (major === 14 && minor! >= 2);
   return new VoiceHardware(load<Registrar>("voice-hotkey"), supported ? load<InputActivity>("mic-activity")
-    : { reason: "Call detection requires macOS 14.2 or later." }, listenerPid, toggle, changed, loadVoiceHostClock(join(directory, "state-lock.node")));
+    : { reason: "Call detection requires macOS 14.2 or later." }, listenerPid, toggle, changed, loadVoiceHostClock(join(directory, "state-lock.node")), log, holders);
 }

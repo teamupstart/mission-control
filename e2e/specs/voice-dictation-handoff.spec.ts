@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
-import { VOICE_HOLD_BLOCK_TEXT } from "../../src/shared/voice.ts";
+import { VOICE_HOLD_KEPT_TEXT } from "../../src/shared/voice.ts";
 import { fixtureSupervisorEnv, fixtureVoiceSupervisor } from "../../test/helpers/voice-supervisor.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
@@ -132,7 +132,7 @@ for (const directed of [false, true]) {
     const kept = page.getByRole("region", { name: "Recently heard" }).getByRole("row").filter({ hasText: /check the build/iu });
     await expect(kept).toHaveCount(1);
     await expect(kept).toContainText("not sent");
-    await expect(kept).toContainText(VOICE_HOLD_BLOCK_TEXT.grant.notSent);
+    await expect(kept).toContainText(VOICE_HOLD_KEPT_TEXT.grant);
     await captureCard(page.getByRole("region", { name: "Recently heard" }), `dictation-input-change-kept${directed ? "-directed" : ""}`);
   });
 }
@@ -172,7 +172,8 @@ test("a push-to-talk message the daemon declines keeps its words on the notice a
     const response = await postAsListener(daemon, "/voice/utterances?revision=" + crypto.randomUUID(),
       { id: crypto.randomUUID(), text: "Steve, check the build", backend: "fluidaudio", capturedAt: Date.now() });
     expect(await response.json()).toEqual({ accepted: false });
-    const notice = page.getByRole("status").filter({ hasText: "Not sent: voice capture changed before this message could be delivered." });
+    // Its words are kept, so the notice points to the resend command rather than asking to say them again.
+    const notice = page.getByRole("status").filter({ hasText: VOICE_HOLD_KEPT_TEXT.released });
     await expect(notice).toContainText("Steve, check the build");
     await captureCard(notice, "dictation-declined");
     expect(daemon.readLog()).toMatch(/\[voice\] declined a push-to-talk utterance stage=classify local=false/u);

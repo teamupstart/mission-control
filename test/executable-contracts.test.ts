@@ -169,6 +169,7 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   ],
   "src/server/util/exec.ts": [
     { operation: "execFile", command: "resolved", contract: "locator-result", reason: "shared locator-backed execution primitive" },
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "the streaming sibling of the primitive above: resolved through the same locator, in its own process group so a cancelled clone stops gh and the git it started" },
   ],
   "src/server/voice-practice/agent.ts": [
     { operation: "spawn", command: "descriptor.command", contract: "current-runtime", reason: "the scripted practice agent starts Mission Control's MCP server from the absolute Node or Electron runtime the daemon recorded in its MCP descriptor" },

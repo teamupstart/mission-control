@@ -4435,19 +4435,26 @@ body {
 .pulse-working .pulse-dot {
   background: var(--working);
 }
-/* Only the reviews segment is clickable, so only it takes a hover affordance. Rounded on
-   the trailing edge alone: it is always last, and a fully-rounded hover inside a pill
-   reads as a second pill. */
+/* Clickable pulse segments take hover and focus affordances. Only the trailing segment
+   rounds its right edge: a rounded corner in the middle of the pill reads as a second pill. */
 .pulse-btn {
   cursor: pointer;
-  border-radius: 0 999px 999px 0;
+  border-radius: 0;
   transition: background 0.14s ease;
+}
+.pulse > .pulse-btn:last-child,
+.pulse > .lost-wrap:last-child .pulse-btn {
+  border-radius: 0 999px 999px 0;
 }
 .pulse-btn:hover {
   background: var(--panel-2);
 }
 .pulse-btn:hover .pulse-n {
   color: var(--attention);
+}
+.pulse-btn:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: -2px;
 }
 
 /* The connection state LEADS the readout instead of trailing the action cluster, because
@@ -5090,6 +5097,12 @@ body {
 .topbar[data-rung~="3"]:has(.filter-box:focus-within) .pulse:not(:has(.pulse-btn)) .pulse-link,
 .topbar[data-rung~="3"]:has(.filter-input:not(:placeholder-shown)) .pulse:not(:has(.pulse-btn)) .pulse-link {
   border-radius: 999px;
+}
+/* When filter compaction hides trailing non-button readouts (such as `working`), the last
+   surviving button becomes the pill's trailing edge and takes its right-edge rounding. */
+.topbar[data-rung~="3"]:has(.filter-box:focus-within) .pulse > .pulse-btn:not(:has(~ .pulse-btn)):not(:has(~ .lost-wrap)),
+.topbar[data-rung~="3"]:has(.filter-input:not(:placeholder-shown)) .pulse > .pulse-btn:not(:has(~ .pulse-btn)):not(:has(~ .lost-wrap)) {
+  border-radius: 0 999px 999px 0;
 }
 
 /* Rung 4: Foreman and the page segment drop to their glyphs. Split from rung 5 deliberately -
@@ -48820,4 +48833,180 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* Focused Inbox Phase 1: header actions, safe previews, and Settings > Inbox volume controls. */
+.modal-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.inbox-split-row-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  grid-column: 1 / -1;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.inbox-written-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.inbox-written-preview-lead {
+  margin: 0;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.inbox-written-preview-reason {
+  margin: 0;
+  font-size: 12px;
+}
+
+.inbox-written-preview-band {
+  background: var(--bg-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+
+.inbox-written-preview-exceptions {
+  border-color: color-mix(in oklab, var(--attention) 34%, var(--border));
+}
+
+.inbox-written-preview-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.inbox-written-preview-list,
+.inbox-written-preview-ref-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.inbox-written-preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.inbox-written-preview-meta {
+  font-size: 12px;
+}
+
+.inbox-settings-return {
+  margin-bottom: 12px;
+}
+
+.inbox-settings-summary {
+  background: var(--bg-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+}
+
+.inbox-settings-summary h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.inbox-settings-summary ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.inbox-settings-summary strong {
+  color: var(--fg);
+}
+
+.inbox-settings-group {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.inbox-detail-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.inbox-detail-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.inbox-detail-option.is-selected {
+  border-color: var(--working);
+  background: color-mix(in oklab, var(--working) 8%, transparent);
+}
+
+.inbox-detail-option input {
+  margin-top: 3px;
+}
+
+.inbox-replies-block {
+  margin-top: 14px;
+}
+
+.inbox-replies-block h5 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
+
+.inbox-prereq-notice,
+.inbox-retention-warn {
+  background: var(--bg-2);
+  border: 1px solid color-mix(in oklab, var(--attention) 34%, var(--border));
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 8px 0;
+}
+
+.inbox-retention-warn p {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+}
+
+.inbox-settings-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 12px;
 }

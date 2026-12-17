@@ -77,7 +77,14 @@ export interface VoiceConfigState {
   /**
    * Show an edit immediately and resolve to whether the daemon kept it.
    */
-  update: (patch: VoiceConfigPatch, observedProviderRevision?: string) => Promise<boolean>;
+  update: (
+    patch: VoiceConfigPatch,
+    observedProviderRevision?: string,
+    options?: {
+      expectedRetentionDays?: number;
+      onRetentionConflict?: (currentDays: number) => void;
+    },
+  ) => Promise<boolean>;
   /** Why the last edit didn't stick, or null. Cleared by an edit made after it that does. */
   error: string | null;
 }
@@ -184,7 +191,14 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
     };
   }, [clock, pollWhileOpen, observeProvider, setConfirmed, unconfirmedProviderEdit, settingsRevision]);
 
-  const update = useCallback((patch: VoiceConfigPatch, observedProviderRevision?: string): Promise<boolean> => {
+  const update = useCallback((
+    patch: VoiceConfigPatch,
+    observedProviderRevision?: string,
+    options?: {
+      expectedRetentionDays?: number;
+      onRetentionConflict?: (currentDays: number) => void;
+    },
+  ): Promise<boolean> => {
     const { decisionProvider, ...settings } = patch;
     const changesProvider = decisionProvider !== undefined;
     const changesSettings = Object.keys(settings).length > 0;
@@ -225,7 +239,13 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
       const signal = sendProvider && providerRequest ? providerRequest.signal : AbortSignal.timeout(SETTINGS_REQUEST_TIMEOUT_MS);
       const settingsExpiry = sendProvider ? undefined : await clock.deadline(SETTINGS_REQUEST_TIMEOUT_MS, signal);
       let res = sendProvider && order && !order.ticket ? order
-        : await api.setVoiceConfig(sendProvider ? patch : settings, sendProvider ? order?.ticket : undefined, signal, settingsExpiry);
+        : await api.setVoiceConfig(
+          sendProvider ? patch : settings,
+          sendProvider ? order?.ticket : undefined,
+          signal,
+          settingsExpiry,
+          options?.expectedRetentionDays,
+        );
       // A receipt captured at click time establishes order independently of
       // latency. Without one, the daemon's idle interval must cover the whole trip.
       const window = order?.intentWindow;
@@ -241,6 +261,7 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
         (res.ok || res.status === undefined || res.status >= 500);
       const kept = res.ok && res.config !== undefined && !unconfirmed;
       const current = confirmedRef.current ?? res.config;
+      const retentionConflict = res.status === 409 && "code" in res && res.code === "retention_changed" && res.config !== undefined;
       if (unconfirmed && edit.id > confirmedProviderEdit.current) {
         // The write may already have committed. Invalidate both reads before displaying
         // any routing destination again, and ignore older local write acknowledgements.
@@ -252,11 +273,16 @@ export function useVoiceConfig(pollWhileOpen: boolean): VoiceConfigState {
           observeProvider(res.providerRevision, res.config.decisionProvider);
         }
         setConfirmed({
-          ...(changesSettings && kept ? res.config : current),
+          ...(changesSettings && (kept || retentionConflict) ? res.config : current),
           decisionProvider: latestProvider.current ? latestProvider.current.selection : current.decisionProvider,
         });
       }
       setPending(pendingRef.current.filter((candidate) => candidate.id !== edit.id));
+      if (retentionConflict && res.config) {
+        if (edit.id > errorAfter.current) setError(null);
+        options?.onRetentionConflict?.(res.config.spokenReplies.replyRetentionDays);
+        return false;
+      }
       if (superseded() && !changesSettings) return false;
       if (!kept) {
         errorAfter.current = nextEdit.current;

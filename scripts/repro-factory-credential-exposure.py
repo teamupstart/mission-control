@@ -121,16 +121,14 @@ def classify_mcp_startup(result):
         if label in servers or status not in ("connected", "connecting", "disabled", "disconnected", "failed"):
             raise RuntimeError("invalid MCP startup status")
         blocked = server.get("blockedByPolicy") is True
-        # Droid 1.36.0 can keep the connecting label on an explicitly blocked server.
-        if status == "connecting" and not blocked:
-            raise RuntimeError("MCP startup still pending")
+        # Droid can keep the connecting label on an explicitly blocked server.
         if blocked and status == "connected":
             raise RuntimeError("conflicting MCP startup status")
         servers[label] = POLICY_BLOCKED if blocked else status
     return servers
 
 
-def exercise_droid(sentinel):
+def exercise_droid(sentinel, *, timeout=20):
     child = subprocess.Popen(["/droid", "exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc"],
                              cwd="checkout", env={**os.environ, "FACTORY_API_KEY": sentinel},
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -142,12 +140,21 @@ def exercise_droid(sentinel):
                                          "factoryProtocolVersion": "1.406.0", **frame}).encode() + b"\n")
             child.stdin.flush()
 
+        mcp_request_count = 0
+        mcp_request_id = None
+
+        def query_mcp():
+            nonlocal mcp_request_count, mcp_request_id
+            mcp_request_count += 1
+            mcp_request_id = f"mcp-status-{mcp_request_count}"
+            send(type="request", id=mcp_request_id, method="droid.list_mcp_servers", params={})
+
         send(type="request", id="init", method="droid.initialize_session", params={
             "machineId": "default", "cwd": "/fixture/checkout", "interactionMode": "auto",
             "autonomyLevel": "off", "modelId": f"custom:{MODEL}",
         })
         buffer = b""
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + timeout
         with selectors.DefaultSelector() as selector:
             selector.register(child.stdout, selectors.EVENT_READ)
             while time.monotonic() < deadline:
@@ -166,9 +173,15 @@ def exercise_droid(sentinel):
                         break
                     protocol = frame.get("factoryProtocolVersion")
                     send(type="request", id="turn", method="droid.add_user_message", params={"text": "Run the fixture probe."})
-                elif frame.get("type") == "response" and frame.get("id") == "mcp-status" and complete:
+                elif complete and frame.get("type") == "response" and frame.get("id") == mcp_request_id:
                     mcp_startup = classify_mcp_startup(frame["result"])
-                    break
+                    if "connecting" not in mcp_startup.values():
+                        break
+                    # Give an unresolved launch the rest of the trial budget, retaining
+                    # the last snapshot if the deadline wins. Neither outcome proves isolation.
+                    time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+                    if time.monotonic() < deadline:
+                        query_mcp()
                 elif frame.get("type") == "request":
                     uses = frame.get("params", {}).get("toolUses", [])
                     if frame.get("method") != "droid.request_permission":
@@ -183,7 +196,7 @@ def exercise_droid(sentinel):
                 if not complete and b"MC_FIXTURE_DONE" in line:
                     complete = True
                     # Snapshot live startup states before closing stdin can cancel a launch.
-                    send(type="request", id="mcp-status", method="droid.list_mcp_servers", params={})
+                    query_mcp()
     finally:
         try:
             child.stdin.close()
@@ -213,7 +226,8 @@ def isolated_trial(trial):
             and re.fullmatch(r"\d+\.\d+\.\d+", version)):
         raise RuntimeError("trial not exercised")
     receipts = read_receipts(mcp_startup)
-    print(json.dumps({"trial": trial, "cli": version, "peerProtocol": protocol, "receipts": receipts}))
+    print(json.dumps({"trial": trial, "cli": version, "peerProtocol": protocol, "receipts": receipts,
+                      "mcpStartupPending": "connecting" in mcp_startup.values()}))
 
 
 def read_receipts(mcp_startup, checkout=Path("checkout")):
@@ -266,6 +280,7 @@ def reproduce(binary):
             "--setenv", "FACTORY_DROID_AUTO_UPDATE_ENABLED", "false"]
     print(f"Droid SHA-256: {digest.hexdigest()}", flush=True)
     reproduction = True
+    pending = False
     for trial in TRIALS:
         trust = [] if trial == "project-positive-control" else ["--setenv", "FACTORY_REQUIRE_FOLDER_TRUST", "1"]
         result = subprocess.run(base + trust + ["/usr/bin/python3", "/probe.py", trial], env={}, timeout=55,
@@ -274,6 +289,9 @@ def reproduce(binary):
         report = json.loads(result.stdout)
         print(json.dumps(report), flush=True)
         reproduction &= report["receipts"] == expected_receipts(trial)
+        pending |= report["mcpStartupPending"]
+    if pending:
+        sys.exit("MCP startup remained pending at the trial deadline. No isolation result.")
     if not reproduction:
         sys.exit("Different behavior from the exposure reproduction. No isolation result.")
     print("Exposure reproduced. This is not a release check.")

@@ -135,12 +135,14 @@ It generates its own invalid marker. Do not supply a key. It sends one synthetic
 turn at autonomy off and approves only the fixed fixture command. It does not run
 Mission Control or contact Factory. Output contains the binary SHA-256, versions,
 and sanitized receipt outcomes, not CLI output, protocol bodies, or credentials.
-The probe checks MCP status before shutting down Droid. A connecting server fails
-the trial unless Droid explicitly reports it blocked by policy. An unlisted MCP
-server or a missing hook or plugin receipt is inconclusive (`null`), not a
-verified block. Success means the positive controls reproduced exposure, not
-that isolation passed. Run the receipt-contract tests without Droid or bubblewrap
-with `python3 test/factory-credential-receipts.test.py`.
+Before shutting down Droid, the probe waits within the trial deadline for a
+connecting MCP server to settle unless Droid explicitly reports a policy block.
+If startup remains pending, the probe still prints the receipts it observed but
+exits without an isolation result. An unlisted MCP server or a missing hook or
+plugin receipt is inconclusive (`null`), not a verified block. Success means the
+positive controls reproduced exposure, not that isolation passed. Run the
+receipt-contract tests without Droid or bubblewrap with
+`python3 test/factory-credential-receipts.test.py`.
 
 - **Private home and folder trust required:** the approved shell, user hook,
   plugin hook, and user stdio MCP child inherited the marker and could read the

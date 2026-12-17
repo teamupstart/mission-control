@@ -160,3 +160,26 @@ test("an iTerm2 environment ID binds to the bare GUID returned by AppleScript", 
   const sess = { terminals: [mkEmuHandle({ backend: "iterm", paneId: "UUID" })] } as Session;
   assert.equal(hookKey, sessionKey(sess));
 });
+
+test("the hook's reported pid resolves to discovery's root pid, so paneless binding works", async () => {
+  // Discovery names a session by its root agent pid; the hook captures the agent's pid chain.
+  // The registry compares them exactly, so the chain a hook sends must contain `Session.pid`.
+  const { correlate } = await import("../src/server/discovery/correlate.ts");
+  const procs = [
+    { pid: 40, ppid: 1, tty: "ttys9", startRaw: "", startMs: 1, command: "-zsh", agent: null, agentNative: false },
+    { pid: 41, ppid: 40, tty: "ttys9", startRaw: "", startMs: 2, command: "claude", agent: "claude", agentNative: true },
+  ];
+  const [found] = correlate({ procs, terminals: [] } as never, new Map([[41, "/w"]]));
+  assert.equal(found?.pid, 41);
+  const { setProcessReader } = await import("../src/server/discovery/hook-origin.ts");
+  // The hook script is a child of the agent: the pid it reports is 42, whose parent is 41.
+  setProcessReader((pid) => ({ 42: { ppid: 41, command: "node hook.mjs" }, 41: { ppid: 40, command: "claude" } })[pid] ?? null);
+  try {
+    const { Registry } = await import("../src/server/registry.ts");
+    const registry = new Registry();
+    registry.applyDiscovery([found!]);
+    assert.equal(registry.findSessionByEnv({ agentPid: 42 }, null, null)?.pid, 41);
+  } finally {
+    setProcessReader(null);
+  }
+});

@@ -145,11 +145,16 @@ test("factory prose redacts Basic credentials and generic token fields but keeps
   const secrets = [
     "Basic dXNlcjpwYXNzd29yZDEyMw==",
     "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ",
-    'curl -H "X: Basic dXNlcjpwYXNz1234"',
+    'curl -H "X: Basic dXNlcjpwYXNz"',
     '{"token": "synthetic-value"}',
     '{"authToken":"synthetic-value"}',
     "{'token' = 'synthetic-value'}",
     '"sessionToken": "synthetic-value"',
+    "Basic YTpi",
+    "Basic YTpi.",
+    "Basic dXNlcjo=",
+    "Basic dXNlcjpwYXNzd29yZDEyMw",
+    "Basic Zm9vOmJhcg",
   ];
   for (const secret of secrets) {
     assert.equal(factoryProse(secret, key), mark, secret);
@@ -163,6 +168,12 @@ test("factory prose redacts Basic credentials and generic token fields but keeps
     "Basic Authentication overview",
     "This is a basic configuration of the token bucket.",
     "Basic TypeScript tips",
+    "Basic XMLHttpRequest usage",
+    "Basic HTTPS",
+    "Basic HTTP auth with OAuth",
+    "Basic JavaScript",
+    "Basic Zm9v",
+    "Basic abcd efgh",
     "The token: a short explanation without quotes.",
     "Use the word \"token\" sparingly in prose.",
   ];

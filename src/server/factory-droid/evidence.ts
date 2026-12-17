@@ -30,12 +30,23 @@ const CREDENTIAL_LINE = /(?:\b(?:api[-_ ]?key|(?:access|refresh|auth)[-_ ]?token
 
 // A quoted key ending in "token" (including a bare "token") followed by : or =.
 const TOKEN_FIELD = /["'][\w-]*token["']\s*[:=]/i;
-// Case-sensitive so prose like "basic usage" is untouched. The payload must look like base64
-// (digit, +, /, = or three capitals) so "Basic Authentication" is not a credential.
-const BASIC_CREDENTIAL = /\bBasic\s+(?=[A-Za-z0-9+/]*(?:[0-9+/=]|[A-Z][a-z]*[A-Z][a-z]*[A-Z]))[A-Za-z0-9+/]{8,}={0,2}(?![\w+/=])/;
+// Case-sensitive so prose like "basic usage" is untouched.
+const BASIC_PAYLOAD = /\bBasic\s+([A-Za-z0-9+/_-]{4,}={0,2})(?![\w+/=-])/g;
+
+// A Basic credential is base64("user:password"), so decode the payload instead of guessing from its
+// length or capitals: "YTpi" is a credential, while "HTTPS" and "XMLHttpRequest" decode to bytes.
+function isBasicCredential(payload: string): boolean {
+  const decoded = Buffer.from(payload, "base64").toString("latin1");
+  return /^[\x20-\x7e]+$/.test(decoded) && decoded.includes(":") && !decoded.startsWith(":");
+}
+
+function holdsBasicCredential(line: string): boolean {
+  for (const match of line.matchAll(BASIC_PAYLOAD)) if (isBasicCredential(match[1]!)) return true;
+  return false;
+}
 
 function holdsCredentialLine(line: string): boolean {
-  return CREDENTIAL_LINE.test(line) || TOKEN_FIELD.test(line) || BASIC_CREDENTIAL.test(line);
+  return CREDENTIAL_LINE.test(line) || TOKEN_FIELD.test(line) || holdsBasicCredential(line);
 }
 
 function visible(value: Record<string, unknown>): boolean {

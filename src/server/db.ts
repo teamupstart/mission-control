@@ -49,7 +49,7 @@ import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } fr
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
-import { actionPullRequestKey, hasRejection, rejectedOperation } from "./workflows/lookup-queries.ts";
+import { actionPullRequestKey, activeBindingRunOrder, hasRejection, openRunStatusPredicate, rejectedOperation } from "./workflows/lookup-queries.ts";
 import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
 import { assertTestStateIsolation } from "./state/isolation.ts";
@@ -5707,7 +5707,7 @@ function migrate(d: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_workflow_active_binding_page
         ON workflow_bindings(state) WHERE state = 'active';
       CREATE INDEX IF NOT EXISTS idx_workflow_open_binding
-        ON workflow_runs(binding_id, started_at DESC) WHERE status NOT IN ('completed', 'cancelled', 'failed');
+        ON workflow_runs(binding_id, ${activeBindingRunOrder}) WHERE ${openRunStatusPredicate};
     `);
     d.exec("COMMIT;");
   } catch (error) {

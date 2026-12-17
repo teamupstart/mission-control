@@ -13481,10 +13481,10 @@ export class WorkflowManager {
           try {
             check = { allowed: await this.reader.read(step.value) };
           } catch (error) {
-            // Stop without losing publication of earlier commits.
+            // Defer this run to a later sweep. Earlier commits still publish.
             workflowLog("error", { event: "retention_count_failed", run: step.value.runId, error: workflowErrorCode(error) });
             sweepFailures++;
-            step = steps.next(false);
+            step = steps.next();
             continue;
           }
         } else await yieldToEventLoop();
@@ -13531,26 +13531,31 @@ export class WorkflowManager {
   private async sweepRetention(): Promise<void> {
     if (this.retentionRunning) return;
     this.retentionRunning = true;
-    let historyFinished = false;
+    let failed = false;
     try {
       const cleanup = this.engine.reconcileTerminalRepositoryWorkloads();
       if (cleanup) await cleanup;
       await this.sweepRunHistory();
-      historyFinished = true;
-      await this.reconcileFiles();
-      this.retentionMaintenanceFailed = false;
     } catch (error) {
-      this.retentionMaintenanceFailed = true;
-      if (!historyFinished) {
-        this.lastRetentionAt = Date.now();
-        this.lastRetentionCompacted = 0;
-        this.lastRetentionDeleted = 0;
-      }
+      failed = true;
+      this.lastRetentionAt = Date.now();
+      this.lastRetentionCompacted = 0;
+      this.lastRetentionDeleted = 0;
       workflowLog("error", {
         event: "retention_failed",
-        error: error instanceof Error ? error.name : "unknown",
+        error: workflowErrorCode(error),
       });
     }
+    try {
+      await this.reconcileFiles();
+    } catch (error) {
+      failed = true;
+      workflowLog("error", {
+        event: "retention_failed",
+        error: workflowErrorCode(error),
+      });
+    }
+    this.retentionMaintenanceFailed = failed;
     try {
       await this.repositoryArtifacts.reconcile();
     } catch (error) {

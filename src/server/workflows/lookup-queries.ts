@@ -1,5 +1,11 @@
-// SQLite matches expression indexes syntactically. Keep the expressions and
-// partial predicates identical on upgrade and at each lookup.
+import { WORKFLOW_RUN_STATUSES, workflowRunIsOpen } from "@shared/workflow.ts";
+
+// SQLite matches expression and partial indexes syntactically. Keep the
+// expressions and predicates identical on upgrade and at each lookup.
+export const openRunStatuses = WORKFLOW_RUN_STATUSES.filter(workflowRunIsOpen);
+export const openRunStatusPredicate = `status IN (${openRunStatuses.map(status => `'${status}'`).join(", ")})`;
+export const activeBindingRunOrder = "started_at DESC";
+
 export const rejectedOperation = "json_extract(review_input_json, '$.operationId')";
 export const hasRejection = "review_rejections_json IS NOT NULL AND json_valid(review_input_json)";
 export const lastRejectionSql = `SELECT id FROM workflow_node_attempts

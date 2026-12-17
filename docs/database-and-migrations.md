@@ -55,8 +55,8 @@ Before each legacy deletion page the worker uses the completion-time and ID inde
 to check for enough newer eligible runs. A binding reset can move a candidate into
 the protected set without changing its timestamp. The daemon compares its connection's
 SQLite change counter across the worker read. It defers the run if three consecutive
-reads overlap writes. A failed count stops deletion and preserves notifications for
-earlier commits. The first unfinished deletion page records `retention_delete_keep`
+reads overlap writes. A failed count defers that run, continues to later
+candidates, and preserves notifications for earlier commits. The first unfinished deletion page records `retention_delete_keep`
 in the same transaction. A non-null value distinguishes a partial deletion from
 intact history. Partial runs do not count toward the legacy floor. A later sweep
 can finish an interrupted deletion at the same or a lower floor. An increased

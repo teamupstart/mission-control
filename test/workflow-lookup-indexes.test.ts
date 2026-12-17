@@ -68,6 +68,15 @@ test("workflow lookup indexes upgrade populated databases twice and seek by path
     assert.match(owners, /SEARCH workflow_runs USING (COVERING )?INDEX idx_workflow_open_binding/);
     assert.doesNotMatch(owners, /SCAN |TEMP B-TREE/);
     if (!pass) t.diagnostic(owners.split("\n")[0]!);
+    const activePrepare = t.mock.method(db, "prepare");
+    store.activeRunForBinding("missing");
+    activePrepare.mock.restore();
+    const activeSql = activePrepare.mock.calls[0]!.arguments[0];
+    const activePlan = db.prepare("EXPLAIN QUERY PLAN " + activeSql).all("missing")
+      .map(row => row.detail).join("\n");
+    assert.match(activePlan, /SEARCH workflow_runs USING (COVERING )?INDEX idx_workflow_open_binding/);
+    assert.doesNotMatch(activePlan, /SCAN |TEMP B-TREE/);
+    if (!pass) t.diagnostic(activePlan);
     for (const [sql, index] of [
       [retainedImageSql, "idx_workflow_images_path"],
       [retainedCommandSql, "idx_workflow_retained_command_key"],

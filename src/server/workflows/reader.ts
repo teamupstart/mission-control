@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import type { WorkflowStore } from "./store.ts";
-import { readWorkflow, type WorkflowRead, type WorkflowReadReply, type WorkflowReadResults } from "./read-query.ts";
+import { deserializeWorkflowReadError, readWorkflow, type WorkflowRead, type WorkflowReadReply, type WorkflowReadResults } from "./read-query.ts";
 
 /** One queue per daemon, so concurrent dashboard reads cannot launch a
  * worker per request. An idle reader holds neither a snapshot nor a handle. */
@@ -30,7 +30,7 @@ export class WorkflowReader {
       if (worker !== this.worker) return;
       const job = this.pending.shift()!;
       if (reply.ok) job.resolve(reply.result);
-      else job.reject(reply.error);
+      else job.reject(deserializeWorkflowReadError(reply.error));
       if (!this.pending.length) {
         worker.unref();
         this.idle = setTimeout(() => this.close(), 30_000).unref();

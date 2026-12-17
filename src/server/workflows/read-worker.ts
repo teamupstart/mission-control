@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import { WorkflowStore } from "./store.ts";
-import { readWorkflow, type WorkflowRead, type WorkflowReadReply } from "./read-query.ts";
+import { readWorkflow, serializeWorkflowReadError, type WorkflowRead, type WorkflowReadReply } from "./read-query.ts";
 
 const { path, workflows } = workerData as ReturnType<WorkflowStore["readSource"]>;
 if (!path || !parentPort) throw new Error("Missing workflow reader database or message port");
@@ -25,6 +25,6 @@ port.on("message", (request: WorkflowRead) => {
   try {
     port.postMessage({ ok: true, result: readSnapshot(path, request) } satisfies WorkflowReadReply);
   } catch (error) {
-    port.postMessage({ ok: false, error: error instanceof Error ? error : new Error(String(error)) } satisfies WorkflowReadReply);
+    port.postMessage({ ok: false, error: serializeWorkflowReadError(error) } satisfies WorkflowReadReply);
   }
 });

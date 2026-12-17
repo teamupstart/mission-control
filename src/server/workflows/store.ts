@@ -4,7 +4,7 @@ import { PullRequestDraftContestationSchema, PullRequestDraftScopeSchema, PullRe
 import { writingDigest } from "../pull-request-writing-digest.ts";
 import { externalOwnsReview } from "./external-binding.ts";
 import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./repository-probe-evidence.ts";
-import { actionPullRequestKey, lastRejectionSql, retainedImageSql } from "./lookup-queries.ts";
+import { actionPullRequestKey, activeBindingRunOrder, lastRejectionSql, openRunStatuses, openRunStatusPredicate, retainedImageSql } from "./lookup-queries.ts";
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
@@ -463,7 +463,6 @@ const WorkflowRunMetadataRowSchema = z.object({
 });
 const GateOwnerRowSchema = WorkflowRunMetadataRowSchema.omit({ gate_state_json: true });
 const gateOwnerColumns = Object.keys(GateOwnerRowSchema.shape).map(column => `r.${column}`).join(", ");
-const openRunStatuses = WORKFLOW_RUN_STATUSES.filter(workflowRunIsOpen);
 const latestSubmissionClause = "FROM workflow_submissions WHERE run_id = ? ORDER BY round DESC, segment DESC LIMIT 1";
 const runMetadataColumns = Object.keys(WorkflowRunMetadataRowSchema.shape).map(column => `r.${column}`).join(", ");
 
@@ -6046,8 +6045,8 @@ export class WorkflowStore {
       FROM workflow_bindings b ${scoped ? "" : "INDEXED BY idx_workflow_active_binding_page"}
       LEFT JOIN workflow_runs r ON r.rowid = (
         SELECT rowid FROM workflow_runs WHERE binding_id = b.id
-          AND status NOT IN ('completed', 'cancelled', 'failed')
-        ORDER BY started_at DESC LIMIT 1
+          AND ${openRunStatusPredicate}
+        ORDER BY ${activeBindingRunOrder} LIMIT 1
       ) WHERE b.state = 'active' AND ${scoped ? "b.id = ?" : `b.rowid <= ? ${scope.after === null ? "" : "AND b.rowid > ?"}`}
       ORDER BY b.rowid LIMIT ?`).all(...(scoped ? [scope.bindingId]
         : [scope.through, ...(scope.after === null ? [] : [scope.after])]), limit);
@@ -6092,8 +6091,8 @@ export class WorkflowStore {
   activeRunForBinding(bindingId: string): WorkflowRun | null {
     const row = this.db.prepare(
       `SELECT * FROM workflow_runs
-        WHERE binding_id = ? AND status NOT IN ('completed', 'cancelled', 'failed')
-        ORDER BY started_at DESC LIMIT 1`,
+        WHERE binding_id = ? AND ${openRunStatusPredicate}
+        ORDER BY ${activeBindingRunOrder} LIMIT 1`,
     ).get(bindingId);
     return row ? parseWorkflowRunRow(this.withIntentAdoption(row)) : null;
   }
@@ -14340,13 +14339,12 @@ export class WorkflowStore {
         .run(run.triggerSource === "ensemble" ? this.externalExpectationFor(run.id)?.expectedHeadSha ?? null : null,
           accepted?.submissionId ?? null, accepted?.submissionId ?? null,
           run.bindingId, ids, manualWorkflowTriggerKey(run.bindingId, ""));
-      // Inspector retries reference both attempts and calls. Let attempt
-      // deletion cascade to retries before deleting the corresponding calls.
-      const attempts = this.db.prepare(`DELETE FROM workflow_node_attempts WHERE rowid IN (
-        SELECT rowid FROM workflow_node_attempts WHERE submission_id IN (SELECT value FROM json_each(?)) LIMIT ?
-      ) RETURNING ${actionPullRequestKey} AS prKey`).all(ids, RETENTION_ROWS_PER_STEP);
-      this.recordExpiredReviewOwner(run, new Set(attempts.flatMap(row => typeof row.prKey === "string" ? [row.prKey] : [])));
-      if (attempts.length === RETENTION_ROWS_PER_STEP) return "more";
+      // Record the pinned gate's PR review boundary in the first destructive
+      // transaction before deleting attempts so a partial deletion never
+      // lets an older Local Inspector pass satisfy a newer owner's PR.
+      const gateKey = pinnedReviewPr(run);
+      if (gateKey) this.recordExpiredReviewOwner(run, new Set([gateKey]));
+      if (this.deleteAttemptPage(run, ids) === "more") return "more";
       for (const table of ["workflow_submission_readiness_overrides", "workflow_edge_receipts",
         "workflow_submission_text_artifacts"]) {
         const removed = this.db.prepare(`DELETE FROM ${table} WHERE rowid IN (
@@ -14390,6 +14388,65 @@ export class WorkflowStore {
     if (gateKey) this.recordExpiredReviewOwner(run, new Set([gateKey]));
     this.db.prepare("DELETE FROM workflow_runs WHERE id = ?").run(run.id);
     return "done";
+  }
+
+  /** Drain cascading descendants of settled attempts leaf-first in indexed
+   * pages of at most 512 rows per table before deleting the attempts. */
+  private deleteAttemptPage(run: WorkflowRun, submissionIds: string): "more" | "done" {
+    const rows = this.db.prepare(
+      `SELECT id FROM workflow_node_attempts WHERE submission_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
+    ).all(submissionIds, RETENTION_ROWS_PER_STEP);
+    if (!rows.length) return "done";
+    const attemptIds = JSON.stringify(rows.map(row => row.id));
+    for (const table of ["workflow_inspector_retries", "workflow_inspector_units"] as const) {
+      const removed = this.db.prepare(`DELETE FROM ${table} WHERE rowid IN (
+        SELECT rowid FROM ${table} WHERE attempt_id IN (SELECT value FROM json_each(?)) LIMIT ?
+      )`).run(attemptIds, RETENTION_ROWS_PER_STEP);
+      if (removed.changes === RETENTION_ROWS_PER_STEP) return "more";
+    }
+    this.db.prepare(
+      `DELETE FROM workflow_inspector_recovery WHERE attempt_id IN (SELECT value FROM json_each(?))`,
+    ).run(attemptIds);
+    this.db.prepare(
+      `DELETE FROM workflow_inspector_operations WHERE attempt_id IN (SELECT value FROM json_each(?))`,
+    ).run(attemptIds);
+    const workloads = this.db.prepare(
+      `SELECT id FROM workflow_repository_workloads WHERE attempt_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
+    ).all(attemptIds, RETENTION_ROWS_PER_STEP);
+    if (workloads.length) {
+      const workloadIds = JSON.stringify(workloads.map(row => row.id));
+      const queries = this.db.prepare(
+        `SELECT operation_id FROM workflow_repository_queries WHERE workload_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
+      ).all(workloadIds, RETENTION_ROWS_PER_STEP);
+      if (queries.length) {
+        const operationIds = JSON.stringify(queries.map(row => row.operation_id));
+        const handles = this.db.prepare(`DELETE FROM workflow_repository_handles WHERE rowid IN (
+          SELECT rowid FROM workflow_repository_handles WHERE operation_id IN (SELECT value FROM json_each(?)) LIMIT ?
+        )`).run(operationIds, RETENTION_ROWS_PER_STEP);
+        if (handles.changes === RETENTION_ROWS_PER_STEP) return "more";
+        this.db.prepare(
+          `DELETE FROM workflow_repository_queries WHERE operation_id IN (SELECT value FROM json_each(?))`,
+        ).run(operationIds);
+        if (queries.length === RETENTION_ROWS_PER_STEP) return "more";
+      }
+      const events = this.db.prepare(`DELETE FROM workflow_repository_events WHERE rowid IN (
+        SELECT rowid FROM workflow_repository_events WHERE workload_id IN (SELECT value FROM json_each(?)) LIMIT ?
+      )`).run(workloadIds, RETENTION_ROWS_PER_STEP);
+      if (events.changes === RETENTION_ROWS_PER_STEP) return "more";
+      this.db.prepare(
+        `DELETE FROM workflow_repository_local_owners WHERE workload_id IN (SELECT value FROM json_each(?))`,
+      ).run(workloadIds);
+      this.db.prepare(
+        `DELETE FROM workflow_repository_workloads WHERE id IN (SELECT value FROM json_each(?))`,
+      ).run(workloadIds);
+      if (workloads.length === RETENTION_ROWS_PER_STEP) return "more";
+    }
+    const attempts = this.db.prepare(
+      `DELETE FROM workflow_node_attempts WHERE id IN (SELECT value FROM json_each(?))
+       RETURNING ${actionPullRequestKey} AS prKey`,
+    ).all(attemptIds);
+    this.recordExpiredReviewOwner(run, new Set(attempts.flatMap(row => typeof row.prKey === "string" ? [row.prKey] : [])));
+    return rows.length === RETENTION_ROWS_PER_STEP ? "more" : "done";
   }
 
   /** Only the last retained reference queues a shared body. The cleanup

@@ -1399,7 +1399,7 @@ test("legacy retention defers after three overlapping writes and deletes on a st
   assert.equal(store.getSubmission("sub"), null);
 });
 
-test("legacy retention reports committed deletions if a later worker count fails", async t => {
+test("legacy retention defers a run whose worker count fails and continues deleting later candidates", async t => {
   const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
   const flag = { kind: "flag", id: "workflow-history-retention" } as const;
   const enabled = featureEnabled(flag.id);
@@ -1408,6 +1408,7 @@ test("legacy retention reports committed deletions if a later worker count fails
   seedReusableCatalog();
   insertRun("first", "completed", 1);
   insertRun("second", "completed", 1);
+  insertRun("third", "completed", 1);
   db.exec("UPDATE workflow_runs SET evidence_pruned_at=1");
   for (let i = 0; i < 1000; i++) insertRun("keep-" + i, "completed", Date.now());
   const registry = new Registry();
@@ -1423,9 +1424,10 @@ test("legacy retention reports committed deletions if a later worker count fails
   await manager["sweepRunHistory"]();
   assert.equal(store.getRun("first"), null);
   assert.ok(store.getRun("second"));
-  assert.equal(manager.status().lastRetentionDeleted, 1);
+  assert.equal(store.getRun("third"), null);
+  assert.equal(manager.status().lastRetentionDeleted, 2);
   assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
-  assert.deepEqual(removed.mock.calls.map(call => call.arguments[0]), ["first"]);
+  assert.deepEqual(removed.mock.calls.map(call => call.arguments[0]), ["first", "third"]);
 });
 
 test("legacy retention sweeps finished history hourly and leaves stale blocked runs recoverable", async t => {
@@ -2367,3 +2369,61 @@ for (const mode of ["age-only", "legacy"] as const) {
     }
   });
 }
+
+test("file reconciliation still drains queued image trash when history discovery fails", async t => {
+  const { mkdirSync, writeFileSync, existsSync } = await import("node:fs");
+  const { resolveEvidenceStoragePath } = await import("../src/server/workflows/images.ts");
+  seedReusableCatalog();
+  insertRun("old", "completed", 1);
+  const retained = resolveEvidenceStoragePath("retained/history-fail-trash.png");
+  mkdirSync(resolveEvidenceStoragePath("retained"), { recursive: true });
+  writeFileSync(retained, "png");
+  db.exec(`INSERT INTO workflow_image_cleanup (id, storage_relative_path, trash_relative_path, state, created_at, updated_at)
+    VALUES ('trash-1', 'retained/history-fail-trash.png', '.trash/trash-1', 'pending', 1, 1)`);
+  const manager = new WorkflowManager(new Registry(), store);
+  t.after(() => manager.stop());
+  t.mock.method(manager["reader"], "read", async () => {
+    throw Object.assign(new Error("busy"), { code: "ERR_SQLITE_ERROR" });
+  });
+  await manager["sweepRetention"]();
+  assert.equal(manager.status().lastRetentionError, "retention_failed");
+  assert.equal(existsSync(retained), false, "queued image trash still drains when history discovery fails");
+  assert.equal(db.prepare("SELECT 1 FROM workflow_image_cleanup WHERE id='trash-1'").get(), undefined);
+});
+
+test("paged deletion bounds cascading attempt children to 512 rows and records gate PR boundaries on the first page", () => {
+  seedReusableCatalog();
+  insertRun("gate-only", "cancelled", 1);
+  db.prepare(`UPDATE workflow_runs SET evidence_pruned_at=1, started_at=500, inspector_pr_key='org/repo#99' WHERE id='gate-only'`).run();
+  insertSubmission("sub-gate", "gate-only");
+  db.exec(`INSERT INTO workflow_node_attempts
+    (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at)
+    VALUES ('att-1', 'sub-gate', 'inspector', 1, 'completed', 'fp', 1, 1);
+    INSERT INTO workflow_inspector_operations
+    (attempt_id, version, identity, manifest_root, snapshot_digest, generation, deadline, work_limit, state)
+    VALUES ('att-1', 1, 'id', '/root', 'snap', 1, 1, 10, 'completed');
+    WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i < 600)
+    INSERT INTO workflow_inspector_units
+    (attempt_id, unit_id, role, ordinal, generation, input_digest, receipt_json, digest)
+    SELECT 'att-1', 'unit-' || i, 'reviewer', i, 1, 'd', '{}', 'd' FROM n;`);
+
+  const steps = store.applyRetention(
+    { mode: "age-only", rawEvidenceBefore: 10, completedRunsBefore: 10, maxCompletedRuns: 0, now: 20 },
+    { compactionCandidates: [], deletionCandidates: [{ id: "gate-only", completedAt: 1 }], blocked: [] },
+  );
+  // First page deletes 512 units (leaving 88 units and the attempt intact) and already records the gate PR boundary.
+  const first = steps.next();
+  assert.equal(first.done, false);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workflow_inspector_units WHERE attempt_id='att-1'").get()!.n, 88);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workflow_node_attempts WHERE id='att-1'").get()!.n, 1);
+  const expired = db.prepare("SELECT run_id, started_at FROM workflow_expired_review_owners WHERE pr_key='org/repo#99'").get();
+  assert.deepEqual({ ...expired }, { run_id: "gate-only", started_at: 500 });
+
+  // Finish the remaining pages cleanly.
+  let step = first;
+  while (!step.done) step = steps.next();
+  assert.deepEqual(step.value.deletedRunIds, ["gate-only"]);
+  assert.equal(store.getRun("gate-only"), null);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workflow_inspector_units").get()!.n, 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM workflow_inspector_operations").get()!.n, 0);
+});

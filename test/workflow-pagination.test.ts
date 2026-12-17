@@ -305,6 +305,7 @@ test("run detail statement count is constant as submission history grows", () =>
 
 test("a failed workflow query rejects only its own request and the reader serves queued and later reads", async t => {
   const { WorkflowReader } = await import("../src/server/workflows/reader.ts");
+  const { workflowErrorCode } = await import("../src/server/workflows/log.ts");
   const reader = new WorkflowReader(store);
   t.after(() => reader.close());
   seedCatalog();
@@ -315,7 +316,18 @@ test("a failed workflow query rejects only its own request and the reader serves
   const failed = reader.read({ kind: "page", input: { ...input, limit: 0.5 } });
   const page = reader.read({ kind: "page", input });
   const audit = reader.read({ kind: "audit", limit: 5 });
-  const [, result, aggregate] = await Promise.all([assert.rejects(failed, /datatype mismatch/), page, audit]);
+  const [, result, aggregate] = await Promise.all([
+    assert.rejects(failed, (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /datatype mismatch/);
+      assert.equal((error as Error & { code?: unknown }).code, "ERR_SQLITE_ERROR");
+      assert.equal(typeof (error as Error & { errcode?: unknown }).errcode, "number");
+      assert.equal(workflowErrorCode(error), "ERR_SQLITE_ERROR");
+      return true;
+    }),
+    page,
+    audit,
+  ]);
   assert.deepEqual(result, store.listRunSummaryPage(input));
   assert.equal(aggregate.attempts, 0);
   seedRun("after", 2);

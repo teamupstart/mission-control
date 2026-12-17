@@ -7,7 +7,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { api, dispatch, intentRead, openIntentCards, sendReplace, setFlag, settled } from "../fixtures/intent.ts";
+import { api, dispatch, intentRead, openIntentCards, sendMessage, sendReplace, setFlag, settled } from "../fixtures/intent.ts";
 
 // The intent card's free text, as the operator reads it in the title-bar Inbox
 // (docs/plans/editable-intent). Two things went wrong on a real card:
@@ -216,13 +216,31 @@ test("the collapsed inbox warns when Foreman's proposal would lift the operator-
   await capture(dashboard, inbox, "handoff-warning");
 });
 
-test("unchanged wording explains how to edit the proposal with Advanced closed", async ({ dashboard, daemon }) => {
+test("an unclear verdict's box holds the current wording and explains how to edit it with Advanced closed", async ({ dashboard, daemon }) => {
   const current = "Ship the parser";
   const id = await startInboxSession(dashboard, daemon, current);
-  await sendReplace(dashboard, daemon, id, current);
+  // The fake classifier answers an unmarked follow-up with `initial`, which the refiner reads as `unclear`:
+  // a question whose box holds the current intent, so it still reaches the Inbox.
+  await sendMessage(dashboard, daemon, id, "Could the parser also handle comments?");
   const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, current);
   await expect(card.getByText("No wording has changed. Open Advanced to edit the proposed intent.")).toBeVisible();
   await capture(dashboard, inbox, "unchanged");
+});
+
+test("a replace that leaves the wording as it is files no card and keeps the intent", async ({ dashboard, daemon }) => {
+  const current = "Ship the parser";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, `  ${current}  `);
+  // The classifier's replacement is the current wording, so nothing waits on the operator: the message is
+  // resolved as steering, with no card and no new version.
+  await expect.poll(async () => {
+    const { goal } = await intentRead(daemon, id);
+    return goal.promptRevision >= 2 && goal.resolvedPromptRevision === goal.promptRevision;
+  }, { message: "the classifier should resolve the message without waiting on a card" }).toBe(true);
+  const read = await intentRead(daemon, id);
+  expect(read.proposal).toBeNull();
+  expect(read.goal).toMatchObject({ objective: current, objectiveVersion: 1, relationship: "steer" });
+  expect(await openIntentCards(daemon, id)).toBe(0);
 });
 
 test("the AI summary emphasizes bold text and shows Markdown links, images and HTML as literal text", async ({ dashboard, daemon }) => {

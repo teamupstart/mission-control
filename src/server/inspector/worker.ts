@@ -23,7 +23,6 @@ import { createLimiter, runStructured, parseModelReply } from "../llm/structured
 import { llmRunner } from "../llm/index.ts";
 import { providerJsonSchema } from "../llm/json-schema.ts";
 import type { LlmSpendRole } from "@shared/llm-spend.ts";
-import type { WorkflowGateStanding } from "@shared/shipping.ts";
 import type { WorkflowLocalReviewMatch } from "@shared/workflow.ts";
 import { unref } from "../util/timers.ts";
 import {
@@ -54,7 +53,7 @@ import {
 } from "./marker.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { configuredGitHubRepositories } from "../github/repository.ts";
-import { maybeMerge } from "../shipping/merge.ts";
+import { maybeMerge, type WorkflowGateReader } from "../shipping/merge.ts";
 import { reviewBaseChanged } from "@shared/shipping.ts";
 import { activeStackGitHub, replaceStackGitHub, type StackGitHub } from "../stacking/github.ts";
 import { adoptStackLineage, correctStackBase, refreshStackRelease, reviewedStackBase, type LineageSource } from "../stacking/lineage.ts";
@@ -696,7 +695,7 @@ async function processPr(
   now: number,
   replyRetryOrder: Map<string, Set<string>>,
   onObserved: ((snapshot: PrSnapshot, observedAt: number) => void) | null = null,
-  workflowGate: (prKey: string) => WorkflowGateStanding = () => "none",
+  workflowGate: WorkflowGateReader = () => "none",
   localReview: LocalReviewMatcher = noLocalReview,
 ): Promise<boolean> {
   const tick: TickState = { failed: false };
@@ -1924,7 +1923,7 @@ function reconcilePosting(
  * PR opened before the feature was switched on permanently unreachable.
  */
 export interface InspectorStartOptions {
-  workflowGate?: (prKey: string) => WorkflowGateStanding;
+  workflowGate?: WorkflowGateReader;
   /** The workflow manager's local review match; absent means no head is ever matched. */
   localReview?: LocalReviewMatcher;
 }

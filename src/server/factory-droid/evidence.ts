@@ -31,13 +31,16 @@ const CREDENTIAL_LINE = /(?:\b(?:api[-_ ]?key|(?:access|refresh|auth)[-_ ]?token
 // A quoted key ending in "token" (including a bare "token") followed by : or =.
 const TOKEN_FIELD = /["'][\w-]*token["']\s*[:=]/i;
 // Case-sensitive so prose like "basic usage" is untouched.
-const BASIC_PAYLOAD = /\bBasic\s+([A-Za-z0-9+/_-]{4,}={0,2})(?![\w+/=-])/g;
+const BASIC_PAYLOAD = /\bBasic\s+([A-Za-z0-9+/_-]{3,}={0,2})(?![\w+/=-])/g;
 
-// A Basic credential is base64("user:password"), so decode the payload instead of guessing from its
-// length or capitals: "YTpi" is a credential, while "HTTPS" and "XMLHttpRequest" decode to bytes.
+// A Basic credential is base64("user:password") (RFC 7617: UTF-8, empty user allowed), so decode
+// the payload instead of guessing from its length or capitals: "YTpi" is a credential, while
+// "HTTPS" and "XMLHttpRequest" decode to bytes that are not text with a colon.
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
 function isBasicCredential(payload: string): boolean {
-  const decoded = Buffer.from(payload, "base64").toString("latin1");
-  return /^[\x20-\x7e]+$/.test(decoded) && decoded.includes(":") && !decoded.startsWith(":");
+  let decoded: string;
+  try { decoded = UTF8.decode(Buffer.from(payload, "base64")); } catch { return false; }
+  return decoded.includes(":") && !/[\p{Cc}\p{Cs}\u{FFFD}]/u.test(decoded);
 }
 
 function holdsBasicCredential(line: string): boolean {

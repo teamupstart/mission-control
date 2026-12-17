@@ -335,13 +335,31 @@ export interface TranscriptInitialRead extends TranscriptStreamRead {
  * window read with `[]`, which reads as "this session has said nothing" - a wrong answer
  * that no caller can tell from a right one.
  */
+/** Optional filtering applied before counting and slicing turns in a transcript window. */
+export interface TranscriptWindowOptions {
+  /** Keep only turns matching this predicate before applying head/tail turn limits. */
+  filter?: (message: TranscriptMessage) => boolean;
+  /**
+   * Applied at most once to the complete chronological message list when `window()` read the
+   * entire file with no unread middle gap (never invoked on disjoint head/tail slices).
+   */
+  filterWhole?: (messages: TranscriptMessage[]) => TranscriptMessage[];
+}
+
 export interface TranscriptMessages {
   /**
    * The opening `headTurns` (so the goal the user set is always present) plus the most
-   * recent `tailTurns`. A small file comes back whole; a large one comes back head+tail
-   * with the middle elided (`truncated`). An optional byte offset fixes the end of both reads.
+   * recent `tailTurns`. A conversation fitting inside `headTurns + tailTurns` comes back
+   * whole; a longer one comes back head+tail with the middle elided (`truncated`). An
+   * optional byte offset fixes the end of both reads.
    */
-  window(path: TranscriptSource, headTurns?: number, tailTurns?: number, through?: number): TranscriptWindow;
+  window(
+    path: TranscriptSource,
+    headTurns?: number,
+    tailTurns?: number,
+    through?: number,
+    options?: TranscriptWindowOptions,
+  ): TranscriptWindow;
   /** Turns appended after a byte offset - how the work queue scopes a window to one item. */
   since(path: string, offset: number, maxBytes?: number): TranscriptSince;
   /**
@@ -389,6 +407,23 @@ export interface TranscriptMessages {
    * returns a continuation when locating the end of one record would exceed the page budget.
    */
   after(path: TranscriptSource, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  /**
+   * When a single JSONL record starting at `start` exceeds the forward page budget, verify
+   * streamingly whether that complete line is provably incapable of producing a `role: "user"`
+   * message and return the byte offset right after its newline. Returns null (fail-closed) for
+   * user records, ambiguous/malformed lines, incomplete EOF lines, or harnesses without a verifier.
+   */
+  skipNonUserOversizedRecord?(path: TranscriptSource, start: number, size: number): number | null;
+  /**
+   * Cooperative async counterpart of `skipNonUserOversizedRecord`, yielding between fixed 64 KiB
+   * chunks so verifying a multi-megabyte record never blocks the daemon event loop.
+   */
+  skipNonUserOversizedRecordAsync?(
+    path: TranscriptSource,
+    start: number,
+    size: number,
+    shouldAbort?: () => boolean,
+  ): Promise<number | null>;
   /** Ordered evidence after the delivery boundary. oversizedThrough resumes an unfinished
    * oversized line from a verified partial EOF in the same file. */
   replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
@@ -778,6 +813,12 @@ export interface SdkSpec {
   /** The SDK accepts a caller-supplied identifier on the native user message. */
   clientMessageIds?: true;
   /**
+   * The SDK appends the prompt to its native transcript when a direct `send()` starts
+   * (returning `"started"`), with no caller-supplied `clientMessageId`, so workflow delivery
+   * can confirm the single appended user turn against its pre-send file boundary.
+   */
+  confirmStartedTranscriptTurn?: true;
+  /**
    * Start (or resume) an embedded session.
    *
    * REJECTS rather than degrades. A driver that cannot honour what it was asked for - a
@@ -1141,10 +1182,35 @@ export interface SdkImage {
   mediaType: string | null;
 }
 
+/** Driver-observed dispatch context for a single turn on a single-prompt SDK session. */
+export interface SdkTurnDispatch {
+  /** How many earlier turns with the same normalized text were already dispatched in this ACP session. */
+  priorSameFingerprint: number;
+  /** Transcript byte offset sampled before the first turn of this text was dispatched in this ACP session (0 if the file did not exist yet, null if unreadable). */
+  priorStartOffset?: number | null;
+  /** File identity at `priorStartOffset` when the file existed, or null when the file did not exist yet. */
+  priorStartFileId?: string | null;
+}
+
+export type SdkTurnSettlePhase = "accepted" | "finished";
+
+/**
+ * Per-turn execution hooks for single-prompt SDK drivers without native client message IDs.
+ *
+ * `beforeStart` runs synchronously right before this exact turn is dispatched to the harness
+ * (after any earlier queued turns have finished), and `onSettled` runs once the harness accepts
+ * (`"accepted"`) and again when it finishes (`"finished"`), before any queued turn behind it starts.
+ */
+export interface SdkTurnLifecycle {
+  beforeStart?: (dispatch?: SdkTurnDispatch) => void;
+  onSettled?: (phase?: SdkTurnSettlePhase, delivered?: boolean) => void;
+}
+
 /** One turn of user input. */
 export interface SdkTurn {
   text: string;
   clientMessageId?: string;
+  turnLifecycle?: SdkTurnLifecycle;
   images?: readonly SdkImage[];
 }
 

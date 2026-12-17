@@ -88,7 +88,7 @@ export function verifiedPrefixDigest(fd: number, offset: number, identity: strin
 
 /** Keep only the requested page and a digest per block the parser actually read. */
 export async function readFrozenTranscriptPrefix<T>(
-  path: string, offset: number, expectedFile: string, parse: (view: TranscriptByteView) => T,
+  path: string, offset: number, expectedFile: string, parse: (view: TranscriptByteView) => T | Promise<T>,
 ) {
   let source: FileHandle;
   try { source = await open(path, sourceFlags); }
@@ -112,13 +112,13 @@ export async function readFrozenTranscriptPrefix<T>(
     const metadata = { size: offset, fileId: expectedFile, birthtimeMs: Number(stat.birthtimeNs) / 1e6 };
     if (first.length === offset) {
       return { proof: prefixHash(expectedFile, offset).update(first).digest("hex"),
-        value: parse({ ...metadata, read: (start, end) => first.subarray(start, end) }) };
+        value: await parse({ ...metadata, read: (start, end) => first.subarray(start, end) }) };
     }
 
     const scratch = Buffer.allocUnsafe(chunkBytes);
     const parsed = new Map<number, string>();
     let changed: string | undefined;
-    const value = parse({ ...metadata, read(start, end) {
+    const value = await parse({ ...metadata, read(start, end) {
       const limit = Math.min(end, offset);
       const result = Buffer.allocUnsafe(Math.max(0, limit - start));
       for (let at = start; at < limit;) {
@@ -153,6 +153,64 @@ export function transcriptSnapshot(path: string) {
   } catch {
     return null;
   }
+}
+
+export interface BoundTranscriptView {
+  view: TranscriptByteView;
+  fileId: string;
+  size: number;
+  close(): void;
+}
+
+/**
+ * Open a transcript path once, verify it is a regular file matching `expectedFileId` (when
+ * provided), and expose a fixed-size `TranscriptByteView` backed by that single descriptor.
+ * Later path replacements cannot redirect reads or poison caches keyed by `fileId`.
+ */
+export function openVerifiedTranscriptView(
+  path: string,
+  expectedFileId: string | null,
+  maxBytes?: number,
+): BoundTranscriptView | null {
+  let opened: { fd: number; stat: BigIntStats } | null;
+  try {
+    opened = openTranscript(path);
+  } catch {
+    return null;
+  }
+  if (!opened) return null;
+  const { fd, stat } = opened;
+  const actualFileId = fileId(stat);
+  if (expectedFileId !== null && actualFileId !== expectedFileId) {
+    closeSync(fd);
+    return null;
+  }
+  const fullSize = Number(stat.size);
+  const viewSize = maxBytes !== undefined ? Math.min(fullSize, maxBytes) : fullSize;
+  let closed = false;
+  return {
+    fileId: actualFileId,
+    size: fullSize,
+    view: {
+      fileId: actualFileId,
+      birthtimeMs: Number(stat.birthtimeMs),
+      size: viewSize,
+      read(start: number, end: number): Buffer {
+        if (closed) return Buffer.alloc(0);
+        const clampedEnd = Math.min(end, viewSize);
+        const len = Math.max(0, clampedEnd - start);
+        if (len === 0) return Buffer.alloc(0);
+        const buf = Buffer.allocUnsafe(len);
+        const n = readSync(fd, buf, 0, len, start);
+        return buf.subarray(0, n);
+      },
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      closeSync(fd);
+    },
+  };
 }
 
 export function transcriptBoundary(path: string, offset?: number): TranscriptBoundary | null {

@@ -201,11 +201,30 @@ running it and checks only for a readable key, not whether Factory accepts it. N
 Droid process, or Factory network request happens from Setup. Remove the key file to clear the
 reading, and revoke the key at Factory if it was exposed.
 
+The default-off flag does not release interactive Dispatch on its own. The daemon
+keeps launch and account catalog discovery unavailable until the CLI compatibility
+and credential isolation checks in [#2393](https://github.com/teamupstart/mission-control/issues/2393)
+are verified. Offline browser tests substitute only that release decision and use
+a fake CLI that makes no network requests.
+
+The Dispatch preview is for manually started, SDK-only Document sessions with one
+repository, no after-work workflow or Persona, and no Mission Control tools.
+Chat needs scheduling and dispatch tools, and Editable intent requires its own
+tools, so neither is compatible with this plain-text path. Terminal handoff,
+schedules, backlog automation and noninteractive runners are not part of the
+preview. The model control lists enabled account IDs and the explicit effort
+choices for the selected model; leaving both unset asks Droid to use its defaults.
+
 The offline smoke test bundles Mission Control's [Factory connection probe](harnesses-and-terminals.md#factory-droid-sdk-probe).
 It opens, closes, and resumes a session against a local executable fixture without sending a prompt.
 Run `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` to repeat the smoke
-with a staged macOS app and its Electron runtime. A real CLI, Factory account, and shell-tool and
-MCP child credential inheritance require separate validation before dispatch.
+with a staged macOS app and its Electron runtime. A real Factory account and shell-tool and MCP
+child credential inheritance require separate validation before dispatch. Factory is also not
+offered as a background-job provider: an EC2-SSM host probe of Droid CLI 1.35.0 on Ubuntu 22.04
+x86_64 found `ToolSearch`, `Script`, and `Execute` available despite `--require-folder-trust`, and the
+CLI rejects an empty `--only-tools` list. No tool invocation was attempted, so zero-tool execution,
+invocation refusal, and credential isolation remain unproven; see
+[Models](models.md#the-background-jobs) and issue #2398.
 
 ## Operator controls
 

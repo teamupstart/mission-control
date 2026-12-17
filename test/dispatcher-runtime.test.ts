@@ -185,6 +185,7 @@ test("a fresh config uses the Agent SDK for harnesses that declare an embedded d
     codex: "sdk",
     pi: "terminal",
     gemini: "sdk",
+    factory: "sdk",
   });
 });
 

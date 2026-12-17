@@ -89,8 +89,8 @@ import {
   VOICE_PRACTICE_IDENTITY_REFUSAL,
 } from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
-import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { capabilitiesFor, plainInteractiveDispatch, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
+import { EDITABLE_INTENT_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
 import { RETRO_NO_CHANGE_OUTCOME } from "./retro-tool.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
@@ -252,6 +252,7 @@ import { getSkillsDeliveryConfig } from "./skills/config.ts";
 import { newLaunchFailure, UNKNOWN_TERMINAL_GUIDANCE, type PendingTerminalLaunch, type TaskLaunchFailure } from "@shared/launch-failure.ts";
 import { residentRunForTask } from "./residents/store.ts";
 import { resolveTaskAgent } from "./harnesses.ts";
+import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
 import { cancelPipelineCommission } from "./pipelines/commissions.ts";
 import { PIPELINE_PROVIDERS } from "./pipelines/providers.ts";
 import { conductorIntegrationEnabled } from "./pipelines/availability.ts";
@@ -4055,11 +4056,15 @@ export class TaskManager {
     // Checked after durable reserved-id replay so crash-recovery retries of an already-saved
     // task still return that row when the preview flag is off, while fresh creation refuses
     // before writing anything to SQLite.
-    const unavailableHarness = harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+    const { planPolicy, workflowId, grillFirst } = creationPolicy ?? this.prepareCreationPolicy(input);
+    const unavailableHarness = dispatchHarnessUnavailable(agent, operatorRequest && !internal && plainInteractiveDispatch({
+      kind: input.kind, repoRoot: input.repoRoot, extraCount: input.extraRepoRoots?.length ?? 0,
+      requiresLaunchOptions: Boolean(input.backlog || input.dependencies?.length || input.planInputs?.length ||
+        input.personaId || workflowId || grillFirst || featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+    }));
     if (unavailableHarness) {
       throw new TaskHarnessUnavailableError(unavailableHarness);
     }
-    const { planPolicy, workflowId, grillFirst } = creationPolicy ?? this.prepareCreationPolicy(input);
     const planInputs = input.planInputs ?? [];
     validatePlanInputs(planInputs, [input.repoRoot, ...(input.extraRepoRoots ?? [])]);
     for (const edge of input.dependencies ?? []) {
@@ -4439,6 +4444,13 @@ export class TaskManager {
     // Read only AFTER the wait - the task may have been cancelled or removed during it.
     const found = this.registry.getTask(id);
     if (!found) return { ok: false, error: "no such task" };
+    if (capabilitiesFor(found.agent).interactiveDispatchOnly) {
+      const refused = dispatchHarnessUnavailable(found.agent, options.operatorRequest === true && plainInteractiveDispatch({
+        kind: found.kind, repoRoot: found.repoRoot, extraCount: found.extraRepos.length,
+        requiresLaunchOptions: Boolean(found.scheduleId || found.personaId || found.workflowId || found.advisorModel || options.missionMcp || options.defaultModel),
+      }));
+      if (refused) return { ok: false, error: refused, task: found };
+    }
     if (worktreeCleanupReserved(this.cleanupPaths(found))) {
       return { ok: false, error: "automatic cleanup currently owns a task checkout", task: found };
     }
@@ -5105,6 +5117,9 @@ export class TaskManager {
     await this.titling.get(id);
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    if (patch.agent !== undefined && patch.agent !== t.agent && capabilitiesFor(patch.agent).interactiveDispatchOnly) {
+      return { ok: false, error: dispatchHarnessUnavailable(patch.agent, false)! };
+    }
     // A voice practice agent is one because of its labels, title and intent: its launch reads
     // them to run the scripted player instead of `claude` (`voice-practice/launch.ts`), and its
     // cleanup reads them to find it. Voice practice owns these tasks, so no edit may change that.

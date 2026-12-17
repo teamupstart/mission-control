@@ -103,6 +103,7 @@ const AGENT_EXECUTABLE: Record<AgentType, ExecutableId> = {
   codex: "codex",
   pi: "pi",
   gemini: "agy",
+  factory: "droid",
 };
 
 async function present(bin: string, deps: SetupDeps, id?: ExecutableId): Promise<SetupStatus> {

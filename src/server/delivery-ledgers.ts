@@ -137,6 +137,7 @@ export const workflowDeliveryLedger = new DeliveryLedger<WorkflowDeliveryTurn>({
 });
 
 let checkDiscardedWorkflowReceipts = true;
+let receiptCleanupScheduled = false;
 
 /** The delivery transition already made this receipt ineligible, even if deleting it fails. */
 export function noteDiscardedWorkflowReceipt(noteKey: string): void {
@@ -145,18 +146,29 @@ export function noteDiscardedWorkflowReceipt(noteKey: string): void {
 }
 
 function cleanDiscardedWorkflowReceipts(): void {
-  if (!checkDiscardedWorkflowReceipts || openDb().isTransaction) return;
+  if (!checkDiscardedWorkflowReceipts || receiptCleanupScheduled) return;
+  const db = openDb();
+  if (db.isTransaction) return;
+  const limit = 512;
   checkDiscardedWorkflowReceipts = false;
   try {
-    inTransaction(() => {
-      const rows = openDb().prepare(
-        "DELETE FROM workflow_delivery_turns WHERE discarded_at IS NOT NULL RETURNING note_key AS noteKey, fingerprint",
-      ).all() as { noteKey: string; fingerprint: string }[];
-      for (const row of rows) {
-        workflowDeliveryLedger.forgetConversation(row.noteKey);
-        workflowDeliveryLedger.reconsider(row.noteKey, row.fingerprint);
-      }
+    const more = inTransaction(() => {
+      const rows = db.prepare(`DELETE FROM workflow_delivery_turns WHERE rowid IN (
+          SELECT rowid FROM workflow_delivery_turns WHERE discarded_at IS NOT NULL LIMIT ?
+        ) RETURNING note_key AS noteKey, fingerprint`).all(limit) as { noteKey: string; fingerprint: string }[];
+      for (const key of new Set(rows.map(row => row.noteKey))) workflowDeliveryLedger.forgetConversation(key);
+      for (const row of rows) workflowDeliveryLedger.reconsider(row.noteKey, row.fingerprint);
+      return rows.length === limit;
     });
+    // A ledger read must not synchronously undo the sweep's batching.
+    if (more) {
+      checkDiscardedWorkflowReceipts = true;
+      receiptCleanupScheduled = true;
+      setImmediate(() => {
+        receiptCleanupScheduled = false;
+        if (db.isOpen) cleanDiscardedWorkflowReceipts();
+      }).unref();
+    }
   } catch {
     // Retry on the next ledger read. A rolled-back reconsideration cannot survive in cache.
     forgetDeliveryBindingState();

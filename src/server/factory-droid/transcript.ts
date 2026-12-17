@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type { TranscriptSpec } from "../harness/types.ts";
 import { jsonlMessages } from "../transcript.ts";
 
 const recordSchema = z.object({
@@ -18,6 +19,15 @@ export const factoryMessages = jsonlMessages({
   },
   narration: () => null,
 });
+
+export const factoryTranscript: TranscriptSpec = {
+  metaSource: "transcript",
+  locate: (session) => session.transcriptPath,
+  passiveRead: () => ({ meta: null, activity: null }),
+  messages: factoryMessages,
+  retain: null,
+  subagentLaunch: null,
+};
 
 interface TextBlock {
   messageId: string;

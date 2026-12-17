@@ -1392,7 +1392,9 @@ function intentGapLine(gap: { path?: string | null; detail: string }): string {
 
 /**
  * Draft a replacement intent and file Foreman's mismatch card for the episode `intent` names. A
- * failed draft files the card with the current intent in the box rather than losing the question.
+ * draft that leaves the intent's wording as it is, and a failed draft (which falls back to the
+ * current intent), have nothing to offer: the daemon refuses to file that card, so the operator is
+ * not asked and the next verification that finds the intent stale drafts again.
  * `asked` when the operator now has a card for the conversation: this one, or one the daemon says is
  * already open. `unknown` when the daemon never answered, so the card may have been stored: the
  * caller holds, and a later pass reads the state. Any other refusal changes nothing and returns
@@ -1415,7 +1417,7 @@ async function fileIntentMismatchCard(
     transcript,
   }, ...roleModelOptions(cfg, "review")));
   if (drafted.kind === "failed") {
-    log(`${session.name}: could not draft a replacement intent (${drafted.reason}); the card offers the current intent`);
+    log(`${session.name}: could not draft a replacement intent (${drafted.reason}); with no new wording to offer, the daemon files no card`);
   }
   const filing = await client.fileIntentMismatch(session.id, {
     expectedIntent: intent,
@@ -1423,7 +1425,8 @@ async function fileIntentMismatchCard(
     // The filing refuses a blank reason or gap line, so a verdict that left one blank still files.
     reason: oneLine(reason, 2_000) || "Foreman's verifier found the work and the intent apart.",
     gaps: gaps.filter((line) => line.trim() !== "").slice(0, 10),
-    // The fallback is the current intent, cut to what the card's box and Accept can hold.
+    // The fallback is the current intent, cut to what the card's box and Accept can hold. The daemon
+    // files no card for it: wording that is the current intent's changes nothing.
     proposedIntent: drafted.kind === "draft" ? drafted.proposedIntent : intent.objective.trim().slice(0, INTENT_MAX),
   });
   if (filing.kind === "filed") {

@@ -3370,18 +3370,18 @@ for (const budgetSpent of [true, false]) {
   });
 }
 
-test("a draft that fails still files the one card, offering the current intent in the box", async () => {
+test("a draft that fails still sends the filing with the current intent, for which the daemon files no card", async () => {
   const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch: "none", draftFails: true });
   // `runStructured` re-prompts once after a reply it cannot parse, then gives up.
   assert.deepEqual(calls, ["verify-asked", "draft", "draft"], out);
   const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
-  assert.equal(filings.length, 1, `the card is filed even though the draft failed\n${out}`);
+  assert.equal(filings.length, 1, `the filing is sent even though the draft failed\n${out}`);
   const body = filings[0]!.body as { trigger: string; reason: string; gaps: string[]; proposedIntent: string };
   assert.equal(body.trigger, "stale");
   assert.equal(body.reason, "The operator asked for the lexer after the intent was written.");
   assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
-  assert.equal(body.proposedIntent, SHIP_GOAL, "the box holds the current intent");
-  assert.match(out, /could not draft a replacement intent .*; the card offers the current intent/);
+  assert.equal(body.proposedIntent, SHIP_GOAL, "the fallback is the current intent, which the daemon will not file a card for");
+  assert.match(out, /could not draft a replacement intent .*; with no new wording to offer, the daemon files no card/);
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
 });
 

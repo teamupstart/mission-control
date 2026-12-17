@@ -6,6 +6,7 @@ import {
   INTENT_AUTO_APPROVED_RATIONALE,
   INTENT_KEPT_AUTOMATICALLY_RATIONALE,
   INTENT_KEPT_RATIONALE,
+  INTENT_UNCHANGED_RATIONALE,
   INTENT_PROPOSAL_ACCEPT,
   INTENT_PROPOSAL_ALTERNATIVES_MAX,
   distinctIntentAlternatives,
@@ -16,6 +17,7 @@ import {
   intentKeptWithGapsNotice,
   intentProposalTitle,
   isIntentProposalReview,
+  sameIntentWording,
   type IntentActor,
   type IntentProposalSource,
   type IntentSurface,
@@ -54,11 +56,17 @@ import { sendIntentNotice } from "./notice.ts";
  * lives in `intent_proposals`, keyed by the review. One card is open per conversation: a later
  * proposal joins it as an alternative wording. Only the operator or `mctl` answers one.
  *
- * A card is *active* while the flag is on and it is not stale. It is stale once the intent
+ * A card is *active* while the flag is on, it is not stale and it is not a no-op. It is stale once the intent
  * version it was filed against is no longer the Goal's, or, for a classifier card, once its
  * instruction no longer heads the queue. An inactive card holds nothing and cannot be accepted; a
  * stale one is closed as superseded the next time it is read or answered. A card filed for a
  * judged session stays active if the session later stops being judged.
+ *
+ * A proposal whose wording is the current intent's changes nothing, so it never asks the operator:
+ * `fileIntentProposal` refuses it, the classifier's hook resolves it as steering, and a card that
+ * is one anyway (filed before the rule) is closed as superseded like a stale one. The single
+ * exception is the classifier's `unclear` card, which is a question rather than a proposal: its
+ * box holds the current intent so the operator can write what they meant (`isIntentQuestion`).
  *
  * Everything here reads and writes through the registry and the review manager. The refiner reaches
  * it through `refinerIntentHooks`, bound once at daemon start.
@@ -76,6 +84,38 @@ export function isJudgedSession(session: Session, workflows: Pick<WorkflowStore,
 function classifierInstructionWaiting(goal: SessionGoal, revision: number): boolean {
   if (goal.resolvedPromptRevision < goal.promptRevision) return goal.pendingPrompts[0]?.revision === revision;
   return goal.pendingPrompts.length === 0 && goal.promptRevision === revision && goal.relationship === "unclear";
+}
+
+/**
+ * Whether `proposed` leaves the intent `current` as it is: the same wording, or the stored,
+ * shortened copy of an over-long `current` (what a card holds when its box was filled with the
+ * current intent, and what Accept of that box already reads as a Keep).
+ */
+export function isUnchangedIntent(current: string, proposed: string): boolean {
+  if (sameIntentWording(current, proposed)) return true;
+  if (current.trim().length <= INTENT_MAX) return false;
+  return sameIntentWording(clampPromptWithin(current.trim(), INTENT_MAX), proposed)
+    || sameIntentWording(current.trim().slice(0, INTENT_MAX), proposed);
+}
+
+/**
+ * Whether a filing asks a question rather than proposes wording: the classifier's `unclear` verdict
+ * files a card whose box holds the current intent so the operator can write what they meant.
+ */
+function isIntentQuestion(source: IntentProposalSource, relationship: string | null | undefined): boolean {
+  return source === "classifier" && relationship === "unclear";
+}
+
+/**
+ * Whether the card offers nothing to decide: its proposal and every alternative it shows leave the
+ * intent as it is. False for a question (`isIntentQuestion`) and for a card with no current intent.
+ */
+export function intentProposalNoop(registry: Registry, p: IntentProposalRecord): boolean {
+  if (isIntentQuestion(p.source, p.relationship)) return false;
+  const current = registry.getGoal(p.sessionId)?.objective;
+  if (!current?.trim()) return false;
+  return isUnchangedIntent(current, p.proposed)
+    && distinctIntentAlternatives(p.proposed, p.alternatives).every((a) => isUnchangedIntent(current, a.text));
 }
 
 /** Whether the card no longer describes its conversation (see the module comment). */
@@ -97,14 +137,14 @@ export function isInactiveIntentProposal(registry: Registry, review: Pick<Review
   const p = loadIntentProposal(review.id);
   if (!p) return false;
   if (p.outcome !== null) return true;
-  return !featureEnabled(EDITABLE_INTENT_FLAG_ID) || intentProposalStale(registry, p);
+  return !featureEnabled(EDITABLE_INTENT_FLAG_ID) || intentProposalStale(registry, p) || intentProposalNoop(registry, p);
 }
 
-/** The conversation's active open card, or null. A plain read: a stale card is left for the next write to close. */
+/** The conversation's active open card, or null. A plain read: a stale or no-op card is left for the next write to close. */
 export function openIntentProposal(registry: Registry, noteKey: string): IntentProposalRecord | null {
   if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return null;
   const p = loadOpenIntentProposal(noteKey);
-  return p && !intentProposalStale(registry, p) ? p : null;
+  return p && !intentProposalStale(registry, p) && !intentProposalNoop(registry, p) ? p : null;
 }
 
 /** A card closed without an answer, in two halves so an edit can commit it with its own write. */
@@ -143,19 +183,38 @@ export function supersedeIntentProposal(registry: Registry, p: IntentProposalRec
 }
 
 /**
- * The conversation's open card for a write that is about to act on it: a stale one is closed and
- * reads as none. With the flag off nothing is closed and nothing is returned.
+ * The conversation's open card for a write that is about to act on it: a stale or no-op one is
+ * closed and reads as none. With the flag off nothing is closed and nothing is returned.
  */
 function currentOpenProposal(registry: Registry, noteKey: string): IntentProposalRecord | null {
   if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return null;
   const p = loadOpenIntentProposal(noteKey);
   if (!p) return null;
-  if (!intentProposalStale(registry, p)) return p;
+  if (!intentProposalStale(registry, p) && !intentProposalNoop(registry, p)) return p;
   supersedeIntentProposal(registry, p);
   return null;
 }
 
-/** Close a stale open card when the Intent tab or a door reads the conversation. */
+/**
+ * Close every outstanding no-op card as superseded, with no answer run and nothing sent to its
+ * session: a card filed before the no-op rule, or by a build without it. Nothing is closed with the
+ * flag off. Run when sessions are observed after a restart, and when the flag turns on. Returns how
+ * many it closed.
+ */
+export function withdrawNoopIntentProposals(registry: Registry): number {
+  if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return 0;
+  let closed = 0;
+  for (const review of registry.outstandingReviews()) {
+    if (!isIntentProposalReview(review)) continue;
+    const p = loadIntentProposal(review.id);
+    if (!p || p.outcome !== null || intentProposalStale(registry, p) || !intentProposalNoop(registry, p)) continue;
+    supersedeIntentProposal(registry, p);
+    closed++;
+  }
+  return closed;
+}
+
+/** Close a stale or no-op open card when the Intent tab or a door reads the conversation. */
 export function closeStaleIntentProposal(registry: Registry, noteKey: string): void {
   currentOpenProposal(registry, noteKey);
 }
@@ -193,6 +252,7 @@ export const INTENT_PROPOSAL_REFUSALS = {
   full: `The open intent card already holds ${INTENT_PROPOSAL_ALTERNATIVES_MAX} alternative wordings.`,
   foremanWaits: "An intent card is already open for this conversation.",
   occupied: "An identical ordinary question is already pending, so no intent card was filed.",
+  unchanged: "That wording is already the intent, so no intent card was filed.",
 } as const;
 
 function cardBody(input: IntentProposalInput, current: string): string {
@@ -211,7 +271,9 @@ function cardBody(input: IntentProposalInput, current: string): string {
 /**
  * File a proposal: join the conversation's open card, or file a new one. A Foreman filing never
  * joins and is refused while a card is open; a card holds at most three alternatives. Nothing is
- * written with the flag off or against an intent version that has moved on.
+ * written with the flag off or against an intent version that has moved on, nor for wording that is
+ * the current intent's: it changes nothing, so it asks nobody (the classifier's `unclear` question
+ * excepted, `isIntentQuestion`).
  */
 export function fileIntentProposal(registry: Registry, reviews: ReviewManager, input: IntentProposalInput, now = Date.now()): IntentProposalFiling {
   if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.off };
@@ -222,6 +284,9 @@ export function fileIntentProposal(registry: Registry, reviews: ReviewManager, i
   if (goal.objectiveVersion !== input.objectiveVersion) return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.stale };
   const noteKey = noteKeyFor(session);
   const proposed = input.proposed.trim();
+  if (!isIntentQuestion(input.source, input.relationship) && isUnchangedIntent(goal.objective, proposed)) {
+    return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.unchanged };
+  }
   const open = currentOpenProposal(registry, noteKey);
   if (open) {
     if (input.source === "foreman") return { kind: "refused", reason: INTENT_PROPOSAL_REFUSALS.foremanWaits };
@@ -418,10 +483,10 @@ export function resolveIntentProposal(registry: Registry, reviews: ReviewManager
   if (accepts && !text) return refused(400, INTENT_ANSWER_ERRORS.empty);
   if (accepts && text.length > INTENT_MAX) return refused(400, INTENT_ANSWER_ERRORS.tooLong);
   // Accept with the current text decides nothing new: it is a Keep. So is Accept of an unedited box
-  // holding the stored, shortened copy of an over-long current intent.
+  // whose wording is the current intent's: the stored, shortened copy of an over-long current
+  // intent, or a card filed before the no-op rule. An edit that only re-spaces the text is still an edit.
   const current = goal.objective?.trim() ?? "";
-  const unchanged = text === current
-    || (text === p.proposed.trim() && current.length > INTENT_MAX && text === clampPromptWithin(current, INTENT_MAX).trim());
+  const unchanged = text === current || (text === p.proposed.trim() && isUnchangedIntent(current, text));
   const applies = accepts && !unchanged;
 
   const prepared = applies
@@ -523,7 +588,7 @@ export function proposeSessionIntent(registry: Registry, reviews: ReviewManager,
   const goal = registry.getGoal(session.id);
   if (!goal?.objective?.trim()) return { kind: "refused", status: 409, reason: INTENT_PROPOSAL_REFUSALS.noObjective };
   const text = proposedIntent.trim();
-  if (text === goal.objective.trim()) return { kind: "refused", status: 409, reason: SESSION_PROPOSAL_REFUSALS.unchanged };
+  if (isUnchangedIntent(goal.objective, text)) return { kind: "refused", status: 409, reason: SESSION_PROPOSAL_REFUSALS.unchanged };
   const noteKey = noteKeyFor(session);
   if (alreadyKept(noteKey, goal.objectiveVersion, text)) return { kind: "refused", status: 409, reason: SESSION_PROPOSAL_REFUSALS.kept };
   const input: IntentProposalInput = {
@@ -606,6 +671,11 @@ export function refinerIntentHooks(registry: Registry, reviews: ReviewManager): 
       if (!featureEnabled(EDITABLE_INTENT_FLAG_ID) || !isJudgedSession(session)) return { kind: "proceed" };
       const goal = registry.getGoal(session.id);
       if (!goal?.objective?.trim()) return { kind: "proceed" };
+      // A replace that leaves the wording as it is changes nothing, so it asks nobody, grant or not:
+      // the instruction is recorded as steering and the version stands.
+      if (verdict.relationship === "replace" && verdict.objective?.trim() && isUnchangedIntent(goal.objective, verdict.objective)) {
+        return { kind: "steer", rationale: goalLine(`${INTENT_UNCHANGED_RATIONALE} ${verdict.rationale}`, 480) };
+      }
       const taskId = registry.taskForSession(session.id, session.cwd)?.id ?? null;
       if (loadIntentStopAsking(taskId).enabled) {
         return verdict.relationship === "replace"

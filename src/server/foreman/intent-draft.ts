@@ -12,8 +12,10 @@ import { fromChild } from "./prefs.ts";
  * section 4c and D17). One tool-less model call per card, at most one card per intent episode. The
  * draft only fills the card's editable box: the operator decides, and may rewrite it entirely.
  *
- * Never throws. A failed draft is not a reason to lose the question: the caller files the card with
- * the current intent in the box instead.
+ * Never throws. A failed draft, like one that returns the current intent unchanged, leaves no new
+ * wording to put to the operator: the caller still sends the current intent, and the daemon files no
+ * card for wording that is the current intent's (`fileIntentProposal`). The next verification that
+ * finds the intent stale drafts again.
  */
 
 /** How many of the operator's most recent messages the draft reads, and how much of each. */

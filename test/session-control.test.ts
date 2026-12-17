@@ -1933,6 +1933,9 @@ test("relayed Goal proposal checks caller, task, resolved intent and exact edit 
   f.seed("two");
   await refused(await f.propose("two", " "), /empty, unchanged or too long/);
   await refused(await f.propose("two", "two"), /empty, unchanged or too long/);
+  f.seed("keep  spacing");
+  await refused(await f.propose("keep  spacing", "keep spacing"), /empty, unchanged or too long/);
+  f.seed("two");
   f.seed("a".repeat(7998) + "X");
   await refused(await f.propose("X", "end"), /too long/);
   const accepted = await (await f.propose("X", "ok")).json();
@@ -1940,6 +1943,19 @@ test("relayed Goal proposal checks caller, task, resolved intent and exact edit 
   assert.equal(f.messages.length, 1);
   assert.equal(f.registry.pendingReviews(f.target.id).length, 1);
   assert.ok(f.registry.getReview(accepted.amendmentReviewId)?.body.includes("a".repeat(7998) + "ok"));
+});
+
+test("a relayed Goal review whose wording is the Goal's already holds nothing and leaves the inbox", async t => {
+  const { openDb } = await import("../src/server/db.ts");
+  const f = await amendmentFixture(t);
+  const id = await f.file();
+  const review = () => f.registry.getReview(id)!;
+  assert.equal(f.registry.reviewStillApplies(review()), true);
+  assert.ok(f.registry.actionablePendingReviews(f.target.id).some(r => r.id === id));
+  // A review filed before the proposal refused re-spaced wording: its proposed Goal is the current one.
+  openDb().prepare("UPDATE goal_amendment_proposals SET proposal = json_set(proposal, '$.objective', json_extract(proposal, '$.intent.objective') || '  ') WHERE review_id = ?").run(id);
+  assert.equal(f.registry.reviewStillApplies(review()), false);
+  assert.equal(f.registry.actionablePendingReviews(f.target.id).some(r => r.id === id), false);
 });
 
 test("relayed Goal controller rejects blank instructions and empty edit passages before delivery, and accepts one character per field", async t => {

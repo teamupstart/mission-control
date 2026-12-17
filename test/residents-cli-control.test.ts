@@ -81,7 +81,7 @@ function harness() {
     createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
     persona: (id) => (id === PERSONA.id ? PERSONA : BUILTIN_PERSONAS.find((persona) => persona.id === id) ?? null),
     resolveRepoRoot: async () => ({ ok: true as const, repoRoot: REPO }),
-    availability: { present: async () => true, accountProblem: async () => null, usageBlockedUntil: async () => null, verifyResidentWorkspace: async () => true },
+    availability: { present: async () => true, accountProblem: async () => null, usageBlockedUntil: async () => null },
     launchResponseWaitMs: 5_000,
     authorizeLaunch: async (input) => {
       asked.push(input);

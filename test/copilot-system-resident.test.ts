@@ -547,7 +547,6 @@ test("Copilot's readiness asks the fallback only while its preview is on", async
   const availability = {
     present: async (agent: string) => !missing.has(agent),
     accountProblem: async () => null,
-    verifyResidentWorkspace: async () => true,
     usageBlockedUntil: async () => null,
   } as unknown as Parameters<typeof residentHarnessesUnavailable>[1];
   assert.equal(await residentHarnessesUnavailable(profile.settings, availability, false), "Claude Code not installed");

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
@@ -71,9 +71,6 @@ async function openResident(page: Page, name = NAME): Promise<void> {
   await expect(open).toBeEnabled({ timeout: 30_000 });
   await open.click();
 }
-
-// Model a native Claude workspace sandbox compatible with the Codex fallback.
-test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1" } });
 
 test("startup keeps native sources for Terra Sidekick when the fallback preview was already enabled", async ({ daemon }) => {
   const before = (await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)!;
@@ -230,7 +227,7 @@ test("a Claude resident with a weekly limit reported only in the assistant error
 });
 
 test.describe("all native MCP sources", () => {
-  test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1", MC_E2E_CODEX_OAUTH_MCP: "1" } });
+  test.use({ daemonEnv: { MC_E2E_CODEX_OAUTH_MCP: "1" } });
 
   test("an exhausted Claude resident continues on Codex and posts an informational Inbox report", async ({ daemon, dashboard: page }) => {
     const name = "Native Sources Resident";
@@ -270,7 +267,7 @@ test.describe("all native MCP sources", () => {
     const inbox = page.getByRole("dialog", { name: "Attention inbox" });
     await expectContentClearsBorder(inbox);
     const notice = inbox.getByRole("article", { name: `Report: ${name} switched to Codex` });
-    await expect(notice).toContainText("Connectors, tools, logins and access may differ from Claude Code.");
+    await expect(notice).toContainText("native sandbox, permissions and all native MCP sources. Command rules, connectors, tools, logins and access may differ from Claude Code.");
     await expect(notice.getByRole("button", { name: "Mark read" })).toBeVisible();
     await expect(notice.getByRole("button", { name: /approve|reply/i })).toHaveCount(0);
     await capture(inbox, "native-mcp-inbox-notice");
@@ -359,30 +356,9 @@ test("Sidekick shows the replacement startup failure on the surviving primary", 
   await capture(band, "sidekick-startup-failed");
 });
 
-test.describe("delayed takeover verification", () => {
-  test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "delay-takeover" } });
-
-  test("Sidekick stays clear of a stale refusal after answering during takeover", async ({ daemon, dashboard: page }) => {
-    seedCodexContextWindow(daemon, "gpt-6.1-terra");
-    const { reply, band } = await exhaustSidekick(daemon, page);
-    await expect.poll(() => existsSync(join(daemon.recordDir, "takeover-check"))).toBe(true);
-    await reply.fill("new request");
-    await reply.press("Enter");
-    await expect(page.locator(".console-detail .turn").getByText("Mock reply to: new request")).toBeVisible();
-    await expect.poll(() => daemon.readLog()).toContain("cancelled handoff");
-    await expect.poll(() => runs(daemon).map(run => [run.execution_slot, run.ended_at !== null]))
-      .toEqual([["primary", false], ["fallback", true]]);
-    await expect(band).toBeVisible();
-    await expect(band).not.toContainText("Fallback blocked");
-    await page.mouse.move(0, 0);
-    await capture(page, "sidekick-answered-during-takeover");
-  });
-});
-
-test.describe("unverified native Claude policy", () => {
-  test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "user-rules" } });
-
+test.describe("blocked fallback without auto mode on dispatch", () => {
   test("Sidekick keeps the blocked warning during a capacity retry until Claude answers", async ({ daemon, dashboard: page }) => {
+    await api(daemon, "/api/harnesses/config", { autoModeOnDispatch: false }, "PUT");
     const { reply, band } = await exhaustSidekick(daemon, page);
     await expect(band).toContainText("Fallback blocked");
     await reply.fill("E2E_CLAUDE_AT_CAPACITY");
@@ -404,13 +380,11 @@ test.describe("unverified native Claude policy", () => {
   });
 
   test("Sidekick explains a blocked fallback and keeps the unanswered request on Claude", async ({ daemon, dashboard: page }) => {
+    await api(daemon, "/api/harnesses/config", { autoModeOnDispatch: false }, "PUT");
     const { band } = await exhaustSidekick(daemon, page);
     await expect(band).toContainText("Fallback blocked", { timeout: 30_000 });
-    await expect(band).toContainText("no command sandbox");
-    await expect(band).toContainText("custom permission rules");
-    await expect(band).not.toContainText("private command");
-    expect(daemon.readLog()).toContain("no command sandbox");
-    expect(daemon.readLog()).not.toContain("private command");
+    await expect(band).toContainText("Enable auto mode on dispatch and restore auto before moving.");
+    expect(daemon.readLog()).toContain("Enable auto mode on dispatch and restore auto before moving.");
     expect(runs(daemon)).toMatchObject([{ execution_slot: "primary", ended_at: null }]);
     expect(withDaemonDb(daemon, db => db.prepare(
       "SELECT json_extract(returned_message, '$.message') AS held FROM resident_runs WHERE ended_at IS NULL",

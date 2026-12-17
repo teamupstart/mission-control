@@ -3917,6 +3917,30 @@ export interface InspectorComment {
   postRefusals?: number;
   /** GitHub's reason for the newest counted refusal, scrubbed and clipped. Null when none. */
   lastPostError?: string | null;
+  /**
+   * Monotonic earliest timestamp (epoch ms) when Mission Control first observed GitHub report
+   * this posting resolved or confirmed its own resolution of that posting. Because polling can
+   * observe an external resolution after it occurred, this records first observation or
+   * confirmation rather than the exact external resolution time. Never cleared or pushed forward
+   * by a later reopen or reconciliation. See `docs/inspector-and-shipping.md` (Completion and
+   * status) for post-review attribution limits.
+   */
+  firstResolvedAt?: number | null;
+  /**
+   * Latest timestamp (epoch ms) at which Mission Control observed this exact posting open on
+   * GitHub (during a poll or immediately before Inspector resolved it) while no prior
+   * `firstResolvedAt` was recorded. Because GitHub's review-thread API exposes only current
+   * `isResolved` state without resolve/unresolve event history, this records observed open
+   * snapshots rather than continuous openness between polls. See `docs/inspector-and-shipping.md`
+   * (Completion and status) for post-review attribution limits.
+   */
+  openVerifiedUntil?: number | null;
+  /**
+   * Originating GitHub comment URL that `firstResolvedAt` and `openVerifiedUntil` belong to,
+   * so a recurring fingerprint posted on a new GitHub comment never inherits witnesses from an
+   * earlier posting.
+   */
+  witnessCommentUrl?: string | null;
   createdAt: number;
   updatedAt: number;
 }

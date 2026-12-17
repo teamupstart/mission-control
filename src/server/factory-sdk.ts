@@ -49,6 +49,7 @@ interface FactoryTextTurnOptions {
   onAccepted?: () => void;
   onFailure?: (diagnosis: string) => void;
   onUsage?: (usage: z.infer<typeof tokenUsageSchema>) => void;
+  onEvidence?: (notification: Record<string, unknown>) => void;
   onText?: (delta: { messageId: string; blockIndex: number; text: string }) => void;
   signal?: AbortSignal;
 }
@@ -226,6 +227,7 @@ async function withFactoryTransport<T>(
           });
           continue;
         }
+        if (frame.method === "droid.disconnect") return fail();
         if (frame.method === "droid.session_notification") {
           if (JSON.stringify(frame.params ?? null).includes(apiKey)) return fail();
           listener?.(frame.params);
@@ -431,9 +433,6 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
         inbox?.resolve(z.string().parse(notification.requestId));
       } else if (inbox && notification.type === "ask_user_resolved") {
         for (const id of z.array(z.string()).parse(notification.requestIds)) inbox.resolve(id);
-      } else if (notification.type === "assistant_text_delta") {
-        const delta = textDeltaSchema.parse(notification);
-        options.onText?.({ messageId: delta.messageId, blockIndex: delta.blockIndex, text: delta.textDelta });
       } else if (notification.type === "agent_turn_completed") {
         if (typeof notification.turnId !== "string") {
           transport.invalidate();
@@ -450,6 +449,16 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
         else {
           options.onFailure?.(factoryTurnFailure(reason));
           resolveOutcome("failed");
+        }
+      } else {
+        // The documented content notifications omit turnId. The bound one-session
+        // child and exclusive outstanding send scope those to this turn. Never use a
+        // mismatched ID when a newer peer supplies one.
+        if (notification.turnId !== undefined && notification.turnId !== turnId) return;
+        options.onEvidence?.(notification);
+        if (options.onText && notification.type === "assistant_text_delta") {
+          const delta = textDeltaSchema.parse(notification);
+          options.onText({ messageId: delta.messageId, blockIndex: delta.blockIndex, text: delta.textDelta });
         }
       }
     }, inbox);

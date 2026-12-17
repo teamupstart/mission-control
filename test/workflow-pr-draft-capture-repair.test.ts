@@ -32,6 +32,7 @@ const {
   WorkflowContextSnapshotSchema,
 } = await import("./helpers/session-action-harness.ts");
 const { submissionCoverageSelection } = await import("../src/server/workflows/coverage-selection.ts");
+const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const {
   applySkillsConfig,
@@ -1023,7 +1024,7 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
       assessPullRequestDraft: async () => ({ kind: "ok", value: { verdict: "pass", summary: "OK." } }),
     });
     t.after(() => hDel.stop());
-    const savedPolicy = getWorkflowPolicy();
+    const savedLiveEnabled = getWorkflowPolicy().liveEnabled;
     hDel.reportIdle();
     const bDel = hDel.manager.createBinding({
       workflowVersionId: hDel.versionId,
@@ -1034,8 +1035,8 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
     if (deliveryPhase === "delivery_blocked") {
       // Disabling live delivery authorization after binding triggers the real pre-send deliveryBlock
       // ("live_not_authorized") so the repair packet transitions the run to blocked / delivery_blocked.
-      setWorkflowPolicy({ liveEnabled: false });
-      t.after(() => setWorkflowPolicy(savedPolicy));
+      patchWorkflowPolicy({ liveEnabled: false });
+      t.after(() => patchWorkflowPolicy({ liveEnabled: savedLiveEnabled }));
     }
     const delOut = `ok 1 - ${deliveryPhase} proof\n`;
     hDel.store.stageWorkflowEvidence(bDel.value.noteKey, [{
@@ -1063,7 +1064,7 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
     );
     await hDel.settle();
     if (deliveryPhase === "delivery_blocked") {
-      setWorkflowPolicy(savedPolicy);
+      patchWorkflowPolicy({ liveEnabled: savedLiveEnabled });
     }
     await stageDraftForSlot(hDel, "repo-01", { title: `fix: ${deliveryPhase}`, body: "## Summary\n\nRecovered." });
     assert.equal(hDel.store.getRun(delRun.id)?.currentPhase, deliveryPhase);

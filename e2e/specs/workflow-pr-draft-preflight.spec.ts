@@ -322,15 +322,12 @@ test("unstaged PR draft capture repairs automatically without operator action an
     body: JSON.stringify({ requestId: "e2e-pr-capture-repair-1" }),
   });
   const submitBody = (await submitRes.json()) as { run?: { id?: string }; error?: string };
+  expect(submitRes.status).toBe(202);
+  expect(submitBody.run?.id).toBeTruthy();
 
-  let runId = submitBody.run?.id ?? "";
+  const runId = submitBody.run!.id!;
   await expect
     .poll(async () => {
-      if (!runId) {
-        const page = await api<{ items: Array<{ id: string; bindingId: string }> }>(daemon, "/api/workflow-runs");
-        runId = page.items.find((r) => r.bindingId === binding.id)?.id ?? "";
-      }
-      if (!runId) return "missing";
       const detail = await api<RunDetailProbe>(daemon, `/api/workflow-runs/${runId}`);
       const delivered = detail.deliveries.some(
         (d) => d.kind === "pull_request_draft_capture_repair" && d.state === "delivered",

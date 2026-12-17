@@ -8052,16 +8052,17 @@ export class WorkflowManager {
     const latest = this.store.latestSubmissionMetadata(run.id);
     const binding = this.store.getBinding(run.bindingId);
     if (!binding || latest?.id !== recovery.submissionId) return;
-    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
-    const eligible = !this.captureLocks.has(binding.noteKey)
-      && session && settledIdle(session, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)
-      && reportBucket(session, this.registry.sessionList()) !== "needs-you"
+    const isEligible = (target: Session | null | undefined): target is Session => !this.captureLocks.has(binding.noteKey)
+      && Boolean(target)
+      && settledIdle(target!, now, this.options.resumptionSettleMs ?? WORKFLOW_RESUMPTION_SETTLE_MS)
+      && reportBucket(target!, this.registry.sessionList()) !== "needs-you"
       // An outstanding request_input question, snoozed or not, holds evidence preparation too.
-      && !this.registry.completionHeldByQuestion(session)
-      && !hasBlocker(session)
-      && !isAwaiting(session, now)
+      && !this.registry.completionHeldByQuestion(target!)
+      && !hasBlocker(target!)
+      && !isAwaiting(target!, now)
       && this.automaticEvidencePreparation(binding, latest);
-    if (!eligible) {
+    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
+    if (!isEligible(session)) {
       if (recovery.kind === "capture" && this.store.observeEvidenceCaptureRepairIdle({ runId, now, settledSince: null })) {
         this.publishRun(runId);
       } else if (recovery.kind === "pr_draft" && this.store.observePullRequestDraftCaptureRepairIdle({
@@ -8074,6 +8075,19 @@ export class WorkflowManager {
     if (recovery.kind === "pr_draft") {
       const failure = this.store.evidencePreparationFailure(latest.id);
       const ready = failure ? await this.pullRequestWriting.draftRepairReady(run, binding, session, failure) : null;
+      const liveSession = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
+      if (!isEligible(liveSession)) {
+        if (liveSession && (
+          reportBucket(liveSession, this.registry.sessionList()) === "needs-you"
+          || this.registry.completionHeldByQuestion(liveSession)
+        )) {
+          this.recordResumptionWithheld(run, latest, "session_needs_you", now);
+        }
+        if (this.store.observePullRequestDraftCaptureRepairIdle({
+          runId, now, settledSince: null, ready: false,
+        })) this.publishRun(runId);
+        return;
+      }
       const child = ready
         ? this.store.reservePullRequestDraftCaptureRepair({
           id: randomUUID(), runId, parentId: latest.id, draftRevision: ready.revision, now,
@@ -8081,7 +8095,7 @@ export class WorkflowManager {
         : null;
       if (!child) {
         if (this.store.observePullRequestDraftCaptureRepairIdle({
-          runId, now, settledSince: session.lastActivity ?? session.firstSeen, ready: Boolean(ready),
+          runId, now, settledSince: liveSession.lastActivity ?? liveSession.firstSeen, ready: Boolean(ready),
         })) this.publishRun(runId);
         return;
       }

@@ -63,9 +63,9 @@ const preview = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id:
 const changeWriting = (markdown: string | null) =>
   assert.equal(updatePullRequestWriting({ expectedRevision: pullRequestWritingSetting().revision, markdown }), true);
 
-function allowFixtureCheckout(t: TestContext, checkout: string) {
+function allowFixtureCheckout(t: TestContext, ...checkouts: string[]) {
   const policy = getWorkflowPolicy();
-  setWorkflowPolicy({ repoAllowlist: [...policy.repoAllowlist, checkout] });
+  setWorkflowPolicy({ repoAllowlist: [...policy.repoAllowlist, ...checkouts] });
   t.after(() => {
     setWorkflowPolicy(policy);
   });
@@ -584,20 +584,125 @@ test("bounded retries exhaust cleanly, idle sessions stall cleanly, and restart 
   assert.equal(runPosture(stalledDetail)?.tone, "yours");
   assert.match(runPosture(stalledDetail)?.sentence ?? "", /no draft was staged within 15 minutes/i);
 
-  // 3. Restart recovery is idempotent (re-running start does not duplicate deliveries).
-  hStall.manager.start();
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  // 3. Stalled negative control: restarting does not duplicate deliveries or resume a stalled run.
+  await hStall.restartWorkflowManager();
+  await hStall.settle();
   assert.equal(
     hStall.store.listDeliveries(stallRunId).filter((d) => d.kind === "pull_request_draft_capture_repair").length,
     1,
+  );
+  assert.equal(
+    workflowPreparationRecovery({
+      status: hStall.store.getRun(stallRunId)!.status,
+      phase: hStall.store.getRun(stallRunId)!.currentPhase,
+      gateState: hStall.store.getRun(stallRunId)!.gateState,
+    })?.state,
+    "stalled",
+  );
+
+  // 4. Restart recovery on a pending PR draft capture repair recovers delivery cleanly and stays idempotent.
+  const hRestart = await harness("pr-draft-capture-restart", {
+    pullRequest: true,
+    checkout,
+    probeEvidence: true,
+    resumptionPolicy: "auto",
+    deliveryMode: "live",
+  });
+  t.after(() => hRestart.stop());
+  hRestart.reportIdle();
+  const restartBound = hRestart.manager.createBinding({
+    workflowVersionId: hRestart.versionId,
+    sessionId: hRestart.sessionId,
+    deliveryMode: "live",
+  });
+  assert.ok(restartBound.ok);
+  await hRestart.manager.submit(restartBound.value.id, { requestId: "restart-pending-start" });
+  const restartRunId = hRestart.store.activeRunForBinding(restartBound.value.id)!.id;
+  await hRestart.settle();
+  // Simulate a daemon crash right after failEvidencePreparation (before any repair delivery persisted).
+  openDb().prepare("DELETE FROM workflow_deliveries WHERE run_id = ?").run(restartRunId);
+  assert.equal(hRestart.store.listDeliveries(restartRunId).length, 0);
+
+  await hRestart.restartWorkflowManager();
+  await hRestart.settle();
+  assert.equal(
+    hRestart.store.listDeliveries(restartRunId).filter((d) =>
+      d.kind === "pull_request_draft_capture_repair" && d.state === "delivered").length,
+    1,
+  );
+  // A second restart stays idempotent and sends no duplicate repair packet.
+  await hRestart.restartWorkflowManager();
+  await hRestart.settle();
+  assert.equal(
+    hRestart.store.listDeliveries(restartRunId).filter((d) =>
+      d.kind === "pull_request_draft_capture_repair").length,
+    1,
+  );
+
+  // 5. Post-await race guard: if the session resumes work or opens an operator question while
+  // draftRepairReady awaits the live checkout probe, no repair child is reserved.
+  let raceMode: "none" | "working" | "question" = "none";
+  let questionHeld = false;
+  let hRaceRef: Harness | null = null;
+  const hRace = await harness("pr-draft-capture-post-await-race", {
+    pullRequest: true,
+    checkout,
+    probeEvidence: true,
+    resumptionPolicy: "auto",
+    deliveryMode: "live",
+    capturePullRequestCandidateCheckout: async (dir) => {
+      const result = await captureWorktreeTree(dir);
+      if (raceMode === "working") {
+        hRaceRef?.reportWorking();
+      } else if (raceMode === "question") {
+        questionHeld = true;
+      }
+      return result;
+    },
+  });
+  hRaceRef = hRace;
+  t.after(() => hRace.stop());
+  t.mock.method(hRace.registry, "completionHeldByQuestion", () => questionHeld);
+  hRace.reportIdle();
+  const raceBound = hRace.manager.createBinding({
+    workflowVersionId: hRace.versionId,
+    sessionId: hRace.sessionId,
+    deliveryMode: "live",
+  });
+  assert.ok(raceBound.ok);
+  await hRace.manager.submit(raceBound.value.id, { requestId: "race-start" });
+  const raceRunId = hRace.store.activeRunForBinding(raceBound.value.id)!.id;
+  await waitFor(
+    () => hRace.store.listDeliveries(raceRunId).some((d) =>
+      d.kind === "pull_request_draft_capture_repair" && d.state === "delivered"),
+    "Race fixture repair delivery should land",
+  );
+  await stageDraftForSlot(hRace, "repo-01", { title: "fix: race", body: "Race body" });
+
+  // Case A: session resumes working mid-probe -> no reservation.
+  raceMode = "working";
+  hRace.reportIdle();
+  await hRace.manager.sweepResumptions(SETTLED());
+  assert.equal(hRace.store.listSubmissions(raceRunId).length, 1);
+  assert.equal(hRace.store.getRun(raceRunId)?.currentPhase, "pull_request_draft_capture");
+
+  // Case B: operator question opens mid-probe -> no reservation and records session_needs_you.
+  raceMode = "question";
+  questionHeld = false;
+  hRace.reportIdle();
+  await hRace.manager.sweepResumptions(SETTLED());
+  assert.equal(hRace.store.listSubmissions(raceRunId).length, 1);
+  assert.ok(
+    hRace.store.listEvents(raceRunId).some((e) =>
+      e.kind === "resumption_withheld"
+      && (e.payload as Record<string, unknown>).reason === "session_needs_you"),
   );
 });
 
 test("multi-repo repair enforces repository scope isolation and preserves only scoped evidence", async (t) => {
   const repo1 = initGitCheckout("pr-draft-scope-repo1-");
   const repo2 = initGitCheckout("pr-draft-scope-repo2-");
-  allowFixtureCheckout(t, repo1);
-  allowFixtureCheckout(t, repo2);
+  allowFixtureCheckout(t, repo1, repo2);
   preview(true);
   t.after(() => {
     changeWriting(null);
@@ -826,6 +931,34 @@ test("non-repairable capture errors and manual/preview modes stay distinct witho
     hManual.store.listSubmissionTextArtifacts(manualRetry.value.submission.id).map((a) => a.displayName),
     ["node --test test/manual.test.ts"],
   );
+
+  // 3b. Preview delivery mode with automatic resumption stays in capture_error with no auto repair.
+  const hPreviewDelivery = await harness("pr-draft-preview-delivery", {
+    pullRequest: true,
+    checkout,
+    resumptionPolicy: "auto",
+    deliveryMode: "preview",
+  });
+  t.after(() => hPreviewDelivery.stop());
+  hPreviewDelivery.reportIdle();
+  const bPreview = hPreviewDelivery.manager.createBinding({
+    workflowVersionId: hPreviewDelivery.versionId,
+    sessionId: hPreviewDelivery.sessionId,
+    deliveryMode: "preview",
+  });
+  assert.ok(bPreview.ok);
+  const rPreview = await hPreviewDelivery.manager.submit(bPreview.value.id, { requestId: "preview-delivery-initial" });
+  assert.equal(rPreview.ok, false);
+  const runPreview = hPreviewDelivery.store.activeRunForBinding(bPreview.value.id)!;
+  assert.equal(runPreview.status, "blocked");
+  assert.equal(runPreview.currentPhase, "capture_error");
+  assert.equal((runPreview.gateState as Record<string, unknown>).code, PULL_REQUEST_DRAFT_MISSING_CODE);
+  assert.equal(
+    workflowPreparationRecovery({ status: runPreview.status, phase: runPreview.currentPhase, gateState: runPreview.gateState }),
+    null,
+  );
+  await hPreviewDelivery.manager.sweepResumptions(SETTLED());
+  assert.deepEqual(hPreviewDelivery.store.listDeliveries(runPreview.id), []);
 
   // 4. Manual resubmit after delivery_refused/delivery_blocked following PR draft capture failure also preserves reserved evidence.
   for (const deliveryPhase of ["delivery_refused", "delivery_blocked"] as const) {

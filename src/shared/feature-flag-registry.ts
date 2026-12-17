@@ -160,6 +160,14 @@ export const COPILOT_FLAG_ID = "copilot" as const;
  */
 export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 
+/**
+ * The one owner of the repository clone preview's id. While it is on, the daemon's clone routes
+ * (`/api/repos/clone*`, `/api/repos/clones*`) can clone a GitHub repository by `owner/name`
+ * through the operator's `gh` into the clone folder, index it and, when the operator chose it,
+ * trust it. Off, every one of them answers 404. See `docs/configuration.md#clone-repositories-from-github-preview`.
+ */
+export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
+
 export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
 
 /**
@@ -625,6 +633,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can turn on trusted folders, which grant repository trust.",
     keywords: ["trust", "folder", "code", "workspace", "allowlist"],
+  },
+  {
+    id: REPOSITORY_CLONE_FLAG_ID,
+    label: "Clone repositories from GitHub",
+    description: "Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on cloning, which writes into folders that may be trusted.",
+    keywords: ["clone", "github", "repository", "first run"],
   },
   {
     id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,

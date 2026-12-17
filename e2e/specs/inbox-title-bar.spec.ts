@@ -313,7 +313,7 @@ test("the mark replaces the three segments, counts what To answer counts, and op
   const needsHead = page.locator(".board-col.tone-attention .board-col-head");
   await expect(needYouSeg(page).locator(".pulse-n")).toHaveText("2");
   await expect(needsHead.locator(".board-col-n").last()).toHaveText("2");
-  await expect(needYouSeg(page)).toHaveAccessibleDescription("2 sessions in Needs you across the whole fleet");
+  await expect(needYouSeg(page)).toHaveAccessibleDescription("2 sessions in Needs you across the whole fleet. Open the inbox");
   await expect(needsHead.locator(".board-ask-dot")).toHaveCount(3);
   await expect(needsHead).toContainText("3 asks");
   await capture(page.locator(".topbar"), "01-mark-and-bubbles", page);
@@ -344,7 +344,7 @@ test("the mark replaces the three segments, counts what To answer counts, and op
   await page.getByRole("textbox", { name: "Filter sessions and resident cards" }).fill("Linter");
   await expect(needsHead.locator(".board-col-n").last()).toHaveText("1");
   await expect(needYouSeg(page).locator(".pulse-n")).toHaveText("2");
-  await expect(needYouSeg(page)).toHaveAccessibleDescription("2 sessions in Needs you across the whole fleet (the Board is filtered)");
+  await expect(needYouSeg(page)).toHaveAccessibleDescription("2 sessions in Needs you across the whole fleet (the Board is filtered). Open the inbox");
   // Restricted to the column the Board draws: the one question left on it.
   await expect(needsHead.locator(".board-ask-dot")).toHaveCount(1);
 });
@@ -488,7 +488,7 @@ test("held: while the dismissals or the snoozes cannot be read the mark is dashe
   await expect(mark.locator(".inbox-mark-held")).toHaveCount(1);
   await expect(amberBadge(page)).toHaveCount(0);
   await expect(needYouSeg(page)).toHaveAccessibleDescription(
-    "1 session in Needs you across the whole fleet. Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet",
+    "1 session in Needs you across the whole fleet. Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet. Open the inbox",
   );
   await capture(page.locator(".topbar"), "07-held", page);
 
@@ -497,7 +497,7 @@ test("held: while the dismissals or the snoozes cannot be read the mark is dashe
   await expect(mark).toHaveAccessibleName("Inbox, 1 to answer, 1 blocking, 0 still working", { timeout: 30_000 });
   await expect(mark.locator(".inbox-mark-held")).toHaveCount(0);
   await expect(amberBadge(page)).toHaveText("1");
-  await expect(needYouSeg(page)).toHaveAccessibleDescription("1 session in Needs you across the whole fleet");
+  await expect(needYouSeg(page)).toHaveAccessibleDescription("1 session in Needs you across the whole fleet. Open the inbox");
   await page.unroute("**/api/attention/dismissals");
 
   // Under the preview the snoozes hold the fold too: while they cannot be read the mark is held
@@ -512,7 +512,7 @@ test("held: while the dismissals or the snoozes cannot be read the mark is dashe
   await expect(mark.locator(".inbox-mark-held")).toHaveCount(1);
   await expect(amberBadge(page)).toHaveCount(0);
   await expect(needYouSeg(page)).toHaveAccessibleDescription(
-    "1 session in Needs you across the whole fleet. Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet",
+    "1 session in Needs you across the whole fleet. Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet. Open the inbox",
   );
   await mark.click();
   await expect(inboxDialog(page)).toContainText("Answers held");
@@ -805,4 +805,91 @@ test("a Board card's ask flag pressed while the Inbox is held opens on that sess
   await expect(inbox.getByRole("tab", { name: /^To answer/ })).toHaveAttribute("aria-selected", "true");
   await closeInbox(page);
   await page.unroute("**/api/attention/snoozes");
+});
+
+test("clicking or activating the topbar need you indicator opens the same Inbox as the Inbox control", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const linter = await startSession(daemon, "Pick the Linter");
+  const cache = await startSession(daemon, "Tune the Cache");
+  await ask(daemon, linter.cwd!, "Which linter should this repo use?");
+  await ask(daemon, cache.cwd!, "How long should cache entries live?");
+
+  // Legacy title bar (flag off): clicking `need you` opens the same Inbox, and it is a real
+  // button alongside `to answer`. Click the visible segment first so a regression back to a
+  // non-interactive readout reproduces the exact user-facing click failure before role checks.
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  const topbar = page.getByRole("banner");
+  const needYou = needYouSeg(page);
+  await expect(needYou).toBeVisible();
+  const inbox = inboxDialog(page);
+  await needYou.click();
+  await expect(inbox).toBeVisible();
+  await expect(inbox).toContainText("2 to answer");
+  await expect(row(inbox, "Which linter should this repo use?")).toBeVisible();
+  await expect(row(inbox, "How long should cache entries live?")).toBeVisible();
+  const needYouBtn = topbar.getByRole("button", { name: "2 need you" });
+  await expect(needYouBtn).toBeVisible();
+  await expect(needYouBtn).toHaveAccessibleDescription("2 sessions are waiting on you. Open the inbox");
+  await closeInbox(page);
+  await expect(needYouBtn).toBeFocused();
+
+  // Default title bar (`inbox-title-bar` on): `need you` opens the exact same Inbox destination
+  // as the Inbox mark, via pointer click, Enter, and Space, from Fleet and from other pages.
+  await enablePreview(page, daemon);
+  await expect(needYouBtn).toBeVisible();
+  await expect(needYouBtn).toHaveAccessibleDescription("2 sessions in Needs you across the whole fleet. Open the inbox");
+  // Sessions stays a plain readout, not a button.
+  await expect(topbar.getByRole("button", { name: /sessions/ })).toHaveCount(0);
+
+  // Tabbing from the leading live/Keep-awake button skips plain readouts (`sessions`) and
+  // lands directly on `need you` with keyboard focus and its tooltip.
+  await topbar.locator(".pulse-link").focus();
+  await page.keyboard.press("Tab");
+  await expect(needYouBtn).toBeFocused();
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await expect(page.locator(".tooltip")).toBeVisible();
+    await page.screenshot({ path: join(EVIDENCE, "15-need-you-topbar-focus.png"), clip: { x: 0, y: 0, width: 1400, height: 110 } });
+    console.log("CAPTURED e2e/.artifacts/inbox-title-bar/15-need-you-topbar-focus.png");
+  }
+
+  // Keyboard activation via Enter opens the Inbox on the same top row, and Escape returns focus.
+  await page.keyboard.press("Enter");
+  await expect(inbox).toBeVisible();
+  await expect(toAnswerCount(inbox)).toHaveText("2");
+  await expect(rows(inbox).first()).toHaveAttribute("aria-selected", "true");
+  await expect(rows(inbox).first()).toBeFocused();
+  await closeInbox(page);
+  await expect(needYouBtn).toBeFocused();
+
+  // Keyboard activation via Space opens the same Inbox, and Escape returns focus.
+  await page.keyboard.press("Space");
+  await expect(inbox).toBeVisible();
+  await expect(toAnswerCount(inbox)).toHaveText("2");
+  await expect(rows(inbox).first()).toHaveAttribute("aria-selected", "true");
+  await expect(rows(inbox).first()).toBeFocused();
+  await closeInbox(page);
+  await expect(needYouBtn).toBeFocused();
+
+  // Pointer click opens the exact same Inbox destination as the Inbox mark.
+  await needYouBtn.click();
+  await expect(inbox).toBeVisible();
+  await expect(toAnswerCount(inbox)).toHaveText(String(await markTotal(page)));
+  await expect(rows(inbox).first()).toContainText("Which linter should this repo use?");
+  await expect(rows(inbox).first()).toHaveAttribute("aria-selected", "true");
+  await expect(rows(inbox).first()).toBeFocused();
+  await capture(page, "16-need-you-opens-inbox", page);
+  await closeInbox(page);
+  await expect(needYouBtn).toBeFocused();
+
+  // From another page (Library), clicking `need you` opens the same Inbox over Library.
+  await topbar.getByRole("navigation", { name: "Pages" }).getByRole("button", { name: /Library/ }).click();
+  await expect(page).toHaveURL(/#\/library/);
+  await needYouBtn.click();
+  await expect(inbox).toBeVisible();
+  await expect(toAnswerCount(inbox)).toHaveText("2");
+  await expect(page).toHaveURL(/#\/library/);
+  await closeInbox(page);
+  await expect(needYouBtn).toBeFocused();
 });

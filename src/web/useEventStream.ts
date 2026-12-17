@@ -294,6 +294,12 @@ export interface MissionState {
   /** Content-free invalidation counter for the backup config Settings > Storage edits. */
   storageConfigRevision: number;
   /**
+   * Content-free invalidation counter for repository clone jobs (`GET /api/repos/clones`). Bumped
+   * on every `repo_clone_changed` and on every (re)connect: jobs ride no snapshot, so one that
+   * moved while the channel was down is otherwise missed.
+   */
+  repoCloneRevision: number;
+  /**
    * Content-free invalidation counter for the attention-inbox dismissals
    * (`GET /api/attention/dismissals`). Bumped on every (re)connect as well as on
    * `attention_dismissals_changed`, because the set rides no snapshot: a row dismissed in
@@ -488,6 +494,7 @@ export function useEventStream(): MissionState {
   const [harnessesRevision, setHarnessesRevision] = useState(0);
   const [worktreesRevision, setWorktreesRevision] = useState(0);
   const [storageConfigRevision, setStorageConfigRevision] = useState(0);
+  const [repoCloneRevision, setRepoCloneRevision] = useState(0);
   const [attentionDismissalsRevision, setAttentionDismissalsRevision] = useState(0);
   const [archivesRevision, setArchivesRevision] = useState(0);
   const [settingsRestoreNotice, setSettingsRestoreNotice] = useState<SettingsRestoredEvent | null>(null);
@@ -561,6 +568,7 @@ export function useEventStream(): MissionState {
       setHarnessesRevision((n) => n + 1);
       setWorktreesRevision((n) => n + 1);
       setStorageConfigRevision((n) => n + 1);
+      setRepoCloneRevision((n) => n + 1);
       setAttentionDismissalsRevision((n) => n + 1);
       // Same rule for the archive library, which rides no snapshot at all: bundles can be
       // reconciled, refused, or pruned while the channel is down, and a mounted Archives page
@@ -1122,6 +1130,10 @@ export function useEventStream(): MissionState {
         case "repo_index_changed":
           noteRepoIndexIdentity(msg.identity);
           break;
+        // Counted: the frame names only the job, and the hook holding the list re-reads the route.
+        case "repo_clone_changed":
+          setRepoCloneRevision((n) => n + 1);
+          break;
         // Counted: the frame carries no rows, and the hook holding them re-reads the route.
         case "attention_dismissals_changed":
           setAttentionDismissalsRevision((n) => n + 1);
@@ -1289,6 +1301,7 @@ export function useEventStream(): MissionState {
     harnessesRevision,
     worktreesRevision,
     storageConfigRevision,
+    repoCloneRevision,
     attentionDismissalsRevision,
     archivesRevision,
     settingsRestoreNotice,

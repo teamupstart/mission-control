@@ -331,6 +331,8 @@ import {
   retireTaskSessionClosure,
   taskHasPrCarryingBinding,
   updateWorkEpisodePr,
+  syncTaskWorkEpisodeBranch,
+  adoptCreatedPrimaryPr,
   updateHistoricalTaskWorkEpisodePr,
   primaryRepoPrForTask,
   recordWorkEpisodeRepoPr,
@@ -342,6 +344,8 @@ import {
   recordManagedPrObservation,
   recordWorkEpisodeCreatedPr,
   unresolvedSiblingPrsForTask,
+  unadoptedCreatedPrsForTask,
+  createdPrOwnedByEpisode,
   stackHoldsTaskCompletion,
   stackDecisionPrsForTask,
   workEpisodeSiblingPrsForTask,
@@ -4860,10 +4864,14 @@ export class Registry extends EventEmitter {
     // read the branch from the checkout now and adopt it in place before the poller confirms
     // the PR. The ordinary discovery refresh remains authoritative for later branch moves.
     const gitBranch = s.gitBranch ?? (s.cwd ? gitInfo(s.cwd).branch : null);
-    const next: Session = { ...s, gitBranch };
+    const createdAt = Date.now();
+    const next: Session = {
+      ...s,
+      gitBranch,
+      ...(gitBranch !== null && s.gitBranch === null ? { lastSeen: Math.max(s.lastSeen, createdAt) } : {}),
+    };
     const episode = sessionWorkEpisodeFor(s.id);
     const recorded = this.applyCreatedPrimaryPr(next, episode, url);
-    const createdAt = Date.now();
     this.recordCreatedPrs(next, episode, urls, createdAt);
     this.resolveInspectionSummaries(next);
     this.sessions.set(next.id, next);
@@ -5069,6 +5077,7 @@ export class Registry extends EventEmitter {
         agentSessionId,
         transcriptPath,
         gitBranch,
+        ...(gitBranch !== null && target.gitBranch === null ? { lastSeen: Math.max(target.lastSeen, now) } : {}),
       };
       if (noteKeyFor(next) !== noteKeyFor(target)) {
         next.workCycle = workCycleForBoundSession(next.id, noteKeyFor(next)) ?? undefined;
@@ -6366,10 +6375,7 @@ export class Registry extends EventEmitter {
         null,
         evidence.kind === "new_work" ? now : null,
       );
-      const taskId = dbTaskIdForSession(session.id);
-      if (episode && taskId && !taskWorkEpisodeForTask(taskId)) {
-        this.bindTaskToWorkEpisode(taskId, session.id, episode, now);
-      }
+      if (episode) this.bindActiveSessionTaskToEpisode(session.id, episode, now);
       return episode;
     }
     if (existing.agentSessionId !== session.agentSessionId) {
@@ -6515,13 +6521,37 @@ export class Registry extends EventEmitter {
     ) {
       const next = { ...existing, branch: session.gitBranch, updatedAt: now };
       replaceSessionWorkEpisode(next);
+      syncTaskWorkEpisodeBranch(session.id, existing.episodeId, session.gitBranch, now);
+      this.bindActiveSessionTaskToEpisode(session.id, next, now);
       return next;
     }
-    const taskId = dbTaskIdForSession(session.id);
-    if (taskId && !taskWorkEpisodeForTask(taskId)) {
-      this.bindTaskToWorkEpisode(taskId, session.id, existing, now);
-    }
+    this.bindActiveSessionTaskToEpisode(session.id, existing, now);
     return existing;
+  }
+
+  /**
+   * Bind a task whose `session_id` names `sessionId` to `episode` when no binding exists yet, or
+   * when an active task still carries an earlier session's binding (for example after retry or
+   * re-dispatch whose new session emitted its native identity after launch binding ran).
+   */
+  private bindActiveSessionTaskToEpisode(
+    sessionId: string,
+    episode: SessionWorkEpisode,
+    now: number,
+  ): void {
+    const taskId = dbTaskIdForSession(sessionId);
+    if (!taskId) return;
+    const existingBinding = taskWorkEpisodeForTask(taskId);
+    if (!existingBinding) {
+      this.bindTaskToWorkEpisode(taskId, sessionId, episode, now);
+      return;
+    }
+    if (existingBinding.sessionId !== sessionId) {
+      const owner = this.tasks.get(taskId) ?? getDurableTask(taskId);
+      if (owner && isActiveTask(owner.status)) {
+        this.bindTaskToWorkEpisode(taskId, sessionId, episode, now);
+      }
+    }
   }
 
   /**
@@ -7337,13 +7367,18 @@ export class Registry extends EventEmitter {
   applyDriverGit(
     snapshots: Map<string, { cwd: string; branch: string | null }>,
   ): void {
+    const now = Date.now();
     for (const [id, snapshot] of snapshots) {
       const s = this.sessions.get(id);
       if (!s || s.cwd !== snapshot.cwd || s.runtime !== "sdk" || s.state === "exited" || !taskHasRepository(s.task ?? {})) continue;
-      if (s.gitBranch === snapshot.branch) continue;
+      if (s.gitBranch === snapshot.branch) {
+        s.lastSeen = Math.max(s.lastSeen, now);
+        continue;
+      }
       const next: Session = {
         ...s,
         gitBranch: snapshot.branch,
+        lastSeen: Math.max(s.lastSeen, now),
       };
       this.sessions.set(next.id, next);
       if (!sessionEqual(s, next)) this.emitSession(next);
@@ -7381,6 +7416,20 @@ export class Registry extends EventEmitter {
       if (!taskHasRepository(s.task ?? {})) continue;
       let match = found.get(id) ?? null;
       const currentEpisode = sessionWorkEpisodeFor(id);
+      // A detached checkout has no branch for the branch poller to query. Preserve a link
+      // that this session's current episode itself created or owns while by-URL polling tracks it.
+      if (
+        match === null &&
+        s.gitBranch === null &&
+        s.prUrl !== null &&
+        currentEpisode !== null &&
+        !currentEpisode.awaitingAgentRebind &&
+        currentEpisode.agentSessionId === s.agentSessionId &&
+        ((currentEpisode.prUrl !== null && pullRequestKey(currentEpisode.prUrl) === pullRequestKey(s.prUrl)) ||
+          createdPrOwnedByEpisode(currentEpisode.episodeId, s.prUrl))
+      ) {
+        continue;
+      }
       if (
         match &&
         (match.branch !== s.gitBranch ||
@@ -7727,6 +7776,9 @@ export class Registry extends EventEmitter {
       // And the same-session stacked siblings, so their merge or close is observed after the
       // session has moved off their branches - or gone away entirely.
       for (const sibling of unresolvedSiblingPrsForTask(task.id)) urls.add(sibling.prUrl);
+      // And proof-grade created pull requests for episodes with no branch-polled primary yet
+      // (for example detached checkouts or sessions that left their branch before the first poll).
+      for (const created of unadoptedCreatedPrsForTask(task.id)) urls.add(created.prUrl);
     }
     for (const url of this.closedStackedPrUrls()) urls.add(url);
     return [...urls];
@@ -7887,14 +7939,28 @@ export class Registry extends EventEmitter {
     // `complete(..., satisfyDependents)` finishes once `TaskManager` acts on this record.
     // Widening either here would satisfy an edge from a merge that has completed nothing
     // yet, and would delete the very evidence the completion is about to read.
+    const now = Date.now();
+    const mergedByKey = new Map<string, { url: string; mergedAt: number }>();
+    for (const [url, mergedAt] of mergedUrls) {
+      const key = pullRequestKey(url);
+      if (!mergedByKey.has(key)) mergedByKey.set(key, { url, mergedAt });
+    }
+    const mergedAtFor = (prUrl: string): number | undefined =>
+      mergedUrls.get(prUrl) ?? mergedByKey.get(pullRequestKey(prUrl))?.mergedAt;
+    const mergeCommitFor = (prUrl: string): string | null => {
+      const direct = mergeCommits.get(prUrl);
+      if (direct) return direct;
+      const canonical = mergedByKey.get(pullRequestKey(prUrl))?.url;
+      return canonical ? (mergeCommits.get(canonical) ?? null) : null;
+    };
     for (const task of this.mergeObservationTasks()) {
-      let binding = bindings.get(task.id);
-      if (binding === undefined) {
+      let binding: TaskWorkEpisodeBinding | null = bindings.get(task.id) ?? null;
+      if (!bindings.has(task.id)) {
         binding = taskWorkEpisodeForTask(task.id);
         bindings.set(task.id, binding);
       }
       for (const candidate of [binding, ...(historical.get(task.id) ?? [])]) {
-        if (!candidate?.prUrl || !mergedUrls.has(candidate.prUrl)) continue;
+        if (!candidate?.prUrl || mergedAtFor(candidate.prUrl) === undefined) continue;
         addTarget({
           sessionId: candidate.sessionId,
           episodeId: candidate.episodeId,
@@ -7903,14 +7969,71 @@ export class Registry extends EventEmitter {
           prUrl: candidate.prUrl,
         });
       }
+      // Proof-grade created pull requests whose episode had no branch-polled primary (for example
+      // detached checkouts or sessions that left their branch before the first branch poll).
+      // Once one merges onto the default branch (already gated by StackMergeWatch), promote it
+      // as the episode's primary so merge reconciliation and completion run through the one path.
+      for (const created of unadoptedCreatedPrsForTask(task.id)) {
+        if (mergedAtFor(created.prUrl) === undefined) continue;
+        const isCurrent: boolean = binding !== null && binding.episodeId === created.episodeId && binding.prUrl === null;
+        const matched: TaskWorkEpisodeBinding | null = isCurrent
+          ? binding
+          : (historical.get(task.id) ?? []).find((prior) => prior.episodeId === created.episodeId && prior.prUrl === null) ?? null;
+        if (!matched) continue;
+        if (!adoptCreatedPrimaryPr(matched, created.prUrl, created.branch, !isCurrent, now)) continue;
+        const adoptedBranch: string | null = matched.branch ?? created.branch;
+        if (isCurrent && binding) {
+          binding = { ...binding, branch: adoptedBranch, prUrl: created.prUrl, updatedAt: now };
+          bindings.set(task.id, binding);
+        }
+        if (task.repoRoot) {
+          this.emit("task_pr_linked", {
+            taskId: task.id,
+            repoRoot: task.repoRoot,
+            prUrl: created.prUrl,
+            observedAt: now,
+          } satisfies TaskPrLinked);
+        }
+        addTarget({
+          sessionId: matched.sessionId,
+          episodeId: matched.episodeId,
+          agentSessionId: matched.agentSessionId,
+          branch: adoptedBranch,
+          prUrl: created.prUrl,
+        });
+      }
     }
     for (const target of targets.values()) {
+      const mergedAt = mergedAtFor(target.episode.prUrl);
+      if (mergedAt === undefined) continue;
       this.reconcileWorkEpisodeMerge(
         target.episode,
-        mergedUrls.get(target.episode.prUrl)!,
+        mergedAt,
         target.taskIds,
-        mergeCommits.get(target.episode.prUrl) ?? null,
+        mergeCommitFor(target.episode.prUrl),
       );
+      // Keep a live detached session's card chip in step when the by-URL path lands its merge.
+      const live = this.sessions.get(target.episode.sessionId);
+      const liveEpisode = live ? sessionWorkEpisodeFor(live.id) : null;
+      if (
+        live &&
+        live.gitBranch === null &&
+        liveEpisode?.episodeId === target.episode.episodeId &&
+        liveEpisode.agentSessionId === target.episode.agentSessionId &&
+        (live.prUrl !== target.episode.prUrl || live.prState !== "merged")
+      ) {
+        const updatedTask = this.repoPrSummaryFor({ ...live, prUrl: target.episode.prUrl, prState: "merged" });
+        const next: Session = {
+          ...live,
+          prUrl: target.episode.prUrl,
+          prNumber: prNumberFromUrl(target.episode.prUrl),
+          prState: "merged",
+          task: updatedTask,
+        };
+        this.resolveInspectionSummaries(next);
+        this.sessions.set(live.id, next);
+        this.emitSession(next);
+      }
       for (const binding of target.historical) {
         // This cleanup ran unconditionally before durable completion. Now the same
         // historical binding is also this task's merge evidence: `reconcileWorkEpisodeMerge`
@@ -7937,9 +8060,9 @@ export class Registry extends EventEmitter {
       let stamped = false;
       for (const repoPr of workEpisodeRepoPrsForTask(task.id)) {
         if (repoPr.mergedAt !== null) continue;
-        const mergedAt = mergedUrls.get(repoPr.prUrl);
+        const mergedAt = mergedAtFor(repoPr.prUrl);
         if (mergedAt === undefined) continue;
-        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommits.get(repoPr.prUrl) ?? null)) {
+        if (markWorkEpisodeMerged(repoPr.sessionId, repoPr.episodeId, repoPr.prUrl, mergedAt, mergeCommitFor(repoPr.prUrl))) {
           repoMerges += 1;
           stamped = true;
         }
@@ -7950,7 +8073,6 @@ export class Registry extends EventEmitter {
     // is finished, exactly like a secondary repository's merge, and for the same reasons none
     // of `reconcileWorkEpisodeMerge` applies: a sibling's merge alone completes nothing.
     const siblingTasks = new Set<string>();
-    const now = Date.now();
     for (const [url, mergedAt] of mergedUrls) {
       for (const taskId of markWorkEpisodeSiblingPrMerged(url, mergedAt, now)) siblingTasks.add(taskId);
     }
@@ -10557,11 +10679,12 @@ export class Registry extends EventEmitter {
         && parent.repo.toLowerCase() === parsed.repo.toLowerCase());
     };
     if (taskId !== null) return sameRepo(this.tasks.get(taskId) ?? getDurableTask(taskId) ?? undefined);
-    const wanted = url.toLowerCase();
+    const wantedKey = pullRequestKey(url);
     for (const task of this.tasks.values()) {
       if (!sameRepo(task)) continue;
       const bindings = [taskWorkEpisodeForTask(task.id), ...historicalTaskWorkEpisodeBindingsForTask(task.id)];
-      if (bindings.some((binding) => binding?.prUrl?.toLowerCase() === wanted)) return true;
+      if (bindings.some((binding) => binding?.prUrl && pullRequestKey(binding.prUrl) === wantedKey)) return true;
+      if (unadoptedCreatedPrsForTask(task.id).some((created) => pullRequestKey(created.prUrl) === wantedKey)) return true;
     }
     return false;
   }

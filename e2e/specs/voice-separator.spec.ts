@@ -211,7 +211,7 @@ test("turning Voice off ends a separated capture whose later message was waiting
     // Back on the dashboard, which confirms focus for routing, a retry of the same capture now
     // has free slots but opens none of its messages.
     await page.goto(daemon.baseURL + "/#/fleet");
-    await expect(page.getByRole("button", { name: "Voice: listening. Mute" })).toBeVisible();
+    await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
     expect(await (await say(daemon, EXAMPLE, { id: "waiting" })).json()).toEqual({ accepted: true });
     await expect(page.getByRole("status").filter({ hasText: /To (Steve|Carol)/ })).toHaveCount(0);
     expect((await heard(page, daemon)).some(entry => entry.id.startsWith("waiting:"))).toBe(false);

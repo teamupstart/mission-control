@@ -531,8 +531,12 @@ let checkpointer: WalCheckpointer | undefined;
 //      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
 // 162: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
 //      runs so automatic pull request draft capture repair resumes without scanning generic capture errors.
-// 163: index workflow lookups and remember the keep limit when paged deletion starts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 163;
+// 163: Focused Inbox Phase 2 verified speech and held playback: nullable conversation identity,
+//      original filing policy, coverage verdict, bounded delivery reason and held-line link on
+//      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
+//      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
+// 164: index workflow lookups and remember the keep limit when paged deletion starts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 164;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -3154,7 +3158,12 @@ function createSchemaObjects(d: DatabaseSync): void {
       outcome_deadline           INTEGER,
       filed_at                   INTEGER,
       handled_at                 INTEGER,
-      handled_by                 TEXT
+      handled_by                 TEXT,
+      conversation_key           TEXT,
+      filing_policy              TEXT,
+      coverage_complete          INTEGER,
+      delivery_reason            TEXT,
+      held_line_id               TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
     CREATE TABLE IF NOT EXISTS reply_mutes (
@@ -4825,6 +4834,13 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
     addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
+    // Schema 163: content-free reply delivery diagnostic outcome (e.g. playback-finished, filed,
+    // storage-failed) and durable failure-notice author/dismissal metadata, recorded without
+    // retaining discarded reply text.
+    addColumn(d, "operator_request_deliveries", "reply_outcome", "TEXT");
+    addColumn(d, "operator_request_deliveries", "reply_outcome_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "reply_failure_author", "TEXT");
+    addColumn(d, "operator_request_deliveries", "reply_failure_dismissed_at", "INTEGER");
     // The answer length a direct-answer candidate was given while `voice-answer-length` was on
     // (`brief`, `detailed` or `extended`), decided when it was queued and carried to its delivery.
     // Nullable, no backfill: a row without it reads as Brief.
@@ -5674,7 +5690,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "local_inspector_comparison_json", "TEXT");
   addColumn(d, "workflow_submissions", "coderabbit_json", "TEXT");
   addColumn(d, "workflow_node_attempts", "review_rejections_json", "TEXT");
-  // Schema 163. All indexed columns now exist, including those just added to
+  // Schema 164. All indexed columns now exist, including those just added to
   // older databases. Build the indexes together so we only sync the WAL once.
   d.exec("BEGIN IMMEDIATE;");
   try {
@@ -7127,15 +7143,34 @@ function migrate(d: DatabaseSync): void {
       text          TEXT NOT NULL,
       spoken_level  TEXT,
       estimated_ms  INTEGER NOT NULL,
-      read_at       INTEGER
+      read_at       INTEGER,
+      reply_request_id          TEXT,
+      reply_conversation_key    TEXT,
+      reply_spoken_version      TEXT,
+      reply_coverage_complete   INTEGER,
+      reply_filing_policy       TEXT,
+      reply_render_fingerprint  TEXT,
+      reply_playback_finished_at INTEGER,
+      reply_proof_epoch         INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_voice_call_holds_held ON voice_call_holds(held_at, id);
     CREATE TABLE IF NOT EXISTS voice_call_hold_state (
-      id       INTEGER PRIMARY KEY CHECK (id = 1),
-      dropped  INTEGER NOT NULL
+      id          INTEGER PRIMARY KEY CHECK (id = 1),
+      dropped     INTEGER NOT NULL,
+      proof_epoch INTEGER NOT NULL DEFAULT 0
     );
   `);
     addColumn(d, "voice_call_holds", "spoken_level", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_request_id", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_conversation_key", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_spoken_version", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_coverage_complete", "INTEGER");
+    addColumn(d, "voice_call_holds", "reply_filing_policy", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_render_fingerprint", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_playback_finished_at", "INTEGER");
+    addColumn(d, "voice_call_holds", "reply_proof_epoch", "INTEGER");
+    addColumn(d, "voice_call_hold_state", "proof_epoch", "INTEGER");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_call_holds_reply_request ON voice_call_holds(reply_request_id) WHERE reply_request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }
@@ -7221,6 +7256,14 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "reply_request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
+    // Schema 163: Focused Inbox Phase 2 identity, coverage verdict, original policy, delivery reason
+    // and held-line proof reference. All nullable with no retroactive backfill.
+    addColumn(d, "voice_replies", "conversation_key", "TEXT");
+    addColumn(d, "voice_replies", "filing_policy", "TEXT");
+    addColumn(d, "voice_replies", "coverage_complete", "INTEGER");
+    addColumn(d, "voice_replies", "delivery_reason", "TEXT");
+    addColumn(d, "voice_replies", "held_line_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}

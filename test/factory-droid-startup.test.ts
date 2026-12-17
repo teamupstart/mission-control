@@ -57,7 +57,8 @@ for (const mode of ["rejected", "timeout"]) {
   test(`Droid ${mode} startup returns a fixed diagnostic and reaps the child`, async () => {
     const options = await fixture(mode);
     await assert.rejects(runFactoryStartupCheck(options), (error: Error & { code?: string }) => {
-      assert.equal(error.code, "startup");
+      assert.equal(error.code, mode === "rejected" ? "authentication" : "startup");
+      if (mode === "rejected") assert.match(error.message, /Check the API key/);
       assert.doesNotMatch(error.message, /factory-offline-fixture/);
       assert.equal(error.cause, undefined);
       return true;

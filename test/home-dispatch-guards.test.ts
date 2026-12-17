@@ -252,8 +252,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // with `repository-clone` off.
   // Independent voice surface placement adds PUT /api/voice/placements, which answers 404 while
   // `voice` or `voice-surface-placement` is off.
+  // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 627);
+  assert.equal(others.length, 628);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -269,8 +270,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
+  // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "55fb588277e85dc3550a6a00dd0be9d2fefddc059035e925b2c2b9ea41106f4b");
+    "b78d0145c36fe0b5cb05df069406c43051307c4fa9cf53085fe1b662c9a90ff3");
 });
 
 function sourceFiles(dir: string): string[] {

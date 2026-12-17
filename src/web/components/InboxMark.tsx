@@ -30,27 +30,30 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 export function InboxMark({
   figures,
   held,
+  replyFailures = 0,
   chord,
   onOpen,
 }: {
   figures: InboxMarkFigures;
   held: boolean;
+  replyFailures?: number;
   /** The formatted `inbox` binding, named in the tooltip; empty when unbound. */
   chord: string;
   onOpen: () => void;
 }): React.JSX.Element {
   const asksBadge = inboxBadgeText(figures.asks);
+  const failureBadge = asksBadge === null ? inboxBadgeText(replyFailures) : null;
   const reportsBadge = inboxBadgeText(figures.unreadReports);
   const arcs = inboxRingArcs(figures.blocking, figures.stillWorking);
   const amberLength = arcs.amber * CIRCUMFERENCE;
   const blueLength = arcs.blue * CIRCUMFERENCE;
   const centre = SIZE / 2;
   return (
-    <Tooltip label={inboxMarkTooltip(figures, held, chord)}>
+    <Tooltip label={inboxMarkTooltip(figures, held, chord, replyFailures)}>
       <button
         type="button"
         className={`inbox-mark${held ? " is-held" : ""}`}
-        aria-label={inboxMarkName(figures, held)}
+        aria-label={inboxMarkName(figures, held, replyFailures)}
         onClick={onOpen}
       >
         <svg className="inbox-mark-ring" width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`} aria-hidden focusable="false">
@@ -97,6 +100,7 @@ export function InboxMark({
           />
         </svg>
         {asksBadge !== null && <span className="inbox-mark-badge" aria-hidden>{asksBadge}</span>}
+        {failureBadge !== null && <span className="inbox-mark-badge" aria-hidden>{failureBadge}</span>}
         {reportsBadge !== null && <span className="inbox-mark-reports" aria-hidden>{reportsBadge}</span>}
       </button>
     </Tooltip>

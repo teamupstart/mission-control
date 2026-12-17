@@ -556,20 +556,27 @@ export class WorkflowCommandArtifactService {
    * rejected it is the one an operator most needs to inspect and a session least needs to read.
    */
   private mayCarryUnverified(row: ArtifactRow, readBody: () => Buffer): boolean {
-    const attempt = this.db.prepare("SELECT output_json, check_run_slot FROM workflow_node_attempts WHERE id = ?")
-      .get(row.attempt_id) as { output_json: string | null; check_run_slot: string | null } | undefined;
-    if (attempt?.output_json) {
-      try {
-        const output = JSON.parse(attempt.output_json) as { review?: { unverified?: unknown } } | null;
-        if (typeof output?.review?.unverified === "number" && output.review.unverified > 0) return true;
-      } catch { /* fall through to the stream itself */ }
-    }
+    if (this.attemptReportsUnverified(row)) return true;
     if (row.kind !== "stdout" || !row.storage_key) return false;
     // Only a CodeRabbit review has this record type. The raw stream is the authority on what it holds.
-    if (attempt?.check_run_slot !== "coderabbit") return false;
+    if (!this.isCodeRabbitStream(row)) return false;
     // Fail closed, parsing JSON the way the parser does (see the helper), over the SAME opened file the bytes
     // are served from: a stream that cannot be read at all is not shown to a session either.
     try { return codeRabbitStdoutMayCarryUnverified(readBody().toString("utf8")); } catch { return true; }
+  }
+
+  /**
+   * The part of that decision the attempt's own record already settles, from the database alone: the
+   * recorded review counted unverified findings. Decided before any retained file is touched.
+   */
+  private attemptReportsUnverified(row: ArtifactRow): boolean {
+    const attempt = this.db.prepare("SELECT output_json FROM workflow_node_attempts WHERE id = ?")
+      .get(row.attempt_id) as { output_json: string | null } | undefined;
+    if (!attempt?.output_json) return false;
+    try {
+      const output = JSON.parse(attempt.output_json) as { review?: { unverified?: unknown } } | null;
+      return typeof output?.review?.unverified === "number" && output.review.unverified > 0;
+    } catch { return false; /* fall through to the stream itself */ }
   }
 
   /** Whether a retained stream belongs to a CodeRabbit review, the only one with records to project. */
@@ -608,6 +615,11 @@ export class WorkflowCommandArtifactService {
     if (audience === "session" && row.kind === "stderr" && this.isCodeRabbitStream(row)) {
       throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
     }
+    // The same for stdout the attempt's own record already marks as carrying unverified findings. When the
+    // record is inconclusive the stream itself is inspected below, over the one safely opened file.
+    if (audience === "session" && row.kind === "stdout" && this.attemptReportsUnverified(row)) {
+      throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
+    }
     const path = this.bodyPath(row.storage_key);
     let fd: number | null = null;
     try {
@@ -629,26 +641,26 @@ export class WorkflowCommandArtifactService {
         if (row.kind === "stdout" && this.mayCarryUnverified(row, wholeBody)) {
           throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
         }
-        // The CodeRabbit findings stream is cut at its first row that is not a verified finding (a body of
-        // verified rows only is returned whole). Other findings (Local Inspector's) are not CodeRabbit's.
-        // The pages are served from THIS buffer, the one the cut was computed on: re-reading the file for them
-        // would let a write to the open file between the check and the page put unchecked bytes inside the
-        // range that was verified.
-        if (row.kind === "findings" && this.isCodeRabbitStream(row)) {
-          const checked = wholeBody();
+        // CodeRabbit's stdout and findings streams are served from ONE buffer: the one the checks above ran on,
+        // read once from the open file. The findings cut, the stdout projection and every page come from it,
+        // never from a second read: a write to the open file between the check and the page would otherwise
+        // put unchecked bytes inside the range that was verified. Other slots' streams are not CodeRabbit's.
+        const checked = (row.kind === "stdout" || row.kind === "findings") && this.isCodeRabbitStream(row) ? wholeBody() : null;
+        this.afterSessionBodyChecked();
+        if (checked && row.kind === "findings") {
+          // Cut at the first row that is not a verified finding (a body of verified rows only is returned whole).
           end = codeRabbitVerifiedFindingsEnd(checked);
           servedBody = checked;
         }
-        // A CodeRabbit stdout that passed the guard is still raw vendor output: unknown events, extra fields,
-        // messages, banners. A session reads it through the approved-field projection, paged over the
-        // projected text (the cursor counts projected bytes). The operator's retained copy is untouched.
-        if (row.kind === "stdout" && this.isCodeRabbitStream(row)) {
-          const projected = codeRabbitSessionOutput(wholeBody().toString("utf8"));
+        if (checked && row.kind === "stdout") {
+          // Still raw vendor output for a stream that passed the guard: unknown events, extra fields,
+          // messages, banners. A session reads the approved-field projection, paged over the projected text
+          // (the cursor counts projected bytes). The operator's retained copy is untouched.
+          const projected = codeRabbitSessionOutput(checked.toString("utf8"));
           servedBody = Buffer.from(projected ? projected + "\n" : "");
           end = servedBody.length;
         }
       }
-      this.afterSessionBodyChecked();
       const cursor = decodeCursor(input.cursor);
       if (!cursor) throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is invalid", 400);
       if (input.cursor && (cursor.id !== row.id || cursor.sha256 !== row.sha256)) {

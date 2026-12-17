@@ -1,4 +1,4 @@
-import { codeRabbitSessionOutput } from "./coderabbit-session-output.ts";
+import { codeRabbitSessionOutput, codeRabbitStdoutMayCarryUnverified, codeRabbitVerifiedFindingsEnd } from "./coderabbit-session-output.ts";
 import { LocalInspectorFindingSchema, type LocalInspectorFinding } from "@shared/inspector-review.ts";
 import { canonicalJson } from "@shared/shaping.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -567,24 +567,9 @@ export class WorkflowCommandArtifactService {
     if (row.kind !== "stdout" || !row.storage_key) return false;
     // Only a CodeRabbit review has this record type. The raw stream is the authority on what it holds.
     if (attempt?.check_run_slot !== "coderabbit") return false;
-    // Fail closed. The parser reads JSON, so the guard must too: a byte search for the literal type misses
-    // a record whose type is JSON-escaped (`unverified_f\u0069nding`) that the parser still decodes and
-    // rejects. The stream is safe for a session only when EVERY line is a JSON record and none of them is an
-    // unverified finding; a line that cannot be read as a record, or a stream that cannot be read at all,
-    // is not shown to a session.
-    let text: string;
-    try { text = readFileSync(this.bodyPath(row.storage_key), "utf8"); } catch { return true; }
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      let record: unknown;
-      try { record = JSON.parse(line); } catch { return true; }
-      if (typeof record !== "object" || record === null || Array.isArray(record)) return true;
-      if ((record as { type?: unknown }).type === "unverified_finding") return true;
-      // The completion's own count of them is the operator's too, even when no matching record was sent
-      // (a count with no events is itself an incomplete review that a session should not read about).
-      if ("unverifiedFindings" in record) return true;
-    }
-    return false;
+    // Fail closed, parsing JSON the way the parser does (see the helper): a stream that cannot be read at all
+    // is not shown to a session either.
+    try { return codeRabbitStdoutMayCarryUnverified(readFileSync(this.bodyPath(row.storage_key), "utf8")); } catch { return true; }
   }
 
   /** Whether a retained stream belongs to a CodeRabbit review, the only one with records to project. */
@@ -595,15 +580,9 @@ export class WorkflowCommandArtifactService {
 
   /** Where the verified rows of a findings body end: the first unverified row, or the whole body. */
   private verifiedBodyEnd(row: ArtifactRow): number {
-    if (!row.storage_key) return row.retained_bytes;
-    try {
-      const body = readFileSync(this.bodyPath(row.storage_key));
-      const marker = Buffer.from('{"type":"unverified_finding"');
-      for (let at = body.indexOf(marker); at >= 0; at = body.indexOf(marker, at + 1)) {
-        if (at === 0 || body[at - 1] === 0x0a) return at;
-      }
-    } catch { /* an unreadable body is refused by the read below */ }
-    return row.retained_bytes;
+    if (!row.storage_key) return 0;
+    // An unreadable body shows a session nothing; the read itself reports why to the operator.
+    try { return codeRabbitVerifiedFindingsEnd(readFileSync(this.bodyPath(row.storage_key))); } catch { return 0; }
   }
 
   read(input: {
@@ -632,8 +611,13 @@ export class WorkflowCommandArtifactService {
       if (row.kind === "stdout" && this.mayCarryUnverified(row)) {
         throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
       }
-      // Always cut: a findings body with no unverified rows is returned whole.
-      if (row.kind === "findings") end = this.verifiedBodyEnd(row);
+      // The CodeRabbit findings stream is cut at its first row that is not a verified finding (a body of
+      // verified rows only is returned whole). Other findings (Local Inspector's) are not CodeRabbit's.
+      if (row.kind === "findings" && this.isCodeRabbitStream(row)) end = this.verifiedBodyEnd(row);
+      // CodeRabbit's stderr is the vendor's own prose, which nothing here can vouch for: operator-only.
+      if (row.kind === "stderr" && this.isCodeRabbitStream(row)) {
+        throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
+      }
       // A CodeRabbit stdout that passed the guard is still raw vendor output: unknown events, extra fields,
       // messages, banners. A session reads it through the approved-field projection, paged over the
       // projected text (the cursor counts projected bytes). The operator's retained copy is untouched.

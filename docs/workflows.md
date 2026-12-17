@@ -29,7 +29,9 @@ KiB. The same owning-session and **Control other sessions** authorization applie
 attempt's `findings` stream lists verified findings first, then any findings CodeRabbit could not
 verify as `unverified_finding` rows labelled `unverified, may be wrong`. That full stream is the
 operator's, read in the dashboard with **Load findings**. A session reading through this tool sees
-the verified findings only (the stream ends where the unverified rows begin). The attempt's raw stdout
+the verified findings only: each row is parsed and the stream ends at the first row that is not a
+verified finding, whatever its spelling or order. A CodeRabbit attempt's stderr is the vendor's own
+prose, so it is operator-only for a session and the repair packet does not point at it. The attempt's raw stdout
 is served to it only as the same approved-field projection the repair output tail uses (a finding's
 severity, file, lines, title, comment and instructions, and the completion's status and gate counts;
 unknown events, other properties, `message` text and stderr are dropped), paged over the projected

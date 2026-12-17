@@ -458,9 +458,9 @@ function checkVerdict(
   const quote = tail.text.trim() || "The command printed nothing before it failed.";
   const dropped = tail.droppedBytes + outcome.truncatedBytes;
   // A CodeRabbit review's raw stream may hold findings that are the operator's, so the session is pointed at
-  // the findings stream (verified findings) and never at the raw stdout.
+  // the findings stream (verified findings) and never at the raw stdout or stderr.
   const reader = outcome.artifacts
-    .filter((artifact) => artifact.availability === "retained" && !(coderabbit && artifact.kind === "stdout"))
+    .filter((artifact) => artifact.availability === "retained" && !(coderabbit && (artifact.kind === "stdout" || artifact.kind === "stderr")))
     .map((artifact) =>
       `read_workflow_command_output({ runId: ${JSON.stringify(runId)}, attemptId: `
       + `${JSON.stringify(attemptId)}, artifactId: ${JSON.stringify(artifact.id)} })`)

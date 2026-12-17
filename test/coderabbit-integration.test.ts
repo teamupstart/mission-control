@@ -602,3 +602,64 @@ test("a session reads a clean CodeRabbit stdout only through the approved-field 
  do { const page = read("session", { cursor, limit: 24 }); paged += page.text; cursor = page.nextCursor; } while (cursor);
  assert.equal(paged, session.text);
 });
+
+test("a session's cut of the findings stream parses rows, fails closed, and leaves other findings whole", async () => {
+ const { codeRabbitVerifiedFindingsEnd } = await import("../src/server/workflows/coderabbit-session-output.ts");
+ const verified = JSON.stringify({ type: "finding", comment: "Synthetic verified" }) + "\n";
+ const bytes = (text: string) => Buffer.from(text);
+ // However an unverified row is spelled or ordered, the readable part ends before it.
+ const spellings: Array<[string, string]> = [
+  ["a different key order", JSON.stringify({ id: "x", comment: "Synthetic hidden", type: "unverified_finding", verified: false }) + "\n"],
+  ["pretty-printed", JSON.stringify({ type: "unverified_finding", comment: "Synthetic hidden" }, null, 2).replace(/\n/g, " ") + "\n"],
+  ["a JSON-escaped type", '{"type":"unverified_f\\u0069nding","comment":"Synthetic hidden"}\n'],
+  ["a row of an unknown shape", JSON.stringify({ type: "future_row", comment: "Synthetic hidden" }) + "\n"],
+  ["a line that is not JSON", "Synthetic hidden prose\n"],
+  ["a bare JSON value", '"Synthetic hidden"\n'],
+ ];
+ for (const [name, row] of spellings) {
+  assert.equal(codeRabbitVerifiedFindingsEnd(bytes(verified + row)), Buffer.byteLength(verified), name);
+  // Order is not trusted: a verified row AFTER a hidden one is not shown either.
+  assert.equal(codeRabbitVerifiedFindingsEnd(bytes(row + verified)), 0, name + " first");
+ }
+ assert.equal(codeRabbitVerifiedFindingsEnd(bytes(verified + verified)), Buffer.byteLength(verified) * 2, "verified rows only are returned whole");
+ assert.equal(codeRabbitVerifiedFindingsEnd(bytes("")), 0);
+
+ // Through the service: a CodeRabbit attempt is cut, Local Inspector's findings body (a JSON array) is not.
+ const db = openDb();
+ const service = new WorkflowCommandArtifactService(db, join(home, "bodies-cut"));
+ const attempt = (id: string, slot: string) => db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+   VALUES (?, 'sub-cut', 'n', 1, 'completed', 'fp', 1, 1, '{}', ?)`).run(id, slot);
+ const publish = (attemptId: string, body: string) => {
+  const ids = { runId: "run-cut", submissionId: "sub-cut", attemptId };
+  service.beginCapture({ ...ids, semanticBytes: 4 * 1024 * 1024 }).finalize(true);
+  return service.publishFindings(ids, Buffer.from(body), true);
+ };
+ attempt("attempt-cut-cr", "coderabbit");
+ const crBody = verified + JSON.stringify({ id: "r", comment: "Synthetic hidden", type: "unverified_finding" }) + "\n";
+ const cr = publish("attempt-cut-cr", crBody);
+ const crSession = service.read({ runId: "run-cut", attemptId: "attempt-cut-cr", artifactId: cr.id }, "session").text;
+ assert.equal(crSession, verified);
+ assert.match(service.read({ runId: "run-cut", attemptId: "attempt-cut-cr", artifactId: cr.id }, "operator").text, /Synthetic hidden/);
+ attempt("attempt-cut-insp", "inspector");
+ const inspectorBody = JSON.stringify([{ id: "f1", comment: "Synthetic inspector finding" }], null, 2);
+ const insp = publish("attempt-cut-insp", inspectorBody);
+ assert.equal(service.read({ runId: "run-cut", attemptId: "attempt-cut-insp", artifactId: insp.id }, "session").text, inspectorBody, "another slot's findings are read whole");
+});
+
+test("CodeRabbit's stderr is operator-only for a session; another slot's stderr is not", () => {
+ const db = openDb();
+ const service = new WorkflowCommandArtifactService(db, join(home, "bodies-stderr"));
+ const prepare = (id: string, slot: string) => {
+  db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+    VALUES (?, 'sub-err', 'n', 1, 'completed', 'fp', 1, 1, '{}', ?)`).run(id, slot);
+  const ids = { runId: "run-err", submissionId: "sub-err", attemptId: id };
+  const capture = service.beginCapture(ids);
+  capture.push("stderr", Buffer.from("Synthetic stderr prose\n"));
+  return { ids, stderr: capture.finalize(true).find(a => a.kind === "stderr")! };
+ };
+ const cr = prepare("attempt-err-cr", "coderabbit");
+ assert.throws(() => service.read({ runId: "run-err", attemptId: "attempt-err-cr", artifactId: cr.stderr.id }, "session"), /available to the operator only/);
+ assert.match(service.read({ runId: "run-err", attemptId: "attempt-err-cr", artifactId: cr.stderr.id }, "operator").text, /Synthetic stderr prose/);
+ const other = prepare("attempt-err-test", "test");
+ assert.match(service.read({ runId: "run-err", attemptId: "attempt-err-test", artifactId: other.stderr.id }, "session").text, /Synthetic stderr prose/);
+});

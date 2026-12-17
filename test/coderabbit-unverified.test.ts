@@ -124,6 +124,7 @@ const strict: Array<[string, unknown[], number, RegExp]> = [
   ["an action_required event", [unverified(1), { type: "action_required" }, complete({}, 0, 0, 1)], 1, /reported that it needs operator action/],
   ["an internal error event", [unverified(1), { type: "error", errorType: "internal" }, complete({}, 0, 0, 1)], 1, /reported an error\. Check the retained output/],
   ["a non-recoverable connection error", [unverified(1), { type: "error", errorType: "connection", recoverable: false }, complete({}, 0, 0, 1)], 1, /connection error it did not mark recoverable/],
+  ["a completion whose unverified count fails its schema", [unverified(1), complete({ unverifiedFindings: "three" }, 0, 0, 1)], 1, /Invalid CodeRabbit completion\/gate \(field unverifiedFindings\)/],
   ["a malformed unverified finding", [{ ...unverified(1), verificationUnavailable: false }, complete({}, 0, 0, 1)], 1, /Invalid CodeRabbit unverified finding/],
   ["an unverified finding with no comment", [{ ...unverified(1), comment: "" }, complete({}, 0, 0, 1)], 1, /Invalid CodeRabbit unverified finding/],
   ["an unverified finding with a bad line range", [{ ...unverified(1), startLine: 5, endLine: 2 }, complete({}, 0, 0, 1)], 1, /Invalid CodeRabbit line range/],
@@ -131,9 +132,12 @@ const strict: Array<[string, unknown[], number, RegExp]> = [
   ["an unverified finding missing its end line", [{ ...unverified(1), endLine: undefined }, complete({}, 0, 0, 1)], 1, /Invalid CodeRabbit unverified finding \(field endLine\)/],
   ["an unverified finding whose only defect is a severity", [{ ...unverified(1), severity: "major" }, complete({}, 0, 0, 1)], 1, /carries a severity, which the CLI documents it does not/],
 ];
+// Every diagnostic any strict case produces, collected so the redactor is checked against the parser's own wording.
+const seenDiagnostics: string[] = [];
 for (const [name, events, exit, cause] of strict) {
   test(`${name} stays incomplete with a cause-specific diagnostic`, () => {
     const r = parse(events, exit);
+    seenDiagnostics.push(r.diagnostic);
     assert.equal(r.status, "incomplete", r.diagnostic);
     assert.match(r.diagnostic, cause);
     assert.doesNotMatch(r.diagnostic, /did not complete with full fresh coverage/);
@@ -299,4 +303,17 @@ test("exactly the configured serialized byte budget is accepted and one more byt
   const mixedOver = mixed(mixedLengths.map((length, i) => i === 0 ? length + 1 : length));
   assert.equal(mixedOver.status, "incomplete");
   assert.match(mixedOver.diagnostic, /capacity exceeded/);
+});
+
+test("no diagnostic the parser can word reaches a session with an unverified count, field or cause intact", async () => {
+  const { redactUnverifiedForSession } = await import("../src/server/workflows/session-redaction.ts");
+  assert.ok(seenDiagnostics.length >= 30, "the strict table produced its diagnostics before this runs");
+  // Plus the ones with no table row: gate-incomplete-for-another-reason variants and the exit-code wording.
+  const extra = [parse([verified("minor"), unverified(1), complete({}, 0, 1, 1)], 3).diagnostic,
+    parse([unverified(1), complete({ reviewedFiles: undefined }, 0, 0, 1)], 1).diagnostic];
+  for (const diagnostic of [...seenDiagnostics, ...extra]) {
+    const record = { attempts: [{ error: "Error: " + diagnostic + ".", output: { review: { comparison: {}, counts: {}, diagnostic } } }] };
+    const text = JSON.stringify(redactUnverifiedForSession(JSON.parse(JSON.stringify(record))));
+    assert.doesNotMatch(text, /unverified/i, diagnostic);
+  }
 });

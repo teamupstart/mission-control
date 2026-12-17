@@ -20,9 +20,10 @@ const SENTENCE = /[^.\n]+/g;
 // Only fields that carry a diagnostic are rewritten. A verified finding's own text (a comment, a quote, a
 // rationale, a command's output) may legitimately mention both words and is the session's to read.
 const DIAGNOSTIC_KEYS: ReadonlySet<string> = new Set(["diagnostic", "error", "reason", "detail", "diagnosticError"]);
-const aboutUnverified = (sentence: string): boolean => sentence.includes("CodeRabbit") && /\bunverified\b/.test(sentence);
+// Any appearance of the word, inside a field name too (`unverifiedFindings`), not only the standalone word.
+const aboutUnverified = (sentence: string): boolean => sentence.includes("CodeRabbit") && /unverified/i.test(sentence);
 const redactSentences = (text: string): string =>
-  text.includes("unverified") ? text.replace(SENTENCE, (sentence) => aboutUnverified(sentence) ? SESSION_SAFE_INCOMPLETE : sentence) : text;
+  /unverified/i.test(text) ? text.replace(SENTENCE, (sentence) => aboutUnverified(sentence) ? SESSION_SAFE_INCOMPLETE : sentence) : text;
 
 function isReviewSummary(value: unknown): boolean {
   return typeof value === "object" && value !== null && !Array.isArray(value)

@@ -35,3 +35,43 @@ export function codeRabbitSessionOutput(output: string): string {
   }
   return kept.join("\n");
 }
+
+/**
+ * Where the rows a session may read end in a CodeRabbit findings body: the offset of the first line that is
+ * not a verified `finding` record, or the body's length when every line is one. Parsed the way the parser
+ * reads records, and failing closed: an unverified row, a row of an unknown shape, a line that is not JSON,
+ * or a verified row that follows any of those all end the readable part, whatever order the rows are in or
+ * however a future change spells them. The retained body itself is never changed.
+ */
+export function codeRabbitVerifiedFindingsEnd(body: Buffer): number {
+  let start = 0;
+  while (start < body.length) {
+    const newline = body.indexOf(0x0a, start);
+    const stop = newline === -1 ? body.length : newline;
+    const text = body.subarray(start, stop).toString("utf8");
+    if (text.trim()) {
+      let record: unknown;
+      try { record = JSON.parse(text); } catch { return start; }
+      if (typeof record !== "object" || record === null || Array.isArray(record) || (record as { type?: unknown }).type !== "finding") return start;
+    }
+    start = newline === -1 ? body.length : newline + 1;
+  }
+  return body.length;
+}
+
+/**
+ * Whether a CodeRabbit stdout stream may hold anything a session must not read about unverified findings.
+ * Fails closed: it is safe only when EVERY line is a JSON object record and none is an unverified finding or
+ * carries the completion's count of them. A JSON-escaped type decodes to the same record, so a byte search
+ * would miss it; a line that is not a record, or a stream that cannot be read at all, is not shown.
+ */
+export function codeRabbitStdoutMayCarryUnverified(text: string): boolean {
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let record: unknown;
+    try { record = JSON.parse(line); } catch { return true; }
+    if (typeof record !== "object" || record === null || Array.isArray(record)) return true;
+    if ((record as { type?: unknown }).type === "unverified_finding" || "unverifiedFindings" in record) return true;
+  }
+  return false;
+}

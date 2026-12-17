@@ -106,6 +106,7 @@ The client sends protocol `1.406.0` and the required legacy API version `1.0.0`.
 | --- | --- | --- |
 | Offline CLI fixture, standalone Node on Linux | Catalog, assigned cwd, same native ID, autonomy off, turns and interrupt. Resume bounds the history read; an oversized UTF-8 frame retires the connection. A timed-out approval cannot be answered or replayed. Shutdown stops the owned process group. | Vendor behavior or security isolation. |
 | Droid `1.35.0`, Linux x64, peer protocol `1.473.0` | A disposable invalid sentinel produced `-32001` for catalog and initialization over client protocol `1.406.0`. The binary hash was unchanged for the probe; no turn was sent. | Authenticated catalog, settings, resume, interrupt, update behavior during an owned turn, or child credential isolation. |
+| Droid `1.36.0`, Linux x64, peer protocol `1.475.0` | The real CLI ran a synthetic loopback model turn over client protocol `1.406.0`. Shell, home and plugin hooks, and home stdio MCP reached the sentinel even with folder trust required. | Factory authentication, signed macOS behavior, or the update guard during an owned authenticated turn. |
 | Packaged macOS Electron | `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` exercises the shipped bundle with a fake Droid. | No packaged macOS app or real CLI was exercised on the Linux test host. |
 
 Droid starts with the [vendor auto-update guard](https://docs.factory.com/droid-cli/cli-reference)
@@ -120,6 +121,48 @@ version/results, never raw responses or key values. Verify a live opt-in turn, i
 same-ID resume, and cleanup including descendants. The process group does not contain
 children that create a new session. Until these checks pass and the credential boundary is
 enforceable, keep Dispatch unavailable. Setup reports presence, not authenticated readiness.
+
+**Offline exposure reproduction (Linux only).** With Python 3.10+, bubblewrap,
+Git, and a trusted local Droid binary, run:
+
+```sh
+python3 scripts/repro-factory-credential-exposure.py /absolute/path/to/droid
+```
+
+The script creates a new network and PID namespace per trial, with temporary
+filesystem state, no host HOME or daemon state, and a fake model on private loopback.
+It generates its own invalid marker. Do not supply a key. It sends one synthetic
+turn at autonomy off and approves only the fixed fixture command. It does not run
+Mission Control or contact Factory. Output contains the binary SHA-256, versions,
+and boolean receipts, not CLI output, protocol bodies, or credentials. Success
+means the exposure was reproduced, not that the boundary passed.
+
+- **Private home and folder trust required:** the approved shell, user hook,
+  plugin hook, and user stdio MCP child inherited the marker and could read the
+  same-owner `0600` key fixture. MCP also received the marker through explicitly
+  configured environment expansion. The untrusted checkout's hook and MCP
+  did not produce receipts.
+- **Project positive control:** omitting folder trust only in the disposable
+  fixture made that checkout's hook and MCP execute and reach the sentinel.
+  This tests the probes, not what happens in an operator-trusted checkout.
+- **System-managed extension deny:** the documented deny-all
+  [managed settings](https://docs.factory.com/enterprise/hierarchical-settings-and-org-control)
+  for hooks, enabled plugins, and MCP stopped those fixture receipts. The
+  approved shell still inherited and read the marker. Extension policy alone
+  is not a credential boundary.
+
+Factory's [per-command sandbox](https://docs.factory.com/autonomy-and-safety/sandbox)
+needs a host that can establish the vendor's OS sandbox inside the test boundary.
+A tool that did not run is not a successful isolation test. The next experiment
+needs active probes on a disposable macOS host with Seatbelt and packaged Electron,
+and a Linux host that can run the vendor sandbox with outbound traffic restricted
+to the loopback fixture. Require an active shell with no access to the credential
+via environment, file, or owner process, and verify that inherited configuration
+cannot start an extension outside the boundary. If the vendor sandbox cannot
+separate the credential holder from those surfaces, ask Factory for a supported
+credential handoff to an auth-only process and a way to verify effective policy
+before project code loads. Independently verify the authenticated matrix and
+update guard with an operator-provisioned disposable account on those hosts.
 
 The server-side Factory session client keeps one verified Droid process open for
 a bounded caller. The client can stream text from serial turns. A turn settles

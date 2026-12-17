@@ -3337,6 +3337,9 @@ export const InspectorCommentSchema = z.object({
   legacyPosted: z.enum(INSPECTOR_LEGACY_POSTED).nullable().optional(),
   postRefusals: z.number().int().nonnegative().optional(),
   lastPostError: z.string().nullable().optional(),
+  firstResolvedAt: z.number().int().nullable().optional(),
+  openVerifiedUntil: z.number().int().nullable().optional(),
+  witnessCommentUrl: z.string().nullable().optional(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
@@ -7152,6 +7155,7 @@ export const SessionActionContinuationExpectationSchema = z.discriminatedUnion("
     expectedHeadOid: CommitOidSchema.nullable(),
     acceptedContentTreeOid: CommitOidSchema.nullable().optional().default(null),
     mergedContentTreeOid: CommitOidSchema.nullable().optional(),
+    verifiedBaseSha: CommitOidSchema.nullable().optional(),
     observedAt: z.number().int(),
   }),
 ]);
@@ -8487,6 +8491,20 @@ export const WorkflowInspectorGateStateSchema = z.object({
     headSha: z.string().min(1).max(100),
     treeOid: z.string().min(1).max(100),
     baseRef: z.string().min(1).max(500),
+  }).optional(),
+  // Present only when attributable post-review CI or Inspector repairs were accepted after
+  // proving the first PR push matched the Persona-reviewed tree.
+  postReviewRepair: z.object({
+    reviewedSubmissionId: z.string().min(1).max(200),
+    reviewedHeadSha: z.string().min(1).max(100).nullable(),
+    reviewedTreeOid: z.string().min(1).max(100),
+    initialPushHeadSha: z.string().min(1).max(100),
+    publishedTreeOid: z.string().min(1).max(100),
+    verifiedHeadSha: z.string().min(1).max(100),
+    verifiedBaseRef: z.string().min(1).max(500).nullable(),
+    verifiedBaseSha: z.string().min(1).max(100).nullable().optional(),
+    verifiedAt: z.number().int().nonnegative(),
+    ciChecks: z.enum(["passing", "failing", "pending", "none"]),
   }).optional(),
 });
 

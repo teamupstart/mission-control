@@ -58,6 +58,7 @@ export interface OurThread {
   fingerprint: string;
   threadId: string;
   isResolved: boolean;
+  rootCommentUrl?: string | null;
 }
 
 /** A finding that survived every filter and is ready to become a comment. */
@@ -86,7 +87,7 @@ export interface ReviewPlan {
   /** The review's top-level body. Scrubbed, like everything else outbound. */
   body: string;
   /** Threads to resolve, before anything is posted. */
-  resolve: { fingerprint: string; threadId: string }[];
+  resolve: { fingerprint: string; threadId: string; rootCommentUrl?: string | null }[];
   /**
    * Findings to close in the LEDGER with no thread to close on GitHub.
    *
@@ -247,13 +248,17 @@ export function planReview(input: PlanInput): ReviewPlan {
   const inline = kept.filter((c) => c.line !== null);
   const demoted = kept.filter((c) => c.line === null);
 
-  const resolve: { fingerprint: string; threadId: string }[] = [];
+  const resolve: { fingerprint: string; threadId: string; rootCommentUrl?: string | null }[] = [];
   const resolveLocal: string[] = [];
   for (const fp of verdict.resolved) {
     if (raised.has(fp)) continue; // it also raised this - the raise wins
     const thread = threads.get(fp);
     if (thread && !thread.isResolved) {
-      resolve.push({ fingerprint: fp, threadId: thread.threadId });
+      resolve.push({
+        fingerprint: fp,
+        threadId: thread.threadId,
+        ...(thread.rootCommentUrl ? { rootCommentUrl: thread.rootCommentUrl } : {}),
+      });
       continue;
     }
     // No thread to close, or one already closed. Closing the LEDGER row is still the

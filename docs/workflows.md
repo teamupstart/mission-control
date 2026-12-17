@@ -944,7 +944,9 @@ The general poller can also prompt a lookup. When multiple open PRs share that b
 continues only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
 supplies by URL during the publication handoff, the daemon verifies the repository, source branch,
 intended base, and reviewed content. If the published commit differs from the bound checkout's HEAD,
-GitHub's tree for the exact PR head must match the reviewed tree.
+GitHub's tree for the exact PR head must match the reviewed tree, or - under an `inspector_only`
+completion policy - fresh GitHub proof must verify an attributable post-review repair (see
+[Completion and status](inspector-and-shipping.md#completion-and-status)).
 Transient GitHub failures leave the action waiting for another observation.
 
 **Recheck pull request** appears in **Runs** while the Pull Request action is **Awaiting PR**
@@ -962,8 +964,11 @@ When the workflow has a reviewed PR draft, the action also reads back the publis
 and any required comment from GitHub. The adopted attempt keeps waiting if GitHub has yet to return
 the tree of a moved head, a read temporarily fails, or a newer observation contradicts the response.
 A current mismatch blocks the attempt. If the head changes before read-back, the action can
-continue on the new head once GitHub confirms the reviewed tree and draft. When the run finishes,
-**Run this review again** captures the published state for a fresh full workflow run.
+continue on the new head once GitHub confirms the reviewed tree and draft, or - under an
+`inspector_only` completion policy - once fresh GitHub proof verifies an attributable post-review
+repair chain as described in [Completion and status](inspector-and-shipping.md#completion-and-status).
+When the run finishes, **Run this review again** captures the published state for a fresh full
+workflow run.
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older
 builds cannot read. Keep a build that supports this result when inspecting or resuming those

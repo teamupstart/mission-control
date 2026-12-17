@@ -9812,6 +9812,8 @@ export class WorkflowStore {
     bypassReason: string;
     expectedState: WorkflowInspectorGateState;
     state: WorkflowInspectorGateState;
+    allowedStatuses?: readonly WorkflowRun["status"][];
+    expectedAdoptionSequence?: number | null;
     now: number;
   }): { run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean } | null {
     return transaction(this.db, () => {
@@ -9819,14 +9821,17 @@ export class WorkflowStore {
       if (duplicate) {
         return { run: this.mustRun(duplicate.runId), submission: duplicate, idempotent: true };
       }
+      const allowedStatuses = input.allowedStatuses ?? ["waiting_for_new_head"];
       const run = this.getRun(input.runId);
       const latest = run ? this.latestSubmission(run.id) : null;
       if (
         !run
         || !latest
-        || run.status !== "waiting_for_new_head"
+        || !allowedStatuses.includes(run.status)
         || latest.round > run.maxRepairRounds
         || input.newHeadSha === input.failedHeadSha
+        || (input.expectedAdoptionSequence !== undefined
+          && (run.intentAdoption?.sequence ?? null) !== input.expectedAdoptionSequence)
         || this.listSubmissions(run.id).some((item) => item.prHeadSha === input.newHeadSha)
       ) return null;
       const currentGate = inspectorGateState(run);
@@ -9866,13 +9871,14 @@ export class WorkflowStore {
         `UPDATE workflow_runs
             SET status = 'waiting_for_inspector', current_phase = 'inspector_review',
                 inspector_head_sha = ?, gate_state_json = ?, updated_at = ?, completed_at = NULL
-          WHERE id = ? AND gate_state_json = ? AND status = 'waiting_for_new_head'`,
+          WHERE id = ? AND gate_state_json = ? AND status = ?`,
       ).run(
         input.newHeadSha,
         JSON.stringify(input.state),
         input.now,
         run.id,
         JSON.stringify(input.expectedState),
+        run.status,
       );
       if (Number(changed.changes) !== 1) {
         throw new Error(`Workflow run ${run.id} changed while creating a GitHub Inspector-only submission`);

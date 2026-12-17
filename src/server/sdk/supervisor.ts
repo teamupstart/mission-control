@@ -7,7 +7,7 @@ import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import { launchAgentEnvironment } from "../agent-environment.ts";
 import { residentOpeningForTask, residentOpeningHeld } from "../residents/store.ts";
-import { estimatedContextDecision, residentContextPreflightForTask, residentWorkspaceForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
+import { estimatedContextDecision, residentContextPreflightForTask, residentNativeCompactionForTask, residentStateForTask, residentSystemBoundaryForTask, systemResidentWakeToolRefusal, type SystemResidentBoundary } from "../residents/launch.ts";
 import { voicePracticeLaunch } from "../voice-practice/launch.ts";
 import { launchWorkUnitId } from "../work-unit.ts";
 import type { PauseRelease } from "../pause/release.ts";
@@ -137,7 +137,7 @@ export const RESTART_CONTINUATION_PROMPT =
   "input you still need.";
 
 /** Managed Pi SDK dispatch requires a healthy extension even for kinds with no MCP
- * requirement, such as ship and bugfix. Keep that launch policy
+ * requirement, such as ship and document. Keep that launch policy
  * on restore and /new via the durable task association, without a second setting. */
 function requiresInstalledMissionTools(agent: AgentType, taskId: string | null): boolean {
   return taskId !== null && capabilitiesFor(agent).missionTools?.mechanism === "installed-extension";
@@ -731,9 +731,6 @@ export class SdkSupervisor {
         prompt: input.prompt,
         residentStateDir,
         ...(await systemResidentLaunch(boundary, input.mcp?.serverName ?? null)),
-        residentWorkspace: await residentWorkspaceForTask(input.agent, input.taskId, input.permissionMode, {
-          cwd: input.cwd, extraDirs, residentStateDir, namedEnvironment,
-        }),
         namedEnvironment,
         residentCompaction: await residentNativeCompactionForTask(input.taskId),
         model: input.model,
@@ -2179,7 +2176,6 @@ export class SdkSupervisor {
           residentStateDir,
           ...(await systemResidentLaunch(boundary, mcp?.serverName ?? null)),
           deferResidentOpening: residentOpeningForTask(row.taskId, row.id, true),
-          residentWorkspace: await residentWorkspaceForTask(row.agent, row.taskId, row.permissionMode),
           residentCompaction: await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit),
           model: row.model,
           effort: row.effort,

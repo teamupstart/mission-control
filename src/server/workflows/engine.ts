@@ -737,7 +737,8 @@ export class WorkflowEngine {
       || submission.refinementReason === "evidence_preflight"
       || submission.refinementReason === "evidence_recovery"
       || submission.refinementReason === "evidence_capture_repair"
-      || submission.refinementReason === "pull_request_draft_preflight";
+      || submission.refinementReason === "pull_request_draft_preflight"
+      || submission.refinementReason === "pull_request_draft_capture";
     let changed = true;
     let checkedPersonaDecisions = false;
     while (changed) {

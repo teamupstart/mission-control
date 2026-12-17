@@ -548,6 +548,12 @@ export function segmentProvenance(round: RoundView): SegmentProvenance | null {
       clause: "verified shipping, no further review",
     };
   }
+  if (round.refinementReason === "pull_request_draft_capture") {
+    return {
+      sentence: `Evidence ${round.segment + 1} of round ${round.round}, captured after staging the pull request draft. This refinement does not spend a Persona repair round.`,
+      clause: "no repair round spent",
+    };
+  }
   if (round.refinementReason === "pull_request_draft_preflight") {
     return {
       sentence: `Evidence ${round.segment + 1} of round ${round.round}, captured to rerun pull request draft preflight. This refinement does not spend a Persona repair round.`,
@@ -961,6 +967,7 @@ const DELIVERY_KIND_LABELS: Record<WorkflowDeliveryKind, string> = {
   evidence_readiness: "Evidence preflight",
   evidence_capture_repair: "Evidence capture repair",
   pull_request_draft_preflight: "PR draft preflight",
+  pull_request_draft_capture_repair: "PR draft capture repair",
 };
 
 export function deliveryKindLabel(kind: WorkflowDeliveryKind): string {
@@ -1822,6 +1829,7 @@ export function runParkedSentence(detail: WorkflowRunDetail): string | null {
     const condition = hold.state === "sending" ? "sending its packet"
       : hold.kind === "evidence_readiness" ? "waiting for evidence readiness"
       : hold.kind === "evidence_capture_repair" ? "waiting for evidence capture repair"
+      : hold.kind === "pull_request_draft_capture_repair" ? "waiting for pull request draft staging"
       : hold.kind === "pull_request_draft_preflight" ? "waiting for pull request draft preflight repair"
       : hold.kind === "session_action" ? "waiting for its session action to finish"
       : hold.kind === "pr_handoff" ? "waiting for the session to prepare its pull request"
@@ -2065,6 +2073,18 @@ function preparationRecoverySentence(detail: WorkflowRunDetail): string | null {
     status: detail.run.status, phase: detail.run.currentPhase, gateState: detail.run.gateState ?? null,
   });
   if (!recovery) return null;
+  if (recovery.kind === "pr_draft") {
+    if (recovery.state === "stalled") {
+      return "Automatic pull request draft repair stopped: the session is idle and no draft was staged within 15 minutes of the repair request. Inspect the delivery and stage the draft before retrying manually.";
+    }
+    if (recovery.state === "exhausted") {
+      return `Automatic pull request draft repair stopped after ${recovery.limit} attempts. Stage a valid pull request draft for the current checkout before retrying manually.`;
+    }
+    if (detail.binding.state !== "active" || detail.binding.deliveryMode !== "live") {
+      return "Automatic pull request draft recovery is paused until this binding is active with live delivery.";
+    }
+    return `Automatic pull request draft repair ${recovery.attempts + 1} of ${recovery.limit} asks the session to stage the required pull request draft. Review will begin in this same round after delivery is confirmed, the draft is staged and the session settles.`;
+  }
   if (recovery.state === "stalled") return "Automatic evidence repair stopped: the session is idle and no new evidence was registered within 15 minutes of the repair request. Inspect the delivery and repair the evidence before retrying manually.";
   if (recovery.state === "exhausted") return `Automatic evidence ${recovery.kind === "capture" ? "repair" : "mapping recovery"} stopped after ${recovery.limit} attempts. The integrity check remains enforced. Inspect the failure before retrying manually.`;
   if (detail.binding.state !== "active" || detail.binding.deliveryMode !== "live") {

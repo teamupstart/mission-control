@@ -200,6 +200,7 @@ export const WORKFLOW_RUN_PHASES = [
   "judge_repair_limit",
   "pull_request_draft_preflight",
   "pull_request_draft_preflight_exhausted",
+  "pull_request_draft_capture",
 ] as const;
 
 /**
@@ -290,6 +291,7 @@ export const WORKFLOW_RUN_PHASE_STATUSES: Record<
   preflight_refinement_exhausted: ["blocked"],
   pull_request_draft_preflight: ["waiting_for_session"],
   pull_request_draft_preflight_exhausted: ["blocked"],
+  pull_request_draft_capture: ["blocked"],
   reattached_resubmit_required: ["waiting_for_session"],
   resumption_failed: ["blocked"],
   round_limit: ["blocked"],
@@ -444,6 +446,7 @@ const BLOCKED_PHASE_CLAUSES: Record<string, string> = {
   [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE]: "decisions need fresh review",
   pull_request_draft_preflight: "PR draft needs changes",
   pull_request_draft_preflight_exhausted: "PR draft preflight unresolved",
+  pull_request_draft_capture: "PR draft not staged",
 };
 
 /** The short cause for `phase`, or the phase code made readable when it is unmapped. */
@@ -612,6 +615,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
     "repoSlot",
     "contestations",
   ],
+  pull_request_draft_capture: ["error", "code", "repoSlot", "priorStagedRevision", "preparationRecovery"],
   reattached_resubmit_required: ["priorNoteKey", "noteKey"],
   // The sweep could not resume a parked round: eight failures in a row for one reason, or 32
   // in a row for any reasons. `attempts` is the count of the rule that fired.
@@ -697,6 +701,7 @@ export const WORKFLOW_CAPTURE_FAILURE_PHASES = [
   "capture_interrupted",
   "image_evidence_capture",
   "stale_capture",
+  "pull_request_draft_capture",
 ] as const satisfies readonly WorkflowRunPhase[];
 
 /**
@@ -715,10 +720,17 @@ export const WORKFLOW_CAPTURE_REPAIR_LIMIT = 3;
 export const WORKFLOW_PR_DRAFT_PREFLIGHT_REPAIR_LIMIT = 3;
 export const WORKFLOW_MAPPING_RECOVERY_DELAYS = [30_000, 120_000] as const;
 export const WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS = 15 * 60_000;
+export const PULL_REQUEST_DRAFT_MISSING_CODE = "pull_request_draft_missing" as const;
+export const PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE = "pull_request_draft_stale_checkout" as const;
+
+export function isPullRequestDraftCaptureCode(code: unknown): code is
+  typeof PULL_REQUEST_DRAFT_MISSING_CODE | typeof PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE {
+  return code === PULL_REQUEST_DRAFT_MISSING_CODE || code === PULL_REQUEST_DRAFT_STALE_CHECKOUT_CODE;
+}
 
 /** Stored with new failures only. Historical blocks never silently opt into automatic work. */
 export interface WorkflowPreparationRecovery {
-  kind: "capture" | "mapping";
+  kind: "capture" | "mapping" | "pr_draft";
   submissionId: string;
   attempts: number;
   limit: number;
@@ -745,10 +757,11 @@ export const WORKFLOW_RESUMPTION_RULES: readonly WorkflowResumptionRule[] = [
   { status: "blocked", phase: "capture_interrupted", action: "readiness" },
   { status: "blocked", phase: "image_evidence_capture", action: "capture" },
   { status: "blocked", phase: "evidence_reconciliation_error", action: "mapping" },
+  { status: "blocked", phase: "pull_request_draft_capture", action: "pr_draft" },
 ];
 
 export function needsPreparationGate(action: ResumptionAction): action is WorkflowPreparationRecovery["kind"] {
-  return action === "capture" || action === "mapping";
+  return action === "capture" || action === "mapping" || action === "pr_draft";
 }
 
 export function workflowResumption(record: WorkflowRunLifecycleRecord):
@@ -767,7 +780,7 @@ export function workflowPreparationRecovery(record: WorkflowRunLifecycleRecord):
 
 export function preparationRecoveryDue(recovery: WorkflowPreparationRecovery, now: number): boolean {
   return recovery.state === "pending"
-    && (recovery.kind === "capture" || (recovery.retryAt !== null && recovery.retryAt <= now));
+    && (recovery.kind === "capture" || recovery.kind === "pr_draft" || (recovery.retryAt !== null && recovery.retryAt <= now));
 }
 
 function readPreparationRecovery(gate: WorkflowJson | null, expectedKind: WorkflowPreparationRecovery["kind"]): WorkflowPreparationRecovery | null {

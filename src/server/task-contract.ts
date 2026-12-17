@@ -1,4 +1,4 @@
-import { isImplementationTaskKind, taskGrillsFirst, taskHasRepository } from "@shared/task.ts";
+import { isShippingTaskKind, taskGrillsFirst, taskHasRepository } from "@shared/task.ts";
 import { EDITABLE_INTENT_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { INTENT_PROPOSAL_GUIDANCE } from "@shared/intent.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
@@ -72,6 +72,8 @@ export interface TaskContractInputs {
   grillFirst?: GrillFirstDelivery | null;
   /** The server resolved a Persona node in the selected immutable workflow graph. */
   workflowEvidence?: boolean;
+  /** The selected immutable workflow version prepares a pull request draft. */
+  workflowPullRequestDraft?: boolean;
   planDiscovery?: string;
   /**
    * The task's requested or stacked pull request base, resolved by the caller with
@@ -193,7 +195,8 @@ export function withTaskKindContract(
     // order: handing over the report is what its kind means, and registering proof is what
     // the workflow waiting behind it needs.
     inputs.workflowEvidence ? workflowEvidenceContractAppendix() : null,
-    task.workflowId && isImplementationTaskKind(task.kind) && featureEnabled(PULL_REQUEST_WRITING_FLAG_ID)
+    (inputs.workflowPullRequestDraft ?? Boolean(task.workflowId && isShippingTaskKind(task.kind)))
+      && featureEnabled(PULL_REQUEST_WRITING_FLAG_ID)
       ? pullRequestWritingDraftInstructions() : null,
     // A session something can judge is told when to propose an intent change itself, only while
     // `editable-intent` is on at launch, so every prompt is unchanged with the preview off.

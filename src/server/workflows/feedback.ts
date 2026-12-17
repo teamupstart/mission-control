@@ -80,6 +80,8 @@ export interface InspectorFeedbackInput {
   findings: InspectorComment[];
   /** The pinned immutable workflow version contains at least one Persona. */
   workflowEvidence: boolean;
+  /** True when a restarted full workflow review requires a staged pull request draft. */
+  pullRequestDraftRequired?: boolean;
 }
 
 export interface PrHandoffInput {
@@ -357,6 +359,65 @@ export function renderEvidenceCaptureRepairPacket(input: {
 
 import type { PullRequestDraftFinding } from "./context.ts";
 
+export interface PullRequestDraftCaptureRepairPacketInput {
+  workflowName: string;
+  workflowVersion: number;
+  runId: string;
+  repository: string;
+  repoSlot: string;
+  round: number;
+  segment: number;
+  attempt: number;
+  limit: number;
+  error: string;
+  staleCheckout: boolean;
+  writingDigest: string | null;
+  workflowEvidence: boolean;
+}
+
+/** Render an actionable capture-readiness repair packet for an unstaged or stale PR draft. */
+export function renderPullRequestDraftCaptureRepairPacket(
+  input: PullRequestDraftCaptureRepairPacketInput,
+): RenderedWorkflowFeedback {
+  let truncated = false;
+  const bounded = (value: string): string => {
+    const result = clipPacketField(value);
+    truncated ||= result.truncated;
+    return result.value;
+  };
+  const lines = [
+    "# Workflow capture needs a staged pull request draft",
+    "",
+    `Workflow: ${bounded(input.workflowName)} v${input.workflowVersion}`,
+    `Run: ${input.runId}`,
+    `Repository: ${bounded(input.repository)} (${bounded(input.repoSlot)})`,
+    `Round: ${input.round}, segment: ${input.segment} (automatic draft staging repair ${input.attempt} of ${input.limit})`,
+    "",
+    `Capture refused: ${bounded(input.error)}`,
+    "No reviewer Personas have evaluated this submission yet, and no repair round was spent.",
+    "Evidence and coverage already registered for this round are preserved automatically; you do not need to re-register unchanged proof.",
+    "",
+    "## How to repair",
+    `1. Call \`get_pull_request_writing\` with version 1, operation \`"draft"\`, and repoSlot \`${bounded(input.repoSlot)}\`.`,
+    input.staleCheckout
+      ? "2. The checkout changed after the earlier draft was staged. Revise or reaffirm the pull request title, body, any required comment, and screenshot placement for the current checkout using the pinned writing instructions"
+        + (input.writingDigest ? ` (digest \`${bounded(input.writingDigest)}\`).` : ".")
+      : "2. Draft the pull request title, body, any required comment, and screenshot placement following those writing instructions and the task requirements.",
+    `3. If the reader returns \`workflow=true\`, call \`stage_pull_request_draft\` with version 1, repoSlot \`${bounded(input.repoSlot)}\`, the returned writing digest, and that exact candidate.`,
+    "4. Do not commit, push, open, or edit a pull request yet. Staging a draft does not authorize publication.",
+    "5. Confirm `stage_pull_request_draft` succeeded and stop without making further checkout edits; Mission Control will automatically resume capture in this same round.",
+  ];
+  return {
+    ...finalizePacket(
+      lines.join("\n"),
+      truncated,
+      `Call get_pull_request_writing and stage_pull_request_draft for ${bounded(input.repoSlot)}, confirm registration succeeded, then stop. Mission Control owns automatic recapture in this same round.`,
+      input.workflowEvidence,
+    ),
+    failedPersonaCount: 0,
+  };
+}
+
 export interface PullRequestDraftPreflightPacketInput {
   workflowName: string;
   workflowVersion: number;
@@ -604,7 +665,9 @@ export function renderWorkflowFeedback(input: WorkflowFeedbackInput): RenderedWo
     ...finalizePacket(
       bodyParts.join("\n"),
       truncated,
-      context.pullRequestDraft ? `${FINAL_INSTRUCTION}\n\n${pullRequestWritingDraftInstructions()}` : FINAL_INSTRUCTION,
+      context.pullRequestDraft !== undefined
+        ? `${FINAL_INSTRUCTION}\n\n${pullRequestWritingDraftInstructions()}`
+        : FINAL_INSTRUCTION,
       input.version.graph.nodes.some((node) => node.kind === "persona"),
     ),
     failedPersonaCount: blocks.length,
@@ -635,7 +698,7 @@ export function renderInspectorFeedback(input: InspectorFeedbackInput): Rendered
     truncated ||= result.truncated;
     return result.value;
   };
-  const policyInstruction = input.freshPublishedReview
+  const basePolicyInstruction = input.freshPublishedReview
     ? "Address the findings and reply to their GitHub threads with evidence. The published tree differs from the earlier reviewed tree, so a fresh full workflow review is required even if no code changes are needed. Verify and push any repairs, then finish this turn so Mission Control can review the published work."
     : input.policy === "restart_workflow"
     // `restart_workflow` no longer asks for a signal, for `FINAL_INSTRUCTION`'s reason. The
@@ -644,6 +707,10 @@ export function renderInspectorFeedback(input: InspectorFeedbackInput): Rendered
     // a pushed head, not by anything the session reports.
     ? "Fix the findings, verify the work, then commit and push it."
     : "This published policy permits bypassing Personas only for this GitHub Inspector repair. Fix the findings, verify the work, commit and push a new head, then wait for GitHub Inspector to review that new head.";
+  const policyInstruction = input.pullRequestDraftRequired
+    && (input.freshPublishedReview || input.policy === "restart_workflow")
+    ? `${basePolicyInstruction}\n\n${pullRequestWritingDraftInstructions()}`
+    : basePolicyInstruction;
   let header = sanitizeWorkflowFeedback([
     "GitHub Inspector reviewed the pinned pull request head and found changes that are required.",
     "",

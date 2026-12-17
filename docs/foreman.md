@@ -197,6 +197,8 @@ pull-request creation, review follow-through and CI are explicitly deferred to w
 completion next. So a Goal that also says "open a pull request" is satisfied when the
 implementation is, because that clause was deferred - and nothing else about the bar changes.
 The Ship/Bugfix contract comes from the task's durable `Kind`, never from transcript prose.
+See [Task completion contract](agent-guides/architecture.md#task-completion-contract) for the
+shared per-kind requirements and deferred shipping boundary.
 Personal sessions retain their ordinary completion boundary. See
 [work queues](work-queues.md) for the whole prompted path.
 

@@ -137,7 +137,7 @@ export const RESTART_CONTINUATION_PROMPT =
   "input you still need.";
 
 /** Managed Pi SDK dispatch requires a healthy extension even for kinds with no MCP
- * requirement, such as ship and bugfix. Keep that launch policy
+ * requirement, such as ship and document. Keep that launch policy
  * on restore and /new via the durable task association, without a second setting. */
 function requiresInstalledMissionTools(agent: AgentType, taskId: string | null): boolean {
   return taskId !== null && capabilitiesFor(agent).missionTools?.mechanism === "installed-extension";

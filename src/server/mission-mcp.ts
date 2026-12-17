@@ -165,21 +165,50 @@ export interface MissionMcpRequirement {
  *
  * `Record<TaskKind, …>` rather than a chain of comparisons, matching `KIND_CONTRACT` in
  * `task-contract.ts`: a new kind does not compile until it has said what its launch needs,
- * including saying it needs nothing. Chat needs scheduling and dispatch so a conversation
- * can hand separate work to another task without turning itself into a delivery task.
+ * including saying it needs nothing. Bugfix requires `request_input` so the session can ask the
+ * operator which fix path to take after investigating. Chat needs scheduling and dispatch so a
+ * conversation can hand separate work to another task without turning itself into a delivery task.
  * `ship` is an empty case and it is not a placeholder -
  * it is the reason every existing dispatch's argv is unchanged.
  */
 const KIND_MISSION_MCP_TOOLS: Record<TaskKind, readonly MissionMcpTool[]> = {
   document: [],
   ship: [],
-  bugfix: [],
+  bugfix: ["request_input"],
   scout: [SUBMIT_SCOUT_ARTIFACTS_TOOL],
   plan: [PLAN_DECISIONS_TOOL, PLAN_SCHEDULING_TOOL, PLAN_PUBLICATION_TOOL, PLAN_CONTEXT_TOOL, PLAN_SAVE_TOOL, PLAN_READ_TOOL, "publish_plan"],
   pipeline: [],
   chat: [PLAN_SCHEDULING_TOOL, "dispatch_task"],
   resident: ["schedule_next_iteration", "get_resident_instructions", "propose_resident_instruction_changes"],
 };
+
+/** The Mission MCP tools declared required by one task kind. */
+export function kindMissionMcpTools(kind: TaskKind): readonly MissionMcpTool[] {
+  return KIND_MISSION_MCP_TOOLS[kind];
+}
+
+/**
+ * Whether assigning a backlog task of `kind` to an already-running session must verify the
+ * kind's Mission MCP tools before resetting the checkout.
+ *
+ * Kept as a total `Record<TaskKind, boolean>` beside `KIND_MISSION_MCP_TOOLS` so live-session
+ * assignment reads one registry instead of listing task-kind names in `tasks.ts`.
+ */
+const VERIFY_KIND_TOOLS_ON_ASSIGN: Record<TaskKind, boolean> = {
+  document: false,
+  ship: false,
+  bugfix: true,
+  scout: true,
+  plan: false,
+  pipeline: false,
+  chat: false,
+  resident: false,
+};
+
+/** Mission MCP tools that live-session assignment must verify for `kind` before checkout reset. */
+export function assignmentKindMissionMcpTools(kind: TaskKind): readonly MissionMcpTool[] {
+  return VERIFY_KIND_TOOLS_ON_ASSIGN[kind] ? KIND_MISSION_MCP_TOOLS[kind] : [];
+}
 
 /**
  * Copilot's Mission MCP tool list (C2 in `docs/plans/copilot/phased-plan.md`): the ONE statement
@@ -959,7 +988,7 @@ async function publishedTools(descriptor: MissionMcpDescriptor): Promise<Publish
  */
 export type MissionMcpToolCheck =
   | { ok: true }
-  | { ok: false; reason: string; cause?: "unbuilt" | "unreachable" | "missing-tools" };
+  | { ok: false; reason: string; cause?: "unbuilt" | "unreachable" | "missing-tools" | "stale-session" };
 
 /**
  * Assert that every tool a launch DECLARES is one the resolved bundle actually publishes.
@@ -1067,6 +1096,7 @@ export async function verifyMissionMcpToolsForRunningSession(
     if (descriptor && written !== null && startedAt !== null && written > startedAt) {
       return {
         ok: false,
+        cause: "stale-session",
         reason:
           `Mission Control's MCP server at ${descriptor.args[0]} was rebuilt after this agent ` +
           `started, so the agent is still running the previous build and this cannot establish ` +

@@ -219,6 +219,7 @@ import { gitInfo } from "./util/git.ts";
 import {
   grillFirstMissionMcpTools,
   kindMissionMcpRequirement,
+  assignmentKindMissionMcpTools,
   missionMcpDescriptor,
   verifyMissionMcpToolsForRunningSession,
 } from "./mission-mcp.ts";
@@ -228,7 +229,6 @@ import { grillAction, grillFirstDispatchBlock, grillFirstForSession } from "./gr
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { discardTerminalReceipt, pruneTerminalReceipts, restoredTerminalInactive } from "./terminal/dispatch-observation.ts";
 import { cleanupAgentSubprocessEnv } from "./agent-subprocess-env.ts";
-import { SUBMIT_SCOUT_ARTIFACTS_TOOL } from "./scouts/submission-tool.ts";
 import { SUBMIT_WORKFLOW_EVIDENCE_TOOL } from "./workflows/evidence-tool.ts";
 import {
   discardScoutPromptBoundary,
@@ -5976,11 +5976,23 @@ export class TaskManager {
     // with the checkout intact rather than after it was reset.
     const workflowEvidence = this.workflowEvidenceEnabledForTask(t);
     const grillsFirst = taskGrillsFirst(t);
-    const requiresSubmissionTool = t.kind === "scout" || workflowEvidence || !!t.planInputs?.length || grillsFirst;
-    const mcpDescriptor = requiresSubmissionTool
+    const kindTools = assignmentKindMissionMcpTools(t.kind);
+    const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
+    const usesInstalledExtension = capabilitiesFor(s.agent).missionTools?.mechanism === "installed-extension";
+    if (requiresSubmissionTool && usesInstalledExtension) {
+      const tools = await (this.startupDeps.missionTools ?? missionToolsAvailability)(s.agent);
+      if (!tools.available) {
+        return {
+          ok: false,
+          error: tools.reason ?? "Required Mission Control tools are unavailable.",
+          scope: "task",
+        };
+      }
+    }
+    const mcpDescriptor = requiresSubmissionTool && !usesInstalledExtension
       ? await (opts.missionMcpDescriptor ?? missionMcpDescriptor)(s.cwd ?? undefined)
       : null;
-    if (requiresSubmissionTool && !mcpDescriptor) {
+    if (requiresSubmissionTool && !usesInstalledExtension && !mcpDescriptor) {
       return {
         ok: false,
         error: t.kind === "scout"
@@ -5990,6 +6002,10 @@ export class TaskManager {
           : grillsFirst && !workflowEvidence
             ? "this task starts with Grill me first, but Mission Control's MCP server is not built on this "
               + "machine, so the agent could not ask its questions"
+          : kindTools.length > 0
+            ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
+              + "and Mission Control's MCP server is not built on this machine, so the agent could not "
+              + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
           : "this workflow accepts image evidence, but Mission Control's MCP server is not built on this machine",
         scope: "task",
       };
@@ -6006,7 +6022,7 @@ export class TaskManager {
     // MCP server is a child it spawned at launch, so the file on disk only speaks for it while
     // the two are the same build - see `verifyMissionMcpToolsForRunningSession`. Interrogating
     // the current file after a rebuild would report on a process this agent is not using.
-    if (requiresSubmissionTool) {
+    if (requiresSubmissionTool && !usesInstalledExtension) {
       // Handed the descriptor resolved just above rather than a second resolution of it, so
       // this reports on the very bundle the check above admitted - and asked about EVERY tool
       // this assignment needs rather than one of them. The two requirements are independent:
@@ -6020,7 +6036,7 @@ export class TaskManager {
           opts.verifyMissionMcpToolsForRunningSession ?? verifyMissionMcpToolsForRunningSession
         )(
           [
-            ...(t.kind === "scout" ? [SUBMIT_SCOUT_ARTIFACTS_TOOL] : []),
+            ...kindTools,
             ...(t.planInputs?.length ? ["read_plan" as const] : []),
             ...(workflowEvidence ? [SUBMIT_WORKFLOW_EVIDENCE_TOOL] : []),
             ...grillFirstMissionMcpTools(t),
@@ -6034,15 +6050,19 @@ export class TaskManager {
       if (!published.ok) {
         return {
           ok: false,
-          // Names what this assignment needed, so a scout that also carries a workflow does
-          // not report only half of why it was refused.
+          // Names what this assignment needed, so a scout or bugfix task that also carries a workflow
+          // does not report only half of why it was refused.
           error: t.kind === "scout"
             ? `this is a scout${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
               + `and ${published.reason}, so the agent could not hand over what the task needs to finish`
             : grillsFirst && !workflowEvidence
               ? `this task starts with Grill me first, and ${published.reason}`
+            : kindTools.length > 0
+              ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
+                + `and ${published.reason}, so the agent could not `
+                + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
               : `this workflow accepts image evidence, and ${published.reason}`,
-          scope: "task",
+          scope: published.cause === "stale-session" ? "session" : "task",
         };
       }
     }

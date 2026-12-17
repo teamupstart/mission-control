@@ -284,12 +284,26 @@ test("registered evidence applies per-item and aggregate content caps", () => {
 });
 
 
-test("bugfix receives the same implementation and deferred-shipping instructions as ship", () => {
+test("bugfix shares ship's deferred-shipping boundary while adding investigation and request_input guidance", () => {
   const ship = withTaskKindContract(mkTask(), "Fix the retry defect");
   const bugfix = withTaskKindContract(mkTask({ kind: "bugfix" }), "Fix the retry defect");
-  assert.equal(bugfix, ship);
-  assert.deepEqual(taskCompletionContract("bugfix")!.complete, taskCompletionContract("ship")!.complete);
-  assert.deepEqual(taskCompletionContract("bugfix")!.deferred, taskCompletionContract("ship")!.deferred);
+  const bugfixContract = taskCompletionContract("bugfix")!;
+  const shipContract = taskCompletionContract("ship")!;
+  assert.notEqual(bugfix, ship);
+  assert.match(bugfix, /## Bug fix task/);
+  assert.match(bugfix, /## Bug fix task completion handoff/);
+  assert.match(bugfix, /request_input/);
+  assert.doesNotMatch(ship, /## Bug fix task/);
+  assert.ok(bugfix.includes(`do not ${deferredImperativeList(bugfixContract)}`));
+  assert.deepEqual(bugfixContract.deferred, shipContract.deferred);
+  const investigateIdx = bugfixContract.complete.findIndex((item) => /investigated before implementing/i.test(item));
+  const basisIdx = bugfixContract.complete.findIndex((item) => /evidence.*root cause or any remaining uncertainty.*options with their tradeoffs/i.test(item));
+  const askIdx = bugfixContract.complete.findIndex((item) => /asked which path to take through request_input.*answered before/i.test(item));
+  const implIdx = bugfixContract.complete.findIndex((item) => /chosen fix is implemented/i.test(item));
+  assert.ok(
+    investigateIdx >= 0 && basisIdx > investigateIdx && askIdx > basisIdx && implIdx > askIdx,
+    "bugfix completion contract must require investigation, operator-facing basis, request_input answer, and then implementation in order",
+  );
 });
 
 test("a workflow-bound plan defers its PR but still publishes artifacts before scheduling", () => {

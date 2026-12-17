@@ -13,7 +13,7 @@ const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/ind
 const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
 const { endResidentRun, reconcileBuiltinResidentProfiles } = await import("../src/server/residents/store.ts");
 const { seedResidentRun } = await import("./helpers/system-resident-run.ts");
-const { COPILOT_PROFILE_ID } = await import("../src/server/copilot/supervisor.ts");
+const { COPILOT_PROFILE_ID, CopilotSupervisor } = await import("../src/server/copilot/supervisor.ts");
 const { getSdkSession, upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const {
   RECENT_CLOSED_EPISODE_LIMIT,
@@ -363,6 +363,119 @@ test("retireEndedSystemResidentEpisodes cleans stranded pre-fix Copilot episodes
 
   // Idempotent on a second call.
   assert.equal(retireEndedSystemResidentEpisodes(), 0);
+});
+
+test("retireEndedSystemResidentEpisodes preserves flag-off and reassigned Copilot sessions", () => {
+  const db = openDb();
+  // 1. Flag-off ended Copilot run: #2399 intentionally keeps idle flag-off sessions open.
+  seedRunRow({ profileId: COPILOT_PROFILE_ID, taskId: "task-copilot-flag-off", endedAt: clock });
+  db.prepare(`INSERT INTO tasks(id, repo_root, intent, title, kind, agent, status, outcome, session_id, created_at, updated_at)
+    VALUES ('task-copilot-flag-off', ?, 'Copilot', 'Copilot', 'resident', 'claude', 'done', 'Copilot was turned off.', 'sdk:copilot-flag-off', ?, ?)`)
+    .run(home, clock, clock);
+  upsertSdkSession({
+    id: "sdk:copilot-flag-off", agent: "claude", agentSessionId: "native-flag-off", cwd: home,
+    taskId: "task-copilot-flag-off", extraDirs: [], model: null, effort: null, permissionMode: null,
+    status: "suspended", turnInProgress: false,
+  });
+  db.prepare(`INSERT INTO managed_episodes(id, session_id, task_id, source, name, grants, attachments, provenance, state, delivery_outcome)
+    VALUES ('ep-copilot-flag-off', 'sdk:copilot-flag-off', 'task-copilot-flag-off', ?, 'Copilot', '[]', '[]', 'task', 'live', 'Copilot was turned off.')`)
+    .run(JSON.stringify({ id: "sdk:copilot-flag-off", agent: "claude", agentSessionId: "native-flag-off", cwd: home, runtime: "sdk" }));
+
+  // 2. Ended Copilot run whose session was reassigned to another task.
+  seedRunRow({ profileId: COPILOT_PROFILE_ID, taskId: "task-copilot-reassigned", endedAt: clock });
+  db.prepare(`INSERT INTO tasks(id, repo_root, intent, title, kind, agent, status, outcome, session_id, created_at, updated_at)
+    VALUES ('task-copilot-reassigned', ?, 'Copilot', 'Copilot', 'resident', 'claude', 'done', 'Restarted by Mission Control.', NULL, ?, ?)`)
+    .run(home, clock, clock);
+  db.prepare(`INSERT INTO tasks(id, repo_root, intent, title, kind, agent, status, session_id, created_at, updated_at)
+    VALUES ('task-new-owner', ?, 'User work', 'User work', 'ship', 'claude', 'running', 'sdk:copilot-reassigned', ?, ?)`)
+    .run(home, clock, clock);
+  upsertSdkSession({
+    id: "sdk:copilot-reassigned", agent: "claude", agentSessionId: "native-reassigned", cwd: home,
+    taskId: "task-copilot-reassigned", extraDirs: [], model: null, effort: null, permissionMode: null,
+    status: "suspended", turnInProgress: false,
+  });
+  db.prepare(`INSERT INTO managed_episodes(id, session_id, task_id, source, name, grants, attachments, provenance, state, delivery_outcome)
+    VALUES ('ep-copilot-reassigned', 'sdk:copilot-reassigned', 'task-copilot-reassigned', ?, 'Copilot', '[]', '[]', 'task', 'live', 'Restarted by Mission Control.')`)
+    .run(JSON.stringify({ id: "sdk:copilot-reassigned", agent: "claude", agentSessionId: "native-reassigned", cwd: home, runtime: "sdk" }));
+
+  assert.equal(retireEndedSystemResidentEpisodes(), 0);
+  assert.equal(managedEpisode("ep-copilot-flag-off")?.state, "live");
+  assert.equal(getSdkSession("sdk:copilot-flag-off")?.status, "suspended");
+  assert.equal(managedEpisode("ep-copilot-reassigned")?.state, "live");
+  assert.equal(getSdkSession("sdk:copilot-reassigned")?.status, "suspended");
+});
+
+test("restartSystemResident with sessionDeparted replaces an exited crashed run and refuses non-exited ones", async () => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  taskManagers.push(tasks);
+
+  const taskId = "task-copilot-departed";
+  const sessionId = "sdk:copilot-departed";
+  const runId = seedResidentRun(taskId, COPILOT_PROFILE_ID, clock);
+  upsertSdkSession({
+    id: sessionId, agent: "claude", agentSessionId: "native-departed", cwd: home,
+    taskId, extraDirs: [], model: "claude-sonnet-5-5", effort: "medium", permissionMode: null,
+    status: "running", turnInProgress: false,
+  });
+  registry.upsertTask(mkTask({ id: taskId, kind: "resident", status: "running", sessionId, repoRoot: home }));
+
+  let launched = 0;
+  let outstanding = false;
+  const supervisor = new CopilotSupervisor({
+    registry,
+    residents: {
+      launch: async () => {
+        launched += 1;
+        const nextTaskId = `task-copilot-fresh-${launched}`;
+        const nextRunId = seedResidentRun(nextTaskId, COPILOT_PROFILE_ID, clock + 1);
+        return { ok: true as const, result: { run: { id: nextRunId } } } as never;
+      },
+      resetState: async () => {},
+      endRun: (id: string) => { endResidentRun(id, clock + 1); },
+    },
+    loop: { pause: () => {} },
+    completeTask: (id, outcome, closure) => closure
+      ? tasks.completeReplacedResident(id, outcome, closure.sessionId, closure, closure.onClosureCommitted)
+      : tasks.complete(id, outcome),
+    hasOutstandingTurn: () => outstanding,
+    requestStop: () => true,
+    runtimeStopped: async () => true,
+    enabled: () => true,
+    onFlagsChanged: () => () => {},
+  });
+  // Simulate ResidentManager ending the run when the task completes.
+  registry.subscribe((event) => {
+    if (event.type === "task_upsert" && event.task.id === taskId && event.task.status === "done") {
+      endResidentRun(runId, clock + 1);
+    }
+  });
+  supervisor.start();
+
+  // While the SDK row is still `running`, even sessionDeparted refuses replacement.
+  const whileRunning = await supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId, sessionDeparted: true });
+  assert.equal(whileRunning.ok, false);
+  assert.equal(launched, 0);
+
+  // Mark SDK row exited, but hold an outstanding turn -> still refused.
+  openDb().prepare("UPDATE sdk_sessions SET status = 'exited' WHERE id = ?").run(sessionId);
+  outstanding = true;
+  const whileOutstanding = await supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId, sessionDeparted: true });
+  assert.equal(whileOutstanding.ok, false);
+  assert.equal(launched, 0);
+
+  // Without sessionDeparted, an absent exited session is still refused on the normal operator path.
+  outstanding = false;
+  const withoutFlag = await supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId });
+  assert.equal(withoutFlag.ok, false);
+  assert.equal(launched, 0);
+
+  // With sessionDeparted and an exited SDK row with no outstanding turn, replacement completes and relaunches.
+  const replaced = await supervisor.restartSystemResident(COPILOT_PROFILE_ID, "restart", { runId, sessionDeparted: true });
+  assert.deepEqual(replaced, { ok: true });
+  assert.equal(launched, 1);
+  assert.equal(registry.getTask(taskId)?.status, "done");
+  await supervisor.stop();
 });
 
 test("closed Copilot episodes do not crowd operator episodes out of the recent history window", () => {

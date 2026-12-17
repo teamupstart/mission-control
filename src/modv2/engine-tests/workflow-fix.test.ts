@@ -373,26 +373,15 @@ test("a conditional yes does not unlock the confirm", async ($, on) => {
   expect(fixPosts(seen).length).toBe(0);
 });
 
-test("one reply approves one proposal: a declined fix is not revived by a yes to a task proposal, nor the reverse", async ($, on) => {
+test("a new Mission Control request drops a pending fix: a yes after it does not approve the fix", async ($, on) => {
   reset();
   const { clock, seen } = world(on);
   await start($, clock);
-  const START = "mcp__mission-controller__start_dispatch";
-  await $.tool.run({ tool: TOOL, task: "Auth refactor", rounds: 2 });
-  await $.prompt.submit({ text: "leave it blocked", origin: { kind: "composer" } });
+  expect(resultText(await $.tool.run({ tool: TOOL, task: "auth refactor", rounds: 2 }))).toMatch(/^Not run yet\./);
+  await $.prompt.submit({ text: "run this in mission control: fix the flaky retry test", origin: { kind: "composer" } });
   await clock.settle();
-  // Claude proposes a follow-up task; the person's yes is for that one.
-  expect(resultText(await $.tool.run({ tool: START, brief: "write the follow-up", kind: "scout" }))).toMatch(/^Not created yet\./);
-  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  await $.prompt.submit({ text: "yes, go ahead", origin: { kind: "composer" } });
   await clock.settle();
-  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).toMatch(/not the latest proposal/);
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-1" }))).not.toMatch(/Added 2 repair rounds/);
   expect(fixPosts(seen).length).toBe(0);
-  // The reverse: a fix proposal takes the target from the task proposal.
-  await $.tool.run({ tool: START, brief: "another follow-up", kind: "scout" });
-  await $.tool.run({ tool: TOOL, task: "Auth refactor", rounds: 2 });
-  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
-  await clock.settle();
-  expect(resultText(await $.tool.run({ tool: START, confirm: "mc-2" }))).toMatch(/not the latest proposal/);
-  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mcfix-2" }))).toMatch(/Added 2 repair rounds/);
-  expect(fixPosts(seen).length).toBe(1);
 });

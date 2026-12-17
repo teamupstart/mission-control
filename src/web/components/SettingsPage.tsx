@@ -54,10 +54,11 @@ import { ConversationViewPanel } from "./ConversationViewPanel.tsx";
 import { BoardCardPanel } from "./BoardCardPanel.tsx";
 import { TopbarPanel } from "./TopbarPanel.tsx";
 import { AppearancePanel } from "./AppearancePanel.tsx";
+import { DisplaySettingsPanel } from "./DisplaySettingsPanel.tsx";
 import { UpdateSettingsPanel } from "./UpdateSettingsPanel.tsx";
 import { BackgroundServicePanel } from "./BackgroundServicePanel.tsx";
 import { DispatchSettingsPanel } from "./DispatchSettingsPanel.tsx";
-import { SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { DISPLAY_SETTINGS_HUB_FLAG_ID, SETUP_TOURS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SetupTabs } from "./SetupTabs.tsx";
 import type { TourCatalogEntry } from "../tour/catalog.ts";
 import { SetupPanel } from "./SetupPanel.tsx";
@@ -259,6 +260,7 @@ export function SettingsPage({
   residentProfiles = NO_RESIDENT_PROFILES,
   tasks = NO_TASKS,
   onReturnToPractice,
+  onReturnToInbox,
   voiceNavigation,
   jump = null,
 }: {
@@ -363,6 +365,8 @@ export function SettingsPage({
   /** Land on the fleet with a session's Intent tab open (Foreman's Intent changes list). */
   onOpenSessionIntent?: (sessionId: string) => void;
   onReturnToPractice?: () => void;
+  /** Return to the Inbox with preserved filter, selection, scroll, and drafts. */
+  onReturnToInbox?: () => void;
   voiceNavigation?: React.ReactNode;
   /**
    * A control to scroll to and flash, handed down by App when the palette lands on a setting.
@@ -381,6 +385,7 @@ export function SettingsPage({
   // appears and disappears here the moment it changes in any window.
   const flags = useContext(FeatureFlagsContext);
   const setupTours = resolveFeatureFlag(SETUP_TOURS_FLAG_ID, flags);
+  const displaySettingsHub = resolveFeatureFlag(DISPLAY_SETTINGS_HUB_FLAG_ID, flags);
   // Only a practice detour can expose the two read-only rows with Voice off. Keep the
   // full settings panel and its live API readers behind the actual flag.
   const voiceActivation = onReturnToPractice && !resolveFeatureFlag(VOICE_FLAG, flags) ? featureFlagsSettings : undefined;
@@ -467,6 +472,16 @@ export function SettingsPage({
   useEffect(() => {
     if (jump) requestFlash(jump.anchor);
   }, [jump, requestFlash, previewingPreference]);
+  // Replay a Display deep link if the display-settings-hub preview flag hydrates while
+  // the operator is on Display after the initial stacked render already consumed it.
+  const prevDisplaySettingsHub = useRef(displaySettingsHub);
+  useEffect(() => {
+    const hydrated = !prevDisplaySettingsHub.current && displaySettingsHub;
+    prevDisplaySettingsHub.current = displaySettingsHub;
+    if (hydrated && shown === "display" && jump?.anchor.startsWith("display/")) {
+      requestFlash(jump.anchor);
+    }
+  }, [displaySettingsHub, shown, jump, requestFlash]);
   useEffect(() => {
     // Consumed once, tracked in a ref so recording it cannot re-render and cancel the run it
     // is recording.
@@ -642,31 +657,22 @@ export function SettingsPage({
   function renderCategory(id: SettingsCategoryId): React.JSX.Element {
     switch (id) {
       case "display":
-        // Layout, the Line, Conversation and Appearance stacked, not four rail peers: all
-        // of them are one browser's preference about this screen, and a category holding a
-        // single checkbox sat as a visual equal of the one that merges pull requests.
-        // Stacked outside in: how sessions are arranged, how the strip ABOVE every
-        // arrangement is drawn, how a conversation is read, how the messages inside it are
-        // formatted.
-        return (
+        return displaySettingsHub ? (
+          <DisplaySettingsPanel
+            layout={layout}
+            onLayoutChange={onLayoutChange}
+            jumpAnchor={unhandledJump?.anchor ?? null}
+            jumpRequestId={unhandledJump?.id ?? null}
+          />
+        ) : (
           <>
             <LayoutPanel layout={layout} onLayoutChange={onLayoutChange} />
-            {/* Beside Layout: where residents are drawn is part of how sessions are arranged. */}
             <ResidentPlacementPanel />
             <BlockedPlacementPanel />
             <ConversationViewPanel />
             <AppearancePanel />
-            {/* Last, and inside out like the three above it: having chosen an arrangement,
-                a rendering and a format, this is what an individual card inside that
-                arrangement states. It is also the tallest panel here, because it carries a
-                live card, so it belongs at the bottom of the scroll rather than pushing
-                the three one-line choices below the fold. */}
             <BoardCardPanel />
-            {/* Beside the card panel: which pause controls those cards and the console draw,
-                each with its own preview. */}
             <PauseControlsPanel />
-            {/* After the card, because it is the one panel here about the chrome around every
-                page rather than about sessions - and it carries a whole bar as its preview. */}
             <TopbarPanel />
           </>
         );
@@ -706,9 +712,17 @@ export function SettingsPage({
       case "task-shaping":
         return <TaskShapingPanel state={shapingSettings} signIns={shapingSignIns} />;
       case "reports":
-        return <ReportsSettingsPanel mutes={reportMutes} />;
+        return <ReportsSettingsPanel mutes={reportMutes} onNavigate={navigateWithAnchor} />;
       case "inbox":
-        return <InboxSettingsPanel />;
+        return (
+          <InboxSettingsPanel
+            voiceConfig={voiceConfig}
+            replyMutes={replyMutes}
+            reportMutes={reportMutes}
+            onNavigate={navigateWithAnchor}
+            onReturnToInbox={onReturnToInbox}
+          />
+        );
       case "achievements":
         return <AchievementsSettingsPanel onNavigate={navigateWithAnchor} />;
       case "skills":
@@ -862,6 +876,11 @@ export function SettingsPage({
         {onReturnToPractice && (
           <Tooltip label="Go back to where you left voice practice">
             <button type="button" className="btn" onClick={onReturnToPractice}>Return to voice practice</button>
+          </Tooltip>
+        )}
+        {onReturnToInbox && (
+          <Tooltip label="Return to the Inbox with your filter, selection, scroll position, and drafts preserved">
+            <button type="button" className="btn" onClick={onReturnToInbox}>Return to Inbox</button>
           </Tooltip>
         )}
         {/* Phase 1 deliberately shipped no rail box - a dead one would lie. This is that box,

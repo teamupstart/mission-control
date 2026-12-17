@@ -8,7 +8,16 @@ import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import type { WhatsNewAcknowledgment } from "@shared/whats-new.ts";
+import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
+import type {
+  RepoCloneConfigView,
+  RepoCloneErrorCode,
+  RepoCloneJob,
+  RepoCloneResolution,
+  RepoCloneStart,
+  RepoCloneStarted,
+  RepoClonesView,
+} from "@shared/repo-clone.ts";
 import type {
   TrustGrantChanges,
   TrustGrantChangesResult,
@@ -131,6 +140,7 @@ import type {
   SetupInstallerLaunchBody,
   SetupServiceStartBody,
   TaskSourcesConfigPatch,
+  DeleteTaskWithSourceClose,
   ReorderTask,
   UpdateTask,
   BulkUpdateTasksInput,
@@ -207,7 +217,13 @@ import type {
   ScheduleTemplate,
   ScheduleValidationField,
 } from "@shared/schedules.ts";
-import type { SweepReport, TaskSourceRef, TaskSourcesView } from "@shared/task-source.ts";
+import type {
+  SweepReport,
+  TaskSourceCloseInspection,
+  TaskSourceCloseRecovery,
+  TaskSourceRef,
+  TaskSourcesView,
+} from "@shared/task-source.ts";
 import type {
   PipelineActionRequest,
   PipelineActionResult,
@@ -1320,6 +1336,61 @@ export const markTrustedFolderArrivalsSeen = (arrivals: readonly { path: string;
 export const untrustFolder = (path: string, options: { keepRepositories?: boolean } = {}) =>
   trustedFoldersRequest<TrustedFolderWriteResult>("DELETE", { path, ...options });
 
+/** A clone route's answer: the value, or the refusal with the stable `code` and gh's SSO link when it has them. */
+export type RepoCloneResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: string; code?: RepoCloneErrorCode; authorizeUrl?: string; status?: number };
+
+/** Long enough for `gh repo view` (20 s) and the viewer's three `gh` calls, short of a hung daemon. */
+export const REPO_CLONE_REQUEST_TIMEOUT_MS = 90_000;
+
+async function repoCloneRequest<T>(method: "GET" | "PUT" | "POST", url: string, body?: unknown): Promise<RepoCloneResult<T>> {
+  try {
+    const signal = AbortSignal.timeout(REPO_CLONE_REQUEST_TIMEOUT_MS);
+    const res = await actionFetch(url, body === undefined ? { method, signal } : {
+      method,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const data = await res.json().then((value: unknown) => value, () => null) as
+      | (T & { error?: string; code?: RepoCloneErrorCode; authorizeUrl?: string })
+      | null;
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: data?.error ?? `HTTP ${res.status}`,
+        status: res.status,
+        ...(data?.code ? { code: data.code } : {}),
+        ...(data?.authorizeUrl ? { authorizeUrl: data.authorizeUrl } : {}),
+      };
+    }
+    if (data === null || typeof data !== "object") {
+      return { ok: false, error: "The daemon's answer could not be read.", status: res.status };
+    }
+    return { ok: true, value: data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** The clone folder, its suggestion and whether the index is managed by the environment (`repository-clone` preview). */
+export const fetchCloneConfig = () => repoCloneRequest<RepoCloneConfigView>("GET", "/api/repos/clone/config");
+/** Save the clone folder. Operator only: a request from an agent or the CLI is refused. */
+export const saveCloneDirectory = (directory: string) =>
+  repoCloneRequest<RepoCloneConfigView>("PUT", "/api/repos/clone/config", { directory });
+/** What `gh` says about `owner/name` (or a github.com URL), and where a clone would land. */
+export const resolveClone = (repository: string, directory?: string) =>
+  repoCloneRequest<RepoCloneResolution>("POST", "/api/repos/clone/resolve", directory === undefined ? { repository } : { repository, directory });
+/** Start a clone, or join the one already running for the same repository. */
+export const startClone = (request: RepoCloneStart) =>
+  repoCloneRequest<RepoCloneStarted>("POST", "/api/repos/clone", request);
+/** Active clone jobs first, then the last finished ones. */
+export const fetchCloneJobs = () => repoCloneRequest<RepoClonesView>("GET", "/api/repos/clones");
+/** Stop a clone and remove what it wrote. A job already finishing is left as it is (`cancelled: false`). */
+export const cancelClone = (id: string) =>
+  repoCloneRequest<{ job: RepoCloneJob; cancelled: boolean }>("POST", `/api/repos/clones/${encodeURIComponent(id)}/cancel`);
+
 /**
  * What the Dispatch trust card may offer for one repository: which of Foreman, Workflows and
  * GitHub Inspector already cover it, and the trusted folder the daemon would accept for it.
@@ -2333,6 +2404,20 @@ export interface PushTaskResult extends ActionResult {
   outcomeUnknown?: boolean;
 }
 
+export interface InspectTaskSourceCloseResult extends ActionResult {
+  inspection?: TaskSourceCloseInspection;
+}
+
+export interface DeleteTaskWithSourceCloseResult extends ActionResult {
+  deleted?: boolean;
+  idempotentReplay?: boolean;
+  alreadyClosed?: boolean;
+  commentPosted?: boolean;
+  detail?: string | null;
+  outcomeUnknown?: boolean;
+  recovery?: TaskSourceCloseRecovery | null;
+}
+
 export interface DispatchInput {
   repoRoot: string;
   /** Secondary repos to attach; the daemon resolves, dedupes and refuses each one. */
@@ -3000,6 +3085,45 @@ export const api = {
       ...(choices.confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
     }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
+  /** Inspect provider-native close options and prior recovery state for a source-linked backlog task. */
+  inspectTaskSourceClose: async (
+    id: string,
+    opts?: { localOnly?: boolean },
+  ): Promise<InspectTaskSourceCloseResult> => {
+    try {
+      const qs = opts?.localOnly ? "?localOnly=1" : "";
+      const r = await fetch(`/api/tasks/${encodeURIComponent(id)}/source-close${qs}`);
+      const text = await r.text();
+      const body = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      if (!r.ok) {
+        return {
+          ok: false,
+          status: r.status,
+          error: typeof body.error === "string" ? body.error : `HTTP ${r.status}`,
+        };
+      }
+      return { ok: true, status: r.status, inspection: body as unknown as TaskSourceCloseInspection };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not reach Mission Control",
+      };
+    }
+  },
+  /** Close/resolve a task's linked upstream source item and delete the local backlog task. */
+  deleteTaskWithSourceClose: (id: string, body: DeleteTaskWithSourceClose) =>
+    post<DeleteTaskWithSourceCloseResult>(
+      `/api/tasks/${encodeURIComponent(id)}/delete-with-source-close`,
+      body,
+    ),
+  /** Dismiss an incomplete delete-close recovery state and keep the task in the backlog. */
+  dismissTaskSourceClose: (id: string, recoveryRevision?: string) => {
+    const qs = recoveryRevision ? `?recoveryRevision=${encodeURIComponent(recoveryRevision)}` : "";
+    return request<ActionResult & { dismissed?: boolean; recovery?: TaskSourceCloseRecovery | null }>(
+      "DELETE",
+      `/api/tasks/${encodeURIComponent(id)}/source-close${qs}`,
+    );
+  },
   /**
    * The board's bulk edit: one change to several backlog tasks, written to all of them or
    * to none. A refusal names the task that stopped it.
@@ -3087,10 +3211,22 @@ export const api = {
   reserveVoiceProviderWrite: (intent: VoiceProviderIntent, signal: AbortSignal) =>
     post<ActionResult & { ticket?: string; intentReceipt?: string; config?: VoiceConfig; providerRevision?: string; intentWindow?: { token: string; receipt: string; quietForMs: number; pendingSelection: boolean } }>(
       "/api/voice/config/provider-intent", intent, { signal }),
-  setVoiceConfig: (patch: VoiceConfigPatch, ticket: string | undefined, signal: AbortSignal, settingsExpiry?: number) =>
-    put<ActionResult & { config?: VoiceConfig; providerRevision?: string }>("/api/voice/config", patch,
-      { signal, headers: { ...(ticket && { "x-voice-provider-ticket": ticket }),
-        ...(settingsExpiry !== undefined && { "x-voice-config-expires-at": String(settingsExpiry) }) } }),
+  setVoiceConfig: (
+    patch: VoiceConfigPatch,
+    ticket: string | undefined,
+    signal: AbortSignal,
+    settingsExpiry?: number,
+    expectedRetentionDays?: number,
+  ) =>
+    put<ActionResult & { config?: VoiceConfig; providerRevision?: string; code?: string }>("/api/voice/config", patch,
+      {
+        signal,
+        headers: {
+          ...(ticket && { "x-voice-provider-ticket": ticket }),
+          ...(settingsExpiry !== undefined && { "x-voice-config-expires-at": String(settingsExpiry) }),
+          ...(expectedRetentionDays !== undefined && { "x-voice-expected-retention-days": String(expectedRetentionDays) }),
+        },
+      }),
   voiceFollowUpRepository: (id: string) => request<ActionResult & { repoRoot?: string }>(
     "GET", `/api/voice/tasks/${encodeURIComponent(id)}/follow-up`, undefined, { signal: AbortSignal.timeout(5000) }),
   setVoicePlacement: (confirmation: import("@shared/voice.ts").VoiceConfirmationPlacement, expectedVersion: VoiceRevision, writeId: string, signal: AbortSignal) =>
@@ -3281,6 +3417,9 @@ export const api = {
   acknowledgeWhatsNew: (id: string) =>
     post<ActionResult & Partial<WhatsNewAcknowledgment>>(`/api/whats-new/${encodeURIComponent(id)}/ack`,
       undefined, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
+  acknowledgeAllWhatsNew: (ids: readonly string[]) =>
+    post<ActionResult & Partial<WhatsNewBulkAcknowledgment>>("/api/whats-new/ack",
+      { ids }, { signal: AbortSignal.timeout(WHATS_NEW_ACK_TIMEOUT_MS) }),
 
   // --- First-run setup reminder ---
   dismissSetupBanner: (snapshotToken: string, acknowledged: SetupRowId[]) =>

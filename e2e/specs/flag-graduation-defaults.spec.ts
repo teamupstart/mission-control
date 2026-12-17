@@ -10,9 +10,9 @@ import { beListener, enableVoice } from "../fixtures/voice.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
- * Five previews graduated to default-on together: what an installation that never chose sees,
+ * What an installation that never chose sees for these default-on flags,
  * and that an explicit off still wins. Every test starts from an untouched feature-flag config
- * and never switches one of the five on. Each screenshot is taken before the assertions, so the
+ * and never switches one of the flags on. Each screenshot is taken before the assertions, so the
  * same spec run against the build before the graduation records what operators saw then.
  */
 
@@ -24,7 +24,6 @@ const PHASE = process.env.MC_E2E_GRADUATION_PHASE ?? "after";
 
 const GRADUATED = [
   { id: "managed-session-completion", label: "Managed session completion" },
-  { id: "lease-owned-slot-state", label: "Lease-owned slot state" },
   { id: "leftover-checkouts", label: "Leftover checkouts" },
   { id: "resident-card-names", label: "Resident names on cards" },
   { id: "resident-model-fallback", label: "Resident model fallback" },
@@ -65,7 +64,7 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" }).toString().trim();
 }
 
-test("an untouched installation lists the five graduated flags under Advanced, switched on, and an explicit off is counted there", async ({ dashboard: page, daemon }) => {
+test("an untouched installation lists the graduated flags under Advanced, switched on, and an explicit off is counted there", async ({ dashboard: page, daemon }) => {
   await page.setViewportSize({ width: 1280, height: 1400 });
   await untouched(daemon);
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
@@ -137,8 +136,7 @@ test("a resident's saved name style shows on its Board card without switching th
   }
 });
 
-test("lease-owned slots keep preserved paths editable with the ignored file sweep off", async ({ dashboard: page, daemon }) => {
-  await setFlag(daemon, "pooled-ignored-sweep", false);
+test("lease-owned slots keep preserved paths editable across reload", async ({ dashboard: page, daemon }) => {
   await api(daemon, "/api/worktrees/manual/acquire", { repositoryPath: daemon.repo, label: "prepared layer fixture" });
   await page.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const pool = page.locator(".wt-pool", { hasText: "demo-repo" });
@@ -153,8 +151,6 @@ test("lease-owned slots keep preserved paths editable with the ignored file swee
   await page.reload();
   if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
   await expect(paths).toHaveValue(".tools");
-  await setFlag(daemon, "lease-owned-slot-state", false);
-  await expect(paths).toHaveCount(0);
 });
 
 test("Settings > Worktrees lists leftover checkouts without switching the flag on, removes nothing by itself, and an explicit off hides the list", async ({ dashboard: page, daemon }) => {
@@ -191,8 +187,7 @@ test("Settings > Worktrees lists leftover checkouts without switching the flag o
   await expect(group).toHaveCount(0);
   expect((await fetch(`${daemon.baseURL}/api/worktrees/leftovers`)).status).toBe(404);
 
-  // Lease-owned slot state is default-on too, and the Preserved dependency paths hint says what
-  // the setting then keeps; an explicit off brings back the sweep's hint.
+  // The preserved-paths hint belongs to the pool, independent of the leftover checkouts toggle.
   const pool = page.locator(".wt-pool", { hasText: "demo-repo" });
   const disclosure = pool.getByRole("button", { name: /demo-repo/ });
   if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
@@ -200,8 +195,4 @@ test("Settings > Worktrees lists leftover checkouts without switching the flag o
   await expect(layer).toContainText("Save paths to keep in the prepared layer.");
   await expect(layer).toContainText("Env files copied from the main checkout leave with the lease, even when a rule matches.");
   await shoot(layer, "06-preserved-paths-hint");
-  await setFlag(daemon, "lease-owned-slot-state", false);
-  await expect(layer).toHaveCount(0);
-  const sweep = pool.getByRole("group", { name: "Ignored file sweep" });
-  await expect(sweep).toContainText("other ignored output moves to the pool’s evidence folder");
 });

@@ -1,11 +1,11 @@
 import type { HomeDispatchFix, HomeDispatchFixRequest, HomeDispatchInbox, HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
 
 /**
- * The `workflow_fix` tool for modv2, in two calls like `start_dispatch`. The first proposes: it runs
+ * The `workflow_fix` tool for modv2, in two calls. The first proposes: it runs
  * nothing and answers with the task (by title), the run's fix and the count, which Claude tells the
  * person before waiting for their reply. The second, carrying the confirmation code the first gave,
  * runs it. The wiring refuses a confirm until the person has typed a message since the proposal
- * (`confirmRefusal`, the same rule as `start_dispatch`), so Claude cannot approve its own proposal.
+ * (`confirmRefusal`), so Claude cannot approve its own proposal.
  *
  * Everything that decides what may run lives in the daemon (`POST /dispatch/workflow-fixes`); this
  * file only reads the offer the inbox carries and refuses early, in plain words, what the daemon

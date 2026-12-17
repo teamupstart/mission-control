@@ -217,6 +217,12 @@ export function postAsListener(daemon: VoiceDaemon, path: string, body: unknown)
  * `keys` dates it by a press and release the shortcut reported; without it the hold is its own.
  */
 export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string, keys?: { press: number; release: number }) {
+  if (!(await postDirectHold(daemon, grant, text, keys)).accepted) throw new Error("Direct hold refused");
+}
+
+/** `submitDirectHold` that resolves to the daemon's reply, for a hold a spec expects it to refuse. */
+export async function postDirectHold(daemon: VoiceDaemon, grant: string, text: string,
+  keys?: { press: number; release: number }): Promise<{ accepted: boolean }> {
   const capturedAt = Date.now();
   const press = keys?.press ?? voiceHostTimeUs();
   if (!keys) await delay(100);
@@ -228,7 +234,7 @@ export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text:
       "x-voice-local-release-us": String(release), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
     body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend: "fluidaudio", words: [] }),
   });
-  if (!(await response.json()).accepted) throw new Error("Direct hold refused");
+  return await response.json() as { accepted: boolean };
 }
 
 /** End detection and transcription may finish after the countdown on any card surface. */
@@ -542,7 +548,10 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
     method: "POST", headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon), ...supervisor.headers(state) },
     body: JSON.stringify({ instance, state }), signal: AbortSignal.timeout(5000),
   }));
-  const hello = () => accepted(post("/voice/listener/hello", { ...LISTENER_HELLO, backend, speech: { audio: options.audio ?? true,
+  let interruption: VoiceListenerHello["interruption"];
+  let activePermit: { generation: string; grant: string; part: number; startedUs: number } | undefined;
+  const hello = () => accepted(post("/voice/listener/hello", { ...LISTENER_HELLO, backend: interruption ? "fluidaudio" : backend,
+    ...(interruption && { configurableCapture: true, reportsSpeechOnset: true, interruption }), speech: { audio: options.audio ?? true,
     systemVoices: options.systemVoices ?? [{ id: "fixture", name: "Fixture", language: "en-US", quality: "enhanced" }],
     ...(options.audioParts && { audioParts: true }) } }, AbortSignal.any([controller.signal, AbortSignal.timeout(5000)])));
   try {
@@ -577,7 +586,9 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
   const event = async (type: "started" | "ended", outcome?: "finished" | "stopped" | "failed") => {
     if (!current) throw new Error("Fixture has no speech job.");
     const id = current;
-    const response = await post("/voice/speech/jobs/" + id + "/events", { type, outcome });
+    const response = await post("/voice/speech/jobs/" + id + "/events", {
+      type, outcome, ...(type === "started" && activePermit && { playback: activePermit }),
+    });
     if (response.ok) return true;
     if (type === "started" && response.status === 409) {
       const { speak } = await response.json();
@@ -698,6 +709,9 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
             partOf = { id: speak.id, part, last: speak.last === true };
           }
         }
+        const call = directive.conversation;
+        activePermit = call?.overlap && { generation: call.generation, grant: call.overlap.grant,
+          part: call.overlap.part, startedUs: voiceHostTimeUs() };
         if (await start()) {
           if (options.holdRecordingTimings) recordingTimings = reportRecording;
           else await reportRecording?.();
@@ -706,10 +720,46 @@ export async function beSpeaker(daemon: VoiceDaemon, options: { backend?: VoiceL
       }
     }
   }
+  const pendingTurn = (grant: string, startUs: number, onsetUs: number, capturedAt: number) => {
+    const id = crypto.randomUUID();
+    return async (text: string) => {
+      const response = await fetch(daemon.baseURL + "/voice/utterances?revision=" + grant, { method: "POST",
+        headers: { ...headers, "x-voice-capture-start-host-us": String(startUs),
+          "x-voice-speech-start-host-us": String(onsetUs), "x-voice-capture-end-host-ms": String(Math.floor(voiceHostTimeUs() / 1000)) },
+        body: JSON.stringify({ id, text, capturedAt, backend: "fluidaudio" }) });
+      return (await response.json()).accepted;
+    };
+  };
   let failure: unknown;
   const following = follow().catch(error => { if (!controller.signal.aborted) failure = error; });
   return {
     poll, start, end, get playing() { return playing; }, get capturing() { return capturing; },
+    async qualify(inputDevice = "built-in", method = "near-end-v1") {
+      interruption = { method, inputDevice, route: crypto.randomUUID() };
+      if (!await hello()) throw new Error("Qualification hello refused");
+    },
+    async interrupt() {
+      if (!playing || !current || !activePermit) throw new Error("No playing permit");
+      const permit = activePermit;
+      const onsetUs = voiceHostTimeUs();
+      const capturedAt = Date.now();
+      await delay(125);
+      const stoppedUs = voiceHostTimeUs();
+      playing = false;
+      const result = await post("/voice/speech/jobs/" + current + "/events",
+        { type: "ended", outcome: "stopped", interruption: { ...permit, onsetUs, stoppedUs } });
+      if (!result.ok) throw new Error("Terminal refused");
+      current = null;
+      return pendingTurn(permit.grant, Math.max(permit.startedUs, onsetUs - 160_000), onsetUs, capturedAt);
+    },
+    async beginAutomatic() {
+      const { captureRevision } = await poll();
+      if (!captureRevision) throw new Error("No automatic grant");
+      const onset = voiceHostTimeUs();
+      const response = await post("/voice/listener/speech?revision=" + captureRevision, { phase: "start", speechStartUs: onset });
+      if (!(await response.json()).accepted) throw new Error("Automatic onset refused");
+      return pendingTurn(captureRevision, onset, onset, Date.now());
+    },
     async sendRecordingTimings(limit?: number) {
       if (!recordingTimings) throw new Error("No held recording timings");
       await recordingTimings(limit);

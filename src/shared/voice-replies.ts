@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { ReportAuthor } from "./reports.ts";
 import { DIRECT_ANSWER_FALLBACK, directAnswerLine, longAnswerLevel, spokenAnswerLine, type LongAnswerLevel } from "./voice-direct-answers.ts";
 import { SpeakerSourceKeySchema } from "./voice-announcements.ts";
+import { plainLinkText } from "./inbox-links.ts";
 export { REPLY_FILING_MODES, REPLY_RETENTION_DAYS, REPLY_SCOPES, type ReplyFilingMode, type ReplyScope } from "./voice.ts";
 
 /** The preview flag. Off by default; effective only while `voice` and `voice-spoken-replies` are on. */
@@ -144,7 +145,7 @@ export function boundedReplyText(text: string): { text: string; truncated: boole
 
 /** The one line a collapsed Reply shows: its first line of prose, plain and at most 120 characters. */
 export function replyTitle(text: string): string {
-  const line = text.split(/\r?\n/u).map(raw => raw.replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/u, "")
+  const line = plainLinkText(text).split(/\r?\n/u).map(raw => raw.replace(/^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/u, "")
     .replace(/[*_`]/gu, "").replace(/\s+/gu, " ").trim()).find(Boolean) ?? "Reply";
   return line.length <= 120 ? line : line.slice(0, 119).trimEnd() + "…";
 }

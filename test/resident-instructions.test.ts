@@ -146,7 +146,7 @@ test("the question becomes exactly the review the request_input tool would open 
   });
   const review = requestInputReview(ask);
   assert.equal(review.kind, "input");
-  assert.equal(review.body, ask.question);
+  assert.equal(review.body, "");
   assert.equal(review.title, "Which of these changes to Queue watcher's standing…");
   assert.equal(RESIDENT_INSTRUCTION_DECISION_ID, REQUEST_INPUT_DECISION_ID);
   assert.deepEqual(review.decisions, [{
@@ -178,16 +178,16 @@ test("the tool's answer names what landed, what did not and what the operator wr
   ].join("\n"));
 });
 
-test("the shared request_input builder files the question then its context, exactly as the tool always has", () => {
+test("the shared request_input builder carries context separately on structured asks and full body on open-ended asks", () => {
   const withContext = requestInputReview({
     question: "Ship the nightly migration?",
     context: "  Staging was clean; production is three times larger.  ",
     options: [{ label: "Ship it", detail: "Done tonight, larger blast radius" }, { label: "Hold it" }],
   });
   assert.equal(withContext.title, "Ship the nightly migration?");
-  assert.equal(withContext.body, "Ship the nightly migration?\n\nStaging was clean; production is three times larger.");
+  assert.equal(withContext.body, "Staging was clean; production is three times larger.");
   assert.equal(withContext.decisions?.[0]?.question, "Ship the nightly migration?");
-  // Without context the body is the question alone, the shape a resident's proposal is filed with.
+  // Open-ended asks without options keep the full question in body.
   assert.equal(requestInputReview({ question: "Ship it?" }).body, "Ship it?");
   assert.equal(requestInputReview({ question: "Ship it?", context: "   " }).body, "Ship it?");
 });

@@ -4,14 +4,16 @@ export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
-export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
+export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; the private builds that substitute it keep the export.
@@ -30,10 +32,12 @@ export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" a
 export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
 export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
-export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const COPILOT_FLAG_ID = "copilot" as const;
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
 export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
+export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
+export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
+export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
 export const FEATURE_FLAGS = [
   { id: "preview-navigation", label: "Preview navigation", description: "Try a new way to move between sessions while keeping your existing workspace, preferences and running tasks exactly where you left them.", stage: "preview", keywords: ["wayfinding"] },

@@ -3,6 +3,7 @@ import {
   NOT_IN_REPOSITORY_CODE,
   SESSION_ROW_STATES,
   SessionListSchema,
+  type SessionRowKind,
   repoFilterIsPath,
 } from "../../shared/home-dispatch-sessions.ts";
 import { AGENT_TYPES, type AgentType } from "../../shared/types.ts";
@@ -16,19 +17,22 @@ import { sessionTable } from "./ls-table.ts";
 import { watchSessions } from "./ls-watch.ts";
 import type { CliIo, CommandSpec } from "./types.ts";
 
-// `mctl ls`: every live session Mission Control knows, one row each. The daemon shapes, filters and
+// `mctl ls`: the live work Mission Control knows, one row each, by kind. The daemon shapes, filters and
 // orders the rows (`GET /dispatch/sessions`); this file parses flags and draws them with the shared
 // presentation layer in `../present/`.
 
 /** Long enough for a loaded machine, short enough that a stopped daemon is reported, not waited on. */
 export const LS_TIMEOUT_MS = 5000;
 
-const USAGE = "mctl ls [-w|--watch] [-o wide] [--json] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]";
+const USAGE = "mctl ls [-w|--watch] [-o wide] [--json] [--tasks] [--residents] [--copilot] [--all] [--here] [--repo <name|path>] [--state <state>] [--provider <provider>] [--no-color]";
 
 const SPECS: readonly FlagSpec[] = [
   { name: "output", short: "o", takesValue: true },
   { name: "json", takesValue: false },
   { name: "watch", short: "w", takesValue: false },
+  { name: "tasks", takesValue: false },
+  { name: "residents", takesValue: false },
+  { name: "copilot", takesValue: false },
   { name: "all", takesValue: false },
   { name: "here", takesValue: false },
   { name: "no-color", takesValue: false },
@@ -39,6 +43,16 @@ const SPECS: readonly FlagSpec[] = [
 
 const STATE_CHOICES: readonly Choice[] = SESSION_ROW_STATES.map((slug) => ({ slug, label: slug.replace(/_/g, " ") }));
 const PROVIDER_CHOICES: readonly Choice<AgentType>[] = AGENT_TYPES.map((slug) => ({ slug, label: AGENT_IDENTITY[slug].label }));
+
+/**
+ * The kind flags, in the order the kinds are listed. They select, never add: a bare `mctl ls`
+ * is `--tasks`, and `--all` is all three. `ad-hoc` is never asked for.
+ */
+const KIND_FLAGS: readonly { flag: string; kind: SessionRowKind }[] = [
+  { flag: "tasks", kind: "task" },
+  { flag: "residents", kind: "resident" },
+  { flag: "copilot", kind: "copilot" },
+];
 
 /** The daemon refused `--here` because the working directory is not inside a repository (a usage error, exit 2). */
 function isNotInRepository(status: number | null, body: unknown): boolean {
@@ -62,9 +76,9 @@ function repoFilterValue(value: string, io: Pick<CliIo, "cwd" | "env">): string 
 const START_HINT = "Start one with `mctl run`, or from Dispatch in Mission Control.";
 
 /** The one line for an empty list: what to do next, named for the filters that emptied it. */
-function emptyLine(filters: readonly string[], all: boolean): string {
-  if (filters.length > 0) return `No sessions match ${filters.join(" ")}. Drop a filter to see more${all ? "" : ", or add --all to include ended sessions"}.`;
-  return all ? `No sessions. ${START_HINT}` : `No live sessions. ${START_HINT}`;
+function emptyLine(filters: readonly string[], namesEnded: boolean): string {
+  if (filters.length > 0) return `No sessions match ${filters.join(" ")}. Drop a filter to see more${namesEnded ? "" : ", or use --state ended to include ended sessions"}.`;
+  return `No live sessions. ${START_HINT}`;
 }
 
 export const command: CommandSpec = {
@@ -101,9 +115,15 @@ export const command: CommandSpec = {
     }
     const repos = values.get("repo") ?? [];
     const all = flags.has("all");
+    const named = KIND_FLAGS.filter(({ flag }) => flags.has(flag));
+    if (all && named.length > 0) {
+      return usageError(io, "ls", `--all already lists every kind; drop --${named[0]!.flag}`, USAGE);
+    }
+    // Always explicit, so the daemon never has to guess what a bare request means.
+    const kinds = all ? KIND_FLAGS : named.length > 0 ? named : KIND_FLAGS.slice(0, 1);
 
     const query = new URLSearchParams();
-    if (all) query.set("all", "1");
+    for (const { kind } of kinds) query.append("kind", kind);
     if (flags.has("here")) query.set("here", io.cwd);
     for (const repo of repos) query.append("repo", repoFilterValue(repo, io));
     for (const state of states) query.append("state", state);
@@ -111,6 +131,7 @@ export const command: CommandSpec = {
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
 
     const filterWords = [
+      ...(all ? ["--all"] : named.map(({ flag }) => `--${flag}`)),
       ...(flags.has("here") ? ["--here"] : []),
       ...repos.map((r) => `--repo ${r}`),
       ...states.map((s) => `--state ${s}`),
@@ -148,7 +169,7 @@ export const command: CommandSpec = {
     }
     const rows = list.data.sessions;
     if (rows.length === 0) {
-      io.stdout(`${emptyLine(filterWords, all)}\n`);
+      io.stdout(`${emptyLine(filterWords, states.some((s) => s === "ended" || s === "recoverable"))}\n`);
       return 0;
     }
     const { lines, dropped } = sessionTable(rows, {

@@ -79,3 +79,42 @@ export const LocalInspectorReviewSchema = z.object({
 
 export type LocalInspectorFinding = z.infer<typeof LocalInspectorFindingSchema>;
 export type LocalInspectorReview = z.infer<typeof LocalInspectorReviewSchema>;
+
+// Local only. No defaults, clamping or unknown keys on a coverage-bearing reply.
+// The daemon binds each item id to an exact set of input ranges or child receipts.
+const unitId = z.string().regex(/^[a-f0-9]{64}$/);
+const evidenceId = z.string().uuid();
+const explanation = z.string().trim().min(1).max(600);
+export const INSPECTOR_UNIT_REPLY_BYTES = 16_000;
+export const INSPECTOR_UNIT_SATURATION = 50;
+export const INSPECTOR_UNIT_CONFIRMATIONS = 50;
+export const InspectorUnitSchema = z.strictObject({
+  version: z.literal(1),
+  unitId,
+  summary: explanation,
+  items: z.array(z.strictObject({
+    id: unitId,
+    evidence: evidenceId,
+    assessment: explanation,
+    confirmed: z.array(unitId).max(INSPECTOR_UNIT_CONFIRMATIONS),
+  })).min(1).max(16),
+  interactions: z.array(z.strictObject({
+    source: unitId,
+    edit: z.number().int().nonnegative(),
+    consumer: evidenceId,
+    disposition: z.enum(["compatible", "defect", "uncertain"]),
+    reason: explanation,
+  })).max(INSPECTOR_UNIT_SATURATION),
+  findings: z.array(z.strictObject({
+    path: z.string().min(1).max(4096),
+    line: z.number().int().positive().nullable(),
+    severity: z.enum(INSPECTOR_SEVERITIES),
+    title: z.string().trim().min(1).max(120),
+    body: z.string().trim().min(1).max(4000),
+  })).max(INSPECTOR_UNIT_SATURATION),
+  resolved: z.array(z.strictObject({ fingerprint: z.string().min(1).max(200), evidence: evidenceId })).max(INSPECTOR_UNIT_SATURATION),
+  gaps: z.array(z.strictObject({ item: unitId, missing: explanation, check: explanation })).max(16),
+  saturated: z.boolean(),
+}).refine(v => new TextEncoder().encode(JSON.stringify(v)).length < INSPECTOR_UNIT_REPLY_BYTES,
+  "Local Inspector reply exceeded its budget");
+export type InspectorUnit = z.infer<typeof InspectorUnitSchema>;

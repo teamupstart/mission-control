@@ -9,10 +9,9 @@ import {
   ReportReplySchema,
 } from "@shared/protocol.ts";
 import { reportReceipt } from "@shared/reports.ts";
-import { OPERATION_ACTOR_HEADER } from "@shared/telemetry-ingress.ts";
-import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
 import { checkToken } from "./auth.ts";
 import { parseBody } from "./http-body.ts";
+import { operatorRefusal as baseOperatorRefusal } from "./operator-policy.ts";
 import { readReportGuidance, writeReportGuidance } from "./report-guidance.ts";
 import type { Registry } from "./registry.ts";
 import { ReportDocumentError, readStoredReportDocument, reportDocumentMediaType } from "./report-document.ts";
@@ -29,13 +28,11 @@ import {
  * marking read are the operator's: an agent (the machine token, a signed agent credential, or an
  * agent-attributed request) and Foreman never mark a report read or record that it was opened.
  */
-export function operatorRefusal(c: Context): string | null {
-  const actor = c.req.header(OPERATION_ACTOR_HEADER);
-  if (c.req.header("x-harness-token") || c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER)
-    || actor === "agent" || actor === "foreman") {
-    return "Only the operator can open, mark read, reply to, follow up, publish or mute reports, or change their guidance";
-  }
-  return null;
+const REPORT_OPERATOR_REFUSAL =
+  "Only the operator can open, mark read, reply to, follow up, publish or mute reports, or change their guidance";
+
+function operatorRefusal(c: Context): string | null {
+  return baseOperatorRefusal(c, REPORT_OPERATOR_REFUSAL);
 }
 
 /**
@@ -94,7 +91,12 @@ export function registerReportRoutes(
   // The machine token, like the tool's own post. A child that gets no answer uses the default.
   app.get("/mcp/reports/guidance", (c) => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
-    return c.json({ guidance: readReportGuidance().effective });
+    const current = readReportGuidance();
+    return c.json(
+      current.style
+        ? { guidance: current.effective, style: current.style }
+        : { guidance: current.effective },
+    );
   });
 
   // Settings > Reports' guidance. Reading changes nothing; saving is the operator's. Null, or

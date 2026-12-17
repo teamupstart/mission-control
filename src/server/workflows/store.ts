@@ -7,6 +7,8 @@ import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./reposito
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
+import { inspectorProgress } from "./local-inspector-recovery.ts";
+import { assertInspectorDispatch } from "./local-inspector-ledger.ts";
 import type { EvidenceRef, PersonaVerdict, WorkflowJudgeRepairPolicy, WorkflowRetentionMode, WorkflowRunEndedReason } from "@shared/workflow.ts";
 import { WORKFLOW_RUN_ENDED_REASONS } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
@@ -674,6 +676,8 @@ export const WORKFLOW_TABLES = [
   "workflow_submission_evidence_coverage",
   "workflow_submission_text_artifacts",
   "workflow_image_cleanup",
+  "workflow_inspector_operations",
+  "workflow_inspector_units",
 ] as const;
 
 export class WorkflowRowError extends Error {
@@ -3445,6 +3449,12 @@ const StoredPullRequestDraftSchema = z.union([
 ]);
 type StoredPullRequestDraft = z.infer<typeof StoredPullRequestDraftSchema>;
 export type PullRequestCandidateCheckout = z.infer<typeof PullRequestCandidateCheckoutSchema>;
+
+function inspectorAudit(row: Record<string, unknown>) {
+  const audit = RepositoryQueryAuditMetadataSchema.parse(JSON.parse(String(row.audit_json)));
+  if (audit.handles.length !== row.handles) throw new Error("Missing Inspector evidence handle");
+  return audit;
+}
 
 export class WorkflowStore {
   private compactionCursor?: FinishedRunCursor;
@@ -6435,6 +6445,8 @@ export class WorkflowStore {
             triggerKey: String(row.latest_trigger_key),
             continuationNodeAttemptId: typeof row.latest_continuation_node_attempt_id === "string" ? row.latest_continuation_node_attempt_id : null,
           } : null,
+          inspectorNeedsSnapshot: attempts.some(a => a.state === "error" && a.output !== null &&
+            typeof a.output === "object" && !Array.isArray(a.output) && a.output.inspectorCondition === "snapshot"),
           credentialRepairRequired: this.blockedOnProviderAuthentication(run, latestAttempts),
           attempts,
           gate: gateState,
@@ -9955,6 +9967,7 @@ export class WorkflowStore {
 
   startRepositoryWorkload(request: PersonaWorkloadRequest, local: boolean) {
     this.transact(db => {
+      assertInspectorDispatch(db, request);
       db.prepare(`INSERT INTO workflow_repository_workloads (id,attempt_id,digest,state,deadline)
         VALUES(?,?,?,'running',?)`).run(request.workloadId, request.attemptId, request.artifact.digest, request.deadline);
       if (local) db.prepare("INSERT INTO workflow_repository_local_owners(workload_id) VALUES(?)").run(request.workloadId);
@@ -9981,11 +9994,8 @@ export class WorkflowStore {
       if (prior !== undefined) throw new Error("Conflicting repository event");
       db.prepare(`INSERT INTO workflow_repository_events(workload_id,sequence,event_id,hash,kind,received_at)
         VALUES(?,?,?,?,?,?)`).run(id, event.sequence, event.eventId, hash, event.type, Date.now());
-      if (event.type === "terminal" && event.result.usage) {
-        db.prepare("UPDATE workflow_repository_workloads SET usage_json=? WHERE id=?").run(JSON.stringify(event.result.usage), id);
-        const cost = event.result.usage.total_cost_usd;
-        if (cost !== undefined && cost >= 0) db.prepare("UPDATE workflow_llm_calls SET cost_usd=? WHERE id=?").run(cost, id);
-      }
+      if (event.type === "terminal" && event.result.usage) this.recordRepositoryUsage(id, event.result.usage);
+      if (event.type === "persona_returned" && event.usage) this.recordRepositoryUsage(id, event.usage);
       if (event.type === "repository_query") {
         const audit = event.audit;
         if (audit.workloadId !== id || audit.attemptId !== request.attemptId || audit.snapshotDigest !== request.artifact.digest)
@@ -10014,11 +10024,43 @@ export class WorkflowStore {
     if (event.type !== "persona_returned" || event.workloadId !== request.workloadId || event.attemptId !== request.attemptId)
       throw new Error("Repository return identity mismatch");
     this.transact(db => {
-      db.prepare(`INSERT OR IGNORE INTO workflow_repository_events(workload_id,sequence,event_id,hash,kind,received_at)
+      const inserted = db.prepare(`INSERT OR IGNORE INTO workflow_repository_events(workload_id,sequence,event_id,hash,kind,received_at)
         SELECT ?,?,?,?,'persona_returned',? WHERE EXISTS (
           SELECT 1 FROM workflow_repository_workloads WHERE id=? AND attempt_id=?
         )`).run(request.workloadId, event.sequence, event.eventId, hash, Date.now(), request.workloadId, request.attemptId);
+      if (inserted.changes && event.usage) this.recordRepositoryUsage(request.workloadId, event.usage);
     });
+  }
+
+  private recordRepositoryUsage(id: string, usage: Record<string, number>) {
+    this.db.prepare("UPDATE workflow_repository_workloads SET usage_json=? WHERE id=?").run(JSON.stringify(usage), id);
+    const cost = usage.total_cost_usd;
+    if (cost !== undefined && cost >= 0) this.db.prepare("UPDATE workflow_llm_calls SET cost_usd=? WHERE id=?").run(cost, id);
+  }
+
+  inspectorAudits(id: string) {
+    const rows = this.db.prepare(`SELECT q.audit_json, (SELECT count(*) FROM workflow_repository_handles h
+      WHERE h.operation_id=q.operation_id) AS handles FROM workflow_repository_queries q WHERE workload_id=? ORDER BY id`).all(id);
+    return rows.map(inspectorAudit);
+  }
+
+  /** Recheck the journal in receipt order, holding only one bounded unit at a time. */
+  *inspectorAuditsByUnit(attempt: string) {
+    const rows = this.db.prepare(`SELECT u.ordinal, q.audit_json,
+        (SELECT count(*) FROM workflow_repository_handles h WHERE h.operation_id=q.operation_id) AS handles
+      FROM workflow_inspector_units u JOIN workflow_repository_queries q ON q.workload_id=u.call_id
+      WHERE u.attempt_id=? ORDER BY u.ordinal, q.id`).iterate(attempt);
+    let ordinal = 0;
+    let audits: ReturnType<typeof inspectorAudit>[] = [];
+    for (const row of rows) {
+      if (row.ordinal !== ordinal) {
+        if (audits.length) yield { ordinal, audits };
+        ordinal = Number(row.ordinal);
+        audits = [];
+      }
+      audits.push(inspectorAudit(row));
+    }
+    if (audits.length) yield { ordinal, audits };
   }
 
   verifyRepositoryCitations(id: string, refs: EvidenceRef[]) {
@@ -11263,7 +11305,9 @@ export class WorkflowStore {
       `UPDATE workflow_node_attempts AS a
           SET check_run_slot = NULL
         WHERE a.id = ? AND a.state = 'running' AND a.check_run_slot = ?
-          AND NOT (a.check_run_slot = 'inspector' AND ${inspectorReviewReturned})`,
+          AND NOT (a.check_run_slot = 'inspector' AND (${inspectorReviewReturned} OR EXISTS (
+            SELECT 1 FROM workflow_inspector_recovery p JOIN workflow_inspector_operations o USING(attempt_id)
+              WHERE p.attempt_id=a.id AND o.state='running')))`,
     ).run(attemptId, slot).changes === 1;
   }
 
@@ -11444,6 +11488,36 @@ export class WorkflowStore {
     return attempts.map((attempt) => {
       const commandArtifacts = byAttempt.get(attempt.id);
       return commandArtifacts ? { ...attempt, commandArtifacts } : attempt;
+    });
+  }
+
+  hasInspectorReservation(id: string) {
+    return !!this.db.prepare("SELECT 1 FROM workflow_node_attempts WHERE id=? AND check_run_slot='inspector'").get(id);
+  }
+
+  dueInspectorAttempts(now: number) {
+    return this.db.prepare(`SELECT a.id FROM workflow_inspector_recovery p
+      JOIN workflow_node_attempts a ON a.id=p.attempt_id
+      JOIN workflow_submissions s ON s.id=a.submission_id AND s.status='running'
+      JOIN workflow_runs r ON r.id=s.run_id AND r.status='running'
+      WHERE a.state='running' OR (a.state='retry_wait' AND a.retry_at<=?)`)
+      .all(now).map(row => String(row.id));
+  }
+
+  // Keep the LEFT JOIN. Planning can be interrupted before a recovery row
+  // exists. Only an interruption can resume immediately without a recorded
+  // delay. A crash after the ledger commit must still honor its wake.
+  waitForInspector(id: string, now: number, source: "persisted" | "interruption") {
+    return this.transact(db => {
+      const row = db.prepare(`SELECT p.wake FROM workflow_node_attempts a
+        JOIN workflow_submissions s ON s.id=a.submission_id JOIN workflow_runs r ON r.id=s.run_id
+        LEFT JOIN workflow_inspector_recovery p ON p.attempt_id=a.id
+        WHERE a.id=? AND a.state='running' AND s.status='running' AND r.status='running'`).get(id);
+      if (!row) return "inactive";
+      const retryAt = row.wake === null && source === "interruption" ? now : row.wake;
+      if (typeof retryAt !== "number" || !Number.isSafeInteger(retryAt)) return "missing_wake";
+      this.finishAttempt(id, { state: "retry_wait", retryAt }, now);
+      return "waiting";
     });
   }
 
@@ -11653,6 +11727,13 @@ export class WorkflowStore {
       }
       const errored = [...latestByNode.values()].filter((attempt) => attempt.state === "error");
       for (const attempt of errored) {
+        const inspector = this.db.prepare(`SELECT o.state FROM workflow_inspector_recovery r
+          JOIN workflow_inspector_operations o USING(attempt_id) WHERE r.attempt_id=?`).get(attempt.id);
+        if (inspector) {
+          if (inspector.state === "incomplete") throw new Error("Local Inspector requires a fresh submission");
+          this.finishAttempt(attempt.id, { state: "queued" }, now);
+          continue;
+        }
         this.insertAttempt({
           id: attempt.nodeId === latest.nodeId ? attemptId : randomUUID(),
           submissionId,
@@ -11804,11 +11885,16 @@ export class WorkflowStore {
     return (this.db.prepare(
       `SELECT d.payload, d.delivered_at, json_extract(e.payload_json, '$.receiptId') AS receipt_id,
               json_extract(e.payload_json, '$.clientMessageId') AS client_message_id,
-              json_extract(e.payload_json, '$.transcriptPath') AS transcript_path,
+              COALESCE(json_extract(e.payload_json, '$.transcriptPath'),
+                       json_extract(tc.payload_json, '$.transcriptPath'),
+                       json_extract(tp.payload_json, '$.transcriptPath')) AS transcript_path,
               CASE WHEN json_extract(e.payload_json, '$.submitVerified') = 1
                     AND json_type(e.payload_json, '$.receiptId') IS NULL
                     AND json_type(e.payload_json, '$.clientMessageId') IS NULL
                     AND json_type(e.payload_json, '$.transcriptPath') IS NULL
+                    AND json_type(tc.payload_json, '$.transcriptTurn.id') IS NULL
+                    AND json_type(e.payload_json, '$.pendingTurn.offset') IS NULL
+                    AND json_type(tp.payload_json, '$.pendingTurn.offset') IS NULL
                    THEN COALESCE((
                      SELECT sending.ts FROM workflow_events sending
                       WHERE sending.run_id = e.run_id AND sending.id < e.id
@@ -11816,9 +11902,20 @@ export class WorkflowStore {
                         AND json_extract(sending.payload_json, '$.deliveryId') = d.id
                       ORDER BY sending.id DESC LIMIT 1
                    ), d.delivered_at) END AS legacy_start,
-              json_extract(e.payload_json, '$.transcriptTurn.id') AS turn_id,
-              json_extract(e.payload_json, '$.transcriptTurn.fileId') AS turn_file_id,
-              json_extract(e.payload_json, '$.transcriptTurn.ts') AS turn_ts,
+              COALESCE(json_extract(e.payload_json, '$.transcriptTurn.id'),
+                       json_extract(tc.payload_json, '$.transcriptTurn.id')) AS turn_id,
+              COALESCE(json_extract(e.payload_json, '$.transcriptTurn.fileId'),
+                       json_extract(tc.payload_json, '$.transcriptTurn.fileId')) AS turn_file_id,
+              COALESCE(json_extract(e.payload_json, '$.transcriptTurn.ts'),
+                       json_extract(tc.payload_json, '$.transcriptTurn.ts')) AS turn_ts,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.fileId'),
+                       json_extract(e.payload_json, '$.pendingTurn.fileId')) AS pending_turn_file_id,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.offset'),
+                       json_extract(e.payload_json, '$.pendingTurn.offset')) AS pending_turn_offset,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.matchIndex'),
+                       json_extract(e.payload_json, '$.pendingTurn.matchIndex')) AS pending_turn_match_index,
+              COALESCE(json_extract(tp.payload_json, '$.pendingTurn.minTs'),
+                       json_extract(e.payload_json, '$.pendingTurn.minTs')) AS pending_turn_min_ts,
               COALESCE(json_extract(e.payload_json, '$.transcriptStart'),
                        json_extract(e.payload_json, '$.transcriptAnchor')) AS transcript_anchor,
               json_type(e.payload_json, '$.transcriptStart') = 'integer' AS before_send
@@ -11827,13 +11924,24 @@ export class WorkflowStore {
            ON e.run_id = d.run_id
           AND e.event_kind = 'delivery_delivered'
           AND json_extract(e.payload_json, '$.deliveryId') = d.id
+         LEFT JOIN workflow_events tc
+           ON tc.run_id = d.run_id
+          AND tc.event_kind = 'delivery_transcript_turn_confirmed'
+          AND json_extract(tc.payload_json, '$.deliveryId') = d.id
+         LEFT JOIN workflow_events tp
+           ON tp.run_id = d.run_id
+          AND tp.event_kind = 'delivery_transcript_turn_pending'
+          AND json_extract(tp.payload_json, '$.deliveryId') = d.id
         WHERE d.note_key = ? AND d.session_id IN (${sessions.map(() => "?").join(",")})
           AND d.delivered_at IS NOT NULL AND d.payload_pruned_at IS NULL
           AND d.payload <> ''
           AND (json_type(e.payload_json, '$.transcriptStart') = 'integer'
             OR json_type(e.payload_json, '$.transcriptAnchor') = 'integer'
             OR json_type(e.payload_json, '$.clientMessageId') = 'text'
-            OR json_type(e.payload_json, '$.transcriptTurn.id') = 'text')
+            OR json_type(e.payload_json, '$.transcriptTurn.id') = 'text'
+            OR json_type(tc.payload_json, '$.transcriptTurn.id') = 'text'
+            OR json_type(e.payload_json, '$.pendingTurn.offset') = 'integer'
+            OR json_type(tp.payload_json, '$.pendingTurn.offset') = 'integer')
         ORDER BY d.delivered_at DESC, d.id DESC
         LIMIT ?`,
     ).all(noteKey, ...sessions, limit) as Array<{
@@ -11845,6 +11953,10 @@ export class WorkflowStore {
       turn_id: string | null;
       turn_file_id: string | null;
       turn_ts: number | null;
+      pending_turn_file_id: string | null;
+      pending_turn_offset: number | null;
+      pending_turn_match_index: number | null;
+      pending_turn_min_ts: number | null;
       payload: string;
       transcript_anchor: number | null;
       before_send: number | null;
@@ -11855,6 +11967,16 @@ export class WorkflowStore {
       ...(row.transcript_path !== null ? { transcriptPath: row.transcript_path } : {}),
       ...(row.turn_id && row.turn_ts !== null ? { turn: { id: row.turn_id, ts: row.turn_ts,
         ...(row.turn_file_id ? { fileId: row.turn_file_id } : {}) } } : {}),
+      ...(row.pending_turn_offset !== null
+        && row.pending_turn_match_index !== null
+        && row.pending_turn_min_ts !== null ? {
+          pendingDispatchedTurn: {
+            fileId: row.pending_turn_file_id,
+            offset: row.pending_turn_offset,
+            matchIndex: row.pending_turn_match_index,
+            minTs: row.pending_turn_min_ts,
+          },
+        } : {}),
       ...(row.receipt_id ? { receiptId: row.receipt_id } : {}),
       ...(row.client_message_id ? { clientMessageId: row.client_message_id } : {}),
       ...(row.before_send ? { beforeSend: true as const } : {}),
@@ -12101,8 +12223,13 @@ export class WorkflowStore {
     submitVerified: boolean,
     now = Date.now(),
     transcriptStart: number | null = null,
-    attribution?: { clientMessageId?: string; transcriptPath?: string; unusableReceiptId?: string;
-      terminalTurn?: { path: string; fileId: string; id: string; ts: number } | null },
+    attribution?: {
+      clientMessageId?: string;
+      transcriptPath?: string;
+      unusableReceiptId?: string;
+      terminalTurn?: { path: string; fileId: string; id: string; ts: number } | null;
+      pendingTurn?: { path: string | null; fileId: string | null; offset: number; matchIndex: number; minTs: number } | null;
+    },
   ): { delivery: WorkflowDelivery; rearmed: WorkflowCompletionKind | null } | null {
     return this.mutate(() => {
       if (attribution?.unusableReceiptId) this.discardDeliveryReceipt(id, attribution.unusableReceiptId, now);
@@ -12154,6 +12281,15 @@ export class WorkflowStore {
         ...(attribution?.clientMessageId ? { clientMessageId: attribution.clientMessageId, transcriptPath: attribution.transcriptPath } : {}),
         ...(attribution?.terminalTurn ? { transcriptPath: attribution.terminalTurn.path,
           transcriptTurn: { id: attribution.terminalTurn.id, ts: attribution.terminalTurn.ts, fileId: attribution.terminalTurn.fileId } } : {}),
+        ...(!attribution?.clientMessageId && !attribution?.terminalTurn && attribution?.pendingTurn ? {
+          ...(attribution.pendingTurn.path ? { transcriptPath: attribution.pendingTurn.path } : {}),
+          pendingTurn: {
+            fileId: attribution.pendingTurn.fileId,
+            offset: attribution.pendingTurn.offset,
+            matchIndex: attribution.pendingTurn.matchIndex,
+            minTs: attribution.pendingTurn.minTs,
+          },
+        } : {}),
         submitVerified,
       }, now);
       const rearmed = this.rearmCompletionForDelivery(delivery, now);
@@ -12165,6 +12301,83 @@ export class WorkflowStore {
       }
       return { delivery: this.mustDelivery(id), rearmed };
     }, (result) => result ? { kind: "delivery", id, now } : null);
+  }
+
+  /**
+   * Durably record the native transcript turn written by a queued or delayed-flush SDK delivery,
+   * observed directly at the driver's single-turn execution boundary before any later queued turn
+   * can start. Write-once per delivery; also binds any open ledger row so live transcript
+   * attribution and cross-ledger claim tracking agree on the exact turn identity.
+   */
+  recordDeliveryTranscriptTurn(
+    deliveryId: string,
+    turn: { path: string; fileId: string; id: string; ts: number },
+    now = Date.now(),
+  ): boolean {
+    return this.mutate(() => {
+      const delivery = this.getDelivery(deliveryId);
+      if (!delivery || delivery.state !== "delivered" || delivery.deliveredAt === null) return false;
+      const existing = this.db.prepare(
+        `SELECT 1 FROM workflow_events
+          WHERE run_id = ?
+            AND json_extract(payload_json, '$.deliveryId') = ?
+            AND (event_kind = 'delivery_transcript_turn_confirmed'
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.transcriptTurn.id') = 'text'))
+          LIMIT 1`,
+      ).get(delivery.runId, delivery.id);
+      if (existing) return false;
+      this.appendEvent(delivery.runId, "delivery_transcript_turn_confirmed", {
+        deliveryId: delivery.id,
+        transcriptPath: turn.path,
+        transcriptTurn: { id: turn.id, ts: turn.ts, fileId: turn.fileId },
+      }, now);
+      this.db.prepare(
+        `UPDATE workflow_delivery_turns
+            SET message_id = ?, message_ts = ?, contested = 0, transcript_path = COALESCE(transcript_path, ?)
+          WHERE delivery_id = ? AND discarded_at IS NULL AND message_id IS NULL`,
+      ).run(turn.id, turn.ts, turn.path, delivery.id);
+      return true;
+    }, (recorded) => recorded ? { kind: "delivery", id: deliveryId, now } : null);
+  }
+
+  /**
+   * Durably record the exact dispatch boundary of a single-prompt SDK workflow turn whose
+   * USER_INPUT record has not yet flushed (or whose transcript file has not yet appeared).
+   * Write-once for file-bound descriptors (upgrading a file-less descriptor if needed) and
+   * ignored once the native turn id is confirmed.
+   */
+  recordDeliveryPendingTurn(
+    deliveryId: string,
+    pending: { path: string | null; fileId: string | null; offset: number; matchIndex: number; minTs: number },
+    now = Date.now(),
+  ): boolean {
+    return this.mutate(() => {
+      const delivery = this.getDelivery(deliveryId);
+      if (!delivery || delivery.state !== "delivered" || delivery.deliveredAt === null) return false;
+      const existing = this.db.prepare(
+        `SELECT 1 FROM workflow_events
+          WHERE run_id = ?
+            AND json_extract(payload_json, '$.deliveryId') = ?
+            AND (event_kind = 'delivery_transcript_turn_confirmed'
+              OR event_kind = 'delivery_transcript_turn_pending'
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.transcriptTurn.id') = 'text')
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.pendingTurn.fileId') = 'text')
+              OR (event_kind = 'delivery_delivered' AND json_type(payload_json, '$.pendingTurn.offset') = 'integer' AND ? IS NULL))
+          LIMIT 1`,
+      ).get(delivery.runId, delivery.id, pending.fileId);
+      if (existing) return false;
+      this.appendEvent(delivery.runId, "delivery_transcript_turn_pending", {
+        deliveryId: delivery.id,
+        ...(pending.path ? { transcriptPath: pending.path } : {}),
+        pendingTurn: {
+          fileId: pending.fileId,
+          offset: pending.offset,
+          matchIndex: pending.matchIndex,
+          minTs: pending.minTs,
+        },
+      }, now);
+      return true;
+    }, (recorded) => recorded ? { kind: "delivery", id: deliveryId, now } : null);
   }
 
   /**
@@ -14256,6 +14469,9 @@ export class WorkflowStore {
       };
     }
     return {
+      inspectorProgress: submissions.some(({ evidence }) => evidence && typeof evidence === "object"
+        && !Array.isArray(evidence) && evidence.localInspectorPolicy === "automatic-v1")
+        ? inspectorProgress(this.db, id) : undefined,
       ...(repositoryReview ? { repositoryReview } : {}),
       summary,
       binding,

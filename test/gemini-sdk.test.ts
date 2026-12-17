@@ -6,6 +6,8 @@ import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
 import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
+import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { parseRequestLine, withRequestLine } from "../src/shared/voice-direct-answers.ts";
 
 // agy keeps everything under `$HOME/.gemini` (`agyGeminiDir`): its conversation store, its
 // transcripts, its skills and its MCP config. Point HOME at a fixture before anything resolves
@@ -28,7 +30,7 @@ const {
 const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { EventStream } = await import("../src/server/sdk/event-stream.ts");
 const { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } = await import("../src/shared/gemini-pricing.ts");
-const { agyContextWindowSize } = await import("../src/server/harness/gemini/meta.ts");
+const { agyContextWindowSize, agyStep, computeAgyRuntimeMeta } = await import("../src/server/harness/gemini/meta.ts");
 const { agyTranscriptPath, parseAgyRecord } = await import("../src/server/harness/gemini/transcript.ts");
 const { AGY_GEMINI_DIR } = await import("../src/server/harness/gemini/agy-home.ts");
 const { HARNESS_CAPABILITIES } = await import("../src/shared/harness-capabilities.ts");
@@ -526,6 +528,71 @@ test("an agy that does not advertise the system-prompt append gets the caller's 
   assert.equal((resumed.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text, "Always run the linter.");
 });
 
+test("an MCP-enabled agy without system-prompt append gets operatorInputGuidance once ahead of the intact request line on turn one", async () => {
+  const noAppend = withoutStandingAppend(INIT);
+  const reqId = "11111111-1111-4111-8111-111111111111";
+  const promptWithRequestLine = withRequestLine("fix the flaky test", reqId, { explicit: true, covers: true });
+  const guidance = operatorInputGuidance();
+
+  // With standing instructions present (standingMechanism === "prompt-prefix").
+  let withStanding!: FakeAcp;
+  withStanding = new FakeAcp(replies({ initialize: noAppend, "session/prompt": acceptAndHold(() => withStanding) }));
+  const firstRun = await launch(withStanding, {
+    mcp: MISSION as never,
+    prompt: promptWithRequestLine,
+    standingInstructions: "Always run the linter.",
+    standingInstructionsPrompt: `Always run the linter.\n\n${promptWithRequestLine}`,
+  });
+  assert.equal((withStanding.calls("session/new")[0]!.params as Record<string, unknown>)._meta, undefined);
+  const firstPrompt = (withStanding.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  const parsedFirst = parseRequestLine(firstPrompt);
+  assert.ok(parsedFirst, "request line remains intact at the end of turn one");
+  assert.equal(parsedFirst.requestId, reqId);
+  assert.equal(parsedFirst.words, `Always run the linter.\n\nfix the flaky test\n\n${guidance}`);
+  await firstRun.handle.stop();
+
+  // Without standing instructions (baseTurnOne comes directly from opts.prompt).
+  let withoutStanding!: FakeAcp;
+  withoutStanding = new FakeAcp(replies({ initialize: noAppend, "session/prompt": acceptAndHold(() => withoutStanding) }));
+  const secondRun = await launch(withoutStanding, {
+    mcp: MISSION as never,
+    prompt: promptWithRequestLine,
+    standingInstructions: "",
+    standingInstructionsPrompt: "",
+  });
+  assert.equal((withoutStanding.calls("session/new")[0]!.params as Record<string, unknown>)._meta, undefined);
+  const secondPrompt = (withoutStanding.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  const parsedSecond = parseRequestLine(secondPrompt);
+  assert.ok(parsedSecond, "request line remains intact without standing instructions");
+  assert.equal(parsedSecond.requestId, reqId);
+  assert.equal(parsedSecond.words, `fix the flaky test\n\n${guidance}`);
+  await secondRun.handle.stop();
+});
+
+test("an MCP-enabled agy with system-prompt append receives both operatorInputGuidance and standing instructions in order while keeping turn one intact", async () => {
+  const standing = "Always run the linter.";
+  const prompt = "fix the flaky test";
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({ "session/prompt": acceptAndHold(() => server) }));
+  const { handle } = await launch(server, {
+    mcp: MISSION as never,
+    prompt,
+    standingInstructions: standing,
+    standingInstructionsPrompt: `${standing}\n\n${prompt}`,
+  });
+  const sessionNew = server.calls("session/new")[0]!.params as {
+    _meta?: { antigravity?: { systemPrompt?: { append?: string } } };
+  };
+  assert.equal(
+    sessionNew._meta?.antigravity?.systemPrompt?.append,
+    `${operatorInputGuidance()}\n\n${standing}`,
+  );
+  const firstPrompt = (server.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> }).prompt[0]!.text;
+  assert.equal(firstPrompt, prompt);
+  assert.equal(handle.standingInstructionsMechanism, "agy-system-prompt-append");
+  await handle.stop();
+});
+
 test("a cleared conversation retries the standing instructions with its first accepted turn", async () => {
   const standing = "Always run the linter.";
   let attempts = 0;
@@ -557,7 +624,12 @@ test("a cleared conversation retries the standing instructions with its first ac
 test("Mission's MCP server and secondary worktrees ride every session's parameters, not agy's argv", async () => {
   const server = new FakeAcp(replies());
   const { handle, connected } = await launch(server, { mcp: MISSION as never, extraDirs: ["/work/second"] });
-  const expected = { cwd: "/work/repo", mcpServers: [MISSION_ACP], additionalDirectories: ["/work/second"] };
+  const expected = {
+    cwd: "/work/repo",
+    mcpServers: [MISSION_ACP],
+    additionalDirectories: ["/work/second"],
+    _meta: { antigravity: { systemPrompt: { append: operatorInputGuidance() } } },
+  };
   assert.deepEqual(server.calls("session/new")[0]!.params, expected);
   assert.deepEqual(connected.args, [], "no flag, and nothing written to agy's settings");
   await handle.clearContext!();
@@ -895,7 +967,7 @@ test("compaction seeds the summary with standing instructions when the replaceme
   await handle.compact!("");
   assert.equal((second.calls("session/new")[0]!.params as Record<string, unknown>)._meta, undefined);
   const seed = second.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
-  assert.equal(seed.prompt[0]?.text, standing);
+  assert.equal(seed.prompt[0]?.text, `${operatorInputGuidance()}\n\n${standing}`);
   assert.match(seed.prompt[1]!.text, /SUMMARY/);
   await handle.stop();
 });
@@ -2111,6 +2183,7 @@ test("fork opens a copy with this launch's servers, returns its id, and closes i
     cwd: "/work/repo",
     mcpServers: [MISSION_ACP],
     additionalDirectories: ["/work/second"],
+    _meta: { antigravity: { systemPrompt: { append: operatorInputGuidance() } } },
   });
   await until(() => server.calls("session/close").length === 1, "the fork's close");
   assert.deepEqual(server.calls("session/close")[0]!.params, { sessionId: FORKED });
@@ -2308,7 +2381,9 @@ test("a quota refusal ends the turn with no usage row and names the quota on the
   await until(() => kinds(events, "turn_done").length === 1, "turn_done");
   const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
   assert.equal(done.usage, null, "a refused turn spent nothing");
-  assert.equal(done.failure, undefined, "not a capacity failure: retrying cannot help");
+  // Not a capacity failure, since retrying cannot help, but not a clean turn either.
+  assert.equal(done.failure?.kind, "failed", "not a capacity failure: retrying cannot help");
+  assert.match(done.failure?.message ?? "", /^agy: .*Individual quota reached/);
   await until(() => settledWith(events, /^agy: .*Individual quota reached/), "the quota sentence");
   assert.equal(classifyGeminiFailure(new Error(QUOTA_TEXT)).kind, "quota");
 });
@@ -2670,6 +2745,43 @@ test("a capacity failure is accepted and ends as a capacity turn_done for the re
   const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
   assert.equal(done.failure?.kind, "capacity");
   assert.match(done.failure!.message, /Rate limit exceeded/);
+});
+
+test("a request refused as too long ends every such turn with a plain context_overflow, never a rejected send", async () => {
+  // Google's own words, as agy passes them on in the JSON-RPC error's details.
+  const refusal = "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)";
+  const server = new FakeAcp(replies({ "session/prompt": new Fail(400, "Bad Request", { details: refusal }) }));
+  const { handle, events } = await launch(server);
+  for (const [index, text] of ["go", "what do you mean?"].entries()) {
+    // Accepted, not rejected: the outbox counts it delivered and never sends it again.
+    assert.equal(await handle.sendIfIdle({ text }), "started");
+    await until(() => kinds(events, "turn_done").length === index + 1, `turn_done ${index + 1}`);
+    const done = kinds(events, "turn_done")[index] as Extract<SdkEvent, { kind: "turn_done" }>;
+    assert.equal(done.failure?.kind, "context_overflow", JSON.stringify(done.failure));
+    assert.match(done.failure!.message, /^This turn stopped: the request was about 1,196,265 tokens against .*limit of 1,048,575\. Compact the conversation or start a new one\./);
+  }
+  assert.equal(server.calls("session/prompt").length, 2, "each refused turn was sent once");
+});
+
+test("a turn that fails for another reason after one refused as too long ends as failed, not clean", async () => {
+  const refusal = "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)";
+  let prompts = 0;
+  let server!: FakeAcp;
+  // The second prompt is accepted (agy streams a reply), then fails for an ordinary reason.
+  server = new FakeAcp(replies({
+    "session/prompt": (p: Record<string, unknown>) => (prompts += 1) === 1 ? new Fail(400, "Bad Request", { details: refusal }) : acceptAndHold(() => server)(p),
+  }));
+  const { handle, events } = await launch(server);
+  assert.equal(await handle.sendIfIdle({ text: "go" }), "started");
+  await until(() => kinds(events, "turn_done").length === 1, "turn_done 1");
+  assert.equal((kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>).failure?.kind, "context_overflow");
+  assert.equal(await handle.sendIfIdle({ text: "again" }), "started");
+  server.answer(server.prompts.shift()!, new Fail(500, "Internal error", { details: "backend unavailable" }));
+  await until(() => kinds(events, "turn_done").length === 2, "turn_done 2");
+  const done = kinds(events, "turn_done")[1] as Extract<SdkEvent, { kind: "turn_done" }>;
+  // Neither capacity nor too long, and not a clean end: the overflow's notice and pause stand.
+  assert.equal(done.failure?.kind, "failed", JSON.stringify(done.failure));
+  assert.match(done.failure!.message, /^agy: /);
 });
 
 test("images travel as base64 blocks ahead of the text, when agy accepts them", async () => {
@@ -4278,5 +4390,574 @@ test("failed live effort restoration preserves queued work until model reselecti
     assert.deepEqual(prompts, [{ model: neon, effort: "low" }, { model: neon, effort: "low" }]);
   } finally {
     await handle.stop();
+  }
+});
+
+test("agy's newest response reports its own output apart from what occupied the window, for a resume to count both", () => {
+  const step = agyStep({ type: "PLANNER_RESPONSE", step_index: 1, status: "DONE", model: "gemini-3.1-pro", input_tokens: 900_000, cache_read_tokens: 50_000, output_tokens: 30_000 });
+  assert.ok(step);
+  const meta = computeAgyRuntimeMeta([step]);
+  assert.equal(meta?.contextTokens, 950_000, "input and cache, as the window share reads it");
+  assert.equal(meta?.responseTokens, 30_000, "the response the next request carries");
+});
+
+test("queued Gemini turns invoke turnLifecycle beforeStart and onSettled with real transcript baseline, fileId reuse, and pre-accept rejection", async () => {
+  const { appendFileSync, rmSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+  const { transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+  const transcriptFile = agyTranscriptPath(SESSION);
+  mkdirSync(dirname(transcriptFile), { recursive: true });
+  writeFileSync(
+    transcriptFile,
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: "2026-12-16T00:00:00Z",
+      content: "<USER_REQUEST>\nOpening ask before queued workflow turns\n</USER_REQUEST>",
+    }) + "\n",
+  );
+  const baseline = transcriptSnapshot(transcriptFile)!;
+  assert.ok(baseline && baseline.size > 0 && baseline.fileId, "seeded transcript must have nonzero offset and fileId");
+
+  const trace: string[] = [];
+  const seenFileIds: Array<string | null | undefined> = [];
+  let promptSeq = 0;
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({
+    "session/prompt": (params: Record<string, unknown>) => {
+      promptSeq += 1;
+      trace.push(`prompt:${promptSeq}`);
+      // Reject the 3rd prompt (queued wfRejected) before acceptance.
+      if (promptSeq === 3) return new Fail(-32603, "refused before acceptance");
+      return acceptAndHold(() => server)(params);
+    },
+  }));
+  const { handle, events } = await launch(server);
+  try {
+    assert.equal(await handle.send({ text: "active" }), "started");
+    assert.equal(await handle.send({
+      text: "same text",
+      turnLifecycle: {
+        beforeStart: (dispatch) => {
+          seenFileIds.push(dispatch?.priorStartFileId);
+          trace.push(`wf1:beforeStart:${dispatch?.priorSameFingerprint}:${dispatch?.priorStartOffset}`);
+        },
+        onSettled: (phase, delivered) => { trace.push(`wf1:onSettled:${phase}:${delivered}`); },
+      },
+    }), "queued");
+    // Queued workflow turn that FakeAcp rejects before acceptance.
+    assert.equal(await handle.send({
+      text: "same text",
+      turnLifecycle: {
+        beforeStart: (dispatch) => {
+          seenFileIds.push(dispatch?.priorStartFileId);
+          trace.push(`wfRejected:beforeStart:${dispatch?.priorSameFingerprint}:${dispatch?.priorStartOffset}`);
+        },
+        onSettled: (phase, delivered) => { trace.push(`wfRejected:onSettled:${phase}:${delivered}`); },
+      },
+    }), "queued");
+    // Competing operator send with identical text queued right behind wfRejected.
+    assert.equal(await handle.send({ text: "same text" }), "queued");
+    // Second accepted workflow turn with the same text queued behind the operator turn.
+    assert.equal(await handle.send({
+      text: "same text",
+      turnLifecycle: {
+        beforeStart: (dispatch) => {
+          seenFileIds.push(dispatch?.priorStartFileId);
+          trace.push(`wf2:beforeStart:${dispatch?.priorSameFingerprint}:${dispatch?.priorStartOffset}`);
+        },
+        onSettled: (phase, delivered) => { trace.push(`wf2:onSettled:${phase}:${delivered}`); },
+      },
+    }), "queued");
+    assert.deepEqual(trace, ["prompt:1"], "queued workflow lifecycle must not fire while the earlier turn is active");
+
+    // Finish active -> wf1 starts (priorSameFingerprint: 0, nonzero baseline offset & fileId).
+    server.finishPrompt();
+    await until(() => server.calls("session/prompt").length === 2, "queued wf1 dispatched");
+    await until(() => trace.includes("wf1:onSettled:accepted:true"), "wf1 accepted");
+    assert.equal(server.calls("session/prompt").length, 2, "next queued turn must wait until wf1 finishes");
+
+    // Grow the transcript file BEFORE wfRejected and wf2 start so reuse of original baseline is proven.
+    appendFileSync(
+      transcriptFile,
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        created_at: "2026-12-16T00:00:01Z",
+        content: "Transcript grew after wf1 baseline was sampled",
+      }) + "\n",
+    );
+    const grown = transcriptSnapshot(transcriptFile)!;
+    assert.ok(grown.size > baseline.size, "transcript must grow past initial baseline");
+
+    // Finish wf1 -> wfRejected dispatches, fails before acceptance (no accepted callback, finished:false),
+    // decrements priorSameFingerprint, and drain() dispatches operator prompt:4 next.
+    server.finishPrompt();
+    await until(() => server.calls("session/prompt").length === 4, "operator prompt dispatched after wfRejected");
+
+    // Finish operator -> wf2 starts with priorSameFingerprint: 2 (wf1 + operator, NOT wfRejected)
+    // and STILL reports the original nonzero baseline offset and fileId despite file growth.
+    server.finishPrompt();
+    await until(() => server.calls("session/prompt").length === 5, "wf2 dispatched after operator");
+    await until(() => trace.includes("wf2:onSettled:accepted:true"), "wf2 accepted");
+    server.finishPrompt();
+    await until(() => kinds(events, "turn_done").length === 5, "all five turns done");
+
+    assert.deepEqual(seenFileIds, [baseline.fileId, baseline.fileId, baseline.fileId]);
+    assert.deepEqual(trace, [
+      "prompt:1",
+      `wf1:beforeStart:0:${baseline.size}`,
+      "prompt:2",
+      "wf1:onSettled:accepted:true",
+      "wf1:onSettled:finished:true",
+      `wfRejected:beforeStart:1:${baseline.size}`,
+      "prompt:3",
+      "wfRejected:onSettled:finished:false",
+      "prompt:4",
+      `wf2:beforeStart:2:${baseline.size}`,
+      "prompt:5",
+      "wf2:onSettled:accepted:true",
+      "wf2:onSettled:finished:true",
+    ]);
+  } finally {
+    await handle.stop();
+    rmSync(transcriptFile, { force: true });
+  }
+});
+
+test("queued Gemini workflow packet through real driver and WorkflowManager persists durable anchor and excludes only the workflow turn in frozen capture", async () => {
+  const { appendFileSync } = await import("node:fs");
+  const { openDb } = await import("../src/server/db.ts");
+  const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
+  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+  const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+  const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const { runtimePromptInjector } = await import("../src/server/sdk/deliver.ts");
+  const {
+    clearResolvedPendingTurnCache,
+    readWorkflowContextRaw,
+    readWorkflowIntentSnapshot,
+  } = await import("../src/server/workflows/context.ts");
+  const { forgetInjections } = await import("../src/server/injections.ts");
+  const { forgetDeliveryBindingState } = await import("../src/server/delivery-binding.ts");
+  const { transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+  const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
+  const { FIXTURE_RUN_INTENT } = await import("./helpers/workflow-run-intent.ts");
+  const { seedGitRepo } = await import("./helpers/git-fixture.ts");
+
+  const repo = tempDir("gemini-driver-wf-e2e-repo-");
+  seedGitRepo(repo, { branch: "main" });
+  const transcriptFile = agyTranscriptPath(SESSION);
+  mkdirSync(dirname(transcriptFile), { recursive: true });
+  const nowSec = Math.floor(Date.now() / 1000) * 1000;
+  const iso = (offsetSec: number) => new Date(nowSec + offsetSec * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const packet = "Workflow review failed. Fix the bug.";
+
+  writeFileSync(
+    transcriptFile,
+    JSON.stringify({
+      step_index: 0,
+      type: "USER_INPUT",
+      status: "DONE",
+      created_at: iso(-10),
+      content: "<USER_REQUEST>\nOpening ask before real Gemini driver integration\n</USER_REQUEST>",
+    }) + "\n",
+  );
+  const baseline = transcriptSnapshot(transcriptFile)!;
+  assert.ok(baseline && baseline.size > 0 && baseline.fileId, "seeded transcript must have nonzero offset and fileId");
+
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({
+    "session/prompt": (params: Record<string, unknown>) => acceptAndHold(() => server)(params),
+  }));
+  const { handle, events } = await launch(server);
+  const db = openDb();
+  const store = new WorkflowStore(db);
+  const registry = new Registry();
+  const sessionId = "sdk:gemini-driver-wf-e2e";
+  const bindingId = "binding-gemini-driver-wf-e2e";
+  const runId = "run-gemini-driver-wf-e2e";
+  registry.registerSdkSession({
+    id: sessionId,
+    agent: "gemini",
+    name: "gemini-driver-wf-e2e",
+    cwd: repo,
+    gitRoot: repo,
+    repoRoot: repo,
+  });
+  registry.applyDriverEvent(sessionId, {
+    kind: "bound",
+    agentSessionId: SESSION,
+    transcriptPath: transcriptFile,
+    modelId: null,
+    pid: null,
+  });
+  const liveSession = registry.getSession(sessionId)!;
+  const sessionNoteKey = noteKeyFor(liveSession);
+
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repo] });
+  const seededBinding = store.insertBinding({
+    id: bindingId,
+    workflowVersionId: "wf-gemini-driver-e2e@1",
+    noteKey: sessionNoteKey,
+    sessionId,
+    sessionAgent: "gemini",
+    sessionName: "gemini-driver-wf-e2e",
+    sessionCwd: repo,
+    sessionRepoRoot: repo,
+    triggerMode: "manual",
+    deliveryMode: "live",
+    maxRepairRounds: 2,
+    now: 1,
+  });
+  store.createInitialSubmission(
+    {
+      id: runId,
+      binding: seededBinding,
+      intent: FIXTURE_RUN_INTENT,
+      triggerSource: "manual",
+      triggerKey: `manual:${bindingId}`,
+      now: 2,
+    },
+    {
+      id: "submission-gemini-driver-wf-e2e",
+      triggerSource: "manual",
+      triggerKey: `manual:${bindingId}`,
+      context: {},
+      evidence: {},
+      now: 2,
+    },
+  );
+  const delivery = store.prepareDelivery({
+    id: "del-gemini-driver-wf-e2e",
+    runId,
+    submissionId: "submission-gemini-driver-wf-e2e",
+    kind: "persona_feedback",
+    sessionId,
+    noteKey: sessionNoteKey,
+    payload: packet,
+    payloadSha256: "f".repeat(64),
+  }).delivery;
+  store.setDeliveryState(delivery.id, "refused", "ready_for_sdk_retry", 4);
+
+  const supervisor = {
+    async send(
+      id: string,
+      turn: import("../src/server/harness/types.ts").SdkTurn,
+      beforeSend?: () => string | null,
+    ) {
+      assert.equal(id, sessionId);
+      assert.equal(beforeSend?.(), null);
+      return await handle.send(turn);
+    },
+  } as unknown as import("../src/server/sdk/supervisor.ts").SdkSupervisor;
+  const manager = new WorkflowManager(registry, store, {
+    inject: runtimePromptInjector(supervisor),
+  });
+  clearResolvedPendingTurnCache();
+  try {
+    // 1) Start an active turn so subsequent sends queue in the real Gemini driver.
+    assert.equal(await handle.send({ text: "active turn" }), "started");
+
+    // 2) Operator queues an identical prompt ahead of the workflow packet.
+    assert.equal(await handle.send({ text: packet }), "queued");
+
+    // 3) WorkflowManager sends the queued workflow packet through the real Gemini driver.
+    const res = await manager.retryDelivery(delivery.id, {
+      requestId: "req-gemini-driver-wf-e2e",
+      expectedSessionId: sessionId,
+      expectedNoteKey: sessionNoteKey,
+    }, 10);
+    assert.equal(res.ok && res.value.state, "delivered");
+
+    // 4) Finish active turn -> real driver dispatches the earlier identical operator prompt (prompt:2).
+    server.finishPrompt();
+    await until(() => server.calls("session/prompt").length === 2, "operator prompt dispatched");
+
+    // 5) Finish operator prompt (still buffered on disk!) -> real driver dispatches queued workflow
+    //    packet (prompt:3) and fires WorkflowManager's real turnLifecycle.beforeStart with
+    //    priorSameFingerprint=1 and baseline offset/fileId.
+    server.finishPrompt();
+    await until(() => server.calls("session/prompt").length === 3, "queued workflow packet dispatched");
+
+    // 6) Flush BOTH distinct USER_INPUT records to the real transcript file before workflow finishes.
+    const flushIso = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    appendFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ step_index: 1, type: "USER_INPUT", status: "DONE", created_at: flushIso, content: `<USER_REQUEST>\n${packet}\n</USER_REQUEST>` }),
+        JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", created_at: flushIso, content: "Handled earlier identical operator turn" }),
+        JSON.stringify({ step_index: 3, type: "USER_INPUT", status: "DONE", created_at: flushIso, content: `<USER_REQUEST>\n${packet}\n</USER_REQUEST>` }),
+        JSON.stringify({ step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", created_at: flushIso, content: "Handled queued workflow packet" }),
+      ].join("\n") + "\n",
+    );
+
+    // 7) Finish workflow prompt -> real driver fires turnLifecycle.onSettled("finished", true),
+    //    settling the durable turn anchor in SQLite.
+    server.finishPrompt();
+    await until(() => kinds(events, "turn_done").length === 3, "all three turns finished");
+    await until(
+      () => new WorkflowStore(db).listDeliveredTranscriptAnchors(sessionId, sessionNoteKey)[0]?.turn?.id === "step-3",
+      "persisted durable turn anchor settled to step-3",
+    );
+    await manager.stop();
+
+    // 8) Clear ALL in-memory attribution and verify from persisted SQLite anchor alone.
+    forgetInjections(sessionId);
+    forgetDeliveryBindingState();
+    clearResolvedPendingTurnCache();
+
+    const anchors = new WorkflowStore(db).listDeliveredTranscriptAnchors(sessionId, sessionNoteKey);
+    assert.equal(anchors.length, 1);
+    assert.equal(anchors[0]?.turn?.id, "step-3", "persisted anchor must durably identify workflow turn step-3");
+    assert.equal(anchors[0]?.turn?.fileId, baseline.fileId, "persisted anchor must record the transcript fileId");
+
+    const binding = store.getBinding(bindingId)!;
+    const liveIntent = readWorkflowIntentSnapshot(registry, binding, anchors)!;
+    assert.deepEqual(
+      liveIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-0", "step-1"],
+      "live intent must preserve the earlier identical operator turn (step-1) and exclude workflow turn (step-3)",
+    );
+
+    const captured = await readWorkflowContextRaw(registry, binding, [], anchors);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.deepEqual(
+      parsed.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-0", "step-1"],
+      "frozen humanDecisions must preserve the earlier identical operator turn (step-1) and exclude workflow turn (step-3)",
+    );
+    assert.deepEqual(
+      parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+      [
+        { role: "user", content: "Opening ask before real Gemini driver integration" },
+        { role: "user", content: packet },
+        { role: "assistant", content: "Handled earlier identical operator turn" },
+        { role: "assistant", content: "Handled queued workflow packet" },
+      ],
+      "frozen evidence.transcript must retain the operator turn (step-1) and exclude only the workflow turn (step-3)",
+    );
+  } finally {
+    await manager.stop();
+    await handle.stop();
+    clearResolvedPendingTurnCache();
+    forgetInjections(sessionId);
+    forgetDeliveryBindingState();
+    setWorkflowPolicy({ liveEnabled: false, repoAllowlist: [] });
+    rmSync(transcriptFile, { force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("queued Gemini workflow packet creating the transcript after dispatch persists durable anchor and retains a later identical operator turn", async () => {
+  const { appendFileSync } = await import("node:fs");
+  const { openDb } = await import("../src/server/db.ts");
+  const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
+  const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+  const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+  const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const { runtimePromptInjector } = await import("../src/server/sdk/deliver.ts");
+  const {
+    clearResolvedPendingTurnCache,
+    readWorkflowContextRaw,
+    readWorkflowIntentSnapshot,
+  } = await import("../src/server/workflows/context.ts");
+  const { forgetInjections } = await import("../src/server/injections.ts");
+  const { forgetDeliveryBindingState } = await import("../src/server/delivery-binding.ts");
+  const { transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+  const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
+  const { FIXTURE_RUN_INTENT } = await import("./helpers/workflow-run-intent.ts");
+  const { seedGitRepo } = await import("./helpers/git-fixture.ts");
+
+  const repo = tempDir("gemini-driver-missing-file-repo-");
+  seedGitRepo(repo, { branch: "main" });
+  const transcriptFile = agyTranscriptPath(SECOND);
+  rmSync(transcriptFile, { force: true });
+  assert.equal(existsSync(transcriptFile), false, "fixture must begin without a transcript file");
+  const packet = "Workflow review failed. Fix the bug.";
+
+  let server!: FakeAcp;
+  server = new FakeAcp(replies({
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": (params: Record<string, unknown>) => acceptAndHold(() => server)(params),
+  }));
+  const { handle, events } = await launch(server);
+  const db = openDb();
+  const store = new WorkflowStore(db);
+  const registry = new Registry();
+  const sessionId = "sdk:gemini-driver-missing-file";
+  const bindingId = "binding-gemini-driver-missing-file";
+  const runId = "run-gemini-driver-missing-file";
+  registry.registerSdkSession({
+    id: sessionId,
+    agent: "gemini",
+    name: "gemini-driver-missing-file",
+    cwd: repo,
+    gitRoot: repo,
+    repoRoot: repo,
+  });
+  registry.applyDriverEvent(sessionId, {
+    kind: "bound",
+    agentSessionId: SECOND,
+    transcriptPath: null,
+    modelId: null,
+    pid: null,
+  });
+  const liveSession = registry.getSession(sessionId)!;
+  const sessionNoteKey = noteKeyFor(liveSession);
+
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repo] });
+  const seededBinding = store.insertBinding({
+    id: bindingId,
+    workflowVersionId: "wf-gemini-driver-missing-file@1",
+    noteKey: sessionNoteKey,
+    sessionId,
+    sessionAgent: "gemini",
+    sessionName: "gemini-driver-missing-file",
+    sessionCwd: repo,
+    sessionRepoRoot: repo,
+    triggerMode: "manual",
+    deliveryMode: "live",
+    maxRepairRounds: 2,
+    now: 1,
+  });
+  store.createInitialSubmission(
+    {
+      id: runId,
+      binding: seededBinding,
+      intent: FIXTURE_RUN_INTENT,
+      triggerSource: "manual",
+      triggerKey: `manual:${bindingId}`,
+      now: 2,
+    },
+    {
+      id: "submission-gemini-driver-missing-file",
+      triggerSource: "manual",
+      triggerKey: `manual:${bindingId}`,
+      context: {},
+      evidence: {},
+      now: 2,
+    },
+  );
+  const delivery = store.prepareDelivery({
+    id: "del-gemini-driver-missing-file",
+    runId,
+    submissionId: "submission-gemini-driver-missing-file",
+    kind: "persona_feedback",
+    sessionId,
+    noteKey: sessionNoteKey,
+    payload: packet,
+    payloadSha256: "d".repeat(64),
+  }).delivery;
+  store.setDeliveryState(delivery.id, "refused", "ready_for_sdk_retry", 4);
+
+  const supervisor = {
+    async send(
+      id: string,
+      turn: import("../src/server/harness/types.ts").SdkTurn,
+      beforeSend?: () => string | null,
+    ) {
+      assert.equal(id, sessionId);
+      assert.equal(beforeSend?.(), null);
+      return await handle.send(turn);
+    },
+  } as unknown as import("../src/server/sdk/supervisor.ts").SdkSupervisor;
+  const manager = new WorkflowManager(registry, store, {
+    inject: runtimePromptInjector(supervisor),
+  });
+  clearResolvedPendingTurnCache();
+  try {
+    // 1) Start an active turn and queue the workflow packet before any transcript exists.
+    assert.equal(await handle.send({ text: "active turn before transcript exists" }), "started");
+    const res = await manager.retryDelivery(delivery.id, {
+      requestId: "req-gemini-driver-missing-file",
+      expectedSessionId: sessionId,
+      expectedNoteKey: sessionNoteKey,
+    }, 10);
+    assert.equal(res.ok && res.value.state, "delivered");
+
+    // 2) Finish active turn -> real Gemini driver dispatches queued workflow packet (prompt:2)
+    //    with priorStartOffset=0, priorStartFileId=null while the transcript still does not exist.
+    server.finishPrompt();
+    await until(() => server.calls("session/prompt").length === 2, "queued workflow packet dispatched without transcript");
+    assert.equal(existsSync(transcriptFile), false, "transcript still absent at dispatch");
+
+    // 3) The accepted workflow packet creates the transcript on disk with step-0.
+    mkdirSync(dirname(transcriptFile), { recursive: true });
+    const createIso = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", created_at: createIso, content: `<USER_REQUEST>\n${packet}\n</USER_REQUEST>` }),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: createIso, content: "Handled workflow packet that created transcript" }),
+      ].join("\n") + "\n",
+    );
+    const createdSnap = transcriptSnapshot(transcriptFile)!;
+    assert.ok(createdSnap?.fileId, "newly created transcript must have a fileId");
+
+    // 4) Finish the workflow prompt -> manager materializes offset-0 boundary and confirms step-0.
+    server.finishPrompt();
+    await until(() => kinds(events, "turn_done").length === 2, "both turns finished");
+    await until(
+      () => new WorkflowStore(db).listDeliveredTranscriptAnchors(sessionId, sessionNoteKey)[0]?.turn?.id === "step-0",
+      "persisted durable turn anchor settled to step-0",
+    );
+    await manager.stop();
+
+    // 5) Append a later identical operator turn after the workflow packet settled.
+    const laterIso = new Date((Math.floor(Date.now() / 1000) + 1) * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    appendFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({ step_index: 2, type: "USER_INPUT", status: "DONE", created_at: laterIso, content: `<USER_REQUEST>\n${packet}\n</USER_REQUEST>` }),
+        JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", created_at: laterIso, content: "Handled later identical operator turn" }),
+      ].join("\n") + "\n",
+    );
+
+    // 6) Clear all in-memory attribution and verify from the persisted SQLite anchor alone.
+    forgetInjections(sessionId);
+    forgetDeliveryBindingState();
+    clearResolvedPendingTurnCache();
+
+    const anchors = new WorkflowStore(db).listDeliveredTranscriptAnchors(sessionId, sessionNoteKey);
+    assert.equal(anchors.length, 1);
+    assert.equal(anchors[0]?.turn?.id, "step-0", "persisted anchor must durably identify workflow turn step-0");
+    assert.equal(anchors[0]?.turn?.fileId, createdSnap.fileId, "persisted anchor must record created transcript fileId");
+
+    const binding = store.getBinding(bindingId)!;
+    const liveIntent = readWorkflowIntentSnapshot(registry, binding, anchors)!;
+    assert.deepEqual(
+      liveIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-2"],
+      "live intent must exclude the workflow packet (step-0) and retain the later identical operator turn (step-2)",
+    );
+
+    const captured = await readWorkflowContextRaw(registry, binding, [], anchors);
+    const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+    assert.deepEqual(
+      parsed.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+      ["step-2"],
+      "frozen humanDecisions must exclude the workflow packet (step-0) and retain the later identical operator turn (step-2)",
+    );
+    assert.deepEqual(
+      parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+      [
+        { role: "assistant", content: "Handled workflow packet that created transcript" },
+        { role: "user", content: packet },
+        { role: "assistant", content: "Handled later identical operator turn" },
+      ],
+      "frozen evidence.transcript must exclude workflow step-0 and retain the later identical operator turn (step-2)",
+    );
+  } finally {
+    await manager.stop();
+    await handle.stop();
+    clearResolvedPendingTurnCache();
+    forgetInjections(sessionId);
+    forgetDeliveryBindingState();
+    setWorkflowPolicy({ liveEnabled: false, repoAllowlist: [] });
+    rmSync(transcriptFile, { force: true });
+    rmSync(repo, { recursive: true, force: true });
   }
 });

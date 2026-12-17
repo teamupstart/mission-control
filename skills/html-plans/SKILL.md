@@ -44,7 +44,8 @@ apply only to plans owned by this Mission Control workflow.
    `[label](docs/mockups/x.html)` in the Markdown and `<a href="docs/mockups/x.html">` in the
    HTML. `save_plan` stores the HTML link as `#checkout:docs/mockups/x.html` so archives stay
    valid, and refuses a link to a checkout file that does not exist. Any other relative link
-   must name a bundle file.
+   must name a bundle file. Follow the external-link guidance in the `request_plan_decisions`
+   tool description when referencing external resources in the Markdown or decision form.
 3. Call `save_plan` with `repoSlot`, a new UUID `requestId`, a kebab-case `slug`,
    `expectedRevision: 0`, and `files: [{name, content}, ...]`. Each Markdown source needs its
    same-name HTML rendering, including the phased index and phase files. Use flat filenames.

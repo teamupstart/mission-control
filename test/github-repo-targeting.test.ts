@@ -58,7 +58,11 @@ const NO_REPOSITORY_ARGV = new Set([
   '["--version"]',
   '["auth", "status"]',
   '["auth", "status", "--hostname", "github.com"]',
+  '["auth", "status", "--active", "--hostname", host]',
+  '["auth", "status", "--hostname", host]',
   '["api", "user", "--jq", ".login"]',
+  // The clone service's viewer: the token's own organizations, read beside its login.
+  '["api", "user/orgs", "--paginate", "--jq", ".[].login"]',
   // `scripts/install-app.mjs`: `authProbe: () => ["api", "user", "--jq", ".login"]`.
   "GH_ARGS.authProbe()",
 ]);
@@ -75,6 +79,17 @@ const NODE_ID_ARGV = new Set([
 const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
   "src/main/updater.ts": [
     { fn: "latestMainCommit", argv: "UPDATE_GH_ARGS.mainCommit()", how: "explicit", why: "`repos/${CANONICAL_REPO}/commits/main`, through `runGh`" },
+  ],
+  "src/server/repo-clone/jobs.ts": [
+    { fn: "RepoCloneJobs.clone", argv: '["repo", "clone", `${resolution.owner}/${resolution.name}`, hidden, "--", "--progress", "--config", "protocol.file.allow=never"]', how: "explicit", why: "owner and name resolved by `gh repo view` from a reference `parseGitHubRepositoryReference` accepted, always on github.com" },
+  ],
+  "src/server/repo-clone/resolve.ts": [
+    { fn: "resolveRepoClone", argv: '["repo", "view", target, "--json", VIEW_FIELDS]', how: "explicit", why: "`target` is the `owner/name` the shared reference parser returned, always on github.com" },
+  ],
+  "src/server/repo-clone/viewer.ts": [
+    { fn: "readViewer", argv: '["--version"]', how: "none", why: "the installed gh's own version" },
+    { fn: "readViewer", argv: '["api", "user", "--jq", ".login"]', how: "none", why: "the token's own login" },
+    { fn: "readViewer", argv: '["api", "user/orgs", "--paginate", "--jq", ".[].login"]', how: "none", why: "the token's own organizations" },
   ],
   "src/server/github/branch-update.ts": [
     { fn: "readBranchSnapshot", argv: '["api", "graphql", "-f", `query=${QUERY}`, "-F", `owner=${pr.owner}`, "-F", `name=${pr.repo}`, "-F", `number=${pr.number}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
@@ -130,6 +145,10 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
     { fn: "push", argv: "ghIssueCreateArgs(cfg, draft, target.repo)", how: "resolver", why: "`sourceRepository`, and the created URL is checked against it" },
     { fn: "annotate", argv: "ghIssueCommentArgs(ready.cfg, notice)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`: the item's `owner/repo#n` id, else its URL, else the resolved Repository (`writebackConfig`)" },
     { fn: "resolve", argv: "ghIssueCloseArgs(ready.cfg, notice)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`, as the comment" },
+    { fn: "inspectDeleteClose", argv: '["auth", "status", "--active", "--hostname", host]', how: "none", why: "active-account authentication probe for the linked issue's GitHub host during interactive delete-close opt-in" },
+    { fn: "inspectDeleteClose", argv: '["auth", "status", "--hostname", host]', how: "none", why: "fallback host authentication probe when an older gh predates `--active`" },
+    { fn: "commentDeleteClose", argv: "ghDeleteCommentArgs(ready.cfg, input.ref, input.reason)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`: the item's `owner/repo#n` id, else its URL, else the resolved Repository (`writebackConfig`)" },
+    { fn: "closeDeleteItem", argv: "ghDeleteCloseArgs(ready.cfg, input.ref, closeReason)", how: ["explicit", "url", "resolver"], why: "`issueTargetFor`, as the comment" },
   ],
   "scripts/distribution-input.mjs": [
     { fn: "read", argv: "['api', '--hostname', 'github.com', `repos/${BINARY_REPO}/${endpoint}`]", how: "explicit", why: "`BINARY_REPO`, the canonical repository distribution publishes from" },
@@ -159,6 +178,9 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
 
 /** Each `gh` binary the scanner cannot follow to a call, and why it runs nothing unclassified. */
 const GH_MENTIONS: Readonly<Record<string, readonly GhMention[]>> = {
+  "src/server/repo-clone/gh.ts": [
+    { fn: "runGh", line: "return spawnStreaming(ghBin(), args, { ...options, env: { ...GH_ENVIRONMENT, ...options.env } });", why: "the clone service's one gh runner: it adds only the github.com host and no-prompt environment, and every caller names its repository in `args` (`jobs.ts` and `resolve.ts`) or asks about the token alone (`viewer.ts`)" },
+  ],
   "src/main/updater.ts": [
     { fn: "runGh", line: 'env: {...executable.env, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_DEBUG: "", DEBUG: ""},', why: "the located gh's child environment, handed to the same `execFile` that runs it" },
     { fn: "latestRelease", line: "latestRelease: () => latestStableBinary(runGh, options.currentVersion()),", why: "hands `runGh` to `update-binary-release.ts`, whose every call is `api` on `repos/${BINARY_REPO}/...`" },

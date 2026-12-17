@@ -173,3 +173,102 @@ test("configuredGitHubRepositories lists every GitHub remote once", async (t) =>
     { owner: "org", repo: "parent" },
   ]);
 });
+
+test("parseGitHubRepositoryReference reads every form a person types or pastes", () => {
+  const parse = shared.parseGitHubRepositoryReference;
+  const widgets = { owner: "acme", name: "widgets" };
+  for (const text of [
+    "acme/widgets",
+    "  acme/widgets  ",
+    "acme/widgets.git",
+    "acme/widgets/",
+    "github.com/acme/widgets",
+    "www.github.com/acme/widgets",
+    "github.com/acme/widgets/tree/main/src",
+    "https://github.com/acme/widgets",
+    "https://github.com/acme/widgets.git",
+    "https://github.com/acme/widgets/",
+    "http://github.com/acme/widgets",
+    "https://www.github.com/acme/widgets",
+    "HTTPS://GitHub.com/acme/widgets",
+    "https://github.com/acme/widgets/tree/main/docs/setup.md",
+    "https://github.com/acme/widgets/pull/12",
+    "https://github.com/acme/widgets?tab=readme-ov-file",
+    "https://github.com/acme/widgets#readme",
+    "git@github.com:acme/widgets.git",
+    "git@github.com:acme/widgets",
+    "github.com:acme/widgets",
+    "ssh://git@github.com/acme/widgets.git",
+    "ssh://github.com/acme/widgets",
+    "git://github.com/acme/widgets.git",
+  ]) {
+    assert.deepEqual(parse(text), widgets, text);
+  }
+  // GitHub's own character rules, at their edges.
+  assert.deepEqual(parse("my-org/my.repo_name-2"), { owner: "my-org", name: "my.repo_name-2" });
+  assert.deepEqual(parse("acme/.github"), { owner: "acme", name: ".github" });
+  assert.deepEqual(parse("dbrown_acme/notes"), { owner: "dbrown_acme", name: "notes" });
+  assert.deepEqual(parse("a".repeat(39) + "/x"), { owner: "a".repeat(39), name: "x" });
+  assert.deepEqual(parse("a/" + "x".repeat(100)), { owner: "a", name: "x".repeat(100) });
+  // As typed: GitHub resolves names without regard to case, so nothing is lowered here.
+  assert.deepEqual(parse("Acme/Widgets"), { owner: "Acme", name: "Widgets" });
+});
+
+test("parseGitHubRepositoryReference refuses everything that is not a GitHub repository", () => {
+  const parse = shared.parseGitHubRepositoryReference;
+  for (const text of [
+    "",
+    "   ",
+    // A bare name, a lone owner, a local path.
+    "widgets",
+    "acme/",
+    "/acme/widgets",
+    "~/code/widgets",
+    "./widgets",
+    "../acme/widgets",
+    ".acme/widgets",
+    "/Users/me/code/widgets",
+    "C:\\code\\widgets",
+    "file:///Users/me/code/widgets",
+    // Three segments with no host are a path, not a repository.
+    "code/acme/widgets",
+    // Other forges and hosts.
+    "https://gitlab.com/acme/widgets",
+    "gitlab.com/acme/widgets",
+    "git@gitlab.com:acme/widgets.git",
+    "https://github.example.com/acme/widgets",
+    "https://github.com.evil.example/acme/widgets",
+    "https://raw.githubusercontent.com/acme/widgets/main/README.md",
+    "https://gist.github.com/acme/abc123",
+    "ftp://github.com/acme/widgets",
+    // Credentials, in every place a URL can carry them, and a port nobody's browser shows.
+    "https://token@github.com/acme/widgets",
+    "https://user:secret@github.com/acme/widgets",
+    "ssh://git:secret@github.com/acme/widgets",
+    "ssh://me@github.com/acme/widgets",
+    "me@github.com:acme/widgets",
+    "me:secret@github.com:acme/widgets",
+    "https://github.com:8443/acme/widgets",
+    // GitHub pages that are not a repository.
+    "https://github.com/acme",
+    "https://github.com/",
+    "github.com",
+    // Names outside GitHub's rules.
+    "-acme/widgets",
+    "acme-/widgets",
+    "ac me/widgets",
+    "acme/wid gets",
+    "acme/wid%20gets",
+    "acme/..",
+    "acme/.",
+    "acme/.git",
+    "ac.me/widgets",
+    "a".repeat(40) + "/x",
+    "a/" + "x".repeat(101),
+    "acme/widgets#readme",
+  ]) {
+    assert.equal(parse(text), null, text);
+  }
+  // A caller handed something that is not text gets the same answer, not a throw.
+  assert.equal(parse(undefined as unknown as string), null);
+});

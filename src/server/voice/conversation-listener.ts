@@ -3,14 +3,16 @@ import type { SpokenName } from "@shared/voice-names.ts";
 import { heardForm, matchHeardName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS } from "@shared/voice-heard-words.ts";
 import { spokenWords, type VoiceUtterance } from "@shared/voice-routing.ts";
 
-/** Listener negotiation belongs here. No changes to capture grants or silence settings. */
-export function listenerBlock(state: VoiceState, listener: string | null, detectedCall: boolean): string | null {
+/** Listener negotiation belongs here. Keep the saved listening mode on refusal. */
+export function listenerBlock(state: VoiceState, listener: string | null, detectedCall: boolean, qualified = false): string | null {
   if (state.mode === "off") return "Turn on Voice addressing.";
   if (state.muted) return "Unmute Voice.";
   if (detectedCall) return "A call is in progress.";
-  if (!state.pushToTalkSession) return "Choose Push-to-talk in Voice settings.";
+  if (!state.pushToTalkSession && !qualified) {
+    return "This listener can’t isolate your voice during playback. Choose Push-to-talk in Voice settings.";
+  }
   if (!listener) return "Connect a speech listener.";
-  if (state.mode !== "waiting-for-key" && state.mode !== "push-to-talk") {
+  if (state.pushToTalkSession ? state.mode !== "waiting-for-key" && state.mode !== "push-to-talk" : state.mode !== "listening") {
     return state.reasons.includes("shortcut") ? "Register the Push-to-talk shortcut." : "Check microphone access and listener setup.";
   }
   if (state.speech.model.status !== "ready") return "Download Mission Control voices.";

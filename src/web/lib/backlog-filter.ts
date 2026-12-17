@@ -1,6 +1,7 @@
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { PRIORITY_LABELS, TASK_KIND_INFO } from "@shared/task.ts";
 import type { Task } from "@shared/types.ts";
+import { BLOCKER_KIND_LABELS } from "./blocker.ts";
 import { relativeTime } from "./format.ts";
 import { matchesEveryWord, pathLeaf } from "./search-text.ts";
 
@@ -62,13 +63,17 @@ export function backlogFacetCount(filter: BacklogFilter): number {
 }
 
 /**
- * Everything a backlog card says about its task, as searchable text: the title, the intent,
- * the labels, every repository it spans, the agent, the kind, the priority, the model and
- * effort it will dispatch with, its status, its autopilot switch ("on"/"off", and the single-word "autopilot-on"/"autopilot-off") and the
- * "autopilot will skip this" line a parked card prints, and how long ago it was added. Repositories
- * match by their name and by the full path the card's repository tooltip shows.
+ * Everything a backlog or hibernated card says about its task, as searchable text: the title,
+ * the intent, the labels, every repository it spans, the agent, the kind, the priority, the
+ * model and effort it will dispatch with, its status, branch, hibernation blocker or failure
+ * reason, its autopilot switch ("on"/"off", and the single-word "autopilot-on"/"autopilot-off")
+ * and the "autopilot will skip this" line a parked card prints, and its displayed age.
+ * Repositories match by their name and by the full path the card's repository tooltip shows.
  */
 export function backlogSearchFields(task: Task): (string | null | undefined)[] {
+  const hibernated = task.status === "hibernated";
+  const hibernation = task.hibernation ?? null;
+  const blocker = hibernation?.blocker ?? null;
   return [
     task.title,
     task.intent,
@@ -84,13 +89,19 @@ export function backlogSearchFields(task: Task): (string | null | undefined)[] {
     task.model,
     task.effort,
     task.status,
+    task.branch,
+    blocker ? BLOCKER_KIND_LABELS[blocker.kind] : null,
+    blocker?.reason,
+    blocker?.waitingOn,
+    hibernation?.failure?.reason,
     // The switch prints a bare ON/OFF. Indexed as ONE hyphenated word, because query words
     // match independently: a two-word "autopilot on" would let "on" land in any other field
     // ("mission-control", "production"), so a parked card would answer "autopilot on" too.
     // Neither token is a substring of the other, and neither occurs in ordinary card text.
-    task.enabled ? "on\nautopilot-on" : "off\nautopilot-off",
-    task.enabled ? null : "autopilot will skip this",
-    relativeTime(task.createdAt),
+    // Hibernated tasks carry no autopilot switch and are never scheduled by autopilot.
+    hibernated ? null : task.enabled ? "on\nautopilot-on" : "off\nautopilot-off",
+    hibernated || task.enabled ? null : "autopilot will skip this",
+    relativeTime(hibernated ? (hibernation?.hibernatedAt ?? task.updatedAt) : task.createdAt),
   ];
 }
 
@@ -120,6 +131,19 @@ export function matchesBacklogFilter(subject: BacklogFilterSubject, filter: Back
     passes(filter.autopilot, autopilotFacet(subject)) &&
     matchesBacklogSearch(subject.task, filter.query)
   );
+}
+
+/**
+ * Whether a hibernated task survives the backlog's search and filter controls.
+ *
+ * Hibernated tasks share the backlog search box, so searching narrows them by the same rules
+ * as queued cards. The Dependencies and Autopilot facets describe queued backlog items only
+ * (and their menu counts exclude hibernated tasks), so checking either facet hides hibernated
+ * tasks just as it hides non-matching queued ones.
+ */
+export function matchesHibernatedBacklogFilter(task: Task, filter: BacklogFilter): boolean {
+  if (filter.deps.length > 0 || filter.autopilot.length > 0) return false;
+  return matchesBacklogSearch(task, filter.query);
 }
 
 export type BacklogFacetCounts = Record<BacklogDepFacet | BacklogAutopilotFacet, number>;

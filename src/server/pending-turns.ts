@@ -1,6 +1,6 @@
 import { transferForNote, transferHold } from "./session-transfers/store.ts";
 import { randomUUID } from "node:crypto";
-import type { MessageSendDisposition, PendingTurn, ServerEvent, Session, SdkSendDisposition, TurnOrigin } from "@shared/types.ts";
+import type { MessageSendDisposition, PendingTurn, ServerEvent, Session, SdkSendDisposition, SteeredTurn, TurnOrigin } from "@shared/types.ts";
 import {
   AFTER_WORK_SKILLS_TURN_PREFIX, MESSAGE_INTERRUPT_WATCHDOG_MS, canSteerMessage, deliverySchedule, deliveryStage, idleOnlyTurn,
   assignSteerReceipts, supportsDeliveryAction, type MessageDeliveryAction,
@@ -38,11 +38,14 @@ import {
   retireDeliveredPendingTurnKey,
   anchorOperatorRequest,
   AWAITING_INITIAL_SDK_IDENTITY,
+  deletePersistedGeminiRecoveryEvidence,
   dropQueuedAfterWorkTurn,
   dropQueuedPendingTurns,
   markPendingTurnUncertain,
   recallPendingTurn,
+  recordPersistedGeminiRecoveryEvidence,
   recoverSendingPendingTurns,
+  rekeyGeminiRecoveryEvidence,
   rekeyPendingTurns,
   releasePendingTurn,
   releaseUnreservedSpokenClaim,
@@ -66,25 +69,30 @@ import { featureEnabled } from "./feature-flags/index.ts";
 import { detachedResidentTurn, getResidentRun, recoverEndedResidentTurns, residentMove, residentTurnBinding, retainStaleResidentTurn, RESIDENT_OPENING_PREFIX, RESIDENT_REQUEST_PREFIX } from "./residents/store.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
 import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
-import { WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
+import { isRecoveryNoteText, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
+  cancelDeferredRecoveryNoteEvidence,
   confirmHumanEcho,
   expectHumanEcho,
   markHumanEchoCaptured,
   notePersonDelivery,
   confirmReservedInjection,
+  recordRecoveryNoteEvidence,
   releaseHumanEcho,
   releaseInjection,
   reserveInjection,
+  revokeRecoveryNoteEvidence,
   AutomatedAttributionError,
   PersonAttributionError,
   withdrawPersonDelivery,
   type HumanEchoTicket,
+  type InjectionTurnEvidence,
   type PersonDelivery,
   injectionFingerprint,
 } from "./injections.ts";
 import { unref } from "./util/timers.ts";
+import { countMatchingUserTurnsBetween } from "./workflows/context.ts";
 
 const DEFAULT_IDLE_SETTLE_MS = 1_500;
 /** How long, and how many, recalled spoken rows can still be sent back as voice requests. */
@@ -137,7 +145,7 @@ export interface PendingTurnSubmitResult {
 }
 
 interface PendingTurnDeps {
-  conversationDelivery: () => Pick<VoiceConversationCoordinator, "guidance" | "hasGrant"> | undefined;
+  conversationDelivery: () => Pick<VoiceConversationCoordinator, "guidance" | "hasGrant" | "canSteer" | "queueNotice" | "deliveryStatus" | "delivered" | "awaitRead"> | undefined;
   unseenReports: (session: Session) => string | null;
   /**
    * Text the daemon puts ahead of an operator's own words as the turn is claimed: a loop-off
@@ -181,6 +189,13 @@ const RETIRE_RETRY_BASE_MS = 1_000;
 const RETIRE_RETRY_MAX_MS = 5 * 60_000;
 
 /** How far one conversation's receipt scan has read its transcript. */
+type QueuedSpeechRead = SteeredTurn & {
+  sessionId: string;
+  acceptedGeneration: number;
+  matched: boolean;
+  result: ReturnType<Registry["queuedSpokenRead"]>;
+};
+
 interface SteerReceiptScan {
   /** Null until the transcript can be located; the scan then reads it from the start. */
   path: string | null;
@@ -190,6 +205,9 @@ interface SteerReceiptScan {
    * this scan has read before, and one of those must never answer a second steer.
    */
   claimed: Set<string>;
+  /** SDK-queued speech waits beyond the running turn. It is no longer an editable
+   * outbox row, nor a steer to display as part of the running turn. */
+  queued: Map<string, QueuedSpeechRead>;
 }
 
 interface PickupCandidate {
@@ -215,7 +233,7 @@ interface TerminalDrainBoundary {
 
 interface SdkHandoff {
   sessionId: string;
-  turn: PendingTurn;
+  turn: ClaimedPendingTurn;
   acceptanceBoundaryCrossed: boolean;
   ownershipUncertain: boolean;
 }
@@ -329,6 +347,8 @@ export class PendingTurnManager {
   private readonly draining = new Set<string>();
   /** After-work turns a delivery guard held back because their launch could not be checked. */
   private readonly unverifiedAfterWork = new Set<string>();
+  /** A native read can arrive while durable retirement is backing off. */
+  private readonly retiringSpeech = new Map<string, "unread" | "read">();
   /** Failed database settlements retried by reservation or turn id. */
   private readonly settlementRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly idleTimers = new Map<string, ArmedDrain>();
@@ -405,6 +425,7 @@ export class PendingTurnManager {
     this.pickup.clear();
     for (const timer of this.settlementRetries.values()) clearTimeout(timer);
     this.settlementRetries.clear();
+    this.retiringSpeech.clear();
     this.terminalDrainBoundaries.clear();
     this.sdkHandoffs.clear();
     if (this.steerTimer) clearTimeout(this.steerTimer);
@@ -445,6 +466,10 @@ export class PendingTurnManager {
     // An accepted turn may have installed this boundary just before the reset marker became
     // visible. Reset owns all later work, so an old turn must not hold its new outbox closed.
     this.terminalDrainBoundaries.delete(key);
+    if (this.steerScans.get(key)?.queued.size) {
+      this.scanSteerReceiptsFor(key);
+      this.reconcileQueuedReads(key);
+    }
     for (const turn of current?.pendingTurns ?? []) {
       if (turn.state === "uncertain") preserve.add(turn.id);
     }
@@ -619,9 +644,25 @@ export class PendingTurnManager {
       now: this.deps.now(),
     });
     // Replays can find a row already sending. Subscribe before registry observers or the drain can settle it.
-    onQueued?.(pendingTurn.id);
     try {
-      this.registry.refreshPendingTurns(pendingTurn.noteKey);
+      try {
+        onQueued?.(pendingTurn.id);
+      } finally {
+        this.registry.refreshPendingTurns(pendingTurn.noteKey);
+      }
+    } catch (error) {
+      // A subscriber can interrupt normal observation after the commit.
+      // Recover only this row, using the same live delivery decision.
+      if (scope === "conversation") {
+        let live = this.registry.getSession(sessionId);
+        if (!live?.pendingTurns.some(turn => turn.id === pendingTurn.id)) {
+          this.registry.refreshPendingTurns(pendingTurn.noteKey);
+          live = this.registry.getSession(sessionId);
+        }
+        const row = live?.pendingTurns.find(turn => turn.id === pendingTurn.id);
+        if (live && row) this.publishSpokenWait(live, row);
+      }
+      throw error;
     } finally {
       // The row has committed. An observer of the refreshed session that throws can stop this
       // manager's own observer from seeing it, so arm the drain here either way.
@@ -843,7 +884,7 @@ export class PendingTurnManager {
     if (!row || row.noteKey !== key) return false;
     const resolved = resolveUncertainPendingTurn(id, revision, this.deps.now());
     if (resolved) {
-      if (row.spokenWords !== undefined) this.registry.voiceRouter?.settleSpoken(row.id, "sent");
+      if (row.spokenWords !== undefined) this.registry.confirmSpokenDelivery(row.id, "marked-sent");
       this.registry.refreshPendingTurns(key);
       this.scheduleDrain(key);
     }
@@ -871,7 +912,10 @@ export class PendingTurnManager {
         }
         const owner = this.registry.sessionForNoteKey(key);
         if (owner) this.observeSession(owner);
-        else if (!transferForNote(key)) this.registry.forgetSteers(key);
+        else if (!transferForNote(key)) {
+          this.reconcileQueuedReads(key);
+          this.registry.forgetSteers(key);
+        }
       }
       return;
     }
@@ -907,9 +951,47 @@ export class PendingTurnManager {
     }
   }
 
+  /** The same decision gates the initial notice, a retry and audio handoff. */
+  private waitingStatus(session: Session, row: PendingTurn, next = this.nextSpokenDelivery(session)) {
+    if (row.state !== "queued" || row.spokenWords === undefined) return null;
+    if (next?.turn.id === row.id && (next.action === "idle" || next.action === "steer")) return null;
+    return this.spokenBlocked(session, row) ? "blocked" : "queued";
+  }
+
+  private nextSpokenDelivery(session: Session) {
+    const key = noteKeyFor(session);
+    return this.pickup.has(key) || transferForNote(key) ? null : this.nextDelivery(session);
+  }
+
+  private publishSpokenWait(session: Session, turn: PendingTurn, next = this.nextSpokenDelivery(session)) {
+    const status = this.waitingStatus(session, turn, next);
+    if (!status) return;
+    const { id } = turn;
+    const sessionId = session.id;
+    this.deps.conversationDelivery()?.queueNotice(sessionId, id, status, () => {
+      const live = this.registry.getSession(sessionId);
+      const row = live?.pendingTurns.find(turn => turn.id === id);
+      return !this.stopped && !!live && !!row && this.waitingStatus(live, row) === status;
+    });
+  }
+
   private observeSession(session: Session): void {
     this.syncSpokenReceipts(session);
     const key = noteKeyFor(session);
+    const call = session.pendingTurns.some(row => row.spokenWords !== undefined) ? this.deps.conversationDelivery() : undefined;
+    if (call && session.pendingTurns.some(row => row.spokenWords !== undefined && call.hasGrant(session.id, row.id))) {
+      // Report a wait only when the outbox cannot take this row now. Re-evaluate
+      // after refusal, a competing enqueue, or a gate opening before the timer fires.
+      const next = this.nextSpokenDelivery(session);
+      for (const row of session.pendingTurns) {
+        if (row.spokenWords === undefined || row.state === "sending") continue;
+        if (row.state === "uncertain") {
+          call.deliveryStatus(session.id, row.id, "uncertain");
+          continue;
+        }
+        this.publishSpokenWait(session, row, next);
+      }
+    }
     const previousKey = this.knownKeys.get(session.id);
     this.knownKeys.set(session.id, key);
     if (previousKey !== key) followSpokenConversationKey(session.id, previousKey ?? session.id, key);
@@ -922,6 +1004,7 @@ export class PendingTurnManager {
     }
     if (previousKey && previousKey !== key) {
       if (previousKey !== session.id) this.conversation.clear(session.id);
+      if (previousKey !== session.id) this.reconcileQueuedReads(previousKey);
       this.registry.moveSteeredTurns(previousKey, key);
       // Review deliveries follow a session id becoming its native key, never a `/clear`.
       followNativeConversationKey(session.id, previousKey, key);
@@ -932,12 +1015,19 @@ export class PendingTurnManager {
       }
       this.moveConversationKey(session.id, previousKey, key);
     }
+    if (this.steerScans.get(key)?.queued.size) {
+      this.scanSteerReceiptsFor(key);
+      this.reconcileQueuedReads(key, session);
+    }
     if (steerReadWindowClosed(session) && this.registry.hasSteeredTurns(key)) {
       // Read once more first: an agent that wrote the steer and finished its turn inside one
       // poll interval has a receipt waiting, and clearing without it would drop its label.
       this.scanSteerReceiptsFor(key);
+      for (const unread of this.registry.steeredTurns(key)) {
+        this.unconfirmedSteer(session.id, unread.id);
+      }
       this.registry.clearSteeredTurns(key);
-      this.steerScans.delete(key);
+      if (!this.steerScans.get(key)?.queued.size) this.steerScans.delete(key);
     }
     const sdkHandoff = this.sdkHandoffs.get(key);
     if (sdkHandoff && sdkHandoff.sessionId !== session.id && session.state !== "exited") {
@@ -1019,6 +1109,11 @@ export class PendingTurnManager {
         this.terminalDrainBoundaries.delete(fromKey);
       }
       return;
+    }
+    try {
+      rekeyGeminiRecoveryEvidence(fromKey, toKey);
+    } catch (err) {
+      console.error(`[pending-turns] could not rekey Gemini recovery evidence from ${fromKey} to ${toKey}:`, errorMessage(err));
     }
     if (candidate) {
       this.pickup.delete(fromKey);
@@ -1155,6 +1250,14 @@ export class PendingTurnManager {
     return grant?.grantId === id && grant.scope === move.scope ? "ready" : "waiting";
   }
 
+  private canSteerSpoken(session: Session, turn: PendingTurn): boolean {
+    const head = session.pendingTurns[0];
+    // Only the initial row and its first claim can steer. A released claim must drain at idle.
+    return head?.id === turn.id && head.revision === turn.revision && head.state === turn.state &&
+      turn.revision === (turn.state === "sending" ? 1 : 0) && session.workCycle?.logicalKey === turn.noteKey &&
+      !!this.deps.conversationDelivery()?.canSteer(session, turn.id);
+  }
+
   private nextDelivery(session: Session):
     | { turn: PendingTurn; at: number; action: "idle" | MessageDeliveryAction }
     | { turn: Pick<PendingTurn, "id" | "noteKey" | "revision">; at: number; action: "retain-resident-turn" }
@@ -1180,6 +1283,11 @@ export class PendingTurnManager {
       if (status === "stale") return { turn: first, at: this.deps.now(), action: "retain-resident-turn" };
       if (status !== "ready" || !this.canDrain(session)) return null;
       return { turn: first, at: (session.lastActivity ?? session.firstSeen) + this.deps.idleSettleMs, action: "idle" };
+    }
+    // The live grant is for the head row in this running cycle only. It never
+    // edits deliveryMode, and a released claim has a different revision.
+    if (first.spokenWords !== undefined && canSteerMessage(session) && this.canSteerSpoken(session, first)) {
+      return { turn: first, at: first.createdAt, action: "steer" };
     }
     const stages = this.stages(session);
     const due = stages.find(stage => stage.at <= this.deps.now());
@@ -1345,7 +1453,7 @@ export class PendingTurnManager {
       try {
         if (next.action === "interrupt") await this.interruptAndWait(session, turn);
         if (operatorRequest) {
-          // Spoken turns queue until idle. Resolve guidance at delivery time, then
+          // Resolve guidance at delivery time, then
           // fingerprint the final text used by both SDK and terminal delivery.
           if (guidance) {
             turn = { ...turn, text: appendBeforeRequestLine(turn.text, guidance) };
@@ -1370,7 +1478,7 @@ export class PendingTurnManager {
         if (transcript) {
           try {
             prepared = await prepareSpokenTranscript(key, transcript, turn.text,
-              session.runtime === "sdk" && sdkFor(session.agent)?.clientMessageIds === true, this.deps.now());
+              session.runtime === "sdk" && next.action !== "steer" && sdkFor(session.agent)?.clientMessageIds === true, this.deps.now());
           } catch (error) {
             if (error instanceof SpokenTranscriptUnavailable || error instanceof SpokenTranscriptChanged) this.spokenPreparationFailed(turn);
             else this.releaseRefused(turn, null, errorMessage(error));
@@ -1395,6 +1503,9 @@ export class PendingTurnManager {
       // The episode can change inside the serialized SDK acceptance guard.
       // A positively refused handoff turn is queued again and can now be retained.
       if (following?.action === "retain-resident-turn" || following?.action === "verify-binding") {
+        this.scheduleDrain(key);
+      } else if (next.action === "steer" && turn?.spokenWords !== undefined && following?.action === "idle") {
+        // Idle may have arrived inside the serialized guard, while draining suppressed its wake.
         this.scheduleDrain(key);
       } else if (retired && following && (session.runtime === "terminal" || next.action === "steer" || following.action !== "idle")) {
         this.scheduleDrain(key);
@@ -1450,6 +1561,7 @@ export class PendingTurnManager {
       return;
     }
     if (!result) return;
+    if (result.exhausted && turn.operatorSessionId) this.deps.conversationDelivery()?.deliveryStatus(turn.operatorSessionId, turn.id, "failed");
     if (result.exhausted) this.registry.voiceRouter?.settleSpoken(turn.id, {
       outcome: "failed", detail: "Transcript verification failed after three attempts. Nothing was sent. Repeat the spoken message to try again.",
     });
@@ -1457,21 +1569,56 @@ export class PendingTurnManager {
     if (!this.stopped) this.armDrain(result.noteKey, result.exhausted ? now : now + SPOKEN_PROOF_RETRY_MS);
   }
 
-  private transcriptEnd(session: Session): SteerReceiptScan | null {
+  private confirmNativeRead(id: string) {
+    if (this.retiringSpeech.has(id)) this.retiringSpeech.set(id, "read");
+    else this.registry.confirmSpokenDelivery(id, "native-read");
+  }
+
+  private unconfirmedSteer(sessionId: string, id: string) {
+    if (!id.startsWith(VOICE_TURN_PREFIX)) return;
+    this.registry.voiceRouter?.settleSpoken(id, { outcome: "failed", detail: "The agent accepted the message, but reading it could not be confirmed." });
+    this.deps.conversationDelivery()?.deliveryStatus(sessionId, id, "uncertain");
+  }
+
+  /** The transcript can lead the driver. Keep a match across the accepting
+   * turn and the gap before the SDK publishes the consuming generation. */
+  private reconcileQueuedReads(key: string, session?: Session) {
+    const scan = this.steerScans.get(key);
+    if (!scan) return;
+    for (const [id, row] of scan.queued) {
+      const result = session?.id === row.sessionId
+        ? this.registry.queuedSpokenRead(session, row.acceptedGeneration, row.matched)
+        : "unconfirmed";
+      if (result === "pending") continue;
+      // The requesting scan can be synchronous. Settle its result before
+      // publishing any notifications that might re-enter the outbox.
+      row.result = result;
+      scan.queued.delete(id);
+      if (result === "unconfirmed") this.unconfirmedSteer(row.sessionId, id);
+      else {
+        this.deps.conversationDelivery()?.delivered(row.sessionId, id, result);
+        this.confirmNativeRead(id);
+      }
+    }
+    if (!scan.queued.size && !this.registry.hasSteeredTurns(key)) this.steerScans.delete(key);
+  }
+
+  private transcriptEnd(session: Session) {
     try {
       const located = this.deps.messagesFor(session);
       const size = located ? located.read.size(located.path) : null;
-      return located && size !== null ? { path: located.path, pos: size, claimed: new Set() } : null;
+      return located && size !== null ? { path: located.path, pos: size } : null;
     } catch {
       return null;
     }
   }
 
   /** Start, or keep, reading this conversation's transcript for the steers it holds. */
-  private watchSteerReceipt(key: string, from: SteerReceiptScan | null): void {
-    const scan = this.steerScans.get(key);
+  private watchSteerReceipt(key: string, from: Pick<SteerReceiptScan, "path" | "pos"> | null): SteerReceiptScan {
+    let scan = this.steerScans.get(key);
     if (!scan || (from && scan.path !== from.path)) {
-      this.steerScans.set(key, from ?? { path: null, pos: 0, claimed: new Set() });
+      scan = { path: from?.path ?? null, pos: from?.pos ?? 0, claimed: new Set(), queued: scan?.queued ?? new Map() };
+      this.steerScans.set(key, scan);
     } else if (from && from.pos < scan.pos) {
       // The scan kept reading for an earlier steer while this one's `send` was in flight,
       // and the agent may already have written this steer's line behind the cursor. Rewind
@@ -1482,6 +1629,7 @@ export class PendingTurnManager {
     if (!this.steerTimer && !this.stopped) {
       this.steerTimer = unref(setTimeout(() => this.scanSteerReceipts(), this.deps.steerReceiptPollMs));
     }
+    return scan;
   }
 
   /**
@@ -1505,9 +1653,9 @@ export class PendingTurnManager {
   private scanSteerReceiptsFor(key: string): void {
     const scan = this.steerScans.get(key);
     if (!scan) return;
-    const waiting = this.registry.steeredTurns(key);
+    const waiting = [...this.registry.steeredTurns(key), ...Array.from(scan.queued.values()).filter(row => !row.matched)];
     if (waiting.length === 0) {
-      this.steerScans.delete(key);
+      if (!scan.queued.size) this.steerScans.delete(key);
       return;
     }
     const session = this.registry.sessionForNoteKey(key);
@@ -1531,8 +1679,13 @@ export class PendingTurnManager {
     }
     const paired = assignSteerReceipts(waiting, messages, scan.claimed);
     for (const messageId of paired.values()) scan.claimed.add(messageId);
+    for (const id of paired.keys()) {
+      const queued = scan.queued.get(id);
+      if (queued) queued.matched = true;
+      else if (id.startsWith(VOICE_TURN_PREFIX)) this.confirmNativeRead(id);
+    }
     if (paired.size > 0) this.registry.retireSteeredTurns(key, paired, this.deps.now());
-    if (this.registry.steeredTurns(key).length === 0) this.steerScans.delete(key);
+    this.reconcileQueuedReads(key, session);
   }
 
   /**
@@ -1613,9 +1766,211 @@ export class PendingTurnManager {
       const send = steer ? this.sdk.send.bind(this.sdk) : this.sdk.sendWhenIdle.bind(this.sdk);
       let callerIdentity: string | null = null;
       const input: SdkTurn = { text: turn.text };
+      const sdkCaps = sdkFor(session.agent);
+      const trackGeminiRecoveryProvenance = author === "workflow"
+        && isRecoveryNoteText(turn.text)
+        && sdkCaps?.confirmStartedTranscriptTurn === true;
+      let recoveryDispatchEvidence: InjectionTurnEvidence | undefined;
+      let recoveryAcceptanceEvidence: InjectionTurnEvidence | undefined;
+      let recoveryMissingFileStart: { at: number; priorSameFingerprint: number } | undefined;
+      let recoveryDelivered = false;
+      let recoveryEvidenceRecorded = false;
+      let recoveryDeferredAttached = false;
+      let recoveryRejected = false;
+      let recoveryLifecycleArmed = false;
+      const snapshotRecoveryBoundary = (target: Session): InjectionTurnEvidence | undefined => {
+        try {
+          const located = this.deps.messagesFor(target);
+          const snap = located?.read.snapshot?.(located.path);
+          if (!located || !snap?.fileId) return undefined;
+          return {
+            id: turn.id,
+            transcriptPath: located.path,
+            fileId: snap.fileId,
+            offset: snap.size,
+            minTs: Math.floor(this.deps.now() / 1000) * 1000,
+          };
+        } catch {
+          return undefined;
+        }
+      };
+      const materializeRecoveryMissingFileBoundary = (): InjectionTurnEvidence | undefined => {
+        if (recoveryDispatchEvidence?.fileId) return recoveryDispatchEvidence;
+        if (!recoveryMissingFileStart) return recoveryDispatchEvidence;
+        const live = this.registry.getSession(session.id);
+        if (!live || noteKeyFor(live) !== turn.noteKey) return recoveryDispatchEvidence;
+        try {
+          const located = this.deps.messagesFor(live);
+          const snap = located?.read.snapshot?.(located.path);
+          if (!located || !snap?.fileId) return recoveryDispatchEvidence;
+          recoveryDispatchEvidence = {
+            id: turn.id,
+            transcriptPath: located.path,
+            fileId: snap.fileId,
+            offset: 0,
+            matchIndex: recoveryMissingFileStart.priorSameFingerprint,
+            minTs: Math.floor(recoveryMissingFileStart.at / 1000) * 1000,
+          };
+          recoveryMissingFileStart = undefined;
+          return recoveryDispatchEvidence;
+        } catch {
+          return recoveryDispatchEvidence;
+        }
+      };
+      const persistRecoveryEvidence = (evidence: InjectionTurnEvidence | undefined): void => {
+        if (!evidence || evidence.deferred || !evidence.id) return;
+        const live = this.registry.getSession(session.id);
+        const persistKey = live ? noteKeyFor(live) : turn.noteKey;
+        try {
+          recordPersistedGeminiRecoveryEvidence(
+            persistKey,
+            injectionFingerprint(turn.text),
+            {
+              id: evidence.id,
+              transcriptPath: evidence.transcriptPath,
+              fileId: evidence.fileId,
+              offset: evidence.offset,
+              matchIndex: evidence.matchIndex,
+              minTs: evidence.minTs,
+              turnId: evidence.turnId,
+            },
+            this.deps.now(),
+          );
+        } catch (err) {
+          console.error(`[pending-turns] could not persist Gemini recovery evidence for ${session.id}:`, errorMessage(err));
+        }
+      };
+      const deleteRecoveryEvidence = (): void => {
+        try {
+          deletePersistedGeminiRecoveryEvidence(turn.id);
+        } catch (err) {
+          console.error(`[pending-turns] could not delete Gemini recovery evidence for ${session.id}:`, errorMessage(err));
+        }
+      };
+      const publishRecoveryEvidence = (evidence: InjectionTurnEvidence | undefined): void => {
+        if (!evidence || evidence.deferred || recoveryRejected) return;
+        const consumeDeferred = recoveryDeferredAttached;
+        recordRecoveryNoteEvidence(session.id, turn.text, evidence, consumeDeferred);
+        if (consumeDeferred) recoveryDeferredAttached = false;
+        persistRecoveryEvidence(evidence);
+        recoveryEvidenceRecorded = true;
+      };
       // Spoken handoffs reserve their own native message identity at the guarded write.
-      if (turn.operatorSessionId === session.id && turn.spokenWords === undefined && sdkFor(session.agent)?.clientMessageIds) {
+      if (turn.operatorSessionId === session.id && turn.spokenWords === undefined && sdkCaps?.clientMessageIds) {
         input.clientMessageId = turn.id;
+      } else if (trackGeminiRecoveryProvenance) {
+        recoveryLifecycleArmed = true;
+        input.turnLifecycle = {
+          beforeStart: (meta) => {
+            if (recoveryRejected) return;
+            const live = this.registry.getSession(session.id);
+            if (!live) return;
+            const priorSameFingerprint = typeof meta?.priorSameFingerprint === "number" && meta.priorSameFingerprint > 0
+              ? meta.priorSameFingerprint
+              : 0;
+            const boundary = snapshotRecoveryBoundary(live);
+            if (!boundary || !boundary.fileId || boundary.offset === undefined) {
+              if (meta?.priorStartOffset === 0 && (meta.priorStartFileId ?? null) === null) {
+                const at = this.deps.now();
+                recoveryMissingFileStart = { at, priorSameFingerprint };
+                recoveryDispatchEvidence = {
+                  id: turn.id,
+                  offset: 0,
+                  matchIndex: priorSameFingerprint,
+                  minTs: Math.floor(at / 1000) * 1000,
+                };
+                publishRecoveryEvidence(recoveryDispatchEvidence);
+              } else {
+                recoveryDispatchEvidence = undefined;
+                recoveryMissingFileStart = undefined;
+              }
+              return;
+            }
+            recoveryMissingFileStart = undefined;
+            if (priorSameFingerprint === 0) {
+              recoveryDispatchEvidence = { ...boundary, matchIndex: 0 };
+              publishRecoveryEvidence(recoveryDispatchEvidence);
+              return;
+            }
+            const located = this.deps.messagesFor(live);
+            const fp = injectionFingerprint(turn.text);
+            const priorBaselineMatches = meta?.priorStartFileId === boundary.fileId
+              || (meta?.priorStartOffset === 0 && (meta.priorStartFileId ?? null) === null);
+            if (
+              located
+              && priorBaselineMatches
+              && typeof meta?.priorStartOffset === "number"
+              && meta.priorStartOffset >= 0
+              && meta.priorStartOffset <= boundary.offset
+            ) {
+              const counted = countMatchingUserTurnsBetween(
+                located,
+                meta.priorStartOffset,
+                boundary.offset,
+                fp,
+                boundary.fileId,
+                { targetCount: priorSameFingerprint, maxPages: 2, maxBytes: 1024 * 1024 },
+              );
+              if (counted?.status === "complete") {
+                recoveryDispatchEvidence = {
+                  ...boundary,
+                  matchIndex: Math.max(0, priorSameFingerprint - counted.count),
+                };
+                publishRecoveryEvidence(recoveryDispatchEvidence);
+                return;
+              }
+              if (counted?.status === "budget_exceeded") {
+                recoveryDispatchEvidence = {
+                  ...boundary,
+                  offset: counted.endOffset,
+                  matchIndex: Math.max(0, priorSameFingerprint - counted.count),
+                };
+                publishRecoveryEvidence(recoveryDispatchEvidence);
+                return;
+              }
+              recoveryDispatchEvidence = {
+                ...boundary,
+                offset: meta.priorStartOffset,
+                matchIndex: priorSameFingerprint,
+              };
+              publishRecoveryEvidence(recoveryDispatchEvidence);
+              return;
+            }
+            recoveryDispatchEvidence = { ...boundary, matchIndex: priorSameFingerprint };
+            publishRecoveryEvidence(recoveryDispatchEvidence);
+          },
+          onSettled: (phase, delivered) => {
+            if (phase === "finished" && delivered === false) {
+              recoveryRejected = true;
+              recoveryDispatchEvidence = undefined;
+              recoveryMissingFileStart = undefined;
+              if (recoveryEvidenceRecorded) {
+                revokeRecoveryNoteEvidence(session.id, turn.text, turn.id, recoveryDelivered);
+                deleteRecoveryEvidence();
+              } else if (recoveryDeferredAttached) {
+                cancelDeferredRecoveryNoteEvidence(session.id, turn.text, recoveryDelivered);
+                recoveryDeferredAttached = false;
+                recoveryEvidenceRecorded = true;
+              }
+              return;
+            }
+            if (recoveryRejected) return;
+            const hadFileId = Boolean(recoveryDispatchEvidence?.fileId);
+            const evidence = materializeRecoveryMissingFileBoundary();
+            if (!evidence) {
+              if (phase === "finished" && recoveryDeferredAttached) {
+                recoveryMissingFileStart = undefined;
+                cancelDeferredRecoveryNoteEvidence(session.id, turn.text, false);
+                recoveryDeferredAttached = false;
+                recoveryEvidenceRecorded = true;
+              }
+              return;
+            }
+            if (!recoveryEvidenceRecorded || (!hadFileId && Boolean(evidence.fileId))) {
+              publishRecoveryEvidence(evidence);
+            }
+          },
+        };
       }
       const accepted = await send(session.id, input, () => {
         if (this.staleConversation(session.id, turn)) return spokenRefusal = CONVERSATION_ENDED;
@@ -1623,10 +1978,15 @@ export class PendingTurnManager {
         if (!blocker) {
           const current = this.registry.getSession(session.id)!;
           generation = current.workCycle?.generation ?? 0;
-          spokenRefusal = handoffSpokenTurn(outboxSend, current, turn, generation, this.deps.now(), prepared, input);
+          // A taken steer may be a native queued-command attachment with its
+          // own id. Match it against the prepared boundary and exact payload.
+          spokenRefusal = handoffSpokenTurn(outboxSend, current, turn, generation, this.deps.now(), prepared, steer ? undefined : input);
           if (spokenRefusal) return spokenRefusal;
           callerIdentity = this.operatorCallerIdentity(current, turn);
           handoff.acceptanceBoundaryCrossed = true;
+          if (trackGeminiRecoveryProvenance) {
+            recoveryAcceptanceEvidence = snapshotRecoveryBoundary(current);
+          }
           // Registered at the acceptance guard, which runs inside the supervisor's serialized
           // boundary immediately before the driver is handed the turn. Earlier, the row could
           // wait behind another operation long enough for its turn stamp to be stale, and a
@@ -1665,7 +2025,7 @@ export class PendingTurnManager {
         withdrawOutboxSend(outboxSend);
         withdrawPersonDelivery(personSend);
         if (spokenRefusal === SPOKEN_TRANSCRIPT_CHANGED) this.spokenPreparationFailed(turn);
-        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? "The agent became busy before delivery.");
+        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? "The agent became busy before delivery.", steer);
         this.dropIfRefused(turn);
       } else if (this.registry.sessionResetInProgress(session.id)) {
         this.markResetUncertain(
@@ -1706,21 +2066,73 @@ export class PendingTurnManager {
           });
         }
         const reservationId = outboxSend.kind === "spoken" ? outboxSend.reservationId : null;
-        const publish = this.deliveryConfirmation(session.id, turn, generation, transition);
+        let resolvedRecoveryEvidence: InjectionTurnEvidence | undefined;
+        let suppressRecoveryInjectionConfirm = false;
+        if (trackGeminiRecoveryProvenance) {
+          if (recoveryRejected) {
+            releaseInjection(session.id, turn.text);
+            suppressRecoveryInjectionConfirm = true;
+          } else {
+            const materialized = materializeRecoveryMissingFileBoundary();
+            if (materialized) {
+              resolvedRecoveryEvidence = materialized;
+              persistRecoveryEvidence(materialized);
+              recoveryEvidenceRecorded = true;
+            } else if (recoveryLifecycleArmed && (accepted === "steered" || accepted === "queued" || recoveryMissingFileStart)) {
+              resolvedRecoveryEvidence = { deferred: true };
+              recoveryDeferredAttached = true;
+            } else if (recoveryAcceptanceEvidence) {
+              resolvedRecoveryEvidence = recoveryAcceptanceEvidence;
+              persistRecoveryEvidence(recoveryAcceptanceEvidence);
+              recoveryEvidenceRecorded = true;
+            }
+          }
+        }
+        recoveryDelivered = !suppressRecoveryInjectionConfirm;
+        const queuedSpeech = accepted === "queued" && turn.spokenWords !== undefined;
+        const publish = this.deliveryConfirmation(
+          session.id,
+          turn,
+          generation,
+          transition,
+          queuedSpeech ? "queued" : accepted === "steered" ? "steered" : undefined,
+          resolvedRecoveryEvidence,
+          suppressRecoveryInjectionConfirm,
+        );
         const retirement = this.retireDelivered(session.id, turn, reservationId, callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
         if (retirement === "stale" && reservationId !== null) return;
+        if (retirement === "retrying" && turn.spokenWords !== undefined && (queuedSpeech || accepted === "steered")) {
+          this.retiringSpeech.set(turn.id, "unread");
+        }
         // Accepted into the running turn is not read: the agent takes it at its next step
         // and only then writes it to the transcript the log is drawn from. Keep it on
         // screen until then, unless the turn has already ended and cannot hold it.
         const current = this.registry.getSession(session.id);
-        if (accepted === "steered" && current && !steerReadWindowClosed(current)) {
+        if (queuedSpeech && current) {
+          const scan = this.watchSteerReceipt(turn.noteKey, receiptFrom);
+          const queued: QueuedSpeechRead = { id: turn.id, sessionId: session.id, text: turn.text, acceptedAt: this.deps.now(),
+            acceptedGeneration: generation, matched: false, result: "pending" };
+          scan.queued.set(turn.id, queued);
+          const call = this.deps.conversationDelivery();
+          call?.awaitRead(session.id, turn.id, () => {
+            if (queued.result !== "pending") return queued.result;
+            if (this.stopped || this.steerScans.get(turn.noteKey)?.queued.get(turn.id) !== queued) return "unconfirmed";
+            this.scanSteerReceiptsFor(turn.noteKey);
+            this.reconcileQueuedReads(turn.noteKey, this.registry.getSession(session.id));
+            return queued.result;
+          });
+          call?.queueNotice(session.id, turn.id, "queued",
+            () => !this.stopped && scan.queued.get(queued.id) === queued && !queued.matched);
+          this.scanSteerReceiptsFor(turn.noteKey);
+          this.reconcileQueuedReads(turn.noteKey, current);
+        } else if (accepted === "steered" && current && (!steerReadWindowClosed(current) || turn.spokenWords !== undefined)) {
+          this.watchSteerReceipt(turn.noteKey, receiptFrom);
           this.registry.recordSteeredTurn(turn.noteKey, {
             id: turn.id,
             text: turn.text,
             operatorWords: turn.operatorWords,
             acceptedAt: this.deps.now(),
           });
-          this.watchSteerReceipt(turn.noteKey, receiptFrom);
         }
         if (turn.spokenWords === undefined) publish();
       }
@@ -1755,7 +2167,7 @@ export class PendingTurnManager {
         withdrawOutboxSend(outboxSend);
         withdrawPersonDelivery(personSend);
         if (spokenRefusal === SPOKEN_TRANSCRIPT_CHANGED) this.spokenPreparationFailed(turn);
-        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? errorMessage(err));
+        else this.releaseRefused(turn, outboxSend, spokenRefusal ?? errorMessage(err), steer);
       }
     } finally {
       if (this.sdkHandoffs.get(turn.noteKey) === handoff) {
@@ -1950,6 +2362,10 @@ export class PendingTurnManager {
     }
     if (this.residentTurnStatus(current, handoff.turn) !== "ready") return "Resident handoff is waiting for its verified session and grant.";
     if (this.spokenBlocked(current, handoff.turn)) return "Voice is off or the agent is waiting on a review.";
+    if (steer && handoff.turn.spokenWords !== undefined &&
+      (!this.guided.has(handoff.turn) || !this.canSteerSpoken(current, handoff.turn))) {
+      return "The conversation or running turn changed before steering.";
+    }
     if (steer ? (!this.canDeliver(current) || !canSteerMessage(current)) : !this.readyToDrain(current)) {
       return "The session reset, became busy, or opened a dialog before delivery.";
     }
@@ -2144,7 +2560,12 @@ export class PendingTurnManager {
       activityObservedAt: candidate.pickupObservedAt,
     });
     this.pickup.delete(turn.noteKey);
-    const publish = this.deliveryConfirmation(sessionId, turn, candidate.generation, candidate.transition);
+    const publish = this.deliveryConfirmation(
+      sessionId,
+      turn,
+      candidate.generation,
+      candidate.transition,
+    );
     this.retireDelivered(sessionId, turn, candidate.spokenReservationId, candidate.callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
     if (turn.spokenWords === undefined) publish();
     this.registry.refreshPendingTurns(turn.noteKey);
@@ -2159,7 +2580,7 @@ export class PendingTurnManager {
   }
 
   /** Retry only the bookkeeping for a known refusal. The handoff UUID or original unreserved claim fences a replay. */
-  private releaseRefused(turn: ClaimedPendingTurn, send: OutboxSend | null, detail: string, failures = 0): void {
+  private releaseRefused(turn: ClaimedPendingTurn, send: OutboxSend | null, detail: string, steer = false, failures = 0): void {
     const reservationId = send?.kind === "spoken" ? send.reservationId : null;
     let released: PendingTurn | null;
     try {
@@ -2170,7 +2591,7 @@ export class PendingTurnManager {
       if (turn.spokenWords === undefined) throw error;
       console.warn(`[pending-turns] could not record spoken refusal for ${turn.id}:`, errorMessage(error));
       const key = reservationId ?? `refusal:${turn.spokenClaimId}`;
-      if (!this.stopped) this.retrySettlement(key, failures, () => this.releaseRefused(turn, send, detail, failures + 1));
+      if (!this.stopped) this.retrySettlement(key, failures, () => this.releaseRefused(turn, send, detail, steer, failures + 1));
       return;
     }
     // The retired grant cannot return. Reclaim the original words without spending a proof attempt.
@@ -2183,6 +2604,9 @@ export class PendingTurnManager {
       this.draining.add(key);
       try { this.registry.refreshPendingTurns(key); }
       finally { if (!alreadyDraining) this.draining.delete(key); }
+      // Idle inside the steer guard also needs a wake after a delayed release.
+      const live = steer && this.registry.sessionForNoteKey(key);
+      if (live && this.nextDelivery(live)?.action === "idle") this.scheduleDrain(key);
     }
   }
 
@@ -2207,17 +2631,28 @@ export class PendingTurnManager {
       this.retrySettlement(retryKey, failures, () => this.retireDelivered(sessionId, turn, reservationId, callerIdentity, onCommit, failures + 1));
       return "retrying";
     }
+    const read = this.retiringSpeech.get(turn.id) === "read";
+    this.retiringSpeech.delete(turn.id);
     if (retiredKey === null) return "stale";
     if (failures > 0 || retiredKey !== turn.noteKey) this.registry.refreshPendingTurns(retiredKey);
     onCommit?.();
+    if (read) this.registry.confirmSpokenDelivery(turn.id, "native-read");
     return "committed";
   }
 
-  private deliveryConfirmation(sessionId: string, turn: PendingTurn & { operatorWords?: string }, generation: number,
-    transition: ConversationTransition | undefined): () => void {
+  private deliveryConfirmation(
+    sessionId: string,
+    turn: PendingTurn & { operatorWords?: string },
+    generation: number,
+    transition: ConversationTransition | undefined,
+    awaitingRead?: "steered" | "queued",
+    recoveryEvidence?: InjectionTurnEvidence,
+    suppressInjectionConfirm = false,
+  ): () => void {
     return () => {
       if (transition && this.registry.getSession(sessionId)) this.conversation.delivered(transition);
-      this.journalDelivered(sessionId, turn, generation);
+      if (turn.spokenWords !== undefined && awaitingRead !== "queued") this.deps.conversationDelivery()?.delivered(sessionId, turn.id, generation);
+      this.journalDelivered(sessionId, turn, generation, !!awaitingRead, recoveryEvidence, suppressInjectionConfirm);
     };
   }
 
@@ -2244,7 +2679,14 @@ export class PendingTurnManager {
    * reason stated once on `prompt-journal.ts`, and the emit runs listeners that the
    * Registry's own contract already forbids from throwing.
    */
-  private journalDelivered(sessionId: string, turn: PendingTurn & { operatorWords?: string }, generation: number): void {
+  private journalDelivered(
+    sessionId: string,
+    turn: PendingTurn & { operatorWords?: string },
+    generation: number,
+    awaitingRead: boolean,
+    recoveryEvidence?: InjectionTurnEvidence,
+    suppressInjectionConfirm = false,
+  ): void {
     const now = this.deps.now();
     // No try/catch: `journalScoutPrompt` cannot throw, and the reason is stated once on
     // `prompt-journal.ts` rather than re-argued at each of its callers. A local guard here
@@ -2255,12 +2697,14 @@ export class PendingTurnManager {
     // `announceTurn` reserved it before the send, so this confirms that one entry: recording it
     // again would owe a second echo for one delivery and swallow the operator's next identical turn.
     const author = daemonAuthorOf(turn);
-    if (author) confirmReservedInjection(sessionId, turn.text, author);
+    if (author) {
+      if (!suppressInjectionConfirm) confirmReservedInjection(sessionId, turn.text, author, recoveryEvidence);
+    }
     else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,
       ...(!author && { humanText: turn.operatorWords ?? turn.spokenWords ?? turn.text }),
-      ...(turn.spokenWords !== undefined && { spoken: { generation } }),
+      ...(turn.spokenWords !== undefined && { spoken: { generation, ...(awaitingRead && { awaitingRead: true }) } }),
     });
   }
 

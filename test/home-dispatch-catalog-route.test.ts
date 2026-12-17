@@ -8,7 +8,7 @@ import { EventParser } from "../src/cli/daemon-stream.ts";
 import { runCli } from "../src/cli/index.ts";
 import { SessionListSchema, SessionStreamEventSchema } from "../src/shared/home-dispatch-sessions.ts";
 import { HARNESS_MODEL_CATALOG } from "../src/shared/model.ts";
-import { meta, mkSession } from "./helpers/session-fixture.ts";
+import { meta, mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
@@ -140,11 +140,11 @@ test("mctl get models and mctl ls agree on discovered and shipped model labels, 
   enableHeadlessMode();
   registry.sessionList = () => [
     mkSession({
-      id: "reported", name: "reported", agent: "codex", configuredModel: "gpt-6.2-astra",
+      id: "reported", name: "reported", task: mkTaskSummary({ id: "t-reported", kind: "ship" }), agent: "codex", configuredModel: "gpt-6.2-astra",
       meta: meta({ modelId: discovered.id, model: "GPT-6.2 Sol" }),
     }),
-    mkSession({ id: "configured", name: "configured", agent: "codex", configuredModel: discovered.id, meta: null }),
-    mkSession({ id: "shipped", name: "shipped", agent: "codex", configuredModel: "gpt-6.2-astra", meta: null }),
+    mkSession({ id: "configured", name: "configured", task: mkTaskSummary({ id: "t-configured", kind: "ship" }), agent: "codex", configuredModel: discovered.id, meta: null }),
+    mkSession({ id: "shipped", name: "shipped", task: mkTaskSummary({ id: "t-shipped", kind: "ship" }), agent: "codex", configuredModel: "gpt-6.2-astra", meta: null }),
   ];
   const call = async (args: string[]): Promise<string> => {
     const out: string[] = [];

@@ -69,7 +69,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, COPILOT_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -77,7 +77,7 @@ import { AchievementCelebrations } from "./achievements/Celebrations.tsx";
 import { useAchievements } from "./achievements/store.ts";
 import { inboxFigures, type AttentionInput } from "@shared/inbox/index.ts";
 import { NO_NEED_YOU_GAPS, needYouGaps, needYouTooltip, titleBarBubbles } from "./lib/inbox-title-bar.ts";
-import type { InboxOpen } from "./lib/inbox-split.ts";
+import type { InboxOpen, InboxViewBookmark } from "./lib/inbox-split.ts";
 import { setInboxCategory } from "./lib/inbox-categories.ts";
 import { fitTopbar, observeTopbar } from "./topbarLadder.ts";
 import type { ActionBarHandle } from "./components/ActionBar.tsx";
@@ -124,7 +124,8 @@ import { settingsGearDot } from "./lib/settings-dots.ts";
 import { WORKFLOW_LAUNCH_FIX_DOORS } from "./lib/workflow-fix.ts";
 import type { WorkflowLaunchFix } from "@shared/workflow.ts";
 import type { EnvironmentCheckId } from "@shared/environment-checks.ts";
-import { setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { SETUP_REPOSITORY_ANCHORS, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { setupReportsNoRepositories } from "@shared/setup-banner.ts";
 import { ShipLogPage } from "./components/ShipLogPage.tsx";
 import { ScoutsPage } from "./components/scouts/ScoutsPage.tsx";
 import { LineStageDock, LineStrip, type LineDockProps } from "./components/LineStrip.tsx";
@@ -137,6 +138,7 @@ import { LINE_STAGE_TARGETS } from "./lib/line-targets.ts";
 import { nextLineDrawer, type LineDrawerStage } from "./lib/line-drawer.ts";
 import type { LineStageId } from "@shared/line.ts";
 import { Tooltip } from "./components/Tooltip.tsx";
+import { FirstRunFleetActions } from "./components/FirstRunFleetActions.tsx";
 import { Topbar } from "./components/Topbar.tsx";
 import { ConsoleView } from "./components/layouts/ConsoleView.tsx";
 import { ManagedEpisodeHistory, useManagedEpisodeHistory } from "./components/ManagedEpisodeHistory.tsx";
@@ -456,6 +458,7 @@ export function App(): React.JSX.Element {
     featureFlags,
     whatsNew,
     removeWhatsNewCard,
+    removeWhatsNewCards,
     subscribeFeatureFlags,
     shaping,
     subscribeShaping,
@@ -561,8 +564,13 @@ export function App(): React.JSX.Element {
     [residentRuns, residentProfiles],
   );
   // Call signs and reference names are voice's names: they name an agent only while it is on.
-  // Read while Settings > Voice or voice practice is open: practice shows the separator word and cancel window.
-  const voiceConfig = useVoiceConfig(spokenNames && ((route.page === "settings" && route.category === "voice") || (hasSnapshot && route.page === "voice-practice")));
+  const focusedInbox = resolveFeatureFlag(FOCUSED_INBOX_FLAG_ID, featureFlags);
+  // Read while Settings > Voice, Settings > Inbox (under Focused Inbox), or voice practice is open.
+  const voiceConfig = useVoiceConfig(
+    spokenNames
+    && ((route.page === "settings" && (route.category === "voice" || (focusedInbox && route.category === "inbox")))
+      || (hasSnapshot && route.page === "voice-practice")),
+  );
   // Muted report authors: left out of the fold and its to read figure, and never notified.
   const mutedReportAuthors = useMemo(() => mutedAuthorKeys(reportMutes), [reportMutes]);
   // Muted Reply speakers: left out of the Replies section and the to read figure, never read.
@@ -1156,11 +1164,39 @@ export function App(): React.JSX.Element {
   }, [historyOpen, popRoot, closeTrayHistory]);
   // Remember a detour independently of the picker and of passed/skipped progress.
   const [practiceReturn, setPracticeReturn] = useState<PracticeReturn | null>(readPracticeReturn);
+  const [inboxReturn, setInboxReturn] = useState<{
+    inbox: InboxOpen;
+    view: InboxViewBookmark;
+    returnRoute: typeof route;
+    pinnedReport: PinnedReport | null;
+  } | null>(null);
   const practiceClosure = usePracticeClosure();
   useEffect(() => {
     savePracticeReturn(route.page === "settings" ? practiceReturn : null);
     if (route.page !== "settings" && route.page !== "voice-practice") setPracticeReturn(null);
+    if (route.page !== "settings") setInboxReturn(null);
   }, [route.page, practiceReturn]);
+  const openInboxSettings = useCallback((view: InboxViewBookmark) => {
+    if (!inbox) return;
+    const savedInbox = inbox;
+    const savedRoute = route;
+    const savedPinned = pinnedReport?.status === "ready" ? pinnedReport : null;
+    navigate({ page: "settings", category: "inbox" }, (allowed) => {
+      if (!allowed) return;
+      setInboxReturn({ inbox: savedInbox, view, returnRoute: savedRoute, pinnedReport: savedPinned });
+      setInbox(null);
+    });
+  }, [inbox, route, pinnedReport, navigate]);
+  const returnToInbox = useCallback(() => {
+    if (!inboxReturn) return;
+    const saved = inboxReturn;
+    navigate(saved.returnRoute, (allowed) => {
+      if (!allowed) return;
+      setInboxReturn(null);
+      setPinnedReport(saved.pinnedReport);
+      setInbox({ ...saved.inbox, restoreView: saved.view });
+    });
+  }, [inboxReturn, navigate]);
   const openVoiceSetup = useCallback(() => openSettingsAnchor("setup", "setup/family-voice"), [openSettingsAnchor]);
   const openForemanTrust = useCallback(
     (): void => openSettingsAnchor("trust", "trust/matrix"),
@@ -1196,6 +1232,15 @@ export function App(): React.JSX.Element {
     },
     [openSettingsAnchor, refreshSetup],
   );
+  // Re-read for the same reason: the index may have changed since startup.
+  const openRepositorySetup = useCallback((): void => {
+    void refreshSetup();
+    openSettingsAnchor("setup", SETUP_REPOSITORY_ANCHORS.add);
+  }, [openSettingsAnchor, refreshSetup]);
+  // The empty fleet offers Dispatch and repository setup only while Setup's reading says
+  // nothing is indexed, so an install with repositories keeps the fleet it always had.
+  const noRepositories = setup.view ? setupReportsNoRepositories(setup.view.rows) : false;
+  const refreshSetupReading = useCallback((): void => { void refreshSetup(); }, [refreshSetup]);
   const [scoutsTabRequest, setScoutsTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [intentTabRequest, setIntentTabRequest] = useState<{ sessionId: string; nonce: number } | null>(null);
   const [workflowsTabRequest, setWorkflowsTabRequest] = useState<{
@@ -1626,7 +1671,7 @@ export function App(): React.JSX.Element {
   ): void => {
     if (activeTourRef.current || (fromPalette
       ? !overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
-      : overlaysRef.current.anyOpen)) return;
+      : !overlaysRef.current.onlyOpen(OVERLAY_IDS.whatsNew))) return;
     startupTourHandled.current = true;
     // A palette opened from the document root has no focusable invoker to return to.
     tourPickerOrigin.current = origin.element === document.body
@@ -2008,6 +2053,8 @@ export function App(): React.JSX.Element {
     return true;
   }, [boardOpen, filter, layout, lineDrawer, navigate, route, selectedId, tourStarters]);
 
+  const nonWhatsNewOverlayOpen = !overlays.onlyOpen(OVERLAY_IDS.whatsNew);
+
   useEffect(() => {
     const decision = startupTourDecision({
       handled: startupTourHandled.current,
@@ -2021,7 +2068,7 @@ export function App(): React.JSX.Element {
       // dialog must not open past an opt-out for a debt another window has since settled.
       announcing: owedTourAnnouncement() !== null,
       hasTours: catalog.length > 0,
-      busy: namePromptPending || overlaysRef.current.anyOpen || activeTour !== null,
+      busy: namePromptPending || !overlaysRef.current.onlyOpen(OVERLAY_IDS.whatsNew) || activeTour !== null,
     });
     if (decision === "settle") startupTourHandled.current = true;
     if (decision === "wait") {
@@ -2052,8 +2099,8 @@ export function App(): React.JSX.Element {
     catalog,
     hasSnapshot,
     namePromptPending,
+    nonWhatsNewOverlayOpen,
     openTourPicker,
-    overlays.anyOpen,
     owedTourAnnouncement,
     showToursOnStartup,
     startupRecheck,
@@ -4754,7 +4801,7 @@ export function App(): React.JSX.Element {
       if (
         route.page !== "voice-card" && chord === bindings.settingsSearch &&
         (!typing || chordHasCommandModifier(bindings.settingsSearch)) &&
-        overlaysRef.current.onlyOpen(OVERLAY_IDS.palette)
+        overlaysRef.current.openEntries.every((entry) => entry.id === OVERLAY_IDS.palette || entry.id === OVERLAY_IDS.whatsNew)
       ) {
         e.preventDefault();
         setPaletteOpen((open) => {
@@ -5027,8 +5074,8 @@ export function App(): React.JSX.Element {
       // The Console's stage dock is a row of ordinary buttons, so Tab and Shift+Tab move along
       // it natively. Without this they would act as they do on a rail row: Tab dives into the
       // reader and Shift+Tab cycles the selected session's permission mode, so a keyboard could
-      // never get from Intake to Backlog. The achievement ribbon and What's new cards
-      // also rely on native Tab order between their buttons.
+      // never get from Intake to Backlog. The achievement ribbon also relies on native Tab order
+      // between its buttons.
       // In the Idle preview, Tab enters a section's controls and rows natively.
       // Once a row has focus, Tab and Shift+Tab keep their session shortcuts.
       const inIdleSections = Boolean(target?.closest(".has-idle-sections"));
@@ -5039,9 +5086,7 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon, .whats-new") ||
-        // Let focus reach the first card through the top bar and any intervening banners.
-        target?.closest(":is(.topbar, .app-banner):has(~ .whats-new)") ||
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") ||
         (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
@@ -5889,17 +5934,6 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
-        {route.page === "fleet" && whatsNew.length > 0 && (
-          <WhatsNew
-            cards={whatsNew}
-            shortcutsReady={connected && hasSnapshot}
-            canOpenShortcut={canOpenCardShortcut}
-            onAcknowledged={(card, category) => {
-              removeWhatsNewCard(card.id);
-              if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
-            }}
-          />
-        )}
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice
@@ -6129,6 +6163,7 @@ export function App(): React.JSX.Element {
           settings={(
             <SettingsPage
               onReturnToPractice={practiceReturn ? () => navigate({ page: "voice-practice" }) : undefined}
+              onReturnToInbox={inboxReturn ? returnToInbox : undefined}
               voiceConfig={voiceConfig}
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}
@@ -6436,6 +6471,13 @@ export function App(): React.JSX.Element {
                 Start a {agentList(visibleAgentTypes(resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, featureFlags)))} session in a terminal pane and it will appear
                 here.
               </p>
+              {noRepositories && (
+                <FirstRunFleetActions
+                  onDispatch={openDispatch}
+                  onSetUpRepositories={openRepositorySetup}
+                  onRepositoriesFound={refreshSetupReading}
+                />
+              )}
               {/* The stream can be reconnecting behind this screen, which looks identical to
                   "nothing is running" - so the way out of a stale view is printed here rather
                   than left for the operator to guess. */}
@@ -6508,8 +6550,27 @@ export function App(): React.JSX.Element {
                 stores={paletteStores}
               />
 
+              {/* Centered What's new deck: sits behind any active tour, tour picker, or higher-priority
+                  dialog, surfacing automatically once that layer closes. */}
+              {route.page === "fleet"
+                && whatsNew.length > 0
+                && !tourPickerOpen
+                && !activeTour
+                && !nonWhatsNewOverlayOpen && (
+                  <WhatsNew
+                    cards={whatsNew}
+                    shortcutsReady={connected && hasSnapshot}
+                    canOpenShortcut={canOpenCardShortcut}
+                    onAcknowledged={(card, category) => {
+                      removeWhatsNewCard(card.id);
+                      if (category && canOpenCardShortcut(card, category)) navigate({ page: "settings", category });
+                    }}
+                    onAcknowledgedAll={removeWhatsNewCards}
+                  />
+                )}
+
               <OperatorNamePrompt pending={namePromptPending && !activeTour && !tourPickerOpen
-                && overlays.onlyOpen(OVERLAY_IDS.operatorName)} />
+                && overlays.openEntries.every((entry) => entry.id === OVERLAY_IDS.operatorName || entry.id === OVERLAY_IDS.whatsNew)} />
               {tourPickerOpen && (
                 <TourPicker entries={catalog} featuredId={tourPickerFeatured} enabled={showToursOnStartup}
                   hydrated={tourPreferenceHydrated} saving={tourPreferenceSaving}
@@ -6553,6 +6614,8 @@ export function App(): React.JSX.Element {
                   // The question stays pending; "to answer" brings the operator back to decide.
                   onOpenPath={openSessionPathOnFleet}
                   rules={inboxRules ? inboxRulesControls : undefined}
+                  initialView={inbox.restoreView ?? null}
+                  onOpenInboxSettings={openInboxSettings}
                 />
               )}
               {/* Open report: an agent report's attached document, from its stored copy. Opened from
@@ -6796,6 +6859,10 @@ export function App(): React.JSX.Element {
           onOpenEnvironmentFix={check => {
             if (followUpRequest?.followUp) requestDispatch({ kind: "repair-follow-up", followUp: followUpRequest.followUp });
             openEnvironmentFix(check);
+          }}
+          onOpenRepositorySetup={() => {
+            if (followUpRequest?.followUp) requestDispatch({ kind: "repair-follow-up", followUp: followUpRequest.followUp });
+            openRepositorySetup();
           }}
           onEnsembleLaunched={openEnsembleRun}
           residentProfiles={residentProfiles}

@@ -1,3 +1,4 @@
+import { INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { OpenCardsSchema, VOICE_DASHBOARD_CONFIRM_MS, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, VOICE_CARDS_EARLIEST_HEADER, VOICE_CARDS_OBSERVED_HEADER, VOICE_FOCUS_TIME_HEADER, VOICE_MONOTONIC_TIME_HEADER, VOICE_OBSERVATION_ID_HEADER, VOICE_REPORT_REVISION_HEADER } from "@shared/voice-answers.ts";
 import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
@@ -9,6 +10,7 @@ import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
 import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { isUnaddressedInboxCommand, TYPED_CAPTURE_PREFIX, VoiceListenerUtteranceSchema, VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "@shared/voice-routing.ts";
+import { speechCaptureKey } from "./conversation-capture.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
 import { settingsLookup } from "@shared/voice-form-navigation.ts";
 import { settingsForm, VoiceFormExchange } from "@shared/voice-form-targets.ts";
@@ -16,10 +18,10 @@ import { VoiceFormOwner } from "./form-owner.ts";
 import { voiceFormConversations } from "./form-conversation.ts";
 import { VoiceHeardLog } from "./heard-log.ts";
 import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
-import { defaultVoiceDecider, voiceModelRoutingAllowed, type VoiceDecider } from "./decide.ts";
+import { turnComplete, defaultVoiceDecider, voiceModelRoutingAllowed, type VoiceDecider } from "./decide.ts";
 import { decisionKeyAvailability, decisionKeyRevisions, removeDecisionKey, saveDecisionKey, savedDecisionKeys } from "./decision-key.ts";
 import {
-  VoiceDecisionKeyProviderSchema,
+  VoiceEndpointSchema, VoiceDecisionKeyProviderSchema,
   VoiceDecisionKeyPutSchema,
   voiceDecisionKeyReport,
   type VoiceKeyAvailability,
@@ -32,7 +34,7 @@ import { endedOnShutdown, openEndedRequests } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
-  VOICE_CONVERSATION_FLAG, ConversationMutationSchema,
+  VOICE_CONVERSATION_FLAG, ConversationMutationSchema, ConversationFinishSchema, ConversationPlaybackSchema, ConversationInterruptionSchema,
   heardCaptureMode,
   VOICE_FLAG, VOICE_FORM_FILL_FLAG,
   VOICE_BACKENDS,
@@ -42,11 +44,17 @@ import {
   VOICE_DICTATION_OPEN_HEADER,
   VOICE_DICTATION_SEQ_HEADER,
   VOICE_DRAINING_REVISIONS_HEADER,
+  VOICE_STOP_LISTENING_HEADER,
   VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_FORM_CAPTURE_HEADER,
   VOICE_FORM_CAPTURE_VERSION,
   VOICE_FORM_ONSET_HEADER,
   VOICE_HOLD_BLOCK_TEXT,
+  VOICE_HOLD_KEPT_TEXT,
+  VOICE_HOLD_NOT_SENT_STEM,
+  VOICE_RESEND_INSTRUCTION,
+  VOICE_SAY_IT_AGAIN,
+  VOICE_SHELL_REPORT_LAPSE_MS,
   VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_ID_HEADER,
   VOICE_RELEASE_REVISION_HEADER,
@@ -63,6 +71,7 @@ import {
   VoiceMuteRequestSchema,
   VoiceProviderIntentSchema,
   VoiceRevisionSchema,
+  VoiceShellHoldersSchema,
   VoiceShellReportSchema,
   type VoiceRevision,
   type VoicePlaybackWaitResponse,
@@ -86,10 +95,6 @@ import { correctHeardText, correctHeardTranscript } from "./custom-words.ts";
  * disabled route still answers 404 before any body is read.
  */
 const VOICE_BODY_MAX_BYTES = 128 * 1024;
-
-function speechCaptureKey(owner: string | undefined, revision: string | undefined, onsetUs: number): string {
-  return JSON.stringify([owner, revision, onsetUs]);
-}
 
 function writeExpired(value?: string): boolean {
   if (value === undefined) return false;
@@ -145,6 +150,32 @@ async function waitForPlaybackChange(store: VoiceStateStore, revision: number, s
     clearTimeout(timeout);
     unsubscribe();
   }
+}
+
+/**
+ * How long a refused post waits for the shell to confirm its key state. The shell sends each key edge as
+ * it happens and a heartbeat every few seconds, so a report arrives well inside its lease; past that, the
+ * report has lapsed and the key state is unknown.
+ */
+const KEY_STATE_WAIT_MS = VOICE_SHELL_REPORT_LAPSE_MS;
+
+/** A refused hold whose key-up the shell never confirmed: its words are not kept, since some may follow it. */
+const NOT_SENT_KEY_UP_UNCONFIRMED = `Not sent: Mission Control could not confirm when the talk key came up. ${VOICE_SAY_IT_AGAIN}`;
+
+/** Resolve once `settled` holds after a store change, at `timeoutMs`, or when `signal` aborts. */
+function waitForStore(store: VoiceStateStore, settled: () => boolean, timeoutMs: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      unsubscribe();
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const unsubscribe = store.onChange(() => { if (settled()) finish(); });
+    const timeout = setTimeout(finish, timeoutMs);
+    signal.addEventListener("abort", finish, { once: true });
+    if (signal.aborted || settled()) finish();
+  });
 }
 
 function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string, owner?: string): Promise<void> {
@@ -314,6 +345,19 @@ export function registerVoiceRoutes(
     }
     if (writeExpired(c.req.header("x-voice-config-expires-at"))) {
       return c.json({ error: "The settings change expired.", config: getVoiceConfig() }, 409);
+    }
+    const expectedRetentionHeader = c.req.header("x-voice-expected-retention-days");
+    if (replies?.replyRetentionDays !== undefined && expectedRetentionHeader !== undefined) {
+      const expectedDays = Number(expectedRetentionHeader);
+      const currentConfig = getVoiceConfig();
+      const currentDays = currentConfig.spokenReplies.replyRetentionDays;
+      if (!Number.isInteger(expectedDays) || (replies.replyRetentionDays < currentDays && currentDays !== expectedDays)) {
+        return c.json({
+          error: "Reply retention changed in another window. Confirm before shortening.",
+          code: "retention_changed",
+          config: currentConfig,
+        }, 409);
+      }
     }
     const ticket = c.req.header("x-voice-provider-ticket");
     const { hotkey, ...settings } = parsed.data;
@@ -487,12 +531,16 @@ export function registerVoiceRoutes(
   });
   app.get("/voice/speech/jobs/:id/audio", gate, c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
-    if (store.capturePausePending) return c.notFound();
+    const id = c.req.param("id");
+    const instance = c.req.header(VOICE_INSTANCE_HEADER);
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    if (store.playbackBlocked(id, instance, owner)) return c.notFound();
     // A multi-part job names the part its directive handed off; any other part is not served.
     const part = c.req.query("part");
     if (part !== undefined && !/^[1-9]\d{0,3}$/u.test(part)) return c.notFound();
-    const wav = store.speech.audio(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), part === undefined ? undefined : Number(part));
+    const wav = store.speech.audio(id, instance, part === undefined ? undefined : Number(part));
     if (!wav) return c.notFound();
+    store.conversationEvent(owner, instance, id)?.fetched?.();
     if (c.req.query("timings") === "1" && store.state().speech.overlay?.captions && store.speech.requestTimings(c.req.param("id"))) {
       c.header("X-Mission-Caption-Timing", "1");
     }
@@ -501,12 +549,12 @@ export function registerVoiceRoutes(
   app.post("/voice/speech/jobs/:id/events", drainGate, limitBody, async c => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, z.discriminatedUnion("type", [
-      z.object({ type: z.literal("started"), part: z.int().min(1).optional() }),
+      z.object({ type: z.literal("started"), playback: ConversationPlaybackSchema.optional(), part: z.int().min(1).optional() }),
       z.object({ type: z.literal("timings"), part: z.int().positive(), includeReference: z.boolean().optional(),
         words: z.array(z.object({ text: z.string().max(512), startMs: z.number().nonnegative() })).max(2048) }),
-      z.object({ type: z.literal("ended"), outcome: z.enum(["finished", "stopped", "failed"]), part: z.int().min(1).optional() }),
+      z.object({ type: z.literal("ended"), finished: ConversationFinishSchema.optional(), interruption: ConversationInterruptionSchema.optional(), outcome: z.enum(["finished", "stopped", "failed"]), part: z.int().min(1).optional() }),
       // A multi-part job's part other than the last ended; the hold stays until `ended`.
-      z.object({ type: z.literal("part-ended"), part: z.int().min(1) }),
+      z.object({ type: z.literal("part-ended"), part: z.int().min(1), finished: ConversationFinishSchema.optional() }),
     ]));
     if (!parsed.ok) return parsed.res;
     const disabled = disabledFeatureResponse(c, VOICE_FLAG);
@@ -520,8 +568,19 @@ export function registerVoiceRoutes(
       return c.json({ ok: true, ...ack,
         ...(event.includeReference && reference && store.state().speech.overlay?.captions && { reference }) });
     }
-    const result = store.speech.event(c.req.param("id"), c.req.header(VOICE_INSTANCE_HEADER), event.type,
-      event.type === "ended" ? event.outcome : undefined, store.capturePausePending, event.part);
+    const instance = c.req.header(VOICE_INSTANCE_HEADER);
+    const id = c.req.param("id");
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    const finished = event.type === "ended" && event.outcome === "finished" ? event.finished : undefined;
+    const physical = store.conversationEvent(owner, instance, id, {
+      started: event.type === "started" ? event.playback : undefined,
+      interruption: event.type === "ended" && event.outcome === "stopped" ? event.interruption : undefined,
+      finished,
+      partFinish: event.type === "part-ended" ? event.finished : undefined,
+    });
+    if (event.type === "part-ended" && event.finished && !physical?.partEnded) return c.json({ ok: false }, 409);
+    const result = store.speech.event(id, instance, event.type,
+      event.type === "ended" ? event.outcome : undefined, store.playbackBlocked(id, instance, owner), finished?.part ?? event.part, physical);
     if (result === "hold_unavailable") return c.json({ error: "speech_hold_unavailable" }, 503);
     if (result === "stopping") return c.json({ ok: false, speak: { id: c.req.param("id"), stop: true } }, 409);
     if (result === "capture_active") return c.json({ ok: false, error: "capture_active" }, 409);
@@ -557,16 +616,23 @@ export function registerVoiceRoutes(
     const refusal = directiveRefusal(c);
     if (refusal) return refusal;
     const next = store.directiveFor(c.req.header(VOICE_INSTANCE_HEADER), state);
+    if (next.conversation?.overlap && !store.ownsCapture(c.req.header(VOICE_LISTENER_ID_HEADER))) {
+      return c.json({ error: "not_listener_owner" }, 409);
+    }
     const caption = state.speech.overlay?.current?.caption;
     if (caption && next.speak && !("stop" in next.speak) && next.speak.kind === "audio" &&
         caption.jobId === next.speak.id && caption.part === (next.speak.part ?? 1) && store.speech.requestTimings(caption.jobId)) {
       c.header("X-Mission-Caption-Timing", "1");
     }
     if (next.capture && state.mode === "push-to-talk") c.header(VOICE_HELD_REVISION_HEADER, next.revision);
-    const draining = store.drainingRevisions();
+    const draining = store.listenerDrainingRevisions();
     if (draining.length) c.header(VOICE_DRAINING_REVISIONS_HEADER, draining.join(","));
+    // Muted or off is a request to stop listening: nothing it has not been told to keep posts any more.
+    if (state.mode === "muted" || state.mode === "off") c.header(VOICE_STOP_LISTENING_HEADER, "1");
     // The poll may have missed capture-off between key-up and the following press.
-    const release = store.releasedCapture(c.req.query("revision")) ?? store.releasedCapture();
+    // A release withdrawn before this poll still ends at its key-up, though its words will be refused.
+    const release = store.releasedCapture(c.req.query("revision")) ?? store.withdrawnReleaseBoundary(c.req.query("revision")) ??
+      store.releasedCapture();
     if (release) {
       c.header(VOICE_RELEASE_REVISION_HEADER, release.revision);
       c.header(VOICE_RELEASE_TIME_HEADER, String(release.at));
@@ -656,6 +722,14 @@ export function registerVoiceRoutes(
     if (result.captureOffset !== undefined) c.header(VOICE_CAPTURE_LOCK_HEADER, String(result.captureOffset));
     return c.json({ accepted: true, protocol: result.protocol });
   });
+  // Who holds the microphone, apart from the shell report: it renews nothing the report renews.
+  app.post("/voice/shell-holders", gate, limitBody, async (c) => {
+    if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, VoiceShellHoldersSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    store.acceptShellHolders(parsed.data);
+    return c.json({ accepted: true });
+  });
   app.post("/voice/shell-report", gate, limitBody, async (c) => {
     if (!authed(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const parsed = await parseBody(c, VoiceShellReportSchema, { strict: true });
@@ -675,15 +749,17 @@ const ListenerDropSchema = z.object({
 }).strict();
 type ListenerDropReason = z.infer<typeof ListenerDropSchema>["reason"];
 
-const NOT_SENT_WHILE_SPEAKING = "Not sent: this was heard while a spoken reply played. Say it again.";
-const NOT_SENT_DECLINED = "Not sent: voice capture changed before this message could be delivered. Say it again.";
-const NOT_SENT_FOCUS_UNCONFIRMED = "Not sent: Mission Control could not confirm which field to type this into. Say it again.";
+// Both keep the message's words in Recently heard, so they point to the resend command.
+const NOT_SENT_WHILE_SPEAKING = `Not sent: this was heard while a spoken reply played. ${VOICE_RESEND_INSTRUCTION}`;
+// A declined push-to-talk message always keeps its words in Recently heard, so it points to resend.
+const NOT_SENT_DECLINED: string = VOICE_HOLD_KEPT_TEXT.released;
+const NOT_SENT_FOCUS_UNCONFIRMED = `Not sent: Mission Control could not confirm which field to type this into. ${VOICE_RESEND_INSTRUCTION}`;
 
 /** The Recently heard sentence for a hold the listener discarded. */
 export function notSentDetail(reason: ListenerDropReason, captureSeconds?: number): string {
   switch (reason) {
     case "playback-busy": return "Not sent: a spoken reply was playing when you pressed the talk key. Say it again.";
-    case "speech-to-play": return "Not sent: a spoken reply started during this hold. Say it again.";
+    case "speech-to-play": return `${VOICE_HOLD_NOT_SENT_STEM.speaker} ${VOICE_SAY_IT_AGAIN}`;
     case "microphone-permission": return "Not sent: the microphone was not available. Say it again.";
     case "no-recognizer": return "Not sent: the speech model was still loading. Say it again.";
     case "hold-limit": case "capture-limit":
@@ -695,9 +771,22 @@ export function notSentDetail(reason: ListenerDropReason, captureSeconds?: numbe
     case "no-speech": return "Not sent: no speech was heard during this hold. Say it again.";
     case "queue-full": return "Not sent: too many holds were waiting to be transcribed. Say it again.";
     case "input-stopped": case "interrupted": return "Not sent: the microphone stopped during this hold. Say it again.";
+    // The same words the daemon uses for a hold whose grant it withdrew: one event, one sentence.
     case "directive-change": case "desktop-cancel": case "protocol-change":
-      return "Not sent: voice capture changed during this hold. Say it again.";
+      return VOICE_HOLD_BLOCK_TEXT.grant.notSent;
   }
+}
+
+/**
+ * The Recently heard sentence for a push-to-talk message the daemon refuses, given what withdrew its
+ * hold's grant or revision (`withdrawnHoldCause`), if anything did. A hold withdrawn while the key was
+ * down says what changed, a spoken reply or voice capture; one withdrawn after its release, or refused
+ * with no recorded cause, says capture changed before delivery. Every one keeps its words, so it points
+ * to the resend command.
+ */
+export function refusedHoldDetail(cause: { changed: string; whileHeld: boolean } | undefined): string {
+  if (!cause?.whileHeld) return NOT_SENT_DECLINED;
+  return cause.changed.split(",").includes("speaker") ? VOICE_HOLD_KEPT_TEXT.speaker : VOICE_HOLD_KEPT_TEXT.grant;
 }
 
 // The store is a singleton and a test registers these routes more than once: only the latest router reports.
@@ -749,6 +838,7 @@ export function registerVoiceUtteranceRoutes(
     const enabled = () => featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_FORM_FILL_FLAG);
     const owner = router.formOwner = new VoiceFormOwner({
       enabled: () => enabled() && !["off", "unavailable", "muted"].includes(voiceStateStore.state().mode),
+      directAnswers: () => featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
       current: () => router.openCards.current,
       lookups: new Map([[settingsForm.id, settingsLookup(() => settingsControls(getFeatureFlagsConfig()))]]),
       review: id => router.inboxReview(id),
@@ -885,6 +975,22 @@ export function registerVoiceUtteranceRoutes(
       observation: bounds, observationId, calibrating, confirmed });
     return c.json({ ok }, ok ? 200 : 409);
   });
+  app.post("/voice/listener/endpoint", gate, requireFeature(VOICE_CONVERSATION_FLAG), limitBody, async c => {
+    if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
+    const parsed = await parseBody(c, VoiceEndpointSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
+    const { generation, onsetUs, lastVoiceUs, text } = parsed.data;
+    const store = voiceStateStore;
+    const owner = c.req.header(VOICE_LISTENER_ID_HEADER);
+    if (!store.ownsCapture(owner) || generation !== store.conversation?.current?.generation) {
+      return c.json({ complete: false });
+    }
+    const check = store.checkConversationSpeech(owner, c.req.query("revision"), onsetUs, lastVoiceUs);
+    if (!check) return c.json({ complete: false });
+    const signal = AbortSignal.any([check.signal, c.req.raw.signal]);
+    const complete = await turnComplete(text, signal, (check.deadlineUs - store.hostNowUs()) / 1000);
+    return c.json({ complete: complete && !signal.aborted && generation === store.conversation?.epoch && store.hostNowUs() < check.deadlineUs });
+  });
   app.post("/voice/listener/speech", gate, limitBody, async c => {
     if (!checkToken(c.req.header("x-harness-token"))) return c.json({ error: "unauthorized" }, 401);
     const onset = z.number().int().nonnegative();
@@ -904,7 +1010,17 @@ export function registerVoiceUtteranceRoutes(
     const capture = () => voiceStateStore.ownsCapture(owner) && featureEnabled(VOICE_FLAG)
       ? voiceStateStore.speechCapture(revision, speechStartUs, phase === "start" || phase === "capture-limit") : undefined;
     const call = voiceStateStore.conversation;
-    const previewEnabled = call && featureEnabled(VOICE_CONVERSATION_FLAG) && getVoiceConfig().listeningMode === "push-to-talk";
+    const previewEnabled = call && featureEnabled(VOICE_CONVERSATION_FLAG);
+    if (call?.current?.mode === "always-on") {
+      if (phase === "start" && voiceStateStore.beginConversationSpeech(owner, revision, speechStartUs)) {
+        call.input.onset(key, voiceStateStore.state().roster, call.identity);
+        return c.json({ accepted: true });
+      }
+      const accepted = (phase === "finish" || phase === "capture-limit") &&
+        voiceStateStore.finishConversationSpeech(owner, revision, speechStartUs);
+      if (accepted && phase === "capture-limit") router.captureLimit(key);
+      return c.json({ accepted });
+    }
     if (call?.input.retired(speechStartUs)) return c.json({ accepted: false });
     if (previewEnabled && phase === "start" && capture()) {
       call.input.onset(key, voiceStateStore.state().roster, call.identity);
@@ -984,7 +1100,16 @@ export function registerVoiceUtteranceRoutes(
    */
   function declined(utterance: VoiceUtterance, releaseUs: number | undefined, revision: string | undefined, afterFocus = false,
     detail = NOT_SENT_DECLINED, stage = afterFocus ? "after-focus" : "classify") {
-    const pushToTalk = releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk";
+    // After a mute or with Voice off the operator asked to stop listening: a hold that posts anyway
+    // keeps no words.
+    const mode = voiceStateStore.state().mode;
+    if (mode === "muted" || mode === "off") return;
+    // Nor does one spoken before such a stop that posts after listening resumed, direct key-up or not.
+    if (voiceStateStore.spokenBeforeListeningStopped(utterance.capturedAt)) return;
+    // A hold whose revision was withdrawn while the key was down is push-to-talk in any mode,
+    // including a hold during an Always-on call auto-mute.
+    const pushToTalk = releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk" ||
+      voiceStateStore.grantWithdrawnDuringHold(revision);
     // A direct hold always posts with its key-up: one without it was refused before key-up, by protocol.
     const grant = voiceStateStore.directive().localHold?.grant;
     const beforeKeyUp = releaseUs === undefined && !!grant && !!revision?.startsWith(grant + ":");
@@ -1009,7 +1134,8 @@ export function registerVoiceUtteranceRoutes(
     voiceStateStore.noteListenerOutcome(revision);
     voiceStateStore.invalidateFormCapture(revision);
     console.warn(`[voice] listener dropped dictation reason=${reason} released=${released} holdMs=${holdMs} ` +
-      `phrases=${phrases} revision=${logToken(revision)}`);
+      `phrases=${phrases} revision=${logToken(revision)}` +
+      (reason === "directive-change" ? voiceStateStore.grantChangeDetail(revision) : ""));
     if (!featureEnabled(VOICE_FLAG)) return c.json({ accepted: false });
     router.notSent(notSentDetail(reason, voiceStateStore.routingState().captureSeconds));
     return c.json({ accepted: true });
@@ -1037,7 +1163,7 @@ export function registerVoiceUtteranceRoutes(
     const onsetHeader = c.req.header(VOICE_SPEECH_START_HEADER);
     const onsetUs = onsetHeader === undefined ? undefined : Number(onsetHeader.trim() || NaN);
     const classify = (revision: string | undefined) =>
-      voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { startUs, onsetUs, endMs: end }, receivedUtterance.id);
+      voiceStateStore.classifyUtterance(revision, releaseUs, receivedUtterance.capturedAt, { owner, startUs, onsetUs, endMs: end }, receivedUtterance.id);
     let disposition = classify(submitted);
     if (disposition.kind === "held") {
       await waitForDirective(voiceStateStore, disposition.revision, c.req.raw.signal);
@@ -1051,7 +1177,8 @@ export function registerVoiceUtteranceRoutes(
       c.header(VOICE_RELEASE_REVISION_HEADER, disposition.release.revision);
       c.header(VOICE_RELEASE_TIME_HEADER, String(disposition.release.at));
     }
-    if (disposition.kind === "while-speaking") {
+    // Speech begun before the operator last asked to stop listening keeps no words here either.
+    if (disposition.kind === "while-speaking" && !voiceStateStore.spokenBeforeListeningStopped(receivedUtterance.capturedAt)) {
       const { id, capturedAt, text } = corrected();
       // A push-to-talk hold was meant for someone: say it was not sent. Always-on speech over a reply is ordinary.
       if (releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk") {
@@ -1062,7 +1189,44 @@ export function registerVoiceUtteranceRoutes(
           pauseMs: null, rule: "while-speaking", detail: "Heard while speaking" });
       }
     }
-    if (disposition.kind === "rejected") declined(corrected(), releaseUs, submitted);
+    if (disposition.kind === "rejected") {
+      // A withdrawn daemon-directed hold the listener ended past a key-up the daemon has since learned
+      // (the shell's key-up report came late) is clipped and retried as a release is, so no word said
+      // after the key came up is kept. Its words are kept only once a shell report covers the capture's
+      // end: one that ended after the latest report waits for the next, a key-up or the heartbeat.
+      const waiting = releaseUs === undefined && voiceStateStore.keyStateFor(submitted, end) === "pending";
+      // Its withdrawal record stays until this post is decided, so expiring mid-wait cannot settle it.
+      const unpin = waiting ? voiceStateStore.pinWithdrawal(submitted) : () => {};
+      try {
+        if (waiting) {
+          await waitForStore(voiceStateStore, () => voiceStateStore.keyStateFor(submitted, end) !== "pending", KEY_STATE_WAIT_MS, c.req.raw.signal);
+          if (c.req.raw.signal.aborted) return c.json({ accepted: false });
+        }
+        const boundary = releaseUs === undefined ? voiceStateStore.withdrawnReleaseBoundary(submitted) : undefined;
+        if (boundary && (!Number.isSafeInteger(end) || end > boundary.at)) {
+          // The clipped retry comes next: its record must still be there, with the cutoff, when it does.
+          voiceStateStore.renewWithdrawal(submitted);
+          c.header(VOICE_RELEASE_REVISION_HEADER, boundary.revision);
+          c.header(VOICE_RELEASE_TIME_HEADER, String(boundary.at));
+          return c.json({ accepted: false });
+        }
+        // A post that waited needs its record to the end: one gone before confirmation (cleared while the
+        // daemon reset its voice state) says nothing about the key either, so it keeps no words.
+        const vanished = waiting && voiceStateStore.withdrawnHoldCause(submitted) === undefined;
+        if (releaseUs === undefined && (vanished || voiceStateStore.keyStateFor(submitted, end) !== "settled")) {
+          // No report ever said when the key came up: say so, without the words, which could run past it.
+          console.warn(`[voice] declined a push-to-talk utterance stage=key-up-unconfirmed local=false revision=${logToken(submitted)}`);
+          if (!noticed.has(receivedUtterance.id) && !voiceStateStore.spokenBeforeListeningStopped(receivedUtterance.capturedAt)) {
+            noticed.add(receivedUtterance.id);
+            router.notSent(NOT_SENT_KEY_UP_UNCONFIRMED);
+          }
+          return c.json({ accepted: false });
+        }
+        declined(corrected(), releaseUs, submitted, false, refusedHoldDetail(voiceStateStore.withdrawnHoldCause(submitted)));
+      } finally {
+        unpin();
+      }
+    }
     if (disposition.kind !== "current" && disposition.kind !== "released") return c.json({ accepted: false });
     admit(receivedUtterance.id);
     const release = disposition.kind === "released" ? disposition.release : undefined;
@@ -1080,8 +1244,12 @@ export function registerVoiceUtteranceRoutes(
       // Bind it before any focus await. A retired hold can never fall back into a field.
       const call = voiceStateStore.conversation;
       const epoch = call?.epoch;
-      if (release && call) {
-        if (call.input.retired(release.pressedAtUs)) return c.json({ accepted: false });
+      const physicalStart = release?.pressedAtUs ?? onsetUs;
+      if (call?.current?.mode === "always-on" && receivedUtterance.backend !== voiceStateStore.routingState().backend) {
+        return c.json({ accepted: false });
+      }
+      if (call && physicalStart !== undefined && (release || voiceStateStore.state().mode === "listening")) {
+        if (call.input.retired(physicalStart)) return c.json({ accepted: false });
         if (featureEnabled(VOICE_CONVERSATION_FLAG)) {
           const utterance = corrected();
           const command = call.input.command(captureKey, utterance.text, voiceStateStore.state().roster, call.identity);
@@ -1089,7 +1257,7 @@ export function registerVoiceUtteranceRoutes(
             const listener = voiceStateStore.conversationListener();
             if (router.heard.has(utterance.id)) return c.json({ accepted: false });
             if (captureKey && (call.current || command?.action !== "start" || !command.sessionId)) router.retractPreviews(captureKey);
-            const turn = listener && call.input.complete(release.pressedAtUs, onsetUs ?? startUs ?? release.pressedAtUs,
+            const turn = listener && call.input.complete(physicalStart, onsetUs ?? startUs ?? physicalStart,
               utterance, listener, call.epoch, call.current);
             if (!turn) {
               if (captureKey) router.retractPreviews(captureKey);
@@ -1099,10 +1267,10 @@ export function registerVoiceUtteranceRoutes(
             if (captureKey && !accepted) router.retractPreviews(captureKey);
             if (command || !accepted) {
               const detail = accepted ? "Conversation" : command
-                ? "Conversation unavailable. Check the call sign, listener and speaker." : "Message not sent.";
+                ? voiceStateStore.state().conversation?.unavailable ?? "Conversation unavailable. Check the call sign, listener and speaker." : "Message not sent.";
               router.heard.record({ id: utterance.id, time: utterance.capturedAt, text: utterance.text,
                 outcome: accepted ? "control" : "failed", matchedName: call.current?.name ?? null,
-                rule: "conversation", pauseMs: null, detail }, "push-to-talk");
+                rule: "conversation", pauseMs: null, detail }, release ? "push-to-talk" : "always-on");
               if (!accepted) router.publishNotSent(utterance.id, detail);
             }
             return c.json({ accepted });
@@ -1162,6 +1330,7 @@ export function registerVoiceUtteranceRoutes(
         captureKey, dictation: dictation ?? null, onCapacity: allowRetry }, state) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);
+      if (voiceStateStore.conversation?.current?.mode === "always-on") voiceStateStore.publish();
     }
   });
   // Recently heard, and the heard log behind it. `since`, `before`/`beforeId`, `ids` and `limit` ask

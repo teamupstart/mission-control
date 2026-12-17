@@ -83,7 +83,16 @@ export function retireEndedSystemResidentEpisodes(): number {
     LEFT JOIN resident_runs u ON u.id = sr.id
     LEFT JOIN tasks t ON t.id = e.task_id
     WHERE e.refusal IS NULL AND e.disposition IS NULL AND e.state IN ('live', 'recoverable')
-      AND (u.ended_at IS NOT NULL OR t.status IN ('done', 'cancelled', 'failed'))`).all() as Array<{
+      AND (u.ended_at IS NOT NULL OR t.status IN ('done', 'cancelled', 'failed'))
+      AND COALESCE(t.outcome, '') <> 'Copilot was turned off.'
+      AND e.id = (
+        SELECT latest.id FROM managed_episodes latest
+        WHERE latest.session_id = e.session_id AND latest.refusal IS NULL AND latest.state <> 'superseded'
+        ORDER BY latest.rowid DESC LIMIT 1
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM tasks other WHERE other.session_id = e.session_id AND other.id <> e.task_id
+      )`).all() as Array<{
     id: string;
     sessionId: string;
     deliveryOutcome: string | null;
@@ -106,13 +115,18 @@ export function retireEndedSystemResidentEpisodes(): number {
     }
     // Also retire any live SDK session rows left behind by an ended system resident run (for
     // example when managed-session-completion was off on an older build) so restore never
-    // relaunches an invisible orphan Copilot driver.
+    // relaunches an invisible orphan Copilot driver, while preserving flag-off and reassigned
+    // sessions owned by another task.
     db.prepare(`UPDATE sdk_sessions SET status = 'exited', turn_in_progress = 0
       WHERE status IN ('starting', 'running', 'suspended') AND task_id IN (
         SELECT sr.task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL}) sr
         LEFT JOIN resident_runs u ON u.id = sr.id
         LEFT JOIN tasks t ON t.id = sr.task_id
-        WHERE u.ended_at IS NOT NULL OR t.status IN ('done', 'cancelled', 'failed')
+        WHERE (u.ended_at IS NOT NULL OR t.status IN ('done', 'cancelled', 'failed'))
+          AND COALESCE(t.outcome, '') <> 'Copilot was turned off.'
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM tasks other WHERE other.session_id = sdk_sessions.id AND other.id <> sdk_sessions.task_id
       )`).run();
     return retired;
   });
@@ -355,9 +369,21 @@ export function authorizeEpisodeSubmission(id: string, receipt: string): boolean
 export function joinEpisodeLauncher(id: string, receipt: string): void {
   openDb().prepare("UPDATE managed_episodes SET launcher_joined=1 WHERE id=? AND receipt=? AND launcher=?").run(id, receipt, launcherIncarnation);
 }
+function managedRestoreOwner(sessionId: string) {
+  return openDb().prepare("SELECT id, state FROM managed_episodes WHERE session_id=? AND refusal IS NULL AND state<>'superseded' ORDER BY rowid DESC LIMIT 1").get(sessionId);
+}
 export function managedRestoreState(sessionId: string): string | undefined {
-  const row = openDb().prepare("SELECT state FROM managed_episodes WHERE session_id=? AND refusal IS NULL AND state<>'superseded' ORDER BY rowid DESC LIMIT 1").get(sessionId);
-  return row ? String(row.state) : undefined;
+  const owner = managedRestoreOwner(sessionId);
+  return owner && String(owner.state);
+}
+
+/** A delivered episode may still be the task's binding after another episode took over the session. */
+export function ownsDeliveredEpisode(sessionId: string, taskId: string, episodeId: string, state: "live" | "recoverable"): boolean {
+  const owner = managedRestoreOwner(sessionId);
+  if (owner?.id !== episodeId || owner.state !== state) return false;
+  const episode = managedEpisode(episodeId);
+  return !!episode && episode.taskId === taskId && !!episode.deliveryOutcome
+    && !episode.receipt && !episode.claimState && !episode.disposition;
 }
 
 export const RECENT_CLOSED_EPISODE_LIMIT = 50;
@@ -375,7 +401,9 @@ export function episodeHistory(): ManagedEpisodeView[] {
     .all(RECENT_CLOSED_EPISODE_LIMIT);
   return [...pending, ...closed].map(row => episodeView(decodeEpisode(row)));
 }
-export async function runtimeDeparted(e: ManagedEpisode, processSnapshot = listProcessesSnapshot,
+// Legacy SDK sessions can predate managed episodes. The SDK departure proofs
+// use the durable driver identity for the session, independent of enrollment.
+export async function runtimeDeparted(e: ManagedEpisode | { sessionId: string; source: { runtime: "sdk" } }, processSnapshot = listProcessesSnapshot,
   onPossibleChild?: Parameters<typeof confirmRetiredSdkProcessAbsence>[2],
   readOrigins?: Parameters<typeof confirmRetiredSdkProcessAbsence>[3]): Promise<boolean> {
   if (e.source.runtime === "sdk") {

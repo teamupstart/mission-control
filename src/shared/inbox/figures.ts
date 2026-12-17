@@ -95,6 +95,7 @@ export function inboxFigures(fold: AttentionFold, options: InboxFiguresOptions =
       case "session_dialog":
       case "session_blocked":
       case "session_stuck":
+      case "session_context":
         add(item.session.id, false);
         break;
       case "pipeline_commission":

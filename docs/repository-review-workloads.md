@@ -569,6 +569,10 @@ interrupted file and line, and log resumes at the interrupted revision. A time-l
 page can have zero matches and a continuation cursor. Failed, denied, cancelled and omitted items never mint handles.
 Each admitted call uses one audit slot, including a call cancelled before it reads anything.
 Once the call budget is full, queued requests return `budget_exhausted` before admission.
+For a serial Inspector unit, the sealed journal also records the first search,
+worktree read or assigned base read refused at this boundary. That single metadata-only record
+performs no repository access and blocks acceptance of the unit. The reader, MCP
+server, journal and reconciliation event bound use the same refusal policy.
 
 Cancelled query audits record `cancellationScope` as `call` or `workload`. For a call
 cancellation, Local Inspector can issue a replacement query under the same repository grant,
@@ -690,13 +694,14 @@ A copied access token can be revoked while a review runs, because another Claude
 
 Personas with read access do not retry yet. Their refusal asks you to sign in.
 
-If a login is missing or expired, sign in again with the named provider or configure its credential in the daemon launcher. Restart the daemon after changing its launcher environment, then retry the review. A GUI launch may have different environment variables from an interactive shell.
+If a login is missing, expired or rejected, sign in again with the configured provider or update its credential in the daemon launcher. Restart the daemon after changing its launcher environment. A GUI launch may have different environment variables from an interactive shell.
 
-## Local Inspector inventory contract (internal, inactive)
+If [automatic Local Inspector recovery](workflows.md#automatic-local-inspector-recovery) stops at an authentication hold, submit fresh evidence after restoring the login. The attempt has exhausted its login retry. Under the original policy, retry the review if Runs offers that option.
+
+## Local Inspector inventory contract
 
 The Phase 1 planner in `src/server/workflows/local-inspector-plan.ts` prepares inputs only.
-No workflow calls it yet. The existing Local Inspector Command, provider, execution accounting,
-GitHub Inspector and publication gate keep their current behavior. An inventory is never a
+The opt-in serial coordinator uses these inputs for new submissions. GitHub Inspector and publication matching keep their current behavior. An inventory is never a
 verdict or evidence that anyone read the code.
 
 ### Subject and proof
@@ -761,10 +766,9 @@ inventory before exposing any unit. Replaying a unit verifies its exact digest.
   a byte cap and a 64 KiB maximum inventory record. A timed-out stream fails even if
   Git then exits successfully. The reader sends SIGTERM, escalates to SIGKILL after
   500 ms if necessary and waits for the child to close before releasing the private
-  Git wrapper. Planning and each replay allow
-  ten minutes. Expanded blob pairs are capped at 1 GiB. Anonymous SQLite scratch space
+  Git wrapper. Initial planning allows ten minutes. Replay uses the operation's cancellation signal and bounded Git calls. Expanded blob pairs are capped at 1 GiB. Anonymous SQLite scratch space
   holds metadata only, with a 128 MiB limit and a 2 MiB page cache. Pages hold up to 128
-  entries. No workflow database schema changes or durable checkpoints are involved.
+  entries. The planner itself owns no durable checkpoints.
 - At most 4 MiB of paired source enters a Git patch operation with at most 12 MiB of output.
   If a multi-file patch exceeds the output cap, the planner discards it and checks each
   modification separately. A modification over either cap uses both sealed replacement
@@ -776,4 +780,213 @@ inventory before exposing any unit. Replaying a unit verifies its exact digest.
   bytes and token headroom. Serialized prompt bytes are reported separately. Without
   trusted capacity, the planner budgets one token per UTF-8 byte in a 128,000-token
   window with 32,000 for tools and reads, 16,000 for reasoning and 8,000 for replies.
-  These are planning bounds. A future executor must verify the actual provider envelope.
+  These are planning bounds. The internal serial path measures the complete assignment and reserves room for its reply.
+
+## Serial Local Inspector
+
+[Automatic Local Inspector recovery](workflows.md#automatic-local-inspector-recovery)
+selects this contract on capture. The injected test path also supports the original
+shared deadline. A compact or ordinary patch that fits in one request starts with
+one workload. The review can finish in that call if the first response provides
+enough verified evidence. See [Automatic recovery limits](#automatic-recovery-limits)
+for follow-up calls.
+
+For larger patches, the planner supplies ordered content units and the
+same configured reviewer assesses groups of up to four receipts at a time. The last
+integration call covers all groups, including unrelated directories. Each child queues
+separately on the daemon review scheduler. The entire operation shares one outer
+deadline, one execution reservation and at most one copied-login reread.
+
+### Evidence and limits
+
+- The supervisor requires both repository evidence and `local_inspector_unit_v1`.
+  The strict `inspector_unit_v1` result names the unit, each assignment, evidence,
+  interactions, findings, resolutions, gaps and saturation. A legacy clean reply cannot
+  satisfy this contract. The validated request selects one shared result contract for
+  provider schema generation, reply parsing and supervisor checks.
+  The first provider return spends the shared Command execution even if validation
+  fails. Each dispatch records its own duration, usage and known cost. Missing cost
+  stays unknown.
+- Phase 1 proves delivery of the exact old and new extents, including split lines.
+  An assignment binds all of one path's extents in this call to their source digests
+  and mode checks. The reviewer must also cite a fresh read of the assigned worktree
+  byte, an exact absence operation for a deletion or an exact listing for an empty file.
+  Ranges use the verified comparison tree. If a worktree blob differs, the planner
+  checks that cleaning CRLF produces the exact comparison digest before mapping
+  the anchor to a raw byte. An unexplained difference blocks the review.
+  The search of each module name and indexed declaration must account for every hit,
+  including unchanged consumers. When assignments share a search term, each must
+  report all handles from a complete matching search. They can use separate searches.
+  Every hit from every successful search still needs a disposition. One audited
+  hit can support several edits in one or more assignments. Report each
+  combination of assignment, edit and handle once. Repeated declarations keep
+  their offsets so each split assignment requests its own searches. Within a
+  mixed assignment, one search covers a repeated name only when each declaring
+  edit accounts for every hit. Module-only searches allow the reviewer to choose
+  the responsible edit. The inventory allows 32 distinct names and up to
+  131,072 occurrence offsets per side of a file before refusing the review.
+  A failed search, including one initiated by the reviewer,
+  requires a later complete search with the same inputs in the same call. A queued
+  search keeps its normalized input hash even if cancelled before repository access.
+  The supervisor checks journal availability and ownership. The serial verifier
+  uses the ordered journal for both acceptance and recovery. A denied or
+  unavailable worktree read needs a later successful read of the same normalized
+  request with usable evidence. An empty result, another window or a line read in
+  place of a refused byte read cannot clear it. The daemon records unresolved
+  searches and reads by input hash and operation ID. A reviewer may add links with
+  fresh audited reads.
+  The search seeds cannot identify every semantic dependency. Reviewers must flag
+  inconclusive evidence. Unsupported special checks, truncated searches, conflicting
+  dispositions and missing or foreign handles keep the review incomplete.
+  Opposing dispositions conflict when they concern the same edit and overlap in
+  the same consumer. A block is identified by its path and the number of unchanged
+  bytes before it. Split pieces and both sides of a replacement share that position.
+  Intervening context separates independent edits. Compare half-open byte ranges for two byte reads and line
+  ranges otherwise. The reader uses the same Inspector unit descriptor for
+  worktree byte-to-line coordinates, refusal auditing and assigned base ranges.
+- Each group forwards every assignment's assessment through final integration,
+  including clean conclusions without interactions or findings. The daemon pairs
+  assessments by ID with their original anchors, range digests, modes, checks and
+  searches. Group assessments retain their nested sources. The parent receives
+  inherited interactions, findings and verified resolutions alongside the source tree.
+  Each interaction names its originating assignment and one verified edit ID
+  from its ranges. An assignment without ranges uses edit ID zero. New links
+  discovered during synthesis cite the responsible nested assignment and edit.
+  Child assignment IDs identify the assessments and confirmations due in that call.
+  The daemon keeps call IDs and receipt hashes for replay and omits them from
+  provider prompts.
+  Group and integration calls can reopen an old range from a nested content assignment
+  using repository read with layer `base` and unit `byte`. The reader restricts the
+  window to one assigned extent and checks the entire extent's SHA-256 against the
+  verified inventory before returning bytes from the sealed comparison base. These
+  queries share the call's evidence budget. A failed or incomplete base read blocks
+  publication. Base handles cannot prove a worktree anchor or close a prior finding.
+  If a group needs more than 50 confirmations in a parent item or the bounded
+  prompt cannot fit the evidence, the review stays incomplete. The confirmation limit
+  applies separately to each child in final integration. Each reviewer confirms the
+  assigned child interactions or reports
+  a gap. A parent reopens an anchor for every child. Handles never grant access
+  across calls. The root receipt carries the findings from each child and synthesis
+  call in review order. Those findings drive both resolution conflicts and the
+  aggregate verdict. Each resolution in the daemon
+  carries the prior fingerprint, originating unit and call, audited operation
+  and evidence IDs, and the worktree path with its line range or verified absence.
+  Only resolutions carried into integration or verified in the final call can
+  close a prior finding. Disputed resolutions require a gap.
+  Only the aggregate applies the Command threshold and publishes retained findings.
+  The Command artifact service encodes findings, checks the retained digest and
+  reads the findings back for comparison. The aggregate records the verified
+  artifact ID and digest. A clean review needs no findings artifact.
+- The default internal policy uses a conservative 128,000-token envelope. It counts UTF-8 bytes
+  against 64,000 for the final prompt, reserves 32,000 for tool framing and reads
+  (24,576 result bytes), 16,000 for reasoning and 16,000 for the reply. Each content
+  call takes up to eight paths and 64 core ranges. Before recording a unit, the planner
+  uses the dispatch renderer to count the complete prompt, anchors and searches.
+  Every call reserves reads for both brief candidates and for AGENTS.md and CLAUDE.md
+  at the root. Single and content calls also reserve those two guidance reads in
+  each distinct ancestor directory. An absence check costs a read. Synthesis uses
+  the resulting assessments and can reopen disputed guidance within its own budget.
+  It splits content to fit both the prompt and the 128-call reader budget.
+  The planner uses a lower bound on required interactions. It collects the module
+  and declaration search terms from each changed path, then counts each distinct
+  term once per matching line across all verified new regular files in the change.
+  A caller counts even if its own assignment never requests that term. The temporary
+  inventory keeps these counts across unit splits. Each source needs a disposition
+  for each hit and declaring edit. The planner splits units at 50 required interactions and refuses
+  before dispatch if one search alone reaches 50. The reader also searches
+  unchanged files during review. Those hits and reviewer-initiated searches still
+  count toward the reply saturation limit.
+  A trusted override can change only the context window. Tool, reasoning and reply
+  reserves stay fixed. The plan identity binds the resulting prompt budget for
+  sizing, content dispatch, group synthesis and final integration.
+  The operation allows 32 MiB of checkpoints and 2,000 new finding
+  rows within 4 MiB before deduplication. Storage and worker limits still apply.
+  Exhaustion means incomplete. The provider stays fixed.
+
+### Checkpoints
+
+Schema 154 adds `workflow_inspector_operations` and `workflow_inspector_units`.
+The operation stores the manifest root, snapshot and identity digests, generation,
+deadline, allowance, progress, active call, retry count, gap and final receipt.
+The supported call roles are single, content, group and integration. Page references are hashes and ordinals into the reproducible inventory.
+Rebuilding it from the leased artifact avoids storing another copy of source text.
+The daemon commits the audited unit receipt and workload completion in the same
+transaction. Each receipt retains the bounded, validated result with its audit
+and input digests. No prompt or provider reply goes in the workflow event log.
+
+A driver can reopen an identical attempt and verify its committed prefix. A generation
+change fences an old driver. The operation ledger checks the current claim inside
+the workload insertion transaction. The internal Command result carries the accepted
+aggregate's authorization check alongside its outcome. Publication rechecks the same policy,
+frozen comparison, repository binding, running attempt, submission, run and ready
+snapshot as receipt acceptance. That check and the Command receipts share one
+transaction and require the same generation and exact accepted aggregate.
+A rejected call settles in the transaction that records its gap or its bounded
+continuation. If teardown is unconfirmed, the checkpoint keeps the outstanding
+call and unit IDs. A copied-login retry shares the original step deadline.
+Persistent refusals include sign-in guidance without exposing the provider
+diagnostic. A call still in flight or
+an unresolved gap requires reconciliation before any further work. A retained artifact can be reused only with
+the matching digest. The Command sees a verdict only after the aggregate transaction
+checks the ordered receipts, workload and spend records, audits and active authority.
+Only a published aggregate pass qualifies for a Shipping match on the same tree
+and base. An incomplete result uses the existing blocked Command path.
+
+### Automatic recovery limits
+
+Schema 155 adds progress and retry records alongside the existing operation.
+For N admitted units, allow one binary subdivision each. Budget N refused
+parents, up to 2N leaves and 2N - 1 reductions. For each of those 5N - 1 scopes,
+budget an initial review, one clarification, two focused checks and two repeat
+syntheses, plus one correction and two replacement calls shared between
+transport retries and restarts after interruption. Add one copied-login
+reread for the operation. The hard launch limit is `9 × (5N - 1) + 1`. The
+absolute deadline is the earlier of seven days and that limit times the Command
+timeout from admission. Discovery and extra synthesis calls draw from this same
+allowance. No child extends it. Each review retains the bounded query, interaction
+and confirmation limits above. A context refusal must yield smaller prompts.
+A lone range under 256 bytes cannot be split again.
+
+A reported gap stays attached to the original assignment. A named caller check
+must match exactly one removed declaration of that name. After packing or
+subdivision, the assigned old range must contain the entire indexed proof
+window. A window that crosses a child boundary keeps the merge on hold.
+For a synthesis receipt, the daemon searches only the assignments
+beneath that receipt and focuses on the unique matching source. A second
+occurrence within the cited receipt keeps the request ambiguous, even if the
+reviewer rereads one of the ranges. A single character can name a declaration.
+The index preserves trailing dollar signs, so a search for `caller` cannot
+verify a gap for `caller$`. An exact indexed name such as `review` takes
+precedence over the filter for vague requests.
+An unnamed request requires a single possible declaration before clarification
+can identify it.
+The focused review must reread the indexed base window containing the
+declaration name, search for it by name and account for every surviving
+caller. The window is at most 512 bytes so a large deletion can fit the
+query budget. The reader still checks the digest of the entire assigned range.
+A complete search can return zero hits. An unrelated search, an ambiguous edit
+or a check without a verifier leaves the merge on hold. For example, a symbol
+search cannot establish whether registration happens before initialization.
+For each missing disposition, the verifier records the audited handle and
+the responsible assignment and edit when known. Focused calls repeat required
+searches and verify the same edit and consumer coordinates with fresh handles,
+even when another edit already accounted for that caller.
+The scope shares a two-pass ceiling even if the wording changes. The second
+pass seeks counterexamples in a new context. Repeat synthesis includes the
+accepted evidence. Unverifiable source, unknown ownership, unresolved conflicts
+and exhausted budgets hold the review.
+
+For an authorized automatic review, the supervisor commits a rejected verdict
+and its correction or hold together. A restart can resume that correction
+without spending another Command charge or extending the deadline.
+The ledger checks the shared replacement allowance in the same transaction
+that records a transport retry or an interruption. Transport waits persist a
+due time and release the check and model slots.
+The engine uses the ledger time to resume the same attempt, including on
+startup. A missing retry time holds the review. Only an interrupted attempt
+without a recorded delay can resume immediately. The engine confirms
+cancellation before retrying an interrupted launch. Returned calls
+without verified receipts remain charged. A replacement launch has a separate
+call ID, and a provider may bill both. Verified receipts replay locally on the
+same frozen operation. Changes to the snapshot or execution identity require a
+fresh submission.

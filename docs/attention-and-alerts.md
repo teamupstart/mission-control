@@ -41,11 +41,20 @@ obligation:
    already accounts for. It deep-links to the session detail, because the answer goes to the agent.
 8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
    the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
-9. **Stuck finalizations** - a promotion that stopped on an error.
-10. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
+9. **Did not fit** - a session whose latest refusal, a turn the model's provider refused because the
+   request was larger than the model's context window, has not yet been followed by a turn that
+   ended cleanly. A turn that failed for another reason in between does not end it. The row carries Mission Control's own explanation:
+   how large the request was, what part of it is large (the conversation, or which MCP servers'
+   tool definitions) and what to change. Every refused turn replaces it, so it never falls back to
+   the provider's bare "Prompt is too long". A turn that ends cleanly removes it; one that fails for
+   another reason, such as capacity or any other provider error, leaves it. It belongs to no
+   [category](#inbox-categories), because the session cannot take another turn until someone
+   changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
+10. **Stuck finalizations** - a promotion that stopped on an error.
+11. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
    See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
-11. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+12. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -338,7 +347,7 @@ behind them; both act only for the operator and answer 404 while the preview is 
 ### Stuck rows
 
 Every session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in the
-**Stuck** section, right after **Waiting on you** and before **Stuck finalizations**, unless Idle
+**Stuck** section, right after **Waiting on you** and before **Did not fit**, unless Idle
 draws it. The rules and their thresholds are
 unchanged; the inbox reads the same list the `stuck` alert does, polled from the daemon every few
 seconds. With stall detection off in the alerts settings there are no Stuck rows.
@@ -552,6 +561,7 @@ back only when it reports something new, and what counts as new depends on the r
 | Pipeline halts | the halt's class or reason changes |
 | Waiting on you | the session's state, or what it says it is waiting on, changes |
 | Stuck | a different rule fires, what it found changes (another open task, a different number of open queue items, a new round or status of the parked run, a different number of unpushed commits), or the session moved and then stalled again, or Foreman escalated again, even with the same words; minutes passing do not count |
+| Did not fit | the provider refuses another turn as too long |
 | Stuck finalizations | the finalization stops on a different error |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and
@@ -636,6 +646,40 @@ tab and in the Inbox mark's neutral unread-reports badge; use the Reports catego
 inbox. So on the first open after the upgrade that made the flag default-on, the unread reports of
 agents you had muted are listed again; dismiss them, or turn the Reports category off.
 
+### Focused Inbox (preview)
+
+Turn on **Focused Inbox** (`focused-inbox`) in **Settings > Feature flags** to manage Inbox volume
+and written detail from one place while keeping ordinary conversation answers and spoken answer
+length independent.
+
+- **Quick access and return.** The Inbox header shows an **Inbox settings** button in both the
+  title-bar and legacy Inbox layouts. Clicking it opens **Settings > Inbox** and offers **Return
+  to Inbox** to restore your prior page, Inbox filter tab, selected entry, scroll position, focus,
+  and unfinished drafts.
+- **Volume and effective rules first.** **Settings > Inbox** summarizes what appears right now,
+  distinguishes hiding a category (which leaves storage and filing running without marking items
+  read) from Report mute (notifications and announcements only when `inbox-title-bar` is on; also
+  hides reports when off), Reply mute (hides that speaker's Replies while filing continues), and
+  spoken source mute (controls speech independently). Blocked Voice prerequisites are shown
+  without turning them on; Reports and written detail continue to work without Voice.
+- **Written detail (`ui.inbox.writtenDetail`).** Stored per machine as **Concise** (default) or
+  **Detailed**. Applies immediately to safe deterministic previews for individual Replies and
+  Reports: Concise targets two short sentences and Detailed targets five sentences. When an item
+  fits within the active preview budget (with no code blocks, tables, or images), the card renders
+  its original Markdown directly inline. When content exceeds those limits or contains formatted
+  blocks, the collapsed preview shows the lead, adds a **Caveats** section when omitted caveats are
+  present, adds a **References** section when eligible HTTP(S) links or file paths are present
+  (omitting either section when empty), and labels the overflow behind **Show full text** /
+  **Show preview** for that reading only. Originals are never rewritten and expanding or collapsing
+  never marks an item read.
+- **Future Report guidance.** Written detail also supplies matching writing-style guidance for
+  future Reports while preserving your custom posting instructions; see
+  [Agent reports](sessions.md#agent-reports) for the precedence, budget, and startup timing
+  contract.
+- **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
+  `ui.inbox.writtenDetail` session read and operator-only write rules, and
+  [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.
+
 ### Did not start
 
 With the `inbox-launch-failures` [flag](feature-flags.md#shipped-flags) on (the default), every open
@@ -698,7 +742,7 @@ puts a session in Needs you.
 The Board's **Needs you** header draws one dot per ask its sessions hold, amber for blocking and
 blue for still working, up to eight, then `+n`. Screen readers hear the total as "N asks".
 
-**Opening the Inbox.** Click the mark or press <kbd>i</kbd>. Press <kbd>i</kbd> again to close it.
+**Opening the Inbox.** Click the mark, click **need you**, or press <kbd>i</kbd>. Press <kbd>i</kbd> again to close it.
 The key does nothing while you type in a text field or while another dialog is open. Every other
 way into an ask opens the Inbox on that ask:
 

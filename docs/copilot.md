@@ -133,11 +133,17 @@ with its conversation where you left it. It is a region named **Copilot** with:
   and close. The menu holds **What Copilot knows about you** (see [Memory](#memory)), **Quiet
   mode**, **Daily wake**, the **Teaching level** choices, **Settings** (Copilot's resident
   profile) and **Restart**.
-- **A tip card**, above the conversation while a [tip](#tips) waits.
+- **A tip card**, above the conversation while a [tip](#tips) waits. It shares one strip with
+  the **Connectors off** banner (see [Connectors](#connectors)) and, while no conversation is
+  drawn, a refused turn's notice. The strip takes at most 45% of the console, never so much that a
+  refused turn's notice and the message box lose their room, and scrolls within that, so the
+  message box stays in view and usable whatever stands above it.
 - **A body:** Copilot's live conversation and its message box. While no run is live it shows what
   Mission Control is doing instead: **Starting**, **Restarting**, or why it stopped, with
   **Try again**. **Restart** and **Try again** both call `POST /api/copilot/restart`, the
-  supervisor's operator restart, which only a dashboard window may call.
+  supervisor's operator restart, which only a dashboard window may call. During a turn,
+  **Restart** asks you to wait and leaves Copilot working. Choose **Restart** again when
+  the turn finishes. The console does not queue the request.
 
 **Sizes.** Docked at the bottom, the console is **Peek** (a 44px bar with the first line of
 Copilot's latest reply and a message box, which the page makes room for), **Half** (40% of the
@@ -361,6 +367,23 @@ are sent whole on every request instead: every tool of a server whose own config
 `alwaysLoad: true`, and any tool a server marks always-load itself, as some claude.ai connectors do
 for their search tool. A connector loaded either way is under the same rules as any other, below.
 
+If those always-load tools would not fit the model's context window, Copilot starts with Mission
+Control's tools only, for that launch, rather than answering "Prompt is too long" on every turn.
+Before its first turn Mission Control measures the request through Claude Code's own breakdown.
+On a Claude Code that cannot report one, it uses its documented estimate instead, and connectors
+whose tools that estimate cannot size, or that are still connecting, count as not fitting. When it
+would not fit, Copilot's console shows a **Connectors off** banner and header chip, and
+its Residents page section says **Running with Mission Control's tools only, for this run**, each
+naming the size, the largest connectors and the fix: pin a smaller set under **Residents → Copilot
+→ MCP servers**, or turn off `alwaysLoad` in those servers' own configuration, then restart
+Copilot. The banner's **Open Copilot settings** opens that page. A relaunch the same start makes,
+such as after a login recovery, keeps Mission Control's tools only; the next launch, a **Restart**,
+or a restore after Mission Control restarts measures the full set again. The banner stays for the whole launch, whatever its turns do. A turn a provider still refuses as too long is explained in plain words on every
+refusal, on the console beside the message box and in the inbox. Folded to **Peek**, which draws
+neither notice in full, the header carries a chip for each, so a refused turn is never hidden behind
+**Connectors off**. See
+[When a launch would not fit](residents.md#when-a-launch-would-not-fit).
+
 Before its first call to a connector, Copilot asks you once through
 the inbox whether it may use it and what for. When you agree, it records the grant in its learner
 record and does not ask again. Grants are listed under **Connectors you allowed** in What Copilot
@@ -484,8 +507,7 @@ What an untouched installation sees and spends:
   person sends a message (see [The console](#the-console)).
 - **Tokens before the person opens Copilot.** The daemon starts Copilot when it starts, whether or
   not a dashboard is open, so each daemon start runs one opening turn (about $0.19 at the plan's
-  figures), and so does each restart on an upgrade that changes the version, the digest or the
-  Persona. The [daily wake](#the-daily-wake) then runs one short turn a day, even with no tip
+  figures), including after an upgrade. The [daily wake](#the-daily-wake) then runs one short turn a day, even with no tip
   waiting. The spend cap is $10 per rolling 24 hours. **Daily wake** in the console menu turns the
   wake off; the flag turns everything off.
 - **No Claude Code.** When Claude Code is missing or signed out, Copilot pauses with the reason
@@ -516,7 +538,9 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
 - **One run at a time.** The database holds at most one live Copilot run, whichever path tries to
   start a second.
 - **Relaunch.** When its run ends, Mission Control launches it again a minute later. A launch that
-  fails, or a run that ends within five minutes of starting, counts as a failure. The next attempt
+  fails, or a run that ends within five minutes of starting, counts as a failure. A launch that
+  started with Mission Control's tools only because its connectors would not fit is not a failure
+  (see [Connectors](#connectors)). The next attempt
   waits five minutes after the first failure and fifteen after the second. After the third failure
   in a row it stops and records why, which the Copilot section shows. Saving a change on that
   page, or restarting Mission Control, starts it again.
@@ -527,6 +551,12 @@ the top of the Residents page. See [Copilot, the system resident](residents.md#c
   Copilot restarts on it when it is next idle. So does an upgrade that changes its settings, its
   knowledge digest, its Persona or the Mission Control version: the daemon notes a hash of the
   digest, version and Persona each run launched with.
+- **Restarting Mission Control** starts a fresh Copilot conversation even when those inputs
+  are unchanged. Mission Control waits for the previous conversation to become idle, then
+  completes its task and closes its session. The replacement waits for the previous
+  runtime to stop. If another task takes ownership of that session, it keeps the session
+  open and Copilot starts fresh. Startup also closes idle sessions left behind by earlier Copilot
+  restarts when the same episode still owns the session and has no newer or pending work.
 - **Flag off.** Turning `copilot` off stops relaunching and ends the live run when it is next idle.
   Nothing is shown while it is off.
 

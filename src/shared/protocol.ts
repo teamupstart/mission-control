@@ -64,6 +64,7 @@ import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
+import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
@@ -754,6 +755,10 @@ export const CreateReviewSchema = z
       .transform((line) => oneLine(line))
       .pipe(z.string().max(MEANWHILE_MAX_CHARS))
       .optional(),
+    /** Original unclipped `request_input` question text, independent of the preview `title`. */
+    question: z.string().trim().min(1).optional(),
+    /** True when a structured `request_input` review stores only submitted context in `body`. */
+    bodyIsContext: z.boolean().optional(),
     /**
      * The review id of the filed plan form this one revises, `plan-decisions` only. The daemon
      * accepts it for the same session's filed plan form that is still open, which it withdraws
@@ -778,6 +783,18 @@ export const CreateReviewSchema = z
     message: "only kind 'input' can carry a meanwhile line",
     path: ["meanwhile"],
   })
+  .refine((r) => r.kind === "input" || r.question === undefined, {
+    message: "only kind 'input' can carry a question field",
+    path: ["question"],
+  })
+  .refine((r) => r.question === undefined || (r.decisions?.length ?? 0) === 0, {
+    message: "structured reviews carry their question in decisions, not a separate question field",
+    path: ["question"],
+  })
+  .refine((r) => r.bodyIsContext !== true || (r.kind === "input" && r.decisions?.[0]?.id === "q"), {
+    message: "only structured request_input reviews can mark body as context-only",
+    path: ["bodyIsContext"],
+  })
   .refine((r) => r.kind !== "plan-decisions" || r.managedPlan !== undefined || (r.decisions?.length ?? 0) > 0, {
     message: "kind 'plan-decisions' requires at least one decision",
     path: ["decisions"],
@@ -795,7 +812,10 @@ export const CreateReviewSchema = z
   .superRefine((r, ctx) => {
     if (r.kind !== "input") return;
     const decision = r.decisions?.[0];
-    const problem = inputQuestionProblem(decision ? decision.question : r.body.trim() || r.title, decision?.options);
+    const problem = inputQuestionProblem(
+      decision ? decision.question : (r.question ?? (r.body.trim() || r.title)),
+      decision?.options,
+    );
     if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `This question cannot be answered on its card: ${problem}`, path: ["decisions"] });
   })
   .refine((r) => r.kind === "plan-decisions" || r.kind === "input" || !r.decisions?.length, {
@@ -1321,10 +1341,17 @@ export const ReportGuidanceUpdateSchema = z.object({
     .transform((text) => (text ? text : null)),
 }).strict();
 
+export const InboxWrittenDetailSchema = z.enum(INBOX_WRITTEN_DETAILS);
+
 /**
- * What the guidance routes answer: the saved text, the text in force, the default and the limit.
- * Every field is required, and the dashboard parses an answer against this rather than filling
- * a missing field in, so a malformed answer reads as a failure and never as an empty editor.
+ * What the dashboard guidance routes (`GET`/`PUT /api/reports/guidance`) answer: the saved text,
+ * the text in force, the default, the limit, and (when `focused-inbox` is on) the separate Report
+ * writing style and active `writtenDetail`. Every base field (`guidance`, `effective`,
+ * `defaultGuidance`, `limit`) is required, and the dashboard parses an answer against this rather
+ * than filling a missing base field in, so a malformed answer reads as a failure and never as an
+ * empty editor; the two Focused Inbox fields (`style`, `writtenDetail`) are optional and omitted
+ * while `focused-inbox` is off. (`GET /mcp/reports/guidance` uses a smaller payload of
+ * `{ guidance, style? }`.)
  */
 export const ReportGuidanceViewSchema = z.object({
   /** The operator's own text, or null while the default is in force. */
@@ -1333,6 +1360,10 @@ export const ReportGuidanceViewSchema = z.object({
   effective: z.string(),
   defaultGuidance: z.string(),
   limit: z.number().int().positive(),
+  /** Effective Report writing style appended while `focused-inbox` is on; omitted when off. */
+  style: z.string().optional(),
+  /** Active `inbox.writtenDetail` preference backing `style`; omitted when `focused-inbox` is off. */
+  writtenDetail: InboxWrittenDetailSchema.optional(),
 });
 export type ReportGuidanceView = z.infer<typeof ReportGuidanceViewSchema>;
 
@@ -2392,6 +2423,40 @@ export const PushTaskSchema = z.object({
   sourceId: z.string().min(1),
 });
 export type PushTask = z.infer<typeof PushTaskSchema>;
+
+/**
+ * Operator-authorized one-time deletion of a backlog task together with closing/resolving its
+ * linked upstream task-source item. Bounded fields only; never accepts raw argv or credentials.
+ */
+export const DeleteTaskWithSourceCloseSchema = z.object({
+  /** Client-generated idempotency key for this deletion attempt; reused on retries and replays. */
+  operationKey: z.string().trim().min(1).max(128),
+  /** Optional free-text closing reason posted upstream as a comment when non-empty. */
+  reason: z.string().max(2000).optional(),
+  /** Provider-native GitHub close state reason; defaults to `not-planned` for backlog deletes. */
+  githubCloseReason: z.enum(["not-planned", "completed"]).optional(),
+  /** Exact Jira transition id chosen from the issue's live transitions list, when available. */
+  jiraTransitionId: z.string().trim().min(1).max(120).optional(),
+  /** Jira target status name (transition target or manual status when transitions are unlisted). */
+  jiraTargetStatus: z.string().trim().min(1).max(120).optional(),
+  /** True when confirming an item already reported closed/done upstream. */
+  confirmAlreadyClosed: z.boolean().optional(),
+  /**
+   * Explicit recovery override after an unknown outcome:
+   * - `default`: run any step not yet confirmed done (refuses to re-run `unknown` steps)
+   * - `retry-unknown`: operator verified upstream that an unknown step did not land; retry it
+   * - `skip-comment`: operator verified the comment already landed upstream; record it delivered and skip re-commenting
+   * - `skip-close`: operator verified the item is already closed upstream; skip re-closing
+   */
+  recoveryAction: z.enum(["default", "retry-unknown", "skip-comment", "skip-close"]).default("default"),
+  /**
+   * Checkpoint revision from the recovery state the operator reviewed. Required for explicit
+   * unknown-outcome actions (`retry-unknown`, `skip-comment`, `skip-close`) so a stale tab
+   * cannot settle or retry a newer attempt with a different reason or target.
+   */
+  recoveryRevision: z.string().trim().min(1).max(256).optional(),
+});
+export type DeleteTaskWithSourceClose = z.infer<typeof DeleteTaskWithSourceCloseSchema>;
 
 /**
  * Store Foreman's reading of the backlog (see `BacklogPlan`).
@@ -4842,6 +4907,7 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+    writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
   },
   /**
    * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
@@ -5086,6 +5152,9 @@ export const UiConfigSchema = z.object({
           z.ZodDefault<z.ZodBoolean>
         >)
         .prefault({}),
+      writtenDetail: InboxWrittenDetailSchema
+        .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
+        .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
     })
     .prefault({}),
   /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
@@ -5345,6 +5414,27 @@ export const UiConfigPatchSchema = z.preprocess(
     voice: VoiceUiConfigPatchSchema.optional(),
     // Strict for the same reason: an unknown size or side is a 400, never a stored default.
     copilot: CopilotConsoleConfigPatchSchema.optional(),
+    // Partial inbox update: preserves untouched sibling categories and `writtenDetail`, while
+    // rejecting unknown `writtenDetail` values instead of silently defaulting them.
+    inbox: z
+      .object({
+        categories: z
+          .object(
+            Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, z.boolean().optional()])) as Record<
+              InboxCategory,
+              z.ZodOptional<z.ZodBoolean>
+            >,
+          )
+          .strict()
+          .optional(),
+        writtenDetail: InboxWrittenDetailSchema.optional(),
+      })
+      .strict()
+      .refine(
+        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined,
+        { message: "empty inbox config update" },
+      )
+      .optional(),
   }).refine(
     (o) => Object.keys(o).length > 0,
     { message: "empty config update" },
@@ -7915,6 +8005,7 @@ const WorkflowContextSnapshotFields = z.object({
   evidence: z.object({
     coderabbit: CodeRabbitConfigSnapshotSchema.optional(),
     localInspectorEnabled: z.boolean().optional(),
+    localInspectorPolicy: z.literal("automatic-v1").optional(),
     headSha: z.string().max(100).nullable(),
     headOid: CommitOidSchema.nullable().optional(),
     contentTreeOid: CommitOidSchema.nullable().optional().default(null),
@@ -7943,7 +8034,7 @@ const WorkflowContextSnapshotFields = z.object({
       timestamp: z.number().int().nonnegative().optional(),
       omittedMiddleBytes: z.number().int().positive().optional(),
       nonOperator: z.literal(true).optional(),
-    })).max(100),
+    })).max(WORKFLOW_EXECUTION_LIMITS.transcriptTurns),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
     transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),
     transcriptTruncated: z.boolean(),

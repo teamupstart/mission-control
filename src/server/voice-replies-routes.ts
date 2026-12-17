@@ -7,7 +7,8 @@ import { disabledFeatureResponse } from "./feature-flags/index.ts";
 import { loopbackOriginOnly } from "./loopback.ts";
 import type { FollowUpTaskPort } from "./follow-ups.ts";
 import { parseBody } from "./http-body.ts";
-import { bodyRefusal, operatorRefusal } from "./report-routes.ts";
+import { operatorRefusal } from "./operator-policy.ts";
+import { bodyRefusal } from "./report-routes.ts";
 import type { SubmitOperatorTurn } from "./reports.ts";
 import { ReplyRefusal, type ReplyManager } from "./voice-replies.ts";
 

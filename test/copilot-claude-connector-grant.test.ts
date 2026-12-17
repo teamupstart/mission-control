@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { CONNECTOR_SERVER, readJsonLines, startRealCopilot, type Block } from "./helpers/real-copilot-claude.ts";
+import { CONNECTOR_SERVER, readJsonLines, realClaudeStdioSkip, startRealCopilot, type Block } from "./helpers/real-copilot-claude.ts";
 
 // The first-use connector grant (docs/copilot.md#connectors, personas/copilot.md "Ask once before
 // using a connector") for a connector Copilot finds through tool search. The scripted model plays
@@ -11,7 +11,7 @@ import { CONNECTOR_SERVER, readJsonLines, startRealCopilot, type Block } from ".
 
 const grantedIn = (result: Block | undefined) => /connector[\\"]*:[\\"]*fixture/.test(JSON.stringify(result?.content ?? ""));
 
-test("Copilot asks once before a connector that tool search found, records the grant, and does not ask again", { timeout: 90_000 }, async t => {
+test("Copilot asks once before a connector that tool search found, records the grant, and does not ask again", { timeout: 90_000, skip: realClaudeStdioSkip() ?? false }, async t => {
   const connectorTool = `mcp__${CONNECTOR_SERVER}__fixture_tool_0007`;
   const mission = (tool: string) => `mcp__mission-control__${tool}`;
   const first = "Use the fixture connector to read resource 7.";

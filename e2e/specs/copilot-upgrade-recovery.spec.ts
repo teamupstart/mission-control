@@ -179,19 +179,40 @@ test("a stranded pre-fix Copilot episode from an older build is retired automati
   await capture(page, "stranded-copilot-retired");
 });
 
-test("Copilot reopens in place after a crash and relaunches cleanly when its workspace is gone", async ({ dashboard: page, daemon }) => {
+test("Copilot recovers cleanly after a crash, including when its workspace is gone", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1500, height: 1000 });
   const first = await startManagedCopilot(daemon);
-  const firstTask = (await daemonApi<Task[]>(daemon, "/api/tasks")).find((t) => t.id === first.taskId)!;
 
-  // 1. Crash on the same build with workspace intact -> reopens the exact same session in place.
+  // 1. Crash on the same build with workspace intact -> recovers, closes the old episode on
+  //    startup replacement, and starts a fresh Copilot conversation.
   await daemon.crash();
   await daemon.restart();
+  let second: { runId: string; taskId: string; sessionId: string; repoRoot: string; episodeId: string } | null = null;
   await expect.poll(async () => {
-    const back = (await daemonApi<Session[]>(daemon, "/api/sessions")).find((s) => s.id === first.sessionId);
-    return back ? { state: back.state, task: back.task?.id } : null;
-  }, { timeout: 90_000 }).toEqual({ state: "idle", task: first.taskId });
+    const run = withDaemonDb(daemon, (db) => db.prepare(
+      "SELECT id, task_id FROM resident_runs WHERE profile_id = ? AND ended_at IS NULL AND launch_state = 'launched'",
+    ).get(COPILOT_PROFILE_ID) as { id: string; task_id: string } | undefined);
+    if (!run || run.id === first.runId) return null;
+    const task = (await daemonApi<Task[]>(daemon, "/api/tasks")).find((t) => t.id === run.task_id);
+    if (task?.status !== "running" || !task.sessionId) return null;
+    const ep = withDaemonDb(daemon, (db) => db.prepare(
+      "SELECT id, state FROM managed_episodes WHERE session_id = ? AND refusal IS NULL ORDER BY rowid DESC LIMIT 1",
+    ).get(task.sessionId) as { id: string; state: string } | undefined);
+    if (ep?.state !== "live") return null;
+    second = { runId: run.id, taskId: run.task_id, sessionId: task.sessionId, repoRoot: task.repoRoot, episodeId: ep.id };
+    return "replaced";
+  }, { timeout: 90_000 }).toBe("replaced");
+  await waitForCopilotIdle(daemon, second!.sessionId);
+
+  await expect.poll(() => withDaemonDb(daemon, (db) => db.prepare(
+    "SELECT state, disposition, delivery_outcome AS deliveryOutcome FROM managed_episodes WHERE id = ?",
+  ).get(first.episodeId) as { state: string; disposition: string | null; deliveryOutcome: string | null } | undefined), { timeout: 60_000 })
+    .toEqual({
+      state: "ended",
+      disposition: "Completed",
+      deliveryOutcome: "Restarted with Mission Control.",
+    });
 
   await openBoard(page, daemon);
   await expect(page.getByRole("region", { name: "Managed session history" })).toHaveCount(0);
@@ -199,7 +220,7 @@ test("Copilot reopens in place after a crash and relaunches cleanly when its wor
 
   // 2. Crash on the same build with private workspace removed -> relaunches fresh via supervisor.
   await daemon.crash();
-  rmSync(firstTask.repoRoot, { recursive: true, force: true });
+  rmSync(second!.repoRoot, { recursive: true, force: true });
   await daemon.restart();
 
   let replacementSessionId: string | null = null;
@@ -207,7 +228,7 @@ test("Copilot reopens in place after a crash and relaunches cleanly when its wor
     const run = withDaemonDb(daemon, (db) => db.prepare(
       "SELECT id, task_id FROM resident_runs WHERE profile_id = ? AND ended_at IS NULL AND launch_state = 'launched'",
     ).get(COPILOT_PROFILE_ID) as { id: string; task_id: string } | undefined);
-    if (!run || run.id === first.runId) return null;
+    if (!run || run.id === second!.runId) return null;
     const task = (await daemonApi<Task[]>(daemon, "/api/tasks")).find((t) => t.id === run.task_id);
     if (task?.status !== "running" || !task.sessionId) return null;
     replacementSessionId = task.sessionId;
@@ -217,7 +238,7 @@ test("Copilot reopens in place after a crash and relaunches cleanly when its wor
 
   await expect.poll(() => withDaemonDb(daemon, (db) => db.prepare(
     "SELECT state, disposition FROM managed_episodes WHERE id = ?",
-  ).get(first.episodeId) as { state: string; disposition: string | null } | undefined), { timeout: 60_000 })
+  ).get(second!.episodeId) as { state: string; disposition: string | null } | undefined), { timeout: 60_000 })
     .toEqual({ state: "ended", disposition: "Completed" });
 
   await openBoard(page, daemon);

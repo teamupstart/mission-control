@@ -28,6 +28,7 @@ import {
   voiceMode,
   voiceStateOff,
   voiceUnavailableReasons,
+  VOICE_HOLD_KEPT_TEXT,
   type TranscriptSample,
   type VoiceConfig,
   type VoiceListenerHello,
@@ -36,7 +37,19 @@ import {
   type VoiceState,
 } from "../src/shared/voice.ts";
 import { VoiceStateStore, type VoiceStateDeps } from "../src/server/voice/state.ts";
+import { refusedHoldDetail } from "../src/server/voice/routes.ts";
+
+// Every refused push-to-talk message keeps its words in Recently heard, so every refusal points to the
+// resend command; "Say it again." is left to notices that kept nothing.
+test("every refused push-to-talk message says why and how to resend its kept words", () => {
+  assert.equal(refusedHoldDetail(undefined), VOICE_HOLD_KEPT_TEXT.released, "no recorded cause");
+  assert.equal(refusedHoldDetail({ changed: "roster-rebound", whileHeld: false }), VOICE_HOLD_KEPT_TEXT.released, "after key-up");
+  assert.equal(refusedHoldDetail({ changed: "input", whileHeld: true }), VOICE_HOLD_KEPT_TEXT.grant, "while held");
+  assert.equal(refusedHoldDetail({ changed: "input,speaker", whileHeld: true }), VOICE_HOLD_KEPT_TEXT.speaker, "a reply took the speaker");
+  for (const text of Object.values(VOICE_HOLD_KEPT_TEXT)) assert.doesNotMatch(text, /Say it again/u);
+});
 import { VOICE_SPOKEN_REPLIES_FLAG } from "../src/shared/voice-announcements.ts";
+import type { SpokenName } from "../src/shared/voice-names.ts";
 import { VOICE_SPEECH_NEURAL_VOICES, voiceMicrophoneSetupStatus } from "../src/shared/voice-models.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -316,7 +329,7 @@ function conversationBeforeLeaseExpiry(t: TestContext) {
   store.connectConversation({
     registry: {
       getSession: id => id === finch.id ? finch : undefined, getTask: () => undefined, listResidentRuns: () => [],
-      operatorReplyIdentity: () => "episode", subscribe: () => () => {},
+      actionablePendingReviews: () => [], operatorReplyIdentity: () => "episode", subscribe: () => () => {},
     },
     operatorName: () => "Avery", retract() {}, submit: () => assert.fail("Unexpected turn"),
   });
@@ -1423,7 +1436,17 @@ function shellHoldFixture(t: TestContext) {
     const stamp = nextTimestamp();
     h.store.acceptShellReport({ ...registration, reportedAtHostUs: stamp, pushToTalkReleasedAtHostUs: stamp });
   }
-  return { store: h.store, flags: h.flags, setConfig: h.setConfig, advance: h.advance, grant: armed.localHold.grant, completeHold, nextTimestamp, reportPress, releaseKey };
+  /** Report a key-up the desktop dated `releasedAtUs`, which may arrive later than it happened. */
+  function reportRelease(releasedAtUs: number) {
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs(), pushToTalkReleasedAtHostUs: releasedAtUs });
+  }
+  /** Keep the listener's hello and the desktop's idle report fresh, as their heartbeats do. */
+  function renew() {
+    h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3" });
+    h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
+  }
+  return { store: h.store, flags: h.flags, setConfig: h.setConfig, advance: h.advance, elapseWithoutTimers: h.elapseWithoutTimers,
+    grant: armed.localHold.grant, completeHold, nextTimestamp, reportPress, releaseKey, reportRelease, renew };
 }
 
 // The indicator reads "Listening while held" from the shell's key-down. A hold the daemon no longer
@@ -1453,6 +1476,442 @@ test("a direct hold whose grant is withdrawn mid-hold stops claiming to listen a
   assert.ok(notSent[0]!.holdMs >= 0);
   h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS);
   assert.equal(notSent.length, 1, "one notice per hold");
+});
+
+const rosterAgent = (name: string): SpokenName => ({ key: "task:" + name, name, kind: "session", taskId: name,
+  sessionId: "sdk:" + name, role: "", colorId: null, agent: "claude", state: "running" });
+
+// The operator's lost holds (2026-12-16): a task elsewhere started or ended while the talk key was
+// down, and the roster change revoked the hold's grant, so the listener discarded the words already
+// spoken. The grant authorizes the microphone; who a message is for is decided again at delivery.
+test("a roster change while a direct hold is down or still posting keeps the hold's grant and its delivery", t => {
+  const h = shellHoldFixture(t);
+  let roster = [rosterAgent("Nova")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  const notSent: string[] = [];
+  h.store.onHoldNotSent(event => notSent.push(event.reason));
+
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  const held = h.store.directive();
+  assert.equal(held.capture, true);
+  assert.equal(held.revision, `${grant}:${press}`);
+
+  // Another task starts, then a session ends, then a task's run is replaced: none of it is the operator's doing.
+  for (const next of [[rosterAgent("Nova"), rosterAgent("Luna")], [rosterAgent("Luna")], [{ ...rosterAgent("Luna"), sessionId: "sdk:Luna-2" }]]) {
+    roster = next;
+    h.store.publish();
+    const directive = h.store.directive();
+    assert.equal(directive.localHold?.grant, grant, "the hold keeps its grant");
+    assert.equal(directive.revision, held.revision, "the listener keeps its open microphone");
+    assert.equal(directive.capture, true);
+    assert.deepEqual(directive.roster, ["Nova"], "the open hold keeps the names it was opened with");
+    assert.equal(h.store.state().pushToTalkBlocked, undefined, "the indicator still says Listening while held");
+  }
+
+  h.releaseKey();
+  const release = h.store.releasedCapture(held.revision);
+  assert.ok(release);
+  assert.deepEqual(h.store.directive().roster, ["Luna"], "the next hold hears the new names");
+  // The roster changes again while the released hold is still decoding.
+  roster = [rosterAgent("Luna"), rosterAgent("Orion")];
+  h.store.publish();
+  assert.equal(h.store.directive().localHold?.grant, grant);
+  assert.equal(classifyDirectHold(h.store, grant, press, release.at * 1000).kind, "released", "its words are delivered");
+  h.advance(VOICE_HOLD_NOT_SENT_GRACE_MS * 2);
+  assert.deepEqual(notSent, []);
+});
+
+test("a direct hold whose spoken name passes to another agent is withdrawn, and daemon.log names the cause", t => {
+  const h = shellHoldFixture(t);
+  let roster = [rosterAgent("Nova"), rosterAgent("Luna")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  assert.equal(h.store.directive().capture, true);
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+  // Nova's task ended and a new task took the name Nova: words for Nova must not follow it.
+  roster = [{ ...rosterAgent("Orion"), name: "Nova" }, rosterAgent("Luna")];
+  h.store.publish();
+  const directive = h.store.directive();
+  assert.notEqual(directive.localHold?.grant, grant);
+  assert.equal(directive.capture, false);
+  assert.equal(h.store.state().pushToTalkBlocked, "grant");
+  assert.ok(warnings.some(line => line.startsWith(`[voice] push-to-talk grant withdrawn changed=roster-rebound heldPressUs=${press} grant=${grant} `)), warnings.join("\n"));
+  assert.ok(warnings.some(line => line.startsWith(`[voice] push-to-talk hold has no capture reason=grant pressUs=${press} changed=roster-rebound grant=${grant} next=`)), warnings.join("\n"));
+  assert.ok(warnings.every(line => !line.includes("Nova") && !line.includes("Orion")), "no name reaches the log");
+  assert.equal(h.store.grantChangeDetail(`${grant}:${press}`).startsWith(" changed=roster-rebound"), true);
+  assert.equal(h.store.grantChangeDetail(`other:${press}`), " changed=none");
+  // Key-up arms a new grant, and the input changes before this hold's words post: its record stays.
+  h.releaseKey();
+  const next = h.store.directive();
+  assert.ok(next.localHold);
+  h.store.directiveServed(listenerId, next);
+  h.setConfig({ inputDevice: "system-default" });
+  h.store.publish();
+  assert.notEqual(h.store.directive().localHold?.grant, next.localHold.grant);
+  assert.equal(h.store.grantWithdrawnDuringHold(`${grant}:${press}`), true);
+  assert.equal(h.store.grantChangeDetail(`${grant}:${press}`).startsWith(" changed=roster-rebound"), true);
+});
+
+test("a name that leaves and then passes to another agent before a released hold posts withdraws it, however many steps it takes", t => {
+  const h = shellHoldFixture(t);
+  let roster = [rosterAgent("Steve"), rosterAgent("Luna")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  assert.equal(h.store.directive().capture, true);
+  // Steve's task finishes while the key is down: the hold goes on.
+  roster = [rosterAgent("Luna")];
+  h.store.publish();
+  assert.equal(h.store.directive().capture, true);
+  h.releaseKey();
+  const release = h.store.releasedCapture(`${grant}:${press}`);
+  assert.ok(release);
+  h.store.publish();
+  // A new task takes the name Steve before the hold posts: "Steve, ..." must not reach it.
+  roster = [{ ...rosterAgent("Orion"), name: "Steve" }, rosterAgent("Luna")];
+  h.store.publish();
+  assert.notEqual(h.store.directive().localHold?.grant, grant);
+  assert.equal(classifyDirectHold(h.store, grant, press, release.at * 1000).kind, "rejected");
+});
+
+// A spoken line handed to the listener while a direct hold is still open: the listener never reported
+// its dictation (an older listener, or the bounded wait expired). The line takes the speaker, so the
+// hold's grant goes, and the daemon must still recognize the hold's own words when they post.
+test("a spoken reply that takes the speaker mid-hold withdraws the grant for that reason, and the hold's post is refused, not delivered", async t => {
+  const home = tempDir("voice-reply-mid-hold-");
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const speechDirectory = join(home, "voice");
+  mkdirSync(speechDirectory);
+  const h = harness({ speechDirectory, config: { listeningMode: "push-to-talk" },
+    flags: new Set([...ALL_FLAGS, VOICE_LOCAL_HOLDS_FLAG, VOICE_SPOKEN_REPLIES_FLAG]),
+    speechBackend: {
+      model: () => ({ ...VOICE_MODEL_STATE_NONE, status: "ready" }),
+      neural: () => VOICE_SPEECH_NEURAL_VOICES,
+      synthesizer: { warm() {}, stop() {}, synthesize: async () => ({ durationMs: 400, wav: new Uint8Array([82, 73, 70, 70]) }) },
+    },
+  });
+  t.after(() => h.store.reset());
+  const { instance, proof } = fixtureVoiceSupervisor();
+  h.store.speech.supervised(instance, "started", proof("started"));
+  assert.ok(h.store.acceptHello(listenerId, { ...HELLO, backend: "fluidaudio", version: "4.3",
+    speech: { audio: true, systemVoices: [] } }, instance).ok);
+  const registration = { ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+    capabilities: { hotkey: { available: true, reason: null } }, pushToTalkSession: h.store.state().pushToTalkSession };
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: h.hostNowUs() });
+  const armed = h.store.directiveFor(instance);
+  assert.ok(armed.localHold);
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold.grant;
+  h.advance(2);
+  const press = h.hostNowUs();
+  h.store.acceptShellReport({ ...registration, reportedAtHostUs: press, pushToTalk: true, pushToTalkPressedAtHostUs: press });
+  assert.equal(h.store.directiveFor(instance).capture, true);
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+
+  const line = h.store.speech.open("audition", "Build finished.", null);
+  assert.ok(line);
+  for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+  h.store.publish();
+  const speaking = h.store.directiveFor(instance);
+  assert.equal(speaking.speak && "id" in speaking.speak ? speaking.speak.id : undefined, line.id, "the line is handed to the listener");
+  assert.equal(speaking.localHold, undefined, "the hold's grant is withdrawn");
+  assert.equal(speaking.capture, false);
+  assert.equal(h.store.state().pushToTalkBlocked, "speaker");
+  assert.equal(h.store.grantWithdrawnDuringHold(`${grant}:${press}`), true);
+  assert.match(h.store.withdrawnHoldCause(`${grant}:${press}`)?.changed ?? "", /(^|,)speaker(,|$)/u);
+  assert.equal(h.store.withdrawnHoldCause(`${grant}:${press}`)?.whileHeld, true);
+  assert.equal(refusedHoldDetail(h.store.withdrawnHoldCause(`${grant}:${press}`)),
+    "Not sent: a spoken reply started during this hold. Say “send that to” and a name to resend it.", "the row says why and how to resend the kept words");
+  assert.ok(warnings.some(entry => entry.startsWith(`[voice] push-to-talk grant withdrawn changed=`) && entry.includes("speaker") &&
+    entry.includes(`heldPressUs=${press} grant=${grant} next=none`)), warnings.join("\n"));
+
+  // The listener ends the hold at the handoff and posts its words with that moment as its release.
+  const releaseUs = h.hostNowUs();
+  assert.equal(classifyDirectHold(h.store, grant, press, releaseUs).kind, "rejected", "a partial hold is never delivered");
+});
+
+// Two entries answer to Steve: a running task and a finished one still listed. The finished one leaving
+// changes nobody the hold can reach, so the hold stays open and is delivered to the Steve still running.
+test("a shared name losing one of its entries mid-hold keeps the hold and its delivery, while a new owner still withdraws it", t => {
+  const h = shellHoldFixture(t);
+  const running = rosterAgent("Steve");
+  const finished: SpokenName = { ...rosterAgent("Steve-old"), name: "Steve", state: "not-running" };
+  let roster: SpokenName[] = [running, finished, rosterAgent("Luna")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  const held = h.store.directive();
+  assert.equal(held.revision, `${grant}:${press}`);
+  roster = [running, rosterAgent("Luna")];
+  h.store.publish();
+  const after = h.store.directive();
+  assert.deepEqual([after.capture, after.localHold?.grant, after.revision], [true, grant, held.revision], "the hold stays open");
+  assert.equal(h.store.state().pushToTalkBlocked, undefined);
+  h.releaseKey();
+  const release = h.store.releasedCapture(held.revision);
+  assert.ok(release);
+  assert.equal(classifyDirectHold(h.store, grant, press, release.at * 1000).kind, "released", "delivered to the Steve still running");
+
+  // A different agent joining the name is still a reassignment, and withdraws the next hold.
+  h.store.directiveServed(listenerId, h.store.directive());
+  const next = h.store.directive().localHold!.grant;
+  const again = h.nextTimestamp();
+  h.reportPress(again);
+  assert.equal(h.store.directive().capture, true);
+  roster = [running, { ...rosterAgent("Orion"), name: "Steve" }, rosterAgent("Luna")];
+  h.store.publish();
+  assert.notEqual(h.store.directive().localHold?.grant, next);
+  assert.equal(h.store.state().pushToTalkBlocked, "grant");
+});
+
+// The listener opens a direct hold on the desktop's pipe edge as soon as the grant is served; the shell's
+// key-down report can arrive later. A name reassigned in that gap, even in two steps, must not carry
+// the hold's words to the agent that took it.
+test("a direct hold recording before the daemon hears key-down keeps its names bound through a two-step reassignment", t => {
+  const h = shellHoldFixture(t);
+  let roster = [rosterAgent("Luna"), rosterAgent("Steve")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  // The key goes down: the listener is recording "Luna, ..." under this grant; the daemon has no report yet.
+  const press = h.nextTimestamp();
+  roster = [rosterAgent("Steve")];
+  h.store.publish();
+  assert.equal(h.store.directive().localHold?.grant, grant, "Luna leaving alone changes nothing the hold can reach");
+  h.advance(2);
+  roster = [{ ...rosterAgent("Orion"), name: "Luna" }, rosterAgent("Steve")];
+  h.store.publish();
+  const after = h.store.directive();
+  assert.notEqual(after.localHold?.grant, grant, "another agent taking Luna withdraws the grant");
+  // The listener takes the replacement, and an input change replaces that one too, all before the report.
+  h.store.directiveServed(listenerId, after);
+  h.advance(2);
+  h.setConfig({ inputDevice: "system-default" });
+  h.store.publish();
+  const third = h.store.directive();
+  assert.ok(third.localHold);
+  assert.notEqual(third.localHold.grant, after.localHold!.grant);
+  h.store.directiveServed(listenerId, third);
+  // The delayed key-down and key-up arrive, and the hold's words post under the old grant.
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+  h.reportPress(press);
+  // The log line for that key-down names the withdrawal of the grant that covered the press, not
+  // changed=none and not the later input change: its cause, the grant and the revision that replaced it.
+  assert.ok(warnings.some(line => line === `[voice] push-to-talk hold has no capture reason=grant pressUs=${press} ` +
+    `changed=roster-rebound grant=${grant} next=${after.localHold!.grant} nextRevision=${after.revision}`), warnings.join("\n"));
+  assert.deepEqual(h.store.withdrawnHoldCause(`${grant}:${press}`), { changed: "roster-rebound", whileHeld: true },
+    "its words read as the indicator said");
+  const release = h.nextTimestamp();
+  h.releaseKey();
+  assert.equal(classifyDirectHold(h.store, grant, press, release).kind, "rejected", "the new Luna receives nothing");
+  assert.match(h.store.grantChangeDetail(`${grant}:${press}`), /^ changed=roster-rebound /u);
+});
+
+// The listener can open a second press while the first press's key-up report is still on its way, so the
+// daemon withdraws the grant with the first press known. The second press, reported later, was captured
+// under that same grant: its log line must name that withdrawal, not changed=none or a later grant.
+test("a second press reported after its grant was withdrawn with the first press known names that withdrawal", t => {
+  const h = shellHoldFixture(t);
+  let roster = [rosterAgent("Luna"), rosterAgent("Steve")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  const first = h.nextTimestamp();
+  h.reportPress(first);
+  // Physically: key-up, then a second press, both under this grant; neither report has arrived yet.
+  const released = h.nextTimestamp();
+  const second = h.nextTimestamp();
+  h.advance(2);
+  roster = [{ ...rosterAgent("Orion"), name: "Luna" }, rosterAgent("Steve")];
+  h.store.publish();
+  const withdrawal = h.store.directive();
+  assert.equal(withdrawal.localHold, undefined, "the grant is withdrawn while the first press is known down");
+  const warnings: string[] = [];
+  t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
+  h.reportRelease(released);
+  h.advance(1);
+  h.reportPress(second);
+  const expected = "[voice] push-to-talk hold has no capture reason=grant pressUs=" + second +
+    " changed=roster-rebound grant=" + grant + " next=none nextRevision=" + withdrawal.revision;
+  assert.ok(warnings.includes(expected), warnings.join("\n"));
+  assert.deepEqual(h.store.withdrawnHoldCause(grant + ":" + second), { changed: "roster-rebound", whileHeld: true });
+});
+
+// A name stays bound only while a hold could still post words spoken to it. Luna left long enough ago
+// that none can; when a new agent takes Luna, a hold for Steve has nothing to do with it, even if this
+// return is the first directive the daemon computes since the window closed.
+test("a name returning under a new owner after its window keeps an open hold for someone else, and delivers it", t => {
+  const h = shellHoldFixture(t);
+  let roster = [rosterAgent("Luna"), rosterAgent("Steve")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  roster = [rosterAgent("Steve")];
+  h.store.publish();
+  assert.equal(h.store.directive().localHold?.grant, grant);
+  const lifetimeMs = (h.store.state().holdLimitMs ?? 120_000) + h.store.dictationWaitMs();
+  const left = h.store.hostNowUs() / 1000;
+  // Heartbeats keep the listener and the desktop live; the roster stays as it is.
+  while (h.store.hostNowUs() / 1000 - left < lifetimeMs - 3000) {
+    h.advance(2000);
+    h.renew();
+  }
+  // The operator starts a hold for Steve just before Luna's window closes.
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  assert.equal(h.store.directive().capture, true);
+  // The window closes with nothing recomputed, then a new agent takes the name Luna.
+  h.elapseWithoutTimers(4000);
+  roster = [{ ...rosterAgent("Orion"), name: "Luna" }, rosterAgent("Steve")];
+  h.store.publish();
+  const after = h.store.directive();
+  assert.deepEqual([after.capture, after.localHold?.grant], [true, grant], "the hold for Steve keeps its grant");
+  assert.equal(h.store.state().pushToTalkBlocked, undefined);
+  h.releaseKey();
+  const release = h.store.releasedCapture(`${grant}:${press}`);
+  assert.ok(release);
+  assert.equal(classifyDirectHold(h.store, grant, press, release.at * 1000).kind, "released", "and is delivered");
+});
+
+// Luna leaves, comes back under her own owner, and a hold is spoken to her; she leaves again. The first
+// absence must not count toward the second: crossing its old deadline must not unbind Luna while that
+// hold's words are still posting, so another agent taking the name still withdraws it.
+test("a name that returns under its own owner starts its next absence afresh, so a hold spoken on its return stays bound", t => {
+  const h = shellHoldFixture(t);
+  let roster = [rosterAgent("Luna"), rosterAgent("Steve")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  const lifetimeMs = (h.store.state().holdLimitMs ?? 120_000) + h.store.dictationWaitMs();
+  const keepAlive = (untilMs: number) => {
+    while (h.store.hostNowUs() / 1000 < untilMs) {
+      h.advance(2000);
+      h.renew();
+    }
+  };
+  roster = [rosterAgent("Steve")];
+  h.store.publish();
+  const firstLeft = h.store.hostNowUs() / 1000;
+  keepAlive(firstLeft + lifetimeMs - 30_000);
+  // Luna returns under the same owner: the binding is what it was, and her first absence is over.
+  roster = [rosterAgent("Luna"), rosterAgent("Steve")];
+  h.store.publish();
+  assert.equal(h.store.directive().localHold?.grant, grant);
+  // "Luna, ..." is spoken and released, then Luna leaves again.
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  h.advance(1000);
+  h.releaseKey();
+  const release = h.store.releasedCapture(`${grant}:${press}`);
+  assert.ok(release);
+  h.advance(1000);
+  roster = [rosterAgent("Steve")];
+  h.store.publish();
+  // The first absence's deadline passes while the hold is still posting; then another agent takes Luna.
+  keepAlive(firstLeft + lifetimeMs + 5000);
+  roster = [{ ...rosterAgent("Orion"), name: "Luna" }, rosterAgent("Steve")];
+  h.store.publish();
+  assert.notEqual(h.store.directive().localHold?.grant, grant, "the new Luna is a rebound");
+  assert.equal(classifyDirectHold(h.store, grant, press, release.at * 1000).kind, "rejected", "the new Luna receives nothing");
+  assert.deepEqual(h.store.withdrawnHoldCause(`${grant}:${press}`), { changed: "roster-rebound", whileHeld: false },
+    "and the words are kept in Recently heard");
+});
+
+test("a name that first appears during a hold is bound too: another agent taking it before the post withdraws the hold", t => {
+  const h = shellHoldFixture(t);
+  let roster = [rosterAgent("Steve")];
+  h.store.useRoster(() => roster);
+  h.store.publish();
+  const armed = h.store.directive();
+  h.store.directiveServed(listenerId, armed);
+  const grant = armed.localHold!.grant;
+  const press = h.nextTimestamp();
+  h.reportPress(press);
+  // Luna's task starts while the key is down: the operator may now address Luna.
+  roster = [rosterAgent("Steve"), rosterAgent("Luna")];
+  h.store.publish();
+  assert.equal(h.store.directive().capture, true);
+  h.releaseKey();
+  const release = h.store.releasedCapture(`${grant}:${press}`);
+  assert.ok(release);
+  // Before "Luna, ..." posts, Luna is renamed and Steve's task takes the name: words for Luna must not reach it.
+  roster = [{ ...rosterAgent("Luna"), name: "Orion" }, rosterAgent("Steve")];
+  h.store.publish();
+  roster = [{ ...rosterAgent("Luna"), name: "Orion" }, { ...rosterAgent("Steve"), name: "Luna" }];
+  h.store.publish();
+  assert.notEqual(h.store.directive().localHold?.grant, grant);
+  assert.equal(classifyDirectHold(h.store, grant, press, release.at * 1000).kind, "rejected");
+  // Its release was withdrawn after key-up: the words still post, and are refused into Recently heard.
+  assert.deepEqual(h.store.withdrawnHoldCause(`${grant}:${press}`), { changed: "roster-rebound", whileHeld: false });
+  assert.ok(h.store.listenerDrainingRevisions().includes(`${grant}:${press}`), "the listener keeps decoding it");
+  assert.match(h.store.grantChangeDetail(`${grant}:${press}`), /^ changed=roster-rebound /u);
+  // Once no post for it could still arrive, the withdrawal no longer classifies one, for the draining
+  // list or for the utterance route alike.
+  h.elapseWithoutTimers((h.store.state().holdLimitMs ?? 120_000) + h.store.dictationWaitMs());
+  assert.equal(h.store.withdrawnHoldCause(`${grant}:${press}`), undefined);
+  assert.equal(h.store.grantWithdrawnDuringHold(`${grant}:${press}`), false);
+  assert.ok(!h.store.listenerDrainingRevisions().includes(`${grant}:${press}`));
+});
+
+test("a roster change during a daemon-directed hold keeps its revision and its key-up delivery", () => {
+  const h = harness({ config: { listeningMode: "push-to-talk" } });
+  let roster = [rosterAgent("Nova")];
+  h.store.useRoster(() => roster);
+  h.store.acceptHello(listenerId, HELLO);
+  const report = (patch: Partial<VoiceShellReport> = {}) => {
+    h.advance(1);
+    h.store.acceptShellReport({ ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
+      capabilities: { hotkey: { available: true, reason: null } },
+      pushToTalkSession: h.store.state().pushToTalkSession, reportedAtHostUs: h.hostNowUs(), ...patch });
+  };
+  report();
+  report({ pushToTalk: true, pushToTalkPressedAtHostUs: h.hostNowUs() + 1 });
+  const held = h.store.directive();
+  assert.ok(held.capture);
+  roster = [rosterAgent("Nova"), rosterAgent("Luna")];
+  h.store.publish();
+  assert.equal(h.store.directive().revision, held.revision, "the listener keeps the hold's microphone open");
+  assert.equal(h.store.state().pushToTalkBlocked, undefined);
+  report({ pushToTalkReleasedAtHostUs: h.hostNowUs() });
+  assert.equal(h.store.releasedCapture()?.revision, held.revision);
+  roster = [rosterAgent("Luna")];
+  h.store.publish();
+  assert.deepEqual(h.store.directive().roster, ["Luna"]);
+  assert.equal(h.store.releasedCapture(held.revision)?.revision, held.revision, "the released hold can still be delivered");
+  // Nova left above; another agent now answers to Nova, so words spoken for Nova cannot follow it.
+  roster = [{ ...rosterAgent("Orion"), name: "Nova" }, rosterAgent("Luna")];
+  h.store.publish();
+  h.store.directive();
+  assert.equal(h.store.releasedCapture(held.revision), undefined);
 });
 
 test("a listener outcome for the hold replaces the daemon's not-sent notice", t => {

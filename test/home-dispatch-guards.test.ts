@@ -10,6 +10,7 @@ import test from "node:test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const {
+  "POST /voice/listener/endpoint": pauseCheck,
   "POST /voice/listener/form-activity": formActivity,
   "POST /voice/listener/form-coverage": formCoverage,
   "POST /api/voice/forms": formExchange,
@@ -52,6 +53,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
+  assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
   assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
   assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
   assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
@@ -240,8 +242,16 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Automatic worktree cleanup adds GET /api/worktrees/automatic-cleanup/held, which answers 404
   // with `automatic-worktree-cleanup` off, and POST /api/worktrees/automatic-cleanup/{run,held/:id/restore},
   // which refuse a request that is not a trusted loopback JSON request with 403.
+  // Backlog delete source closure adds GET /api/tasks/:id/source-close,
+  // POST /api/tasks/:id/delete-with-source-close, and DELETE /api/tasks/:id/source-close, which
+  // answer 404 with `backlog-delete-close-source` off.
+  // POST /api/whats-new/:id/ack refuses unknown cards; POST /api/whats-new/ack validates batch ids.
+  // The voice shell's holders-only message adds POST /voice/shell-holders, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 615);
+  // The repository clone preview adds GET and PUT /api/repos/clone/config, POST /api/repos/clone/resolve,
+  // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
+  // with `repository-clone` off.
+  assert.equal(others.length, 626);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -255,8 +265,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // instead of 404, beside the two offer routes it adds.
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
+  // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
+  // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "34b6a3a5a40487c40e41f9f9ae3530d1cb59254c54f9d75c9ae5e07607aa6e55");
+    "6e301b834be01a9a9d2ddb5dd6b3101e9da1d68b92669673f1ca09caebe7a3c5");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -44,6 +44,20 @@ struct Device: Encodable {
                       bluetooth: transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE)
     }
 
+    struct Route: Hashable {
+        let inputModel, outputModel: String
+        let input, output: AudioDeviceID
+    }
+
+    static func currentRoute() -> Route? {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard let input = numbers(system, kAudioHardwarePropertyDefaultInputDevice).first,
+              let output = numbers(system, kAudioHardwarePropertyDefaultOutputDevice).first,
+              let inputModel = label(input, kAudioDevicePropertyModelUID),
+              let outputModel = label(output, kAudioDevicePropertyModelUID) else { return nil }
+        return Route(inputModel: inputModel, outputModel: outputModel, input: input, output: output)
+    }
+
     private static func numbers(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector,
                                 _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [UInt32] {
         var key = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
@@ -125,7 +139,7 @@ struct SpeechGate {
     private var firstVoicedSample = 0
     // Voiced samples in the open phrase. Every phrase boundary starts it again from zero.
     private var voicedSamples = 0
-    private var discarding = false
+    private(set) var discarding = false
     private let held: Bool
     private var overflowPrefix: Segment?
     private let onSegmentDropped: SegmentDropped
@@ -151,13 +165,16 @@ struct SpeechGate {
         guard quiet >= silenceSamples else { return nil }
         // A shorter interval may already have elapsed. Close at the new sample
         // boundary before any later tap can append the start of the next phrase.
-        let excess = quiet - silenceSamples
+        return completePhrase(trimming: quiet - silenceSamples)
+    }
+
+    fileprivate mutating func completePhrase(trimming excess: Int = 0) -> Segment? {
         let nextLead = Array(lead.suffix(excess))
         defer {
             self = nextPhrase()
             lead = nextLead
         }
-        guard !discarding else { return nil }
+        guard !discarding, !samples.isEmpty else { return nil }
         samples.removeLast(excess)
         return segment(samples)
     }
@@ -200,7 +217,7 @@ struct SpeechGate {
         return segment(samples).through(release)
     }
 
-    mutating func feed(_ frame: [Float], active: Bool, endNs: Int64,
+    mutating func feed(_ frame: [Float], active: Bool, endNs: Int64, automaticEndpoint: Bool = true,
                        toUnixMs: (Int64) -> Int64 = { CaptureClock().unixMs($0) },
                        onSpeechStart: (Int64) -> Void = { _ in }) -> Segment? {
         guard !frame.isEmpty else { return nil }
@@ -238,11 +255,13 @@ struct SpeechGate {
                 voicedSamples += room
                 quiet = 0
             }
-            return feed(Array(frame.dropFirst(room)), active: false, endNs: endNs, toUnixMs: toUnixMs, onSpeechStart: onSpeechStart)
+            return feed(Array(frame.dropFirst(room)), active: false, endNs: endNs, automaticEndpoint: automaticEndpoint,
+                        toUnixMs: toUnixMs, onSpeechStart: onSpeechStart)
         }
-        // Keep only enough trailing quiet to reach the configured silence boundary.
-        let count = active ? frame.count : min(frame.count, silenceSamples - quiet)
-        quiet = active ? 0 : quiet + count
+        // ConversationAudio owns its deadline, including a possible confirmation frame.
+        let countSilence = automaticEndpoint && !active
+        let count = countSilence ? min(frame.count, silenceSamples - quiet) : frame.count
+        quiet = countSilence ? quiet + count : 0
         let ended = quiet == silenceSamples
         if ended {
             quiet = 0
@@ -281,6 +300,7 @@ final class SpeechSegmenter {
     private let detector: OpaquePointer
     private var pending: [Float] = []
     private var pendingStart: (ns: Int64, clock: CaptureClock)?
+    var conversation: ConversationAudio?
     private var gate: SpeechGate
 
     convenience init(held: Bool = false, endOfSpeechMs: Int = Directive.defaultEndOfSpeechMs, limit: CaptureLimit = .oneMinute,
@@ -301,6 +321,10 @@ final class SpeechSegmenter {
     deinit { fvad_free(detector) }
 
     var preview: Segment? { gate.preview }
+    var opening: ConversationLeadIn? {
+        guard !gate.discarding else { return nil }
+        return conversation?.candidate(pending: pending, pendingStartNs: pendingStart?.ns)
+    }
     func afterInterruptedPhrase() throws -> SpeechSegmenter { try SpeechSegmenter(gate: gate.nextPhrase(discarding: true)) }
     func updateEndOfSpeechMs(_ duration: Int) -> Segment? { gate.updateEndOfSpeechMs(duration) }
 
@@ -309,6 +333,7 @@ final class SpeechSegmenter {
     func interrupt() {
         pending.removeAll()
         pendingStart = nil
+        conversation?.resetPhrase()
         gate.interrupt()
     }
 
@@ -353,6 +378,32 @@ final class SpeechSegmenter {
             // internal hangover can mark digital silence as speech; start counting
             // the configured silence interval immediately when the signal is already quiet.
             let frameEnd = endNs - Int64(samples.count - offset) * Segment.sampleNs
+            if conversation != nil {
+                // After a discontinuity, feed even silence through the discard boundary.
+                if gate.discarding {
+                    _ = gate.feed(pending, active: isSpeech(pending), endNs: frameEnd)
+                    conversation?.resetPhrase()
+                    pending.removeAll(keepingCapacity: true)
+                    pendingStart = nil
+                    continue
+                }
+                let frames = conversation!.filter(pending, endNs: frameEnd, voiced: isSpeech)
+                for frame in frames {
+                    if let segment = gate.feed(frame.pcm, active: frame.active, endNs: frame.endNs,
+                                               automaticEndpoint: false, onSpeechStart: onSpeechStart) {
+                        result.append(segment)
+                        conversation?.resetPhrase()
+                    }
+                }
+                // The tap clock enforces the hard cutoff even when the decoder or the loopback stalls.
+                if conversation?.shouldComplete(at: frameEnd) == true, let segment = gate.completePhrase() {
+                    result.append(segment)
+                    conversation?.resetPhrase()
+                }
+                pending.removeAll(keepingCapacity: true)
+                pendingStart = nil
+                continue
+            }
             let active = isSpeech(pending)
             var onset: Int64?
             let segment = gate.feed(pending, active: active, endNs: frameEnd,
@@ -379,9 +430,9 @@ final class SpeechSegmenter {
 // as well as any speech that has not reached the end-of-segment threshold.
 final class InputSegmenter {
     private let mono: AVAudioFormat
-    private let converter: AVAudioConverter
+    private var converter: AVAudioConverter
     var preview: Segment? { segmenter.preview }
-    private var segmenter: SpeechSegmenter
+    fileprivate var segmenter: SpeechSegmenter
     private let held: Bool
     var formFeed: FormAudioFeed?
     func updateEndOfSpeechMs(_ duration: Int) -> Segment? {
@@ -476,6 +527,17 @@ final class InputSegmenter {
     func consume(_ buffer: AVAudioPCMBuffer, at when: AVAudioTime, cutoff: Int64? = nil,
                  onSpeechStart: (Int64) -> Void = { _ in }) -> [Segment] {
         if let cutoff, covers(cutoff) { return [] }
+        if buffer.format != converter.inputFormat {
+            guard buffer.format.sampleRate > 0, buffer.format.channelCount > 0,
+                  let updated = AVAudioConverter(from: buffer.format, to: mono) else {
+                interrupt()
+                return []
+            }
+            if held { updated.primeMethod = .none }
+            if deliveredThrough != nil || anchor != nil { interrupt() }
+            converter = updated
+            converterDelay = 0
+        }
         let rate = buffer.format.sampleRate
         let hostSeconds = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: when.hostTime) : nil
         // Detect discontinuity before extrapolating. A reset position cannot use
@@ -602,6 +664,42 @@ struct HeldSpeech {
 }
 
 final class Microphone {
+    // No route is advertised on synthetic results. Pin the exact tested model pair and
+    // OS build here only after speaker and headset trials. Route UUIDs stay process-local.
+    private static let qualified: Set<[String]> = []
+    private static let originalRoute = Device.currentRoute()
+    private static let routeToken = UUID().uuidString
+
+    static func qualifiedRoute() -> ConversationCapability? {
+        guard let route = originalRoute, route == Device.currentRoute(),
+              qualified.contains([route.inputModel, route.outputModel, ProcessInfo.processInfo.operatingSystemVersionString])
+        else { return nil }
+        return ConversationCapability(inputDevice: "system-default", route: routeToken)
+    }
+
+    var lastVoiceUs: Int64? { tapLock.withLock { segmenter?.segmenter.conversation?.lastVoiceUs } }
+    func pauseForPlayback(pending: () -> Bool) -> ConversationPause {
+        tapLock.withLock {
+            // Start registration runs under this same lock. A queued or decoding
+            // segment still owns the tap even after its preview has disappeared.
+            if segmenter?.preview != nil || pending() { return .draining }
+            let candidate = segmenter?.segmenter.opening
+            segmenter = nil
+            return .paused(candidate)
+        }
+    }
+    func restoreOpening(_ opening: ConversationLeadIn) {
+        tapLock.withLock { segmenter?.segmenter.conversation?.restoreOpening(opening) }
+    }
+    func playback(_ samples: [Float], startedUs: Int64) {
+        tapLock.withLock { segmenter?.segmenter.conversation?.playback(samples, startedUs: startedUs) }
+    }
+    func stopped(at time: Int64) {
+        tapLock.withLock { segmenter?.segmenter.conversation?.stopped(at: time) }
+    }
+    func complete(lastVoiceUs: Int64) {
+        tapLock.withLock { segmenter?.segmenter.conversation?.complete(lastVoiceUs: lastVoiceUs) }
+    }
     private let engine: AVAudioEngine
     var preview: Segment? { tapLock.withLock { segmenter?.preview } }
     func installFormFeed(_ feed: FormAudioFeed?) {
@@ -631,12 +729,25 @@ final class Microphone {
     private let onSpeechStart: (Int64) -> Void
     private let onSegmentDropped: SegmentDropped
     private let onQueueFull: () -> Void
+    private let tapControl: AudioTapControl
+    private let notificationCenter: NotificationCenter
     private var queueFullReported = false
     private var cutoff: Int64?
     private var onBoundary: (@MainActor () -> Void)?
     private var releaseTimeout: Task<Void, Never>?
     private let continuation: AsyncStream<Segment>.Continuation
     let segments: AsyncStream<Segment>
+
+    private static let taintedEnginesLock = NSLock()
+    private static let taintedEngines = NSHashTable<AVAudioEngine>.weakObjects()
+
+    private static func markEngineTainted(_ engine: AVAudioEngine) {
+        taintedEnginesLock.withLock { taintedEngines.add(engine) }
+    }
+
+    static func isEngineTainted(_ engine: AVAudioEngine) -> Bool {
+        taintedEnginesLock.withLock { taintedEngines.contains(engine) }
+    }
 
     // The system default is selected by leaving the audio unit's current device alone.
     static func selectInput(_ selection: String, from devices: [Device], setCurrentDevice: (AudioDeviceID) throws -> Void) throws {
@@ -649,7 +760,9 @@ final class Microphone {
     }
 
     init(selection: String, held: Bool = false, endOfSpeechMs: Int = Directive.defaultEndOfSpeechMs, limit: CaptureLimit = .oneMinute,
-         devices: [Device] = Device.inputs(), engine: AVAudioEngine = AVAudioEngine(),
+         conversation: ConversationDirective? = nil, devices: [Device] = Device.inputs(), engine: AVAudioEngine = AVAudioEngine(),
+         tapControl: AudioTapControl = .live,
+         notificationCenter: NotificationCenter = .default,
          onSpeechStart: @escaping (Int64) -> Void = { _ in },
          onSegmentDropped: @escaping SegmentDropped = { _, _ in },
          onQueueFull: @escaping () -> Void = {
@@ -662,8 +775,18 @@ final class Microphone {
         self.onSpeechStart = onSpeechStart
         self.onSegmentDropped = onSegmentDropped
         self.onQueueFull = onQueueFull
+        self.tapControl = tapControl
+        self.notificationCenter = notificationCenter
         heldSpeech = held ? HeldSpeech(limit: max(120 * 16_000, limit.samples + 16_000 * 2)) : nil
         (segments, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(2))
+        guard !Self.isEngineTainted(engine) else {
+            continuation.finish()
+            tapControl.log(AudioTapControl.formatLogLine(
+                event: "tap-engine-tainted", kind: "tap-cleanup-failed",
+                exception: "none", bus: 0
+            ))
+            throw CaptureError.device
+        }
         try Self.selectInput(selection, from: devices) { device in
             var object = device
             guard let unit = engine.inputNode.audioUnit,
@@ -678,19 +801,105 @@ final class Microphone {
             guard let self, let onset = self.heldSpeech?.drop() else { return }
             onSegmentDropped(onset, reason)
         } : onSegmentDropped
-        segmenter = try InputSegmenter(source: source, held: held, endOfSpeechMs: endOfSpeechMs, limit: limit, onSegmentDropped: dropped)
-        input.installTap(onBus: 0, bufferSize: 1024, format: source) { [weak self] buffer, when in
+        func makeSegmenter(for format: AVAudioFormat) throws -> InputSegmenter {
+            let created = try InputSegmenter(source: format, held: held, endOfSpeechMs: endOfSpeechMs, limit: limit, onSegmentDropped: dropped)
+            if let conversation {
+                created.segmenter.conversation = ConversationAudio(overlap: conversation.overlap != nil)
+            }
+            return created
+        }
+        segmenter = try makeSegmenter(for: source)
+        let tapBlock: AVAudioNodeTapBlock = { [weak self] buffer, when in
             guard let self else { return }
             self.consume(buffer, at: when)
         }
-        configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
-                                                                      object: engine, queue: nil) { [weak self] _ in
+        try installInputTap(on: input, source: source, makeSegmenter: makeSegmenter, tapBlock: tapBlock)
+        configurationObserver = notificationCenter.addObserver(forName: .AVAudioEngineConfigurationChange,
+                                                               object: engine, queue: nil) { [weak self] _ in
             Task { @MainActor in
-                if let self, !self.isRunning { onStopped(self) }
+                if let self, conversation != nil || !self.isRunning { onStopped(self) }
             }
         }
         do { try engine.start() }
         catch { stop(); throw error }
+    }
+
+    private func installInputTap(on input: AVAudioInputNode, source: AVAudioFormat,
+                                 makeSegmenter: (AVAudioFormat) throws -> InputSegmenter,
+                                 tapBlock: @escaping AVAudioNodeTapBlock) throws {
+        do {
+            try tapControl.install(input, 0, 1024, source, tapBlock)
+            return
+        } catch let firstError as AudioTapError {
+            guard firstError.isFormatMismatch else {
+                stop()
+                tapControl.log(AudioTapControl.formatLogLine(
+                    event: "tap-install-failed", kind: firstError.failureKind,
+                    exception: firstError.sanitizedExceptionName, bus: 0, attempt: 1,
+                    strategy: "source", source: source
+                ))
+                throw CaptureError.device
+            }
+            if let removeError = tapControl.remove(input, 0) {
+                teardownAfterFailedTapRemoval(initialRemoveError: removeError)
+                tapControl.log(AudioTapControl.formatLogLine(
+                    event: "tap-install-failed", kind: "tap-cleanup-failed",
+                    exception: removeError.sanitizedExceptionName, bus: 0, attempt: 1,
+                    strategy: "source", source: source
+                ))
+                throw CaptureError.device
+            }
+            let fresh = tapControl.freshFormat(input, source)
+            let useFresh = fresh.sampleRate > 0 && fresh.channelCount > 0 && fresh != source
+            let strategy = useFresh ? "fresh" : "nil"
+            let retryFormat: AVAudioFormat? = useFresh ? fresh : nil
+            if useFresh {
+                do {
+                    let rebuilt = try makeSegmenter(fresh)
+                    tapLock.withLock { segmenter = rebuilt }
+                } catch {
+                    stop()
+                    tapControl.log(AudioTapControl.formatLogLine(
+                        event: "tap-install-failed", kind: "segmenter-format",
+                        exception: firstError.sanitizedExceptionName, bus: 0, attempt: 2,
+                        strategy: strategy, source: source, fresh: fresh
+                    ))
+                    throw CaptureError.device
+                }
+            }
+            do {
+                try tapControl.install(input, 0, 1024, retryFormat, tapBlock)
+                tapControl.log(AudioTapControl.formatLogLine(
+                    event: "tap-install-recovered", kind: firstError.failureKind,
+                    exception: firstError.sanitizedExceptionName, bus: 0, attempt: 2,
+                    strategy: strategy, source: source, fresh: fresh
+                ))
+            } catch let retryError as AudioTapError {
+                stop()
+                tapControl.log(AudioTapControl.formatLogLine(
+                    event: "tap-install-failed", kind: retryError.failureKind,
+                    exception: retryError.sanitizedExceptionName, bus: 0, attempt: 2,
+                    strategy: strategy, source: source, fresh: fresh
+                ))
+                throw CaptureError.device
+            } catch {
+                stop()
+                tapControl.log(AudioTapControl.formatLogLine(
+                    event: "tap-install-failed", kind: "unexpected-error",
+                    exception: "unknown", bus: 0, attempt: 2,
+                    strategy: strategy, source: source, fresh: fresh
+                ))
+                throw CaptureError.device
+            }
+        } catch {
+            stop()
+            tapControl.log(AudioTapControl.formatLogLine(
+                event: "tap-install-failed", kind: "unexpected-error",
+                exception: "unknown", bus: 0, attempt: 1,
+                strategy: "source", source: source
+            ))
+            throw CaptureError.device
+        }
     }
 
     // Both the tap and a timing edit can complete a segment. Serialize their
@@ -745,15 +954,49 @@ final class Microphone {
         }
     }
 
+    private func cleanupTapAfterStop(initialRemoveError: AudioTapError? = nil) {
+        let firstError = initialRemoveError ?? tapControl.remove(engine.inputNode, 0)
+        guard let firstError else { return }
+        tapControl.log(AudioTapControl.formatLogLine(
+            event: "tap-remove-failed", kind: firstError.failureKind,
+            exception: firstError.sanitizedExceptionName, bus: 0, attempt: 1
+        ))
+        engine.reset()
+        if let fallbackError = tapControl.remove(engine.inputNode, 0) {
+            Self.markEngineTainted(engine)
+            tapControl.log(AudioTapControl.formatLogLine(
+                event: "tap-remove-failed", kind: fallbackError.failureKind,
+                exception: fallbackError.sanitizedExceptionName, bus: 0, attempt: 2
+            ))
+        }
+    }
+
+    private func teardownAfterFailedTapRemoval(initialRemoveError: AudioTapError) {
+        releaseTimeout?.cancel()
+        releaseTimeout = nil
+        if let configurationObserver {
+            notificationCenter.removeObserver(configurationObserver)
+            self.configurationObserver = nil
+        }
+        engine.stop()
+        cleanupTapAfterStop(initialRemoveError: initialRemoveError)
+        tapLock.withLock {
+            onBoundary = nil
+            heldSpeech = nil
+            segmenter = nil
+            continuation.finish()
+        }
+    }
+
     @discardableResult func stop(releasedAt: Int64? = nil, handoff: Bool = false) -> [Segment] {
         releaseTimeout?.cancel()
         releaseTimeout = nil
         if let configurationObserver {
-            NotificationCenter.default.removeObserver(configurationObserver)
+            notificationCenter.removeObserver(configurationObserver)
             self.configurationObserver = nil
         }
         engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        cleanupTapAfterStop()
         return tapLock.withLock {
             onBoundary = nil
             defer { heldSpeech = nil; segmenter = nil; continuation.finish() }

@@ -1,13 +1,15 @@
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { usageFallbackRunner, isUsageExhaustion, ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
 import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
 import { workingTreeStatusDigest } from "./repository-probe-evidence.ts";
 import { capturedHead, matchesCapturedHead } from "./commit-id.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
+import { liveInspectorGrants, localInspectorDenial } from "./local-inspector.ts";
+import { runSerialInspector, type SerialInspectorOptions } from "./local-inspector-serial.ts";
 import { RepositoryReview } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -165,6 +167,8 @@ import type { WorkflowBinding } from "@shared/workflow.ts";
 
 export interface WorkflowEngineOptions {
   repositoryExecutor?: PersonaWorkloadExecutor;
+  /** Inject serial review options for tests. In production, a submission captured with automatic-v1 selects serial review. */
+  serialInspector?: SerialInspectorOptions;
   commandArtifacts?: WorkflowCommandArtifactService;
   /**
    * Stacked pull requests: the verified base a stacked task's review compares against, for
@@ -548,6 +552,7 @@ export class WorkflowEngine {
   private readonly workflowCommand: (slot: WorkflowCheckSlot) => WorkflowCommandView | null;
   private readonly stackDiffBase: NonNullable<WorkflowEngineOptions["stackDiffBase"]>;
   private readonly repositoryReview: RepositoryReview;
+  private readonly serialInspector: WorkflowEngineOptions["serialInspector"];
   private readonly commandArtifacts?: WorkflowCommandArtifactService;
   private stopped = true;
   private checkShutdown = new AbortController();
@@ -571,6 +576,7 @@ export class WorkflowEngine {
     options: WorkflowEngineOptions = {},
   ) {
     this.commandArtifacts = options.commandArtifacts;
+    this.serialInspector = options.serialInspector;
     this.limit = options.schedule
       ?? createReviewScheduler(options.concurrency ?? DEFAULT_REVIEW_CONCURRENCY);
     this.now = options.now ?? Date.now;
@@ -644,6 +650,17 @@ export class WorkflowEngine {
   wake(): void {
     if (this.stopped || this.pumping) return;
     queueMicrotask(() => void this.pump());
+  }
+
+  // The ordinary resumption sweep also covers lost notifications and host sleep.
+  // A live scheduled attempt still owns its bounded workload, even past a wake.
+  reconcileInspectorWaits(now: number) {
+    if (this.stopped) return;
+    for (const id of this.store.dueInspectorAttempts(now)) {
+      if (this.scheduledAttempts.has(id)) continue;
+      this.store.waitForInspector(id, now, "interruption");
+      this.wake();
+    }
   }
 
   reconcileTerminalRepositoryWorkloads() {
@@ -1148,6 +1165,7 @@ export class WorkflowEngine {
         // would still have made every waiting and running check occupy one of the three
         // tool-less model-review slots, which is exactly what a separate budget is for.
         const skipCheckLimit = resolved && target?.kind === "check"
+          && !(target.slot === "inspector" && this.store.hasInspectorReservation(attempt.id))
           && this.checkBudgetAlreadySpent(resolved.run, target);
         const checkLimitHeld = target?.kind === "check" && !skipCheckLimit;
         // The held check slot goes to the attempt, which gives it up while a dependency claim
@@ -1266,6 +1284,9 @@ export class WorkflowEngine {
     // which is exactly the "has not reached that phase yet" boundary.
     const skipDisabled = (currentRun: WorkflowRun): boolean => {
       if (!isVerdictNode(node) || !disabledNodes(currentRun).includes(node.id)) return false;
+      // An interrupted automatic review already started. A later toggle cannot
+      // supply a pass in place of its missing aggregate.
+      if (isCheck(node) && node.slot === "inspector" && this.store.hasInspectorReservation(initial.id)) return false;
       const verdict = disabledVerdict(node);
       if (!verdict) return false;
       this.runSkippedAttempt(initial, submission, currentRun, version, node, verdict);
@@ -2070,14 +2091,17 @@ export class WorkflowEngine {
     const resolveInspector = (config: ReturnType<typeof getInspectorConfig>) =>
       inspectorExecution ??= liveInspectorExecution(config);
     const reviewHead = reviewedCommit(submission.prHeadSha, context.data.evidence);
+    const automatic = context.data.evidence.localInspectorPolicy === "automatic-v1";
+    const serial = automatic ? { context: 0 as const } : this.serialInspector;
+    const serialAuthorized = () => !signal.aborted && !shutdown.aborted && !localInspectorDenial(
+      liveInspectorGrants(automatic, getInspectorConfig()), this.workflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
     let result: Awaited<ReturnType<typeof runCheck>>;
     try {
       result = await runCheck({
         slot: node.slot,
         localInspector: inspector ? {
-          preview: featureEnabled(LOCAL_INSPECTOR_FLAG_ID),
-          enabled: inspector.enabled,
-          localReview: inspector.localReview,
+          automatic,
+          ...liveInspectorGrants(automatic, inspector),
           captured: context.data.evidence.localInspectorEnabled,
           hasArtifact: () => this.store.hasActiveRepositoryClaim(submission.id),
           goal: context.data.primaryGoal.openingAsk ?? context.data.primaryGoal.refined ?? context.data.primaryGoal.rawPrompt,
@@ -2086,15 +2110,26 @@ export class WorkflowEngine {
           resolveModel: async () => (await resolveInspector(inspector)).model.id,
           compare: async () => this.store.getLocalInspectorComparison(submission.id)
             ?? this.store.freezeLocalInspectorComparison(submission.id, await resolveReviewComparison({
-              repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead,
+              repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead, streamingInventory: Boolean(serial),
               stackBase: () => this.stackDiffBase(binding),
             })),
+          serial: !serial ? undefined : input => runSerialInspector({
+            store: this.store, review: this.repositoryReview, schedule: this.limit, resolve: () => resolveInspector(inspector),
+            signal: AbortSignal.any([signal, shutdown]), ...serial, automatic,
+            changed: automatic ? () => this.onRunChanged(run.id) : undefined,
+            runId: run.id, nodeId: node.id, attemptId: claimed.id, submissionId: submission.id,
+            repoRoot: binding.sessionRepoRoot!, round: submission.round, segment: submission.segment,
+            authorized: serialAuthorized, commandArtifacts: this.commandArtifacts,
+          }, input),
           review: (prompt, timeoutMs, offDiffFindings) => this.limit(async () => this.reviewLocally(
             claimed, submission, run, await resolveInspector(inspector), prompt, timeoutMs, offDiffFindings, AbortSignal.any([signal, shutdown]),
           )),
-          retain: findings => findings.length && this.commandArtifacts ? [this.commandArtifacts.retainFindings(
-            { runId: run.id, submissionId: submission.id, attemptId: claimed.id }, Buffer.from(JSON.stringify(findings, null, 2)),
-          )] : [],
+          retain: findings => {
+            if (!findings.length || !this.commandArtifacts) return [];
+            return [this.commandArtifacts.retainLocalInspectorFindings(
+              { runId: run.id, submissionId: submission.id, attemptId: claimed.id }, findings,
+            )];
+          },
         } : undefined,
         coderabbit: node.slot === "coderabbit" ? {
           yaml: context.data.evidence.coderabbit,
@@ -2158,6 +2193,18 @@ export class WorkflowEngine {
       this.handleInfrastructureFailure(claimed, run.id, reason);
       return;
     }
+    const settledHold = result.kind === "action_required" && result.inspectorCondition === "snapshot";
+    if (result.kind === "inspector_wait_persisted" || (automatic && node.slot === "inspector" && shutdown.aborted && !settledHold)) {
+      const source = result.kind === "inspector_wait_persisted" ? "persisted" : "interruption";
+      this.store.transact(() => {
+        if (this.store.waitForInspector(claimed.id, this.now(), source) === "missing_wake")
+          this.handleCheckActionRequired(claimed, run.id,
+            "Local Inspector could not verify its retry time. Merge remains on hold. Submit a fresh snapshot.",
+            { inspectorCondition: "snapshot" });
+      });
+      this.onRunChanged(run.id);
+      return;
+    }
     // A check that could not finish because the host slept through it (its connection dropped,
     // or a deadline passed while nothing ran) is evidence about the host, not the change.
     if ((result.kind === "infrastructure" || result.kind === "retryable_connection")
@@ -2176,7 +2223,9 @@ export class WorkflowEngine {
       return;
     }
     if (result.kind === "action_required") {
-      this.handleCheckActionRequired(claimed, run.id, result.reason, result);
+      const park = () => this.handleCheckActionRequired(claimed, run.id, result.reason, result);
+      if (automatic && node.slot === "inspector") this.store.transact(park);
+      else park();
       return;
     }
     if (result.kind === "infrastructure") {
@@ -2187,7 +2236,7 @@ export class WorkflowEngine {
       return;
     }
 
-    const { outcome: checkOutcome } = result;
+    const { outcome: checkOutcome, canPublish } = result;
     if (checkOutcome.status === "budget_spent") {
       const failedRound = this.failedCheckOnDecisionResubmission(run, submission, node, context.data);
       if (failedRound !== null) {
@@ -2223,7 +2272,7 @@ export class WorkflowEngine {
       persona: author,
       verdict,
     });
-    this.store.finishAttemptWithReceipts(claimed.id, {
+    const publish = () => this.store.finishAttemptWithReceipts(claimed.id, {
       verdict: jsonValue(verdict),
       output: jsonValue(checkOutcome),
       receipts: edgesFrom(version.graph, node.id, verdict.verdict).map((edge) => ({
@@ -2231,6 +2280,14 @@ export class WorkflowEngine {
         payload: receiptPayload,
       })),
     }, this.now());
+    if (canPublish) {
+      // Keep the final scope check and the Command receipts in one transaction.
+      if (!this.store.transact(() => canPublish() && publish())) {
+        this.handleCheckActionRequired(claimed, run.id, "Local Inspector aggregate authorization expired before publication.",
+          automatic ? { inspectorCondition: serialAuthorized() ? "snapshot" : "permission" } : undefined);
+        return;
+      }
+    } else publish();
     this.store.appendEvent(run.id, "check_outcome", {
       nodeId: node.id,
       attemptId: claimed.id,
@@ -2678,7 +2735,7 @@ export class WorkflowEngine {
     attempt: WorkflowNodeAttempt,
     runId: string,
     reason: string,
-    details?: { localInspector?: LocalInspectorReview; setup?: boolean; review?: import("@shared/workflow.ts").CodeRabbitReviewSummary; artifacts?: import("@shared/workflow.ts").WorkflowCommandArtifactDescriptor[] },
+    details?: { inspectorCondition?: string; localInspector?: LocalInspectorReview; setup?: boolean; review?: import("@shared/workflow.ts").CodeRabbitReviewSummary; artifacts?: import("@shared/workflow.ts").WorkflowCommandArtifactDescriptor[] },
   ): void {
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
@@ -2688,6 +2745,7 @@ export class WorkflowEngine {
       return;
     }
     this.store.finishAttempt(attempt.id, { state: "error", error: reason, output: details ? jsonValue({
+      ...(details.inspectorCondition && { inspectorCondition: details.inspectorCondition }),
       ...(details.setup ? { setup: true } : {}),
       ...(details.localInspector ? { localInspector: LocalInspectorReviewSchema.parse(details.localInspector) } : {}),
       ...(details.review ? { review: details.review } : {}),
@@ -2940,6 +2998,11 @@ export class WorkflowEngine {
     const runId = submission.runId;
     for (const attempt of this.store.listAttempts(submission.id)) {
       if (!this.restartInterrupted(attempt)) continue;
+      if (version.graph.nodes.some(n => n.id === attempt.nodeId && n.kind === "check" && n.slot === "inspector") &&
+          WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy === "automatic-v1") {
+        this.store.waitForInspector(attempt.id, this.now(), "interruption");
+        continue;
+      }
       const callError = this.store.lastPersonaCallErrorCode(attempt.id);
       this.store.finishAttempt(attempt.id, {
         state: "error",

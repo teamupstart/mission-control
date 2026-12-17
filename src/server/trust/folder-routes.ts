@@ -266,25 +266,6 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
   }
 
   /**
-   * `walkBeforeTrustChange`'s refusal, with its status and partial-application wording, or null.
-   * The repositories the walk found are added to `found` when one is given.
-   */
-  async function refusalBeforeTrustChange(
-    changes: readonly TrustChange[],
-    found?: WalkResult,
-  ): Promise<{ status: 409 | 503; message: string; partial: string } | null> {
-    try {
-      const walked = await walkBeforeTrustChange(changes);
-      if (found) Object.assign(found, walked);
-      return null;
-    } catch (error) {
-      if (error instanceof ArrivalRecordUnavailableError) return { status: 503, message: error.message, partial: error.partial };
-      if (error instanceof TrustChangeBlockedError) return { status: 409, message: error.message, partial: error.partial };
-      throw error;
-    }
-  }
-
-  /**
    * Trust `inputs` the way `POST /api/trust/folders` trusts one: a walk under the trust in force
    * first, so a clone that landed before the change joins the baseline untagged, then one
    * all-or-nothing write (`trustFolders`, with `alongside` inside its transaction), then the
@@ -296,15 +277,8 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     inputs: readonly string[],
     alongside?: () => void,
   ): Promise<Response | { write: TrustedFolderWrite; before: ForemanConfig }> {
-    const folders = inputs.map((input) => canonicalize(expandHome(input.trim())));
-    if (folders.length > 0) {
-      const refused = await walkUnderCurrentTrust(c, folders.map((folder) => ({ folder, adding: true })));
-      if (refused) return refused;
-    }
-    const before = getForemanConfig();
-    const write = trustFolders(inputs, { alongside });
-    if (write.ok && folders.length > 0) recordGrantKinds({ folders });
-    return { write, before };
+    const trusted = await trustFoldersAfterWalk(inputs, alongside);
+    return trusted.refused ? c.json({ error: trusted.refused.message }, trusted.refused.status) : trusted;
   }
 
   /**
@@ -330,22 +304,9 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     return { show: true, folders };
   }
 
-  /** `noteGrantKinds`, logged rather than failing a grant write that has already committed. */
-  function recordGrantKinds(kinds: { repositories?: readonly string[]; folders?: readonly string[] }): void {
-    try {
-      noteGrantKinds(kinds);
-    } catch (error) {
-      console.warn(`[trust] could not record which grants are repositories, so a clone nested in one granted outside the index may be tagged new: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
   /** The post-save effects and invalidations of a committed write. */
   function committed(write: Extract<TrustedFolderWrite, { ok: true }>, foremanBefore: ForemanConfig): void {
-    if (write.changed.includes("foreman")) deps.foremanSaved(foremanBefore, getForemanConfig());
-    if (write.changed.includes("inspector")) deps.inspectorSaved();
-    if (write.indexChanged) deps.repoIndexSaved();
-    for (const grant of write.changed) deps.emitSettingsConfigChanged(grant);
-    if (write.indexChanged) deps.emitSettingsConfigChanged("repoIndex");
+    commitTrustWrite(deps, write, foremanBefore);
   }
 
   async function answer(c: Context, write: TrustedFolderWrite, foremanBefore: ForemanConfig): Promise<Response> {
@@ -371,6 +332,98 @@ export function registerTrustedFolderRoutes(app: Hono, deps: TrustedFolderRouteD
     }
     return { ...listTrustedFolders(repos), indexWarning: null, repositoryScanError };
   }
+}
+
+/** The post-save effects and invalidations of a committed trust write. */
+function commitTrustWrite(
+  deps: TrustedFolderRouteDeps,
+  write: Extract<TrustedFolderWrite, { ok: true }>,
+  foremanBefore: ForemanConfig,
+): void {
+  if (write.changed.includes("foreman")) deps.foremanSaved(foremanBefore, getForemanConfig());
+  if (write.changed.includes("inspector")) deps.inspectorSaved();
+  if (write.indexChanged) deps.repoIndexSaved();
+  for (const grant of write.changed) deps.emitSettingsConfigChanged(grant);
+  if (write.indexChanged) deps.emitSettingsConfigChanged("repoIndex");
+}
+
+/**
+ * `walkBeforeTrustChange`'s refusal, with its status and partial-application wording, or null.
+ * The repositories the walk found are added to `found` when one is given.
+ */
+async function refusalBeforeTrustChange(
+  changes: readonly TrustChange[],
+  found?: WalkResult,
+): Promise<{ status: 409 | 503; message: string; partial: string } | null> {
+  try {
+    const walked = await walkBeforeTrustChange(changes);
+    if (found) Object.assign(found, walked);
+    return null;
+  } catch (error) {
+    if (error instanceof ArrivalRecordUnavailableError) return { status: 503, message: error.message, partial: error.partial };
+    if (error instanceof TrustChangeBlockedError) return { status: 409, message: error.message, partial: error.partial };
+    throw error;
+  }
+}
+
+/** `noteGrantKinds`, logged rather than failing a grant write that has already committed. */
+function recordGrantKinds(kinds: { repositories?: readonly string[]; folders?: readonly string[] }): void {
+  try {
+    noteGrantKinds(kinds);
+  } catch (error) {
+    console.warn(`[trust] could not record which grants are repositories, so a clone nested in one granted outside the index may be tagged new: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/**
+ * The one sequence that trusts folders, for `POST /api/trust/folders` and for a clone that asked
+ * for folder trust, so the two can never trust differently: a walk under the trust in force first
+ * (a repository that landed before the change joins the baseline untagged), then one all-or-nothing
+ * write (`trustFolders`, with `alongside` inside its transaction), then the record of which grants
+ * are folders. Answers the walk's refusal, or the write and the Foreman config before it.
+ */
+async function trustFoldersAfterWalk(
+  inputs: readonly string[],
+  alongside?: () => void,
+): Promise<
+  | { refused: { status: 409 | 503; message: string }; write?: undefined; before?: undefined }
+  | { refused?: undefined; write: TrustedFolderWrite; before: ForemanConfig }
+> {
+  const folders = inputs.map((input) => canonicalize(expandHome(input.trim())));
+  if (folders.length > 0) {
+    const refused = await refusalBeforeTrustChange(folders.map((folder) => ({ folder, adding: true })));
+    if (refused) return { refused: { status: refused.status, message: refused.message } };
+  }
+  const before = getForemanConfig();
+  const write = trustFolders(inputs, { alongside });
+  if (write.ok && folders.length > 0) recordGrantKinds({ folders });
+  return { write, before };
+}
+
+/**
+ * The trust a clone asks for, written the way the trust routes write it: a repository gets the
+ * Add repositories set; a folder is walked under the trust in force first, so the clone that just
+ * landed joins the baseline untagged, then trusted all or nothing. Every post-save effect runs
+ * (`commitTrustWrite`). The caller has already refused `folder` while the preview is off and
+ * answers a refusal in its own words; the clone itself is never undone by one.
+ */
+export async function grantCloneTrust(
+  deps: TrustedFolderRouteDeps,
+  grant: { kind: "repository"; repoRoot: string } | { kind: "folder"; folder: string },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const before = getForemanConfig();
+  if (grant.kind === "repository") {
+    const write = trustRepository(grant.repoRoot);
+    if (!write.ok) return { ok: false, error: write.error };
+    recordGrantKinds({ repositories: [grant.repoRoot] });
+    commitTrustWrite(deps, write, before);
+    return { ok: true };
+  }
+  const trusted = await trustFoldersAfterWalk([grant.folder]);
+  if (trusted.refused) return { ok: false, error: trusted.refused.message };
+  if (!trusted.write.ok) return { ok: false, error: trusted.write.error };
+  commitTrustWrite(deps, trusted.write, trusted.before);
+  return { ok: true };
 }
 
 /**

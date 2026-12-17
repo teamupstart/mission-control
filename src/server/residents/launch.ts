@@ -7,10 +7,11 @@ import { COPILOT_BUILTIN_TOOLS } from "@shared/copilot.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { SERVICE_VERSION } from "../version.ts";
 import type { StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
-import type { AgentType, PermissionMode, SessionRuntime, Task } from "@shared/types.ts";
+import type { AgentType, PermissionMode, SessionContextNotice, SessionRuntime, Task } from "@shared/types.ts";
 import { taskRepoManifest } from "../repo-manifest.ts";
 import type { ResidentHarnessAvailability } from "./fallback.ts";
-import type { ResidentMcpLaunch } from "../harness/types.ts";
+import type { ResidentMcpLaunch, SdkContextPreflight } from "../harness/types.ts";
+import { estimateRequestFit, preflightOutcome, withOpening, type ContextFit, type ContextFixPlace } from "@shared/context-fit.ts";
 import { appendStandingSections } from "../instructions/compose.ts";
 import { ensureResidentState, residentStateDir } from "./state.ts";
 import { residentMcpLaunchForRun } from "./mcp-launch.ts";
@@ -358,4 +359,147 @@ export async function residentStateForTask(taskId: string | null): Promise<strin
   const { residentRunForTask } = await import("./store.ts");
   const run = residentRunForTask(taskId)?.run;
   return run ? ensureResidentState(run.profileId) : undefined;
+}
+
+/**
+ * Where an operator fixes a resident whose request would not fit: its MCP servers card, and how
+ * it starts again. A system resident restarts from its own page; any other is launched again.
+ */
+export function residentContextPlace(run: ResidentRun): ContextFixPlace {
+  const name = run.settings.identity.name;
+  return isSystemResident(run)
+    ? { name, mcpCard: `Residents → ${name} → MCP servers`, relaunch: `restart ${name}` }
+    : { name, mcpCard: `the ${name} profile's MCP servers card`, relaunch: "launch it again" };
+}
+
+/**
+ * A resident task's start preflight (`SdkLaunchOptions.contextPreflight`), re-derived from durable
+ * run ownership for fresh launches and every SDK restore; undefined for every other task.
+ *
+ * A system resident that would not fit starts with Mission Control's tools only, for that start:
+ * it is how the operator learns Mission Control and asks what went wrong, so it is never left
+ * stopped by a connector set it was given by default. Any other resident stays stopped with the
+ * reason, because it was launched to do work its connectors may be essential to. Neither moves to
+ * the model fallback: an over-long request is not an unavailable or exhausted provider
+ * (`docs/residents.md#model-fallback`), and the same profile carries the same connectors there.
+ */
+export async function residentContextPreflightForTask(taskId: string | null): Promise<SdkContextPreflight | undefined> {
+  if (!taskId) return undefined;
+  const { residentRunForTask } = await import("./store.ts");
+  const run = residentRunForTask(taskId)?.run;
+  if (!run) return undefined;
+  return { onOverflow: isSystemResident(run) ? "mission-only" : "refuse", place: residentContextPlace(run) };
+}
+
+/**
+ * Mission Control's own estimate of a launch's first request, for a harness that reports nothing
+ * before a turn (`contextReport.source: "estimate"`), against the model's known window
+ * (`defaultWindowForModel`). Its parts are the four a request carries before any conversation:
+ *
+ * - the harness's own system prompt and built-in tool definitions, `baseTokens`, measured from its
+ *   first turns (see `contextReport`);
+ * - the standing instructions, at three bytes a token (`estimateCopilotTokens`, measured at 3.02
+ *   against Claude's tokenizer on dense Markdown);
+ * - each MCP server the launch names, `perServerTokens` for its listed entry and instructions;
+ * - no per-tool MCP definitions, because neither estimating harness sends one before the tool is
+ *   used.
+ *
+ * A server the harness loads from its own configuration is not named to Mission Control and is not
+ * counted, but would add only its entry.
+ */
+export function estimatedContextFit(
+  agent: AgentType,
+  model: string | null,
+  standingInstructions: string | null,
+  servers: readonly string[] = [],
+  /** On a resume, the size of the last request the harness recorded for the conversation. */
+  resumedRequestTokens: number | null = null,
+  missionServer: string | null = null,
+  resumedFixedTokens: number | null = null,
+  /** A resume whose conversation has answered turns but no readable record. */
+  resumedUnreadable = false,
+): ContextFit {
+  const report = capabilitiesFor(agent).contextReport;
+  return estimateRequestFit({
+    baseTokens: report?.baseTokens ?? 0,
+    perServerTokens: report?.perServerTokens ?? 0,
+    model, standingInstructions, servers, missionServer, resumedRequestTokens, resumedFixedTokens, resumedUnreadable,
+    harness: { name: AGENT_IDENTITY[agent].label, alwaysLoad: report?.alwaysLoad ?? false },
+  });
+}
+
+/** What an estimating harness's start does, by the resident's policy (`SdkContextPreflight`). */
+export type EstimatedContextDecision =
+  /** `fixedTokens` is absent when no estimate applied (no preflight, or a harness that measures itself). */
+  | { kind: "fits"; fixedTokens?: number }
+  /** Start with Mission Control's server alone, for this start, and show why. */
+  | { kind: "mission-only"; residentMcp: ResidentMcpLaunch; notice: SessionContextNotice; fixedTokens: number }
+  | { kind: "refuse"; message: string };
+
+/**
+ * A run's MCP set reduced to Mission Control's own server: pinned, so the harness reads none of
+ * its native configuration, and with none of the run's own servers. Its private directory stays
+ * the run's, for the per-run configuration a harness writes there.
+ */
+export function missionOnlyResidentMcp(original: ResidentMcpLaunch): ResidentMcpLaunch {
+  return {
+    nativeSources: "pinned",
+    disableClaudeAiConnectors: true,
+    names: [],
+    forStart: () => [],
+    prepareStart: () => ({ entries: [], issue: () => {}, revoke: () => {} }),
+    preview: () => [],
+    privateDir: original.privateDir,
+  };
+}
+
+/**
+ * The start preflight for a harness that cannot measure itself (`contextReport.source:
+ * "estimate"`), checked before the driver starts, on launch and on restore; a harness that
+ * measures its own request is checked by its driver instead (`claudeContextFit`).
+ *
+ * Decided by the same policy as the driver's, `preflightOutcome`: a request that fits starts as it
+ * is. One that does not starts a system resident with Mission Control's server alone when that
+ * would fit, and is otherwise refused with the estimate in plain words.
+ */
+export function estimatedContextDecision(input: {
+  agent: AgentType;
+  preflight: SdkContextPreflight | undefined;
+  model: string | null;
+  standingInstructions: string | null;
+  missionServer: string | null;
+  residentMcp: ResidentMcpLaunch | null;
+  /**
+   * On a resume, the size of the last request the harness recorded for the conversation (its
+   * transcript's own token reading, `RuntimeMetaRead.contextTokens`), or null on a fresh start or
+   * when the harness recorded none.
+   */
+  resumedRequestTokens?: number | null;
+  /** On a fresh start, the opening message its first request sends; null on a resume. */
+  openingPrompt?: string | null;
+  /** On a resume, the fixed part that last request was sent with, as its start recorded it. */
+  resumedFixedTokens?: number | null;
+  /** On a resume, a conversation with answered turns whose transcript could not be read. */
+  resumedUnreadable?: boolean;
+  now?: number;
+}): EstimatedContextDecision {
+  const { agent, preflight, model, standingInstructions } = input;
+  if (!preflight || capabilitiesFor(agent).contextReport?.source !== "estimate") return { kind: "fits" };
+  const mission = input.missionServer ? [input.missionServer] : [];
+  const servers = input.residentMcp?.names ?? [];
+  const resumed = input.resumedRequestTokens ?? null;
+  const resumedFixed = input.resumedFixedTokens ?? null;
+  const fit = withOpening(estimatedContextFit(agent, model, standingInstructions, [...mission, ...servers], resumed, input.missionServer, resumedFixed, input.resumedUnreadable ?? false), input.openingPrompt);
+  // The one launch policy (`preflightOutcome`), as the Claude driver's own check applies it.
+  const outcome = preflightOutcome(fit, { ...preflight, canDropConnectors: !!input.residentMcp && servers.length > 0 });
+  if (outcome.kind === "fits") return { kind: "fits", fixedTokens: fit.fixedTokens };
+  if (outcome.kind === "refuse") return outcome;
+  // The same start with Mission Control's entry alone, for the figure its resume reckons from.
+  const alone = estimatedContextFit(agent, model, standingInstructions, mission, resumed, input.missionServer, resumedFixed);
+  return {
+    kind: "mission-only",
+    fixedTokens: alone.fixedTokens,
+    residentMcp: missionOnlyResidentMcp(input.residentMcp!),
+    notice: { kind: "connectors_dropped", message: outcome.message, at: input.now ?? Date.now() },
+  };
 }

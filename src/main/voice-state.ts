@@ -109,6 +109,20 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     return accepted;
   }
 
+  /**
+   * Who holds the microphone changed while a call goes on. Sent as its own message, never as a report:
+   * a report renews the daemon's reading of the call, and this must not. A failed send is dropped; the
+   * next report carries the names anyway.
+   */
+  async function sendHolders(callApps: string[], reportedAtHostUs: number) {
+    const current = connection;
+    if (!current || disabled()) return;
+    try {
+      await current.postStatus("/voice/shell-holders", { callApps, reportedAtHostUs },
+        AbortSignal.any([lifetime.signal, AbortSignal.timeout(3000)]));
+    } catch { /* Diagnostics only: the next report carries the names. */ }
+  }
+
   async function sendReports() {
     let accepted = false;
     try {
@@ -194,7 +208,7 @@ export function startShellVoice(binary: string, onState: (state: TrayVoiceState)
     const microphone = systemPreferences.getMediaAccessStatus("microphone");
     if (!hardware) {
       hardware = macVoiceHardware(dirname(binary), () => listener?.pid ?? -1,
-        () => void toggleFromHotkey(), () => void requestReport());
+        () => void toggleFromHotkey(), () => void requestReport(), logMain, (callApps, reportedAtHostUs) => void sendHolders(callApps, reportedAtHostUs));
       layoutSubscription = systemPreferences.subscribeNotification("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged",
         () => hardware?.refreshRegistration());
     }

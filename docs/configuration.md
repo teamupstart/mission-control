@@ -11,6 +11,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_PORT` | `7317` | daemon / dashboard port |
 | `MISSION_HOME` | `~/.mission-control` | state dir (db, token, logs, logical settings snapshots, native worktree pools, disposable Git worktrees, and the [shapers folder](#the-shapers-folder) the operator fills) |
 | `MISSION_EXECUTABLE_PATHS` | unset | colon-separated absolute directories searched before version-manager locations and inherited PATH. Use this escape hatch for a private tool directory that is not exported by the login shell. `FLEET_EXECUTABLE_PATHS` and `HARNESS_EXECUTABLE_PATHS` remain compatible fallbacks. Relative entries are ignored, and Mission Control never scans below a listed directory |
+| `MISSION_DISABLE_BACKGROUND_QOS` | unset (enabled on macOS) | troubleshooting switch that opts out of macOS background QoS (`/usr/sbin/taskpolicy -b`, `PRIO_DARWIN_BG`) for background child launches: managed SDK agent sessions, workflow check supervisors, and background Git readers (worktree activity probes, persona workloads, and repository artifact capture). Interactive voice processes (`voice-speaker` and `voice-listener`), the daemon, and Electron always stay at normal QoS. Set to `1`, `true`, `yes`, or `on` (case-insensitive) to run those background children at normal QoS when diagnosing scheduling or subprocess launch issues on macOS; `FLEET_DISABLE_BACKGROUND_QOS` and `HARNESS_DISABLE_BACKGROUND_QOS` are compatible fallbacks. Inert on Linux and Windows, and falls back automatically if `/usr/sbin/taskpolicy` is missing or denied by a sandbox |
 | `MISSION_WORKSPACE_DIRS` | unset | colon-separated launch-time override for the **Repositories** family in **Settings → Setup**. While set, it is the effective repository-index list and the saved list stays read-only. Without it, the removable saved defaults are `~/workspace`, `~/code`, `~/dev`, and `~/upstart` |
 | `MISSION_REPOS_MAX_DEPTH` | unset | optional non-negative integer limit below each indexed directory; the indexed root is depth 0. Unset, blank, or invalid values scan all depths. Discovery stops at repository boundaries, skips dependency directories and descendant symlinks, and recognizes bare repositories including `.bare` layouts |
 | `MISSION_REPOS_CACHE_MS` | `30000` | age at which a repository-index read starts a rescan behind the answer it gives. Ordinary reads never wait on it. Settings → Repositories after a change or **Rescan now** waits for a scan inside it, and the Dispatch form's second read on each open waits for a scan started after the request whatever its value. `0` turns the cache off, so every read waits for a current scan. A value that is not a number, or is negative, falls back to the default |
@@ -75,7 +76,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_INSPECTOR_MODEL` | `claude-sonnet-5` | GitHub Inspector: the model both the review and the follow-up replies run on. **Settings → Models** wins where it is set, then this, then the shipped default. Named rather than left to the `claude` CLI: an unset `--model` inherits whatever that CLI defaults to, which is the priciest tier available and is not recorded anywhere |
 | `MISSION_INSPECTOR_TIMEOUT_MS` | `1200000` | GitHub Inspector: hard cap on one review. Far larger than the Foreman reviewer's 120s because this one has tool round-trips inside it: a 10KB five-file diff measured 225s on Opus and 272s on Sonnet, so a wire near either is a guaranteed failure rather than a safety net - the run is killed, the head never advances, and the PR climbs the retry backoff having produced nothing. Those timings are at default effort; a review now runs at `xhigh`, which is unmeasured, so the cap was doubled from 600000 |
 | `MISSION_INSPECTOR_REPLY_TIMEOUT_MS` | `300000` | GitHub Inspector: hard cap on one follow-up reply - a smaller job than a review, but the same shape (the diff in the prompt, the same read-only tools), so it was sized from the same measurements as the review's ceiling. It runs at the provider's default effort, so it did not move when the review cap doubled for `xhigh` |
-| `INSPECTOR_MAX_DIFF_BYTES` | `400000`, or `1000000` for at least 1M context tokens | Both Inspectors count UTF-8 **bytes**. With only the model ID from **Settings → Models**, they assume a context window of at least 1M tokens for GPT Terra, Sol and Astra, all Claude models, and Gemini 4 and later. Known Gemini 2.5 and 3 models also qualify. An explicit size marker such as `[200k]` takes precedence over the family default. Smaller or unknown windows get `400000` bytes. These estimates do not set output limits or override runtime measurements. Set this variable to replace either cap. The `MISSION_`, `FLEET_` and `HARNESS_` forms take precedence over the bare name, in that order. Local Inspector blocks oversized submissions before review. GitHub Inspector truncates at a character boundary and tells the reviewer. Its separate 16 MB buffer ceiling parks larger PRs until a later push shrinks the diff. |
+| `INSPECTOR_MAX_DIFF_BYTES` | `400000`, or `1000000` for at least 1M context tokens | Both Inspectors count UTF-8 **bytes**. With only the model ID from **Settings → Models**, they assume a context window of at least 1M tokens for GPT Terra, Sol and Astra, all Claude models, and Gemini 4 and later. Known Gemini 2.5 and 3 models also qualify. An explicit size marker such as `[200k]` takes precedence over the family default. Smaller or unknown windows get `400000` bytes. These estimates do not set output limits or override runtime measurements. Set this variable to override the model default. The `MISSION_`, `FLEET_` and `HARNESS_` forms take precedence over the bare name, in that order. By default Local Inspector blocks oversized submissions before review. With [Automatic Local Inspector recovery](workflows.md#automatic-local-inspector-recovery), the planner first checks the whole patch against the configured cap. If it divides the change, the patch portion of each initially packed content unit is limited to the smaller of that cap and `400000` bytes. Raising the cap above `400000` can admit a larger whole patch without raising this packing limit. The complete rendered assignment must also fit separate prompt and transport limits. Evidence queries have their own budget. The same configured provider may receive multiple timed requests. GitHub Inspector truncates at a character boundary and tells the reviewer. Its separate 16 MB buffer ceiling parks larger PRs until a later push shrinks the diff. |
 | `MISSION_CODEX_BIN` | `codex` | Codex CLI path override - both for dispatched agents and for every headless `codex exec` the app runs when Codex is the selected [provider](models.md) |
 | `MISSION_CODEX_TRANSPORT` | `exec` | Codex's headless wire protocol, the mirror of `MISSION_CLAUDE_TRANSPORT`: `exec` spawns `codex exec` and decodes its `--json` stream by hand; `sdk` drives the same binary through `@openai/codex-sdk` and reads typed thread events instead. The stored `llm.codexTransport` choice wins where set, then this environment fallback, then `exec`. **This is a parsing choice, not a faster path.** The SDK spawns the same executable, so both transports pay the identical model round trip - measured on `gpt-5.6-luna`, a title call is 4.5-7.7s wall of which only ~0.3-0.6s is the process. Pinning `sdk` buys typed events and a supported cancellation path; it does not buy latency, and it must not be chosen to fix a slow dispatch. The SDK is always pinned to the same binary `MISSION_CODEX_BIN` names, because installing it drops a second, differently versioned `codex` into `node_modules` and an unpinned SDK would silently run that one instead. Tool grants and image attachments are refused on `sdk` rather than dropped |
 | `MISSION_CODEX_TIMEOUT_MS` | `120000` | hard cap on a single headless `codex exec`, the mirror of `MISSION_CLAUDE_TIMEOUT_MS`. A caller that sets its own budget (the GitHub Inspector, the Goal refiner, the dispatch titler) passes it instead |
@@ -434,7 +435,7 @@ Electron's installer as the repair instead of manufacturing a payload.
 
 The same lease and pool policy are visible under **Settings > Worktrees**. The panel can set
 default and per-repository native enablement, maximum capacity, and an operator-authored setup
-argv for new slots and for slots whose setup output the ignored file sweep archived. Capacity reductions are future-only until a separately previewed
+argv for new slots and prepared layer rebuilds. Capacity reductions are future-only until a separately previewed
 safe Prune or right-size operation runs. See [Worktree settings and operations](worktrees-and-checks.md#settings--worktrees).
 
 The `make` wrappers for the build and verification commands - `make build`, `make test`,
@@ -838,6 +839,109 @@ link works as before.
 This is not **Trust repositories Claude Code starts in** (`workflows.autoTrustRepos`), which adds
 one repository at a time to the Workflows allowlist when a Claude Code session first starts in it.
 
+## Clone repositories from GitHub (preview)
+
+**Clone repositories from GitHub** (`repository-clone`, a preview) gives the daemon one safe way
+for a repository to arrive: clone a GitHub repository by `owner/name` through your own `gh`
+into your clone folder, index it, and apply only the trust you chose. Every later surface (the
+first-run card, the Repo field, the GitHub group in the picker, `mctl clone`) is a client of the
+routes below; none clones or trusts on its own. With the flag off every route answers 404 and no
+clone can start. The one thing that still runs is the cleanup at daemon start, which removes the
+partial folders an interrupted clone left behind (see **Jobs** below). Turning the flag on needs the
+operator: sessions cannot, because a clone writes into folders that may be trusted.
+
+**The clone folder** (`repoClone.directory`) is where clones land. One clone folder serves
+every owner, and each checkout gets its own folder inside it: `<folder>/<name>`, or
+`<folder>/<owner>-<name>` when that name is taken by something else. It is
+empty until you confirm one, and until then Mission Control suggests the folder that directly holds
+the most indexed checkouts (a tie goes to the shallower folder, then the name), or, with nothing
+indexed, the first of `~/workspace`, `~/code`, `~/dev` and `~/upstart` that exists, otherwise
+`~/code`. Starting a clone as the operator with exactly the suggested folder saves it. The folder
+is created by the first clone, and removed again if that clone is cancelled or fails and left it
+empty. Every save and every clone checks it: absolute after `~`, not the filesystem root, not at or
+above your home directory, not inside Mission Control's state, not inside a git repository's work
+tree, and an existing folder rather than a file. While `MISSION_WORKSPACE_DIRS` sets the indexed
+directories it must be one of them or inside one, because a clone the index cannot see would be
+invisible. The setting is protected: sessions cannot read or change it through `mission_settings`,
+and its **Clone folder** control is declared but withheld from Settings search, because the Settings
+row it would jump to is drawn by a later phase. Until then the folder is saved through
+`PUT /api/repos/clone/config` or by confirming the suggestion when starting a clone. It names a folder on this machine, so settings
+backups neither capture nor restore it.
+
+**What a clone does, in order.**
+
+1. **Resolve.** The reference goes through the same parser as every surface
+   (`parseGitHubRepositoryReference`), which accepts only `github.com` and refuses any other host,
+   a local path and a URL carrying credentials before any process starts. Then `gh repo view`
+   proves the repository exists and the signed-in account can read it, and supplies its owner,
+   visibility, fork parent, archived state, size and your permission. A repository `gh` cannot
+   read is "not found, or `<login>` cannot read it", with `gh auth switch` as the remedy; an
+   organization that enforces SAML SSO answers `sso` with gh's authorize link. The other codes are
+   `gh-missing`, `gh-outdated` (older than 2.100.0), `gh-auth` and `unparseable`.
+2. **Where it lands.** If an indexed checkout already has the repository's GitHub origin (only
+   folders named `<name>` or `<owner>-<name>` are checked), nothing is cloned and the job ends as
+   done at that path. A destination holding the same repository that is not indexed yet is used
+   and indexed. A destination holding anything else is refused, never overwritten or merged into,
+   and `<folder>/<owner>-<name>` is offered.
+3. **Clone.** `gh repo clone owner/name <hidden> -- --progress --config protocol.file.allow=never`
+   into `<folder>/.<name>.mission-clone-<id>`, which the scanner never enters, with
+   `GH_HOST=github.com`, `GH_PROMPT_DISABLED=1` and `GIT_TERMINAL_PROMPT=0`, git's repository
+   selectors removed, and no submodules. Full history. The percentage follows git's own
+   `Receiving objects` (0 to 90) and `Resolving deltas` (90 to 100) lines. The timeout is 10
+   minutes plus one per 100 MB of repository, at most two hours.
+4. **Finish.** The folder joins the index when no indexed directory covers it (refused up front
+   when the index is full or managed by the environment), the hidden folder is renamed into
+   place, and every window is told the index moved. Then the trust you chose is applied through
+   the same writers and post-save effects as Trust: `repository` gives that checkout Foreman,
+   Workflows and GitHub Inspector; `folder` trusts the clone folder and is refused while Trusted
+   folders is off. Never YOLO merges, and indexing never grants. A trust write that is refused
+   leaves the clone in place with the reason on the job.
+5. **Say what it configures.** The done job lists the agent configuration the clone carries, with
+   absolute paths: `.claude/settings.json` and `.claude/settings.local.json` (and whether each
+   defines `hooks`, which run shell commands on the first dispatch), `.mcp.json`, `AGENTS.md`,
+   `CLAUDE.md` and `.codex/`. A symlink is never followed and a file is read at most 64 KiB, but a
+   symlinked entry is still listed, marked as a link, and a symlinked settings file is reported as
+   defining hooks, since a harness reads it through the link. It is a notice, not a gate.
+
+**Jobs.** A clone is a job with a state (`queued`, `resolving`, `cloning`, `finishing`, `done`,
+`failed`, `cancelled`, `interrupted`), a percentage and a phase. A second request for the same
+`owner/name` while one is running joins it, and an operator's trust request upgrades a job started
+without trust until it is finishing. Cancel stops `gh` and every process it started, then removes
+the hidden folder, before the job reads as cancelled. A failure does the same and keeps its reason
+(`network`, `sso`, `not-found`, `disk-full`, `timeout`, `gh-missing`, `gh-auth`); **Retry** is a
+new job. Jobs are in memory and the last 20 finished ones are kept. Each hidden clone folder is
+written to a small journal in the state directory (`repo-clone-journal.json`, folder paths only)
+before anything is cloned into it (a clone whose entry cannot be saved is not started and fails
+with the reason), and struck off once it is renamed into place or removed. When
+the daemon starts it removes stale `.*.mission-clone-*` folders in the saved clone folder, in the
+suggestion while the preview is on, and in every folder the journal names, wherever the caller chose
+to clone and whether or not the preview is still on. An entry whose folder could not be removed
+stays on the journal for the next start. A window that asks sees each swept folder as `interrupted`.
+
+**Routes** (all behind the flag; writes need `application/json` and a loopback origin):
+
+| Route | Does |
+|---|---|
+| `GET /api/repos/clone/config` | The folder in use, whether it is `saved` or `suggested`, the suggestion and why, and `indexManagedBy` |
+| `PUT /api/repos/clone/config` | Save the folder (operator only) |
+| `POST /api/repos/clone/resolve` | What `gh` proved and where a clone would land |
+| `POST /api/repos/clone` | Start or join a clone: `{ repository, directory?, layout?, trust? }`; 202 for a new job |
+| `GET /api/repos/clones` | Active jobs, then the last finished ones |
+| `POST /api/repos/clones/:id/cancel` | Stop a job and remove what it wrote |
+
+Each change to a job emits the content-free `repo_clone_changed` event carrying only its id; see
+[Event stream](event-stream.md).
+
+**Who may grant trust.** A request that carries the harness token, a scout credential or the agent
+actor header is treated as an agent or a CLI, by the same rule session control uses. It may
+resolve, list, cancel and start a clone with `trust: "none"` only, and may not save the clone
+folder; asking it for trust is refused with 403 "Only the operator can grant trust while cloning."
+That is a convention against Mission Control's own agent and CLI clients, not a boundary: every
+`/api` route is protected by a loopback check alone, so a local process that omits those headers is
+treated as the operator, as it is on every other dashboard write. A real operator credential is the
+job of the agent-trust security task, which replaces this rule. Agents can still clone with their
+own tools; Mission Control grants those clones nothing.
+
 ## Mission Control MCP trust
 
 After installing the Mission Control MCP integration, open **Settings > Setup > Agent
@@ -981,3 +1085,12 @@ timed rotation. The default enables recursive file-change tracking on macOS.
 `MISSION_STORAGE_WATCH=on` explicitly enables it on another platform, including
 for small test fixtures. On Linux Node implements recursive watching by
 traversing directories.
+
+## Focused Inbox preference
+
+With the `focused-inbox` preview enabled, `ui.inbox.writtenDetail` (`concise` by default, or
+`detailed`) is stored per machine inside the `ui` app-config record and backed up with the `ui`
+settings backup domain. Partial updates to `inbox.categories` and `inbox.writtenDetail` preserve
+sibling values. See the [session settings inventory](session-settings-inventory.md) for session
+read/write access policy and [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) for
+dashboard behavior.

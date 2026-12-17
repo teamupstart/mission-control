@@ -335,8 +335,13 @@ again, or before changing its repositories.
 Once those operations have settled, the daemon follows its existing clean
 shutdown path, including when idle at expiry. A standalone daemon exits 0. When the desktop app
 owns the daemon, the app quits after the daemon exits. There is no forced drain timeout.
-A task waiting for human input can therefore keep a run draining indefinitely. SIGINT,
-SIGTERM and desktop Quit retain their existing immediate shutdown behavior.
+A task waiting for human input can therefore keep a run draining indefinitely. Terminal
+completion evidence is consumed once per physical submission, including a submission made by an
+explicit retry. Repeated observations of one completed turn do not settle another submission. This is
+conservative lifecycle accounting, not exact transcript attribution.
+If uncertain writes coalesce into one native turn, a remaining hold needs further completion
+evidence or the existing reset/session-removal path; Retry and Mark sent do not prove completion.
+SIGINT, SIGTERM and desktop Quit retain their existing immediate shutdown behavior.
 
 
 ## Shaper sign-in storage

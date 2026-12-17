@@ -213,6 +213,7 @@ interface SteerReceiptScan {
 
 interface PickupCandidate {
   sessionId: string;
+  drainBoundary?: TerminalDrainBoundary;
   turn: PendingTurn;
   transition: ConversationTransition | undefined;
   boundaryAt: number;
@@ -230,8 +231,12 @@ interface TerminalDrainBoundary {
   sessionId: string;
   turnId?: string;
   retryAuthorized?: boolean;
+  attemptRevision?: number;
   writeBoundaryAt: number;
   activityObservedAt: number | null;
+  generationFloor: number;
+  completionAtFloor: number;
+  passiveStartCredited: number | null;
 }
 
 interface SdkHandoff {
@@ -442,12 +447,17 @@ export class PendingTurnManager {
   }
 
   /** Register before writing and return a release for a confirmed refusal of this paste. */
-  retainTerminalSubmission(sessionId: string, writeBoundaryAt: number, turnId?: string): (() => void) | undefined {
+  retainTerminalSubmission(sessionId: string, writeBoundaryAt: number, turnId?: string, attemptRevision?: number): (() => void) | undefined {
     if (this.stopped || liveRun.deadline === null) return;
     const session = this.registry.getSession(sessionId);
     if (!session || session.runtime !== "terminal") return;
     const key = noteKeyFor(session);
-    const boundary: TerminalDrainBoundary = { sessionId, turnId, writeBoundaryAt, activityObservedAt: null };
+    const boundary: TerminalDrainBoundary = {
+      sessionId, turnId, attemptRevision, writeBoundaryAt, activityObservedAt: null,
+      generationFloor: (session.workCycle?.generation ?? 0) + (session.workCycle?.active ? 1 : 0),
+      completionAtFloor: session.workCycle?.completedAt ?? session.lastActivity ?? writeBoundaryAt - 1,
+      passiveStartCredited: session.state === "idle" ? this.registry.passiveTurnStartedAt(session) : null,
+    };
     this.addTerminalDrainBoundary(key, boundary);
     this.cancelIdleTimer(key);
     return () => {
@@ -1076,8 +1086,7 @@ export class PendingTurnManager {
     if (sdkHandoff && sdkHandoff.sessionId !== session.id && session.state !== "exited") {
       sdkHandoff.ownershipUncertain = true;
     }
-    this.removeTerminalDrainBoundaries(key, boundary =>
-      boundary.sessionId === session.id && this.terminalBoundarySettled(session, boundary));
+    this.settleTerminalDrainBoundaries(key, session);
     const candidate = this.pickup.get(key);
     if (candidate && candidate.sessionId !== session.id && session.state !== "exited") {
       candidate.ownershipUncertain = true;
@@ -1118,14 +1127,48 @@ export class PendingTurnManager {
     if (observedAt !== null) {
       boundary.activityObservedAt = Math.max(boundary.activityObservedAt ?? boundary.writeBoundaryAt, observedAt);
     }
-    // One passive read can contain both the start and completion of a fast turn.
-    return boundary.activityObservedAt !== null && session.stateConfirmed && session.state === "idle" &&
-      (session.lastActivity ?? 0) >= boundary.activityObservedAt;
+    if (boundary.activityObservedAt === null || !session.stateConfirmed || session.state !== "idle" ||
+        (session.lastActivity ?? 0) < boundary.activityObservedAt) return false;
+    // A passive read can contain a whole fast turn. Its native start distinguishes a
+    // fresh completion from another poll (or a late hook) of that same completed turn.
+    const passiveStart = this.registry.passiveTurnStartedAt(session);
+    if (passiveStart !== null) return passiveStart >= boundary.writeBoundaryAt &&
+      passiveStart !== boundary.passiveStartCredited && (session.lastActivity ?? 0) >= boundary.completionAtFloor;
+    if (session.workCycle) return session.workCycle.generation > boundary.generationFloor;
+    return boundary.activityObservedAt > boundary.completionAtFloor;
+  }
+
+  private settleTerminalDrainBoundaries(key: string, session: Session): void {
+    const boundaries = this.terminalDrainBoundaries.get(key);
+    if (!boundaries) return;
+    const owned = Array.from(boundaries).filter(boundary => boundary.sessionId === session.id);
+    const settled = owned.map(boundary => this.terminalBoundarySettled(session, boundary));
+    if (!settled[0]) return;
+    // Generic lifecycle evidence is not a receipt for several physical writes. Spend
+    // this completion once, in submission order; every other hold still owes a turn.
+    const generation = session.workCycle?.generation ?? 0;
+    const normalizedCompletion = generation > owned[0]!.generationFloor;
+    boundaries.delete(owned[0]!);
+    for (const boundary of owned.slice(1)) {
+      // Reserve one generation for passive-only credit as well. A late hook for that
+      // same turn must not spend the passive completion again on the next write.
+      boundary.generationFloor = Math.max(generation, boundary.generationFloor + (normalizedCompletion ? 0 : 1));
+      boundary.completionAtFloor = session.lastActivity ?? boundary.completionAtFloor;
+      boundary.passiveStartCredited = this.registry.passiveTurnStartedAt(session);
+      boundary.activityObservedAt = null;
+    }
+    if (!boundaries.size) this.terminalDrainBoundaries.delete(key);
   }
 
   private moveTerminalDrainBoundaries(sessionId: string, fromKey: string, toKey: string): void {
     this.removeTerminalDrainBoundaries(fromKey, boundary => {
       if (boundary.sessionId !== sessionId) return false;
+      const session = this.registry.getSession(sessionId);
+      // Generations are local to the conversation key. Moving a hold grants no credit
+      // for completions the destination had already recorded before this terminal joined.
+      boundary.generationFloor = session?.workCycle?.generation ?? 0;
+      boundary.completionAtFloor = session?.workCycle?.completedAt ?? session?.lastActivity ?? boundary.completionAtFloor;
+      boundary.passiveStartCredited = session?.state === "idle" ? this.registry.passiveTurnStartedAt(session) : null;
       this.addTerminalDrainBoundary(toKey, boundary);
       return true;
     });
@@ -2274,9 +2317,12 @@ export class PendingTurnManager {
             noteKey: turn.noteKey, cycle: current.workCycle, spokenWords: turn.operatorWords ?? turn.spokenWords, now: this.deps.now(),
           });
         }
-        releaseSubmission = this.retainTerminalSubmission(session.id, this.deps.now(), turn.id);
+        releaseSubmission = this.retainTerminalSubmission(session.id, this.deps.now(), turn.id, turn.revision);
+        const drainBoundary = Array.from(this.terminalDrainBoundaries.get(turn.noteKey) ?? [])
+          .find(boundary => boundary.sessionId === session.id && boundary.turnId === turn.id && boundary.attemptRevision === turn.revision);
         this.pickup.set(turn.noteKey, {
           sessionId: session.id,
+          drainBoundary,
           turn,
           transition,
           boundaryAt: this.deps.now(),
@@ -2611,12 +2657,21 @@ export class PendingTurnManager {
     // is observed and a later idle transition proves that work finished. When a hook or
     // passive read already supplied pickup evidence, carry that evidence into the boundary
     // so only the corresponding idle transition remains.
-    this.addTerminalDrainBoundary(turn.noteKey, {
-      sessionId,
-      turnId: turn.id,
-      writeBoundaryAt: candidate.boundaryAt,
-      activityObservedAt: candidate.pickupObservedAt,
-    });
+    if (candidate.drainBoundary) {
+      // Transfer the existing physical attempt's hold. A fast turn may already have
+      // settled it while the paste was returning; never recreate that finished debt.
+      if (this.terminalDrainBoundaries.get(turn.noteKey)?.has(candidate.drainBoundary)) {
+        candidate.drainBoundary.activityObservedAt ??= candidate.pickupObservedAt;
+      }
+    } else {
+      // Untimed delivery still uses this boundary to keep FIFO closed until completion.
+      this.addTerminalDrainBoundary(turn.noteKey, {
+        sessionId, turnId: turn.id, attemptRevision: turn.revision,
+        writeBoundaryAt: candidate.boundaryAt, activityObservedAt: candidate.pickupObservedAt,
+        generationFloor: candidate.generation, completionAtFloor: candidate.boundaryAt - 1,
+        passiveStartCredited: null,
+      });
+    }
     this.pickup.delete(turn.noteKey);
     const publish = this.deliveryConfirmation(
       sessionId,

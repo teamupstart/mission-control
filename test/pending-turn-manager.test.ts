@@ -302,6 +302,60 @@ for (const outcome of ["pickup timeout", "unknown paste"] as const) test(`timed 
   assert.equal(f.injected.length, 1);
 });
 
+for (const retryAccepted of [false, true]) test(`one completion cannot release both timed submissions after an uncertain retry (accepted=${retryAccepted})`, async t => {
+  const liveRun = await enableTerminalDrainHolds(t);
+  const { LiveRun, watchLiveRun } = await import("../src/server/live-run.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: 100_000 });
+  const run = new LiveRun(10, () => Date.now() - 100_000, 0);
+  t.mock.method(liveRun, "allowsStart", () => run.allowsStart());
+  const name = `two-submission-drain-${retryAccepted}`;
+  let writes = 0;
+  const f = terminalFixture(name, async () => ++writes === 2 && retryAccepted
+    ? { ok: true, pasted: true, submitVerified: true }
+    : { ok: false, pasted: true, submitVerified: false, error: "write outcome unknown" });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const shutdown = t.mock.fn();
+  const stopWatching = watchLiveRun(run, () => f.manager.hasInFlightTerminalWork() || f.registry.hasInFlightTerminalWork(),
+    shutdown, () => {});
+  t.after(stopWatching);
+  f.manager.submit(f.id, "same prompt, separate submission");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const first = listPendingTurns(f.key)[0]!;
+  assert.equal(first.state, "uncertain");
+  assert.equal(f.injected.length, 1);
+  assert.ok(f.manager.retry(f.id, first.id, first.revision));
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.injected.length, 2, "both transport attempts reached the pane");
+  assert.equal(listPendingTurns(f.key)[0]?.state, retryAccepted ? undefined : "uncertain",
+    "a confirmed retry retires the row; an unknown retry cannot replay automatically");
+
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, name);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.generation, 1);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the second submission still owes its own completion");
+  t.mock.timers.tick(100);
+  assert.equal(run.state, "draining");
+  assert.equal(shutdown.mock.callCount(), 0, "timed shutdown cannot spend the first completion twice");
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "duplicate Stop is not another work cycle");
+  t.mock.timers.tick(100);
+  assert.equal(shutdown.mock.callCount(), 0);
+
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, name);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.generation, 2);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+  assert.equal(f.injected.length, 2);
+  t.mock.timers.tick(500);
+  assert.equal(shutdown.mock.callCount(), 1, "the existing watcher completes shutdown once both turns settle");
+});
+
 for (const action of ["retry", "resolve"] as const) test(`explicit ${action} preserves drain ownership of the earlier uncertain terminal attempt`, async t => {
   await enableTerminalDrainHolds(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -337,7 +391,138 @@ for (const action of ["retry", "resolve"] as const) test(`explicit ${action} pre
   }
   userPromptHook(f.registry, `uncertain-hold-${action}`);
   stopHook(f.registry, `uncertain-hold-${action}`);
-  assert.equal(f.manager.hasInFlightTerminalWork(), false, "only observed completion releases the original turn");
+  if (action === "retry") {
+    assert.equal(f.manager.hasInFlightTerminalWork(), true, "the retry owes a second completion");
+    userPromptHook(f.registry, `uncertain-hold-${action}`);
+    stopHook(f.registry, `uncertain-hold-${action}`);
+  }
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "only observed completions release the submitted turns");
+});
+
+test("rekeying a terminal hold does not credit the destination's earlier completions", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
+  const owner = "rekey-generation-owner";
+  const sibling = "rekey-generation-sibling";
+  const destination = "agent:rekey-generation-destination";
+  const f = await directTimedTerminal(t, owner);
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  f.registry.applyDiscovery([discovered(owner), { ...discovered(sibling), agentSessionId: destination }]);
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(1);
+    userPromptHook(f.registry, sibling, destination);
+    t.mock.timers.tick(1);
+    stopHook(f.registry, sibling, destination);
+  }
+  const rebound = f.registry.bindLaunchedAgentSession(f.id, "claude", destination);
+  assert.equal(rebound?.agentSessionId, destination);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the physical owner's hold gets no destination credit");
+  t.mock.timers.tick(1);
+  userPromptHook(f.registry, owner, destination);
+  t.mock.timers.tick(1);
+  stopHook(f.registry, owner, destination);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "a fresh owner completion settles the moved hold");
+});
+
+test("a repeated passive completion cannot settle a second retained terminal write", async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = "passive-two-submission-drain";
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: `agent:${name}` };
+  registry.applyDiscovery([terminal]);
+  const observe = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  observe(99_000, 99_900);
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  observe(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  observe(100_010, 100_020);
+  observe(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "polling the same native turn supplies no second completion");
+  observe(100_030, 100_040);
+  assert.equal(manager.hasInFlightTerminalWork(), false);
+});
+
+test("a late hook does not spend a passive completion twice on retained writes", async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = "mixed-two-submission-drain";
+  const key = `agent:${name}`;
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: key };
+  registry.applyDiscovery([terminal]);
+  const passive = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  const hook = (event: "UserPromptSubmit" | "Stop") => registry.applyHook({
+    agent: "codex", event, sessionId: key, cwd: `/repo/${name}`, transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  passive(99_000, 99_900);
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  passive(100_010, 100_020);
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  t.mock.timers.tick(50);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 1);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the late hook describes the already-credited turn");
+  t.mock.timers.tick(1);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the old passive start cannot identify a second submitted turn");
+  passive(100_052, 100_053);
+  // The hook already published this idle timestamp. A later observation makes the
+  // newly available native start visible without manufacturing another work cycle.
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), false, "the second native start and completion supply fresh evidence");
+});
+
+test("a confirmed refusal leaves no phantom completion debt for the surviving write", async t => {
+  const name = "refused-first-submission-drain";
+  await enableTerminalDrainHolds(t);
+  const f = terminalFixture(name, async () => assert.fail("no outbox delivery"));
+  t.after(() => f.manager.stop());
+  const releaseFirst = f.manager.retainTerminalSubmission(f.id, Date.now());
+  assert.ok(releaseFirst);
+  assert.ok(f.manager.retainTerminalSubmission(f.id, Date.now()));
+  releaseFirst();
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a timed outbox hold settled during injection is not recreated at pickup", async t => {
+  const name = "outbox-fast-completion-drain";
+  await enableTerminalDrainHolds(t);
+  const f = terminalFixture(name, async () => {
+    userPromptHook(f.registry, name);
+    stopHook(f.registry, name);
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  f.manager.submit(f.id, "finish during injection");
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key).length === 0, "fast submission to retire");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
 async function directTimedTerminal(t: TestContext, name: string) {
@@ -434,6 +619,9 @@ test("pickup evidence still settles an outbox row with a retained terminal submi
   assert.equal(f.registry.getSession(f.id)?.state, "working");
   assert.equal(listPendingTurns(f.key).length, 0, "the retained submission did not hide pickup");
   assert.equal(f.manager.hasInFlightTerminalWork(), true, "the work is still active");
+  stopHook(f.registry, name);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the separately retained submission still owes a completion");
+  userPromptHook(f.registry, name);
   stopHook(f.registry, name);
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });

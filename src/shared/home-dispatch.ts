@@ -2,6 +2,7 @@ import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
 import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
+import { RepoSetupRegistrationBlockSchema } from "./repo-setup.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
@@ -116,6 +117,12 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
   trust: HomeSessionTrustSchema.optional(),
+  /**
+   * The repository's agent setup nudge (`docs/repo-setup.md`), present only while the `repo-setup`
+   * flag is on, the setup view says `show`, and this registration created the session's row from
+   * an interactive `startup` before its first prompt. Additive: an older mod ignores it.
+   */
+  repoSetup: RepoSetupRegistrationBlockSchema.optional(),
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
 

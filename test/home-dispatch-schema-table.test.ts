@@ -164,3 +164,13 @@ test("offsets accept zero and refuse negative and fractional values; live accept
   assert.equal(contracts.HomeDispatchReadinessQuerySchema.safeParse({ live: "1" }).success, true);
   for (const live of ["0", "true", ""]) assert.equal(contracts.HomeDispatchReadinessQuerySchema.safeParse({ live }).success, false);
 });
+
+test("the registration answer's optional repoSetup block parses, and an empty reasons list is refused", () => {
+  const answer = { sessionId: "s1", repoRoot: "/repo", created: true, offerLauncher: false, counts: { running: 0, waiting: 0 }, daemonVersion: "1", minModApi: 1, dashboardUrl: "" };
+  const block = { repoName: "repo", reasons: ["no-agents-md"], line: "repo is not set up for agents: no AGENTS.md" };
+  const schema = contracts.HomeSessionRegistrationAnswerSchema;
+  assert.equal(schema.safeParse(answer).success, true, "an older daemon's answer, with no block");
+  assert.equal(schema.safeParse({ ...answer, repoSetup: block }).success, true);
+  assert.equal(schema.safeParse({ ...answer, repoSetup: { ...block, reasons: [] } }).success, false);
+  assert.equal(schema.safeParse({ ...answer, repoSetup: { ...block, reasons: ["unknown-reason"] } }).success, false);
+});

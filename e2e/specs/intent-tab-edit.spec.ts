@@ -99,8 +99,8 @@ test("the Intent tab edits the intent, tags each change, notifies the session an
   const intent = detail.getByRole("region", { name: "Intent" });
   await expect(intent).toContainText(OBJECTIVE);
   await expect(intent).toContainText("v1");
-  // A keyboard reaches Edit from the pane body.
-  expect((await tabTo(dashboard, "Edit"))[0]).toBe("Edit");
+  // A keyboard reaches the contextual help trigger and Edit from the pane body in visual order.
+  expect(await tabTo(dashboard, "Edit")).toEqual(["?", "Edit"]);
   const history = detail.getByRole("region", { name: "History" });
   await expect(history.locator(".intent-change").first()).toContainText("Opening request");
   await expect(history.locator(".intent-change").first()).toContainText("no click");

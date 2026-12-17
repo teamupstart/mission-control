@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import type { AgentType } from "../../shared/types.ts";
+import { locateExecutableSync } from "../executables/locator.ts";
 import { nativeAgent } from "./processes.ts";
 
 /** The agent process a hook came from: the nearest ancestor that is itself an agent. */
@@ -16,15 +17,14 @@ const MAX_HOPS = 8;
 const CACHE_TTL_MS = 10_000;
 
 function readWithPs(pid: number): { ppid: number; command: string } | null {
-  try {
-    const out = execFileSync("ps", ["-o", "ppid=,command=", "-p", String(pid)], {
-      encoding: "utf8", timeout: 500, stdio: ["ignore", "pipe", "ignore"],
-    });
-    const match = /^\s*(\d+)\s+(.*)$/s.exec(out.trim());
-    return match ? { ppid: Number(match[1]), command: match[2]!.trim() } : null;
-  } catch {
-    return null;
-  }
+  const executable = locateExecutableSync("ps");
+  if (!executable) return null;
+  const result = spawnSync(executable.path, ["-o", "ppid=,command=", "-p", String(pid)], {
+    encoding: "utf8", env: executable.env, timeout: 500, maxBuffer: 64 * 1024,
+  });
+  if (result.status !== 0) return null;
+  const match = /^\s*(\d+)\s+(.*)$/s.exec(result.stdout.trim());
+  return match ? { ppid: Number(match[1]), command: match[2]!.trim() } : null;
 }
 
 let reader: ProcessReader = readWithPs;

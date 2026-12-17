@@ -247,8 +247,8 @@ test("schema 160 never reruns on databases already at or past 160 and leaves mis
     current.close();
   }
 
-  // Above schema 160 (version 161): the >= 160 guard skips migration directly, and full upgrade refuses newer schemas without mutating rows.
-  const future = legacyDatabase({ voice: alreadyMigratedVoice, ui: alreadyMigratedUi }, 161);
+  // Above the current schema version: the >= 160 guard skips migration directly, and full upgrade refuses newer schemas without mutating rows.
+  const future = legacyDatabase({ voice: alreadyMigratedVoice, ui: alreadyMigratedUi }, CURRENT_DATABASE_SCHEMA_VERSION + 1);
   try {
     migrateVoiceOnScreenDefaults(future);
     assert.equal(readRow(future, "voice"), alreadyMigratedVoice);

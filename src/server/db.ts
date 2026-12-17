@@ -536,7 +536,8 @@ let checkpointer: WalCheckpointer | undefined;
 //      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
 //      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
 // 164: index workflow lookups and remember the keep limit when paged deletion starts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 164;
+// 165: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 165;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -799,7 +800,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   const legacySpendIndex = version < 94 && d.prepare(
     "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_ledger_automation_window'",
   ).get() !== undefined;
-  installFleetUsageTotals(d, version < 90 || legacySpendIndex);
+  installFleetUsageTotals(d, version < 90 || legacySpendIndex, version < 165);
   if (version < 90 || legacySpendIndex) restoreMismatchedSessionSpend(d);
   if (legacySpendIndex) d.exec("DROP INDEX idx_ledger_automation_window");
   installPrAdoptionTotals(d);
@@ -19287,10 +19288,15 @@ export function sessionSpendSince(noteKeys: readonly string[], tsMs: number, ses
   if (noteKeys.length === 0 && sessionIds.length === 0) return { costUsd: 0, entries: [] };
   const byNote = noteKeys.length > 0 ? `note_key IN (${noteKeys.map(() => "?").join(",")})` : "0";
   const bySession = sessionIds.length > 0 ? ` OR session_id IN (${sessionIds.map(() => "?").join(",")})` : "";
-  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known FROM usage_ledger
+  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known, cost_basis FROM usage_ledger
     WHERE spend_kind = 'session' AND (${byNote}${bySession}) AND ts > ?
-    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number }>;
-  const entries = rows.map((r) => ({ at: r.ts, costUsd: r.cost_known === 1 ? r.cost_usd : null }));
+    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number; cost_basis: string }>;
+  // Quota-only turns (such as Google OAuth Gemini) spend plan quota rather than API dollars, so
+  // their dollar contribution is 0 instead of an unknown price that would pause a capped resident.
+  const entries = rows.map((r) => ({
+    at: r.ts,
+    costUsd: r.cost_known === 1 ? r.cost_usd : r.cost_basis === "quota-only" ? 0 : null,
+  }));
   return { costUsd: entries.some((r) => r.costUsd === null) ? null : entries.reduce((sum, r) => sum + r.costUsd!, 0), entries };
 }
 

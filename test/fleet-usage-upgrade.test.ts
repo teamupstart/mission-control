@@ -214,3 +214,35 @@ test("retention preview schema 93 upgrades the legacy fleet spend index", async 
   assert.ok(index.get("idx_ledger_automation_twin"));
   db.exec("INSERT INTO usage_ledger(note_key,window_end_ns,ts) VALUES ('upgraded','first',100)");
 });
+
+test("schema 165 rebuilds fleet buckets so retained quota-only Gemini rows no longer mark fleet dollar totals unknown", async t => {
+  const { CURRENT_DATABASE_SCHEMA_VERSION, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+  const { readFleetLedger } = await import("../src/server/fleet-usage-totals.ts");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  db.exec(`INSERT INTO usage_ledger(note_key,agent,model_id,window_end_ns,ts,spend_kind,cost_usd,cost_basis,cost_known,input,output,cache_read,cache_write) VALUES
+    ('paid','gemini','gemini-4-hydrogen-xhigh','t1',100,'session',1.25,'api-equivalent',1,100,20,30,0),
+    ('quota','gemini','gemini-4-hydrogen-xhigh','t2',200,'session',0,'quota-only',0,400,50,600,0);
+    INSERT INTO inspector_prs(key,url,owner,repo,number,source,state,adopted_at,updated_at)
+      VALUES ('pr-165','','example','repo',1,'hook','closed',150,150);
+    -- Simulate pre-165 fleet buckets where quota-only rows set unknown = 1.
+    UPDATE fleet_note_buckets SET unknown = 1 WHERE note = 'quota';
+    UPDATE fleet_usage_buckets SET unknown = 1 WHERE kind = 'session';
+    PRAGMA user_version = 164`);
+  assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, null, "pre-165 buckets poison fleet total");
+
+  upgradeDatabaseToCurrentSchema(db);
+  assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+  const healed = readFleetLedger(db, 0, 0);
+  assert.equal(healed.estimatedCostToday, 1.25);
+  assert.equal(healed.estimatedBurnPerHour, 1.25);
+  assert.equal(healed.tokensToday, 1200);
+  assert.equal(healed.prsToday, 1);
+
+  // Changing cost_basis between quota-only and unpriced updates fleet unknown state via the trigger.
+  db.exec("UPDATE usage_ledger SET cost_basis = 'unpriced' WHERE note_key = 'quota'");
+  assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, null);
+  db.exec("UPDATE usage_ledger SET cost_basis = 'quota-only' WHERE note_key = 'quota'");
+  assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, 1.25);
+});

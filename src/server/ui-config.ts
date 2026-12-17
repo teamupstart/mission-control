@@ -1,3 +1,4 @@
+import { mergeInboxConfig } from "@shared/inbox/written-detail.ts";
 import { persistConfigPatch } from "./config-patch-storage.ts";
 import { randomUUID } from "node:crypto";
 import {
@@ -350,7 +351,8 @@ function writeUiConfig(patch: DaemonUiPatch & { namePromptSeen?: true }, voiceWr
     patch = { ...patch, voice: reconcileVoiceForPreview(mergedVoice) };
   }
   patch = withAnnouncementsAdded(current, patch);
-  const next = UiConfigSchema.parse({ ...current, ...patch });
+  const mergedInbox = mergeInboxConfig(current.inbox, patch.inbox);
+  const next = UiConfigSchema.parse({ ...current, ...patch, ...(patch.inbox ? { inbox: mergedInbox } : {}) });
   // A dismissal can arrive before the browser has adopted its legacy preferences.
   // Keep just the history until the first actual preference write.
   const history = readUiConfigSeed(patch);
@@ -460,6 +462,15 @@ export function storedSkin(): SkinId {
   } catch (error) {
     console.warn("[ui-config] could not read the stored skin:", error);
     return UI_CONFIG_DEFAULTS.skin;
+  }
+}
+
+/** Reload UI config side effects after a settings backup restore. */
+export function reloadUiConfig(): void {
+  syncWindowBackground();
+  for (const listener of configListeners) {
+    try { listener(); }
+    catch (error) { console.warn("[ui-config] a config change listener failed:", error); }
   }
 }
 

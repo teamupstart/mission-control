@@ -1,11 +1,13 @@
 import { quotedReferenceName } from "@shared/voice-names.ts";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReportGuidanceView } from "@shared/protocol.ts";
 import { REPORT_GUIDANCE_RULES, type ReportMute } from "@shared/reports.ts";
 import { api } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
+import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 
 /**
@@ -27,12 +29,15 @@ export function ReportsSettingsPanel({
   mutes,
   initialGuidance = null,
   now,
+  onNavigate,
 }: {
   mutes: readonly ReportMute[];
   /** The guidance already read, for a render test; a live panel reads it when it mounts. */
   initialGuidance?: ReportGuidanceView | null;
   /** Injectable so a render test can own the clock. */
   now?: number;
+  /** Navigate to another Settings category (e.g. Inbox written detail). */
+  onNavigate?: SettingsNavigate;
 }): React.JSX.Element {
   // Under the `inbox-title-bar` flag a mute silences notifications only: Settings > Inbox's
   // Reports category and each report's Dismiss decide what the inbox lists.
@@ -44,15 +49,18 @@ export function ReportsSettingsPanel({
           ? "For when agent reports get chatty. Change when agents are told to post a report, and mute an agent whose reports you do not want to be notified about. A muted agent can still post: its reports raise no notification, and they stay listed in the inbox and in its conversation."
           : "For when agent reports get chatty. Change when agents are told to post a report, and mute an agent whose reports you do not want to hear about. A muted agent can still post: its reports raise no notification and are not listed in the inbox or the to read figure, and they stay in its conversation."}
       </p>
-      <GuidanceEditor initial={initialGuidance} />
+      <GuidanceEditor initial={initialGuidance} onNavigate={onNavigate} />
       <MutedAgents mutes={mutes} now={now} notifyOnly={notifyOnly} />
     </section>
   );
 }
 
-function GuidanceEditor({ initial }: { initial: ReportGuidanceView | null }): React.JSX.Element {
+function GuidanceEditor({ initial, onNavigate }: { initial: ReportGuidanceView | null; onNavigate?: SettingsNavigate }): React.JSX.Element {
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const [writtenDetail] = useInboxWrittenDetail();
   const [view, setView] = useState<ReportGuidanceView | null>(initial);
   const [draft, setDraft] = useState(initial?.effective ?? "");
+  const draftInitialized = useRef(initial !== null);
   const [unreadable, setUnreadable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,12 +76,15 @@ function GuidanceEditor({ initial }: { initial: ReportGuidanceView | null }): Re
         return;
       }
       setView(read.value);
-      setDraft(read.value.effective);
+      if (!draftInitialized.current) {
+        draftInitialized.current = true;
+        setDraft(read.value.effective);
+      }
     });
     return () => {
       alive = false;
     };
-  }, [initial]);
+  }, [initial, focusedInbox, writtenDetail]);
 
   const save = (guidance: string | null, done: string) => {
     setSaving(true);
@@ -133,6 +144,21 @@ function GuidanceEditor({ initial }: { initial: ReportGuidanceView | null }): Re
           <p className="settings-hint">
             Always added after it, and not editable: {REPORT_GUIDANCE_RULES}
           </p>
+          {view.style && (
+            <p className="settings-hint">
+              {view.style} Running sessions keep their Report guidance.
+              {onNavigate && (
+                <>
+                  {" "}
+                  <Tooltip label="Open Settings > Inbox to change Written detail">
+                    <button type="button" className="settings-link" onClick={() => onNavigate("inbox", "inbox/written-detail")}>
+                      Change in Inbox settings
+                    </button>
+                  </Tooltip>
+                </>
+              )}
+            </p>
+          )}
           {error && <p className="settings-error" role="alert">{error}</p>}
           {saved && <p className="settings-hint" role="status">{saved}</p>}
           <div className="si-actions">
@@ -204,7 +230,9 @@ function MutedAgents({ mutes, now, notifyOnly }: { mutes: readonly ReportMute[];
             <li key={mute.authorKey} className="reports-muted-row">
               <strong>{mutedAuthorLabel(mute)}</strong>
               <span className="dim"> · muted {relativeTime(mute.mutedAt, now)}</span>
-              <Tooltip label={`List ${mutedAuthorLabel(mute)}'s reports in the inbox again, and notify you about its new ones`}>
+              <Tooltip label={notifyOnly
+                ? `Notify you about ${mutedAuthorLabel(mute)}'s new reports again`
+                : `List ${mutedAuthorLabel(mute)}'s reports in the inbox again, and notify you about its new ones`}>
                 <button
                   type="button"
                   className="btn btn-ghost"

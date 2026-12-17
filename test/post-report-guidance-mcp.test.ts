@@ -5,7 +5,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { REPORT_GUIDANCE, REPORT_GUIDANCE_RULES } from "../src/shared/reports.ts";
+import { REPORT_GUIDANCE, REPORT_GUIDANCE_RULES, effectiveReportStyle } from "../src/shared/reports.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // The MCP child reads the operator's report guidance once, as it starts, and puts it in
@@ -85,4 +85,17 @@ test("a daemon that refuses the read leaves the default guidance", async () => {
     res.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "not found" }));
   });
   assert.ok(description.includes(REPORT_GUIDANCE), description);
+});
+
+test("when the daemon supplies a separate style field, the child appends it after custom guidance and fixed rules", async () => {
+  const custom = "Only post a report when a migration finishes.";
+  const style = effectiveReportStyle("concise");
+  const { description } = await childAgainst((req, res) => {
+    if (req.method === "GET" && req.url === "/mcp/reports/guidance") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ guidance: custom, style }));
+      return;
+    }
+    res.writeHead(404).end("unexpected");
+  });
+  assert.ok(description.includes(`${custom} ${REPORT_GUIDANCE_RULES} ${style}`), description);
 });

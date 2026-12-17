@@ -66,7 +66,7 @@ export type SettingsBackupCoverage =
   | { kind: "domain"; domains: readonly SettingsBackupDomainId[] }
   | {
       kind: "not-applicable";
-      reason: "read-only" | "operational-action" | "derived-status";
+      reason: "read-only" | "operational-action" | "derived-status" | "machine-local";
     };
 
 export function backupDomains(

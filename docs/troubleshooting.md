@@ -583,3 +583,16 @@ the failed call**. A denied path or a history boundary can be an ordinary query 
 If the error is `artifact_unavailable`, choose **Cancel run**, then submit the checkout
 again to capture a new artifact. Confirm the checkout contains the work you want reviewed.
 [Provider isolation and the executable gate](repository-review-workloads.md#provider-isolation-and-the-executable-gate)
+
+## Background agent, check, or Git subprocesses run slowly on macOS
+
+On macOS, Mission Control launches managed SDK agents, workflow check supervisors, and
+background Git readers through `/usr/sbin/taskpolicy -b` (`PRIO_DARWIN_BG`) so Apple Silicon
+schedules their CPU-heavy work on efficiency cores while local voice synthesis (`voice-speaker`),
+live transcription (`voice-listener`), the daemon, and Electron keep performance-core headroom.
+
+If you need to verify whether background QoS is affecting a workflow check, SDK launch, or
+background Git operation, restart Mission Control with `MISSION_DISABLE_BACKGROUND_QOS=1`
+(see [Configuration](configuration.md)). On Linux and Windows, or whenever `/usr/sbin/taskpolicy`
+is absent or disallowed by a sandbox, Mission Control automatically launches those subprocesses
+unwrapped.

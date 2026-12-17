@@ -8,6 +8,7 @@
 // It lives in its own table (`reports`) and outlives the session that posted it.
 
 import { spokenNameLabel, type SpokenNameIdentity } from "./voice-names.ts";
+import type { InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { canMessage, type Messageable } from "./pane.ts";
 import { isShippingTaskKind } from "./task.ts";
 import type { ResidentRunSummary } from "./residents.ts";
@@ -240,9 +241,51 @@ export function effectiveReportGuidance(stored: string | null | undefined): stri
   return text ? text : DEFAULT_REPORT_GUIDANCE;
 }
 
-/** The when-to-report paragraph `post_report`'s description carries, for a stored guidance. */
-export function postReportGuidance(stored: string | null | undefined): string {
-  return `${effectiveReportGuidance(stored)} ${REPORT_GUIDANCE_RULES}`;
+/**
+ * Effective Report writing style guidance appended under the `focused-inbox` preview, separate
+ * from the operator's editable when-to-post text (`DEFAULT_REPORT_GUIDANCE`) so the full
+ * 2,000-character custom budget and fixed progress/decision rules stay intact.
+ */
+const REPORT_STYLE_PREAMBLE =
+  "When posting a report under the guidance above (such as requested results or review-worthy findings), " +
+  "update the same unread result with replaces instead of posting a second one.";
+
+const REPORT_STYLE_PRECEDENCE =
+  "The operator's posting instructions above and any explicit request for more or less detail take priority.";
+
+const REPORT_STYLE_TARGETS: Record<InboxWrittenDetail, { label: string; target: string }> = {
+  concise: {
+    label: "Concise",
+    target:
+      "Lead with the outcome, consequence, and next action in up to two short sentences, plus only indispensable evidence such as links, paths, or caveats.",
+  },
+  detailed: {
+    label: "Detailed",
+    target:
+      "Lead with the outcome, consequence, and next action, then add methods, key findings, limits, and verification in around five sentences plus supporting evidence.",
+  },
+};
+
+function composeReportStyle(detail: InboxWrittenDetail): string {
+  const { label, target } = REPORT_STYLE_TARGETS[detail];
+  return `Writing style (${label}): ${REPORT_STYLE_PREAMBLE} ${target} ${REPORT_STYLE_PRECEDENCE}`;
+}
+
+export const REPORT_STYLE_GUIDANCE: Record<InboxWrittenDetail, string> = {
+  concise: composeReportStyle("concise"),
+  detailed: composeReportStyle("detailed"),
+};
+
+/** The Report writing style paragraph in force for a written detail preference. */
+export function effectiveReportStyle(detail: InboxWrittenDetail): string {
+  return REPORT_STYLE_GUIDANCE[detail];
+}
+
+/** The when-to-report paragraph `post_report`'s description carries, with optional style guidance. */
+export function postReportGuidance(stored: string | null | undefined, style?: string | null): string {
+  const base = `${effectiveReportGuidance(stored)} ${REPORT_GUIDANCE_RULES}`;
+  const trimmedStyle = style?.trim();
+  return trimmedStyle ? `${base} ${trimmedStyle}` : base;
 }
 
 /** The paragraph with the default guidance: what the tool says when the daemon does not answer. */

@@ -3176,6 +3176,11 @@ async function runIntentStalePass(opts: {
   blankGap?: boolean;
   /** The daemon refuses the card with an error that names no open card. */
   filingRefused?: boolean;
+  /**
+   * The daemon's refusal of a filing whose wording is the current intent's (`fileIntentProposal`):
+   * 409, an error, and no `state`, since no card of any kind was stored.
+   */
+  filingUnchanged?: boolean;
   /** The card's POST gets no answer: the connection drops, so the card may or may not be stored. */
   filingUnanswered?: boolean;
   /** Fields laid over the session's goal record, such as the operator's confirmation. */
@@ -3232,6 +3237,10 @@ async function runIntentStalePass(opts: {
         if (opts.filingRefused) {
           settledAt = Date.now();
           return { status: 500, json: { error: "the card could not be stored" } };
+        }
+        if (opts.filingUnchanged) {
+          settledAt = Date.now();
+          return { status: 409, json: { error: "That wording is already the intent, so no intent card was filed." } };
         }
         settledAt = Date.now();
         return { status: 201, json: { reviewId: "review-mismatch" } };
@@ -3367,6 +3376,37 @@ for (const budgetSpent of [true, false]) {
     assert.equal(stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim").length, 0, `nothing escalated or delivered\n${out}`);
     assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
     assert.match(out, /intent mismatch card outcome unknown/);
+  });
+}
+
+for (const budgetSpent of [false, true]) {
+  test(`the daemon's refusal of an unchanged ${budgetSpent ? "budget_spent" : "stale"} filing is not read as an open card: ${budgetSpent ? "the escalation goes ahead" : "the gaps are delivered"}`, async () => {
+    // The draft failed, so the fallback is the current intent, and the daemon answers it as it does: 409, no card, no state.
+    const { stub, out, calls } = await runIntentStalePass({
+      preview: true, mismatch: "none", draftFails: true, filingUnchanged: true,
+      ...(budgetSpent ? { plainHold: true, budgetSpent: true } : {}),
+    });
+    const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+    assert.equal(filings.length, 1, out);
+    const body = filings[0]!.body as { trigger: string; proposedIntent: string };
+    assert.equal(body.trigger, budgetSpent ? "budget_spent" : "stale");
+    assert.equal(body.proposedIntent, SHIP_GOAL, "the filing carried the current intent");
+    assert.match(out, /intent mismatch card not filed \(That wording is already the intent/);
+    assert.doesNotMatch(out, /asked the operator whether the intent is out of date/, "the refusal is not an open card");
+    assert.doesNotMatch(out, /waiting for the operator/, out);
+    const claims = stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim");
+    const injects = stub.to("POST", "/api/sessions/s1/inject");
+    assert.equal(claims.length, 1, `the pass was not held\n${out}`);
+    if (budgetSpent) {
+      // The recovery budget is spent, so the pass escalates exactly as with the preview off.
+      assert.equal((claims[0]!.body as { attempt: number }).attempt, 4, out);
+      assert.equal(injects.length, 0, out);
+    } else {
+      // An ordinary hold: the verifier's gaps go to the session in the same pass.
+      assert.deepEqual(calls, ["verify-asked", "draft", "draft"], out);
+      assert.equal(injects.length, 1, out);
+      assert.match((injects[0]!.body as { text?: string }).text ?? "", /src\/lexer\.ts: no lexer retry exists/);
+    }
   });
 }
 

@@ -176,6 +176,7 @@ import {
   parseContextWindowSize,
 } from "@shared/model.ts";
 import type { DiscoveredSession, DiscoveryAdmission, DiscoveryAdmit } from "./discovery/correlate.ts";
+import { originatingAgent } from "./discovery/hook-origin.ts";
 import { getTerminalsConfig } from "./terminals-config.ts";
 import type { TerminalEnumeration } from "./terminal/enumerate.ts";
 import type { SpawnedHome } from "./terminal/home.ts";
@@ -5636,7 +5637,7 @@ export class Registry extends EventEmitter {
   /**
    * Resolve which live session a hook / MCP call belongs to, using the terminal
    * pane it captured (preferred), then its registered or linked agent session id,
-   * then the agent pid chain it captured (exact against a discovered root pid, and
+   * then the agent process the hook came from (exact against a discovered root pid, and
    * the only exact key a host with no pane env offers), then a unique cwd match. Shared by hook ingest and the MCP review channel. Only prompt
    * refusal opts into retired cleanup targets, using these same identity rules.
    */
@@ -5666,17 +5667,22 @@ export class Registry extends EventEmitter {
       for (const s of candidates.values())
         if (s.agentSessionId === agentSessionId) return s;
     }
-    // Nearest ancestor first, so an agent that spawned another binds to its own card. A pid
-    // no candidate holds, or one held by another agent when the caller named its own, falls
-    // through to the cwd rule rather than binding.
-    for (const pid of env.agentPids ?? []) {
+    // The agent process the hook came from, found by walking up from the pid it reported.
+    // Looked up only now, after the pane key and conversation id found nothing. A discovered
+    // session binds when its root pid IS that process. The conversation id is not compared:
+    // a reset (`/clear`) changes it while the process stays, and it is this process identity
+    // that says the new id is the same card's. An origin that is not a session's root (an
+    // undiscovered `claude -p` child under a discovered parent) binds nothing, and a
+    // different agent's process never binds.
+    const origin = env.agentPid ? originatingAgent(env.agentPid) : null;
+    if (origin) {
+      if (options.agent && origin.agent !== options.agent) return undefined;
+      for (const s of candidates.values()) if (s.pid === origin.pid && !transferHold(s)) return s;
+    } else if (env.agentPid) {
+      // No agent found above the reported pid (the Pi extension's own process, a title the
+      // detector does not know): the reported pid itself may still be a session's root.
       for (const s of candidates.values()) {
-        if (s.pid !== pid || (options.agent && s.agent !== options.agent) || transferHold(s)) continue;
-        // A same-agent ancestor whose card already holds a different conversation is a
-        // PARENT of the caller (a `claude -p` child of an interactive claude), not the caller.
-        // Binding would overwrite the parent's agentSessionId; refuse and fall through.
-        if (agentSessionId && s.agentSessionId && s.agentSessionId !== agentSessionId) continue;
-        return s;
+        if (s.pid === env.agentPid && (!options.agent || s.agent === options.agent) && !transferHold(s)) return s;
       }
     }
     if (cwd) {
@@ -5692,7 +5698,10 @@ export class Registry extends EventEmitter {
       // It has no card but still runs hooks, and it would otherwise be bound to the one
       // visible card that shares its directory. With the setting on, nothing is hidden.
       if (this.hiddenCwds.has(cwd)) return undefined;
-      const matches = [...candidates.values()].filter((s) => s.cwd === cwd && !transferHold(s));
+      // A card whose root pid is known and is NOT the originating agent is provably another
+      // process, so a parent that shares the cwd cannot be mistaken for its own child.
+      const matches = [...candidates.values()].filter((s) =>
+        s.cwd === cwd && !transferHold(s) && !(origin && s.pid > 0 && s.pid !== origin.pid));
       if (matches.length === 1) return matches[0];
     }
     return undefined;

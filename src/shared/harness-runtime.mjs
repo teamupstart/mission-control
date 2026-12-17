@@ -13,8 +13,6 @@
 // alongside gives the TS side types.
 
 // oxlint-disable-next-line no-restricted-imports -- Native harness provisioning shared with hook and install entry points.
-import { execFileSync } from "node:child_process";
-// oxlint-disable-next-line no-restricted-imports -- Native harness provisioning shared with hook and install entry points.
 import { createHash, randomBytes } from "node:crypto";
 // oxlint-disable-next-line no-restricted-imports -- Native harness provisioning shared with hook and install entry points.
 import { readFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
@@ -270,55 +268,20 @@ export function readSessionScoutSubmissionCredential(_cwd) {
   } catch { return ""; /* The Registry may not have observed the process yet. */ }
 }
 
-/** Most ancestors a hook walks to reach its agent; a shell or two sits between them. */
-const AGENT_PID_CHAIN_MAX = 6;
-
-/**
- * The calling agent's pid, as a chain: nearest first, so the daemon can bind to the closest
- * match. A hook script is the agent's child (`process.ppid`), but the agent may reach it
- * through a shell, so the chain walks parents until `AGENT_PID_CHAIN_MAX`. A process that
- * IS the agent (the Pi extension runs in-process) starts at `process.pid`. Discovery's root
- * pid is one of these; the daemon compares them exactly, so extra ancestors cannot bind
- * anything that is not a discovered agent root. Best effort: a missing `ps` leaves the
- * chain at what is already known.
- */
-function agentPidChain(inProcess) {
-  const start = inProcess ? process.pid : process.ppid;
-  const cached = chainCache.get(start);
-  if (cached) return cached;
-  // One `ps` spawn however deep the walk goes: a spawn per ancestor would add up to six
-  // synchronous process launches to every hook, and the Pi extension runs them in the agent's
-  // own event loop. Ancestry is stable for a live process, so the result is cached per start pid.
-  const parents = new Map();
-  try {
-    const out = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 500, stdio: ["ignore", "pipe", "ignore"] });
-    for (const line of out.split("\n")) {
-      const [pid, ppid] = line.trim().split(/\s+/).map(Number);
-      if (Number.isInteger(pid) && Number.isInteger(ppid)) parents.set(pid, ppid);
-    }
-  } catch { /* No `ps`: the chain is just the start pid. */ }
-  const chain = [];
-  let pid = start;
-  while (Number.isInteger(pid) && pid > 1 && !chain.includes(pid) && chain.length < AGENT_PID_CHAIN_MAX) {
-    chain.push(pid);
-    pid = parents.get(pid);
-  }
-  const result = chain.length > 0 ? chain : undefined;
-  chainCache.set(start, result);
-  return result;
-}
-
-const chainCache = new Map();
-
 /**
  * Capture the terminal env the daemon uses to bind an event to a discovered
- * session (tmux/wezterm pane ids, then the agent's pid chain for hosts with no pane
+ * session (tmux/wezterm pane ids, then the pid it started from for hosts with no pane
  * env). Values are `undefined` when unset so they drop out of JSON rather than
- * serializing as empty strings. `inProcess` is for a caller running inside the agent.
+ * serializing as empty strings.
+ *
+ * `agentPid` is only where the walk to the agent starts: the hook's parent, or this process
+ * for a caller running inside the agent (`inProcess`, the Pi extension). The ancestry is
+ * resolved by the daemon, and only when no pane key or conversation id already identified the
+ * session, so a one-shot hook never waits on a process-table read.
  */
 export function captureTerminalEnv({ inProcess = false } = {}) {
   return {
-    agentPids: agentPidChain(inProcess),
+    agentPid: inProcess ? process.pid : process.ppid,
     tmuxPane: process.env.TMUX_PANE || undefined,
     weztermPane: process.env.WEZTERM_PANE || undefined,
     itermSession: process.env.ITERM_SESSION_ID || undefined,

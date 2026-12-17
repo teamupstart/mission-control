@@ -37,8 +37,8 @@ export interface TerminalEnv {
   weztermPane: string | undefined;
   itermSession: string | undefined;
   termProgram: string | undefined;
-  /** The calling agent's pid and ancestors, nearest first. */
-  agentPids: number[] | undefined;
+  /** Where the daemon's walk to the calling agent process starts. */
+  agentPid: number | undefined;
 }
 
 export function captureTerminalEnv(options?: { inProcess?: boolean }): TerminalEnv;

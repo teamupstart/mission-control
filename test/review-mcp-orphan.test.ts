@@ -188,7 +188,7 @@ test("request_input preserves terminal identity without a Mission session", { ti
   // All three fields `captureTerminalEnv` reads, each pinned to a value this test set. The
   // emulator is part of the terminal identity the daemon binds on, so it belongs in the
   // expectation rather than being whatever the machine happened to export.
-  const { agentPids, ...terminal } = captured.env as { agentPids?: number[] } & Record<string, unknown>;
+  const { agentPid, ...terminal } = captured.env as { agentPid?: number } & Record<string, unknown>;
   assert.deepEqual(
     { sessionId: captured.sessionId, env: terminal },
     {
@@ -196,8 +196,8 @@ test("request_input preserves terminal identity without a Mission session", { ti
       env: { tmuxPane: "%4", weztermPane: "20", itermSession: "w0t0p0:terminal", termProgram: "WezTerm" },
     },
   );
-  // The agent pid chain rides along for paneless hosts; its values are the machine's own.
-  assert.ok(agentPids === undefined || agentPids.every((pid) => Number.isInteger(pid) && pid > 1));
+  // The starting pid rides along for paneless hosts; its value is the machine's own.
+  assert.ok(agentPid === undefined || Number.isInteger(agentPid));
 });
 
 function toolSource(name: string, nextName: string): string {

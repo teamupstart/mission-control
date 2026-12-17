@@ -46,6 +46,7 @@ import { ReminderBanner, RemindLaterButton, SnoozeSheet } from "./ReviewSnooze.t
 import { RevisionTag } from "./ReviewRevision.tsx";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import { QuestionBody } from "./QuestionBody.tsx";
+import { IntentHelp } from "./IntentHelp.tsx";
 import { InlineLinks, ReviewTitleText } from "./InlineLinks.tsx";
 import type { OpenCheckoutPath } from "../lib/checkoutLinks.ts";
 import { questionStatusLine, questionWait, useQuestionAgent, type QuestionAgent } from "../lib/async-questions.ts";
@@ -1002,6 +1003,7 @@ function IntentProposalCard({
         <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>
           <ReviewTitleText review={review} />
         </h3>
+        <IntentHelp surface="card" />
       </div>
       <div className="review-content intent-card">
         <div className="intent-summary" aria-live="polite">

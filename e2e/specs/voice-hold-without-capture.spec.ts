@@ -220,6 +220,11 @@ test("words said before an input change ends a hold are kept in Recently heard a
     expect(log).toContain(`[voice] push-to-talk grant withdrawn changed=input heldPressUs=${press} grant=${grant} next=none revision=`);
     expect(log).toContain(`[voice] push-to-talk hold has no capture reason=grant pressUs=${press} changed=input grant=${grant} next=none nextRevision=`);
     expect(log).not.toMatch(/check the build/iu);
+    if (process.env.MC_E2E_EVIDENCE) {
+      // The daemon's own lines for this withdrawal, kept with the screenshots: they carry no words.
+      const lines = log.split("\n").filter(line => line.includes("[voice] push-to-talk") || line.includes("[voice] declined"));
+      writeFileSync(join(artifactsDir("voice-hold-without-capture"), "input-change-log.txt"), lines.join("\n") + "\n");
+    }
 
     await shortcut.set(false);
     await expect(status).toContainText("Waiting for hotkey");

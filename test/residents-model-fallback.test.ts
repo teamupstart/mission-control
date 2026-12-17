@@ -481,6 +481,24 @@ test("launch-time fallback succeeds when the primary is missing or signed out an
   assert.equal(residentRunSummary(primary)?.fallback, null);
 });
 
+test("launch-time fallback refuses dispatch without consuming the click if auto mode turns off during MCP resolution", async (t) => {
+  overrideFeatureFlag(t, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
+  t.after(() => setHarnessesConfig({ autoModeOnDispatch: true }));
+  const h = harness({ present: true, signedOut: true, blockedUntil: null, calls: 0 });
+  const p = profile(h, { authority: { controlOtherSessions: true }, mcp: { nativeSources: "pinned", inheritDefaults: true } });
+  h.residents.mcpCatalog.read = async () => {
+    setHarnessesConfig({ autoModeOnDispatch: false });
+    return { agent: "claude", problem: null, readAt: Date.now(), servers: [] };
+  };
+  h.clicks.add("toggle-off");
+  const result = await h.residents.launch(p.id, { requestId: "toggle-off", repoRoot: REPO }, { mayConsumeControlClick: true });
+  assert.ok("result" in result && result.result.state === "failed", JSON.stringify(result));
+  assert.match(result.result.error, /Enable auto mode on dispatch/);
+  assert.equal(h.clicks.has("toggle-off"), true);
+  assert.equal(h.registry.listTasks().length, 0);
+});
+
 test("with the flag off, or no harness-unavailable trigger, a stored fallback is ignored at launch", async (t) => {
   const probe = { present: false, signedOut: false, blockedUntil: null, calls: 0 };
   assert.deepEqual(await residentLaunchExecution(settings(), availability(probe), false), { slot: "primary", reason: null });

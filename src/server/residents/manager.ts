@@ -1125,8 +1125,13 @@ export class ResidentManager {
         }
       }
       if (run.workspaceDir) createResidentWorkspace(run.id, run.workspaceDir);
-      if (!move && run.executionSlot === "fallback" && !isSystemResident(run) && deferredClick && residentGrantScope(run.settings.authority)) {
-        await this.consumeLaunchClick(run);
+      if (!move && run.executionSlot === "fallback" && !isSystemResident(run)) {
+        const incompatible = residentPermissionProblem(run.settings.execution.agent)
+          ?? residentPermissionProblem(primary.execution.agent);
+        if (incompatible) throw new Error(incompatible);
+        if (deferredClick && residentGrantScope(run.settings.authority)) {
+          await this.consumeLaunchClick(run);
+        }
       }
       if (mcp.returnServers) writeRunMcpSnapshot(run.id, mcp.returnServers, this.now(), true);
       else if (mcp.servers) writeRunMcpSnapshot(run.id, mcp.servers, this.now());

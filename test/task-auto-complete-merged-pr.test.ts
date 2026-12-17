@@ -48,6 +48,7 @@ process.env.PATH = `${binDir}${delimiter}${process.env.PATH ?? ""}`;
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager, mergedPublicationCoversCheckout } = await import("../src/server/tasks.ts");
 const { pollAndReconcilePrs, PrUrlPollState, startPrPoller } = await import("../src/server/pr.ts");
+const { PR_POLL_MS } = await import("../src/server/config.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { maybeMerge } = await import("../src/server/shipping/merge.ts");
@@ -1065,10 +1066,16 @@ test("the PR poller wakes on an Inspector-observed merge: it clears by-URL backo
     ticksStarted += 1;
     return readTargets();
   };
+  // A finished tick reschedules the same function at the poll interval, or at once when an update
+  // arrived mid-tick. The first interval-length timer names that function, so no internal name matters.
   const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = ((handler: (...args: unknown[]) => void, ...rest: unknown[]) => {
-    if (typeof handler === "function" && handler.name === "tick") ticksFinished += 1;
-    return (realSetTimeout as (...args: unknown[]) => ReturnType<typeof setTimeout>)(handler, ...rest);
+  let rescheduleTick: unknown = null;
+  globalThis.setTimeout = ((handler: (...args: unknown[]) => void, delay?: number, ...rest: unknown[]) => {
+    if (typeof handler === "function") {
+      if (rescheduleTick === null && delay === PR_POLL_MS) rescheduleTick = handler;
+      if (handler === rescheduleTick) ticksFinished += 1;
+    }
+    return (realSetTimeout as (...args: unknown[]) => ReturnType<typeof setTimeout>)(handler, delay, ...rest);
   }) as typeof setTimeout;
   const inspection = (observedState: InspectionUpdated["observedState"], mergedAt: number | null): void => {
     registry.emit("inspection_updated", {

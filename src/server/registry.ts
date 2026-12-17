@@ -332,7 +332,7 @@ import {
   taskHasPrCarryingBinding,
   updateWorkEpisodePr,
   syncTaskWorkEpisodeBranch,
-  adoptCreatedPrimaryPr,
+  adoptMergedCreatedPrimaryPr,
   updateHistoricalTaskWorkEpisodePr,
   primaryRepoPrForTask,
   recordWorkEpisodeRepoPr,
@@ -6521,7 +6521,7 @@ export class Registry extends EventEmitter {
     ) {
       const next = { ...existing, branch: session.gitBranch, updatedAt: now };
       replaceSessionWorkEpisode(next);
-      syncTaskWorkEpisodeBranch(session.id, existing.episodeId, session.gitBranch, now);
+      syncTaskWorkEpisodeBranch(session.id, existing.episodeId, existing.branch, session.gitBranch, now);
       this.bindActiveSessionTaskToEpisode(session.id, next, now);
       return next;
     }
@@ -7371,10 +7371,7 @@ export class Registry extends EventEmitter {
     for (const [id, snapshot] of snapshots) {
       const s = this.sessions.get(id);
       if (!s || s.cwd !== snapshot.cwd || s.runtime !== "sdk" || s.state === "exited" || !taskHasRepository(s.task ?? {})) continue;
-      if (s.gitBranch === snapshot.branch) {
-        s.lastSeen = Math.max(s.lastSeen, now);
-        continue;
-      }
+      if (s.gitBranch === snapshot.branch) continue;
       const next: Session = {
         ...s,
         gitBranch: snapshot.branch,
@@ -7971,8 +7968,10 @@ export class Registry extends EventEmitter {
       }
       // Proof-grade created pull requests whose episode had no branch-polled primary (for example
       // detached checkouts or sessions that left their branch before the first branch poll).
-      // Once one merges onto the default branch (already gated by StackMergeWatch), promote it
-      // as the episode's primary so merge reconciliation and completion run through the one path.
+      // Once one merges, promote it as the episode's primary so merge reconciliation and
+      // completion run through the one path. Only a stacked pull request's merge is held back
+      // until it reaches the default branch (`StackMergeWatch`, upstream of `mergedUrls`); any
+      // other merge counts here exactly as it does for an ordinary named-branch pull request.
       for (const created of unadoptedCreatedPrsForTask(task.id)) {
         if (mergedAtFor(created.prUrl) === undefined) continue;
         const isCurrent: boolean = binding !== null && binding.episodeId === created.episodeId && binding.prUrl === null;
@@ -7980,7 +7979,7 @@ export class Registry extends EventEmitter {
           ? binding
           : (historical.get(task.id) ?? []).find((prior) => prior.episodeId === created.episodeId && prior.prUrl === null) ?? null;
         if (!matched) continue;
-        if (!adoptCreatedPrimaryPr(matched, created.prUrl, created.branch, !isCurrent, now)) continue;
+        if (!adoptMergedCreatedPrimaryPr(matched, created.prUrl, created.branch, !isCurrent, now)) continue;
         const adoptedBranch: string | null = matched.branch ?? created.branch;
         if (isCurrent && binding) {
           binding = { ...binding, branch: adoptedBranch, prUrl: created.prUrl, updatedAt: now };

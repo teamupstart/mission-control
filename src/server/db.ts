@@ -11233,11 +11233,14 @@ export function updateWorkEpisodePr(
 
 /**
  * Keep a task's current episode binding in step when `ensureWorkEpisode` adopts the first
- * feature branch on an episode that started detached or on a default branch.
+ * feature branch on an episode that started detached or on a default branch. `previousBranch`
+ * is the episode's branch as that caller read it, so which branches count as adoptable is
+ * decided once, there, and the binding is matched on exactly that value.
  */
 export function syncTaskWorkEpisodeBranch(
   sessionId: string,
   episodeId: string,
+  previousBranch: string | null,
   branch: string,
   now: number,
 ): void {
@@ -11245,17 +11248,22 @@ export function syncTaskWorkEpisodeBranch(
     .prepare(
       `UPDATE task_work_episode_bindings
        SET branch = ?, updated_at = MAX(updated_at, ?)
-       WHERE session_id = ? AND episode_id = ? AND (branch IS NULL OR branch IN ('main', 'master'))`,
+       WHERE session_id = ? AND episode_id = ? AND branch IS ?`,
     )
-    .run(branch, now, sessionId, episodeId);
+    .run(branch, now, sessionId, episodeId, previousBranch);
 }
 
 /**
- * Bind a proof-grade created pull request as the primary of a task episode that still has no
- * branch-polled primary (for example a detached checkout or a session that left its branch
- * before the branch poller ran). Never overwrites an existing primary.
+ * Bind a proof-grade created pull request that has MERGED as the primary of a task episode that
+ * still has no branch-polled primary (for example a detached checkout or a session that left its
+ * branch before the branch poller ran). Never overwrites an existing primary.
+ *
+ * The merged precondition is the caller's to meet: the live branch records the episode's pull
+ * request observation as `merged`, so adopting a still-open pull request here would stamp it
+ * merged. The historical branch only rebinds the archived binding row, which has no episode
+ * observation to keep in step.
  */
-export function adoptCreatedPrimaryPr(
+export function adoptMergedCreatedPrimaryPr(
   binding: Pick<TaskWorkEpisodeBinding, "taskId" | "episodeId" | "sessionId">,
   prUrl: string,
   branch: string | null,

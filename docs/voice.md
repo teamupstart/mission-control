@@ -4761,8 +4761,9 @@ and went with other apps' input, which the desktop samples every 500 ms.
 Every hold that ends without a message now says so in Recently heard, with the reason:
 
 - **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, capture
-  length, mode, microphone permission or speech-model change, or a spoken name passing to another
-  agent) or a reply held the speaker. The indicator switches to **Not listening** with “Voice capture
+  length, mode or speech-model change, or a spoken name passing to another agent) or a reply held the
+  speaker. Losing microphone permission revokes it too, but discards the words; that exception
+  follows below. The indicator switches to **Not listening** with “Voice capture
   changed during this hold. Release, then press and hold again.” while the key is down: after release a
   dedicated hold waits for the key, so the next attempt starts with a new press. Words the listener
   already heard are kept: the Recently heard row and its notice show them under “Not sent: voice

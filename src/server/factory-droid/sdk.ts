@@ -8,6 +8,7 @@ import { injectionFingerprint } from "../injections.ts";
 import { EventStream } from "../sdk/event-stream.ts";
 import type { LaunchedSdkSession, SdkLaunchOptions, SdkSpec, SdkTurn, SdkUsage, SessionRequestAnswer } from "../harness/types.ts";
 import { FactoryDiagnostic } from "./diagnostics.ts";
+import { FactoryEvidence } from "./evidence.ts";
 import { FactoryInbox } from "./inbox.ts";
 import { openFactoryTranscript } from "./transcript.ts";
 
@@ -53,6 +54,7 @@ interface ActiveTurn {
 }
 
 type Transcript = ReturnType<typeof openFactoryTranscript>;
+const RECENT_TOOL_IDS = 1024;
 
 class FactoryDriver implements LaunchedSdkSession {
   readonly events = new EventStream();
@@ -64,19 +66,29 @@ class FactoryDriver implements LaunchedSdkSession {
   readonly clearContext = null;
   private active: ActiveTurn | null = null;
   private stopping = false;
+  private readonly toolIds = new Set<string>();
 
   constructor(
     private readonly session: FactorySession,
     private readonly transcript: Transcript,
+    private readonly apiKey: string,
     private readonly release: () => void,
     readonly runtimeClosed: Promise<void>,
   ) {
     this.recoveryProcessId = session.pid;
+    for (const id of transcript.recentToolIds) this.seenTool(id);
     this.events.emit({
       kind: "bound", agentSessionId: session.id, modelId: session.modelId,
       transcriptPath: transcript.path, pid: session.pid,
     });
     session.signal.addEventListener("abort", release, { once: true });
+  }
+
+  private seenTool(id: string): boolean {
+    if (this.toolIds.has(id)) return true;
+    this.toolIds.add(id);
+    if (this.toolIds.size > RECENT_TOOL_IDS) this.toolIds.delete(this.toolIds.values().next().value!);
+    return false;
   }
 
   async start(prompt: string): Promise<void> {
@@ -105,29 +117,21 @@ class FactoryDriver implements LaunchedSdkSession {
     const accepted = new Promise<"started">((resolve, fail) => { accept = resolve; reject = fail; });
     const current: ActiveTurn = { inbox: new FactoryInbox(), abort: new AbortController(), accepted };
     this.active = current;
-    // Droid may stream text and even complete before the add_user_message
-    // response. Keep that text out of the transcript until acceptance is proven.
-    let early: Array<Parameters<Transcript["assistant"]>[0]> | null = [];
-    let bytes = 0;
+    // Droid can emit evidence before acknowledging the send. Accumulate in the same
+    // bounded turn either way; only acknowledgement can publish it or write history.
+    const evidence = new FactoryEvidence(this.session.id, this.apiKey, (id) => this.seenTool(id));
     let usage: SdkUsage | null = null;
     let failure: string | null = null;
     void this.session.sendText(turn.text, {
       signal: current.abort.signal,
       inbox: current.inbox,
       onAccepted: () => {
+        this.transcript.start(turn.text, evidence);
         accept("started");
         this.events.emit({ kind: "state", state: "working", activity: null });
-        this.transcript.user(turn.text);
-        for (const delta of early ?? []) this.transcript.assistant(delta);
-        early = null;
         current.inbox.accept((event) => this.events.emit(event));
       },
-      onText: (delta) => {
-        if (!early) return this.transcript.assistant(delta);
-        bytes += Buffer.byteLength(delta.text) + Buffer.byteLength(delta.messageId) + 32;
-        if (bytes > 1024 * 1024) throw new Error("Factory sent too much text before acceptance.");
-        early.push(delta);
-      },
+      onEvidence: (event) => evidence.observe(event),
       onFailure: (diagnosis) => { failure = diagnosis; },
       onUsage: (tokens) => {
         usage = {
@@ -216,7 +220,7 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
           model: opts.model ?? undefined, reasoningEffort: opts.effort ?? undefined,
           childOwner: opts.childOwner, traceContext: opts.traceContext, workUnitId: opts.workUnitId,
         }, async (session) => {
-          driver = new FactoryDriver(session, openFactoryTranscript(home), release, runtimeClosed);
+          driver = new FactoryDriver(session, openFactoryTranscript(home, connection.apiKey), connection.apiKey, release, runtimeClosed);
           await driver.start(opts.prompt);
           handedOff = true;
           resolve(driver);

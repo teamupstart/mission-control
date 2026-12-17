@@ -1,6 +1,7 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 // This file is the entire Droid executable in the fixture. It makes no network calls.
 if (process.env.FACTORY_API_KEY !== "offline-factory-fixture-key") process.exit(21);
@@ -11,9 +12,17 @@ const settings = { autonomyLevel: "off", modelId: "custom:fixture", reasoningEff
 let sessionId;
 let turn;
 const emit = (body) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...body }) + "\n");
-const notify = (notification) => emit({ method: "droid.session_notification", params: { sessionId, notification } });
+const notify = (notification) => emit({ type: "notification", method: "droid.session_notification", params: { sessionId, notification } });
+const replyId = () => `reply-${turn}`;
+const toolId = () => `tool-${turn}`;
 function finish(reason = "completed") {
-  notify({ type: "assistant_text_delta", messageId: turn, blockIndex: 0, textDelta: "Droid checked the assigned workspace." });
+  if (reason === "completed") {
+    notify({ type: "assistant_text_complete", messageId: replyId(), blockIndex: 0 });
+    notify({ type: "create_message", message: {
+      id: replyId(), parentId: turn, role: "assistant", createdAt: Date.now(), updatedAt: Date.now(),
+      content: [{ type: "text", text: "Droid checked the assigned workspace." }],
+    } });
+  }
   notify({ type: "agent_turn_completed", reason, turnId: turn });
 }
 for await (const line of createInterface({ input: process.stdin })) {
@@ -21,6 +30,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   const reply = (body = {}) => emit({ id, result: body });
   if (id === "permission" && result) {
     record({ method: "answer", result });
+    if (result.selectedOption === "proceed_once") {
+      const update = { type: "tool_progress_update", toolUseId: toolId(), toolName: "Execute" };
+      notify({ ...update, update: { type: "message", text: "fixture raw tool output" } });
+      notify({ ...update, update: { type: "tool_result", fullOutput: "fixture raw tool output", exitCode: 7 } });
+      notify({ type: "assistant_text_delta", messageId: replyId(), blockIndex: 0, textDelta: "The command returned output. " });
+      while (!existsSync(join(state, "factory-release-result"))) await delay(20);
+      notify({ type: "tool_result", messageId: `result-${turn}`, toolUseId: toolId(), isError: true });
+    }
     finish();
   } else if (method === "droid.list_models") {
     reply({ models: [
@@ -43,14 +60,19 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === "droid.add_user_message") {
     turn = params.messageId;
     record({ method, sessionId, text: params.text });
-    reply();
     if (params.text.includes("request fixture approval")) {
+      const toolUse = { type: "tool_use", id: toolId(), name: "Execute", input: { command: "exit 7" } };
+      notify({ type: "assistant_text_delta", messageId: replyId(), blockIndex: 0, textDelta: "Droid is checking the workspace. " });
+      notify({ type: "tool_call", toolUse });
       emit({ id: "permission", type: "request", method: "droid.request_permission", params: {
-        toolUses: [{ toolUse: { type: "tool_use", id: "tool-1", name: "Create", input: {} }, confirmationType: "create",
-          details: { type: "create", filePath: "fixture.txt", fileName: "fixture.txt", content: "fixture only" } }],
+        toolUses: [{ toolUse, confirmationType: "exec", details: { type: "exec", command: "exit 7", fullCommand: "exit 7" } }],
         options: [{ value: "proceed_once", label: "Allow once" }, { value: "cancel", label: "Deny" }],
       } });
-    } else finish();
+      reply();
+    } else {
+      reply();
+      finish();
+    }
   } else if (method === "droid.interrupt_session") {
     reply();
     finish("cancelled");

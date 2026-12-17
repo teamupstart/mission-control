@@ -12,9 +12,8 @@ import { toolChip } from "@shared/transcript-tools.ts";
 //
 // Honesty constraint, stated once here because every consumer inherits it: a row means
 // "this invocation record was observed in the loaded transcript at about this time".
-// The normalized transcript proves nothing else - not that the tool ran, finished,
-// succeeded, failed, or how long it took - so the model carries no field that could
-// say so.
+// It proves no outcome by itself. If the harness supplies native activity evidence,
+// the shared chip adds that evidence as detail without guessing from the invocation.
 
 /** One observed tool invocation, ready to render. */
 export interface ActivityRow {

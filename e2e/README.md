@@ -57,6 +57,15 @@ install` is run by everyone and this suite is not - fetching ~150MB of Chromium 
 contributor who only ever runs `npm test` is a tax on the common path. CI installs it as its
 own step for the same reason, and skips it on the Node version that does not run this suite.
 
+## Factory Droid live output (offline)
+
+`factory-dispatch.spec.ts` uses a private test bundle to stand in for the unmet release
+check and a fake Droid on the documented JSON-RPC transport. It checks that the shipped
+bundle still refuses Dispatch, then reopens a live reply in another page and observes
+output before a terminal failure. The approval remains in Attention. No real API key or
+model turn is used. Set `MC_E2E_EVIDENCE=1` to save the live and confirmed-result captures
+under `e2e/.artifacts/factory-live-activity/`.
+
 ## The development dashboard
 
 `dist/` is the default and stays the default: it is what an installed Mission Control serves.

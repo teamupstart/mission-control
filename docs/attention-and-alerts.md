@@ -754,7 +754,7 @@ puts a session in Needs you.
 The Board's **Needs you** header draws one dot per ask its sessions hold, amber for blocking and
 blue for still working, up to eight, then `+n`. Screen readers hear the total as "N asks".
 
-**Opening the Inbox.** Click the mark or press <kbd>i</kbd>. Press <kbd>i</kbd> again to close it.
+**Opening the Inbox.** Click the mark, click **need you**, or press <kbd>i</kbd>. Press <kbd>i</kbd> again to close it.
 The key does nothing while you type in a text field or while another dialog is open. Every other
 way into an ask opens the Inbox on that ask:
 

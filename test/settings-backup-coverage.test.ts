@@ -36,7 +36,7 @@ test("every Settings control declares backup coverage or an explicit reason", ()
         assert.ok(SETTINGS_BACKUP_DOMAIN_IDS.includes(domain), `${control.id} names ${domain}`);
       }
     } else {
-      assert.match(control.backup.reason, /^(read-only|operational-action|derived-status)$/);
+      assert.match(control.backup.reason, /^(read-only|operational-action|derived-status|machine-local)$/);
     }
   }
 });
@@ -133,6 +133,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       // restored: it names this machine's live processes.
       "pause.state",
       "pipelines",
+      "repoClone",
       "repoIndex",
       // Settings > Reports' guidance for when an agent posts a report (`inbox` flag).
       "reports",

@@ -578,7 +578,8 @@ function FleetPulse({
           n={attention}
           label="need you"
           tone="attention"
-          tip={needYouTip ?? `${attention} session${attention === 1 ? " is" : "s are"} waiting on you`}
+          onClick={onOpenInbox}
+          tip={needYouTip ?? `${attention} session${attention === 1 ? " is" : "s are"} waiting on you. Open the inbox`}
         />
       )}
       {working > 0 && (

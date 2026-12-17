@@ -28,7 +28,7 @@ import {
 // when the line is cleared or dropped, when the next call starts once the line was read, and all
 // at once whenever Voice or the preview is off (`discardIfAny`).
 //
-// Server-only held-line proof (schema 158) binds a verified exact final to its held record so
+// Server-only held-line proof (schema 160) binds a verified exact final to its held record so
 // proven complete playback of that held audio can clear only its own duplicate written Reply
 // under `unspoken`. Proof fields never leave the daemon and never appear in `HeldLine`.
 

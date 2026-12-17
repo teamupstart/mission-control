@@ -246,9 +246,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/tasks/:id/delete-with-source-close, and DELETE /api/tasks/:id/source-close, which
   // answer 404 with `backlog-delete-close-source` off.
   // POST /api/whats-new/:id/ack refuses unknown cards; POST /api/whats-new/ack validates batch ids.
+  // The voice shell's holders-only message adds POST /voice/shell-holders, which answers 404 with Voice off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 620);
+  // The repository clone preview adds GET and PUT /api/repos/clone/config, POST /api/repos/clone/resolve,
+  // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
+  // with `repository-clone` off.
+  assert.equal(others.length, 627);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -266,7 +270,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "e5c24e8b8cc4579cc6fa8c1e9b00f83a7dd1ce0e87a7b81813f1ce824f9e59fe");
+    "9f9015156c71c73a541b29a827f168143e21e4fac4b263c23281debd97ce307b");
 });
 
 function sourceFiles(dir: string): string[] {

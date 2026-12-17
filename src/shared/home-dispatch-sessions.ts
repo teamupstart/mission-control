@@ -12,9 +12,9 @@ import { AGENT_TYPES, SESSION_RUNTIMES } from "./types.ts";
 /**
  * What a row's state reads. The harness states of a live session, plus the two a session reaches
  * once it left the fleet: `ended` (the harness exited) and `recoverable` (its managed episode can
- * still be resumed). `ended` and `recoverable` appear only when the request asks for `all`.
+ * still be resumed). `ended` and `recoverable` appear only when the request asks for `all`, or names one of them in `state` together with `kind`.
  * `backlog` is a task that has no session yet (saved, or waiting on another task) and appears only
- * when the request asks for `tasks`.
+ * when the request asks for `tasks`, or for a `kind` that includes `task`.
  */
 export const SESSION_ROW_STATES = [
   "starting", "idle", "working", "awaiting_input", "awaiting_review", "stopping", "ended", "recoverable", "backlog",
@@ -26,8 +26,11 @@ export const LIVE_SESSION_ROW_STATES: readonly SessionRowState[] = SESSION_ROW_S
   (state) => state !== "ended" && state !== "recoverable",
 );
 
-/** How a session relates to a task: task-backed, a resident's run, or ad hoc (discovered, no task). */
-export const SESSION_ROW_KINDS = ["task", "resident", "ad-hoc"] as const;
+/**
+ * How a session relates to Mission Control: task-backed, a resident's run, ad hoc (discovered, no
+ * task), or a copilot (a shipped helper: Copilot and Sidekick). Append-only.
+ */
+export const SESSION_ROW_KINDS = ["task", "resident", "ad-hoc", "copilot"] as const;
 export type SessionRowKind = (typeof SESSION_ROW_KINDS)[number];
 
 /** One session. Optional fields are absent, never null, when the daemon does not know them. */
@@ -92,6 +95,12 @@ export type SessionList = z.infer<typeof SessionListSchema>;
  */
 export const SessionListQuerySchema = z.object({
   all: z.boolean().optional(),
+  /**
+   * Narrows to these kinds (a repeated key is an OR). Absent keeps every row the request would
+   * otherwise list. A `kind` that includes `task` also lists tasks that have no session yet, and a
+   * `state` naming `ended` or `recoverable` lifts the live-only filter for the request.
+   */
+  kind: z.array(z.enum(SESSION_ROW_KINDS)).optional(),
   /** Also list tasks that have no session yet, one row each, with the task's id as `sessionId`. */
   tasks: z.boolean().optional(),
   here: z.string().min(1).optional(),

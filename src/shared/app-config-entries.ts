@@ -47,6 +47,7 @@ import type { WorkflowPolicy } from "./workflow.ts";
 import type { SettingsBackupDomainId } from "./settings-backup-domains.ts";
 import { SetupBannerDismissalSchema } from "./setup-catalog.ts";
 import { RepoIndexConfigSchema, type RepoIndexConfig } from "./repo-index.ts";
+import { RepoCloneConfigSchema } from "./repo-clone.ts";
 import { TelemetryConfigSchema } from "./telemetry.ts";
 import { TelemetryOrganizationRecordSchema } from "./organizations.ts";
 import {
@@ -579,6 +580,15 @@ export const APP_CONFIG_ENTRIES = {
   repoIndex: fieldsEntry(
     "repoIndex", RepoIndexConfigSchema, "repo-index", repoIndexFields,
   ),
+  /**
+   * The folder GitHub clones land in (`repoClone.directory`): absolute, or empty until the
+   * operator confirms the suggestion. `operational` with no backup domain, as `keepAwake` is: it
+   * names a folder on THIS machine, so a snapshot restored from another installation must not
+   * point clones at it. A new domain was not the alternative: the snapshot envelope holds at most
+   * 32 domains and every one is taken (`SettingsBackupEnvelopeBodyV1Schema`). The daemon judges the
+   * stored folder again whenever it is used.
+   */
+  repoClone: wholeEntry("repoClone", RepoCloneConfigSchema, "operational", null),
   terminals: fieldsEntry("terminals", TerminalsConfigSchema, "terminals", terminalsFields),
   /**
    * Full-database backup counts and cadence. `openDb` reads this row straight through its own

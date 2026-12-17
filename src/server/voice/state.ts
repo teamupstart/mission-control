@@ -53,12 +53,13 @@ import {
   type VoiceInputDevice,
   type VoiceListenerHello,
   type VoiceModelState,
+  type VoiceShellHolders,
   type VoiceShellReport,
   type VoiceState,
   type VoiceFormActivity,
   type VoiceFormCoverage,
 } from "@shared/voice.ts";
-import type { SpokenName } from "@shared/voice-names.ts";
+import { namesSoundAlike, normalizeSpokenName, type SpokenName } from "@shared/voice-names.ts";
 import { VOICE_CUSTOM_WORDS_FLAG, type VoiceListenerVocabulary } from "@shared/voice-custom-words.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import { getVoiceConfig, onVoiceConfigChanged, setVoiceConfig } from "./config.ts";
@@ -146,6 +147,101 @@ function listenerVocabulary(hello: VoiceListenerHello | undefined, words: VoiceC
   if (!enabled || !hello?.boostsVocabulary || words.length === 0) return undefined;
   return words.map(({ word, heardAs, boost }) => ({ word, heardAs: [...heardAs], boost }));
 }
+
+/** What decides whether a call holds spoken lines. */
+interface HoldInputs { call: boolean; voice: boolean; preview: boolean; setting: boolean }
+const holdRuleMet = (inputs: HoldInputs) => inputs.voice && inputs.preview && inputs.setting && inputs.call;
+
+/**
+ * Who each spoken name reaches, by normalized name: the agent keys a message addressed to it can go to.
+ * A hold binds to this. `key` encodes it canonically, so two bindings compare by value.
+ */
+interface RosterBinding { readonly owners: ReadonlyMap<string, ReadonlySet<string>>; readonly key: string }
+
+function bindingOf(owners: ReadonlyMap<string, ReadonlySet<string>>): RosterBinding {
+  return { owners, key: JSON.stringify([...owners.keys()].sort().map(name => [name, [...owners.get(name)!].sort()])) };
+}
+
+function sameBinding(a: RosterBinding | undefined, b: RosterBinding | undefined): boolean {
+  return a?.key === b?.key;
+}
+
+/**
+ * Who each spoken name on `roster` reaches now: a name shared by several entries reaches its running
+ * ones, the ones the router uses, or every entry when none runs. A hold binds to this, so the running
+ * entry switching to another agent is a rebound.
+ */
+function rosterBinding(roster: readonly SpokenName[]): RosterBinding {
+  const byName = new Map<string, SpokenName[]>();
+  for (const entry of roster) {
+    const spoken = normalizeSpokenName(entry.name);
+    byName.set(spoken, [...(byName.get(spoken) ?? []), entry]);
+  }
+  const owners = new Map<string, Set<string>>();
+  for (const [spoken, entries] of byName) {
+    const running = entries.filter(entry => entry.state === "running");
+    owners.set(spoken, new Set((running.length ? running : entries).map(entry => entry.key)));
+  }
+  return bindingOf(owners);
+}
+
+/**
+ * `anchor` with every name it lacks that `after` has, under its owners there: a name that first
+ * appears during a hold is one the hold may address, so it is bound from then on. Names that left
+ * stay, so another agent taking one later is a rebound too.
+ */
+function rosterWithNewNames(anchor: RosterBinding, after: RosterBinding): RosterBinding {
+  const added = [...after.owners].filter(([name]) => !anchor.owners.has(name));
+  return added.length ? bindingOf(new Map([...anchor.owners, ...added])) : anchor;
+}
+
+/**
+ * Whether a spoken name bound in `before` now reaches an agent it did not reach there. A name that
+ * only appeared or left, or one that lost some of its owners, is not: every agent it can reach now
+ * was one it could reach before, and delivery routes against the roster it finds. A new name that
+ * sounds like a bound one is, when it reaches an agent that bound name did not: the router prefers
+ * an exact name to one that only sounds like it. So is a bound name leaving while a name that sounds
+ * like it stays and reaches another agent: an address to the one that left now reaches that agent.
+ */
+function rosterRebound(before: RosterBinding, after: RosterBinding): boolean {
+  const reachesNew = (now: ReadonlySet<string>, bound: ReadonlySet<string>) => [...now].some(key => !bound.has(key));
+  for (const [name, keys] of before.owners) {
+    const current = after.owners.get(name);
+    if (current && reachesNew(current, keys)) return true;
+  }
+  // A new exact "Steven" takes "Steven, ..." from the Steve it reached by sound when the words were
+  // spoken, unless Steven is that same agent, renamed.
+  for (const [name, keys] of after.owners) {
+    if (before.owners.has(name)) continue;
+    for (const [known, bound] of before.owners) if (namesSoundAlike(known, name) && reachesNew(keys, bound)) return true;
+  }
+  // An exact "Steve" that leaves while a Steven stays: "Steve, ..." now reaches Steven by sound.
+  for (const [known, bound] of before.owners) {
+    if (after.owners.has(known)) continue;
+    for (const [name, keys] of after.owners) if (namesSoundAlike(known, name) && reachesNew(keys, bound)) return true;
+  }
+  return false;
+}
+
+/**
+ * A served grant, or a held press's revision, the daemon withdrew or replaced, and why. `held` is the
+ * revision of the hold it took away, when one was down or still had to post.
+ */
+interface VoiceGrantChange {
+  from: string; held?: string; to?: string; changed: string; revision: string; press: number | null;
+  /** When the daemon withdrew `from` (host µs), and, for a direct grant, when it was first served. */
+  atUs?: number; servedUs?: number;
+  /** When this was recorded (`deps.now`): it counts for `holdPostWindowMs` from then. */
+  at: number;
+  /** Withdrawn after its key-up, while it was still decoding or posting, rather than while held. */
+  released?: true;
+  /**
+   * Its key-up (host ms), for a release, or for a daemon-directed revision replaced while held whose key
+   * came up later: the listener still ends that capture there, not at its next poll.
+   */
+  releaseAt?: number;
+}
+
 export class VoiceStateStore {
   private recorder?: string;
   private hotkeyTrial?: { id: string; chord: string; previous: string | null; requestedAtUs: number; expiresAt: number };
@@ -196,7 +292,7 @@ export class VoiceStateStore {
   private readonly listeners = new Set<(state: VoiceState) => void>();
   private lastDirective?: {
     pushToTalkSession?: string; issuedAt?: number; issuedHostUs?: number; holderRevision: string;
-    speechKey: string; directive: VoiceListenerDirective; recipients: string; mode: VoiceState["mode"]; granted: boolean; press: number | null;
+    speechKey: string; directive: VoiceListenerDirective; recipients: string; binding: RosterBinding; mode: VoiceState["mode"]; granted: boolean; press: number | null;
     leadIn?: { job: string; from: string; issuedUs: number; issuedAt: number };
   };
   private cancelWindowOpen = false;
@@ -222,6 +318,33 @@ export class VoiceStateStore {
    * where it means the listener cannot deliver this press however long the key stays down.
    */
   private captureBlock?: VoiceHoldBlock;
+  /**
+   * Every withdrawal of a served grant or a held revision, oldest first, for as long as a hold captured
+   * under it can still post (`holdPostWindowMs`). One record answers every question asked of it: the
+   * cause on a log line, the direct grant whose served interval (`servedUs` to `atUs`) covers a key-down
+   * reported late, whether a late post is a push-to-talk hold and why it was refused, and which
+   * released holds the listener keeps decoding. A later directive change must not make an earlier
+   * hold's words unrecognizable before they post.
+   */
+  private withdrawals: VoiceGrantChange[] = [];
+  /** Held revisions whose post waits for the shell's key state, with how many posts wait for each. */
+  private readonly pinnedWithdrawals = new Map<string, number>();
+  /**
+   * The latest moment (Unix ms, the clock of an utterance's `capturedAt`) the store found Voice muted or
+   * off. Speech that began by then was spoken before the operator asked to stop listening, so a post of
+   * it that arrives later, even after listening resumed, keeps no words.
+   */
+  private stoppedListeningAt?: number;
+  /**
+   * The binding a hold now down, or released and still deliverable, was spoken
+   * against. A spoken name rebound relative to it withdraws the hold, however many roster changes
+   * that took; undefined while no hold is outstanding.
+   */
+  private holdRoster?: RosterBinding;
+  /** The binding at the latest recompute, early returns included: a step to it can be a rebound too. */
+  private previousBinding?: RosterBinding;
+  /** When each name in `holdRoster` that is no longer on the roster left it (normalized name, `deps.now`). */
+  private readonly departedNames = new Map<string, number>();
   /** The dedicated hold the desktop reports down that the daemon authorizes no capture for, and why. */
   private holdBlock?: { press: number; reason: VoiceHoldBlock };
   /** Holds that ended without a capture the daemon could accept, awaiting the listener's own outcome. */
@@ -245,6 +368,26 @@ export class VoiceStateStore {
   private playbackOff = false;
   /** Whether the last publication was holding lines for a call, so each start and end is seen once. */
   private holdingCall = false;
+  /** When the hold in force began, for the line that says it ended. */
+  private holdSince = 0;
+  /**
+   * Every reading of who holds the microphone the daemon has, from a shell report or a holders message, in the
+   * order the shell sampled them (never the order they arrived), each marked when it came from a failing scan.
+   * A call reads the samples inside it: from the report that started it to its own end.
+   */
+  private holderSamples: { apps: string[]; sampledUs: number; unconfirmed: boolean }[] = [];
+  /**
+   * The newest identified reading pushed out of `holderSamples`, so a call that outlasts the 32 it keeps (a long
+   * run of unresolved readings after a named one) still has its last identified holder for its end lines. One
+   * entry, so it is bounded; a later call never reads it, because its start is after that sample.
+   */
+  private evictedHolder: { apps: string[]; sampledUs: number } | undefined;
+  /** Where the call in force began on the shell's clock: the sample time of the report that started it. */
+  private callFloorUs: number | undefined;
+  /** The sample time of the latest accepted report: its own, or the daemon's reading when it carried none. */
+  private reportSampleUs: number | undefined;
+  /** What decided the hold at the last publication, so the next change can say which condition moved. */
+  private holdConditions: HoldInputs | null = null;
   private held?: CallHoldQueue;
   /** The speech job playing a held line, so Stop can end it. */
   private heldJob?: string;
@@ -305,6 +448,7 @@ export class VoiceStateStore {
       conversation: () => this.conversation?.current?.generation,
       // Holding the talk key defers an announcement; release (the next publish) starts it.
       holdAnnouncements: () => this.state().mode === "push-to-talk" || !!this.automaticCall?.open,
+      callDetected: () => this.callActive(),
       // Any spoken line waits while the listener still holds dictation it has not posted, and in
       // Push-to-talk while a message counts down: playback would close the microphone and retire the
       // hold's grant, so a spoken Cancel could neither be heard nor proved absent.
@@ -407,8 +551,13 @@ export class VoiceStateStore {
    * every line a session or resident would speak goes to the held list instead.
    */
   holdingForCall(): boolean {
-    return this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
-      this.deps.config().spokenReplies.holdDuringCalls && this.callActive();
+    return holdRuleMet(this.holdInputs());
+  }
+
+  /** The rule's inputs, read once, so the decision and the log's reason for a change can never read different ones. */
+  private holdInputs(): HoldInputs {
+    return { voice: this.deps.enabled(VOICE_FLAG), preview: this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG),
+      setting: this.deps.config().spokenReplies.holdDuringCalls, call: this.callActive() };
   }
 
   /** The lines held during calls: the one queue, read on first use. */
@@ -490,6 +639,145 @@ export class VoiceStateStore {
       this.heldJob = undefined;
     },
   };
+
+  /** Whether the last publication saw a call, and since when, so each start and end is logged once. */
+  private callLogged: { since: number } | null = null;
+
+  /**
+   * One line when a call is first seen and one when it ends: whether lines are being held, whether the
+   * shell's detection was healthy (a failing query keeps its last reading), who held the microphone,
+   * and for how long. `unread` at the end is the list's real unread count then, whether or not lines
+   * were held when the call began. Never a word of any line.
+   */
+  private logCall(detected: boolean, holding: boolean): void {
+    const now = this.deps.now();
+    if (detected && !this.callLogged) {
+      this.callLogged = { since: now };
+      const detection = this.report?.report.capabilities["call-detection"];
+      console.warn(`[voice] call detected holding=${holding ? "yes" : "no"} autoMute=${this.deps.config().autoMuteDuringCalls ? "on" : "off"} ` +
+        `detection=${detection?.available === false ? "failing" : "ok"} ${this.holderFields(true)}`);
+    } else if (!detected && this.callLogged) {
+      // A report that still says a call but has lapsed ended it here, not at the shell.
+      this.logCallCleared(now, this.report?.report.callActive ? "shell-report-lapsed" : "shell-reported");
+    }
+  }
+
+  private logCallCleared(now: number, reason: "shell-report-lapsed" | "shell-reported", boundaryUs?: number): void {
+    if (!this.callLogged) return;
+    const { since } = this.callLogged;
+    this.callLogged = null;
+    console.warn(`[voice] call cleared durationMs=${Math.round(now - since)} unread=${this.callHolds.summary().unread} ` +
+      `reason=${reason} apps=${this.appsLast(boundaryUs)}`);
+  }
+
+  /**
+   * One line when lines start being held and one when that ends, whatever the call itself did: a
+   * hold can start after the call (the setting or the preview turns on mid-call) or end before it.
+   * `reason` names every condition that changed since the last publication (`call-ended`,
+   * `setting-off`, `preview-off`, `voice-off` and their opposites), `startup` when none did.
+   * `unread` is what the list holds at that moment. Never a word of any line.
+   */
+  private logHold(holding: boolean, now: HoldInputs): void {
+    const at = this.deps.now();
+    const before = this.holdConditions;
+    const labels = { call: ["call-started", "call-ended"], voice: ["voice-on", "voice-off"],
+      preview: ["preview-on", "preview-off"], setting: ["setting-on", "setting-off"] } as const;
+    const changed = before ? (Object.keys(labels) as (keyof typeof labels)[])
+      .filter(key => before[key] !== now[key]).map(key => labels[key][now[key] ? 0 : 1]) : [];
+    // `startup` is the first publication; `other` is a hold that changed while none of the rule's inputs did.
+    const reason = before ? changed.join("+") || "other" : "startup";
+    if (holding) {
+      this.holdSince = at;
+      console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} ${this.holderFields(now.call)}`);
+    } else {
+      // While the call goes on the current holder is the answer; once it has ended, the last one.
+      console.warn(`[voice] call hold ended reason=${reason} durationMs=${Math.round(at - this.holdSince)} ` +
+        `unread=${this.callHolds.summary().unread} ${this.holderFields(now.call)}`);
+    }
+  }
+
+  /**
+   * Who holds the microphone, from the shell's holders-only message. It is a reading like any other, kept
+   * with the rest in sample order, even when it arrives before the report that starts the call or after the
+   * report that ended one: which call it belongs to is decided by when the shell sampled it, never by when it
+   * arrived. One older than the report lapse is dropped. It touches no report and starts no call, so it cannot
+   * renew a call's freshness or lengthen a hold.
+   */
+  acceptShellHolders(update: VoiceShellHolders): void {
+    const ageMs = (this.hostNowUs() - update.reportedAtHostUs) / 1000;
+    if (ageMs < 0 || ageMs >= VOICE_SHELL_REPORT_LAPSE_MS) return;
+    this.addHolderSample(update.callApps, update.reportedAtHostUs, false);
+  }
+
+  private addHolderSample(apps: readonly string[], sampledUs: number, unconfirmed: boolean): void {
+    const samples = this.holderSamples;
+    if (samples.some(sample => sample.sampledUs === sampledUs)) return;
+    let at = samples.length;
+    while (at > 0 && samples[at - 1]!.sampledUs > sampledUs) at--;
+    samples.splice(at, 0, { apps: [...apps], sampledUs, unconfirmed });
+    if (samples.length > 32) {
+      const oldest = samples.shift()!;
+      if (oldest.apps.length && oldest.sampledUs > (this.evictedHolder?.sampledUs ?? -Infinity)) {
+        this.evictedHolder = { apps: oldest.apps, sampledUs: oldest.sampledUs };
+      }
+    }
+  }
+
+  /**
+   * Who the shell says holds the microphone now: the latest sample inside the current call, `unknown` when it
+   * names nobody, never an earlier call's. A sample from a failing scan is the shell's kept last reading, so
+   * its names are marked `last-known:`; a holders message always comes from a successful scan and never is.
+   */
+  private appsNow(): string {
+    if (!this.report?.report.callActive) return "unknown";
+    const floor = this.callFloorUs ?? -Infinity;
+    const latest = this.holderSamples.at(-1);
+    if (!latest || latest.sampledUs < floor || !latest.apps.length) return "unknown";
+    const names = latest.apps.join(",");
+    return latest.unconfirmed ? "last-known:" + names : names;
+  }
+
+  /**
+   * Who held it last during this call, for the lines that say it ended: the last identified sample from the
+   * call's start up to the boundary, which is the report that ends it (or, for a lapse, the last report it
+   * had). A holder the next call sent early, which reached the daemon first, is sampled after that boundary
+   * and so never names the call that ended before it.
+   */
+  private appsLast(boundaryUs: number = this.reportSampleUs ?? Infinity): string {
+    const floor = this.callFloorUs ?? -Infinity;
+    for (let at = this.holderSamples.length - 1; at >= 0; at--) {
+      const sample = this.holderSamples[at]!;
+      if (sample.sampledUs > boundaryUs) continue;
+      if (sample.sampledUs < floor) break;
+      if (sample.apps.length) return sample.apps.join(",");
+    }
+    const evicted = this.evictedHolder;
+    return evicted && evicted.sampledUs >= floor && evicted.sampledUs <= boundaryUs ? evicted.apps.join(",") : "unknown";
+  }
+
+  /**
+   * The holder fields of a call-start or hold line. A holders message sampled after the latest report cannot be
+   * told from one the next call sent while this call's report is still in flight (a delayed start or end), so
+   * the line writes it as `unattached:` and writes beside it, as `confirmed=`, what the latest report itself
+   * read: its names, `last-known:` followed by them when its microphone query was failing, `unknown` when it
+   * named nobody. The next report covers the message, and later lines name it plainly. Once a call has ended
+   * the line names the last identified holder inside it.
+   */
+  private holderFields(callOn: boolean): string {
+    const latest = this.holderSamples.at(-1);
+    const unattached = callOn && !!this.report?.report.callActive && !!latest &&
+      latest.sampledUs > (this.reportSampleUs ?? Infinity);
+    if (!unattached) return `apps=${callOn ? this.appsNow() : this.appsLast()}`;
+    const named = latest.sampledUs >= (this.callFloorUs ?? -Infinity) && latest.apps.length;
+    return `confirmed=${this.reportReading()} apps=${named ? "unattached:" + latest.apps.join(",") : "unknown"}`;
+  }
+
+  /** What the latest report itself read about the holder, never an earlier reading filling in for it. */
+  private reportReading(): string {
+    const reading = this.holderSamples.find(sample => sample.sampledUs === this.reportSampleUs);
+    if (!reading?.apps.length) return "unknown";
+    return (reading.unconfirmed ? "last-known:" : "") + reading.apps.join(",");
+  }
 
   private callActive(): boolean {
     return !!this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS;
@@ -740,9 +1028,13 @@ export class VoiceStateStore {
     const granted = hello?.microphone === "granted";
     const speechKey = this.manager?.directiveKey ?? "";
     const local = state.localHoldPolicy;
-    // Only names travel to the recognizer. Also bind the revision to the destinations
-    // those names address, including a new session or run for the same resident.
+    // Only names travel to the recognizer. Automatic capture also binds its revision to the
+    // destinations those names address, including a new session or run for the same resident. A hold
+    // binds only who each of its names belongs to (`rosterRebound`): tasks start and end elsewhere
+    // while the key is down, and the message is routed against the roster when it is delivered. A
+    // roster change during a hold reaches the listener at key-up.
     const recipients = JSON.stringify(state.roster.map(({ name, key, taskId, sessionId }) => [name, key, taskId, sessionId]));
+    const binding = rosterBinding(state.roster);
     const config = this.deps.config();
     const { inputDevice, endOfSpeechMs: configuredDelay, separatorWord } = config;
     const captureSeconds = supportsConfiguredCapture(hello) ? config.captureSeconds : undefined;
@@ -761,8 +1053,35 @@ export class VoiceStateStore {
     const last = this.lastDirective;
     const sameSession = last && last.pushToTalkSession === state.pushToTalkSession && last.directive.conversation?.generation === generation;
     const sameInput = last && last.directive.captureSeconds === captureSeconds && last.directive.inputDevice === inputDevice;
+    // A hold is outstanding from key-down until its release can no longer be delivered. A served
+    // direct grant can carry one the daemon has not heard of yet: the listener opens on the desktop's
+    // pipe edge, before the shell's key-down report arrives, so its names stay bound meanwhile too.
+    const holdLimitUs = this.holdLimitMs() * 1000;
+    const nowUs = this.hostNowUs();
+    const servedDirect = !!last?.directive.localHold && last.issuedAt !== undefined;
+    const outstanding = press !== null || last?.press != null || servedDirect ||
+      [...this.releases.values()].some(release => nowUs - release.releasedAtUs < holdLimitUs);
+    if (!outstanding) {
+      this.holdRoster = undefined;
+      this.departedNames.clear();
+    }
+    let anchor = this.holdRoster ?? last?.binding;
+    // A departure is settled even by a recompute that finds the binding unchanged: a name that came back
+    // under its own owner starts its next absence afresh.
+    if (anchor !== undefined && (!sameBinding(anchor, binding) || this.departedNames.size)) anchor = this.withoutLongDeparted(anchor, binding);
+    // Against the anchor, a name may only reach agents it reached before; against the step just before,
+    // likewise: a shared name narrowing to A and then switching to B reaches someone it did not a moment
+    // ago, though both were in the anchor.
+    // A connected Push-to-talk conversation is not routed by name: its hold goes to the conversation,
+    // which binds a spoken switch command at onset and says aloud when it cannot switch.
+    const conversing = target?.mode === "push-to-talk";
+    const previousBinding = this.previousBinding ?? last?.binding;
+    const rebound = !conversing && anchor !== undefined && ((!sameBinding(anchor, binding) && rosterRebound(anchor, binding)) ||
+      (previousBinding !== undefined && !sameBinding(previousBinding, binding) && rosterRebound(previousBinding, binding)));
+    this.previousBinding = binding;
+    if (outstanding) this.holdRoster = rebound || anchor === undefined ? binding : rosterWithNewNames(anchor, binding);
     const previousLocal = sameSession && last.granted === granted && last.speechKey === speechKey &&
-      sameInput && last.recipients === recipients ? last.directive.localHold : undefined;
+      sameInput && !rebound ? last.directive.localHold : undefined;
     const freshReadings = this.liveHello() && this.freshReport();
     const eligible = !!(freshReadings || previousLocal) && granted && !this.manager?.held && localHoldAllowed(state);
     const direct = this.directCapture;
@@ -776,8 +1095,9 @@ export class VoiceStateStore {
     const capture = (!directPress || armed) && (!local || eligible) && voiceCaptures(state.mode) && granted && !this.manager?.held;
     this.captureBlock = capture ? undefined : !granted ? "microphone" : this.manager?.held ? "speaker"
       : local && !eligible ? "listener" : "grant";
-    const sameCapture = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
-      !!last.directive.localHold === armed && last.directive.capture === capture && sameInput && last.recipients === recipients && last.press === press;
+    const sameCaptureForAnyRoster = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
+      !!last.directive.localHold === armed && last.directive.capture === capture && sameInput && last.press === press;
+    const sameCapture = sameCaptureForAnyRoster && !rebound && (last.recipients === recipients || press !== null);
     // Protocol 4.0 reopens its microphone on every revision, dropping the unfinished phrase.
     const canUpdateTiming = Number(hello?.version.split(".")[1] ?? 0) >= 1;
     // Only automatic capture ends at the separator. A hold ends on key release.
@@ -816,11 +1136,57 @@ export class VoiceStateStore {
       (state.mode === "push-to-talk" && (awaitingVoiceHold(last.mode) || last.mode === "push-to-talk")) ||
       (last.mode === "push-to-talk" && awaitingVoiceHold(state.mode))
     );
-    if (!sameInput || last?.directive.localHold?.grant !== localHold?.grant || !keyTransition || last?.speechKey !== speechKey || last?.granted !== granted ||
-        last.recipients !== recipients) this.releases.clear();
+    // What changed since the last directive, for the log: never a name. `directed` is a daemon-directed
+    // revision, whose mode change matters, rather than a direct grant, which only needs the policy.
+    const changeCauses = (directed: boolean) => [
+      last!.pushToTalkSession !== state.pushToTalkSession && "session",
+      last!.directive.conversation?.generation !== generation && "conversation",
+      last!.granted !== granted && "microphone",
+      (last!.speechKey !== speechKey || !!this.manager?.held) && "speaker",
+      last!.directive.inputDevice !== inputDevice && "input",
+      last!.directive.captureSeconds !== captureSeconds && "capture-length",
+      (directed ? last!.mode !== state.mode : !local) && "mode:" + state.mode,
+      rebound && "roster-rebound",
+      !directed && !freshReadings && !previousLocal && "listener",
+      directed && JSON.stringify(last!.directive.vocabulary) !== JSON.stringify(vocabulary) && "custom-words",
+    ];
+    // A roster change alone keeps them, so a released hold still decoding or posting is delivered,
+    // unless one of its names now belongs to another agent.
+    if (rebound || (!sameCaptureForAnyRoster && (!sameInput || last?.directive.localHold?.grant !== localHold?.grant || !keyTransition ||
+        last?.speechKey !== speechKey || last?.granted !== granted))) {
+      // A released hold still decoding keeps its words: its post is refused into Recently heard, in any
+      // mode. A mute or Voice turned off is the operator asking to stop listening: those still discard it
+      // (just below, with every release withdrawn earlier).
+      if (last && state.mode !== "muted" && state.mode !== "off") {
+        for (const [revision, release] of this.releases) {
+          if (nowUs - release.releasedAtUs < holdLimitUs) this.noteWithdrawnRelease(revision, release.at, directive, changeCauses(true));
+        }
+      }
+      this.releases.clear();
+    }
+    const servedGrant = last?.issuedAt !== undefined ? last.directive.localHold?.grant : undefined;
+    // The press the key is still down on: this directive's, or the last one's when only the mode moved
+    // off push-to-talk (to Always-on, say) while the shell still reports that same key down.
+    const heldPress = press ?? (last?.press != null && this.report?.report.pushToTalk === true &&
+      this.report.keyChangedHostUs === last.press ? last.press : null);
+    // A daemon-directed hold whose revision this directive replaces or withdraws while the same key is down.
+    const directedHeld = last?.issuedAt !== undefined && !last.directive.localHold && last.directive.capture &&
+      last.press !== null && last.press === heldPress && last.directive.revision !== directive.revision ? last.directive.revision : undefined;
+    if ((servedGrant && servedGrant !== localHold?.grant) || directedHeld) {
+      const causes = changeCauses(!!directedHeld);
+      if (directedHeld) this.noteGrantChange(directedHeld, directedHeld, undefined, directive, causes, heldPress);
+      else this.noteGrantChange(servedGrant!, heldPress === null ? undefined : `${servedGrant}:${heldPress}`, localHold?.grant, directive, causes, heldPress);
+    }
+    // Recorded after this directive's own withdrawals, so none of them outlives a stop.
+    if (this.listeningStopped()) this.noteListeningStopped();
+    // A new grant starts its own binding: what its holds may address is what the roster says now.
+    if (servedGrant && localHold && localHold.grant !== servedGrant && press === null) {
+      this.holdRoster = binding;
+      this.departedNames.clear();
+    }
     this.latestRelease = undefined;
     const retainIssue = automatic && sameCapture || localHold && previousLocal;
-    this.lastDirective = { pushToTalkSession: state.pushToTalkSession, holderRevision: randomUUID(), speechKey, directive, recipients, mode: state.mode, granted, press, leadIn,
+    this.lastDirective = { pushToTalkSession: state.pushToTalkSession, holderRevision: randomUUID(), speechKey, directive, recipients, binding, mode: state.mode, granted, press, leadIn,
       issuedAt: retainIssue ? last?.issuedAt : undefined, issuedHostUs: retainIssue ? last?.issuedHostUs : undefined };
     return directive;
   }
@@ -871,6 +1237,97 @@ export class VoiceStateStore {
   }
 
   drainingRevisions() { return [...this.releases.keys()]; }
+
+  /**
+   * What the listener keeps decoding and posting through a directive change: every release it may
+   * still deliver, and every withdrawn hold whose key-up is known and whose post the daemon will refuse
+   * into Recently heard with its words, for as long as that post could arrive: a withdrawn release, or
+   * a daemon-directed revision replaced while held whose key came up before the listener polled.
+   */
+  listenerDrainingRevisions() {
+    const withdrawn = [...this.withdrawnHolds()].filter(([revision, record]) =>
+      record.releaseAt !== undefined && !this.releases.has(revision));
+    return [...this.releases.keys(), ...withdrawn.map(([revision]) => revision)];
+  }
+
+  /** Whether the operator has asked to stop listening: Voice off, or Always-on muted. */
+  private listeningStopped(): boolean {
+    if (!this.deps.enabled(VOICE_FLAG)) return true;
+    const config = this.deps.config();
+    return config.listeningMode === "always-on" && config.muted;
+  }
+
+  /**
+   * Stop listening means stop: no withdrawn hold keeps its words, released or still held, and speech
+   * begun by now keeps none. One still decoding loses its place in the draining list, so the listener
+   * discards it, and a post that arrives anyway, even after listening resumed, is an ordinary refusal.
+   */
+  private noteListeningStopped() {
+    this.withdrawals = [];
+    this.stoppedListeningAt = Date.now();
+  }
+
+  /** Whether speech that began at `capturedAt` (Unix ms) began before the operator last asked to stop listening. */
+  spokenBeforeListeningStopped(capturedAt: number): boolean {
+    return this.stoppedListeningAt !== undefined && capturedAt <= this.stoppedListeningAt;
+  }
+
+  /** How long a hold can still post after it began: the rest of the hold, then the wait for its dictation. */
+  private holdPostWindowMs() { return this.holdLimitMs() + this.dictationWaitMs(); }
+
+  /** The withdrawals a hold could still post under; expired ones are dropped. */
+  private liveWithdrawals() {
+    const now = this.deps.now();
+    const window = this.holdPostWindowMs();
+    // A record a waiting post pinned outlives its window until that post is decided.
+    const live = (record: VoiceGrantChange) => now - record.at < window ||
+      (record.held !== undefined && this.pinnedWithdrawals.has(record.held));
+    // Only a runaway stream of directive changes could reach the cap, far past any listener's drain.
+    if (this.withdrawals.some(record => !live(record)) || this.withdrawals.length > 4096) {
+      this.withdrawals = this.withdrawals.filter(live).slice(-4096);
+    }
+    return this.withdrawals;
+  }
+
+  /**
+   * Restart the retention window of the hold `revision`'s withdrawal record: the daemon just sent its
+   * listener back to clip at the key-up, and the clipped retry must still find the record, with its
+   * cutoff and the proof that it was a push-to-talk hold, however late in the old window it was asked.
+   */
+  renewWithdrawal(revision: string | undefined) {
+    const now = this.deps.now();
+    for (const record of this.liveWithdrawals()) if (record.held === revision) record.at = now;
+  }
+
+  /**
+   * Keep the withdrawal record of the hold `revision` while a post of it waits for the shell to confirm
+   * its key state, however long past its window: an expired record would read as settled and let words
+   * that may follow key-up be kept. Returns the release; a mute or Voice off still clears the record.
+   */
+  pinWithdrawal(revision: string | undefined): () => void {
+    if (revision === undefined) return () => {};
+    this.pinnedWithdrawals.set(revision, (this.pinnedWithdrawals.get(revision) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const count = (this.pinnedWithdrawals.get(revision) ?? 1) - 1;
+      if (count > 0) this.pinnedWithdrawals.set(revision, count);
+      else this.pinnedWithdrawals.delete(revision);
+    };
+  }
+
+  /** Each withdrawn hold by the revision its press was captured under, with its latest record. */
+  private withdrawnHolds() {
+    const byRevision = new Map<string, VoiceGrantChange>();
+    for (const record of this.liveWithdrawals()) if (record.held) byRevision.set(record.held, record);
+    return byRevision;
+  }
+
+  /** The latest withdrawal record for the hold `revision` while it could still post. */
+  private withdrawnRecord(revision: string | undefined) {
+    return revision === undefined ? undefined : this.liveWithdrawals().findLast(record => record.held === revision);
+  }
 
   /**
    * The capture owner's report, on each directive poll, of how many captures still hold dictation
@@ -1233,6 +1690,47 @@ export class VoiceStateStore {
     return this.releases.get(revision)?.issuedAt;
   }
 
+  /**
+   * The key-up of a withdrawn release the listener still drains, for the directive's release headers:
+   * a release withdrawn before the listener's next poll must still end its capture at key-up, so no
+   * audio recorded after the key came up reaches its words.
+   */
+  withdrawnReleaseBoundary(revision: string | undefined) {
+    const record = this.withdrawnRecord(revision);
+    return record?.releaseAt !== undefined ? { revision: revision!, at: record.releaseAt } : undefined;
+  }
+
+  /**
+   * What the shell has confirmed about the key of a refused daemon-directed revision a directive
+   * replaced while that key was down, for a capture that ended at `endMs` (host ms):
+   * - `settled`: its key-up is known (the post is clipped at it), or a shell report dated at or after the
+   *   capture's end still says that press is down, so none of it can follow key-up. Any other post too.
+   * - `pending`: the latest report, which still says that press is down, is older than the capture's
+   *   end. The next report decides: a key-up, or the heartbeat saying the key is still down.
+   * - `unknown`: no fresh report covers it (the shell's lease lapsed, or the key moved without a key-up
+   *   for that press). Its words could include speech after key-up, so they must not be kept.
+   */
+  keyStateFor(revision: string | undefined, endMs: number): "settled" | "pending" | "unknown" {
+    const record = this.withdrawnRecord(revision);
+    if (!record || record.held !== record.from || record.released || record.releaseAt !== undefined || record.press === null) return "settled";
+    const report = this.report;
+    if (!report || !this.freshReport() || !report.report.pushToTalk || report.keyChangedHostUs !== record.press) return "unknown";
+    return Number.isSafeInteger(endMs) && this.lastReportHostUs >= endMs * 1000 ? "settled" : "pending";
+  }
+
+  /**
+   * The key-up of `press`, for each daemon-directed revision a directive replaced while that key was
+   * down: the listener may still have that revision's capture open when it next polls, and must end
+   * it at key-up, not at the poll, so no audio after the key came up reaches the words it keeps.
+   */
+  private noteKeyUpOfWithdrawnHolds(press: number, releasedAtUs: number) {
+    for (const record of this.liveWithdrawals()) {
+      if (record.held === record.from && record.press === press && record.releaseAt === undefined) {
+        record.releaseAt = Math.floor(releasedAtUs / 1000);
+      }
+    }
+  }
+
   releasedCapture(revision = this.latestRelease) {
     if (!revision) return undefined;
     const bounds = this.releases.get(revision);
@@ -1507,6 +2005,24 @@ export class VoiceStateStore {
     // This revokes its held and released revisions just as the timer would.
     const expired = this.report && at - this.report.at >= VOICE_SHELL_REPORT_LAPSE_MS;
     if (expired) this.directive();
+    // A call that lapsed with no report to say so ends here, logged with its own holder, before the
+    // new report can replace the holder or restore the call: its end lines must not name the next one.
+    // Only the call line moves: a hold line is written when the held list itself starts or ends, which a
+    // late report that keeps the call going does not do.
+    // A call that lapsed with no report to say so ends here, logged with its own holder, before the new report
+    // replaces anything. A report that ends it is the end, and holders sampled after it belong to a later call;
+    // otherwise the lapse is bounded by the last report it had.
+    if (expired && this.report?.report.callActive) {
+      this.logCallCleared(this.deps.now(), "shell-report-lapsed", !report.callActive ? report.reportedAtHostUs : undefined);
+    }
+    // This report is a reading of who holds the microphone, with a sample time of its own: the shell's, or
+    // the daemon's own reading when it carried none. A report that starts a call is where that call begins.
+    const sampleUs = report.reportedAtHostUs ?? this.hostNowUs();
+    if (report.callActive && !this.callActive()) this.callFloorUs = sampleUs;
+    // A report that omits the list (an older shell, or a field the schema discarded) read nobody: it is a reading
+    // like any other, so the current holder is `unknown` and the end lines still fall back to the last identified one.
+    this.addHolderSample(report.callApps ?? [], sampleUs, report.capabilities["call-detection"]?.available === false);
+    this.reportSampleUs = sampleUs;
     const pushToTalk = report.pushToTalk && order !== undefined;
     const lastChange = this.report?.keyChangedHostUs ?? null;
     const heldSince = this.report?.report.pushToTalk && !expired ? lastChange : null;
@@ -1545,6 +2061,7 @@ export class VoiceStateStore {
       if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt);
       this.latestRelease = held.revision;
     }
+    if (!down && !staleKey && heldSince !== null && eventAt !== undefined) this.noteKeyUpOfWithdrawnHolds(heldSince, eventAt);
     const trial = this.hotkeyTrial;
     if (trial && !this.recorder && order !== undefined && order > trial.requestedAtUs &&
         this.state().pendingHotkey === trial.chord && report.capabilities.hotkey?.available) {
@@ -1591,35 +2108,43 @@ export class VoiceStateStore {
     const config = enabled ? this.deps.config() : undefined;
     const automatic = config?.listeningMode === "always-on";
     const muted = automatic && config.muted;
+    // Whether or not a directive is computed meanwhile: Voice off computes none.
+    if (this.listeningStopped()) this.noteListeningStopped();
     const playbackOff = config?.speech.playback === false;
     const becomingOff = playbackOff && !this.playbackOff;
     this.playbackOff = playbackOff;
-    if (becomingOff) this.manager?.stopAll();
+    if (becomingOff) this.manager?.stopAll(undefined, "playback-off");
     else if (muted || config?.listeningMode === "push-to-talk" || (automatic && config.autoMuteDuringCalls &&
         this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
-      this.manager?.stopAll("ask");
+      // A routing question stops for three different reasons: say which one, since only the call is the detector's.
+      this.manager?.stopAll("ask", muted ? "muted" : config?.listeningMode === "push-to-talk" ? "push-to-talk" : "call-auto-mute");
     }
     // A call that holds lines (Hold spoken replies during calls) starts and ends once each. Its
     // start retires every line waiting or playing, keeping each announcement in the held list, and
     // stops Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
-    const holding = enabled && this.holdingForCall();
+    const conditions = this.holdInputs();
+    const holding = holdRuleMet(conditions);
+    // The call itself is logged whether or not Voice is on: only whether lines are held depends on the flags.
+    this.logCall(conditions.call, holding);
     if (holding !== this.holdingCall) {
       this.holdingCall = holding;
+      this.logHold(holding, conditions);
       if (holding) this.callHolds.callStarted();
       else this.callHolds.callEnded();
     }
+    this.holdConditions = conditions;
     if (holding) {
       this.manager?.holdAnnouncementsForCall((announcement, delivered) => { this.holdLine(announcement, delivered); });
-      this.manager?.stopAll();
+      this.manager?.stopAll(undefined, "call-hold");
     } else if (enabled && this.callActive()) {
       // Without the hold, a detected call still silences announcements even with call auto-mute
       // off, and a focus confirmation whatever its stage: one already handed to the listener stops
       // through the listener's stop handshake. Holding the talk key silences a confirmation too.
-      this.manager?.stopAll("announcement");
-      this.manager?.stopAll("reply");
-      this.manager?.stopAll("confirmation");
+      this.manager?.stopAll("announcement", "call");
+      this.manager?.stopAll("reply", "call");
+      this.manager?.stopAll("confirmation", "call");
     } else if (enabled && this.state().mode === "push-to-talk") {
-      this.manager?.stopAll("confirmation");
+      this.manager?.stopAll("confirmation", "push-to-talk");
       // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
       const press = this.report?.keyChangedHostUs;
       const job = this.manager?.live?.id;
@@ -1676,10 +2201,117 @@ export class VoiceStateStore {
       return;
     }
     if (this.holdBlock?.press !== press || this.holdBlock.reason !== reason) {
-      console.warn(`[voice] push-to-talk hold has no capture reason=${reason} pressUs=${press}`);
+      const live = this.liveWithdrawals();
+      // A press inside a direct grant's served interval, reported only after the daemon withdrew that
+      // grant, was captured under it: the listener opens on the pipe edge before the shell report arrives.
+      // It wins over the change this very report caused: that one withdrew a later grant the press predates.
+      const covering = live.find(withdrawal =>
+        withdrawal.servedUs !== undefined && withdrawal.atUs !== undefined && withdrawal.servedUs <= press && press < withdrawal.atUs);
+      if (covering) this.noteDelayedHold(covering, press);
+      const known = live.findLast(withdrawal => withdrawal.held !== undefined && withdrawal.press === press);
+      const detail = reason !== "grant" ? "" : covering ? this.grantChangeDetail(`${covering.from}:${press}`)
+        : known ? this.grantChangeDetail(known.held) : " changed=none";
+      console.warn(`[voice] push-to-talk hold has no capture reason=${reason} pressUs=${press}${detail}`);
     }
     this.holdBlock = { press, reason };
     return reason;
+  }
+
+  /**
+   * The shell's key-down for `press` arrived after the daemon withdrew the direct grant it was captured
+   * under: record that hold as withdrawn while held, as if the press had been known then.
+   */
+  private noteDelayedHold(change: VoiceGrantChange, press: number) {
+    const held = `${change.from}:${press}`;
+    if (this.withdrawnRecord(held)) return;
+    this.withdrawals.push({ ...change, held, press, at: this.deps.now() });
+  }
+
+  /**
+   * Record, and log without any name, why a served Direct push-to-talk grant, or the revision of a
+   * daemon-directed hold whose key is down, was withdrawn or replaced. `held` is the revision the
+   * held press was captured under, if a press was down.
+   */
+  private noteGrantChange(from: string, held: string | undefined, to: string | undefined, directive: VoiceListenerDirective,
+    causes: Array<string | false>, press: number | null) {
+    const changed = causes.filter((cause): cause is string => !!cause).join(",") || "other";
+    const atUs = this.hostNowUs();
+    const direct = held !== from;
+    const servedUs = direct ? this.directCapture?.grantFromUs : undefined;
+    // A record lasts as long as a hold under it can still post: the rest of the hold, then the bounded
+    // wait for a released hold's dictation. However many revisions follow, none evicts it sooner.
+    this.liveWithdrawals();
+    this.withdrawals.push({ from, held, to, changed, revision: directive.revision, press, atUs, at: this.deps.now(),
+      ...(servedUs !== undefined && { servedUs }) });
+    const subject = held === from ? `hold revision ${directive.capture ? "replaced" : "withdrawn"}` : `grant ${to ? "replaced" : "withdrawn"}`;
+    console.warn(`[voice] push-to-talk ${subject} changed=${changed} heldPressUs=${press ?? "none"} ` +
+      `grant=${from} next=${to ?? "none"} revision=${directive.revision}`);
+  }
+
+  /**
+   * Record a released hold whose delivery right this directive took away before it posted, so that its
+   * post is still recognized as a push-to-talk message and refused into Recently heard with its words.
+   */
+  private noteWithdrawnRelease(revision: string, releaseAt: number, directive: VoiceListenerDirective, causes: Array<string | false>) {
+    if (this.withdrawnRecord(revision)) return;
+    const changed = causes.filter((cause): cause is string => !!cause).join(",") || "other";
+    this.withdrawals.push({ from: revision, held: revision, changed, revision: directive.revision, press: null,
+      at: this.deps.now(), released: true, releaseAt });
+    console.warn(`[voice] push-to-talk released hold withdrawn changed=${changed} revision=${revision} next=${directive.revision}`);
+  }
+
+  /**
+   * For a log line about the capture `revision` (a direct hold's `<grant>:<pressUs>`, or a
+   * daemon-directed hold's revision): what withdrew the grant or revision it was captured under and
+   * the revision that followed, or ` changed=none` when the daemon withdrew neither, so the reader
+   * knows the cause lay elsewhere.
+   */
+  grantChangeDetail(revision: string | undefined): string {
+    // A direct hold's revision is `<grant>:<pressUs>`: the grant's own withdrawal explains it even when
+    // the daemon never heard of the press.
+    const change = this.withdrawnRecord(revision) ||
+      (revision === undefined ? undefined : this.liveWithdrawals().findLast(record => revision.startsWith(record.from + ":")));
+    if (!change) return " changed=none";
+    return ` changed=${change.changed} grant=${change.from} next=${change.to ?? "none"} nextRevision=${change.revision}`;
+  }
+
+  /**
+   * Whether `revision` names a hold, direct or daemon-directed, whose grant or revision the daemon
+   * withdrew while its key was down.
+   */
+  grantWithdrawnDuringHold(revision: string | undefined): boolean {
+    return !!this.withdrawnRecord(revision);
+  }
+
+  /**
+   * What withdrew the grant or revision of such a hold (`changed` of its log line), and whether the
+   * key was still down then (`whileHeld`) rather than after its release, if anything did.
+   */
+  withdrawnHoldCause(revision: string | undefined): { changed: string; whileHeld: boolean } | undefined {
+    const record = this.withdrawnRecord(revision);
+    return record && { changed: record.changed, whileHeld: !record.released };
+  }
+
+  /**
+   * `anchor` without the names that left the roster longer ago than any hold could still post: no
+   * hold still in flight can have been spoken to them. Records when each anchored name left.
+   */
+  private withoutLongDeparted(anchor: RosterBinding, binding: RosterBinding): RosterBinding {
+    const now = this.deps.now();
+    const lifetimeMs = this.holdPostWindowMs();
+    const present = binding.owners;
+    const anchored = [...anchor.owners.keys()];
+    // Expire first: a name gone past its window is unbound even if it returns now, under any owner.
+    const expired = new Set([...anchored].filter(spoken => {
+      const left = this.departedNames.get(spoken);
+      return left !== undefined && now - left >= lifetimeMs;
+    }));
+    for (const spoken of anchored) {
+      if (expired.has(spoken) || present.has(spoken)) this.departedNames.delete(spoken);
+      else if (!this.departedNames.has(spoken)) this.departedNames.set(spoken, now);
+    }
+    for (const spoken of this.departedNames.keys()) if (!anchor.owners.has(spoken)) this.departedNames.delete(spoken);
+    return expired.size ? bindingOf(new Map([...anchor.owners].filter(([spoken]) => !expired.has(spoken)))) : anchor;
   }
 
   /** Why the press now down captures nothing, if it does not. */
@@ -1786,6 +2418,10 @@ export class VoiceStateStore {
     this.held = undefined;
     this.heldJob = undefined;
     this.holdingCall = false;
+    this.holderSamples = [];
+    this.evictedHolder = undefined;
+    this.callFloorUs = undefined;
+    this.reportSampleUs = undefined;
     this.pushToTalkSession = undefined;
     this.directCapture = undefined;
     this.servedOnsetGrants = 0;
@@ -1799,6 +2435,11 @@ export class VoiceStateStore {
     this.lastPhysicalKeyHostUs = -1;
     this.releases.clear();
     this.latestRelease = undefined;
+    this.withdrawals = [];
+    this.stoppedListeningAt = undefined;
+    this.holdRoster = undefined;
+    this.previousBinding = undefined;
+    this.departedNames.clear();
     this.dictation = undefined;
     clearTimeout(this.dictationExpiry);
     for (const hold of this.unheardHolds) (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(hold.timer);

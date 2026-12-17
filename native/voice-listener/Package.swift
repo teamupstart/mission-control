@@ -11,7 +11,16 @@ let package = Package(
         .package(url: "https://github.com/MatsMoll/libfvad-swift.git", revision: "d2afc80a7dfc5a2ec42c16df9eb913ba9fe4fd2f")
     ],
     targets: [
+        .target(
+            name: "AVAudioTapSafe",
+            publicHeadersPath: "include",
+            linkerSettings: [
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("Foundation")
+            ]
+        ),
         .executableTarget(name: "VoiceListener", dependencies: [
+            "AVAudioTapSafe",
             .product(name: "FluidAudio", package: "FluidAudio"),
             .product(name: "libfvad", package: "libfvad-swift")
         ]),

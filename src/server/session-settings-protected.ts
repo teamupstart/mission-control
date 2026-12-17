@@ -46,6 +46,7 @@ export const protectedSettings = [
   operatorSetting("inspector.mode", "inspector-mode", "Live mode authorizes GitHub posting."),
   operatorSetting("shipping.autoMerge", "yolo", "Authorizes automatic GitHub merges."),
   operatorSetting("trust.grants", "trust-grants", "Repository grants and their staging are operator-controlled."),
+  operatorSetting("repoClone.directory", "repository-clone-folder", "Decides where operator clones land, which may be a trusted folder.", "Clone folder"),
   operatorSetting("trust.folders", "trusted-folders", "Folder grants cover every repository that lands in the folder, including ones an agent clones.", "Trusted folders"),
   ...(["foreman", "inspector", "shipping"] as const).map(owner =>
     operatorSetting(`${owner}.repoAllowlist`, "trust-grants", "Grants unattended repository actions.", `${owner} repository grants`)),

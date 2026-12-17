@@ -520,11 +520,14 @@ let checkpointer: WalCheckpointer | undefined;
 //      closures during backlog task deletion.
 // 157: preserve original open-ended request_input question (`reviews.question`) and mark
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
-// 158: Focused Inbox Phase 2 verified speech and held playback: nullable conversation identity,
+// 158: `gemini_recovery_note_evidence`, an additive table persisting Gemini workflow
+//      recovery-note transcript boundaries and native turn identities across daemon restarts.
+// 159: keep the exact system resident SDK shutdown target across task rebinds and daemon restarts.
+// 160: Focused Inbox Phase 2 verified speech and held playback: nullable conversation identity,
 //      original filing policy, coverage verdict, bounded delivery reason and held-line link on
 //      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
 //      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 158;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 160;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4691,7 +4694,7 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
     addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
-    // Schema 158: content-free reply delivery diagnostic outcome (e.g. playback-finished, filed,
+    // Schema 160: content-free reply delivery diagnostic outcome (e.g. playback-finished, filed,
     // storage-failed) and durable failure-notice author/dismissal metadata, recorded without
     // retaining discarded reply text.
     addColumn(d, "operator_request_deliveries", "reply_outcome", "TEXT");
@@ -4892,6 +4895,7 @@ function migrate(d: DatabaseSync): void {
   migrateHomeDispatch(d);
   migrateTaskWorkUnit(d);
   migrateLaunchWorkUnits(d);
+  migrateGeminiRecoveryNoteEvidence(d);
   // Added within version 41, before it shipped: a database this branch already opened lacks it.
   addColumn(d, "session_review_deliveries", "handed_at", "INTEGER");
   addColumn(d, "task_worktree_retention", "retention_ms", "INTEGER NOT NULL DEFAULT 2592000000");
@@ -7060,7 +7064,7 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "reply_request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
-    // Schema 158: Focused Inbox Phase 2 identity, coverage verdict, original policy, delivery reason
+    // Schema 160: Focused Inbox Phase 2 identity, coverage verdict, original policy, delivery reason
     // and held-line proof reference. All nullable with no retroactive backfill.
     addColumn(d, "voice_replies", "conversation_key", "TEXT");
     addColumn(d, "voice_replies", "filing_policy", "TEXT");
@@ -7302,12 +7306,13 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * - `system_resident_supervision`: the supervisor's durable state per system resident - the
  *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
  *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
- *   version and Persona guidance) the live run launched with.
+ *   version and Persona guidance) the live run launched with. Schema 159 adds the SDK session
+ *   whose departure the supervisor must confirm before it can launch a replacement.
  *
- * Additive: an upgraded database gains two empty tables and a NULL column, in one transaction.
+ * All additions are made in one transaction. Existing rows have no recorded shutdown target.
  */
 function migrateSystemResidents(d: DatabaseSync): void {
-  // One transaction, so a fresh database pays one commit for all four statements, not four.
+  // One transaction so a fresh database pays one commit for the whole migration.
   d.exec("BEGIN IMMEDIATE;");
   try {
     d.exec(`
@@ -7329,6 +7334,7 @@ function migrateSystemResidents(d: DatabaseSync): void {
         updated_at      INTEGER NOT NULL
       );
     `);
+    addColumn(d, "system_resident_supervision", "closing_session_id", "TEXT");
     addColumn(d, "resident_runs", "system_live_slot", "TEXT");
     d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
       ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
@@ -7768,6 +7774,30 @@ function migrateLaunchWorkUnits(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_session_launch_work_units_age
       ON session_launch_work_units(created_at);
+  `);
+}
+
+/**
+ * Durable turn-level attribution anchors for Gemini workflow recovery notes, surviving daemon
+ * restarts so later workflow captures still exclude daemon-authored recovery notes while
+ * preserving verbatim operator turns. Additive: an upgraded database gains an empty table.
+ */
+function migrateGeminiRecoveryNoteEvidence(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS gemini_recovery_note_evidence (
+      evidence_id     TEXT PRIMARY KEY,
+      note_key        TEXT NOT NULL,
+      fingerprint     TEXT NOT NULL,
+      transcript_path TEXT,
+      file_id         TEXT,
+      offset          INTEGER,
+      match_index     INTEGER,
+      min_ts          INTEGER,
+      turn_id         TEXT,
+      created_at      INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_gemini_recovery_note_evidence_key
+      ON gemini_recovery_note_evidence(note_key, created_at, evidence_id);
   `);
 }
 
@@ -8645,6 +8675,17 @@ export function workCycleFor(logicalKey: string): WorkCycleSummary | null {
 
 export function hasDeliveredSpokenHold(logicalKey: string): boolean {
   return !!openDb().prepare("SELECT 1 FROM session_work_cycles WHERE logical_key = ? AND spoken_hold = 1").get(logicalKey);
+}
+
+/** Read both keys without merging their histories during startup recovery. */
+export function workCyclesSettledBy(sessionId: string, nativeId: string, completedAt: number): boolean {
+  if (hasDeliveredSpokenHold(sessionId) || hasDeliveredSpokenHold(nativeId)) return false;
+  const sdk = workCycleFor(sessionId);
+  const native = workCycleFor(nativeId);
+  if (native?.active || (native?.completedAt ?? 0) > completedAt || (sdk?.completedAt ?? 0) > completedAt) return false;
+  // The first prompt can arm the SDK id before the native id binds. Only a
+  // later completion on that bound conversation can settle this launch marker.
+  return !sdk?.active || (sdk.generation === 0 && workStartPredatesCompletion(native, sdk.updatedAt));
 }
 
 /** A first native binding names the same receiving turn. A later /clear uses its own cycle. */
@@ -23490,4 +23531,97 @@ export function finishCodeRabbit(prKey: string, claimId: string, outcome: "deliv
   if (outcome === "refused") record.receipts = record.receipts.filter((r) => r.claimId !== claimId);
   else for (const receipt of record.receipts) if (receipt.claimId === claimId) receipt.outcome = "delivered";
   writeCodeRabbit(prKey, record);
+}
+
+export interface PersistedGeminiRecoveryEvidence {
+  fingerprint: string;
+  evidence: {
+    id: string;
+    transcriptPath?: string;
+    fileId?: string;
+    offset?: number;
+    matchIndex?: number;
+    minTs?: number;
+    turnId?: string;
+  };
+}
+
+export function recordPersistedGeminiRecoveryEvidence(
+  noteKey: string,
+  fingerprint: string,
+  evidence: {
+    id: string;
+    transcriptPath?: string;
+    fileId?: string;
+    offset?: number;
+    matchIndex?: number;
+    minTs?: number;
+    turnId?: string;
+  },
+  createdAt = Date.now(),
+): void {
+  openDb()
+    .prepare(
+      `INSERT OR REPLACE INTO gemini_recovery_note_evidence (
+         evidence_id, note_key, fingerprint, transcript_path, file_id, offset, match_index, min_ts, turn_id, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      evidence.id,
+      noteKey,
+      fingerprint,
+      evidence.transcriptPath ?? null,
+      evidence.fileId ?? null,
+      evidence.offset ?? null,
+      evidence.matchIndex ?? null,
+      evidence.minTs ?? null,
+      evidence.turnId ?? null,
+      createdAt,
+    );
+}
+
+export function deletePersistedGeminiRecoveryEvidence(evidenceId: string): void {
+  if (!evidenceId) return;
+  openDb()
+    .prepare("DELETE FROM gemini_recovery_note_evidence WHERE evidence_id = ?")
+    .run(evidenceId);
+}
+
+export function loadPersistedGeminiRecoveryEvidence(noteKey: string): PersistedGeminiRecoveryEvidence[] {
+  const rows = openDb()
+    .prepare(
+      `SELECT evidence_id, fingerprint, transcript_path, file_id, offset, match_index, min_ts, turn_id
+         FROM gemini_recovery_note_evidence
+        WHERE note_key = ?
+        ORDER BY created_at ASC, evidence_id ASC`,
+    )
+    .all(noteKey) as Array<{
+      evidence_id: string;
+      fingerprint: string;
+      transcript_path: string | null;
+      file_id: string | null;
+      offset: number | null;
+      match_index: number | null;
+      min_ts: number | null;
+      turn_id: string | null;
+    }>;
+  return rows.map((row) => ({
+    fingerprint: row.fingerprint,
+    evidence: {
+      id: row.evidence_id,
+      ...(row.transcript_path !== null ? { transcriptPath: row.transcript_path } : {}),
+      ...(row.file_id !== null ? { fileId: row.file_id } : {}),
+      ...(row.offset !== null ? { offset: row.offset } : {}),
+      ...(row.match_index !== null ? { matchIndex: row.match_index } : {}),
+      ...(row.min_ts !== null ? { minTs: row.min_ts } : {}),
+      ...(row.turn_id !== null ? { turnId: row.turn_id } : {}),
+    },
+  }));
+}
+
+export function rekeyGeminiRecoveryEvidence(fromKey: string, toKey: string): void {
+  if (!fromKey || !toKey || fromKey === toKey) return;
+  openDb()
+    .prepare("UPDATE gemini_recovery_note_evidence SET note_key = ? WHERE note_key = ?")
+    .run(toKey, fromKey);
 }

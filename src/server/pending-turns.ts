@@ -38,11 +38,14 @@ import {
   retireDeliveredPendingTurnKey,
   anchorOperatorRequest,
   AWAITING_INITIAL_SDK_IDENTITY,
+  deletePersistedGeminiRecoveryEvidence,
   dropQueuedAfterWorkTurn,
   dropQueuedPendingTurns,
   markPendingTurnUncertain,
   recallPendingTurn,
+  recordPersistedGeminiRecoveryEvidence,
   recoverSendingPendingTurns,
+  rekeyGeminiRecoveryEvidence,
   rekeyPendingTurns,
   releasePendingTurn,
   releaseUnreservedSpokenClaim,
@@ -66,25 +69,30 @@ import { featureEnabled } from "./feature-flags/index.ts";
 import { detachedResidentTurn, getResidentRun, recoverEndedResidentTurns, residentMove, residentTurnBinding, retainStaleResidentTurn, RESIDENT_OPENING_PREFIX, RESIDENT_REQUEST_PREFIX } from "./residents/store.ts";
 import { INBOX_MESSAGES, INBOX_MESSAGE_TURN_PREFIX, type InboxMessageKind } from "@shared/inbox.ts";
 import { INTENT_NOTICE_TURN_PREFIX } from "@shared/intent.ts";
-import { WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
+import { isRecoveryNoteText, WORKFLOW_RECOVERY_NOTE_TURN_PREFIX } from "@shared/workflow-recovery-moves.ts";
 import { isReviewMessageTurn } from "@shared/review-message-envelope.ts";
 import {
+  cancelDeferredRecoveryNoteEvidence,
   confirmHumanEcho,
   expectHumanEcho,
   markHumanEchoCaptured,
   notePersonDelivery,
   confirmReservedInjection,
+  recordRecoveryNoteEvidence,
   releaseHumanEcho,
   releaseInjection,
   reserveInjection,
+  revokeRecoveryNoteEvidence,
   AutomatedAttributionError,
   PersonAttributionError,
   withdrawPersonDelivery,
   type HumanEchoTicket,
+  type InjectionTurnEvidence,
   type PersonDelivery,
   injectionFingerprint,
 } from "./injections.ts";
 import { unref } from "./util/timers.ts";
+import { countMatchingUserTurnsBetween } from "./workflows/context.ts";
 
 const DEFAULT_IDLE_SETTLE_MS = 1_500;
 /** How long, and how many, recalled spoken rows can still be sent back as voice requests. */
@@ -1102,6 +1110,11 @@ export class PendingTurnManager {
       }
       return;
     }
+    try {
+      rekeyGeminiRecoveryEvidence(fromKey, toKey);
+    } catch (err) {
+      console.error(`[pending-turns] could not rekey Gemini recovery evidence from ${fromKey} to ${toKey}:`, errorMessage(err));
+    }
     if (candidate) {
       this.pickup.delete(fromKey);
       candidate.turn.noteKey = toKey;
@@ -1753,9 +1766,211 @@ export class PendingTurnManager {
       const send = steer ? this.sdk.send.bind(this.sdk) : this.sdk.sendWhenIdle.bind(this.sdk);
       let callerIdentity: string | null = null;
       const input: SdkTurn = { text: turn.text };
+      const sdkCaps = sdkFor(session.agent);
+      const trackGeminiRecoveryProvenance = author === "workflow"
+        && isRecoveryNoteText(turn.text)
+        && sdkCaps?.confirmStartedTranscriptTurn === true;
+      let recoveryDispatchEvidence: InjectionTurnEvidence | undefined;
+      let recoveryAcceptanceEvidence: InjectionTurnEvidence | undefined;
+      let recoveryMissingFileStart: { at: number; priorSameFingerprint: number } | undefined;
+      let recoveryDelivered = false;
+      let recoveryEvidenceRecorded = false;
+      let recoveryDeferredAttached = false;
+      let recoveryRejected = false;
+      let recoveryLifecycleArmed = false;
+      const snapshotRecoveryBoundary = (target: Session): InjectionTurnEvidence | undefined => {
+        try {
+          const located = this.deps.messagesFor(target);
+          const snap = located?.read.snapshot?.(located.path);
+          if (!located || !snap?.fileId) return undefined;
+          return {
+            id: turn.id,
+            transcriptPath: located.path,
+            fileId: snap.fileId,
+            offset: snap.size,
+            minTs: Math.floor(this.deps.now() / 1000) * 1000,
+          };
+        } catch {
+          return undefined;
+        }
+      };
+      const materializeRecoveryMissingFileBoundary = (): InjectionTurnEvidence | undefined => {
+        if (recoveryDispatchEvidence?.fileId) return recoveryDispatchEvidence;
+        if (!recoveryMissingFileStart) return recoveryDispatchEvidence;
+        const live = this.registry.getSession(session.id);
+        if (!live || noteKeyFor(live) !== turn.noteKey) return recoveryDispatchEvidence;
+        try {
+          const located = this.deps.messagesFor(live);
+          const snap = located?.read.snapshot?.(located.path);
+          if (!located || !snap?.fileId) return recoveryDispatchEvidence;
+          recoveryDispatchEvidence = {
+            id: turn.id,
+            transcriptPath: located.path,
+            fileId: snap.fileId,
+            offset: 0,
+            matchIndex: recoveryMissingFileStart.priorSameFingerprint,
+            minTs: Math.floor(recoveryMissingFileStart.at / 1000) * 1000,
+          };
+          recoveryMissingFileStart = undefined;
+          return recoveryDispatchEvidence;
+        } catch {
+          return recoveryDispatchEvidence;
+        }
+      };
+      const persistRecoveryEvidence = (evidence: InjectionTurnEvidence | undefined): void => {
+        if (!evidence || evidence.deferred || !evidence.id) return;
+        const live = this.registry.getSession(session.id);
+        const persistKey = live ? noteKeyFor(live) : turn.noteKey;
+        try {
+          recordPersistedGeminiRecoveryEvidence(
+            persistKey,
+            injectionFingerprint(turn.text),
+            {
+              id: evidence.id,
+              transcriptPath: evidence.transcriptPath,
+              fileId: evidence.fileId,
+              offset: evidence.offset,
+              matchIndex: evidence.matchIndex,
+              minTs: evidence.minTs,
+              turnId: evidence.turnId,
+            },
+            this.deps.now(),
+          );
+        } catch (err) {
+          console.error(`[pending-turns] could not persist Gemini recovery evidence for ${session.id}:`, errorMessage(err));
+        }
+      };
+      const deleteRecoveryEvidence = (): void => {
+        try {
+          deletePersistedGeminiRecoveryEvidence(turn.id);
+        } catch (err) {
+          console.error(`[pending-turns] could not delete Gemini recovery evidence for ${session.id}:`, errorMessage(err));
+        }
+      };
+      const publishRecoveryEvidence = (evidence: InjectionTurnEvidence | undefined): void => {
+        if (!evidence || evidence.deferred || recoveryRejected) return;
+        const consumeDeferred = recoveryDeferredAttached;
+        recordRecoveryNoteEvidence(session.id, turn.text, evidence, consumeDeferred);
+        if (consumeDeferred) recoveryDeferredAttached = false;
+        persistRecoveryEvidence(evidence);
+        recoveryEvidenceRecorded = true;
+      };
       // Spoken handoffs reserve their own native message identity at the guarded write.
-      if (turn.operatorSessionId === session.id && turn.spokenWords === undefined && sdkFor(session.agent)?.clientMessageIds) {
+      if (turn.operatorSessionId === session.id && turn.spokenWords === undefined && sdkCaps?.clientMessageIds) {
         input.clientMessageId = turn.id;
+      } else if (trackGeminiRecoveryProvenance) {
+        recoveryLifecycleArmed = true;
+        input.turnLifecycle = {
+          beforeStart: (meta) => {
+            if (recoveryRejected) return;
+            const live = this.registry.getSession(session.id);
+            if (!live) return;
+            const priorSameFingerprint = typeof meta?.priorSameFingerprint === "number" && meta.priorSameFingerprint > 0
+              ? meta.priorSameFingerprint
+              : 0;
+            const boundary = snapshotRecoveryBoundary(live);
+            if (!boundary || !boundary.fileId || boundary.offset === undefined) {
+              if (meta?.priorStartOffset === 0 && (meta.priorStartFileId ?? null) === null) {
+                const at = this.deps.now();
+                recoveryMissingFileStart = { at, priorSameFingerprint };
+                recoveryDispatchEvidence = {
+                  id: turn.id,
+                  offset: 0,
+                  matchIndex: priorSameFingerprint,
+                  minTs: Math.floor(at / 1000) * 1000,
+                };
+                publishRecoveryEvidence(recoveryDispatchEvidence);
+              } else {
+                recoveryDispatchEvidence = undefined;
+                recoveryMissingFileStart = undefined;
+              }
+              return;
+            }
+            recoveryMissingFileStart = undefined;
+            if (priorSameFingerprint === 0) {
+              recoveryDispatchEvidence = { ...boundary, matchIndex: 0 };
+              publishRecoveryEvidence(recoveryDispatchEvidence);
+              return;
+            }
+            const located = this.deps.messagesFor(live);
+            const fp = injectionFingerprint(turn.text);
+            const priorBaselineMatches = meta?.priorStartFileId === boundary.fileId
+              || (meta?.priorStartOffset === 0 && (meta.priorStartFileId ?? null) === null);
+            if (
+              located
+              && priorBaselineMatches
+              && typeof meta?.priorStartOffset === "number"
+              && meta.priorStartOffset >= 0
+              && meta.priorStartOffset <= boundary.offset
+            ) {
+              const counted = countMatchingUserTurnsBetween(
+                located,
+                meta.priorStartOffset,
+                boundary.offset,
+                fp,
+                boundary.fileId,
+                { targetCount: priorSameFingerprint, maxPages: 2, maxBytes: 1024 * 1024 },
+              );
+              if (counted?.status === "complete") {
+                recoveryDispatchEvidence = {
+                  ...boundary,
+                  matchIndex: Math.max(0, priorSameFingerprint - counted.count),
+                };
+                publishRecoveryEvidence(recoveryDispatchEvidence);
+                return;
+              }
+              if (counted?.status === "budget_exceeded") {
+                recoveryDispatchEvidence = {
+                  ...boundary,
+                  offset: counted.endOffset,
+                  matchIndex: Math.max(0, priorSameFingerprint - counted.count),
+                };
+                publishRecoveryEvidence(recoveryDispatchEvidence);
+                return;
+              }
+              recoveryDispatchEvidence = {
+                ...boundary,
+                offset: meta.priorStartOffset,
+                matchIndex: priorSameFingerprint,
+              };
+              publishRecoveryEvidence(recoveryDispatchEvidence);
+              return;
+            }
+            recoveryDispatchEvidence = { ...boundary, matchIndex: priorSameFingerprint };
+            publishRecoveryEvidence(recoveryDispatchEvidence);
+          },
+          onSettled: (phase, delivered) => {
+            if (phase === "finished" && delivered === false) {
+              recoveryRejected = true;
+              recoveryDispatchEvidence = undefined;
+              recoveryMissingFileStart = undefined;
+              if (recoveryEvidenceRecorded) {
+                revokeRecoveryNoteEvidence(session.id, turn.text, turn.id, recoveryDelivered);
+                deleteRecoveryEvidence();
+              } else if (recoveryDeferredAttached) {
+                cancelDeferredRecoveryNoteEvidence(session.id, turn.text, recoveryDelivered);
+                recoveryDeferredAttached = false;
+                recoveryEvidenceRecorded = true;
+              }
+              return;
+            }
+            if (recoveryRejected) return;
+            const hadFileId = Boolean(recoveryDispatchEvidence?.fileId);
+            const evidence = materializeRecoveryMissingFileBoundary();
+            if (!evidence) {
+              if (phase === "finished" && recoveryDeferredAttached) {
+                recoveryMissingFileStart = undefined;
+                cancelDeferredRecoveryNoteEvidence(session.id, turn.text, false);
+                recoveryDeferredAttached = false;
+                recoveryEvidenceRecorded = true;
+              }
+              return;
+            }
+            if (!recoveryEvidenceRecorded || (!hadFileId && Boolean(evidence.fileId))) {
+              publishRecoveryEvidence(evidence);
+            }
+          },
+        };
       }
       const accepted = await send(session.id, input, () => {
         if (this.staleConversation(session.id, turn)) return spokenRefusal = CONVERSATION_ENDED;
@@ -1769,6 +1984,9 @@ export class PendingTurnManager {
           if (spokenRefusal) return spokenRefusal;
           callerIdentity = this.operatorCallerIdentity(current, turn);
           handoff.acceptanceBoundaryCrossed = true;
+          if (trackGeminiRecoveryProvenance) {
+            recoveryAcceptanceEvidence = snapshotRecoveryBoundary(current);
+          }
           // Registered at the acceptance guard, which runs inside the supervisor's serialized
           // boundary immediately before the driver is handed the turn. Earlier, the row could
           // wait behind another operation long enough for its turn stamp to be stale, and a
@@ -1848,9 +2066,39 @@ export class PendingTurnManager {
           });
         }
         const reservationId = outboxSend.kind === "spoken" ? outboxSend.reservationId : null;
+        let resolvedRecoveryEvidence: InjectionTurnEvidence | undefined;
+        let suppressRecoveryInjectionConfirm = false;
+        if (trackGeminiRecoveryProvenance) {
+          if (recoveryRejected) {
+            releaseInjection(session.id, turn.text);
+            suppressRecoveryInjectionConfirm = true;
+          } else {
+            const materialized = materializeRecoveryMissingFileBoundary();
+            if (materialized) {
+              resolvedRecoveryEvidence = materialized;
+              persistRecoveryEvidence(materialized);
+              recoveryEvidenceRecorded = true;
+            } else if (recoveryLifecycleArmed && (accepted === "steered" || accepted === "queued" || recoveryMissingFileStart)) {
+              resolvedRecoveryEvidence = { deferred: true };
+              recoveryDeferredAttached = true;
+            } else if (recoveryAcceptanceEvidence) {
+              resolvedRecoveryEvidence = recoveryAcceptanceEvidence;
+              persistRecoveryEvidence(recoveryAcceptanceEvidence);
+              recoveryEvidenceRecorded = true;
+            }
+          }
+        }
+        recoveryDelivered = !suppressRecoveryInjectionConfirm;
         const queuedSpeech = accepted === "queued" && turn.spokenWords !== undefined;
-        const publish = this.deliveryConfirmation(session.id, turn, generation, transition,
-          queuedSpeech ? "queued" : accepted === "steered" ? "steered" : undefined);
+        const publish = this.deliveryConfirmation(
+          session.id,
+          turn,
+          generation,
+          transition,
+          queuedSpeech ? "queued" : accepted === "steered" ? "steered" : undefined,
+          resolvedRecoveryEvidence,
+          suppressRecoveryInjectionConfirm,
+        );
         const retirement = this.retireDelivered(session.id, turn, reservationId, callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
         if (retirement === "stale" && reservationId !== null) return;
         if (retirement === "retrying" && turn.spokenWords !== undefined && (queuedSpeech || accepted === "steered")) {
@@ -2312,7 +2560,12 @@ export class PendingTurnManager {
       activityObservedAt: candidate.pickupObservedAt,
     });
     this.pickup.delete(turn.noteKey);
-    const publish = this.deliveryConfirmation(sessionId, turn, candidate.generation, candidate.transition);
+    const publish = this.deliveryConfirmation(
+      sessionId,
+      turn,
+      candidate.generation,
+      candidate.transition,
+    );
     this.retireDelivered(sessionId, turn, candidate.spokenReservationId, candidate.callerIdentity, turn.spokenWords !== undefined ? publish : undefined);
     if (turn.spokenWords === undefined) publish();
     this.registry.refreshPendingTurns(turn.noteKey);
@@ -2387,12 +2640,19 @@ export class PendingTurnManager {
     return "committed";
   }
 
-  private deliveryConfirmation(sessionId: string, turn: PendingTurn & { operatorWords?: string }, generation: number,
-    transition: ConversationTransition | undefined, awaitingRead?: "steered" | "queued"): () => void {
+  private deliveryConfirmation(
+    sessionId: string,
+    turn: PendingTurn & { operatorWords?: string },
+    generation: number,
+    transition: ConversationTransition | undefined,
+    awaitingRead?: "steered" | "queued",
+    recoveryEvidence?: InjectionTurnEvidence,
+    suppressInjectionConfirm = false,
+  ): () => void {
     return () => {
       if (transition && this.registry.getSession(sessionId)) this.conversation.delivered(transition);
       if (turn.spokenWords !== undefined && awaitingRead !== "queued") this.deps.conversationDelivery()?.delivered(sessionId, turn.id, generation);
-      this.journalDelivered(sessionId, turn, generation, !!awaitingRead);
+      this.journalDelivered(sessionId, turn, generation, !!awaitingRead, recoveryEvidence, suppressInjectionConfirm);
     };
   }
 
@@ -2419,7 +2679,14 @@ export class PendingTurnManager {
    * reason stated once on `prompt-journal.ts`, and the emit runs listeners that the
    * Registry's own contract already forbids from throwing.
    */
-  private journalDelivered(sessionId: string, turn: PendingTurn & { operatorWords?: string }, generation: number, awaitingRead: boolean): void {
+  private journalDelivered(
+    sessionId: string,
+    turn: PendingTurn & { operatorWords?: string },
+    generation: number,
+    awaitingRead: boolean,
+    recoveryEvidence?: InjectionTurnEvidence,
+    suppressInjectionConfirm = false,
+  ): void {
     const now = this.deps.now();
     // No try/catch: `journalScoutPrompt` cannot throw, and the reason is stated once on
     // `prompt-journal.ts` rather than re-argued at each of its callers. A local guard here
@@ -2430,7 +2697,9 @@ export class PendingTurnManager {
     // `announceTurn` reserved it before the send, so this confirms that one entry: recording it
     // again would owe a second echo for one delivery and swallow the operator's next identical turn.
     const author = daemonAuthorOf(turn);
-    if (author) confirmReservedInjection(sessionId, turn.text, author);
+    if (author) {
+      if (!suppressInjectionConfirm) confirmReservedInjection(sessionId, turn.text, author, recoveryEvidence);
+    }
     else journalScoutPrompt(this.registry, sessionId, turn.operatorWords ?? turn.spokenWords ?? turn.text, "human", turn.id, now);
     this.registry.turnDelivered({
       sessionId, turnId: turn.id, deliveredAt: now,

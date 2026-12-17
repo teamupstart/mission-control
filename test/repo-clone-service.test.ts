@@ -547,9 +547,13 @@ test("a settings file cut at the read limit is reported as holding hooks, one fu
 });
 
 test("forgetting the account while it is being read keeps the old answer out of the cache", async () => {
-  installFakeGh({ FAKE_GH_API_DELAY: "1", FAKE_GH_LOGIN: "ada" });
+  const started = join(root, "api-user.started");
+  rmSync2(started);
+  installFakeGh({ FAKE_GH_API_DELAY: "1", FAKE_GH_LOGIN: "ada", FAKE_GH_API_MARK: started });
   const pending = getRepoCloneViewer();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  // Until the fake's `api user` has started it has read "ada" from its environment: wait for that, not a guess.
+  for (const deadline = Date.now() + 10_000; !existsSync(started) && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(existsSync(started), "the account lookup started");
   // The operator switches account while the read for the old one is still running.
   process.env.FAKE_GH_LOGIN = "grace";
   delete process.env.FAKE_GH_API_DELAY;

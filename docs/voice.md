@@ -513,7 +513,12 @@ plus the dictation wait), then refuses the post into a **Not sent** row: “Not 
 voice capture changed before this message could be delivered. Say “send that to” and a name to
 resend it.” The same key-up reaches the
 listener for a daemon-directed revision an input change replaced while the key was down, when the key
-comes up before the listener polls again: that poll carries the key-up for the replaced revision too. A mute or turning Voice
+comes up before the listener polls again: that poll carries the key-up for the replaced revision too.
+When the shell's key-up report reaches the daemon only after the listener ended that capture, its post
+gets the same release headers and is clipped and retried before any words are kept. A post that
+ended after the latest shell report, while the key still reads down, first waits up to 1 second
+(`KEY_UP_REPORT_WAIT_MS` in `src/server/voice/routes.ts`) for a key-up still on its way. The shell
+sends each key edge as it happens, so after that wait the key is taken to be still down. A mute or turning Voice
 off is a request to stop listening: those still discard a released hold that has not posted, including
 one already withdrawn and still decoding, which leaves the draining list at once. Every withdrawal the
 daemon recorded goes with them, for holds still held as well as released ones, so a post that arrives
@@ -4767,7 +4772,8 @@ Every hold that ends without a message now says so in Recently heard, with the r
 - **No dictation field could be confirmed.** A direct hold the daemon refuses because the dashboard
   could not confirm where to type it (two windows each report a focused field, or a window does not
   answer the focus probe within 3 seconds) keeps its words in a row that reads “Not sent: Mission
-  Control could not confirm which field to type this into. Say it again.” A poster other than the
+  Control could not confirm which field to type this into. Say “send that to” and a name to
+  resend it.” A poster other than the
   native listener may retry the same utterance and gets the `x-voice-focus-unconfirmed` header alone.
 
 Dictation into a focused dashboard field is typed into that field and is not a Recently heard row.

@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import type { HeardEntry } from "../../src/shared/voice-routing.ts";
@@ -183,6 +183,10 @@ test("words said before an input change ends a hold are kept in Recently heard a
     expect(text!.x + text!.width).toBeLessThanOrEqual(line!.x + line!.width - 12);
     expect(text!.height).toBeLessThanOrEqual(line!.height);
     await capture(status, "input-change-not-listening-640");
+    if (process.env.MC_E2E_EVIDENCE) {
+      writeFileSync(join(artifactsDir("voice-hold-without-capture"), "live-instruction-layout.json"),
+        JSON.stringify({ viewport: [640, 720], statusLine: line, instruction: text }, null, 2) + "\n");
+    }
     await page.setViewportSize({ width: 1280, height: 720 });
     const words = "Luna, check the build.";
     // It ends the capture at the change, while the key is still down.
@@ -190,6 +194,27 @@ test("words said before an input change ends a hold are kept in Recently heard a
     const notice = page.getByRole("status").filter({ hasText: VOICE_HOLD_KEPT_TEXT.grant });
     await expect(notice).toContainText(words);
     await capture(notice, "input-change-words-kept");
+    // The longer kept-words sentence wraps inside the notice at either width, and the Recently heard
+    // link stays visible inside it. The measurements are kept with the screenshots.
+    const layout: object[] = [];
+    for (const width of [1280, 640]) {
+      await page.setViewportSize({ width, height: 720 });
+      const link = notice.getByRole("button", { name: "Recently heard" });
+      await expect(link).toBeVisible();
+      const detail = notice.getByText(VOICE_HOLD_KEPT_TEXT.grant, { exact: true });
+      const [card, button, sentence, lineHeight] = await Promise.all([notice.boundingBox(), link.boundingBox(), detail.boundingBox(),
+        detail.evaluate(element => parseFloat(getComputedStyle(element).lineHeight))]);
+      expect(button!.x).toBeGreaterThanOrEqual(card!.x);
+      expect(button!.x + button!.width).toBeLessThanOrEqual(card!.x + card!.width);
+      expect(button!.y + button!.height).toBeLessThanOrEqual(card!.y + card!.height);
+      expect(sentence!.x + sentence!.width).toBeLessThanOrEqual(card!.x + card!.width);
+      layout.push({ viewport: [width, 720], notice: card, sentence, sentenceLines: Math.round(sentence!.height / lineHeight), recentlyHeardLink: button });
+      if (width === 640) await capture(notice, "input-change-words-kept-640");
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
+    if (process.env.MC_E2E_EVIDENCE) {
+      writeFileSync(join(artifactsDir("voice-hold-without-capture"), "kept-notice-layout.json"), JSON.stringify(layout, null, 2) + "\n");
+    }
     // The log names what changed and both revisions, never the words.
     const log = daemon.readLog();
     expect(log).toContain(`[voice] push-to-talk grant withdrawn changed=input heldPressUs=${press} grant=${grant} next=none revision=`);

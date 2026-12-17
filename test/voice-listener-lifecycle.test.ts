@@ -1293,6 +1293,39 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     await until(() => diagnostics.some(line => line.includes("event=hold-ended reason=directive-change revision=first")), "hold-ended line");
   });
 
+  // A daemon-directed revision an input change replaced while held, whose key-up reaches the listener
+  // with that poll: the capture ends at key-up and decodes. The daemon keeps listing it on the next poll
+  // (since this fix), so it survives that poll and posts its words once. A daemon that did not list it,
+  // as before, made the listener discard it there.
+  for (const listed of [true, false]) {
+    it(listed ? "a replaced held revision still decoding survives the next poll that lists it and posts once"
+      : "a replaced held revision still decoding is discarded by a next poll that does not list it", async t => {
+      const { events, nextPoll, posted, drops, diagnostics, child } = await launch(t, { held: true, inputDevice: "blocked-decoder" });
+      await until(() => events.includes("holding audio"), "the hold to buffer speech");
+      const keyUp = await nextPoll("first");
+      keyUp.setHeader("x-voice-release-revision", "first");
+      keyUp.setHeader("x-voice-release-host-ms", "1000");
+      keyUp.end(JSON.stringify({ revision: "replaced", capture: false, inputDevice: "blocked-decoder", roster: [] }));
+      await until(() => events.includes("decode queued hold"), "the hold to enter the blocked decoder");
+      const followUp = await nextPoll("replaced");
+      if (listed) followUp.setHeader("x-voice-draining-revisions", "first");
+      followUp.end(JSON.stringify({ revision: "next", capture: false, inputDevice: "blocked-decoder", roster: [] }));
+      await nextPoll("next");
+      if (listed) {
+        assert.deepEqual(drops, [], "it survives the poll while decoding");
+        writeFileSync(join(dir, "decode-" + child.pid), "");
+        await until(() => posted.length === 1, "its words to post");
+        await delay(300);
+        assert.deepEqual(posted, [{ text: "queued hold final phrase", revision: "first" }], "once, under its own revision");
+      } else {
+        await until(() => diagnostics.some(line => line.includes("event=decode-cancelled")), "the capture to be discarded");
+        writeFileSync(join(dir, "decode-" + child.pid), "");
+        await delay(300);
+        assert.deepEqual(posted, [], "its words never post");
+      }
+    });
+  }
+
   for (const ending of ["directive changes end", "key-up releases"]) {
     it(`daemon-directed holds that ${ending} share the eight-capture drain cap`, async t => {
       const { events, nextPoll, drops, uploads, stallNextUpload } = await launch(t, { held: true, inputDevice: "partial-hold" });

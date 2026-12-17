@@ -2209,7 +2209,7 @@ for (const mode of ["push-to-talk", "always-on"] as const) {
     const heard = (await readHeard()).find(entry => entry.id === utterance.id);
     if (mode === "push-to-talk") {
       const notice = cards.find(card => card.reason === "not-sent");
-      assert.equal(notice?.detail, "Not sent: this was heard while a spoken reply played. Say it again.");
+      assert.equal(notice?.detail, "Not sent: this was heard while a spoken reply played. Say “send that to” and a name to resend it.");
       assert.deepEqual(notice?.parts.map(part => part.text), ["Steve check the build"]);
       assert.equal(heard?.rule, "not-sent");
       assert.match(warnings.find(line => line.includes("stage=while-speaking")) ?? "",

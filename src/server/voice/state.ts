@@ -1493,6 +1493,19 @@ export class VoiceStateStore {
   }
 
   /**
+   * Whether the refused post of a daemon-directed revision a directive replaced while its key was down
+   * may run past a key-up the shell has not reported yet: the capture ended (`endMs`, host ms) after the
+   * latest shell report, which still says that press is down. Its words must wait for that report.
+   */
+  keyUpPendingFor(revision: string | undefined, endMs: number): boolean {
+    const record = this.withdrawnRecord(revision);
+    if (!record || record.held !== record.from || record.released || record.releaseAt !== undefined || record.press === null) return false;
+    const report = this.report;
+    if (!report?.report.pushToTalk || report.keyChangedHostUs !== record.press || !this.freshReport()) return false;
+    return !Number.isSafeInteger(endMs) || this.lastReportHostUs < endMs * 1000;
+  }
+
+  /**
    * The key-up of `press`, for each daemon-directed revision a directive replaced while that key was
    * down: the listener may still have that revision's capture open when it next polls, and must end
    * it at key-up, not at the poll, so no audio after the key came up reaches the words it keeps.

@@ -52,6 +52,7 @@ import {
   VOICE_HOLD_BLOCK_TEXT,
   VOICE_HOLD_KEPT_TEXT,
   VOICE_HOLD_NOT_SENT_STEM,
+  VOICE_RESEND_INSTRUCTION,
   VOICE_SAY_IT_AGAIN,
   VOICE_HELD_REVISION_HEADER,
   VOICE_LISTENER_ID_HEADER,
@@ -147,6 +148,28 @@ async function waitForPlaybackChange(store: VoiceStateStore, revision: number, s
     clearTimeout(timeout);
     unsubscribe();
   }
+}
+
+/**
+ * How long a refused post waits for a key-up the shell may not have reported yet. Key edges are sent as
+ * they happen, so one that has not arrived by then is taken as not having happened: the key is still down.
+ */
+const KEY_UP_REPORT_WAIT_MS = 1000;
+
+/** Resolve once `settled` holds after a store change, at `timeoutMs`, or when `signal` aborts. */
+function waitForStore(store: VoiceStateStore, settled: () => boolean, timeoutMs: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = () => {
+      unsubscribe();
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const unsubscribe = store.onChange(() => { if (settled()) finish(); });
+    const timeout = setTimeout(finish, timeoutMs);
+    signal.addEventListener("abort", finish, { once: true });
+    if (signal.aborted || settled()) finish();
+  });
 }
 
 function waitForDirective(store: VoiceStateStore, revision: string, signal: AbortSignal, instance?: string, owner?: string): Promise<void> {
@@ -699,10 +722,11 @@ const ListenerDropSchema = z.object({
 }).strict();
 type ListenerDropReason = z.infer<typeof ListenerDropSchema>["reason"];
 
-const NOT_SENT_WHILE_SPEAKING = "Not sent: this was heard while a spoken reply played. Say it again.";
+// Both keep the message's words in Recently heard, so they point to the resend command.
+const NOT_SENT_WHILE_SPEAKING = `Not sent: this was heard while a spoken reply played. ${VOICE_RESEND_INSTRUCTION}`;
 // A declined push-to-talk message always keeps its words in Recently heard, so it points to resend.
 const NOT_SENT_DECLINED: string = VOICE_HOLD_KEPT_TEXT.released;
-const NOT_SENT_FOCUS_UNCONFIRMED = "Not sent: Mission Control could not confirm which field to type this into. Say it again.";
+const NOT_SENT_FOCUS_UNCONFIRMED = `Not sent: Mission Control could not confirm which field to type this into. ${VOICE_RESEND_INSTRUCTION}`;
 
 /** The Recently heard sentence for a hold the listener discarded. */
 export function notSentDetail(reason: ListenerDropReason, captureSeconds?: number): string {
@@ -1141,7 +1165,12 @@ export function registerVoiceUtteranceRoutes(
     if (disposition.kind === "rejected") {
       // A withdrawn daemon-directed hold the listener ended past a key-up the daemon has since learned
       // (the shell's key-up report came late) is clipped and retried as a release is, so no word said
-      // after the key came up is kept.
+      // after the key came up is kept. One that ended after the latest shell report first waits a
+      // moment for a key-up still on its way: the shell sends each key edge as it happens.
+      if (releaseUs === undefined && voiceStateStore.keyUpPendingFor(submitted, end)) {
+        await waitForStore(voiceStateStore, () => !voiceStateStore.keyUpPendingFor(submitted, end), KEY_UP_REPORT_WAIT_MS, c.req.raw.signal);
+        if (c.req.raw.signal.aborted) return c.json({ accepted: false });
+      }
       const boundary = releaseUs === undefined ? voiceStateStore.withdrawnReleaseBoundary(submitted) : undefined;
       if (boundary && (!Number.isSafeInteger(end) || end > boundary.at)) {
         c.header(VOICE_RELEASE_REVISION_HEADER, boundary.revision);

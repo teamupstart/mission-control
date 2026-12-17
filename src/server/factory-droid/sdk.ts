@@ -2,20 +2,27 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { FactorySelectionError, withFactorySession, type FactorySession } from "../factory-sdk.ts";
+import { MISSION_MCP_ALLOWED_CALLS_ENV, parseMissionMcpAllowedCalls } from "@shared/mission-mcp-calls.ts";
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV } from "@shared/harness-runtime.mjs";
+import { FactorySelectionError, withFactorySession, type FactoryMissionMcp, type FactorySession } from "../factory-sdk.ts";
+import type { MissionMcpTool, verifyMissionMcpTools } from "../mission-mcp.ts";
 import { FactoryStartupError, factoryConnection } from "./startup.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { EventStream } from "../sdk/event-stream.ts";
 import type { LaunchedSdkSession, SdkLaunchOptions, SdkSpec, SdkTurn, SdkUsage, SessionRequestAnswer } from "../harness/types.ts";
 import { FactoryDiagnostic } from "./diagnostics.ts";
 import { FactoryEvidence } from "./evidence.ts";
-import { FactoryInbox } from "./inbox.ts";
+import { FactoryInbox, type FactoryMissionTools } from "./inbox.ts";
 import { openFactoryTranscript } from "./transcript.ts";
 
 interface FactorySdkConfig {
   enabled(): boolean;
   stateDir: string | (() => string);
   binary?: string | (() => string);
+  /** Offline seam for the built-bundle handshake. */
+  verifyMissionTools?: typeof verifyMissionMcpTools;
+  missionReadyTimeoutMs?: number;
 }
 
 function validateLaunch(opts: SdkLaunchOptions): void {
@@ -24,7 +31,7 @@ function validateLaunch(opts: SdkLaunchOptions): void {
     || opts.builtinTools || opts.systemSandbox || opts.contextPreflight || opts.deferResidentOpening
     // The base retired this launch field; keep refusing it if a legacy caller still supplies it.
     || ("residentWorkspace" in opts && opts.residentWorkspace)
-    || opts.mcp || opts.residentMcp || opts.missionToolCaller || opts.missionToolsRequired
+    || opts.residentMcp || opts.missionToolCaller || opts.missionToolsRequired
     || opts.preapprovedMissionTools?.length || opts.extraDirs.length || opts.sessionSkillsDir != null
     || opts.standingInstructions || opts.standingInstructionsPrompt) {
     throw new Error("Unsupported Factory Droid launch options.");
@@ -32,6 +39,44 @@ function validateLaunch(opts: SdkLaunchOptions): void {
   if (opts.resume !== null && (!z.uuidv4().safeParse(opts.resume).success || opts.prompt)) {
     throw new Error("Factory resume needs a native session ID and no initial prompt.");
   }
+}
+
+/**
+ * Register only Mission's own descriptor, bound to this Mission session and restricted to the
+ * calls the capability declares. The checks refuse a registration that is broader than the
+ * approved subset or that carries Factory's key. Throws before any Droid process or home exists.
+ */
+async function missionLaunch(opts: SdkLaunchOptions, apiKey: string, config: FactorySdkConfig): Promise<{
+  registration: FactoryMissionMcp;
+  approvals: FactoryMissionTools;
+} | null> {
+  const descriptor = opts.mcp;
+  if (!descriptor) return null;
+  // Loaded on use: the module resolves the daemon's state directory when it is first imported.
+  const mission = await import("../mission-mcp.ts");
+  const declared = capabilitiesFor("factory").scopedMissionMcp?.calls;
+  const calls = parseMissionMcpAllowedCalls(descriptor.env[MISSION_MCP_ALLOWED_CALLS_ENV]);
+  const exact = declared && calls && calls.length === declared.length && declared.every((call) => calls.includes(call));
+  if (descriptor.serverName !== mission.MISSION_MCP_SERVER_NAME || !exact
+    || !descriptor.env[MISSION_SESSION_ID_ENV] || !descriptor.env[SCOUT_SESSION_LOCATOR_ENV]
+    || JSON.stringify(descriptor).includes(apiKey)) {
+    throw new Error("Factory Droid accepts only Mission Control's session-scoped tool registration.");
+  }
+  const tools = [...new Set(calls.map((call) => call.split(":")[0]!))];
+  const checked = await (config.verifyMissionTools ?? mission.verifyMissionMcpTools)(tools as MissionMcpTool[], descriptor);
+  if (!checked.ok) throw new Error(checked.reason);
+  return {
+    registration: {
+      server: {
+        name: descriptor.serverName, command: descriptor.command, args: descriptor.args,
+        // An empty value replaces an inherited key in the child's environment.
+        env: { ...descriptor.env, FACTORY_API_KEY: "" },
+      },
+      tools,
+      ...(config.missionReadyTimeoutMs === undefined ? {} : { readyTimeoutMs: config.missionReadyTimeoutMs }),
+    },
+    approvals: { serverName: descriptor.serverName, tools: new Set(tools) },
+  };
 }
 
 // Supervisor stateHome is disposable and replaced on resume. Droid keeps native
@@ -72,6 +117,7 @@ class FactoryDriver implements LaunchedSdkSession {
     private readonly session: FactorySession,
     private readonly transcript: Transcript,
     private readonly apiKey: string,
+    private readonly missionTools: FactoryMissionTools | undefined,
     private readonly release: () => void,
     readonly runtimeClosed: Promise<void>,
   ) {
@@ -115,7 +161,7 @@ class FactoryDriver implements LaunchedSdkSession {
     let accept!: (started: "started") => void;
     let reject!: (error: Error) => void;
     const accepted = new Promise<"started">((resolve, fail) => { accept = resolve; reject = fail; });
-    const current: ActiveTurn = { inbox: new FactoryInbox(), abort: new AbortController(), accepted };
+    const current: ActiveTurn = { inbox: new FactoryInbox(this.missionTools), abort: new AbortController(), accepted };
     this.active = current;
     // Droid can emit evidence before acknowledging the send. Accumulate in the same
     // bounded turn either way; only acknowledgement can publish it or write history.
@@ -205,6 +251,7 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
       const binary = typeof config.binary === "function" ? config.binary() : config.binary;
       const stateDir = typeof config.stateDir === "function" ? config.stateDir() : config.stateDir;
       const connection = await factoryConnection({ stateDir, binary, enabled: config.enabled() });
+      const mission = await missionLaunch(opts, connection.apiKey, config);
       const id = opts.resume ?? randomUUID();
       const home = await factoryHome(stateDir, id, opts.resume === null);
 
@@ -217,10 +264,11 @@ export function createFactorySdk(config: FactorySdkConfig): SdkSpec {
         let handedOff = false;
         const runtimeClosed: Promise<void> = withFactorySession({
           ...connection, home, cwd: opts.cwd, managedId: id, operatorRequests: true, resumeId: opts.resume ?? undefined,
+          missionMcp: mission?.registration,
           model: opts.model ?? undefined, reasoningEffort: opts.effort ?? undefined,
           childOwner: opts.childOwner, traceContext: opts.traceContext, workUnitId: opts.workUnitId,
         }, async (session) => {
-          driver = new FactoryDriver(session, openFactoryTranscript(home, connection.apiKey), connection.apiKey, release, runtimeClosed);
+          driver = new FactoryDriver(session, openFactoryTranscript(home, connection.apiKey), connection.apiKey, mission?.approvals, release, runtimeClosed);
           await driver.start(opts.prompt);
           handedOff = true;
           resolve(driver);

@@ -10,6 +10,10 @@ const details = z.discriminatedUnion("type", [
   z.object({ type: z.literal("exec"), command: content, fullCommand: content }),
   z.object({ type: z.literal("create"), filePath: content, fileName: label, content: z.string().max(4000) }),
   z.object({ type: z.literal("edit"), filePath: content, fileName: label, oldContent: z.string().max(4000), newContent: z.string().max(4000) }),
+  z.object({
+    type: z.literal("mcp_tool"), toolName: label, impactLevel: label,
+    serverName: label.optional(), actualToolName: label.optional(),
+  }),
 ]);
 const permission = z.strictObject({
   toolUses: z.array(z.object({
@@ -44,7 +48,13 @@ interface Pending {
   indices?: number[];
 }
 
-function approval(params: unknown): SessionRequest | null {
+/** The one server and tool set a launch registered. Any other MCP tool is denied without asking. */
+export interface FactoryMissionTools {
+  serverName: string;
+  tools: ReadonlySet<string>;
+}
+
+function approval(params: unknown, mission?: FactoryMissionTools): SessionRequest | null {
   const parsed = permission.safeParse(params);
   if (!parsed.success) return null;
   const { toolUses, options } = parsed.data;
@@ -56,7 +66,10 @@ function approval(params: unknown): SessionRequest | null {
     if (d.type !== confirmationType) return null;
     if (d.type === "exec" && toolUse.name === "Execute") actions.push(`Run command\n${d.fullCommand}`);
     else if (d.type === "create" && toolUse.name === "Create") actions.push(`Create ${d.filePath}\n${d.content}`);
-    else if (d.type === "edit" && toolUse.name === "Edit") actions.push(`Edit ${d.filePath}\nFrom\n${d.oldContent}\nTo\n${d.newContent}`);
+    else if (d.type === "mcp_tool" && mission && d.serverName === mission.serverName
+      && d.actualToolName !== undefined && mission.tools.has(d.actualToolName)) {
+      actions.push(`Call Mission Control tool ${d.actualToolName}\n${JSON.stringify(toolUse.input)}`);
+    } else if (d.type === "edit" && toolUse.name === "Edit") actions.push(`Edit ${d.filePath}\nFrom\n${d.oldContent}\nTo\n${d.newContent}`);
     else return null;
   }
   const prompt = `Allow Factory Droid to perform ${actions.length === 1 ? "this action" : `these ${actions.length} actions`}?\n\n${actions.join("\n\n")}`;
@@ -119,6 +132,8 @@ export class FactoryInbox {
   private closed = false;
   private emit?: (event: SdkEvent) => void;
 
+  constructor(private readonly mission?: FactoryMissionTools) {}
+
   /** A request and the turn acknowledgement may arrive in either order. */
   accept(emit: (event: SdkEvent) => void): void {
     if (this.closed || this.emit) return;
@@ -131,7 +146,7 @@ export class FactoryInbox {
     const allowed = !this.closed && this.pending.size < 16;
     let held: Pending;
     if (method === "droid.request_permission") {
-      const request = allowed && approval(params);
+      const request = allowed && approval(params, this.mission);
       const deny = { selectedOption: "cancel" } as const;
       if (!request) return respond(deny);
       held = { request, respond, deny };

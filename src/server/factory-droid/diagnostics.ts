@@ -5,6 +5,9 @@ const diagnostics = {
   "rate-limit": "Factory rate limited the turn. Wait before retrying.",
   quota: "Factory or the model provider exhausted its quota. Check the account or workstream budget.",
   "frame-limit": "Droid exceeded the stream frame limit. The session was stopped without replaying work.",
+  "mission-tools-refused": "Droid refused or lost the Mission Control tools. The session was stopped before any work was sent.",
+  "mission-tools-delayed": "Droid did not finish connecting the Mission Control tools in time. The session was stopped before any work was sent.",
+  "mission-tools-stale": "Droid reports a different Mission Control tool set than this launch approved. The session was stopped before any work was sent.",
   "turn-timeout": "The Factory turn timed out without a confirmed result. The session was stopped without replaying work.",
 } as const;
 

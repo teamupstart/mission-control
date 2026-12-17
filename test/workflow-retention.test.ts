@@ -2420,7 +2420,7 @@ test("paged deletion bounds cascading attempt children to 512 rows and records g
   assert.deepEqual({ ...expired }, { run_id: "gate-only", started_at: 500 });
 
   // Finish the remaining pages cleanly.
-  let step = first;
+  let step: ReturnType<typeof steps.next> = first;
   while (!step.done) step = steps.next();
   assert.deepEqual(step.value.deletedRunIds, ["gate-only"]);
   assert.equal(store.getRun("gate-only"), null);

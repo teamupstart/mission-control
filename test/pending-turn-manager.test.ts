@@ -380,8 +380,8 @@ for (const action of ["retry", "resolve"] as const) test(`explicit ${action} pre
     const scheduling = f.manager as unknown as { nextDelivery(session: Session): { turn: { id: string } } | null };
     const current = f.registry.getSession(f.id)!;
     const unrelated = { ...current.pendingTurns[0]!, id: "unrelated-older-row" };
-    assert.notEqual(scheduling.nextDelivery({ ...current, pendingTurns: [unrelated, ...current.pendingTurns] })?.turn.id,
-      unrelated.id, "retry cannot admit an unrelated selected row");
+    assert.equal(scheduling.nextDelivery({ ...current, pendingTurns: [unrelated, ...current.pendingTurns] })?.turn.id,
+      row.id, "retry selects its authorized row without admitting the unrelated older row");
     assert.equal(scheduling.nextDelivery(current)?.turn.id, row.id);
     t.mock.timers.tick(1);
     await new Promise<void>(resolve => setImmediate(resolve));

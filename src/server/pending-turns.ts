@@ -1386,7 +1386,15 @@ export class PendingTurnManager {
     }
     const stages = this.stages(session);
     const due = stages.find(stage => stage.at <= this.deps.now());
-    const selected = due?.turn ?? first;
+    // An explicit retry is the only row allowed through its unresolved submission
+    // boundary. An unrelated older queued row must not prevent that authorized retry,
+    // and cannot borrow its exemption. Without that boundary, ordinary order is unchanged.
+    const boundaries = this.terminalDrainBoundaries.get(noteKeyFor(session));
+    const idleRetry = session.state === "idle" && boundaries && session.pendingTurns.find(turn =>
+      !this.spokenBlocked(session, turn) && !residentTurnBinding(turn.id) &&
+      Array.from(boundaries).some(boundary => this.terminalRetryAuthorized(session, boundary, turn.id)) &&
+      this.canDrain(session, undefined, turn.id));
+    const selected = idleRetry || due?.turn || first;
     if (this.canDrain(session, undefined, selected.id)) {
       const turn = selected;
       const idleAt = (session.lastActivity ?? session.firstSeen) + this.deps.idleSettleMs;

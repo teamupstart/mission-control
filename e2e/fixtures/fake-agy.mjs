@@ -107,7 +107,7 @@ const MODELS = [
   { modelId: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (Low)" },
   { modelId: "claude-sonnet-5-5-high", name: "Claude Sonnet 5.5 (High)" },
 ];
-const DEFAULT_MODEL = MODELS[0].modelId;
+const DEFAULT_MODEL = typeof state.openingModel === "string" ? state.openingModel : MODELS[0].modelId;
 const baseModelOf = (id) => id.replace(/-(low|medium|high|xhigh)$/, "");
 const BASE_MODEL_OPTIONS = [...new Map(
   MODELS.map((m) => [

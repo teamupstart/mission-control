@@ -335,6 +335,25 @@ test("a model and effort agy offers are set; a Gemini CLI model id runs on agy's
   assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-hydrogen"]);
   assert.deepEqual(acpRequests("session/set_config_option").map((p) => [p.configId, p.value]), [["thought_level", "low"]]);
 
+  // Switching from Carbon (no xhigh) to legacy `gemini-4-neon-xhigh` validates xhigh against the
+  // destination model, even when `session/set_model` does not emit a `config_option_update`.
+  clearRecording();
+  mkdirSync(RECORD_DIR, { recursive: true });
+  writeFileSync(join(RECORD_DIR, "fake-agy-state.json"), JSON.stringify({ openingModel: "gemini-4-carbon-medium", silentModelReset: true }));
+  try {
+    await runner.run("pick", { model: "gemini-4-neon-xhigh", timeoutMs: 30_000 });
+    assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-neon"]);
+    assert.deepEqual(acpRequests("session/set_config_option").map((p) => [p.configId, p.value]), [["thought_level", "xhigh"]]);
+  } finally {
+    rmSync(join(RECORD_DIR, "fake-agy-state.json"), { force: true });
+  }
+
+  // Switching from Neon (offers xhigh) to Carbon (no xhigh) leaves out the unsupported xhigh write.
+  clearRecording();
+  await runner.run("pick", { model: "gemini-4-carbon", effort: "xhigh", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-carbon"]);
+  assert.deepEqual(acpRequests("session/set_config_option"), []);
+
   clearRecording();
   const text = await runner.run("pick", { model: "gemini-2.5-flash", effort: "max", timeoutMs: 30_000 });
   assert.equal(text, "agy answered: pick", "an id agy would answer -32602 is not sent, and the job still runs");

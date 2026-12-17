@@ -178,7 +178,7 @@ test("Gemini Dispatch with Default effort launches Neon at saved xhigh and Carbo
     await dialog.getByLabel("Kind").selectOption("ship");
     await dialog.getByLabel("Agent").selectOption("gemini");
     await expect(selectedDefaultModel).toHaveText("Default - Gemini 4 Neon");
-    await expect(model.locator("option")).not.toContainText(["(High)", "(Medium)", "(Low)"]);
+    await expect(model.locator("option", { hasText: /\((Low|Medium|High|XHigh|Max)\)/i })).toHaveCount(0);
     if (modelId === neon) await shoot(page, "default-normalized-crew");
     await dialog.getByPlaceholder("What should this agent do?").fill(`AGY_EFFORT check ${modelId}`);
     await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");

@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { launchEffortLevels } from "@shared/harness-capabilities.ts";
 import { splitAgyModelId } from "@shared/model.ts";
 import type { LlmRunOptions } from "@shared/llm.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
@@ -222,8 +223,8 @@ function offeredModels(session: Record<string, unknown>): Set<string> {
   return ids;
 }
 
-function configOptions(session: Record<string, unknown>): Record<string, unknown>[] {
-  return (Array.isArray(session.configOptions) ? session.configOptions : [])
+function configOptions(session: Record<string, unknown> | null | undefined): Record<string, unknown>[] {
+  return (Array.isArray(session?.configOptions) ? session.configOptions : [])
     .map(asRecord)
     .filter((option): option is Record<string, unknown> => option !== null);
 }
@@ -234,12 +235,31 @@ function optionValues(option: Record<string, unknown>): string[] {
     .filter((value): value is string => typeof value === "string");
 }
 
-/** The thinking level to ask for, when the caller named one and this model offers it. */
-function thoughtLevel(session: Record<string, unknown>, opts: LlmRunOptions): string | null {
+function configCurrentValue(options: Record<string, unknown>[], id: string): string | null {
+  const value = options.find((entry) => entry.id === id)?.currentValue;
+  return typeof value === "string" && value ? value : null;
+}
+
+/** The thinking level to ask for, when the caller named one and the active model offers it. */
+function thoughtLevel(
+  options: Record<string, unknown>[],
+  modelId: string,
+  switchedModel: boolean,
+  opts: LlmRunOptions,
+): string | null {
   const wanted = opts.effort ?? (opts.thinking === "off" ? "low" : null);
   if (!wanted) return null;
-  const option = configOptions(session).find((entry) => entry.id === "thought_level");
-  return option && optionValues(option).includes(wanted) ? wanted : null;
+  const optionModel = configCurrentValue(options, "model");
+  const optionsMatchModel = !switchedModel ||
+    (optionModel !== null && splitAgyModelId(optionModel).baseId === splitAgyModelId(modelId).baseId);
+  if (optionsMatchModel) {
+    const option = options.find((entry) => entry.id === "thought_level");
+    return option && optionValues(option).includes(wanted) ? wanted : null;
+  }
+  // When `session/set_model` succeeded before a `config_option_update` frame updated the active
+  // model's options, validate against the destination model's known effort levels rather than
+  // the opening model's stale list.
+  return (launchEffortLevels("gemini", modelId) as readonly string[]).includes(wanted) ? wanted : null;
 }
 
 /** A transport over one spawned `agy acp`, framed the way every ACP peer here is. */
@@ -357,6 +377,7 @@ export async function runAgyOneShot(
 
   const turn: TurnText = { messages: [] };
   let sessionId = "";
+  let latestConfigOptions: Record<string, unknown>[] = [];
   const client = new AppServerClient(childTransport(child), {
     request(method: string, id: RequestId, params: unknown) {
       if (method === "session/request_permission") {
@@ -372,6 +393,9 @@ export async function runAgyOneShot(
       if (sessionId && body?.sessionId !== sessionId) return;
       const update = asRecord(body?.update);
       if (update?.sessionUpdate === "agent_message_chunk") appendChunk(turn, update);
+      if (update?.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
+        latestConfigOptions = configOptions(update);
+      }
     },
   }, "agy");
 
@@ -462,6 +486,7 @@ export async function runAgyOneShot(
       }, "session/new")) ?? {};
       if (typeof session.sessionId !== "string" || !session.sessionId) throw new Error("agy opened no session");
       sessionId = session.sessionId;
+      latestConfigOptions = configOptions(session);
       // A fresh private `--gemini-dir` starts in `default`, measured; asserted rather than assumed,
       // because `auto` and `accept-edits` approve calls without asking this runner.
       const modes = asRecord(session.modes);
@@ -482,11 +507,16 @@ export async function runAgyOneShot(
       // `-32602 Unknown model ID`. Until the job catalog lists agy's own ids, a model agy does not
       // offer runs on the account's default instead of failing every job that names one.
       if (requestedModel) {
-        await step("session/set_model", { sessionId, modelId: requestedModel }, "session/set_model");
+        const switched = asRecord(await step<unknown>("session/set_model", { sessionId, modelId: requestedModel }, "session/set_model"));
+        if (Array.isArray(switched?.configOptions)) {
+          latestConfigOptions = configOptions(switched);
+        }
         modelId = requestedModel;
       }
       const level = thoughtLevel(
-        session,
+        latestConfigOptions,
+        modelId,
+        requestedModel !== null,
         opts.effort ? opts : normalized?.effort ? { ...opts, effort: normalized.effort } : opts,
       );
       if (level) {

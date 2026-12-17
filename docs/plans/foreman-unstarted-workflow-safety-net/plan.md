@@ -220,7 +220,7 @@ the stall detector and the bind chip:
 workflowUnstarted(input): {
   cause: "artifact_only" | "human_ended" | "stale_signal" | "unresolved_intent"
        | "operator_hold" | "held" | "unknown_skip";
-  mode: "auto" | "notice";          // notice for causes 4 and 5, task-less sessions, dry-run, untrusted, flag/setting off
+  mode: "auto" | "notice";          // notice for causes 4 and 5, task-less or resident sessions, dry-run, untrusted, autoSubmitEnabled false
   dueAt: number | null;             // null in notice mode or before the precondition
   bindingId: string; workflowVersionId: string; episodeKey: string; generation: number;
 } | null
@@ -241,10 +241,20 @@ Cause mapping:
 | Generation unconsumed, intent unresolved or `unclear` | `unresolved_intent` (4) | notice |
 | Generation unconsumed, Goal carries an operator handoff hold | `operator_hold` (5) | notice |
 | Decision `held` for this generation, and at least one gap relay delivered | `held` (6) | auto |
-| Generation unconsumed for longer than `shipRecoveryMinutes`, none of the above | `stale_signal` (3) if `!instrumented`, else `unknown_skip` | auto |
+| Generation unconsumed for longer than `shipRecoveryMinutes`, none of the above | `stale_signal` (3) if the session has neither a fresh hook nor a confirmed passive state (`!instrumented && !stateConfirmed`, the same residual test R3 leaves for the "no recent signal" skip), else `unknown_skip` | auto |
 
-A task-less session, Foreman not Live, an untrusted repository, the feature flag off, or the
-setting off all force `mode: "notice"`.
+These inputs force `mode: "notice"`:
+
+- a task-less session;
+- a resident task (round 3 named Workflow-selected **chat** sessions for auto-submit, not resident ones);
+- Foreman not Live, or an untrusted repository;
+- `autoSubmitEnabled: false`. The caller computes this input as the feature flag **and** the setting.
+  The phase that builds the notice passes a constant `false`, because nothing can arm the record
+  until auto-submit exists. The auto-submit phase replaces it with flag **and** setting.
+
+An `auto` result whose record is not yet armed (`dueAt` null) is drawn exactly like a notice row
+until it is armed: **Submit now**, no countdown. No auto-mode cause can sit invisible while it
+waits for a continuation that has not been sent.
 
 **Daemon record.** A new nullable `foreman_queues.workflow_auto_submit` JSON column (added with
 `addColumn` in the migration path) holds the current projection:
@@ -256,8 +266,11 @@ setting off all force `mode: "notice"`.
 - `state`: `armed`, `submitting`, `submitted`, `held` or `refused`
 - `runId` and `refusal` (bounded text)
 
-`PROMPTED_COMPLETION_OUTCOMES` gains `auto_submitted` and `PROMPTED_RECOVERY_REASONS` gains
-`workflow_unstarted`, both appended per the append-only rule.
+`PROMPTED_COMPLETION_OUTCOMES` gains two values, appended in this order: `operator_submitted`
+(an operator's **Submit now** or **Accept intent and start workflow**) and `auto_submitted`
+(Foreman's own submit at the end of the countdown, and nothing else). `PROMPTED_RECOVERY_REASONS`
+gains `workflow_unstarted`. All three are appended under the append-only rule. Keeping the two
+origins in separate ids means a count of `auto_submitted` measures only unattended submits.
 
 **Submission.** One daemon function, `submitUnstartedWorkflow(sessionId, expected, origin)`, serves
 the worker's auto-submit and the inbox's **Submit now**. It:
@@ -266,8 +279,22 @@ the worker's auto-submit and the inbox's **Submit now**. It:
    `episodeKey`, `generation`. For `origin: "foreman"` it also requires `mode: "auto"`,
    `now >= dueAt`, `heldAt === null`, `settledIdle(session, now, shipRecoveryMinutes)` since
    `armedAt`, and recomputes `foremanMayActLive` (as the ship-recovery claim does, `routes.ts:8605`).
-2. In one transaction, compare-and-sets the queue row: the generation is consumed with outcome
-   `auto_submitted`, and the record moves to `submitting`.
+2. In one transaction, compare-and-sets the **record**. The compare is the stored record's
+   `episodeKey`, `generation` and `state` against what step 1 read; an absent record counts as a
+   match for the same generation. The set moves it to `submitting`.
+   - The operator origin may move a record from absent, `armed`, `held` or `refused`.
+   - The Foreman origin may move it only from `armed`.
+   - `submitting` and `submitted` always lose.
+
+   That state transition is the single winner of any race. In the same transaction the
+   generation's completion decision is settled with the origin's outcome (`operator_submitted`
+   or `auto_submitted`):
+   - **An unconsumed generation** (causes 3, 4, 5 and unknown) is consumed with that outcome, so
+     Foreman's prompted pass then skips it as already handled.
+   - **A generation that is already consumed** (`retired` for causes 1 and 2, `held` for cause 6)
+     stays consumed. A second completion decision is recorded for the same generation with the
+     new outcome and `previousOutcome` set to the earlier one. The earlier `retired` or `held`
+     entry is not rewritten.
 3. Calls `manager.enqueueSubmit(bindingId, { requestId })` with the deterministic
    `requestId = "unstarted:" + bindingId + ":" + episodeKey + ":" + generation`. The existing manual
    trigger key makes a replay idempotent (`manager.ts:2883-2907`), and `run_active` refuses a
@@ -300,6 +327,11 @@ flowchart LR
 - **Foreman worker:** sends the precondition message through the shepherd (new recovery reason
   `workflow_unstarted`; cause 6 keeps `held_gaps`). It arms the record through the shepherd's
   existing claim route. At `dueAt` it calls the new claim route. It never touches SQLite.
+  The shepherd's session gate (`heldGapRecoveryApplies`) admits only shipping kinds and
+  workflow-owned plans today. For the `workflow_unstarted` reason only, it also admits an invited
+  chat session that has an active `foreman_complete` binding. That covers a Dispatch-selected
+  Workflow and, after R1, a chip-bound one. Resident sessions stay out and get the notice only.
+  Every other reason keeps today's gate.
 - **Daemon:** owns the record, the classifier's live inputs, the submit transaction, the Hold
   write, and the stall emission.
 - **Dashboard:** draws the row and the chip from the stall facts and the session card. It
@@ -327,7 +359,8 @@ Timing:
   so it stays an inbox row in the **Stuck** category.
   - Facts: `bindingId`, `workflowName`, `workflowVersion`, `cause`, `mode`, `dueAt`, `heldAt`,
     `refusal`.
-  - Threshold: auto mode appears when armed; notice mode appears after `stallUnfinishedMinutes`.
+  - Threshold: an armed auto row appears when it is armed. A notice row, or an auto result
+    that is not yet armed, appears after `stallUnfinishedMinutes` and is drawn as a notice.
 - **Inbox row** (`StuckCard`):
   - Copy names the workflow and the cause in plain words, for example "Its diff holds only plan
     files" or "Your 'do not open a PR' instruction is holding it".
@@ -345,7 +378,8 @@ Timing:
   The stall fingerprint is keyed on `episodeKey` and `cause`, so it alerts once per episode, only
   while away.
 - **Decision ledger and `foreman.log`:** one line each for `armed`, `submitted`, `held` and
-  `refused`, through `recordCompletionDecision` with outcome `auto_submitted` for the submit.
+  `refused`. Each line names its origin (`operator` or `foreman`). A submit is recorded through
+  `recordCompletionDecision` with outcome `operator_submitted` or `auto_submitted` by origin.
 
 ## 6. Settings and defaults
 
@@ -362,8 +396,8 @@ Timing:
 
 | Failure | Handling |
 |---------|----------|
-| Double submission (worker retry, two dashboards, worker and Submit now racing) | Deterministic `requestId` makes `enqueueSubmit` idempotent; `run_active` refuses a second run; the CAS consume of the generation is the single winner |
-| Foreman's normal claim and the net both fire for one generation | The net consumes the generation (`auto_submitted`) before submitting; `decidePromptedWrapup` then skips "already handled"; a claim in flight fails its own CAS |
+| Double submission (worker retry, two dashboards, worker and Submit now racing) | Deterministic `requestId` makes `enqueueSubmit` idempotent; `run_active` refuses a second run; the record's compare-and-set into `submitting` (5.2 step 2) is the single winner, whether or not the generation was already consumed |
+| Foreman's normal claim and the net both fire for one generation | On an unconsumed generation, the net consumes it (`operator_submitted` or `auto_submitted`) in the same transaction as the record transition; `decidePromptedWrapup` then skips "already handled", and a claim in flight fails its own compare-and-set. If Foreman's claim wins first, its run is open, the classifier returns null, and the net's submit is refused (`run_active`). A retired or held generation is never claimed by Foreman, so only the net acts on it |
 | Session resumes work during the countdown | `submitUnstartedWorkflow` requires settled idle since `armedAt`; a new completed generation re-classifies from scratch |
 | Worker stopped or not leader | No auto-submit; the daemon still emits the notice row from its own state, labelled "Foreman is not running; submit manually" |
 | Daemon restart | The record is persisted; `dueAt` is absolute; the passive state (R3) keeps the session classifiable |
@@ -387,12 +421,25 @@ Run single files with `node --test --import ./test/setup-state.mjs --import tsx 
   `instrumented` is a `check` candidate; one with no confirmed state still skips.
 - `test/prompted-wrapup-worker-e2e.test.ts`: a chip-bound chat completion claims its run; an
   artifact-only bound ship diff records `retired` with `bindingPending`.
-- New `test/workflow-unstarted.test.ts`: a table over every conjunct and cause, mode forcing
-  (task-less, dry-run, untrusted, flag off, setting off), and `dueAt` arithmetic.
-- `test/foreman-ship-shepherd.test.ts`: `workflow_unstarted` continuation for causes 1, 2, 3 and
-  unknown; none for 4 and 5; cause 6 arms on first relay delivery.
+- New `test/workflow-unstarted.test.ts`:
+  - a table over every conjunct and cause;
+  - mode forcing for each input: task-less, resident, dry-run, untrusted, and
+    `autoSubmitEnabled: false`;
+  - a Live, trusted, invited, task-owned cause-1 session classifies as `notice` while
+    `autoSubmitEnabled` is false;
+  - `stale_signal` only without both a fresh hook and a confirmed passive state;
+  - `dueAt` arithmetic.
+- `test/foreman-ship-shepherd.test.ts`:
+  - a `workflow_unstarted` continuation for causes 1, 2, 3 and unknown, including a chip-bound
+    chat session;
+  - none for 4 and 5, none for a resident session, and no other reason for a chat session;
+  - cause 6 arms on the first relay delivery.
 - New `test/workflow-auto-submit-http.test.ts` (pattern: `test/ship-recovery-http.test.ts`):
-  - CAS winner and loser;
+  - the record compare-and-set's winner and loser, on both an unconsumed and an already-retired
+    generation; a retired generation keeps its `retired` entry and gains a second decision with
+    `previousOutcome`;
+  - an operator submit records `operator_submitted`, and only a Foreman-origin submit records
+    `auto_submitted`;
   - idempotent replay with the same `requestId`;
   - each refusal reason;
   - Hold persistence across a new generation in the same episode, and its reset on a new episode;
@@ -404,7 +451,8 @@ Run single files with `node --test --import ./test/setup-state.mjs --import tsx 
   `test/mcp-settings.test.ts`.
 - Migration: an existing database opens and gains the nullable column.
 - Playwright `e2e/specs/workflow-unstarted-inbox.spec.ts` (fake agents, no model tokens):
-  - Bind a published preview workflow at Foreman Complete.
+  - Bind a published preview workflow at Foreman Complete, with Foreman Live and the repository
+    trusted. Notice mode then comes from `autoSubmitEnabled`, not from a dry-run fixture.
   - Retire an artifact-only completion through the fake Stop hook.
   - Assert the Stuck row names the workflow and cause.
   - **Submit now** starts a run and the row clears.

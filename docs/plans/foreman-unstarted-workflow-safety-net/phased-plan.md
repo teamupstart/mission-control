@@ -34,6 +34,7 @@ specification.
 | Step 6 of `decidePromptedWrapup` (`prompted-wrapup.ts:248-258`) requires `instrumented` **on purpose**: "with no recent signal there is no evidence the agent ever stopped" | code comment | R3 trusts the passive state only when the transcript poller positively observed idle within its own freshness window (`registry.ts:4081-4096`). It never trusts absence of data, which is the comment's concern. Phase 1 records that reasoning in place of the old comment. |
 | The e2e suite never runs the live Foreman worker or spends a token. `foreman-recovery-posts-once.spec.ts` drives the worker's own routes instead | spec header | Open risk 4 is resolved differently. The Playwright countdown case drives the daemon's claim route with a lowered grace. The worker's due-time pass is covered by `test/prompted-wrapup-worker-e2e.test.ts`. |
 | Manual submit (`enqueueSubmit`) and the Foreman claim use different evidence groups (`manual:` vs `foreman:`), and the Foreman claim validates a registered continuation packet | `manager.ts:2884`, `5291-5307`, `5426` | Open risk 3 stays open and moves to Phase 2. It is an acceptance check there: an auto- or operator-submitted run must carry the session's registered workflow evidence. |
+| The shepherd's session gate is `heldGapRecoveryApplies(task.kind, planStartsWorkflowOnCompletion)`, which admits shipping kinds and workflow-owned plans only. A `held` verdict consumes the generation, as a retire does | `src/shared/plan-publication.ts:46`, `ship-shepherd.ts:150-156`, `worker.ts:2899` | Phase 3 must admit bound chat sessions for `workflow_unstarted`, or they never arm. A submit acts on causes 1, 2 and 6 with the generation already consumed, so the record transition, not the consume, decides races. |
 | Settings use owner fields in `src/server/session-settings-owners.ts` and controls in `src/shared/settings-controls.ts`; flags live in `src/shared/feature-flag-registry.ts` | grep | The new setting follows the `foreman-ship-recovery-minutes` pattern. |
 
 ## Sizing
@@ -105,10 +106,11 @@ leaves skipped. Every later phase consumes the previous phase's contracts. Merge
 |----------|-------|-----------|
 | `AutomaticWrapupInput.automaticBinding: boolean`, which is true only for an active `foreman_complete` binding | Phase 1 | Phase 2 classifier (legacy `human_ended` rows only) |
 | The prompted trigger accepts `hooksSeen && stateConfirmed && state === "idle"` without `instrumented`. The skip "no recent signal from this session" remains only without a fresh hook or a fresh passive state | Phase 1 | Phase 2 `stale_signal` mapping |
-| `src/shared/workflow-unstarted.ts` exports `workflowUnstarted(input)` returning `{cause, mode, dueAt, bindingId, workflowVersionId, episodeKey, generation} \| null`, with the cause list exactly as the source plan section 5.2 states | Phase 2 | Phase 3 (mode `auto`, `dueAt`), worker |
+| `src/shared/workflow-unstarted.ts` exports `workflowUnstarted(input)` returning `{cause, mode, dueAt, bindingId, workflowVersionId, episodeKey, generation} \| null`, with the cause list exactly as the source plan section 5.2 states. Its `autoSubmitEnabled` input forces `notice` when false. An unarmed `auto` result is drawn as a notice | Phase 2, which passes the constant `false` | Phase 3 replaces the constant with flag and setting (mode `auto`, `dueAt`), worker |
 | `foreman_queues.workflow_auto_submit` nullable JSON with states `armed`, `submitting`, `submitted`, `held`, `refused` | Phase 2 creates every field. Phase 3 writes `armed` and `held` | Phase 3 |
-| Appended `PROMPTED_COMPLETION_OUTCOMES` value `auto_submitted` and `PROMPTED_RECOVERY_REASONS` value `workflow_unstarted` | Phase 2 appends both | Phase 3 sends with `workflow_unstarted` |
-| `submitUnstartedWorkflow(sessionId, expected, origin: "operator" \| "foreman")`, with requestId `unstarted:<bindingId>:<episodeKey>:<generation>` | Phase 2 (operator origin) | Phase 3 adds the `foreman` origin checks |
+| Appended `PROMPTED_COMPLETION_OUTCOMES` values `operator_submitted` then `auto_submitted`, and `PROMPTED_RECOVERY_REASONS` value `workflow_unstarted` | Phase 2 appends all three and records `operator_submitted` | Phase 3 records `auto_submitted` (Foreman origin only) and sends with `workflow_unstarted`; Phase 4's soak check counts `auto_submitted` only |
+| `submitUnstartedWorkflow(sessionId, expected, origin: "operator" \| "foreman")`, with requestId `unstarted:<bindingId>:<episodeKey>:<generation>`. The record's compare-and-set into `submitting` is the single race winner. An already-consumed generation gains a second decision with `previousOutcome` | Phase 2 (operator origin) | Phase 3 adds the `foreman` origin checks |
+| The shepherd admits a bound chat session for the `workflow_unstarted` reason only; resident sessions stay notice-only | Phase 3 | none |
 | Stall kind `workflow-unstarted`, checked before `unfinished-work`, not in `IDLE_STALL_KINDS`, with fingerprint keyed on `episodeKey` and `cause` | Phase 2 | Phase 3 adds countdown facts |
 | Flag `foreman-workflow-auto-submit` (preview) gates the net's surfaces and actions | Phase 2 | Phases 3 and 4 |
 | Setting `autoSubmitUnstartedWorkflows` (`foreman-auto-submit-unstarted-workflows`, default `true`, Protected) | Phase 3 | Phase 4 |
@@ -138,6 +140,7 @@ leaves skipped. Every later phase consumes the previous phase's contracts. Merge
     belong to Phase 3.
   - Default-on belongs to Phase 4.
 - Dependencies point only to earlier phases. No phase relies on a later phase to repair its
-  state. In Phase 2 every row is in notice mode, because nothing arms the record until
-  Phase 3.
+  state. In Phase 2 every row is in notice mode, because Phase 2 passes the classifier
+  `autoSubmitEnabled: false`, and an unarmed `auto` result is drawn as a notice in any case.
+  Nothing arms the record until Phase 3.
 - Open risk 3 (evidence on manual submit) is assigned to Phase 2 as an acceptance check.

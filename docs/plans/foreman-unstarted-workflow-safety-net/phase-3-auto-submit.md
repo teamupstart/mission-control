@@ -14,8 +14,8 @@ idle for auto-mode causes (1, 2, 3, 6 and unknown):
    submits the bound workflow through Phase 2's submit function.
 
 The operator sees the countdown on the inbox row and the chip, and can press **Hold** to stop
-auto-submit for this episode. Causes 4 and 5, task-less sessions, dry-run and untrusted
-repositories stay in notice mode.
+auto-submit for this episode. Causes 4 and 5, task-less and resident sessions, dry-run and
+untrusted repositories stay in notice mode.
 
 ## 2. Entry criteria and dependencies
 
@@ -45,6 +45,10 @@ Non-goals:
 - **Shepherd.** `decideShipRecovery` / `recoveryCause` (`src/server/foreman/ship-shepherd.ts`
   ~283-305) only recognises `held`, `verification_failed`, `direct_handoff` and legacy
   consumed generations.
+- **Shepherd session gate.** Before any cause is considered, the shepherd skips a session unless
+  `heldGapRecoveryApplies(task.kind, planStartsWorkflowOnCompletion)` holds
+  (`src/shared/plan-publication.ts:46`, used at `ship-shepherd.ts:150-156`). It admits shipping
+  kinds and workflow-owned plans only. Chat and resident sessions never reach `recoveryCause`.
 - **Claim and delivery routes.** `POST /api/sessions/:id/queue/ship-recovery/claim` and
   `/delivery` (`routes.ts:8552`, `8633`) are the daemon-side compare-and-set for one recovery
   send. They already recompute `foremanMayActLive` (`8605`) and `keepShipTasksMoving`.
@@ -70,8 +74,20 @@ Non-goals:
    - Register the owner field `foreman-auto-submit-unstarted-workflows`, Protected, with a
      reason stating that it enables an unattended action.
    - Add the control under Settings → Foreman → Safety and update the inventory doc.
-   - The classifier takes it as an input. Off forces `notice`.
+   - Replace Phase 2's constant `autoSubmitEnabled: false` at every classifier caller with
+     the flag **and** this setting. Off still forces `notice`.
 2. **Continuation (shepherd).**
+   - **Widen the session gate for this reason only.** For `workflow_unstarted`, the shepherd
+     also admits an invited **chat** session that has an active `foreman_complete` binding.
+     That covers a Dispatch-selected Workflow and, after Phase 1's R1, a chip-bound one. This
+     is what lets cause 2, and a bound chat session's causes 1, 3 and 6, get a continuation
+     and arm. Without it they would stay in notice mode, against the round 3 decision.
+     - **Resident sessions stay out.** The classifier already forces them to `notice`, so they
+       get the inbox row and **Submit now** only. Round 3 named Workflow-selected chat
+       sessions for auto-submit, not resident ones.
+     - Every other reason (`held_gaps`, `verification_failed`, `direct_handoff` and the rest)
+       keeps today's `heldGapRecoveryApplies` gate unchanged. Do not change that predicate
+       itself; add the bound-chat admission beside it in the shepherd.
    - Teach `recoveryCause` the `workflow_unstarted` reason for auto-mode classifier results
      with causes 1, 2, 3 and unknown.
    - Send once, after one quiet window from the completion.
@@ -83,22 +99,28 @@ Non-goals:
    - The delivery route records `armed` with `armedAt` set to the delivery time (unknown
      counts as delivered) and `dueAt = armedAt + shipRecoveryMinutes`.
    - For cause 6, the first delivered `held_gaps` relay arms the record the same way, and the
-     later +40/+80 relays are not sent while armed.
+     later +40/+80 relays are not sent while armed. A bound chat session reaches the cause-6
+     relay through the widened gate above.
 4. **Foreman origin.** Add `origin: "foreman"` checks to `submitUnstartedWorkflow`:
    - mode `auto`;
    - `now >= dueAt`;
    - `heldAt === null`;
    - `settledIdle(session, now, shipRecoveryMinutes)` since `armedAt`;
    - a recomputed `foremanMayActLive`;
-   - the flag and the setting are both on.
+   - the flag and the setting are both on;
+   - the record compare-and-set moves only from `armed` to `submitting`; every other stored
+     state loses, as source plan section 5.2 step 2 defines.
 
-   Expose it as `POST /api/sessions/:id/workflow-unstarted/claim` for the worker. The worker
-   never touches SQLite.
+   A Foreman-origin submit settles the generation's decision with `auto_submitted`, using the
+   same consumed and already-consumed handling as Phase 2's operator path. Expose it as
+   `POST /api/sessions/:id/workflow-unstarted/claim` for the worker. The worker never touches
+   SQLite.
 5. **Worker pass.**
    - In the worker loop, beside the shepherd, find sessions whose projected record is `armed`
      with `dueAt <= now`, and call the claim route.
-   - Log `armed`, `submitted`, `held` and `refused` to `foreman.log`.
-   - Record `auto_submitted` through `recordCompletionDecision`.
+   - Log `armed`, `submitted`, `held` and `refused` to `foreman.log`, each with its origin.
+   - Record `auto_submitted` through `recordCompletionDecision` for the Foreman origin only.
+     Operator clicks keep Phase 2's `operator_submitted`.
 6. **Hold.**
    - Add `POST /api/sessions/:id/workflow-unstarted/hold`. It sets `heldAt` and state `held`,
      scoped to `episodeKey`.
@@ -126,14 +148,21 @@ Non-goals:
 Run each file with `node --test --import ./test/setup-state.mjs --import tsx <file>`.
 
 - `test/foreman-ship-shepherd.test.ts`:
-  - a `workflow_unstarted` continuation for causes 1, 2, 3 and unknown;
+  - a `workflow_unstarted` continuation for causes 1, 2, 3 and unknown on a ship task;
+  - a `workflow_unstarted` continuation for a chip-bound chat session (cause 2) and a
+    Dispatch-selected chat session (cause 1);
+  - none for a resident session, and none for an unbound chat session;
+  - a bound chat session still gets no `direct_handoff` or `verification_failed` send, so the
+    widened gate covers this reason only;
   - none for 4 and 5;
   - cause-6 arming on the first relay delivery;
   - no +40/+80 relays while armed.
 - `test/workflow-unstarted-http.test.ts` (extend Phase 2's file):
   - the claim route's foreman-origin refusals: early, held, working since arming, not Live,
     untrusted, setting off, flag off;
-  - Hold persists across a new generation in the same episode and resets on a new episode.
+  - Hold persists across a new generation in the same episode and resets on a new episode;
+  - a Foreman-origin claim on an already-retired generation records `auto_submitted` with
+    `previousOutcome: "retired"`, and loses to an operator submit already in `submitting`.
 - `test/prompted-wrapup-worker-e2e.test.ts`: the worker's due-time pass submits exactly once,
   including on a replay.
 - Settings: `test/session-settings-inventory.test.ts`, `test/typed-settings-owners.test.ts`,
@@ -141,7 +170,8 @@ Run each file with `node --test --import ./test/setup-state.mjs --import tsx <fi
 - Extend `e2e/specs/workflow-unstarted-inbox.spec.ts`:
   - drive the continuation delivery and claim through their real routes, as
     `foreman-recovery-posts-once.spec.ts` does, with `shipRecoveryMinutes` lowered to 1;
-  - assert the countdown text and the automatic run start;
+  - assert the countdown text and the automatic run start, for a ship task and for a
+    chip-bound chat task;
   - a Hold case asserts the held text and that no run starts after the grace;
   - the Settings → Foreman → Safety toggle is reachable by its label.
 - Then run `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm run build`, and the

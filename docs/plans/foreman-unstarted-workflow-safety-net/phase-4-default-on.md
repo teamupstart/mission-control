@@ -13,8 +13,10 @@ setting on and **Hold** available.
 
 - Phase 3 has merged.
 - A soak period has passed. The operator decides its length when releasing this task.
-- During the soak, no double-run or wrong-run reports were tied to auto-submit, checked in
-  `foreman.log` (`auto_submitted`, `refused` lines).
+- During the soak, no double-run or wrong-run reports were tied to auto-submit. Check this in
+  `foreman.log` using the Foreman-origin lines only: `auto_submitted` decisions and `refused`
+  lines with origin `foreman`. Operator clicks record `operator_submitted` and are not part of
+  this check.
 - If the soak shows a defect, fix it in its own pull request first.
 
 ## 3. Scope and non-goals

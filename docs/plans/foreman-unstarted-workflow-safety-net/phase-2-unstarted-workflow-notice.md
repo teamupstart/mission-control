@@ -14,7 +14,8 @@ Behind the preview flag `foreman-workflow-auto-submit`, every bound session whos
 - the same state on the console bind chip and in its dialog;
 - one away alert per episode, only while the operator is marked away.
 
-Nothing is automatic yet. Every row is in notice mode until Phase 3 arms auto-submit.
+Nothing is automatic yet. Every row is in notice mode, because this phase passes the
+classifier `autoSubmitEnabled: false` for every session (step 4). Phase 3 replaces that constant.
 
 ## 2. Entry criteria and dependencies
 
@@ -79,7 +80,9 @@ tasks.
 ## 5. Implementation steps
 
 1. **Append ids.**
-   - Append `auto_submitted` to `PROMPTED_COMPLETION_OUTCOMES`.
+   - Append `operator_submitted`, then `auto_submitted`, to `PROMPTED_COMPLETION_OUTCOMES`.
+     This phase records only `operator_submitted`. `auto_submitted` is reserved for Phase 3's
+     Foreman-origin submit, so the two origins are never counted together.
    - Append `workflow_unstarted` to `PROMPTED_RECOVERY_REASONS`.
    - Update any exhaustive switches.
 2. **Record column.**
@@ -100,15 +103,24 @@ tasks.
    It exports `workflowUnstarted(input)` exactly as the source plan section 5.2 defines it:
    - the conjunct list;
    - the cause mapping table;
+   - the `stale_signal` test: neither a fresh hook nor a confirmed passive state
+     (`!instrumented && !stateConfirmed`), matching Phase 1's residual skip;
    - mode forcing to `notice` for:
      - causes 4 and 5;
      - a task-less session;
+     - a resident task;
      - Foreman not enabled or not Live;
      - an untrusted repository;
      - an uninvited session;
-     - the flag off.
+     - `autoSubmitEnabled: false`.
 
-   In this phase `dueAt` is always null. Phase 3 adds the setting input and arming.
+   The classifier takes `autoSubmitEnabled` as an input. **In this phase every caller passes
+   the constant `false`**, so every cause, including 1, 2, 3 and 6 on a Live, trusted, invited,
+   task-owned session, classifies as `notice`. Without it those causes would classify as `auto`
+   with `dueAt: null` and never be armed, because nothing arms the record until Phase 3. As a
+   second guard, the projection draws any unarmed `auto` result as a notice row (step 5). In
+   this phase `dueAt` is always null. Phase 3 replaces the constant with flag **and** setting,
+   and adds arming.
 5. **Daemon projection.**
    - In the daemon, compute the classifier from live state: the registry session, the queue
      row, the binding, `workflowRunIsOpen`, and the Foreman config and allowlist via
@@ -118,13 +130,25 @@ tasks.
    - Facts: `bindingId`, `workflowName`, `workflowVersion`, `cause`, `mode`, `dueAt`,
      `heldAt`, `refusal`.
    - The fingerprint is keyed on `episodeKey` and `cause`.
-   - Notice mode appears after `stallUnfinishedMinutes`.
+   - A notice row, or an `auto` result with no armed record, appears after
+     `stallUnfinishedMinutes` and is drawn as a notice (**Submit now**, no countdown).
 6. **`submitUnstartedWorkflow(sessionId, expected, origin)`.** Put it in the daemon, in the
    module that owns the queue row writes.
    - Recompute the classification and compare `bindingId`, `workflowVersionId`, `episodeKey`
      and `generation`.
-   - In one transaction, compare-and-set the queue row: consume the generation with outcome
-     `auto_submitted` and set the record to `submitting`.
+   - In one transaction, compare-and-set the **record**, as the source plan section 5.2
+     step 2 defines it.
+     - The compare is the stored record's `episodeKey`, `generation` and `state` against
+       what the recompute read; an absent record matches.
+     - The set is `submitting`. The operator origin may move a record from absent, `armed`,
+       `held` or `refused`; `submitting` and `submitted` lose.
+     - This transition, not the generation consume, decides every race.
+   - In the same transaction, settle the generation's completion decision with outcome
+     `operator_submitted`:
+     - **An unconsumed generation** (causes 3, 4, 5, unknown) is consumed with it.
+     - **An already-consumed generation** (`retired` for causes 1 and 2, `held` for cause 6)
+       stays consumed. Record a second completion decision for the same generation with
+       `previousOutcome` set to the earlier outcome. Never rewrite the earlier entry.
    - Call `enqueueSubmit` with requestId `unstarted:<bindingId>:<episodeKey>:<generation>`.
    - Record `submitted` with the run id, or `refused` with the reason.
    - **Evidence acceptance check (open risk 3):** a run started this way must carry the
@@ -171,10 +195,18 @@ tasks.
 
 Run each file with `node --test --import ./test/setup-state.mjs --import tsx <file>`.
 
-- New `test/workflow-unstarted.test.ts`: a table over every conjunct, every cause, and every
-  mode-forcing input.
+- New `test/workflow-unstarted.test.ts`:
+  - a table over every conjunct, every cause, and every mode-forcing input;
+  - a Live, trusted, invited, task-owned session with cause 1, 2, 3 or 6 classifies as
+    `notice` when `autoSubmitEnabled` is false;
+  - an `instrumented: false, stateConfirmed: true` unconsumed generation maps to
+    `unknown_skip`, not `stale_signal`.
 - New `test/workflow-unstarted-http.test.ts` (pattern: `test/ship-recovery-http.test.ts`):
-  - compare-and-set winner and loser;
+  - the record compare-and-set's winner and loser, on an unconsumed generation and on an
+    already-retired one (cause 1);
+  - **Submit now** on a retired generation succeeds, keeps the `retired` entry, and adds an
+    `operator_submitted` decision with `previousOutcome: "retired"`;
+  - no operator path ever records `auto_submitted`;
   - an idempotent replay;
   - each refusal (`run_active`, `intent_proposal_open`, inactive binding, version changed);
   - accept-and-start freezes the accepted objective;
@@ -187,7 +219,8 @@ Run each file with `node --test --import ./test/setup-state.mjs --import tsx <fi
   `bindingPending`.
 - New Playwright spec `e2e/specs/workflow-unstarted-inbox.spec.ts`. Read `e2e/README.md`
   first. Use fake agents only, and select by role and label, never by test id. Cases:
-  - a bound artifact-only completion shows the Stuck row naming the workflow and cause;
+  - with Foreman Live and the repository trusted, so notice mode cannot come from a dry-run
+    fixture, a bound artifact-only completion shows the Stuck row naming the workflow and cause;
     **Submit now** starts a run and the row clears;
   - cause 4 shows **Accept intent and start workflow**, and the run's Intent tab shows the
     accepted objective;
@@ -211,8 +244,9 @@ Phase 3 may rely on:
 - the stall kind, facts and fingerprint;
 - the StuckCard row structure.
 
-Phase 3 adds the `foreman` origin, `dueAt` and `armed`/`held` writes, and must not change
-cause names or the requestId format.
+Phase 3 adds the `foreman` origin, `dueAt` and `armed`/`held` writes. It replaces the
+constant `autoSubmitEnabled: false` with flag **and** setting. It must not change cause
+names, the outcome ids or the requestId format.
 
 ## 10. Cross-phase audit
 

@@ -425,8 +425,8 @@ with the lease even when a saved path matches them.
   sources, as Sidekick, Agent Shepherd and Copilot do, also files an informational Inbox report,
   "<name> switched to Codex"; one on pinned sources, as Bug Fix Inspector is, posts no notice for a
   move that succeeds, so the chip is its only sign. A move that is refused leaves the run on its
-  primary and shows "Fallback blocked" with the reason in the resident's console and the Residents
-  dock. The off switch is under Advanced; what it does to a run already on its fallback is in
+  primary and shows "Fallback blocked" with the reason in the resident's console, the Residents
+  dock and expanded Residents drawer cards. The off switch is under Advanced; what it does to a run already on its fallback is in
   [Model fallback](residents.md#model-fallback).
 
 ### Inbox and workflow flags on by default

@@ -368,14 +368,18 @@ Copilot never participates in grant transfer.
 Ordinary automatic moves require **Auto mode on dispatch** and that both the running session
 and destination harness match their autonomous dispatch permission mode (`auto` on Claude Code
 and Gemini, `approveForMe` on Codex). A session manually switched into another mode (such as
-`plan` or `readOnly`) is not moved automatically. Each harness applies its own native command
-sandbox and tool permission rules while keeping the resident's workspace, additional directory,
-and resident-state write boundaries intact. Copilot uses its own separately enforced read-only
-system boundary. For launch-time fallback, the initial policy and MCP checks run before
-consuming a desktop authorization click. After every ordinary harness switch (launch-time
-fallback, mid-run fallback or return), Mission Control posts a non-blocking Inbox notice
-explaining that the destination harness's native sandbox and permission rules apply and may
-differ from the previous harness.
+`plan` or `readOnly`) is not moved automatically. Mission Control passes the resident's workspace,
+attached repositories and resident state directory to the destination driver, but it does **not**
+inject a command sandbox on Claude Code or verify cross-harness filesystem write confinement,
+network restrictions or custom permission rules on either harness. Each harness runs under
+whatever command sandbox, network access and tool permission rules its own native configuration
+provides (for example, a Claude Code fallback or return without a native sandbox runs Bash in
+`auto` mode without write confinement, and Codex follows its native `sandbox_workspace_write`
+configuration). Copilot keeps its own separately enforced read-only system boundary. For
+launch-time fallback, the initial policy and MCP checks run before consuming a desktop
+authorization click. After every ordinary harness switch (launch-time fallback, mid-run fallback
+or return), Mission Control posts a non-blocking Inbox notice explaining that the destination
+harness's native sandbox and permission rules apply and may differ from the previous harness.
 
 The replacement has fresh session credentials. Pinned server definitions and their secret
 values stay in daemon storage under the new run. Scoped launchers receive single-use tickets

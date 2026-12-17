@@ -4,7 +4,7 @@ import {
   type HarnessesConfig,
   type HarnessesConfigPatch,
 } from "@shared/protocol.ts";
-import { resolveSessionRuntime } from "@shared/harness-capabilities.ts";
+import { normalizeHarnessModelSelection, resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import { mergeAdvisor, resolveLaunchAdvisor } from "@shared/advisor.ts";
 import {
   launchEffortFor,
@@ -49,6 +49,26 @@ function isPreRuntimeHarnessesConfig(value: unknown): value is Record<string, un
   );
 }
 
+function normalizeHarnessesConfig(config: HarnessesConfig): HarnessesConfig {
+  const defaultModel = { ...config.defaultModel };
+  const defaultEffort = { ...config.defaultEffort };
+  for (const agent of AGENT_TYPES) {
+    const normalized = normalizeHarnessModelSelection(agent, defaultModel[agent], defaultEffort[agent]);
+    defaultModel[agent] = normalized.model;
+    defaultEffort[agent] = normalized.effort;
+  }
+  const kindDefaults = { ...config.kindDefaults };
+  for (const kind of Object.keys(kindDefaults) as (keyof HarnessesConfig["kindDefaults"])[]) {
+    const row = kindDefaults[kind];
+    if (!row?.agent || !row.model) continue;
+    const normalized = normalizeHarnessModelSelection(row.agent, row.model, row.effort);
+    if (normalized.model !== row.model || normalized.effort !== row.effort) {
+      kindDefaults[kind] = { ...row, model: normalized.model, effort: normalized.effort };
+    }
+  }
+  return { ...config, defaultModel, defaultEffort, kindDefaults };
+}
+
 /** The current config, with schema defaults applied over whatever was stored. */
 export function getHarnessesConfig(): HarnessesConfig {
   const stored = getAppConfig(CONFIG_ENTRY);
@@ -58,7 +78,7 @@ export function getHarnessesConfig(): HarnessesConfig {
   const input = isPreRuntimeHarnessesConfig(stored)
     ? { ...stored, sessionRuntime: LEGACY_SESSION_RUNTIMES }
     : (stored ?? {});
-  return HarnessesConfigSchema.parse(input);
+  return normalizeHarnessesConfig(HarnessesConfigSchema.parse(input));
 }
 
 /**
@@ -95,9 +115,12 @@ export function setHarnessesConfig(patch: HarnessesConfigPatch): HarnessesConfig
     // a newer build's id and every model Pi mirrors from its account are legitimate values
     // this build has never heard of, and refusing those would refuse the honest case to catch
     // the impossible one.
-    if (row.model && row.agent && modelBelongsToAnotherHarness(row.agent, row.model)) {
+    const normalized = row.agent
+      ? normalizeHarnessModelSelection(row.agent, row.model, row.effort)
+      : { model: row.model, effort: row.effort };
+    if (normalized.model && row.agent && modelBelongsToAnotherHarness(row.agent, normalized.model)) {
       throw new HarnessesConfigError(
-        `the model ${row.model} belongs to another harness, so the ${kind} kind cannot run it on ${row.agent}`,
+        `the model ${normalized.model} belongs to another harness, so the ${kind} kind cannot run it on ${row.agent}`,
       );
     }
   }
@@ -119,7 +142,7 @@ export function setHarnessesConfig(patch: HarnessesConfigPatch): HarnessesConfig
     terminalBackend: { ...cur.terminalBackend, ...patch.terminalBackend },
     kindDefaults,
   };
-  const next = HarnessesConfigSchema.parse({ ...cur, ...patch, ...merged });
+  const next = normalizeHarnessesConfig(HarnessesConfigSchema.parse({ ...cur, ...patch, ...merged }));
   persistConfigPatch(CONFIG_ENTRY, cur, next, patch, Object.keys(merged));
   return next;
 }

@@ -13,6 +13,7 @@ import type {
 // Phase 0 collapsed.
 import { AGENT_IDENTITY } from "./agent.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import { splitAgyModelId } from "./model.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { StandingInstructionsMechanism } from "./standing-instructions.ts";
 
@@ -458,6 +459,14 @@ export interface EffortSpec {
   driverApplies: "now" | "next-turn" | null;
   /** The SDK driver owns the live level and accepts an absolute choice even before reporting one. */
   driverOwnsEffort?: boolean;
+  /**
+   * Split a legacy effort-suffixed model id into its base model id and separate effort when
+   * this harness's older builds stored effort inside the model id.
+   */
+  normalizeModelSelection?: (
+    model: string,
+    effort: ThinkingLevel | null,
+  ) => { model: string; effort: ThinkingLevel | null };
   /** The harness's own session-scoped effort control, or null when it has none. */
   sessionPicker:
     | {
@@ -1496,11 +1505,23 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // agy acp has no --effort flag. Select the model first, then set thought_level over ACP.
     effort: {
       levels: EFFORT_LEVELS_THROUGH_XHIGH,
-      levelsFor: (model) => /^gemini-4-(?:neon|hydrogen)(?:-|$)/.test(model ?? "")
-        ? EFFORT_LEVELS_THROUGH_XHIGH : ["low", "medium", "high"],
+      levelsFor: (model) => {
+        if (model && /^gemini-pro-orchestrator(?:-|$)/.test(model)) return [];
+        return /^gemini-4-(?:neon|hydrogen)(?:-|$)/.test(model ?? "")
+          ? EFFORT_LEVELS_THROUGH_XHIGH : ["low", "medium", "high"];
+      },
       launchArgs: () => [],
       driverApplies: "now",
       driverOwnsEffort: true,
+      normalizeModelSelection: (model, effort) => {
+        const { baseId, effort: suffixEffort } = splitAgyModelId(model);
+        if (!suffixEffort) return { model, effort };
+        const offered = HARNESS_CAPABILITIES.gemini.effort?.levelsFor(baseId) ?? [];
+        return {
+          model: baseId,
+          effort: effort ?? (offered.includes(suffixEffort) ? suffixEffort : null),
+        };
+      },
       sessionPicker: null,
     },
     advisor: null,
@@ -1586,6 +1607,20 @@ export function launchEffortLevels(
 export function effortPickerLevels(agent: AgentType, model: string | null): readonly ThinkingLevel[] {
   const effort = HARNESS_CAPABILITIES[agent].effort;
   return effort?.driverOwnsEffort ? effort.levelsFor(model) : effort?.levels ?? [];
+}
+
+/**
+ * Normalize a harness's stored or requested `(model, effort)` pair so legacy effort-suffixed
+ * Gemini (Antigravity) model ids become a base model plus a separate effort.
+ */
+export function normalizeHarnessModelSelection(
+  agent: AgentType,
+  model: string | null,
+  effort: ThinkingLevel | null,
+): { model: string | null; effort: ThinkingLevel | null } {
+  if (!model) return { model: null, effort };
+  const normalize = HARNESS_CAPABILITIES[agent].effort?.normalizeModelSelection;
+  return normalize ? normalize(model, effort) : { model, effort };
 }
 
 /**

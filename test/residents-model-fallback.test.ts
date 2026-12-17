@@ -479,6 +479,25 @@ test("launch-time fallback succeeds when the primary is missing or signed out an
   const primary = await launched(h, p.id, "req-available");
   assert.equal(primary.executionSlot, "primary");
   assert.equal(residentRunSummary(primary)?.fallback, null);
+
+  // If MCP resolution fails on an initial fallback launch, fail without consuming the desktop click.
+  h.probe.signedOut = true;
+  const pinned = profile(h, {
+    name: "Pinned Fallback",
+    authority: { controlOtherSessions: true },
+    mcp: { nativeSources: "pinned", inheritDefaults: true },
+  });
+  h.residents.mcpCatalog.read = async () => ({
+    agent: "claude", problem: "cannot read global MCP", readAt: Date.now(), servers: [],
+  });
+  const tasksBefore = h.registry.listTasks().length;
+  h.clicks.add("mcp-fails");
+  const failed = await h.residents.launch(pinned.id, { requestId: "mcp-fails", repoRoot: REPO }, { mayConsumeControlClick: true });
+  assert.ok("result" in failed && failed.result.state === "failed", JSON.stringify(failed));
+  assert.equal(failed.result.run.executionSlot, "fallback");
+  assert.match(failed.result.error, /cannot read global MCP/);
+  assert.equal(h.clicks.has("mcp-fails"), true);
+  assert.equal(h.registry.listTasks().length, tasksBefore);
 });
 
 test("launch-time fallback refuses dispatch without consuming the click if auto mode turns off during MCP resolution", async (t) => {

@@ -245,7 +245,7 @@ interface Playback {
   callHeld?: boolean;
   /** Why the manager ended it, for the playback log line. The first cause wins. */
   cause?: SpeechStopCause;
-  /** Monotonic time the listener first reported the line started, for the playback log line. */
+  /** Monotonic time the listener first reported the current part started, for the playback log line. */
   startedAt?: number;
   /** The interval a recovered start and the end receipt record between them (ms), or null when they do not order. */
   recoveredMs?: number | null;
@@ -966,6 +966,10 @@ export class VoiceSpeechManager {
     item.wav = next.audio.wav;
     item.job.durationMs = next.audio.durationMs;
     item.job.state = "ready";
+    // Each part is its own handoff and start: the part before it started and was heard, and says nothing of this one.
+    delete item.startedAt;
+    delete item.recoveredMs;
+    this.logSpeech("handed", item);
     delete item.next;
     item.awaitingNext = false;
     this.armPlayback(item, VOICE_SPEECH_START_LIMIT_MS);
@@ -1098,7 +1102,7 @@ export class VoiceSpeechManager {
     return "accepted";
   }
 
-  /** The listener's first start for this line, whether it arrived as a start or in the end receipt that recovered it. */
+  /** The listener's first start for the part playing now, whether it arrived as a start or in the end receipt that recovered it. */
   private markStarted(item: Playback, recoveredStartUs?: number) {
     if (item.startedAt !== undefined) return;
     item.startedAt = this.deps.now();

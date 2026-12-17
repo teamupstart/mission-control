@@ -528,11 +528,13 @@ let checkpointer: WalCheckpointer | undefined;
 //      indicators enabled) onto existing stored `voice` and `ui` records. Later changes stick.
 // 161: monotonic post-review repair attribution witnesses on `inspector_comments`
 //      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
-// 162: Focused Inbox Phase 2 verified speech and held playback: nullable conversation identity,
+// 162: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
+//      runs so automatic pull request draft capture repair resumes without scanning generic capture errors.
+// 163: Focused Inbox Phase 2 verified speech and held playback: nullable conversation identity,
 //      original filing policy, coverage verdict, bounded delivery reason and held-line link on
 //      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
 //      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 162;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 163;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4829,7 +4831,7 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
     addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
-    // Schema 162: content-free reply delivery diagnostic outcome (e.g. playback-finished, filed,
+    // Schema 163: content-free reply delivery diagnostic outcome (e.g. playback-finished, filed,
     // storage-failed) and durable failure-notice author/dismissal metadata, recorded without
     // retaining discarded reply text.
     addColumn(d, "operator_request_deliveries", "reply_outcome", "TEXT");
@@ -5493,7 +5495,8 @@ function migrate(d: DatabaseSync): void {
   d.exec(`CREATE INDEX IF NOT EXISTS ${RESUMPTION_INDEX.name}
     ON workflow_runs(updated_at DESC, id DESC) WHERE ${RESUMPTION_INDEX.predicate};
     DROP INDEX IF EXISTS idx_workflow_runs_resumption;
-    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79`);
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79;
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v80`);
   // A parked run's streak ends with the parked state, in the same write that ends it, whoever
   // makes that write. Without this, a run that left `waiting_for_session` and came back before
   // the sweep next looked would carry its old count into the new parked state.
@@ -7207,7 +7210,7 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "reply_request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
-    // Schema 162: Focused Inbox Phase 2 identity, coverage verdict, original policy, delivery reason
+    // Schema 163: Focused Inbox Phase 2 identity, coverage verdict, original policy, delivery reason
     // and held-line proof reference. All nullable with no retroactive backfill.
     addColumn(d, "voice_replies", "conversation_key", "TEXT");
     addColumn(d, "voice_replies", "filing_policy", "TEXT");

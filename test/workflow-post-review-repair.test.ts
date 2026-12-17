@@ -1313,6 +1313,60 @@ process.exit(1);
   assert.equal(otherPrVerdict.kind, "rejected");
   assert.equal(otherPrVerdict.reason, "unexplained_edit");
 
+  // Originating workflow-run lookup attributing the run to a different PR rejects as unexplained_edit,
+  // and a failed workflow-run lookup holds as stale_or_missing_proof.
+  writeFileSync(modeFile, "workflow-run-other-pr");
+  const workflowRunOtherPrEvidence = await readPostReviewRepairEvidence({
+    cwd: dir,
+    prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+    expectedHeadSha: FIX3_HEAD,
+    actionDeliveredAt: deliveryMs,
+  });
+  assert.ok(workflowRunOtherPrEvidence);
+  assert.deepEqual(workflowRunOtherPrEvidence.commits.get(A96_HEAD)?.ciFailures[0]?.workflowRunPullRequestNumbers, [9999]);
+  const workflowRunOtherPrVerdict = verifyPostReviewRepairProof({
+    ...workflowRunOtherPrEvidence,
+    expectedPrKey: PR_KEY,
+    expectedBranch: BRANCH,
+    expectedRepository: "teamupstart/mission-control",
+    expectedHeadSha: FIX3_HEAD,
+    expectedBase: { kind: "default" },
+    expectedBaseRefName: "main",
+    expectedPublishedTreeOid: TREE_FIX3,
+    reviewedTreeOid: TREE_R22,
+    actionDeliveredAt: deliveryMs,
+    minimumObservedAt: deliveryMs,
+    inspectorTriggers: [],
+  });
+  assert.equal(workflowRunOtherPrVerdict.kind, "rejected");
+  assert.equal(workflowRunOtherPrVerdict.reason, "unexplained_edit");
+
+  writeFileSync(modeFile, "workflow-run-error");
+  const workflowRunErrorEvidence = await readPostReviewRepairEvidence({
+    cwd: dir,
+    prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+    expectedHeadSha: FIX3_HEAD,
+    actionDeliveredAt: deliveryMs,
+  });
+  assert.ok(workflowRunErrorEvidence);
+  assert.equal(workflowRunErrorEvidence.commits.get(A96_HEAD)?.ciFailures[0]?.workflowRunUnverified, true);
+  const workflowRunErrorVerdict = verifyPostReviewRepairProof({
+    ...workflowRunErrorEvidence,
+    expectedPrKey: PR_KEY,
+    expectedBranch: BRANCH,
+    expectedRepository: "teamupstart/mission-control",
+    expectedHeadSha: FIX3_HEAD,
+    expectedBase: { kind: "default" },
+    expectedBaseRefName: "main",
+    expectedPublishedTreeOid: TREE_FIX3,
+    reviewedTreeOid: TREE_R22,
+    actionDeliveredAt: deliveryMs,
+    minimumObservedAt: deliveryMs,
+    inspectorTriggers: [],
+  });
+  assert.equal(workflowRunErrorVerdict.kind, "rejected");
+  assert.equal(workflowRunErrorVerdict.reason, "stale_or_missing_proof");
+
   // In-window CI failure on the same branch/SHA without startedAt cannot prove the check ran for
   // the superseded push and must be rejected as unexplained_edit.
   writeFileSync(modeFile, "missing-started-at");
@@ -2973,8 +3027,10 @@ test("publication readback retries a moved head and records it only when attribu
   assert.ok(flagWas);
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled: false }); });
 
-  for (const allowAttribution of [false, true]) {
-    const checkout = tempDir(`post-review-readback-${allowAttribution ? "ok" : "fail"}-`);
+  const validBaseSha = "bb".repeat(20);
+  for (const scenario of ["fail", "ok", "missing-live-base", "stale-proof"] as const) {
+    const allowAttribution = scenario !== "fail";
+    const checkout = tempDir(`post-review-readback-${scenario}-`);
     const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
     const author = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"];
     git("init", "--quiet", "--initial-branch=feature");
@@ -2994,7 +3050,8 @@ test("publication readback retries a moved head and records it only when attribu
       const prFile = join(ghDir, "pr.json");
       const callsFile = join(ghDir, "calls.txt");
       writeFileSync(callsFile, "");
-      const number = allowAttribution ? 2421 : 2420;
+      const numberByScenario = { fail: 2420, ok: 2421, "missing-live-base": 2422, "stale-proof": 2423 };
+      const number = numberByScenario[scenario];
       const key = `owner/repo#${number}`;
       writeFileSync(fakeGh, `#!${process.execPath}
 const fs = require("node:fs");
@@ -3014,7 +3071,7 @@ process.exit(1);
       let repairedTree = "";
       const candidate = { title: "fix(workflow): verify moved publication readback", body: "## Summary\n\nCovers moved head readback." };
 
-      const h = await harness(`readback-moved-head-${allowAttribution ? "ok" : "fail"}`, {
+      const h = await harness(`readback-moved-head-${scenario}`, {
       checkout,
       pullRequest: true,
       inspector: true,
@@ -3022,6 +3079,7 @@ process.exit(1);
       realLedger: true,
       repositoryHeadOid: reviewedHead,
       readPostReviewRepairEvidence: async ({ expectedHeadSha, actionDeliveredAt }) => {
+        if (scenario === "stale-proof") return null;
         const baseAt = deliveryTime || actionDeliveredAt;
         return {
           observedAt: Date.now(),
@@ -3033,6 +3091,7 @@ process.exit(1);
             headRefName: "feature",
             headRepository: "owner/repo",
             baseRefName: "main",
+            baseSha: scenario === "missing-live-base" ? "" : validBaseSha,
             defaultBranch: "main",
             createdAt: baseAt + 5_000,
             checks: "passing",
@@ -3101,6 +3160,7 @@ process.exit(1);
             headRefName: "feature",
             headRepository: { nameWithOwner: "owner/repo" },
             baseRefName: "main",
+            ...(scenario === "missing-live-base" ? {} : { baseRefOid: validBaseSha }),
             repository: { defaultBranchRef: { name: "main" } },
             title: candidate.title,
             body: candidate.body,
@@ -3123,9 +3183,15 @@ process.exit(1);
     const graphqlCalls = readFileSync(callsFile, "utf8").split("\n").filter((line) => line.includes("api graphql"));
     assert.ok(graphqlCalls.length >= 2, `expected initial readback and moved-head retry, got ${graphqlCalls.length}`);
 
-    if (!allowAttribution) {
+    if (scenario === "fail" || scenario === "missing-live-base") {
       assert.equal(h.store.getRun(runId)?.status, "blocked");
       assert.equal((h.store.getRun(runId)?.gateState as { code?: string } | null)?.code, "capture_failed");
+      assert.equal(h.store.listSubmissions(runId).length, 1);
+    } else if (scenario === "stale-proof") {
+      assert.equal(h.store.getRun(runId)?.status, "waiting_for_action");
+      const delivery = h.store.listDeliveries(runId).find((d) => d.state === "delivered");
+      const attempt = delivery?.nodeAttemptId ? h.store.getAttempt(delivery.nodeAttemptId) : null;
+      assert.equal(attempt ? h.store.sessionActionState(attempt)?.wait : null, "awaiting_pull_request");
       assert.equal(h.store.listSubmissions(runId).length, 1);
     } else {
       await waitFor(
@@ -7323,7 +7389,7 @@ if (queryArg.includes("reviewThreads(first:100,after:$after)") || (queryArg.incl
     ? [{ id: "thread-pg2-bad", isResolved: false, path: "src/b.ts", comments: { nodes: [] } }]
     : [{
         id: "thread-pg2",
-        isResolved: true,
+        isResolved: false,
         path: "src/b.ts",
         comments: {
           nodes: [{
@@ -7460,7 +7526,7 @@ process.exit(0);
     else process.env.MISSION_GH_BIN = previousGh;
   });
 
-  // 1. Both check-context pagination and review-thread pagination succeed.
+  // 1. Both check-context pagination and review-thread pagination succeed, including an open thread on page 2.
   writeFileSync(modeFile, "ok");
   const evidence = await readPostReviewRepairEvidence({
     cwd: dir,
@@ -7472,7 +7538,18 @@ process.exit(0);
   assert.equal(evidence.commits.get(A96_HEAD)?.ciFailuresTruncated, undefined);
   assert.equal(evidence.commits.get(A96_HEAD)?.ciFailures.length, 1);
   assert.equal(evidence.remoteInspectorStatus?.threadsVerified, true);
-  assert.equal(evidence.remoteInspectorStatus?.openThreadCount, 0);
+  assert.equal(evidence.remoteInspectorStatus?.openThreadCount, 1);
+  const okFreshThreads = await readFreshInspectorThreadResolutions({
+    cwd: dir,
+    prUrl: "https://github.com/teamupstart/mission-control/pull/2369",
+    expectedPrKey: PR_KEY,
+    expectedHeadSha: FIX1_HEAD,
+  });
+  assert.ok(okFreshThreads);
+  assert.equal(okFreshThreads.openThreadCount, 1);
+  assert.equal(okFreshThreads.threads.length, 2);
+  assert.equal(okFreshThreads.threads.find((t) => t.fingerprint === "fp-pg-1")?.isResolved, true);
+  assert.equal(okFreshThreads.threads.find((t) => t.fingerprint === "fp-pg-2")?.isResolved, false);
   const verdict = verifyPostReviewRepairProof({
     ...evidence,
     expectedPrKey: PR_KEY,
@@ -7539,7 +7616,13 @@ process.exit(0);
 });
 
 test("schema version advances to 159 and expectedAdoptionSequence guards createInspectorOnlySubmission against concurrent intent adoption", async () => {
-  const { CURRENT_DATABASE_SCHEMA_VERSION, openDb } = await import("../src/server/db.ts");
+  const {
+    CURRENT_DATABASE_SCHEMA_VERSION,
+    loadInspectorComments,
+    openDb,
+    upsertInspectorComment,
+  } = await import("../src/server/db.ts");
+  const { recordObservedThreadResolutions } = await import("../src/server/inspector/worker.ts");
   assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 159, "schema version must include migration 159");
   assert.equal(
     (openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
@@ -7585,6 +7668,95 @@ test("schema version advances to 159 and expectedAdoptionSequence guards createI
       now: Date.now(),
     });
     assert.equal(mismatched, null, "store must refuse inspector_only insert when intent adoption sequence changed");
+    assert.equal(h.store.listSubmissions(runId).length, 1, "mismatched sequence must leave submission count unchanged");
+
+    const matched = h.store.createInspectorOnlySubmission({
+      id: "allowed-by-adoption-seq",
+      runId,
+      triggerKey: `inspector-head:${runId}:${FIX1_HEAD}`,
+      newHeadSha: FIX1_HEAD,
+      failedHeadSha: A96_HEAD,
+      priorFindingFingerprints: ["fp-1"],
+      bypassReason: "Attributable post-review CI or GitHub Inspector repair",
+      expectedState: gate,
+      state: { ...gate, targetHeadSha: FIX1_HEAD, waitReason: "review_pending" },
+      expectedAdoptionSequence: run.intentAdoption?.sequence ?? null,
+      now: Date.now(),
+    });
+    assert.ok(matched, "store must allow inspector_only insert when intent adoption sequence matches");
+    assert.equal(h.store.listSubmissions(runId).length, 2);
+
+    // Witness-only updates must never reopen a finding whose status was concurrently reconciled to resolved.
+    const prKey = "owner/repo#2491";
+    const commentUrl = "https://github.com/owner/repo/pull/2491#discussion_r1";
+    const now = Date.now();
+    upsertInspectorComment({
+      id: "witness-race-1",
+      prKey,
+      fingerprint: "fp-race",
+      path: "src/a.ts",
+      line: 10,
+      title: "Race check",
+      body: "Body",
+      severity: "major",
+      round: 1,
+      status: "resolved",
+      replies: 0,
+      answeredCommentId: null,
+      resolutionPending: false,
+      postedAt: now - 5_000,
+      githubUrl: commentUrl,
+      createdAt: now - 5_000,
+      updatedAt: now - 1_000,
+      firstResolvedAt: now - 1_000,
+      openVerifiedUntil: null,
+      witnessCommentUrl: commentUrl,
+    });
+    const staleOpenRow = {
+      id: "witness-race-1",
+      prKey,
+      fingerprint: "fp-race",
+      path: "src/a.ts",
+      line: 10,
+      title: "Race check",
+      body: "Body",
+      severity: "major" as const,
+      round: 1,
+      status: "open" as const,
+      replies: 0,
+      answeredCommentId: null,
+      resolutionPending: false,
+      postedAt: now - 5_000,
+      githubUrl: commentUrl,
+      createdAt: now - 5_000,
+      updatedAt: now - 5_000,
+      firstResolvedAt: null,
+      openVerifiedUntil: null,
+      witnessCommentUrl: null,
+    };
+    recordObservedThreadResolutions(
+      new Map([["fp-race", staleOpenRow]]),
+      [{
+        id: "thread-race-1",
+        isResolved: false,
+        path: "src/a.ts",
+        comments: [{
+          id: "c-race-1",
+          databaseId: 1,
+          url: commentUrl,
+          body: `${formatMarker({ id: "witness-race-1", fingerprint: "fp-race", round: 1 })}\nRace check`,
+          author: "Jordan7265",
+          createdAt: new Date(now - 5_000).toISOString(),
+          updatedAt: new Date(now - 5_000).toISOString(),
+        }],
+      }],
+      "Jordan7265",
+      now - 2_000,
+    );
+    const persisted = loadInspectorComments(prKey).find((c) => c.fingerprint === "fp-race");
+    assert.equal(persisted?.status, "resolved", "delayed open observation must never reopen a resolved row");
+    assert.equal(persisted?.firstResolvedAt, now - 1_000);
+    assert.equal(persisted?.openVerifiedUntil, null, "openVerifiedUntil must stay frozen once firstResolvedAt is set");
   } finally {
     await h.stop();
   }

@@ -504,11 +504,16 @@ export class WorkflowPullRequestWriting {
       || !publicationBranchMatches({ branch, repository }, pr)
       || !publicationBaseMatches(intendedBase, pr.baseRefName, pr.defaultBranch)) throw refuse();
     const reviewedTreeOid = workflowPublicationTree(context.data.evidence);
-    let matchesReviewedContent = pr.headSha === checkoutHead.headOid
+    const checkoutAtPrHead = pr.headSha === checkoutHead.headOid;
+    let matchesReviewedContent = checkoutAtPrHead
       ? await checkoutMatchesReviewedHead(scope.checkout, context.data.evidence, checkoutHead.headOid)
       : publicationTreeMatches(pr, reviewedTreeOid);
     let verifiedRepairBaseSha: string | null = typeof pr.baseSha === "string" && FULL_SHA.test(pr.baseSha) ? pr.baseSha : null;
-    if (!matchesReviewedContent && pr.headSha === checkoutHead.headOid && reviewedTreeOid && this.verifyPostReviewRepair) {
+    const canVerifyPostReviewRepair = !matchesReviewedContent
+      && reviewedTreeOid
+      && this.verifyPostReviewRepair
+      && (checkoutAtPrHead || await checkoutMatchesReviewedHead(scope.checkout, context.data.evidence, checkoutHead.headOid));
+    if (canVerifyPostReviewRepair) {
       const verified = await this.verifyPostReviewRepair({
         run,
         binding,
@@ -555,6 +560,13 @@ export class WorkflowPullRequestWriting {
       sessionId: session.id, noteKey: binding.noteKey,
       cwd: binding.sessionCwd ?? scope.checkout, repoRoot: binding.sessionRepoRoot ?? scope.repoRoot,
     }, pr, observationStartedAt, lineage)) throw refuse();
+    if (verifiedRepairBaseSha) {
+      this.store.appendEvent(run.id, "pull_request_adoption_verified", {
+        deliveryId: handoff.deliveryId,
+        prKey: target.key,
+        baseSha: verifiedRepairBaseSha,
+      });
+    }
     return { ...current, adoptedPullRequestKey: target.key, verifiedRepairBaseSha };
   }
 

@@ -7056,6 +7056,25 @@ export class WorkflowManager {
   }
 
   /**
+   * Earliest verified PR base SHA recorded when `verifyExistingPullRequest` (branch lookup
+   * or `session_request`) adopted this PR for the current publication delivery.
+   */
+  private adoptionVerifiedBaseSha(runId: string, deliveryId: string, prKey: string): string | null {
+    const events = this.store.listEvents(runId);
+    for (const event of events) {
+      if (event.kind !== "pull_request_adoption_verified") continue;
+      const payload = event.payload;
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) continue;
+      if (payload.deliveryId === deliveryId
+        && typeof payload.prKey === "string" && payload.prKey.toLowerCase() === prKey.toLowerCase()
+        && typeof payload.baseSha === "string" && FULL_SHA.test(payload.baseSha)) {
+        return payload.baseSha;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Reconcile posted local findings whose exact GitHub thread is confirmed resolved by fresh
    * GitHub proof so human-resolved threads do not block the final gate.
    */
@@ -9924,7 +9943,9 @@ export class WorkflowManager {
     let expectation = publication;
     if (publication.kind === "pull_request") {
       let readback: PullRequestReadbackResult | null;
-      let readbackVerifiedBaseSha: string | null = publication.verifiedBaseSha ?? null;
+      let readbackVerifiedBaseSha: string | null = publication.verifiedBaseSha
+        ?? this.adoptionVerifiedBaseSha(run.id, delivery.id, publication.pullRequestKey)
+        ?? null;
       try {
         const reviewed = this.pullRequestWriting.reviewed(run, binding, submission);
         if (reviewed.kind === "unchanged") {
@@ -9997,8 +10018,15 @@ export class WorkflowManager {
                       baseSha: confirmedBaseSha,
                     });
                   }
+                } else if (branch && (verdict === null || (verdict.kind === "rejected" && verdict.reason === "stale_or_missing_proof"))) {
+                  readback = {
+                    kind: "unavailable",
+                    detail: verdict?.detail ?? "Post-review repair proof is temporarily unavailable.",
+                  };
                 }
               }
+            } else if (retried.kind === "unavailable") {
+              readback = retried;
             }
           }
         }

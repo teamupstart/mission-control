@@ -14,6 +14,7 @@ import {
   loadInspectorComments,
   loadOpenInspectorPrs,
   revokeInspectorPrStack,
+  updateInspectorCommentWitness,
   updateInspectorPr,
   upsertInspectorComment,
 } from "../db.ts";
@@ -823,13 +824,14 @@ async function processPr(
   }
 
   const rows = existingByFingerprint(pr.key);
-  const seenSources = snapshotLinkSources(s);
+  let snapshot = s;
+  const seenSources = snapshotLinkSources(snapshot);
   recordFindingUrls(rows, seenSources, login);
-  recordObservedThreadResolutions(rows, s.threads, login, fetchStartedAt);
-  if (!s.threadError && s.threadsPageInfo?.hasNextPage) {
+  recordObservedThreadResolutions(rows, snapshot.threads, login, fetchStartedAt);
+  if (!snapshot.threadError && snapshot.threadsPageInfo?.hasNextPage) {
     const seenUrls = new Set<string>();
     const seenFingerprints = new Set<string>();
-    for (const thread of s.threads) {
+    for (const thread of snapshot.threads) {
       const first = thread.comments[0];
       if (!first || !isOurs(first, login)) continue;
       if (first.url) seenUrls.add(first.url);
@@ -841,16 +843,30 @@ async function processPr(
       && row.line !== null
       && (row.githubUrl ? !seenUrls.has(row.githubUrl) : !seenFingerprints.has(row.fingerprint)));
     if (needsMoreThreadPages()) {
-      let pageInfo = s.threadsPageInfo;
+      let pageInfo = snapshot.threadsPageInfo;
       const cursors = new Set<string>();
       for (let page = 0; page < 10 && pageInfo?.hasNextPage && needsMoreThreadPages(); page++) {
-        if (!pageInfo.endCursor || cursors.has(pageInfo.endCursor)) break;
+        if (!pageInfo.endCursor || cursors.has(pageInfo.endCursor)) {
+          snapshot = { ...snapshot, threadError: snapshot.threadError ?? "could not traverse all review thread pages" };
+          break;
+        }
         cursors.add(pageInfo.endCursor);
         const pageStartedAt = clock();
         const nextPage = await fetchThreadPage(dir, pr.owner, pr.repo, pr.number, pageInfo.endCursor);
-        if (!nextPage.ok || !nextPage.value || nextPage.value.error) break;
+        if (!nextPage.ok || !nextPage.value || nextPage.value.error) {
+          snapshot = {
+            ...snapshot,
+            threadError: snapshot.threadError ?? nextPage.value?.error ?? nextPage.error ?? "could not read additional review thread pages",
+          };
+          break;
+        }
         seenSources.threads = [...seenSources.threads, ...nextPage.value.threads];
         if (!nextPage.value.pageInfo.hasNextPage) seenSources.threadsComplete = true;
+        snapshot = {
+          ...snapshot,
+          threads: [...seenSources.threads],
+          threadsPageInfo: nextPage.value.pageInfo,
+        };
         for (const thread of nextPage.value.threads) {
           const first = thread.comments[0];
           if (!first || !isOurs(first, login)) continue;
@@ -870,8 +886,8 @@ async function processPr(
   // the one owner of that answer; a failure to get it is no match, which keeps the GitHub
   // review. A matched head gets no review, no reply and no post below - observation, the
   // CodeRabbit follow-up, the stack lifecycle and the merge check above and below still run.
-  const localMatch = s.headSha
-    ? await localReview(pr.key, { headSha: s.headSha, baseRefName: s.baseRefName || null }).catch((error: unknown) => {
+  const localMatch = snapshot.headSha
+    ? await localReview(pr.key, { headSha: snapshot.headSha, baseRefName: snapshot.baseRefName || null }).catch((error: unknown) => {
       console.error("[inspector] local review match failed:", pr.key, error);
       return null;
     })
@@ -885,7 +901,7 @@ async function processPr(
   const work = new Map<string, () => Promise<string | null>>();
   const resolutionKey = (threadId: string) => `resolve:${threadId}`;
   if (post && !localMatch) {
-    for (const w of threadsAwaitingUs(s, rows, login)) {
+    for (const w of threadsAwaitingUs(snapshot, rows, login)) {
       if (w.newest.databaseId === null) continue;
       const key = `reply:${w.newest.databaseId}`;
       work.set(key, async () => {
@@ -902,7 +918,7 @@ async function processPr(
       });
     }
     // Only a previously authorized resolution on an owned thread may be retried.
-    for (const [fingerprint, thread] of ourThreads(s, login)) {
+    for (const [fingerprint, thread] of ourThreads(snapshot, login)) {
       const pending = rows.get(fingerprint);
       if (!pending?.resolutionPending) continue;
       if (thread.rootCommentUrl && pending.githubUrl && thread.rootCommentUrl !== pending.githubUrl) continue;
@@ -969,7 +985,7 @@ async function processPr(
   let gated = pr;
   if (pr.stack) {
     try {
-      await refreshStackRelease(pr, s, dir, activeStackGitHub(), now);
+      await refreshStackRelease(pr, snapshot, dir, activeStackGitHub(), now);
     } catch (error) {
       // A release that could not be checked is not trusted.
       revokeInspectorPrStack(pr.key, now);
@@ -983,7 +999,7 @@ async function processPr(
   // merge gate and the review reuse below may trust the recorded review.
   let baseReview: "current" | "changed" | "unknown" = "current";
   try {
-    baseReview = await reviewedStackBase(gated, s, dir, activeStackGitHub(), now);
+    baseReview = await reviewedStackBase(gated, snapshot, dir, activeStackGitHub(), now);
   } catch (error) {
     baseReview = "unknown";
     console.error("[inspector] stacked review base check failed:", pr.key, error);
@@ -997,11 +1013,11 @@ async function processPr(
   if (
     baseReview === "current" &&
     gated.reviewComplete !== false &&
-    await maybeMerge(cfg, gated, dir, s, rows, now, workflowGate, localMatch,
-      () => localReview(pr.key, { headSha: s.headSha, baseRefName: s.baseRefName || null }))
+    await maybeMerge(cfg, gated, dir, snapshot, rows, now, workflowGate, localMatch,
+      () => localReview(pr.key, { headSha: snapshot.headSha, baseRefName: snapshot.baseRefName || null }))
   ) return true;
 
-  if (localMatch) return recordLocalReview(pr, s, posture, now) || acted;
+  if (localMatch) return recordLocalReview(pr, snapshot, posture, now) || acted;
 
   // 3. Nothing pushed: reuse the completed review and finish any pending publication.
   //
@@ -1013,11 +1029,11 @@ async function processPr(
   // Reaching the no-op branch having failed nothing means the PR is healthy again, so a
   // stale error from an earlier tick is cleared unless this publication attempt fails.
   if (
-    s.headSha &&
-    s.headSha === pr.headSha &&
+    snapshot.headSha &&
+    snapshot.headSha === pr.headSha &&
     // The same head against a different base is a different diff: a stacked pull request
     // retargeted without a restack must be reviewed again, never reuse the old verdict.
-    !reviewBaseChanged(pr.reviewedBaseRef ?? null, s.baseRefName || null, s.defaultBranch || null) &&
+    !reviewBaseChanged(pr.reviewedBaseRef ?? null, snapshot.baseRefName || null, snapshot.defaultBranch || null) &&
     // ...and the same base name over a moved merge base is a different diff too.
     baseReview === "current" &&
     // A head recorded from a local match is not a GitHub review. A matched head returned above,
@@ -1030,7 +1046,7 @@ async function processPr(
     // are resolved, review again on this head; only complete provenance can be reused.
     && (!post || pr.reviewComplete === true || [...rows.values()].some((row) => row.status !== "resolved"))
   ) {
-    const published = await publishCleanReview(pr, dir, s, rows, post, login, now, clock, tick, resolvedThreadIds);
+    const published = await publishCleanReview(pr, dir, snapshot, rows, post, login, now, clock, tick, resolvedThreadIds);
     if (!tick.failed) {
       const current = getInspectorPr(pr.key);
       if (current && (current.lastError || current.failCount > 0)) {
@@ -1049,7 +1065,7 @@ async function processPr(
     if (pr.round >= limit) return noteFailure(pr, inspectorReviewLimitError(limit), tick);
     if (!post || !inspectorRecoveryConsent(pr)) return acted;
   }
-  const reviewed = await reviewRound(cfg, pr, dir, s, rows, post, login, now, fetchStartedAt, clock, tick, readDiff, resolvedThreadIds);
+  const reviewed = await reviewRound(cfg, pr, dir, snapshot, rows, post, login, now, fetchStartedAt, clock, tick, readDiff, resolvedThreadIds);
   return acted || reviewed;
 }
 
@@ -1391,8 +1407,17 @@ async function reviewRound(
   if (recovering && !inspectorRecoveryConsent(pr)) return false;
 
   // Findings with no thread to close - everything drafted in dry run, and anything
-  // demoted into the review body. Nothing to ask GitHub for, so nothing can refuse.
-  for (const fp of plan.resolveLocal) closeRow(rows, fp, now, null, null);
+  // demoted into the review body. Never infer absence of an open inline thread when
+  // thread pagination was incomplete or errored.
+  const threadsIncomplete = Boolean(s.threadError || s.threadsPageInfo?.hasNextPage);
+  for (const fp of plan.resolveLocal) {
+    const row = rows.get(fp);
+    if (post && threadsIncomplete && !threads.has(fp) && row?.status === "open" && row.line !== null) {
+      noteFailure(pr, "could not read all review threads before resolving a posted finding", tick);
+      continue;
+    }
+    closeRow(rows, fp, now, null, null);
+  }
 
   const comments = new Map(plan.inline.map((c) => [c.fingerprint, {
     path: c.path,
@@ -1711,7 +1736,9 @@ function recordFindingUrls(rows: Map<string, InspectorComment>, sources: LinkSou
     const next: InspectorComment = {
       ...row,
       githubUrl: url,
-      ...(postingChanged ? { firstResolvedAt: null, openVerifiedUntil: null, witnessCommentUrl: null } : {}),
+      ...(postingChanged
+        ? { resolutionPending: false, firstResolvedAt: null, openVerifiedUntil: null, witnessCommentUrl: null }
+        : {}),
     };
     rows.set(fp, next);
     upsertInspectorComment(next);
@@ -1753,20 +1780,33 @@ export function recordObservedThreadResolutions(
         witnessCommentUrl: witnessUrl,
       };
       rows.set(fp, next);
-      upsertInspectorComment(next);
+      updateInspectorCommentWitness({
+        prKey: row.prKey,
+        fingerprint: fp,
+        githubUrl: first.url ?? null,
+        firstResolvedAt: now,
+        witnessCommentUrl: witnessUrl,
+      });
     } else if (
       row.status === "open"
       && row.firstResolvedAt == null
       && (row.openVerifiedUntil == null || now > row.openVerifiedUntil || (witnessUrl && row.witnessCommentUrl !== witnessUrl))
     ) {
+      const openVerifiedUntil = row.openVerifiedUntil == null ? now : Math.max(row.openVerifiedUntil, now);
       const next: InspectorComment = {
         ...row,
         ...(first.url ? { githubUrl: first.url } : {}),
-        openVerifiedUntil: row.openVerifiedUntil == null ? now : Math.max(row.openVerifiedUntil, now),
+        openVerifiedUntil,
         witnessCommentUrl: witnessUrl,
       };
       rows.set(fp, next);
-      upsertInspectorComment(next);
+      updateInspectorCommentWitness({
+        prKey: row.prKey,
+        fingerprint: fp,
+        githubUrl: first.url ?? null,
+        openVerifiedUntil,
+        witnessCommentUrl: witnessUrl,
+      });
     }
   }
 }

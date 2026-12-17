@@ -2,7 +2,16 @@ import { z } from "zod";
 import type { PrChecks } from "@shared/types.ts";
 import { ghBin } from "../config.ts";
 import type { ChecksState } from "@shared/shipping.ts";
-import { authenticatedLogin, fetchPr, fetchThreadPage, parsePrUrl, type ThreadSnapshot } from "../inspector/github.ts";
+import {
+  authenticatedLogin,
+  cleanReviewExists,
+  fetchPr,
+  fetchReviewPage,
+  fetchThreadPage,
+  parsePrUrl,
+  type PrSnapshot,
+  type ThreadSnapshot,
+} from "../inspector/github.ts";
 import {
   CLEAN_REVIEW_FINGERPRINT,
   isCleanReview,
@@ -20,6 +29,7 @@ const MAX_REPAIR_CHAIN_COMMITS = 30;
 const MAX_CHECK_CONTEXT_PAGES = 10;
 const MAX_WORKFLOW_RUN_LOOKUPS = 20;
 const MAX_REVIEW_THREAD_PAGES = 10;
+const MAX_CLEAN_REVIEW_PAGES = 10;
 const REPOSITORY_NAME = /^[\w.-]+\/[\w.-]+$/;
 
 /**
@@ -1399,6 +1409,43 @@ async function hydrateOriginatingWorkflowRunPrs(
   }
 }
 
+function sameInspectorFirstPageThreads(
+  before: readonly ThreadSnapshot[],
+  after: readonly ThreadSnapshot[],
+  login: string,
+): boolean {
+  const summarize = (threads: readonly ThreadSnapshot[]) => {
+    const out: string[] = [];
+    for (const thread of threads) {
+      const first = thread.comments[0];
+      if (!first || !isOurs(first, login)) continue;
+      out.push(`${thread.id}|${first.url ?? ""}|${thread.isResolved ? "1" : "0"}`);
+    }
+    out.sort();
+    return out;
+  };
+  const a = summarize(before);
+  const b = summarize(after);
+  if (a.length !== b.length) return false;
+  return a.every((entry, idx) => entry === b[idx]);
+}
+
+function sameRefUpdates(
+  before: readonly PostReviewRepairPushUpdate[],
+  after: readonly PostReviewRepairPushUpdate[],
+): boolean {
+  if (before.length !== after.length) return false;
+  return before.every((u, idx) => {
+    const v = after[idx]!;
+    return u.id === v.id
+      && u.ref === v.ref
+      && u.before === v.before
+      && u.after === v.after
+      && u.changedAt === v.changedAt
+      && u.activityType === v.activityType;
+  });
+}
+
 /**
  * Read fresh GitHub PR metadata, branch push activity, and per-commit trees/CI failures
  * for Option 2 post-review repair verification. Re-reads live PR metadata and CI after
@@ -1464,28 +1511,40 @@ export async function readPostReviewRepairEvidence(
       commits: new Map(),
     };
   }
+  const threadReadObservedAt = observedAt;
   const threadRead = batch.viewerLogin !== null
     ? await readAllReviewThreads(input.cwd, owner, repo, number, freshResult.value)
     : null;
-  let cleanReviewsSource = freshResult.value.reviews;
+  let cleanReviewSnapshot: Pick<PrSnapshot, "reviews" | "reviewsPageInfo"> = freshResult.value;
   if (threadRead?.paginated) {
-    // Re-confirm live PR identity and checks after reading additional thread pages.
+    // Re-confirm live PR identity, checks, and page-1 Inspector threads after reading
+    // additional thread pages. Keep `observedAt` no later than the thread snapshot so a
+    // stale pre-pagination thread count can never be stamped as newer than a later reopen.
     const postPagination = await fetchPr(input.cwd, owner, repo, number);
-    observedAt = Date.now();
     if (!postPagination.ok || !postPagination.value) return null;
     const latestPr = toRemotePr(parsed.key, postPagination.value);
     const secondDrift = sameRemotePrIdentity(pr, latestPr);
     if (secondDrift.changed) {
       return {
-        observedAt,
+        observedAt: Date.now(),
         pr: latestPr,
         ...(secondDrift.baseShaChanged ? { baseShaChangedDuringRead: true } : {}),
         refUpdates: [],
         commits: new Map(),
       };
     }
+    if (batch.viewerLogin !== null
+      && !sameInspectorFirstPageThreads(freshResult.value.threads, postPagination.value.threads, batch.viewerLogin)) {
+      return null;
+    }
     freshPr = latestPr;
-    cleanReviewsSource = postPagination.value.reviews;
+    cleanReviewSnapshot = postPagination.value;
+    observedAt = threadReadObservedAt;
+  }
+  // Confirm branch ref activity did not advance and revert to the same tip during verification.
+  const confirmActivity = await readBranchRefActivity(input.cwd, snapshot.headRepository, `refs/heads/${snapshot.headRefName}`);
+  if (!confirmActivity || confirmActivity.truncated !== activity.truncated || !sameRefUpdates(activity.updates, confirmActivity.updates)) {
+    return null;
   }
   const threadsVerified = threadRead !== null && batch.viewerLogin !== null;
   const allThreads = threadRead?.threads ?? [];
@@ -1526,8 +1585,29 @@ export async function readPostReviewRepairEvidence(
       if (!thread.isResolved) openThreadCount++;
     }
   }
-  const cleanReviewOnHead = batch.viewerLogin !== null
-    && cleanReviewsSource.some((review) => isCleanReview(review, batch.viewerLogin, freshPr.headSha));
+  let cleanReviewOnHead = false;
+  if (batch.viewerLogin !== null) {
+    let reviewPages = 0;
+    const cleanCheck = await cleanReviewExists(
+      {
+        cwd: input.cwd,
+        owner,
+        repo,
+        number,
+        snapshot: cleanReviewSnapshot,
+        login: batch.viewerLogin,
+        headSha: freshPr.headSha,
+      },
+      async (before) => {
+        if (reviewPages >= MAX_CLEAN_REVIEW_PAGES) {
+          return { ok: false, error: "review history pagination limit reached" };
+        }
+        reviewPages++;
+        return fetchReviewPage(input.cwd, owner, repo, number, before);
+      },
+    );
+    cleanReviewOnHead = cleanCheck.ok && cleanCheck.value === true;
+  }
   return {
     observedAt,
     pr: freshPr,

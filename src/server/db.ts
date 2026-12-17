@@ -3174,8 +3174,11 @@ function createSchemaObjects(d: DatabaseSync): void {
       replies             INTEGER NOT NULL DEFAULT 0,
       answered_comment_id INTEGER,           -- newest foreign comment we've answered
       created_at          INTEGER NOT NULL,
-      resolution_pending INTEGER NOT NULL DEFAULT 0,
-      updated_at          INTEGER NOT NULL
+      resolution_pending  INTEGER NOT NULL DEFAULT 0,
+      updated_at          INTEGER NOT NULL,
+      first_resolved_at   INTEGER,
+      open_verified_until INTEGER,
+      witness_comment_url TEXT
     );
     -- No index on (pr_key) alone: it is the leftmost prefix of the unique index below,
     -- so it can serve no query that one cannot, and it costs a write per row.
@@ -22081,6 +22084,60 @@ export function upsertInspectorComment(c: InspectorComment): void {
       firstResolvedAt,
       openVerifiedUntil,
       witnessCommentUrl,
+    );
+}
+
+/**
+ * Persist observed GitHub thread witness fields without modifying `status`,
+ * `resolution_pending`, or `updated_at`, so a delayed poll observation cannot
+ * reopen a row that another path already reconciled as resolved.
+ */
+export function updateInspectorCommentWitness(input: {
+  prKey: string;
+  fingerprint: string;
+  githubUrl?: string | null;
+  firstResolvedAt?: number | null;
+  openVerifiedUntil?: number | null;
+  witnessCommentUrl?: string | null;
+}): void {
+  const githubUrl = input.githubUrl ?? null;
+  const firstResolvedAt = input.firstResolvedAt ?? null;
+  const openVerifiedUntil = input.openVerifiedUntil ?? null;
+  const witnessCommentUrl = input.witnessCommentUrl
+    ?? (firstResolvedAt !== null || openVerifiedUntil !== null ? githubUrl : null);
+  openDb()
+    .prepare(
+      `UPDATE inspector_comments
+       SET
+         github_url = COALESCE(?, github_url),
+         first_resolved_at = COALESCE(first_resolved_at, ?),
+         open_verified_until = CASE
+           WHEN first_resolved_at IS NOT NULL THEN open_verified_until
+           WHEN ? IS NULL THEN open_verified_until
+           WHEN open_verified_until IS NULL THEN ?
+           ELSE MAX(open_verified_until, ?)
+         END,
+         witness_comment_url = COALESCE(witness_comment_url, ?, ?)
+       WHERE pr_key = ?
+         AND fingerprint = ?
+         AND (
+           ? IS NULL
+           OR github_url IS NULL
+           OR github_url = ?
+         )`,
+    )
+    .run(
+      githubUrl,
+      firstResolvedAt,
+      openVerifiedUntil,
+      openVerifiedUntil,
+      openVerifiedUntil,
+      witnessCommentUrl,
+      githubUrl,
+      input.prKey,
+      input.fingerprint,
+      githubUrl,
+      githubUrl,
     );
 }
 

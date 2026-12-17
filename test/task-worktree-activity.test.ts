@@ -220,7 +220,11 @@ test("a real git read suspended past its budget still answers, instead of report
   let suspendedSpawns = 0;
   childProcess.spawn = ((command: string, ...rest: unknown[]) => {
     const child = (realSpawn as (...args: unknown[]) => ReturnType<typeof realSpawn>)(command, ...rest);
-    if (/(^|\/)git$/.test(command)) {
+    const args = Array.isArray(rest[0]) ? (rest[0] as string[]) : [];
+    const target = command === "/usr/sbin/taskpolicy" && args[0] === "-b" && args[1] === "--"
+      ? (args[2] ?? command)
+      : command;
+    if (/(^|\/)git$/.test(target)) {
       suspendedSpawns += 1;
       suspendFor(900);
     }

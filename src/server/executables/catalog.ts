@@ -5,6 +5,7 @@ import {
   EXECUTABLE_IDS,
   type ExecutableId,
 } from "@shared/executables.ts";
+import { MACOS_TASKPOLICY_PATH } from "../platform/background-qos.ts";
 import { executableEnvironmentFor } from "../platform/executable-environment.ts";
 
 export interface ExecutableCandidateContext {
@@ -190,6 +191,9 @@ export const FIXED_OS_EXECUTABLES = {
   // or "no way to open", and the link is printed instead.
   pgrep: "/usr/bin/pgrep",
   xdgOpen: "/usr/bin/xdg-open",
+  // macOS background QoS launcher (`taskpolicy -b` / `PRIO_DARWIN_BG`), keeping heavy background
+  // agent/check/git subprocesses on E-cores so CPU-bound voice inference retains P-core headroom.
+  taskpolicy: MACOS_TASKPOLICY_PATH,
 } as const;
 
 export type FixedOsExecutableId = keyof typeof FIXED_OS_EXECUTABLES;

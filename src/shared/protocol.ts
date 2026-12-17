@@ -8014,7 +8014,7 @@ const WorkflowContextSnapshotFields = z.object({
       timestamp: z.number().int().nonnegative().optional(),
       omittedMiddleBytes: z.number().int().positive().optional(),
       nonOperator: z.literal(true).optional(),
-    })).max(100),
+    })).max(WORKFLOW_EXECUTION_LIMITS.transcriptTurns),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
     transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),
     transcriptTruncated: z.boolean(),

@@ -160,3 +160,20 @@ test("an iTerm2 environment ID binds to the bare GUID returned by AppleScript", 
   const sess = { terminals: [mkEmuHandle({ backend: "iterm", paneId: "UUID" })] } as Session;
   assert.equal(hookKey, sessionKey(sess));
 });
+
+test("the hook's pid key and discovery's pid key agree, so paneless binding works", async () => {
+  // Discovery names a session by its root agent pid; the hook captures the agent's pid chain.
+  // The registry compares them exactly, so the chain a hook sends must contain `Session.pid`.
+  const { correlate } = await import("../src/server/discovery/correlate.ts");
+  const procs = [
+    { pid: 40, ppid: 1, tty: "ttys9", startRaw: "", startMs: 1, command: "-zsh", agent: null, agentNative: false },
+    { pid: 41, ppid: 40, tty: "ttys9", startRaw: "", startMs: 2, command: "claude", agent: "claude", agentNative: true },
+  ];
+  const [found] = correlate({ procs, terminals: [] } as never, new Map([[41, "/w"]]));
+  assert.equal(found?.pid, 41);
+  const chain = [42, found!.pid, 40]; // hook script, its agent, the shell above
+  const { Registry } = await import("../src/server/registry.ts");
+  const registry = new Registry();
+  registry.applyDiscovery([found!]);
+  assert.equal(registry.findSessionByEnv({ agentPids: chain }, null, null)?.pid, 41);
+});

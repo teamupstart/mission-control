@@ -5629,14 +5629,15 @@ export class Registry extends EventEmitter {
     key: string | null,
     options: { includeRetiredMissionTargets?: boolean } = {},
   ): Session | undefined {
-    const s = this.findSessionByEnv(evt.env, evt.sessionId, evt.cwd, key, options);
+    const s = this.findSessionByEnv(evt.env, evt.sessionId, evt.cwd, key, { ...options, agent: evt.agent });
     return s?.agent === evt.agent ? s : undefined;
   }
 
   /**
    * Resolve which live session a hook / MCP call belongs to, using the terminal
    * pane it captured (preferred), then its registered or linked agent session id,
-   * then a unique cwd match. Shared by hook ingest and the MCP review channel. Only prompt
+   * then the agent pid chain it captured (exact against a discovered root pid, and
+   * the only exact key a host with no pane env offers), then a unique cwd match. Shared by hook ingest and the MCP review channel. Only prompt
    * refusal opts into retired cleanup targets, using these same identity rules.
    */
   findSessionByEnv(
@@ -5644,7 +5645,7 @@ export class Registry extends EventEmitter {
     agentSessionId?: string | null,
     cwd?: string | null,
     key: string | null = overlayKeyFromEnv(env),
-    options: { includeRetiredMissionTargets?: boolean } = {},
+    options: { includeRetiredMissionTargets?: boolean; agent?: AgentType } = {},
   ): Session | undefined {
     if (agentSessionId && (transferForNote(agentSessionId) || transferForSource(agentSessionId))) return undefined;
     let candidates = new Map([...this.sessions].filter(([id]) => !transferRetiredSource(id)));
@@ -5664,6 +5665,19 @@ export class Registry extends EventEmitter {
       if (registered) return registered;
       for (const s of candidates.values())
         if (s.agentSessionId === agentSessionId) return s;
+    }
+    // Nearest ancestor first, so an agent that spawned another binds to its own card. A pid
+    // no candidate holds, or one held by another agent when the caller named its own, falls
+    // through to the cwd rule rather than binding.
+    for (const pid of env.agentPids ?? []) {
+      for (const s of candidates.values()) {
+        if (s.pid !== pid || (options.agent && s.agent !== options.agent) || transferHold(s)) continue;
+        // A same-agent ancestor whose card already holds a different conversation is a
+        // PARENT of the caller (a `claude -p` child of an interactive claude), not the caller.
+        // Binding would overwrite the parent's agentSessionId; refuse and fall through.
+        if (agentSessionId && s.agentSessionId && s.agentSessionId !== agentSessionId) continue;
+        return s;
+      }
     }
     if (cwd) {
       // Every candidate in that cwd, whatever it runs. The agent was pinned to

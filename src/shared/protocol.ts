@@ -302,6 +302,8 @@ export const EnvSchema = z
     weztermPane: z.string().optional(),
     itermSession: z.string().optional(),
     termProgram: z.string().optional(),
+    /** The calling agent's pid then its ancestors, nearest first; bound exactly to a discovered root pid. */
+    agentPids: z.array(z.int().positive()).max(16).optional(),
   })
   .prefault({});
 

@@ -46,6 +46,10 @@ OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObjectPrope
     if (object == changing && scenario("vanished-pid")) return kAudioHardwareBadObjectError;
     if (object == changing && scenario("pid-error")) return kAudioHardwareIllegalOperationError;
     // "unresolved": no bundle name and a process no one can look up, so neither name lookup can succeed.
+    // "bundle-error" with MC_TEST_MIC_OTHER_PID: the holder is that real process, so the process-name fallback
+    // has a name to find: the one the test gave the process it started.
+    const char* named = std::getenv("MC_TEST_MIC_OTHER_PID");
+    if (object == other && scenario("bundle-error") && named) { *static_cast<pid_t*>(output) = std::atoi(named); return noErr; }
     *static_cast<pid_t*>(output) = object == shell ? getpid() : object == other && scenario("unresolved") ? 2147483000 : getpid() + object;
     return noErr;
   }

@@ -176,7 +176,7 @@ test("a hold switched off right after the microphone changed hands names the new
   await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
 });
 
-test("a holders message that arrives before the call-start report still names the holder in the daemon log", async ({ daemon }) => {
+test("a holders message that arrives before the call-start report is marked unattached beside the report's own holder in the daemon log", async ({ daemon }) => {
   await enableVoice(daemon);
   await setFeatureFlag(daemon.baseURL, "voice-spoken-replies", true);
   expect(await sendHello(daemon)).toBe(200);
@@ -191,7 +191,7 @@ test("a holders message that arrives before the call-start report still names th
   const report = await post("/voice/shell-report", { callActive: true, callApps: ["us.zoom.xos"], reportedAtHostUs: sampled + 1_000,
     capabilities: { "call-detection": { available: true, reason: null } } });
   expect(report.ok, await report.text()).toBe(true);
-  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=ok apps=com\.example\.dictation/u);
-  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold started reason=call-started unread=\d+ apps=com\.example\.dictation/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call detected holding=yes autoMute=on detection=ok confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
+  await expect.poll(() => daemon.readLog()).toMatch(/\[voice\] call hold started reason=call-started unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation/u);
 });
 

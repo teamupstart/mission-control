@@ -192,7 +192,8 @@ export class VoiceHardware {
 
   /** A call goes on: keep the holder list current, so a hold that changes mid-call names who holds it now. */
   private refreshApps(apps: string[]) {
-    if (apps.join(",") === this.callApps.join(",")) return;
+    // Who holds it is a set: the same apps listed in another order are no change.
+    if (apps.length === this.callApps.length && [...apps].sort().join(",") === [...this.callApps].sort().join(",")) return;
     this.callApps = apps;
     if (apps.length) this.lastApps = apps;
     this.emit(`Voice call apps changed apps=${this.appsText(apps)}`);

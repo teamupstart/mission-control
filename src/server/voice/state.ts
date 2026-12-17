@@ -631,7 +631,7 @@ export class VoiceStateStore {
       this.callLogged = { since: now };
       const detection = this.report?.report.capabilities["call-detection"];
       console.warn(`[voice] call detected holding=${holding ? "yes" : "no"} autoMute=${this.deps.config().autoMuteDuringCalls ? "on" : "off"} ` +
-        `detection=${detection?.available === false ? "failing" : "ok"} apps=${this.appsNow()}`);
+        `detection=${detection?.available === false ? "failing" : "ok"} ${this.holderFields(true)}`);
     } else if (!detected && this.callLogged) {
       // A report that still says a call but has lapsed ended it here, not at the shell.
       this.logCallCleared(now, this.report?.report.callActive ? "shell-report-lapsed" : "shell-reported");
@@ -664,11 +664,11 @@ export class VoiceStateStore {
     const reason = before ? changed.join("+") || "other" : "startup";
     if (holding) {
       this.holdSince = at;
-      console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} ${this.holdApps(now.call, !!before?.call)}`);
+      console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} ${this.holderFields(now.call)}`);
     } else {
       // While the call goes on the current holder is the answer; once it has ended, the last one.
       console.warn(`[voice] call hold ended reason=${reason} durationMs=${Math.round(at - this.holdSince)} ` +
-        `unread=${this.callHolds.summary().unread} ${this.holdApps(now.call, !!before?.call)}`);
+        `unread=${this.callHolds.summary().unread} ${this.holderFields(now.call)}`);
     }
   }
 
@@ -732,18 +732,27 @@ export class VoiceStateStore {
   }
 
   /**
-   * The holder fields of a hold line. While the call goes on, a holders message sampled after the latest report
-   * cannot be told from one the next call sent while this call's end report is still in flight, so it is named
-   * `unattached:` and the holder the latest report confirms is written beside it. A report that covers it makes it
-   * the plain answer again.
+   * The holder fields of a call-start or hold line. A holders message sampled after the latest report cannot be
+   * told from one the next call sent while this call's report is still in flight (a delayed start or end), so
+   * the line writes it as `unattached:` and writes beside it, as `confirmed=`, what the latest report itself
+   * read: its names, `last-known:` followed by them when its microphone query was failing, `unknown` when it
+   * named nobody. The next report covers the message, and later lines name it plainly. Once a call has ended
+   * the line names the last identified holder inside it.
    */
-  private holdApps(callOn: boolean, callWasOn: boolean): string {
+  private holderFields(callOn: boolean): string {
     const latest = this.holderSamples.at(-1);
-    const unattached = callOn && callWasOn && !!this.report?.report.callActive && !!latest &&
+    const unattached = callOn && !!this.report?.report.callActive && !!latest &&
       latest.sampledUs > (this.reportSampleUs ?? Infinity);
     if (!unattached) return `apps=${callOn ? this.appsNow() : this.appsLast()}`;
     const named = latest.sampledUs >= (this.callFloorUs ?? -Infinity) && latest.apps.length;
-    return `confirmed=${this.appsLast()} apps=${named ? "unattached:" + latest.apps.join(",") : "unknown"}`;
+    return `confirmed=${this.reportReading()} apps=${named ? "unattached:" + latest.apps.join(",") : "unknown"}`;
+  }
+
+  /** What the latest report itself read about the holder, never an earlier reading filling in for it. */
+  private reportReading(): string {
+    const reading = this.holderSamples.find(sample => sample.sampledUs === this.reportSampleUs);
+    if (!reading?.apps.length) return "unknown";
+    return (reading.unconfirmed ? "last-known:" : "") + reading.apps.join(",");
   }
 
   private callActive(): boolean {

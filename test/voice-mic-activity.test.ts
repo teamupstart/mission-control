@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -76,15 +76,18 @@ test("native CoreAudio process query", { skip: process.platform !== "darwin" }, 
     assert.deepEqual(sample(-1), { running: true, holders: ["test.own.app", "test.other.app"] }, "the listener counts unless explicitly excluded");
   });
 
-  await t.test("a holder whose bundle name cannot be read is still counted, and never gets a made-up name", () => {
+  await t.test("a holder whose bundle name cannot be read is still counted, and never gets a made-up name", tt => {
     delete process.env.MC_TEST_MIC_ACTIVITY;
     process.env.MC_TEST_MIC_OTHER_RUNNING = "1";
     process.env.MC_TEST_MIC_ACTIVITY = "bundle-error";
     const sample = (activity as unknown as { sample(pid: number): { running: boolean; holders: string[] } }).sample;
+    // The holder is a real process we started, so the process-name fallback has exactly one name to find.
+    const holder = spawn("sleep", ["30"], { stdio: "ignore" });
+    tt.after(() => { delete process.env.MC_TEST_MIC_OTHER_PID; holder.kill(); });
+    process.env.MC_TEST_MIC_OTHER_PID = String(holder.pid);
     const read = sample(listenerPid);
     assert.equal(read.running, true, "the reading does not depend on the name lookup");
-    // Its process name may still resolve; whatever comes back is a real name, never the bundle's or a stand-in.
-    assert.ok(read.holders.every(name => name !== "unknown" && name !== "test.other.app" && /^.{1,100}$/u.test(name)), read.holders.join());
+    assert.deepEqual(read.holders, ["sleep"], "the process name stands in for the failed bundle name, and nothing else does");
   });
 
   await t.test("a holder whose two name lookups both fail is counted but left out of the names, not named", () => {
@@ -268,6 +271,30 @@ test("a holder-only change is sent as its own holders message and asks for no re
   t.mock.timers.tick(500);
   assert.equal(reports, afterStart + 1);
   assert.equal(holders.length, 2);
+});
+
+test("the same holders listed in another order are no change in who holds the microphone", t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const fake = fakeActivity();
+  fake.state.running = true;
+  fake.state.holders = ["us.zoom.xos", "com.example.dictation"];
+  const lines: string[] = [];
+  const holders: string[][] = [];
+  const hardware = new VoiceHardware({ reason: "Unused" }, { value: fake.value }, () => 7, () => {}, () => {}, () => 0, line => lines.push(line),
+    apps => holders.push([...apps]));
+  t.after(() => hardware.stop());
+  hardware.update(null, "listening");
+  assert.deepEqual(lines, ["Voice call detected apps=us.zoom.xos,com.example.dictation"]);
+
+  fake.state.holders = ["com.example.dictation", "us.zoom.xos"];
+  t.mock.timers.tick(500);
+  assert.deepEqual(lines, ["Voice call detected apps=us.zoom.xos,com.example.dictation"], "a reversed sample logs no change");
+  assert.deepEqual(holders, [], "and sends no holders message");
+
+  fake.state.holders = ["com.example.dictation", "com.example.notes"];
+  t.mock.timers.tick(500);
+  assert.equal(lines.at(-1), "Voice call apps changed apps=com.example.dictation,com.example.notes", "a different set is still a change");
+  assert.deepEqual(holders, [["com.example.dictation", "com.example.notes"]]);
 });
 
 test("a failing holders callback never changes what the shell reports", t => {

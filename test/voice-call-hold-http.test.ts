@@ -1052,8 +1052,8 @@ test("a holders message that reaches the daemon before the call-start report sti
   assert.equal(lines.filter(line => line.startsWith("[voice] call ")).length, 0, "and is not itself logged as one");
   voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true, callApps: ["us.zoom.xos"], reportedAtHostUs: base + 1_000 }));
   await flush();
-  assert.match(lines.find(line => line.startsWith("[voice] call detected"))!, / apps=com\.example\.dictation$/u);
-  assert.match(lines.find(line => line.startsWith("[voice] call hold started"))!, / apps=com\.example\.dictation$/u);
+  assert.match(lines.find(line => line.startsWith("[voice] call detected"))!, / confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u);
+  assert.match(lines.find(line => line.startsWith("[voice] call hold started"))!, / confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u);
 
   // It added no time to the call: the call lapses when the report's own 15 seconds are up.
   clock += VOICE_SHELL_REPORT_LAPSE_MS + 1;
@@ -1079,8 +1079,9 @@ test("an early holders message names the holder of a call that begins with a rep
   await flush();
   voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: false, callApps: [], reportedAtHostUs: base + 5_000 }));
   await flush();
-  assert.ok(lines.filter(line => line.startsWith("[voice] call detected") || line.startsWith("[voice] call cleared"))
-    .every(line => line.endsWith(" apps=com.example.dictation")), lines.join("\n"));
+  assert.match(lines.find(line => line.startsWith("[voice] call detected"))!, / confirmed=unknown apps=unattached:com\.example\.dictation$/u,
+    "the start line marks the early message and says the report itself named nobody");
+  assert.ok(lines.find(line => line.startsWith("[voice] call cleared"))!.endsWith(" apps=com.example.dictation"), lines.join("\n"));
 
   // A later call, sampled after that message, that names nobody does not inherit it.
   voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true, callApps: [], reportedAtHostUs: base + 8_000 }));
@@ -1200,7 +1201,7 @@ test("a later call's holder that reaches the daemon before an earlier call's del
   report(true, [], base + 20_000);
   await flush();
   assert.deepEqual(lifecycle, ["started", "ended", "started"]);
-  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=com.example.dictation"));
+  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=unattached:com.example.dictation"));
   report(false, [], base + 40_000);
   await flush();
   assert.deepEqual(lifecycle, ["started", "ended", "started", "ended"]);
@@ -1234,7 +1235,7 @@ test("an older sample from the earlier call still names it when the later call's
 
   report(true, [], base + 20_000);
   await flush();
-  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=com.example.dictation"),
+  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=unattached:com.example.dictation"),
     "B still takes the message it sent early");
 });
 
@@ -1301,7 +1302,7 @@ test("a lapse seen by a publication before either delayed report arrives does no
   report(true, [], base + 20_000);
   await flush();
   assert.equal(lines.filter(line => line.startsWith("[voice] call cleared")).length, 1, "A is cleared once");
-  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=com.example.dictation"));
+  assert.ok(lines.filter(line => line.startsWith("[voice] call detected")).at(-1)!.endsWith(" apps=unattached:com.example.dictation"));
 });
 
 test("an identified holder sampled before the call's start report still names it at its end when a later sample is empty", async t => {
@@ -1415,4 +1416,55 @@ test("a holder identified early in a long call is still named at its end after m
   await flush();
   assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=unknown"),
     "the next call does not inherit the evicted name:\n" + lines.join("\n"));
+});
+
+test("a call-start line marks a holder the next call sent early, and the confirmed field is what the start report itself read", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const report = (callActive: boolean, callApps: string[], reportedAtHostUs: number, extra: object = {}) =>
+    voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive, callApps, reportedAtHostUs, ...extra }));
+  // Call A's start report (Zoom, sampled first) is delayed; a holder sampled during call B reaches the daemon first.
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.nextcall"], reportedAtHostUs: base + 40_000 }));
+  report(true, ["us.zoom.xos"], base);
+  await flush();
+  const started = lines.filter(line => line.startsWith("[voice] call detected") || line.startsWith("[voice] call hold started"));
+  assert.equal(started.length, 2, lines.join("\n"));
+  assert.ok(started.every(line => line.endsWith(" confirmed=us.zoom.xos apps=unattached:com.example.nextcall")),
+    "neither start line presents the later holder as the call's own:\n" + started.join("\n"));
+  assert.ok(!started.some(line => / apps=com\.example\.nextcall/u.test(line)));
+});
+
+test("the confirmed field keeps the latest report's own uncertainty: last-known after a failing query, unknown after an empty reading", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice } = rig(t);
+  setVoiceConfig({ spokenReplies: { holdDuringCalls: false } });
+  voice.publish();
+  const base = voice.hostNowUs() - 80_000;
+  const failing = { "call-detection": { available: false, reason: "Retrying microphone check. CoreAudio input query failed (1852797029)." } };
+  const hold = (on: boolean) => { setVoiceConfig({ spokenReplies: { holdDuringCalls: on } }); voice.publish(); };
+  const holdLine = (kind: "started" | "ended") => lines.filter(line => line.startsWith("[voice] call hold " + kind)).at(-1)!;
+
+  // The latest report carries Zoom's last-known name from a failing query; a newer message names another app.
+  voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true, callApps: ["us.zoom.xos"], reportedAtHostUs: base, capabilities: failing }));
+  await flush();
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.dictation"], reportedAtHostUs: base + 5_000 }));
+  hold(true);
+  assert.match(holdLine("started"), / confirmed=last-known:us\.zoom\.xos apps=unattached:com\.example\.dictation$/u,
+    "the report's names are still marked as not confirmed");
+
+  // A report that names nobody is not filled in from an older reading.
+  voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true, callApps: [], reportedAtHostUs: base + 10_000 }));
+  voice.acceptShellHolders(VoiceShellHoldersSchema.parse({ callApps: ["com.example.notes"], reportedAtHostUs: base + 12_000 }));
+  hold(false);
+  assert.match(holdLine("ended"), / confirmed=unknown apps=unattached:com\.example\.notes$/u,
+    "an empty reading is unknown, not the older app the end lines would fall back to");
+
+  // The end lines keep their historical fallback.
+  voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: false, callApps: [], reportedAtHostUs: base + 20_000 }));
+  await flush();
+  assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=com.example.notes"), lines.join("\n"));
 });

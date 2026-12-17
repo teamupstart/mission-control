@@ -129,3 +129,34 @@ test("unknown or incomplete provider cost is unavailable, never zero or estimate
     0.5,
   );
 });
+
+test("a failed call's log line carries the runner's scrubbed error; a success or a bare failure carries none", () => {
+  const lines: string[] = [];
+  const originalWarn = console.warn;
+  const originalInfo = console.info;
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  console.info = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  try {
+    store.insertLlmCall({ ...call("failed-with-cause"), purpose: "pull_request_draft_preflight", runner: "gemini" });
+    store.finishLlmCall(
+      "failed-with-cause", "failed", 0, "pull_request_draft_preflight_provider_retryable", 175,
+      "Workflow pull request draft Preflight failed: ProviderFailure: agy session/prompt: RESOURCE_EXHAUSTED via https://user:hunter2-password@proxy.example",
+    );
+    store.insertLlmCall({ ...call("failed-bare"), startedAt: 180 });
+    store.finishLlmCall("failed-bare", "failed", 12, "context_compaction_parse", 190);
+    store.insertLlmCall({ ...call("succeeded"), startedAt: 200 });
+    store.finishLlmCall("succeeded", "succeeded", 64, null, 210, "never logged for a success");
+  } finally {
+    console.warn = originalWarn;
+    console.info = originalInfo;
+  }
+  const finished = (id: string) => lines.find((line) => line.includes("event=model_call_finished") && line.includes(`call=${id} `))!;
+  const withCause = finished("failed-with-cause");
+  assert.match(withCause, /error=pull_request_draft_preflight_provider_retryable/);
+  assert.match(withCause, /message="Workflow pull request draft Preflight failed: ProviderFailure: agy session\/prompt: RESOURCE_EXHAUSTED via https:\/\/\[redacted\]@proxy\.example"/);
+  assert.doesNotMatch(withCause, /hunter2/, "credentials in the runner's error are scrubbed before they reach the daemon log");
+  assert.doesNotMatch(finished("failed-bare"), /message=/);
+  assert.doesNotMatch(finished("succeeded"), /message=/);
+  assert.equal(store.listLlmCallPage("run", null, 20).items.find((item) => item.id === "failed-with-cause")?.errorCode,
+    "pull_request_draft_preflight_provider_retryable");
+});

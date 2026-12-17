@@ -212,6 +212,7 @@ import { getHarnessesConfig } from "../harnesses.ts";
 import { foremanCompleteSupported, sdkFor, sessionMessages } from "../harness/index.ts";
 import type { JobExecution } from "../llm/jobs.ts";
 import type { StructuredAttemptObserver } from "../llm/structured.ts";
+import { contextCallFailureCode, preflightFailureCause } from "./context-call-failure.ts";
 import {
   DEFAULT_REVIEW_CONCURRENCY,
   createReviewScheduler,
@@ -265,6 +266,7 @@ import {
   fallbackWorkflowContext,
   workflowRunCriteriaFrom,
   type WorkflowCriteriaSource,
+  type PullRequestDraftPreflightFailure,
 } from "./context.ts";
 import {
   WorkflowEngine,
@@ -569,6 +571,8 @@ export interface WorkflowManagerOptions {
   compactContext?: typeof compactWorkflowContext;
   classifyCriterionFulfillment?: NonNullable<Parameters<typeof classifyWorkflowCriterionFulfillment>[1]>["execute"];
   assessPullRequestDraft?: NonNullable<Parameters<typeof assessWorkflowPullRequestDraft>[3]>["execute"];
+  /** Test seam: the wait before Preflight's one retry of a transient provider failure. */
+  preflightTransientRetryDelayMs?: number;
   queueManager?: QueueManager;
   inject?: typeof injectPrompt;
   /** The authorship sink's older name, still honoured. See `confirmInjection`. */
@@ -12307,8 +12311,12 @@ export class WorkflowManager {
             id,
             result.parsed ? "succeeded" : "failed",
             result.raw ? Buffer.byteLength(result.raw) : 0,
-            result.error ? `${purpose}_infrastructure` : result.parsed ? null : `${purpose}_parse`,
+            result.error
+              ? contextCallFailureCode(purpose, result.providerFailure)
+              : result.parsed ? null : `${purpose}_parse`,
             Date.now(),
+            // The runner's own bounded error, so the daemon log says why a 0-byte call failed.
+            result.error ?? undefined,
           );
         },
       });
@@ -12628,8 +12636,12 @@ export class WorkflowManager {
         const owningTaskStartedAt = owningTaskId
           ? (owningTask?.dispatchedAt ?? this.registry.workEpisodeForTask(owningTaskId)?.boundAt ?? null)
           : null;
+        let preflightFailure: PullRequestDraftPreflightFailure | null = null;
         draftAssessment = await this.schedule(() => assessWorkflowPullRequestDraft(context, draft, captured.raw.evidenceMetadata, {
           execute: this.options.assessPullRequestDraft,
+          onFailure: (failure) => { preflightFailure = failure; },
+          ...(this.options.preflightTransientRetryDelayMs !== undefined
+            ? { transientRetryDelayMs: this.options.preflightTransientRetryDelayMs } : {}),
           observer: observerFor("pull_request_draft_preflight"),
           onExecution: (execution) => contextExecutions.set("pull_request_draft_preflight", execution),
           task: {
@@ -12644,7 +12656,12 @@ export class WorkflowManager {
         if (!this.captureIsActive(run.id, submission.id)) throw new Error("The submission stopped during pull request draft Preflight.");
         const afterDraftAssessment = recheckLiveCapture();
         if (afterDraftAssessment) return afterDraftAssessment;
-        if (!draftAssessment) throw new PullRequestDraftPreflightUnavailable();
+        if (!draftAssessment) {
+          throw new PullRequestDraftPreflightUnavailable(preflightFailureCause(
+            preflightFailure,
+            contextExecutions.get("pull_request_draft_preflight") ?? null,
+          ));
+        }
         if (draftAssessment.discardedUnsupportedFindings?.length) {
           this.store.appendEvent(run.id, "pull_request_draft_preflight_unsupported_discarded", {
             submissionId: submission.id,

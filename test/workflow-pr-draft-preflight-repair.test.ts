@@ -1701,6 +1701,7 @@ test("assessWorkflowPullRequestDraft semantic audit verifies natural-language re
         },
       }),
       auditAttribution: async () => ({ kind: "failed", cause: "transport", reason: "audit unavailable" }),
+      transientRetryDelayMs: 0,
     },
   );
   assert.equal(

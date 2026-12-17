@@ -324,6 +324,28 @@ test("a caller's system prompt goes to agy's append slot, not into the prompt", 
   assert.deepEqual(acpRequests("session/prompt")[0]?.prompt, [{ type: "text", text: "route this" }]);
 });
 
+test("a headless run states a caller's schema in the prompt, since an ACP prompt has no schema slot", async () => {
+  clearRecording();
+  const schema = {
+    type: "object",
+    properties: { criterionMappings: { type: "array", items: { type: "object", properties: {
+      canonicalCriterionOrdinal: { type: "integer" }, matchedClientCriterionIds: { type: "array", items: { type: "string" } },
+    }, required: ["canonicalCriterionOrdinal", "matchedClientCriterionIds"] } } },
+    required: ["criterionMappings"],
+  };
+  await runner.run("map these criteria", { schema, timeoutMs: 30_000 });
+  const blocks = acpRequests("session/prompt")[0]?.prompt as { text: string }[] | undefined;
+  const sent = blocks?.map((block) => block.text).join("") ?? "";
+  assert.ok(sent.startsWith("map these criteria\n\n"), "the caller's prompt comes first, unchanged");
+  assert.match(sent, /Use these exact property names and include every required property\./);
+  assert.ok(sent.endsWith(JSON.stringify(schema)), "the schema itself is sent, so the model is not left to guess its keys");
+  assert.equal(runner.structuredOutput, null, "stating the schema is not enforcing it: the caller's parse retry still applies");
+
+  clearRecording();
+  await runner.run("no schema asked for", { timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/prompt")[0]?.prompt, [{ type: "text", text: "no schema asked for" }]);
+});
+
 test("a model and effort agy offers are set; a Gemini CLI model id runs on agy's default", async () => {
   clearRecording();
   await runner.run("pick", { model: "gemini-4-hydrogen", effort: "medium", timeoutMs: 30_000 });

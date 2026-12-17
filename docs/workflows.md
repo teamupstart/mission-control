@@ -892,7 +892,13 @@ staging tools, preserves the failed submission's reserved evidence and coverage,
 resumes in a same-round `pull_request_draft_capture` segment once the session stages the matching
 draft and settles. Non-repairable capture failures such as pin or scope mismatches, missing
 repository slots, or an unavailable assessment model remain distinct in `capture_error`, and an
-unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
+unfinished capture can retry with a candidate restaged under the same pin. Before an unavailable
+assessment model blocks the run, Preflight retries once after 5 seconds when the call failed in a
+way likely to clear: a crash, a timeout, an empty reply, or a provider capacity or rate refusal.
+Exhausted usage, a required sign-in and a turn limit are not retried. The
+`pull_request_draft_preflight_unavailable` capture error names the provider, the model, the
+failing step (the assessment or its attribution audit) and the runner's own bounded error, so the
+dashboard says why Preflight could not run rather than only that it could not. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different
 completion type still receive their authored prompt and any required skill invocation. When
@@ -1572,7 +1578,10 @@ instead of falling back to the live Goal, and the run stays visible and diagnosa
 Repository state, transcript evidence, evidence metadata, prior Persona feedback, automated
 deliveries, and author coverage never enter criterion extraction. A separate source reconciliation call receives only those stable criteria
 and bounded author claim ids and text. Its schema and failure boundary are independent, so invalid
-mapping output leaves stable extraction intact and fails closed to deterministic mappings. Each
+mapping output leaves stable extraction intact and fails closed to deterministic mappings. The
+mapping prompt names its required keys, and a second mapping attempt after an unusable reply
+states what was wrong (the schema issue, never the reply), so a provider that cannot enforce the
+schema is not handed the identical request twice. Each
 150-second attempt cannot replace the raw evidence. An unparsable reply gets one fresh 150-second
 attempt; invalid, timed-out, or unavailable stable compaction produces a deterministic visible
 fallback.
@@ -1981,7 +1990,11 @@ immutable source supplied them. A run created before the intent snapshot existed
 behaviour: it compacts per submission and a preflight child reuses its parent's criteria only
 when their intent fingerprints match. The LLM ledger records stable extraction as
 `context_compaction`, semantic claim mapping as `context_reconciliation`, and no call for
-deterministic reuse.
+deterministic reuse. A capture-time call that fails before answering records the provider's own
+verdict where it gave one (`<purpose>_provider_retryable`, `<purpose>_token_exhausted`,
+`<purpose>_turn_limit` or `provider_authentication_required`) and `<purpose>_infrastructure`
+otherwise, and the daemon log's `model_call_finished` line carries the runner's bounded,
+secret-scrubbed error as its `message`.
 The operator may instead use **Continue to review** in the run detail. The action explains that it
 sends the current packet to reviewers without resolving the evidence preflight gaps and that Test
 Evidence Auditor may still reject it. The click records a standard append-only operator decision;

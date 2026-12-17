@@ -1,4 +1,5 @@
 import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { PullRequestDraftContestationSchema, PullRequestDraftScopeSchema, PullRequestDraftCandidateSchema, PullRequestWritingSchema } from "@shared/pull-request-writing.ts";
 import { writingDigest } from "../pull-request-writing-digest.ts";
@@ -13904,6 +13905,9 @@ export class WorkflowStore {
         duration_ms: updated.duration_ms,
         output_bytes: outputBytes,
         error: errorCode,
+        // The provider's own bounded error, for a call that failed before it answered: a
+        // ledger code alone cannot say whether agy timed out, was rate limited or replied empty.
+        ...(state !== "succeeded" && providerDiagnostic ? { message: scrubSecrets(providerDiagnostic) } : {}),
       });
 
     }, () => ({ kind: "call", id, now }));

@@ -5022,8 +5022,9 @@ export const UI_CONFIG_DEFAULTS = {
   /** An unlock plays its chime out of the box. */
   achievementsChime: true,
   /**
-   * Voice's half of the UI config (contract A): the floating pill for confirmations and the
-   * status line as the one in-window indicator. Read only while the `voice` flag is on.
+   * Voice's half of the UI config (contract A): the corner toast for confirmations, and the
+   * status line and edge light as the default in-window indicators. Read only while the `voice`
+   * flag is on.
    */
   voice: VOICE_UI_DEFAULTS,
   /**

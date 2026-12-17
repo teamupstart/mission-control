@@ -135,7 +135,7 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
   const history = page.getByRole("region", { name: "Recently heard" });
   const clear = history.getByRole("button", { name: "Clear" });
   const indicators = page.getByRole("group", { name: "In the window" });
-  const edge = indicators.getByRole("checkbox", { name: "Edge light" });
+  const floating = indicators.getByRole("checkbox", { name: "Floating button" });
   const heldClear = Promise.withResolvers<Route>();
   const heldSave = Promise.withResolvers<Route>();
   let deletes = 0;
@@ -153,7 +153,7 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
   await openVoiceTab(page, "Recently heard");
   await clear.click();
   await openVoiceTab(page, "On screen");
-  await edge.check();
+  await floating.check();
   const [deletion, save] = await Promise.all([heldClear.promise, heldSave.promise]);
   async function reopen() {
     await page.getByRole("button", { name: "← Fleet" }).click();
@@ -167,8 +167,8 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
   await clear.evaluate(button => (button as HTMLButtonElement).click());
   await openVoiceTab(page, "On screen");
   await expect.soft(indicators.getByRole("checkbox", { disabled: true })).toHaveCount(5, { timeout: 1000 });
-  await expect(edge).toBeChecked({ timeout: 1000 });
-  await edge.evaluate(box => (box as HTMLInputElement).click());
+  await expect(floating).toBeChecked({ timeout: 1000 });
+  await floating.evaluate(box => (box as HTMLInputElement).click());
   expect([deletes, saves]).toEqual([1, 1]);
   await deletion.fulfill({ status: 503, json: { error: "History could not be cleared." } });
   await save.fulfill({ status: 503, json: { error: "save_failed" } });
@@ -178,7 +178,7 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
     await expect(history.getByRole("cell", { name: "Retained test utterance" })).toBeVisible();
     await openVoiceTab(page, "On screen");
     await expect(indicators.getByRole("alert")).toHaveText("Could not save the indicator selection.");
-    await expect(edge).not.toBeChecked();
+    await expect(floating).not.toBeChecked();
   }
   await expectRefusals();
   await reopen();
@@ -200,10 +200,10 @@ test("reopening Voice settings preserves pending Clear and indicator saves, thei
   await expect(history.getByRole("alert")).toHaveCount(0);
   await expect(history).toContainText("Nothing heard yet.");
   await openVoiceTab(page, "On screen");
-  await edge.check();
+  await floating.check();
   await expect(indicators.getByRole("alert")).toHaveCount(0);
-  await expect(edge).toBeEnabled();
-  await expect(edge).toBeChecked();
+  await expect(floating).toBeEnabled();
+  await expect(floating).toBeChecked();
   expect([deletes, saves]).toEqual([2, 2]);
 });
 

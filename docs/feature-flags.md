@@ -98,8 +98,7 @@ validation without restarting, preserving any draft text already typed.
 The `voice-conversation` preview starts off. Turn it on in **Settings > Feature flags**
 with **Push-to-talk conversations** or **Enable all feature flags**. Turning on **Alpha
 updates** also switches on **Enable all**. An individual Off choice takes precedence.
-Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview. The 2.6.0 What's new
-card is eligible only while the preview is on. Dismissing it keeps it hidden.
+Both “talk to Sidekick” and “Sidekick, let’s talk” use this preview.
 
 The preview needs Voice addressing, Spoken inbox announcements, playback, an available
 speaker and a connected listener. Push-to-talk works with the current desktop listener.
@@ -137,8 +136,8 @@ Achievements, Copilot and Guided tours in Setup moved from `preview` to `default
 An installation that never chose gets each on upgrade, with no Settings change; one that switched
 a flag off keeps it off, and its switch is now under **Advanced**. Switching on Enable all, or
 Alpha updates, keeps that off, as it does for every flag; only Enable all's **Turn them on too**
-answer clears it and turns the flag back on. Each has a **What's new** card, which waits until its
-flag is on. What changes on upgrade:
+answer clears it and turns the flag back on. Achievements and Copilot each have a **What's new**
+card, which waits until its flag is on. What changes on upgrade:
 
 - **Achievements** count from the records already on the machine: the first dashboard opened after
   the upgrade shows one backfill summary dialog. Settings > Achievements gains its own **Show

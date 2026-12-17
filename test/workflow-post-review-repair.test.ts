@@ -7615,7 +7615,7 @@ process.exit(0);
   assert.equal(freshThreads, null, "readFreshInspectorThreadResolutions must reject partial later thread pages");
 });
 
-test("schema version advances to 160 and expectedAdoptionSequence guards createInspectorOnlySubmission against concurrent intent adoption", async () => {
+test("schema version advances to 161 and expectedAdoptionSequence guards createInspectorOnlySubmission against concurrent intent adoption", async () => {
   const {
     CURRENT_DATABASE_SCHEMA_VERSION,
     loadInspectorComments,
@@ -7623,7 +7623,7 @@ test("schema version advances to 160 and expectedAdoptionSequence guards createI
     upsertInspectorComment,
   } = await import("../src/server/db.ts");
   const { recordFindingUrls, recordObservedThreadResolutions } = await import("../src/server/inspector/worker.ts");
-  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 160, "schema version must include migration 160");
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 161, "schema version must include migration 161");
   assert.equal(
     (openDb().prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
     CURRENT_DATABASE_SCHEMA_VERSION,

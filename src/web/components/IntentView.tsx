@@ -15,6 +15,7 @@ import { api, INTENT_REQUEST_TIMEOUT_MS } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { Markdown } from "./Markdown.tsx";
+import { IntentHelp } from "./IntentHelp.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -58,6 +59,12 @@ export function IntentView({
     }
     return (
       <div className="intent-view">
+        {failed === "none" && (
+          <div className="intent-empty-head">
+            <span className="intent-kicker">Intent</span>
+            <IntentHelp surface="tab" />
+          </div>
+        )}
         <p className="detail-empty">
           {failed === "none"
             ? "This session has no intent yet. Its first substantive instruction becomes the intent."
@@ -224,6 +231,10 @@ function IntentDocument({
   if (!goal.objective) {
     return (
       <div className="intent-view">
+        <div className="intent-empty-head">
+          <span className="intent-kicker">Intent</span>
+          <IntentHelp surface="tab" />
+        </div>
         <p className="detail-empty">
           Waiting for the session&apos;s first substantive instruction. It becomes the intent.
         </p>
@@ -262,6 +273,7 @@ function IntentDocument({
       <section className="intent-doc" aria-label="Intent">
         <header className="intent-doc-head">
           <span className="intent-kicker">Intent</span>
+          <IntentHelp surface="tab" />
           <span className="intent-version">v{goal.objectiveVersion}</span>
           {latest && (
             <span className="intent-last">

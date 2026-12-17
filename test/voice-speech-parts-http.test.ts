@@ -118,6 +118,47 @@ test("a long answer keeps one speed and one paused capture across its parts", as
   assert.equal(speeds.at(-1), 2, "the next job uses the new speed");
 });
 
+test("consecutive replies at faster speed finish every part and advance cleanly to the queued reply", async t => {
+  enable(t);
+  setVoiceConfig({ speech: { speedIncrease: 100 } });
+  const { store, synthesized, speeds, player } = rig(t, true);
+  await player.start();
+  const firstOutcomes: AnnouncementOutcome[] = [];
+  const secondOutcomes: AnnouncementOutcome[] = [];
+  const first = store.speech.open("announcement", "", null, answer(firstOutcomes));
+  const second = store.speech.open("announcement", "", null, {
+    ...answer(secondOutcomes),
+    render: () => "Wren: The pull request is ready.",
+    budget: () => null,
+  });
+  assert.ok(first && second);
+  await flush();
+  for (const [part, last] of [[1, false], [2, false], [3, true]] as const) {
+    const directive = await player.poll();
+    assert.deepEqual(directive.speak, { id: first.id, kind: "audio", durationMs: 40, part, last });
+    assert.equal((await player.audio(first.id, String(part))).status, 200);
+    assert.equal((await player.event(first.id, { type: "started", part })).status, 200);
+    assert.equal((await player.event(first.id, last ? { type: "ended", outcome: "finished", part } : { type: "part-ended", part })).status, 200);
+    await flush();
+  }
+  assert.deepEqual(firstOutcomes, ["finished"]);
+  const nextDirective = await player.poll();
+  assert.deepEqual(nextDirective.speak, { id: second.id, kind: "audio", durationMs: 40 });
+  assert.equal((await player.audio(second.id)).status, 200);
+  assert.equal((await player.event(second.id, { type: "started" })).status, 200);
+  assert.equal((await player.event(second.id, { type: "ended", outcome: "finished" })).status, 200);
+  assert.deepEqual(secondOutcomes, ["finished"]);
+  assert.deepEqual(synthesized, [
+    "Finch fixed the flaky test.",
+    "The cause was a race in the scan.",
+    "CI is green.",
+    "Wren: The pull request is ready.",
+  ]);
+  assert.deepEqual(speeds, [2, 2, 2, 2]);
+  assert.equal(store.speech.live, null);
+  assert.equal((await player.poll()).speak, null);
+});
+
 test("a stale legacy completion keeps the final part playing under the same speaker hold", async t => {
   enable(t);
   const { store, player } = rig(t, true);

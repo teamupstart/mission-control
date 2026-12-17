@@ -14,7 +14,10 @@ import {
 } from "../src/shared/workflow-lifecycle.ts";
 import { recoveryChoicesFor } from "../src/shared/workflow-recovery-moves.ts";
 import { tempDir } from "./temp-root.mjs";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { mkTask as makeFixtureTask } from "./helpers/session-fixture.ts";
 import type { Harness } from "./helpers/session-action-harness.ts";
+import type { SdkSupervisor } from "../src/server/sdk/supervisor.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { WorkflowRun, WorkflowSubmission, WorkflowVersion } from "../src/shared/workflow.ts";
 
@@ -33,6 +36,8 @@ const {
 } = await import("./helpers/session-action-harness.ts");
 const { submissionCoverageSelection } = await import("../src/server/workflows/coverage-selection.ts");
 const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { Registry } = await import("../src/server/registry.ts");
+const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const {
   applySkillsConfig,
@@ -251,8 +256,12 @@ test("unstaged PR draft on initial submission delivers actionable repair, suppre
   });
   h.reportIdle();
 
-  // Automatic resumption captures in the same round without operator intervention.
-  await h.manager.sweepResumptions(SETTLED());
+  // Overlapping sweeps while draft repair is eligible reserve only one child and persist its trigger key.
+  const resumeAt = SETTLED();
+  await Promise.all([
+    h.manager.sweepResumptions(resumeAt),
+    h.manager.sweepResumptions(resumeAt),
+  ]);
   await waitFor(
     () => h.store.getRun(run.id)?.status === "waiting_for_action",
     "Workflow should automatically recapture, pass preflight and Persona, and reach Pull Request action",
@@ -267,6 +276,20 @@ test("unstaged PR draft on initial submission delivers actionable repair, suppre
   assert.equal(child.segment, 1);
   assert.equal(child.refinementReason, "pull_request_draft_capture");
   assert.equal(child.parentSubmissionId, firstSub.id);
+  const expectedTriggerKey = `pr-draft-capture-repair:${firstSub.id}:1`;
+  assert.equal(child.triggerKey, expectedTriggerKey);
+  assert.equal(h.store.submissionByTrigger(expectedTriggerKey)?.id, child.id);
+  assert.equal(
+    h.store.reservePullRequestDraftCaptureRepair({
+      id: randomUUID(),
+      runId: run.id,
+      parentId: firstSub.id,
+      draftRevision: 1,
+      now: Date.now(),
+    }),
+    null,
+  );
+  assert.equal(h.store.listSubmissions(run.id).length, 2);
   assert.equal(preflightCalls, 1);
 
   // All pre-staged evidence & coverage were preserved intact on the repaired submission.
@@ -578,9 +601,25 @@ test("bounded retries exhaust cleanly, idle sessions stall cleanly, and restart 
     gateState: hStall.store.getRun(stallRunId)!.gateState,
   });
   assert.equal(midRec?.state, "pending");
-  assert.equal(midRec?.idleSince, t0);
+  assert.equal(typeof midRec?.idleSince, "number");
+  const observedIdleSince = midRec!.idleSince!;
+  assert.ok(
+    observedIdleSince <= t0,
+    `Recorded idleSince (${observedIdleSince}) should not be after explicit sweep time (${t0})`,
+  );
 
-  await hStall.manager.sweepResumptions(t0 + WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS);
+  // Just before the idle limit remains pending regardless of whether the interval or explicit sweep recorded idleSince.
+  await hStall.manager.sweepResumptions(observedIdleSince + WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS - 1);
+  assert.equal(
+    workflowPreparationRecovery({
+      status: hStall.store.getRun(stallRunId)!.status,
+      phase: hStall.store.getRun(stallRunId)!.currentPhase,
+      gateState: hStall.store.getRun(stallRunId)!.gateState,
+    })?.state,
+    "pending",
+  );
+
+  await hStall.manager.sweepResumptions(observedIdleSince + WORKFLOW_CAPTURE_REPAIR_IDLE_LIMIT_MS);
   const stalledRun = hStall.store.getRun(stallRunId)!;
   const stalledRec = workflowPreparationRecovery({
     status: stalledRun.status,
@@ -1112,6 +1151,72 @@ test("launch and repair handoff guidance covers PR-preparing workflows across ta
     workflowPullRequestDraft: false,
   });
   assert.doesNotMatch(shipWithoutPr, /## Prepare the pull request draft for review/);
+
+  // Dispatch forwards published workflow PR draft eligibility into the first-turn prompt for non-ship tasks.
+  const dispatchRepo = realpathSync(tempDir("pr-draft-dispatch-doc-"));
+  seedGitRepo(dispatchRepo, { branch: "main", files: { "README.md": "# Docs\n" } });
+  const hDispatch = await harness("pr-draft-dispatch-doc", {
+    pullRequest: true,
+    checkout: dispatchRepo,
+    deliveryMode: "live",
+  });
+  t.after(() => hDispatch.stop());
+  const publishedWorkflowId = hDispatch.store.getWorkflowVersionById(hDispatch.versionId)!.workflowId;
+  assert.equal(hDispatch.manager.preparesPullRequest(publishedWorkflowId), true);
+
+  const prevClaudeBin = process.env.MISSION_CLAUDE_BIN;
+  const prevMcpServer = process.env.MISSION_MCP_SERVER;
+  const dummyMcpServer = join(tempDir("pr-draft-dispatch-mcp-"), "server.mjs");
+  writeFileSync(dummyMcpServer, "// fixture\n");
+  process.env.MISSION_CLAUDE_BIN = "/bin/echo";
+  process.env.MISSION_MCP_SERVER = dummyMcpServer;
+  t.after(() => {
+    if (prevClaudeBin === undefined) delete process.env.MISSION_CLAUDE_BIN;
+    else process.env.MISSION_CLAUDE_BIN = prevClaudeBin;
+    if (prevMcpServer === undefined) delete process.env.MISSION_MCP_SERVER;
+    else process.env.MISSION_MCP_SERVER = prevMcpServer;
+  });
+
+  const dispatchRegistry = new Registry();
+  const dispatchedStarts: Parameters<SdkSupervisor["start"]>[0][] = [];
+  const fakeSupervisor = {
+    async start(input: Parameters<SdkSupervisor["start"]>[0]) {
+      dispatchedStarts.push(input);
+      const session = dispatchRegistry.registerSdkSession({
+        id: `sdk:doc-pr-${dispatchedStarts.length}`,
+        agent: input.agent,
+        name: input.name,
+        cwd: input.cwd,
+      });
+      return { ...session, acceptedPromptFingerprint: null };
+    },
+    async stop(): Promise<void> {},
+    taskLiveness: () => null,
+  } as unknown as SdkSupervisor;
+  dispatchRegistry.upsertTask(makeFixtureTask({
+    id: "doc-pr-workflow-dispatch",
+    kind: "document",
+    agent: "claude",
+    status: "backlog",
+    repoRoot: dispatchRepo,
+    workflowId: publishedWorkflowId,
+    intent: "Update operator docs.",
+  }));
+  await new Dispatcher(dispatchRegistry, async () => {}, {
+    resolveRuntime: () => "sdk",
+    supervisor: fakeSupervisor,
+    missionMcpDescriptor: async () => ({
+      serverName: "mission-control",
+      command: "/usr/bin/node",
+      args: [dummyMcpServer],
+      env: {},
+    }),
+    verifyMissionMcpTools: async () => ({ ok: true }),
+    workflowPullRequestDraftEnabled: (task) =>
+      Boolean(task.workflowId && hDispatch.manager.preparesPullRequest(task.workflowId)),
+  }).dispatch("doc-pr-workflow-dispatch");
+  assert.equal(dispatchedStarts.length, 1, dispatchRegistry.getTask("doc-pr-workflow-dispatch")?.error ?? "expected SDK dispatch");
+  assert.match(dispatchedStarts[0]!.prompt, /## Prepare the pull request draft for review/);
 
   // Repair packet after an unchanged round 1 (pullRequestDraft === null) still instructs staging for round 2.
   const version = {

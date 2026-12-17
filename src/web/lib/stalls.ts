@@ -32,8 +32,13 @@ export function captureStalls(stalls: Stall[], sessions: readonly Session[]): Ob
 /** Keep a polled stall's controls and dismissal key in sync with live session updates. */
 function currentStall(stall: ObservedStall, session: Session | undefined): ObservedStall | null {
   if (!session) return stall.legacy ? null : stall;
+  // Withdraw nudges immediately when the session is leaving or enters `working`: the live SSE
+  // session update arrives ahead of `/api/away/stalls`, and Inbox/Stalled must never surface a
+  // nudge while the owning session is `working`.
+  if (session.state === "exited" || session.state === "stopping" || session.state === "working") return null;
   const activity = session.lastActivity ?? session.firstSeen;
-  if (isIdleStall(stall) && stall.since !== undefined && activity > stall.since) return null;
+  if (stall.since !== undefined && activity > stall.since) return null;
+  if (stall.kind === "escalated" && session.note && session.note.disposition !== "escalated") return null;
   const facts = stall.facts;
   if (facts?.kind !== "unfinished-work") {
     return stall.legacy && legacyStallFingerprint(stall, session) !== stall.fingerprint ? null : stall;

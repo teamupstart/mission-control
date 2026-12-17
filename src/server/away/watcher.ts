@@ -227,6 +227,17 @@ export function startAwayWatcher(
     }
   };
 
+  const announceStallsChanged = (): void => {
+    const signature = stallsSignature(stalls);
+    if (signature === stallsSeen) return;
+    stallsSeen = signature;
+    try {
+      deps.stallsChanged?.();
+    } catch (err) {
+      console.error("[away] announcing changed stalls failed:", err);
+    }
+  };
+
   /** One pass: re-run the stall rules, reconcile the window, fold what changed. */
   const pass = (closing = false): void => {
     try {
@@ -255,15 +266,7 @@ export function startAwayWatcher(
       } else {
         stalls = [];
       }
-      const signature = stallsSignature(stalls);
-      if (signature !== stallsSeen) {
-        stallsSeen = signature;
-        try {
-          deps.stallsChanged?.();
-        } catch (err) {
-          console.error("[away] announcing changed stalls failed:", err);
-        }
-      }
+      announceStallsChanged();
 
       const scope: AlertScope = {
         sessions: snap.sessions,
@@ -370,10 +373,48 @@ export function startAwayWatcher(
     if (!stopped) clockTimer = unref(setTimeout(tick, STALL_CLOCK_MS));
   };
 
+  /**
+   * Immediately drop stalls that a live session event has already cleared, without waiting out the
+   * 5-second change debounce. This keeps `/api/away/stalls` and the Inbox counts stream in lockstep
+   * as soon as a session enters `working`, records fresh activity, or leaves.
+   */
+  const pruneClearedStallsForSession = (session: Session): void => {
+    if (stalls.length === 0) return;
+    const activity = session.lastActivity ?? session.firstSeen;
+    const remaining = stalls.filter((stall) => {
+      if (stall.sessionId !== session.id) return true;
+      if (session.state === "exited" || session.state === "stopping" || session.pause) return false;
+      if (stall.kind === "escalated") {
+        if (session.state === "working" || session.note?.disposition !== "escalated") return false;
+        if (session.lastActivity !== null && session.lastActivity > session.note.updatedAt) return false;
+        return true;
+      }
+      if (stall.kind === "silent-working") {
+        if (session.state !== "working" && session.state !== "starting") return false;
+        if (stall.since !== undefined && activity > stall.since) return false;
+        return true;
+      }
+      // Idle stalls (`unfinished-work`, `workflow-parked`) clear immediately when the session
+      // enters `working`/`starting` or records fresh activity past the stall episode's start.
+      if (session.state === "working" || session.state === "starting") return false;
+      if (stall.since !== undefined && activity > stall.since) return false;
+      return true;
+    });
+    if (remaining.length === stalls.length) return;
+    stalls = remaining;
+    announceStallsChanged();
+  };
+
   const scheduleChange = (): void => {
     if (!stopped && changeTimer === null) changeTimer = unref(setTimeout(tick, AWAY_POLL_MS));
   };
   const unsubscribe = registry.subscribe((event) => {
+    if (event.type === "session_upsert") {
+      pruneClearedStallsForSession(event.session);
+    } else if (event.type === "session_remove" && stalls.some((stall) => stall.sessionId === event.id)) {
+      stalls = stalls.filter((stall) => stall.sessionId !== event.id);
+      announceStallsChanged();
+    }
     if (AWAY_INPUT_EVENTS.has(event.type) || (event.type === "settings_config_changed" && event.domain === "away")) {
       scheduleChange();
     }

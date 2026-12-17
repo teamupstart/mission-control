@@ -880,13 +880,14 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // BEFORE the backstop for the reason the pipeline sections are: the backstop claims what
   // nothing else did, and a stuck session it had already drawn as "Waiting on you" would be one
   // problem shown twice. A session with questions keeps its question row; only the backstop
-  // yields. A stall for a session the fleet no longer holds, or one on its way out, is dropped:
-  // there is nothing left to nudge. Longest stuck leads; ties break on the session id.
+  // yields. A stall for a session the fleet no longer holds, one on its way out, or one currently
+  // working is dropped: nudges are withdrawn as soon as a session enters `working` and never
+  // surfaced in the Inbox while `working`. Longest stuck leads; ties break on the session id.
   for (const stall of [...(input.stalls ?? [])].sort(
     (a, b) => b.forMs - a.forMs || (a.sessionId < b.sessionId ? -1 : 1),
   )) {
     const session = sessionById.get(stall.sessionId);
-    if (!session || isSettling(session)) continue;
+    if (!session || isSettling(session) || session.state === "working") continue;
     const item: AttentionItem = {
       kind: "session_stuck",
       id: stallDismissalKey(session.id, stall).itemId,

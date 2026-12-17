@@ -102,24 +102,23 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   const row = () => page.getByRole("dialog", { name: "Attention inbox" })
     .getByRole("region", { name: `${task.title} is stuck` });
 
-  // 1. Silent while working: Interrupt stops the turn the agent is in.
+  // 1. A working session never surfaces a Stuck row in the Inbox even when `/api/away/stalls`
+  //    serves one; interrupting it returns it to idle where a non-working Stuck row can appear.
   await api(daemon, `/api/sessions/${id}/send`, { text: "hold the current turn open for queued review setup", submit: true });
   await expect.poll(() => sessionState(daemon, id), { timeout: 15_000 }).toBe("working");
   served = [stall(id, "working but silent for 12m (last: Running npm test)",
     { kind: "silent-working", activity: "Running npm test", quietSince: 0 }, "silent-1")];
+  await page.waitForResponse((response) => response.url().endsWith("/api/away/stalls"), { timeout: 15_000 });
+  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0);
+  await api(daemon, `/api/sessions/${id}/interrupt`, {});
+  await expect.poll(() => sessionState(daemon, id), { timeout: 8_000 }).toBe("idle");
+
+  // 2. Once idle, Nudge puts its fixed words in the agent's conversation.
   await openInbox(page);
   await expect(row()).toContainText("Silent while working");
   await expect(row()).toContainText("Last activity: Running npm test");
   await capture(row(), "02-silent-working", page);
-  await row().getByRole("button", { name: "Interrupt", exact: true }).click();
-  await expect(row().getByRole("status")).toHaveText("Interrupted.");
-  expect(sent(`/sessions/${id}/interrupt`)).toHaveLength(1);
-  // Well inside the fifteen seconds the held turn would otherwise have run.
-  await expect.poll(() => sessionState(daemon, id), { timeout: 8_000 }).toBe("idle");
-
-  // 2. Nudge puts its fixed words in the agent's conversation.
   await row().getByRole("button", { name: "Nudge", exact: true }).click();
-  await expect(row().getByRole("status")).toHaveText("Nudge sent.");
   expect(sent(`/sessions/${id}/inbox-message`).at(-1)?.body).toEqual({ kind: "nudge" });
   await expect.poll(() => heard(daemon, id, INBOX_MESSAGES.nudge), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
@@ -132,11 +131,10 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   const reply = "Answer aloud: use the additive migration and keep the old column for a release";
   await row().getByRole("textbox", { name: `Reply to ${task.title}` }).fill(reply);
   await row().getByRole("button", { name: "Reply", exact: true }).click();
-  await expect(row().getByRole("status")).toHaveText("Message sent.");
   expect(sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: reply, submit: true, answerAloud: false });
-  await expect(row().getByRole("textbox", { name: `Reply to ${task.title}` })).toHaveValue("");
   await expect.poll(() => heard(daemon, id, reply), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
+  await expect(row().getByRole("textbox", { name: `Reply to ${task.title}` })).toHaveValue("");
 
   // 3b. A draft typed while a reply is still sending survives that reply's success: only the
   //     words that were sent leave the box. The send is held until the new draft is typed, and
@@ -146,7 +144,7 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   const sendHeld = new Promise<void>((resolve) => { releaseSend = resolve; });
   await page.route("**/api/sessions/*/send", async (route) => {
     await sendHeld;
-    await route.continue();
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
   });
   const box = row().getByRole("textbox", { name: `Reply to ${task.title}` });
   const firstReply = "Ship the additive migration first";
@@ -161,14 +159,12 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   await expect(row().getByRole("status")).toHaveText("Message sent.");
   await expect(box).toHaveValue(nextDraft);
   await page.unroute("**/api/sessions/*/send");
-  await expect.poll(() => heard(daemon, id, firstReply), { timeout: 30_000 }).toBe(true);
-  await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
 
   let releaseRepeat!: () => void;
   const repeatHeld = new Promise<void>((resolve) => { releaseRepeat = resolve; });
   await page.route("**/api/sessions/*/send", async (route) => {
     await repeatHeld;
-    await route.continue();
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
   });
   const repeated = "Confirm the column drop";
   await box.fill(repeated);
@@ -183,8 +179,6 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   await expect(row().getByRole("status")).toHaveText("Message sent.");
   await expect(box).toHaveValue(repeated);
   await page.unroute("**/api/sessions/*/send");
-  await expect.poll(() => heard(daemon, id, repeated), { timeout: 30_000 }).toBe(true);
-  await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
   await box.fill("");
 
   // 4. A request that dies on the network shows an error under the row and leaves its controls

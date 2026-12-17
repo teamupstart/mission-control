@@ -97,22 +97,25 @@ test("Steve's Open report and Mark read run from his Report's focus, Mark read s
   await expect(card).toHaveCount(0);
   await expect(row.locator(".vh-foot")).toContainText("Steve, nudge");
   await say(daemon, "Steve, nudge");
-  await expect(row.getByRole("status")).toHaveText("Nudge sent.");
   await captureCard(dialog, "stuck-card-nudge");
   await expect.poll(async () => {
     const response = await page.request.get(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/transcript");
     return (await response.json()).messages.some((m: { text: string; role: string }) => m.role === "user" && m.text.includes(INBOX_MESSAGES.nudge));
   }).toBe(true);
-  // The busy fake agent also offers Stop alongside Nudge, as in the approved foot line.
+  // Entering working immediately withdraws Steve's Stuck row from the Inbox; interrupting returns
+  // him to idle so his Stuck row and open-card voice reply work again.
   expect((await page.request.post(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/send", {
     data: { text: "hold the current turn open for queued review setup", submit: true },
   })).ok()).toBe(true);
-  await expect(row.locator(".vh-foot q")).toHaveText(["Steve, nudge", "Steve, stop", "Steve, …"]);
+  await expect(row).toHaveCount(0, { timeout: 15_000 });
+  expect((await page.request.post(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/interrupt", { data: {} })).ok()).toBe(true);
+  await expect(row.locator(".vh-foot q")).toHaveText(["Steve, nudge", "Steve, …"], { timeout: 15_000 });
   await captureCard(row, "stuck-voice-foot");
-  await say(daemon, "Steve, stop");
-  await expect(row.getByRole("button", { name: "Interrupt" })).toBeHidden();
   await say(daemon, "reply, run the focused check");
-  await expect(row.getByRole("status")).toHaveText("Message sent.");
+  await expect.poll(async () => {
+    const response = await page.request.get(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/transcript");
+    return (await response.json()).messages.some((m: { text: string; role: string }) => m.role === "user" && m.text.includes("run the focused check"));
+  }).toBe(true);
 });
 
 test("named plan fills and submit use the visible plan while Steve's Report waits in the list", async ({ dashboard: page, daemon }) => {

@@ -472,7 +472,7 @@ test("a workflow that owns the next move keeps open work from becoming a session
 test("a workflow that owns the next move suppresses silence and escalation stalls", () => {
   const run = mkRun({ status: "running" });
   const working = mkSession({ state: "working", lastActivity: 0 });
-  const escalated = mkSession({ note: mkNote({ disposition: "escalated", updatedAt: 0 }) });
+  const escalated = mkSession({ state: "idle", note: mkNote({ disposition: "escalated", updatedAt: 0 }) });
   const now = Math.max(TH.workingMs, TH.escalationMs);
   assert.equal(one(working, now)?.kind, "silent-working");
   assert.equal(one(escalated, now)?.kind, "escalated");
@@ -526,14 +526,24 @@ test("an ANSWERED note never stalls, however old", () => {
   assert.equal(one(s, 999 * MIN), null);
 });
 
-test("escalation age is measured from the note, not from session activity", () => {
-  // Session chattering away; the escalation is what is old.
-  const s = mkSession({
+test("an escalation does not fire while working and does not reappear on idle once activity moves past the note", () => {
+  // While working, Foreman's old escalation does not raise an escalated stall.
+  const working = mkSession({
     state: "working",
     lastActivity: 100 * MIN,
     note: mkNote({ disposition: "escalated", updatedAt: 90 * MIN }),
   });
-  assert.equal(one(s, 90 * MIN + TH.escalationMs)?.kind, "escalated");
+  assert.equal(one(working, 100 * MIN + TH.escalationMs), null);
+
+  // After finishing work and returning to idle, lastActivity is past note.updatedAt so the old
+  // escalation stays retired instead of immediately popping back up.
+  const backToIdle = { ...working, state: "idle" as const };
+  assert.equal(one(backToIdle, 120 * MIN), null);
+
+  // Only a newer escalation written after that activity fires again once escalationMs passes.
+  const freshEscalation = { ...backToIdle, note: mkNote({ disposition: "escalated", updatedAt: 105 * MIN }) };
+  assert.equal(one(freshEscalation, 105 * MIN + TH.escalationMs - 1), null);
+  assert.equal(one(freshEscalation, 105 * MIN + TH.escalationMs)?.kind, "escalated");
 });
 
 
@@ -580,7 +590,7 @@ test("the indexed fleet pass matches the individual rules using the full run lis
     mkSession({ id: "unfinished", state: "idle", task: mkTask({ status: "running" }) }),
     mkSession({ id: "parked", state: "idle" }),
     mkSession({ id: "owned", state: "idle", note: mkNote() }),
-    mkSession({ id: "escalated", note: mkNote() }),
+    mkSession({ id: "escalated", state: "idle", note: mkNote() }),
     mkSession({ id: "quiet", state: "idle" }),
   ];
   const runs = [
@@ -704,11 +714,11 @@ test("parked ensemble reviews offer Resubmit only when Workflow allows it and ke
 });
 
 test("an escalation carries what Foreman escalated", () => {
-  const s = mkSession({ note: mkNote({ brief: "Approve the migration?", updatedAt: 0 }) });
+  const s = mkSession({ state: "idle", note: mkNote({ brief: "Approve the migration?", updatedAt: 0 }) });
   const st = one(s, TH.escalationMs)!;
   assert.deepEqual(st.facts, { kind: "escalated", text: "Approve the migration?" });
   assert.equal(st.reason, "escalated to you 5m ago, still unanswered");
-  assert.deepEqual(one(mkSession({ note: mkNote() }), TH.escalationMs)!.facts, { kind: "escalated", text: null });
+  assert.deepEqual(one(mkSession({ state: "idle", note: mkNote() }), TH.escalationMs)!.facts, { kind: "escalated", text: null });
 });
 
 test("a fingerprint holds while minutes pass and changes when the round or the open work does", () => {
@@ -745,11 +755,11 @@ test("a session that moved and then stalled again is a new episode, with the sam
   assert.notEqual(idle(0).fingerprint, idle(60 * MIN).fingerprint);
   // Foreman escalates the same text again: a new note, a new row.
   const escalated = (at: number) =>
-    one(mkSession({ note: mkNote({ brief: "Approve the migration?", updatedAt: at }) }), at + TH.escalationMs)!;
+    one(mkSession({ state: "idle", note: mkNote({ brief: "Approve the migration?", updatedAt: at }) }), at + TH.escalationMs)!;
   assert.deepEqual(escalated(0).facts, escalated(30 * MIN).facts);
   assert.notEqual(escalated(0).fingerprint, escalated(30 * MIN).fingerprint);
   assert.equal(
-    one(mkSession({ note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), TH.escalationMs)!.fingerprint,
-    one(mkSession({ note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), 60 * MIN)!.fingerprint,
+    one(mkSession({ state: "idle", note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), TH.escalationMs)!.fingerprint,
+    one(mkSession({ state: "idle", note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), 60 * MIN)!.fingerprint,
   );
 });

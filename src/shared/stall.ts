@@ -406,7 +406,14 @@ export function detectStall(
 
   // 1. Foreman escalated a decision to you and it is still sitting there. The most
   //    certain of the three: something explicitly asked for a human and got no reply.
-  if (s.note?.disposition === "escalated") {
+  //    Once the session resumes working, or its activity moves past when Foreman wrote the
+  //    escalation, that escalation is no longer a live stall - so working withdraws it
+  //    immediately and going idle afterward never pops an old escalation back up.
+  if (
+    s.note?.disposition === "escalated" &&
+    s.state !== "working" &&
+    (s.lastActivity === null || s.lastActivity <= s.note.updatedAt)
+  ) {
     const age = now - s.note.updatedAt;
     if (age >= th.escalationMs) {
       return withFacts({

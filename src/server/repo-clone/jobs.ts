@@ -6,7 +6,7 @@
 // checkout is never listed, indexed or dispatched. Jobs live in memory: the last 20 finished ones
 // are kept, and a stale hidden folder left by a restart is swept when the daemon starts.
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   REPO_CLONE_TERMINAL_STATES,

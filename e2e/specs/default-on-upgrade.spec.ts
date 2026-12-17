@@ -10,10 +10,10 @@ import { bundleWhatsNewReleaseDaemon } from "../fixtures/feature-flags-build.ts"
 import { expect, test } from "../fixtures/test.ts";
 
 // What an existing installation sees on upgrading to the release that turns Copilot, Achievements
-// and Guided tours in Setup on by default: the shipped What's new cards (the daemon bundle reports
-// version 2.6.0, the cards' release, so they count as released), and, for an install with
-// history, one achievements backfill summary on its first dashboard. Shipped defaults, no flag
-// stored, as an upgraded install that never chose has.
+// and Guided tours in Setup on by default: the shipped What's new cards for Copilot and
+// Achievements (the daemon bundle reports version 2.6.0, the cards' release, so they count as
+// released), and, for an install with history, one achievements backfill summary on its first
+// dashboard. Shipped defaults, no flag stored, as an upgraded install that never chose has.
 
 const bundle = resolve("dist/server", `e2e-default-on-upgrade-${process.pid}-${Date.now()}.mjs`);
 test.beforeAll(() => bundleWhatsNewReleaseDaemon(bundle, "2.6.0"));
@@ -53,9 +53,9 @@ async function upgradeFromBeforeThisRelease(daemon: DaemonHandle, history: (db: 
   await daemon.restart();
 }
 
-test("an upgrade shows the Copilot, Achievements and Guided tours cards, and each follows its flag", async ({ dashboard: page, daemon }) => {
+test("an upgrade shows the Copilot and Achievements cards without the retired Guided tours card, and each follows its flag", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
-  const tested = new Set(["copilot-default-on", "achievements-default-on", "setup-tours-default-on"]);
+  const tested = new Set(["copilot-default-on", "achievements-default-on"]);
   const otherCards = WHATS_NEW_CARDS.filter((c) => !tested.has(c.id)).map((c) => c.id);
   await upgradeFromBeforeThisRelease(daemon, (db) => {
     db.prepare("UPDATE app_config SET value = json_set(value, '$.whatsNewSeen', json(?)) WHERE key = 'ui'")
@@ -83,7 +83,7 @@ test("an upgrade shows the Copilot, Achievements and Guided tours cards, and eac
   await set(true);
   await expect(copilot).toBeVisible();
 
-  // Dismissing the top card reveals Achievements, then Guided tours.
+  // Dismissing Copilot reveals Achievements; dismissing Achievements closes the deck without the retired Guided tours card.
   await copilot.getByRole("button", { name: "Dismiss", exact: true }).click();
   await expect(achievements).toBeVisible();
   await expect(achievements).toContainText("never sent through telemetry");
@@ -91,10 +91,8 @@ test("an upgrade shows the Copilot, Achievements and Guided tours cards, and eac
   await capture(achievements, "whats-new-card-achievements");
 
   await achievements.getByRole("button", { name: "Dismiss", exact: true }).click();
-  await expect(tours).toBeVisible();
-  await expect(tours).toContainText("Settings > Setup");
-  await expect(tours.getByRole("button", { name: "Open Setup" })).toBeVisible();
-  await capture(tours, "whats-new-card-guided-tours");
+  await expect(tours).toHaveCount(0);
+  await expect(stack).toHaveCount(0);
 });
 
 test("an upgraded install with history gets one backfill summary, and Settings > Achievements reads the revised copy", async ({ dashboard: page, daemon }) => {

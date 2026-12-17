@@ -846,6 +846,46 @@ test("a cancel landing mid-launch stops the driver it just started", async () =>
   assert.equal(registry.getTask("task-cancel")?.status, "cancelled");
 });
 
+test("a drain-refused SDK startup keeps its original refusal when cleanup fails", async t => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const descriptor = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => Object.defineProperty(liveRun, "deadline", descriptor));
+  const registry = new Registry();
+  const repoRoot = seedRepo("drain-startup-cleanup-fails");
+  const task = mkTask({ id: "drain-startup-cleanup-fails", status: "dispatching", repoRoot });
+  registry.upsertTask(task);
+  const supervisor = fakeSupervisor(registry);
+  const originalStart = supervisor.start.bind(supervisor);
+  t.mock.method(supervisor, "start", async (input: Parameters<SdkSupervisor["start"]>[0]) => {
+    const session = await originalStart(input);
+    Object.defineProperty(session, "acceptedPromptFingerprint", { value: Promise.reject(new LiveRunDraining()) });
+    return session;
+  });
+  const stopped = t.mock.method(supervisor, "stop", async () => { throw new Error("cleanup refused"); });
+  const dispatcher = new Dispatcher(registry, undefined, { supervisor, resolveRuntime: () => "sdk",
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  await dispatcher.dispatch(task.id);
+  assert.ok(stopped.mock.callCount() > 0);
+  assert.equal(registry.getTask(task.id)?.status, "backlog");
+});
+
+test("a drained retry restores its earlier launch failure record", async () => {
+  const { newLaunchFailure } = await import("../src/shared/launch-failure.ts");
+  const registry = new Registry();
+  const before = mkTask({ id: "failed-launch-retry-drain", status: "failed" });
+  before.launchFailure = newLaunchFailure(before, 100, null);
+  const latest = { ...before, status: "dispatching" as const, launchFailure: null };
+  registry.upsertTask(latest);
+  const dispatcher = new Dispatcher(registry);
+  const defer = dispatcher as unknown as { recordDeferredLaunch(before: ReturnType<typeof mkTask>, latest: ReturnType<typeof mkTask>, error: string): void };
+  defer.recordDeferredLaunch(before, latest, "draining");
+  assert.equal(registry.getTask(before.id)?.status, "failed");
+  assert.deepEqual(registry.getTask(before.id)?.launchFailure, before.launchFailure);
+});
+
 test("drain leaves queued dispatch untouched and defers a launch whose preparation crosses the deadline", async (t) => {
   const { liveRun } = await import("../src/server/live-run.ts");
   const registry = new Registry();

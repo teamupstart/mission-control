@@ -1243,8 +1243,8 @@ test("successful cancellation during provider reservation prevents host launch",
   );
 });
 
-for (const action of ["cancellation", "live drain"] as const) test(`${action} after reservation settlement prevents managed host launch`, async (t) => {
-  const suffix = action === "cancellation" ? "cancel" : "drain";
+for (const action of ["cancellation", "live drain", "live drain during host claim"] as const) test(`${action} after reservation settlement prevents managed host launch`, async (t) => {
+  const suffix = action === "cancellation" ? "cancel" : action === "live drain" ? "drain" : "drain-host-claim";
   const taskId = `pipeline-${suffix}-after-reservation`;
   const repoRoot = `/repo/${suffix}-after-reservation`;
   const registry = new Registry();
@@ -1334,7 +1334,11 @@ for (const action of ["cancellation", "live drain"] as const) test(`${action} af
   }
 
   const { liveRun } = await import("../src/server/live-run.ts");
-  const gate = t.mock.method(liveRun, "allowsStart", () => false);
+  let admitting = action === "live drain during host claim";
+  const gate = t.mock.method(liveRun, "allowsStart", () => admitting);
+  if (action === "live drain during host claim") {
+    t.mock.method(registry, "claimPipelineEngineerHostLaunch", () => { admitting = false; return null; });
+  }
   releaseDescriptor();
   await dispatching;
   const deferred = registry.getTask(taskId)!;
@@ -1343,6 +1347,8 @@ for (const action of ["cancellation", "live drain"] as const) test(`${action} af
   assert.notEqual(registry.pipelineCommission(deferred.pipelineCommissionId!)?.lifecycle, "cancelled");
   assert.deepEqual(cancelledRunIds, []);
   assert.equal(supervisor.starts.length, 0);
+  assert.notEqual(registry.pipelineCommission(deferred.pipelineCommissionId!)?.recovery?.state, "launching_host",
+    "a never-launched host remains retryable");
   gate.mock.restore();
   await dispatcher.dispatch(taskId);
   assert.equal(registry.getTask(taskId)?.status, "running");

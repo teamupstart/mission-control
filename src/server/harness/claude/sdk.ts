@@ -576,6 +576,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
         outcome: this.startOutcome(query).settled,
       });
     } catch (error) {
+      // Timed refusal ends admission, not ownership. Shutdown still owns this query.
+      if (error instanceof LiveRunDraining) throw error;
       this.finish(error instanceof Error ? error.message : String(error));
       await query.return(undefined).catch(() => {});
       throw error;
@@ -725,10 +727,9 @@ class ClaudeSdkSession implements SdkSessionHandle {
       await this.checkStart(fresh);
     } catch (error) {
       if (error instanceof LiveRunDraining) {
-        // No replacement query or turn started. Keep owning the conversation so the
-        // outbox releases its claim and daemon shutdown suspends the durable session.
+        // No new turn was accepted. Keep the query owned, including an already-started
+        // replacement, so daemon shutdown suspends rather than evicts the conversation.
         this.authenticationFailed = true;
-        this.turns.close();
       } else {
         this.finish(error instanceof Error ? error.message : String(error));
       }

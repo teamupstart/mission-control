@@ -1312,6 +1312,28 @@ test("expiry during a Claude replacement query's startup prevents its first subm
   assert.equal(starts[1]!.turns.length, 0, "the new query never received the refused turn");
 });
 
+test("drain during a replacement start check leaves the Claude conversation owned", async t => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const { starts, deps } = wedgedAuthDeps({ staleIgnoresInputClose: false });
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({ prompt: "", assertCanStart: () => run.assertCanStart() }));
+  t.after(() => handle.stop());
+  const checked = handle as unknown as { configureStartCheck(check: () => Promise<void>): void };
+  checked.configureStartCheck(async () => { now = 1000; run.assertCanStart(); });
+  starts[0]!.query.emit(INIT("agent-auth-checked-drain"));
+  await collect(handle.events, event => event.kind === "bound");
+  starts[0]!.query.emit(NOT_LOGGED_IN("agent-auth-checked-drain"));
+  await collect(handle.events, event => event.kind === "turn_done");
+  let exited = false;
+  const exit = collect(handle.events, event => event.kind === "exited").then(events => { exited = true; return events; });
+  await assert.rejects(handle.sendIfIdle({ text: "continue" }), LiveRunDraining);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(starts.length, 2);
+  assert.equal(exited, false, "a start-check drain refusal is not an agent exit");
+  await handle.stop();
+  assert.ok((await exit).some(event => event.kind === "exited"));
+});
+
 test("authentication recovery resumes even when the stale process never drains after return()", async (t) => {
   const { starts, deps } = wedgedAuthDeps({ staleIgnoresInputClose: true });
   const handle = await claudeSdkSpec(deps).launch(launchOpts({ prompt: "" }));

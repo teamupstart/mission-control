@@ -7025,6 +7025,8 @@ test("a deferred Persona retry preserves a directive's absence after an uncounte
   engine.wake();
   await waitFor(() => !admitting && !engine.hasInFlightWork());
   assert.equal(calls, 2);
+  assert.equal(store.personaOperationCorrectionCalls(retry.reviewInput!.operationId), 0,
+    "the deferred provider refusal did not spend a correction");
   assert.equal(store.getAttempt(retry.id)?.state, "retry_wait");
   assert.ok(store.setRunPersonaDirective(runId, "p", "Not part of this operation",
     { kind: "persona_directive_set", payload: { nodeId: "p" } }, clock));

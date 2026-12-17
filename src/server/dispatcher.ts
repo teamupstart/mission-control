@@ -2136,6 +2136,7 @@ export class Dispatcher {
             return;
           }
         }
+        liveRun.assertCanStart();
         if (engineerCommissionId && engineerRecoveryAttempt !== null) {
           const launching = updatePipelineCommissionRecovery({
             commissionId: engineerCommissionId,
@@ -2273,7 +2274,14 @@ export class Dispatcher {
     } catch (error) {
       // The bound provider reservation is the retry identity. Cancelling it would make the
       // commission terminal even though no Engineer host crossed the launch boundary.
-      if (error instanceof LiveRunDraining) throw error;
+      if (error instanceof LiveRunDraining) {
+        if (engineerCommissionId && engineerRecoveryAttempt !== null && engineerProviderBound && !engineerHostStarted) {
+          const deferred = updatePipelineCommissionRecovery({ commissionId: engineerCommissionId,
+            attempt: engineerRecoveryAttempt, state: "host_launch_failed", error: error.message });
+          if (deferred) this.registry.upsertPipelineCommission(deferred);
+        }
+        throw error;
+      }
       if (engineerCommissionId && engineerRecoveryAttempt !== null) {
         const originalMessage = error instanceof Error ? error.message : String(error);
         const failed = updatePipelineCommissionRecovery({
@@ -2591,7 +2599,9 @@ export class Dispatcher {
       try {
         await session.acceptedPromptFingerprint;
       } catch (error) {
-        if (error instanceof LiveRunDraining) await supervisor.stop(session.id);
+        if (error instanceof LiveRunDraining) await supervisor.stop(session.id).catch(cleanupError => {
+          console.warn("[dispatch] could not stop a drain-refused SDK launch:", cleanupError);
+        });
         throw error;
       }
     }
@@ -3156,7 +3166,8 @@ export class Dispatcher {
 
   private recordDeferredLaunch(before: Task, latest: Task, error: string | null, sessionKept = false): void {
     if (before.status === "failed" || (before.kind === "pipeline" && before.status === "running")) {
-      this.patch(latest.id, { status: before.status, error, dispatchedAt: before.dispatchedAt });
+      this.patch(latest.id, { status: before.status, error, dispatchedAt: before.dispatchedAt,
+        ...(before.status === "failed" ? { launchFailure: before.launchFailure } : {}) });
     } else if (taskAllowsBacklog(latest)) {
       this.patch(latest.id, { status: "backlog", error, dispatchedAt: before.dispatchedAt });
     } else {

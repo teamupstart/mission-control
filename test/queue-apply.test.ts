@@ -804,6 +804,7 @@ test("a confirmed drain refusal refunds a resend using the acknowledged sending 
     await Promise.race([saving[0]!.promise, result]);
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.equal(fake.states.length, 1, "retry cannot proceed without the sending stamp");
+    assert.ok(!fake.order.includes("inject"), "the sending stamp precedes every injection attempt");
     assert.equal(finished, false);
     acknowledged[0]!.resolve();
     await Promise.race([saving[1]!.promise, result]);

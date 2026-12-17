@@ -478,7 +478,8 @@ test("a prepared Codex form turn participates in live-run admission and drain", 
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   const rig = setup(t, "print");
   rig.control("codex", { login: "subscription", description: "Codex edit" });
-  const signal = AbortSignal.timeout(15_000);
+  const abort = new AbortController();
+  const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]);
   const prepared = await llmRunner("codex").prepareFormConversation?.(signal);
   assert.ok(prepared && prepared !== "signed-out");
   const run = () => prepared.run("fixture speech", {
@@ -498,6 +499,21 @@ test("a prepared Codex form turn participates in live-run admission and drain", 
   assert.match((await run()).text, /Codex edit/);
   assert.ok(trackedAtAdmission, "the admitted spawn gate sees an in-flight form turn");
   assert.equal(liveRun.inFlight, 0);
+
+  rig.control("codex", { login: "subscription", failure: "hang" });
+  const pending = run().then(() => assert.fail("the hanging fixture must not complete"), () => {});
+  const deadline = performance.now() + 10_000;
+  try {
+    while (rig.turns("codex").length < 2) {
+      assert.ok(performance.now() < deadline, "the fixture provider turn did not start");
+      await delay(10);
+    }
+    assert.ok(liveRun.inFlight > 0, "drain still owns the turn while the provider is running");
+  } finally {
+    abort.abort();
+    await pending;
+  }
+  assert.equal(liveRun.inFlight, 0, "cancellation also releases form-turn ownership");
 });
 
 test("Codex skips the form turn when the requested model is absent from its bundled catalog", async t => {

@@ -11774,11 +11774,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         error: `The tour model changed to ${create.model}. Check the Model field before dispatching again.`,
       }, 409);
     }
-    const task = tasks.create(
-      create,
-      undefined,
-      MANUAL_DISPATCH_TASK_CREATE,
-    );
+    let task: Task;
+    try { task = tasks.create(create, undefined, MANUAL_DISPATCH_TASK_CREATE); }
+    catch (error) {
+      if (error instanceof LiveRunDraining) return c.json({ ok: false, error: error.message, code: LIVE_RUN_DRAINING_CODE }, 409);
+      throw error;
+    }
     if (!recipe.dispatch) return c.json({ ok: true, task });
     const launched = await tasks.dispatch(task.id, {
       overrideDisabled: recipe.dispatch.overrideDisabled,
@@ -12022,7 +12023,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // The last wait before anything launches: from here to the answer, no stop can come between.
       if (run.abandoned) return pageLeft();
       const agents: VoicePracticeAgent[] = [];
-      const abandon = async (error: string, status: 500) => {
+      const abandon = async (error: string, status: 409 | 500) => {
         for (const agent of agents) {
           const task = registry.getTask(agent.taskId);
           const recipe = task && tourRecipeFor(tour, task);
@@ -12041,7 +12042,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           agents.push({ role, taskId: task.id, callSign });
           if (role === "absent") stopWhenGreeted(task.id);
         } catch (error) {
-          return abandon(error instanceof Error ? error.message : String(error), 500);
+          return abandon(error instanceof Error ? error.message : String(error), error instanceof LiveRunDraining ? 409 : 500);
         }
       }
       run.taskIds = agents.map((agent) => agent.taskId);

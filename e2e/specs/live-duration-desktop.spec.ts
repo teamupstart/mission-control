@@ -72,7 +72,8 @@ test("the desktop quits after a timed drain lets the active turn finish", async 
     await expect.poll(() => child.exitCode, { message: "Electron must exit after the daemon finishes shutting down" }).toBe(0);
     await expect.poll(() => page.isClosed()).toBe(true);
   } finally {
-    await test.info().attach("desktop-daemon.log", { path: daemonLog, contentType: "text/plain" }).catch(() => {});
+    await test.info().attach("desktop-daemon.log", { path: daemonLog, contentType: "text/plain" })
+      .catch(error => console.warn("Could not attach desktop daemon log:", error));
     await app.close();
   }
 });
@@ -95,7 +96,8 @@ test("the desktop reports a refused timed run and leaves its daemon stopped", as
       await page.screenshot({ path: test.info().outputPath("desktop-timed-start-refused.png") });
     }
   } finally {
-    await test.info().attach("desktop-daemon.log", { path: daemonLog, contentType: "text/plain" }).catch(() => {});
+    await test.info().attach("desktop-daemon.log", { path: daemonLog, contentType: "text/plain" })
+      .catch(error => console.warn("Could not attach desktop daemon log:", error));
     await app.close();
   }
 });

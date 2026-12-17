@@ -665,3 +665,39 @@ test("CodeRabbit's stderr is operator-only for a session; another slot's stderr 
  const other = prepare("attempt-err-test", "test");
  assert.match(service.read({ runId: "run-err", attemptId: "attempt-err-test", artifactId: other.stderr.id }, "session").text, /Synthetic stderr prose/);
 });
+
+test("a session read never follows a link: the stream is opened once, without following, and that is what is checked and served", async () => {
+ const { symlinkSync } = await import("node:fs");
+ const db = openDb();
+ const root = join(home, "bodies-symlink");
+ const service = new WorkflowCommandArtifactService(db, root);
+ const target = join(home, "symlink-target.ndjson");
+ // A structured, harmless-looking record in a file that belongs to no attempt.
+ writeFileSync(target, JSON.stringify({ type: "finding", severity: "major", comment: "Synthetic foreign record" }) + "\n");
+ const prepare = (id: string, kind: "stdout" | "findings") => {
+  db.prepare(`INSERT OR REPLACE INTO workflow_node_attempts (id, submission_id, node_id, attempt, state, input_fingerprint, created_at, updated_at, output_json, check_run_slot)
+    VALUES (?, 'sub-link', 'n', 1, 'completed', 'fp', 1, 1, '{}', 'coderabbit')`).run(id);
+  const ids = { runId: "run-link", submissionId: "sub-link", attemptId: id };
+  const capture = service.beginCapture({ ...ids, semanticBytes: 4 * 1024 * 1024 });
+  capture.push("stdout", Buffer.from(JSON.stringify({ type: "finding", comment: "Synthetic own record" }) + "\n"));
+  const artifacts = capture.finalize(true);
+  const artifact = kind === "findings" ? service.publishFindings(ids, Buffer.from(JSON.stringify({ type: "finding", comment: "Synthetic own record" }) + "\n"), true)
+    : artifacts.find(a => a.kind === "stdout")!;
+  return { ids, artifact };
+ };
+ const swapForLink = (artifactId: string) => {
+  const key = (db.prepare("SELECT storage_key FROM workflow_command_artifacts WHERE id = ?").get(artifactId) as { storage_key: string }).storage_key;
+  const path = join(root, "retained", key);
+  rmSync(path, { force: true });
+  symlinkSync(target, path);
+ };
+ for (const kind of ["stdout", "findings"] as const) {
+  const { ids, artifact } = prepare("attempt-link-" + kind, kind);
+  const read = (audience: "operator" | "session") => service.read({ runId: ids.runId, attemptId: ids.attemptId, artifactId: artifact.id }, audience);
+  assert.match(read("session").text, /Synthetic own record/, kind + " reads before the swap");
+  swapForLink(artifact.id);
+  for (const audience of ["session", "operator"] as const) {
+   assert.throws(() => read(audience), (error: Error) => /could not be opened safely/.test(error.message) && !/Synthetic foreign record/.test(error.message), kind + " " + audience);
+  }
+ }
+});

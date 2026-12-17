@@ -555,7 +555,7 @@ export class WorkflowCommandArtifactService {
    * rejected (a bad line range, say) is in the raw stream but in no count, and the attempt that
    * rejected it is the one an operator most needs to inspect and a session least needs to read.
    */
-  private mayCarryUnverified(row: ArtifactRow): boolean {
+  private mayCarryUnverified(row: ArtifactRow, readBody: () => Buffer): boolean {
     const attempt = this.db.prepare("SELECT output_json, check_run_slot FROM workflow_node_attempts WHERE id = ?")
       .get(row.attempt_id) as { output_json: string | null; check_run_slot: string | null } | undefined;
     if (attempt?.output_json) {
@@ -567,22 +567,15 @@ export class WorkflowCommandArtifactService {
     if (row.kind !== "stdout" || !row.storage_key) return false;
     // Only a CodeRabbit review has this record type. The raw stream is the authority on what it holds.
     if (attempt?.check_run_slot !== "coderabbit") return false;
-    // Fail closed, parsing JSON the way the parser does (see the helper): a stream that cannot be read at all
-    // is not shown to a session either.
-    try { return codeRabbitStdoutMayCarryUnverified(readFileSync(this.bodyPath(row.storage_key), "utf8")); } catch { return true; }
+    // Fail closed, parsing JSON the way the parser does (see the helper), over the SAME opened file the bytes
+    // are served from: a stream that cannot be read at all is not shown to a session either.
+    try { return codeRabbitStdoutMayCarryUnverified(readBody().toString("utf8")); } catch { return true; }
   }
 
   /** Whether a retained stream belongs to a CodeRabbit review, the only one with records to project. */
   private isCodeRabbitStream(row: ArtifactRow): boolean {
     const attempt = this.db.prepare("SELECT check_run_slot FROM workflow_node_attempts WHERE id = ?").get(row.attempt_id) as { check_run_slot: string | null } | undefined;
     return attempt?.check_run_slot === "coderabbit";
-  }
-
-  /** Where the verified rows of a findings body end: the first unverified row, or the whole body. */
-  private verifiedBodyEnd(row: ArtifactRow): number {
-    if (!row.storage_key) return 0;
-    // An unreadable body shows a session nothing; the read itself reports why to the operator.
-    try { return codeRabbitVerifiedFindingsEnd(readFileSync(this.bodyPath(row.storage_key))); } catch { return 0; }
   }
 
   read(input: {
@@ -602,57 +595,62 @@ export class WorkflowCommandArtifactService {
         "command_output_unavailable", row.unavailable_reason ?? "Retained Command output is unavailable", 409,
       );
     }
-    // What a session may see: the raw stream interleaves unverified rows with the verified ones, so
-    // it is not served at all, and the findings stream ends where the unverified rows begin. The
-    // operator's dashboard route reads everything. Messages say only that the output is the operator's.
-    let end = row.retained_bytes;
-    let projectedBody: Buffer | null = null;
-    if (audience === "session") {
-      if (row.kind === "stdout" && this.mayCarryUnverified(row)) {
-        throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
-      }
-      // The CodeRabbit findings stream is cut at its first row that is not a verified finding (a body of
-      // verified rows only is returned whole). Other findings (Local Inspector's) are not CodeRabbit's.
-      if (row.kind === "findings" && this.isCodeRabbitStream(row)) end = this.verifiedBodyEnd(row);
-      // CodeRabbit's stderr is the vendor's own prose, which nothing here can vouch for: operator-only.
-      if (row.kind === "stderr" && this.isCodeRabbitStream(row)) {
-        throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
-      }
-      // A CodeRabbit stdout that passed the guard is still raw vendor output: unknown events, extra fields,
-      // messages, banners. A session reads it through the approved-field projection, paged over the
-      // projected text (the cursor counts projected bytes). The operator's retained copy is untouched.
-      if (row.kind === "stdout" && this.isCodeRabbitStream(row)) {
-        let raw: string;
-        try { raw = readFileSync(this.bodyPath(row.storage_key), "utf8"); } catch { throw new CommandArtifactReadError("command_output_unavailable", "Retained Command output could not be opened safely", 409); }
-        const projected = codeRabbitSessionOutput(raw);
-        projectedBody = Buffer.from(projected ? projected + "\n" : "");
-        end = projectedBody.length;
-      }
-    }
-    const cursor = decodeCursor(input.cursor);
-    if (!cursor) throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is invalid", 400);
-    if (input.cursor && (cursor.id !== row.id || cursor.sha256 !== row.sha256)) {
-      throw new CommandArtifactReadError("command_output_cursor", "Command output cursor names another artifact", 400);
-    }
-    const position = cursor.position;
-    if (position > end) {
-      throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is past the retained body", 400);
-    }
-    const limit = Math.max(WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMin, Math.min(
-      Number.isSafeInteger(input.limit) ? input.limit! : WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax,
-      WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax,
-    ));
     const path = this.bodyPath(row.storage_key);
     let fd: number | null = null;
     try {
+      // ONE safe open serves every byte of this read: the session's safety check, the findings cut, the
+      // projection and the paging all come from this descriptor, never from a second look at the path. A
+      // link to another file is refused before anything is inspected, and the bytes that were checked are
+      // the bytes that are served.
+      if (lstatSync(path).isSymbolicLink()) throw new Error("symbolic link");
+      fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      const openedFd = fd;
+      let whole: Buffer | null = null;
+      const wholeBody = (): Buffer => (whole ??= readFileSync(openedFd));
+      // What a session may see: the raw stream interleaves unverified rows with the verified ones, so
+      // it is not served at all, and the findings stream ends where the unverified rows begin. The
+      // operator's dashboard route reads everything. Messages say only that the output is the operator's.
+      let end = row.retained_bytes;
+      let projectedBody: Buffer | null = null;
+      if (audience === "session") {
+        if (row.kind === "stdout" && this.mayCarryUnverified(row, wholeBody)) {
+          throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
+        }
+        // The CodeRabbit findings stream is cut at its first row that is not a verified finding (a body of
+        // verified rows only is returned whole). Other findings (Local Inspector's) are not CodeRabbit's.
+        if (row.kind === "findings" && this.isCodeRabbitStream(row)) end = codeRabbitVerifiedFindingsEnd(wholeBody());
+        // CodeRabbit's stderr is the vendor's own prose, which nothing here can vouch for: operator-only.
+        if (row.kind === "stderr" && this.isCodeRabbitStream(row)) {
+          throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
+        }
+        // A CodeRabbit stdout that passed the guard is still raw vendor output: unknown events, extra fields,
+        // messages, banners. A session reads it through the approved-field projection, paged over the
+        // projected text (the cursor counts projected bytes). The operator's retained copy is untouched.
+        if (row.kind === "stdout" && this.isCodeRabbitStream(row)) {
+          const projected = codeRabbitSessionOutput(wholeBody().toString("utf8"));
+          projectedBody = Buffer.from(projected ? projected + "\n" : "");
+          end = projectedBody.length;
+        }
+      }
+      const cursor = decodeCursor(input.cursor);
+      if (!cursor) throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is invalid", 400);
+      if (input.cursor && (cursor.id !== row.id || cursor.sha256 !== row.sha256)) {
+        throw new CommandArtifactReadError("command_output_cursor", "Command output cursor names another artifact", 400);
+      }
+      const position = cursor.position;
+      if (position > end) {
+        throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is past the retained body", 400);
+      }
+      const limit = Math.max(WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMin, Math.min(
+        Number.isSafeInteger(input.limit) ? input.limit! : WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax,
+        WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax,
+      ));
       let available: Buffer;
       let bytes: number;
       if (projectedBody) {
         available = projectedBody.subarray(position, position + Math.min(limit, end - position));
         bytes = available.length;
       } else {
-        if (lstatSync(path).isSymbolicLink()) throw new Error("symbolic link");
-        fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
         const data = Buffer.alloc(Math.min(limit, end - position));
         bytes = readSync(fd, data, 0, data.length, position);
         available = data.subarray(0, bytes);

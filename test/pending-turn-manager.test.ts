@@ -497,6 +497,49 @@ test("a late hook does not spend a passive completion twice on retained writes",
   assert.equal(manager.hasInFlightTerminalWork(), false, "the second native start and completion supply fresh evidence");
 });
 
+for (const initialPassive of [false, true]) test(`a late transcript cannot reuse a hook completion (prior passive=${initialPassive})`, async t => {
+  await enableTerminalDrainHolds(t);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+  const registry = new Registry();
+  const name = `hook-then-passive-drain-${initialPassive}`;
+  const key = `agent:${name}`;
+  const terminal = { ...discovered(name), agent: "codex" as const, agentSessionId: key };
+  registry.applyDiscovery([terminal]);
+  const passive = (turnStartedAt: number, lastActivity: number) => {
+    registry.applyPassiveActivity(registry.getSession(terminal.syntheticId)!, { state: "idle", turnStartedAt, lastActivity });
+    registry.applyDiscovery([terminal]);
+  };
+  const hook = (event: "UserPromptSubmit" | "Stop") => registry.applyHook({
+    agent: "codex", event, sessionId: key, cwd: `/repo/${name}`, transcriptPath: null, env: { tmuxPane: `%${name}` },
+  });
+  if (initialPassive) passive(99_000, 99_900);
+  else hook("Stop");
+  const manager = new PendingTurnManager(registry, {
+    ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("no SDK delivery"),
+  }, { idleSettleMs: 0 });
+  t.after(() => manager.stop());
+  manager.start();
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_000));
+  assert.ok(manager.retainTerminalSubmission(terminal.syntheticId, 100_001));
+  t.mock.timers.tick(10);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(10);
+  hook("Stop");
+  assert.equal(manager.hasInFlightTerminalWork(), true);
+  passive(100_010, 100_020);
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 1);
+  assert.equal(manager.hasInFlightTerminalWork(), true, "the late transcript describes the already-credited completion");
+  passive(100_030, 100_040);
+  t.mock.timers.tick(30);
+  hook("UserPromptSubmit");
+  t.mock.timers.tick(1);
+  hook("Stop");
+  assert.equal(registry.getSession(terminal.syntheticId)?.workCycle?.generation, 2);
+  assert.equal(manager.hasInFlightTerminalWork(), false);
+});
+
 test("a confirmed refusal leaves no phantom completion debt for the surviving write", async t => {
   const name = "refused-first-submission-drain";
   await enableTerminalDrainHolds(t);

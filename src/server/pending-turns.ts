@@ -236,6 +236,7 @@ interface TerminalDrainBoundary {
   activityObservedAt: number | null;
   generationFloor: number;
   completionAtFloor: number;
+  priorCompletionCredited: boolean;
   passiveStartCredited: number | null;
 }
 
@@ -456,6 +457,7 @@ export class PendingTurnManager {
       sessionId, turnId, attemptRevision, writeBoundaryAt, activityObservedAt: null,
       generationFloor: (session.workCycle?.generation ?? 0) + (session.workCycle?.active ? 1 : 0),
       completionAtFloor: session.workCycle?.completedAt ?? session.lastActivity ?? writeBoundaryAt - 1,
+      priorCompletionCredited: false,
       passiveStartCredited: session.state === "idle" ? this.registry.passiveTurnStartedAt(session) : null,
     };
     this.addTerminalDrainBoundary(key, boundary);
@@ -1131,8 +1133,11 @@ export class PendingTurnManager {
         (session.lastActivity ?? 0) < boundary.activityObservedAt) return false;
     // A passive read can contain a whole fast turn. Its native start distinguishes a
     // fresh completion from another poll (or a late hook) of that same completed turn.
+    // After spending a completion, require a native start after it: the transcript
+    // may report the already-credited hook's turn for the first time only later.
     const passiveStart = this.registry.passiveTurnStartedAt(session);
     if (passiveStart !== null) return passiveStart >= boundary.writeBoundaryAt &&
+      (!boundary.priorCompletionCredited || passiveStart > boundary.completionAtFloor) &&
       passiveStart !== boundary.passiveStartCredited && (session.lastActivity ?? 0) >= boundary.completionAtFloor;
     if (session.workCycle) return session.workCycle.generation > boundary.generationFloor;
     return boundary.activityObservedAt > boundary.completionAtFloor;
@@ -1154,6 +1159,7 @@ export class PendingTurnManager {
       // same turn must not spend the passive completion again on the next write.
       boundary.generationFloor = Math.max(generation, boundary.generationFloor + (normalizedCompletion ? 0 : 1));
       boundary.completionAtFloor = session.lastActivity ?? boundary.completionAtFloor;
+      boundary.priorCompletionCredited = true;
       boundary.passiveStartCredited = this.registry.passiveTurnStartedAt(session);
       boundary.activityObservedAt = null;
     }
@@ -2669,7 +2675,7 @@ export class PendingTurnManager {
         sessionId, turnId: turn.id, attemptRevision: turn.revision,
         writeBoundaryAt: candidate.boundaryAt, activityObservedAt: candidate.pickupObservedAt,
         generationFloor: candidate.generation, completionAtFloor: candidate.boundaryAt - 1,
-        passiveStartCredited: null,
+        priorCompletionCredited: false, passiveStartCredited: null,
       });
     }
     this.pickup.delete(turn.noteKey);

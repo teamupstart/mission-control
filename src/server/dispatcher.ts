@@ -2127,6 +2127,7 @@ export class Dispatcher {
       const personaInTurn = personaStanding.mechanism === "prompt-prefix";
       const hostPrompt = markPrompt(personaInTurn ? `${engineerPrompt}\n\n${personaStanding.text}` : engineerPrompt);
       let session: Session & SdkLaunchReceipt;
+      let supervisorOwnsLaunch = false;
       try {
         if ("provider" in launch) {
           while (true) {
@@ -2157,7 +2158,7 @@ export class Dispatcher {
         this.registry.beginManagedPipelineLaunch(taskId, sessionId, launch.cwd);
         const problem = taskPlanInputProblem(task);
         if (problem) throw new Error(problem);
-        session = await supervisor.start({
+        const startInput: Parameters<typeof supervisor.start>[0] = {
           sessionId,
           workUnitId,
           agent: task.agent,
@@ -2188,11 +2189,15 @@ export class Dispatcher {
           gitBranch: null,
           gitRoot: launch.cwd,
           repoRoot: launch.cwd,
-        });
+        };
+        // Once the handshake is invoked, the supervisor owns any runtime it may
+        // have adopted even if the reply fails. Pre-launch setup still owns this home.
+        supervisorOwnsLaunch = true;
+        session = await supervisor.start(startInput);
         engineerHostStarted = true;
       } catch (error) {
         this.registry.endManagedPipelineCaller(taskId, sessionId, callerCredential);
-        if (error instanceof LiveRunDraining) {
+        if (!supervisorOwnsLaunch || error instanceof LiveRunDraining) {
           try {
             cleanupDisposableAgentStateHome(stateHome);
           } catch (cleanupError) {

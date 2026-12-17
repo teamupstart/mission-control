@@ -1243,8 +1243,9 @@ test("successful cancellation during provider reservation prevents host launch",
   );
 });
 
-for (const action of ["cancellation", "live drain", "live drain during host claim"] as const) test(`${action} after reservation settlement prevents managed host launch`, async (t) => {
-  const suffix = action === "cancellation" ? "cancel" : action === "live drain" ? "drain" : "drain-host-claim";
+for (const action of ["cancellation", "live drain", "live drain during host claim", "setup failure during host claim"] as const) test(`${action} after reservation settlement prevents managed host launch`, async (t) => {
+  const suffix = action === "cancellation" ? "cancel" : action === "live drain" ? "drain"
+    : action === "live drain during host claim" ? "drain-host-claim" : "failed-host-claim";
   const taskId = `pipeline-${suffix}-after-reservation`;
   const repoRoot = `/repo/${suffix}-after-reservation`;
   const registry = new Registry();
@@ -1340,11 +1341,12 @@ for (const action of ["cancellation", "live drain", "live drain during host clai
   }
 
   const { liveRun } = await import("../src/server/live-run.ts");
-  let admitting = action === "live drain during host claim";
+  let admitting = action !== "live drain";
   const gate = t.mock.method(liveRun, "allowsStart", () => admitting);
-  if (action === "live drain during host claim") {
+  if (action === "live drain during host claim" || action === "setup failure during host claim") {
     const claim = registry.claimPipelineEngineerHostLaunch.bind(registry);
     t.mock.method(registry, "claimPipelineEngineerHostLaunch", (id: string) => {
+      if (action === "setup failure during host claim") throw new Error("setup failed before host launch");
       admitting = false;
       return claim(id);
     });
@@ -1352,6 +1354,14 @@ for (const action of ["cancellation", "live drain", "live drain during host clai
   releaseDescriptor();
   await dispatching;
   const deferred = registry.getTask(taskId)!;
+  if (action === "setup failure during host claim") {
+    assert.equal(deferred.status, "failed", "ordinary setup errors retain the existing failure policy");
+    assert.equal(supervisor.starts.length, 0);
+    assert.equal(stateHomes.length, 1);
+    assert.equal(existsSync(stateHomes[0]!), false, "setup failed before any host could own the home");
+    assert.match(deferred.error ?? "", /setup failed before host launch/);
+    return;
+  }
   assert.equal(deferred.status, "backlog");
   assert.equal(deferred.sessionId, null);
   assert.notEqual(registry.pipelineCommission(deferred.pipelineCommissionId!)?.lifecycle, "cancelled");

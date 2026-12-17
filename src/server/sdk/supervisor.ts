@@ -2520,10 +2520,16 @@ export class SdkSupervisor {
         let deferIdle = false;
         const acceptance = this.acceptingTurns.get(id);
         if (evt.kind === "bound") {
+          const beforeBinding = this.registry.getSession(id);
+          const oldConversation = beforeBinding ? noteKeyFor(beforeBinding) : id;
           recordSdkSessionBinding(id, evt.agentSessionId, evt.modelId);
           if (evt.cleared) {
+            this.cancelCapacityRetry(id);
+            this.capacityAttempts.delete(id);
             if (acceptance) {
+              acceptance.capacityFailure = undefined;
               acceptance.observedWorking = false;
+              acceptance.deferredIdle = true;
               // A clear can bind after the next send reserved its slot. That send's
               // refusal must not restore recovery for the conversation just replaced.
               acceptance.recoverySettled = true;
@@ -2533,6 +2539,12 @@ export class SdkSupervisor {
             const provisional = acceptance ? 1 : 0;
             this.unfinishedTurns.set(id, provisional);
             this.recordTurnInProgress(id, provisional > 0);
+            // A held retry can already have been removed by this binding before the
+            // clear call returns. Complete its old logical cycle here, without spending
+            // the new send's provisional slot or completing the replacement context.
+            if (!this.shuttingDown) this.registry.applyDriverEvent(id, { kind: "turn_done", usage: null }, {
+              workCycleKey: oldConversation, deferIdle: provisional > 0,
+            });
           }
         }
         if (evt.kind === "state" && evt.state === "working") {

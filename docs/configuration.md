@@ -339,8 +339,9 @@ A task waiting for human input can therefore keep a run draining indefinitely. T
 completion evidence is consumed once per physical submission, including a submission made by an
 explicit retry. Repeated observations of one completed turn do not settle another submission. This is
 conservative lifecycle accounting, not exact transcript attribution.
-If uncertain writes coalesce into one native turn, a remaining hold needs further completion
-evidence or the existing reset/session-removal path; Retry and Mark sent do not prove completion.
+If uncertain writes coalesce into one native turn, or a conversation rekey leaves no fresh
+completion evidence, a remaining hold needs further evidence or the existing reset/session-removal
+path; Retry and Mark sent do not prove completion.
 SIGINT, SIGTERM and desktop Quit retain their existing immediate shutdown behavior.
 
 

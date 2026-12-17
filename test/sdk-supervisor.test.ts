@@ -5406,6 +5406,27 @@ for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a refusal c
   assert.equal(getSdkSession(id)?.turnInProgress, false, "rollback must not revive the older conversation's recovery");
 });
 
+for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a cleared binding cannot restore the older capacity failure`, async t => {
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  const refuse = async () => {
+    handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+    await drain();
+    handle.push({ kind: "bound", cleared: true, agentSessionId: "cleared-after-capacity", transcriptPath: null, modelId: null, pid: null });
+    await drain();
+    throw new Error("new conversation send refused");
+  };
+  handle.send = refuse;
+  handle.sendIfIdle = refuse;
+  await assert.rejects(supervisor[path](session.id, { text: "not accepted after clear" }), /new conversation send refused/);
+  assert.equal(getSdkSession(session.id)?.agentSessionId, "cleared-after-capacity");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false, "the old failed turn is not recovery for the new context");
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(continuations(), 0, "no old continuation enters the replacement conversation");
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
 for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a delayed clear binding keeps the new accepted turn owned`, async t => {
   const handle = Object.assign(fakeHandle(), { clearContext: async () => {} });
   const fake = withFakeDriver(async () => handle);

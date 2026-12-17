@@ -42,7 +42,7 @@ const WorkflowTrustSchema = z.object({
 export type WorkflowTrust = z.infer<typeof WorkflowTrustSchema>;
 
 /** The daemon's answer to one grant or revoke: the policy after the change, and what the change moved. */
-const TrustChangeAnswerSchema = WorkflowTrustSchema.extend({ liveChanged: z.boolean(), repoChanged: z.boolean() });
+const TrustChangeAnswerSchema = WorkflowTrustSchema.extend({ liveChanged: z.boolean(), repoChanged: z.boolean(), liveFirstSet: z.boolean().optional() });
 
 const CONFIG_PATH = "/api/workflows/config";
 const TRUST_PATH = "/api/workflows/trust";
@@ -59,7 +59,7 @@ export async function readWorkflowTrust(deps: TrustDeps): Promise<WorkflowTrust>
   return answer(await daemonCall({ env: deps.env, fetch: deps.fetch, path: CONFIG_PATH, timeoutMs: CALL_TIMEOUT_MS }), WorkflowTrustSchema);
 }
 
-async function changeTrust(deps: TrustDeps, body: { op: "grant"; repo: string; enableLive: boolean } | { op: "revoke"; repo: string } | { op: "enable-live" }) {
+async function changeTrust(deps: TrustDeps, body: { op: "grant"; repo: string; enableLive: boolean; firstSetup?: boolean } | { op: "revoke"; repo: string } | { op: "enable-live" }) {
   const response = await daemonCall({ env: deps.env, fetch: deps.fetch, path: TRUST_PATH, method: "POST", body, timeoutMs: CALL_TIMEOUT_MS });
   return answer(response, TrustChangeAnswerSchema);
 }
@@ -127,6 +127,8 @@ export const repoRootOf = (exec: Exec, path: string, base: string): Promise<stri
 export interface TrustChange {
   /** What changed, one phrase each; empty when the repository was already trusted. */
   changes: string[];
+  /** The repository's own allowlist entry was added by this call. */
+  repoChanged: boolean;
   trust: WorkflowTrust;
 }
 
@@ -137,6 +139,12 @@ export interface GrantOptions {
    * explicit `mctl trust grant` turns it on.
    */
   enableLive: boolean;
+  /**
+   * `mctl setup`'s first-run rule: the daemon turns Live delivery on only when the operator has
+   * never set it, and records that it is set either way, so a later rerun leaves the choice alone.
+   * Independent of `enableLive`, which is the explicit "turn it on now".
+   */
+  firstSetup?: boolean;
 }
 
 /**
@@ -144,15 +152,16 @@ export interface GrantOptions {
  * touching only what is missing. The daemon applies the change to its current policy.
  */
 export async function grantWorkflowTrust(deps: TrustDeps, repoRoot: string, options: GrantOptions): Promise<TrustChange> {
-  const result = await changeTrust(deps, { op: "grant", repo: repoRoot, enableLive: options.enableLive });
+  const result = await changeTrust(deps, { op: "grant", repo: repoRoot, enableLive: options.enableLive, ...(options.firstSetup && { firstSetup: true }) });
   // Never claim a grant the daemon's own answer does not hold.
-  if (!repoAllowlisted(repoRoot, repoRoot, result.repoAllowlist) || (options.enableLive && !result.liveEnabled)) {
+  if (!repoAllowlisted(repoRoot, repoRoot, result.repoAllowlist) || ((options.enableLive || result.liveFirstSet) && !result.liveEnabled)) {
     throw new DaemonAnswerError(`the daemon did not keep the grant for ${repoRoot}; run the command again`);
   }
   const changes: string[] = [];
-  if (result.liveChanged) changes.push("turned Live delivery on");
+  if (result.liveFirstSet) changes.push("turned Live delivery on (first setup)");
+  else if (result.liveChanged) changes.push("turned Live delivery on");
   if (result.repoChanged) changes.push(`trusted ${repoRoot} for workflows`);
-  return { changes, trust: result };
+  return { changes, repoChanged: result.repoChanged, trust: result };
 }
 
 export interface TrustRevoke {

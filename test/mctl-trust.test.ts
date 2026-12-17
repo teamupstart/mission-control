@@ -27,7 +27,9 @@ interface Policy {
  * A daemon that applies `POST /api/workflows/trust` to its own current policy, as the real one does,
  * and answers the config read and the legacy PATCH the way the dashboard's route would.
  */
-function fakeDaemon(initial: Policy, options: { status?: number } = {}) {
+function fakeDaemon(initial: Policy, options: { status?: number; liveSet?: boolean } = {}) {
+  // Whether the operator has set Live delivery. Set by default, so only a test about the first run opts out.
+  let liveSet = options.liveSet ?? true;
   const policy: Policy = { ...initial, repoAllowlist: [...initial.repoAllowlist] };
   const calls: Array<{ method: string; url: string; token: string | undefined; body: unknown }> = [];
   const strip = (entry: string): string => (entry.length > 1 && entry.endsWith("/") ? entry.slice(0, -1) : entry);
@@ -42,19 +44,22 @@ function fakeDaemon(initial: Policy, options: { status?: number } = {}) {
     if (method === "POST" && url.endsWith("/api/workflows/trust")) {
       let liveChanged = false;
       let repoChanged = false;
+      let liveFirstSet = false;
       if (body.op === "grant") {
-        if (body.enableLive && !policy.liveEnabled) { policy.liveEnabled = true; liveChanged = true; }
+        liveFirstSet = body.firstSetup === true && !liveSet;
+        if ((body.enableLive || liveFirstSet) && !policy.liveEnabled) { policy.liveEnabled = true; liveChanged = true; }
+        if (body.enableLive || liveFirstSet) liveSet = true;
         if (!covered(body.repo)) { policy.repoAllowlist.push(body.repo); repoChanged = true; }
       } else {
         const kept = policy.repoAllowlist.filter((entry) => strip(entry) !== body.repo);
         repoChanged = kept.length !== policy.repoAllowlist.length;
         policy.repoAllowlist = kept;
       }
-      return { ok: true, status, json: async () => ({ ...view(), liveChanged, repoChanged }) };
+      return { ok: true, status, json: async () => ({ ...view(), liveChanged, repoChanged, liveFirstSet }) };
     }
     return { ok: true, status, json: async () => view() };
   };
-  return { policy, calls, fetch: fetchFake, changes: () => calls.filter((c) => c.method === "POST") };
+  return { policy, calls, liveSet: () => liveSet, fetch: fetchFake, changes: () => calls.filter((c) => c.method === "POST") };
 }
 
 function git(cwd: string, ...args: string[]): void {
@@ -278,6 +283,7 @@ test("setup's grant leaves Live delivery as the operator set it, and mctl trust 
   const viaSetup = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
   assert.equal(viaSetup.status, "ok");
   assert.equal(daemon.policy.liveEnabled, false, "rerunning setup never re-enables delivery");
+  assert.match(viaSetup.message, /Live delivery is off, as you set it/);
   assert.equal(await runCli(["trust", "grant"], cli(daemon, repo).io), 0);
   assert.equal(daemon.policy.liveEnabled, true, "the explicit grant does");
 }));
@@ -397,13 +403,36 @@ test("the setup step trusts the repository setup ran from, with no prompt", with
   const result = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
   assert.equal(result.status, "ok");
   // Live delivery is the operator's machine-wide choice: setup trusts the repository and says it is off.
-  assert.match(result.message, new RegExp(`^trusted ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} for workflows; Live delivery is off, so workflows that deliver are still refused \\(run .mctl trust grant. to turn it on\\)$`));
+  assert.match(result.message, new RegExp(`^trusted ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} for workflows; Live delivery is off, as you set it, so workflows that deliver are still refused \\(run .mctl trust grant. to turn it on\\)$`));
   assert.deepEqual(daemon.policy, { liveEnabled: false, repoAllowlist: [repo] });
-  assert.deepEqual(daemon.changes().map((c) => c.body), [{ op: "grant", repo, enableLive: false }]);
+  assert.deepEqual(daemon.changes().map((c) => c.body), [{ op: "grant", repo, enableLive: false, firstSetup: true }]);
 
   const again = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
   assert.match(again.message, /is already trusted for workflows; Live delivery is off/);
   assert.deepEqual(daemon.policy.repoAllowlist, [repo]);
+}));
+
+test("the first setup turns Live delivery on and says so, and a rerun after an opt-out leaves it off", withRepo(async ({ dir, repo }) => {
+  const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [] }, { liveSet: false });
+  const first = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
+  assert.equal(first.status, "ok");
+  assert.equal(first.message, `turned Live delivery on (first setup) and trusted ${repo} for workflows`);
+  assert.equal(daemon.policy.liveEnabled, true);
+  assert.equal(daemon.liveSet(), true);
+
+  // The operator turns it off on purpose, then reruns setup to repair a plugin.
+  daemon.policy.liveEnabled = false;
+  const rerun = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
+  assert.equal(rerun.status, "ok");
+  assert.equal(daemon.policy.liveEnabled, false, "setup never changes it once it is set");
+  assert.match(rerun.message, /is already trusted for workflows; Live delivery is off, as you set it/);
+  assert.doesNotMatch(rerun.message, /first setup/);
+}));
+
+test("the first setup on a repository that is already trusted still reports turning Live delivery on", withRepo(async ({ dir, repo }) => {
+  const daemon = fakeDaemon({ liveEnabled: false, repoAllowlist: [repo] }, { liveSet: false });
+  const result = await trustStep.run({ live: false, cwd: repo, deps: stepDeps(daemon, dir) });
+  assert.equal(result.message, `turned Live delivery on (first setup) and ${repo} is already trusted for workflows`);
 }));
 
 test("the setup step skips, and never fails, with no directory or outside a repository", async () => {

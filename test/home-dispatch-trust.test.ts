@@ -22,8 +22,11 @@ type WorkflowPolicyPatch = Parameters<NonNullable<Parameters<typeof autoTrustRep
 function store(over: Partial<Policy>, failWith?: Error) {
   const state: Policy = { ...DEFAULT_WORKFLOW_POLICY, ...over };
   const calls: unknown[] = [];
+  let liveSet = true;
   return {
     calls,
+    liveDeliverySet: () => liveSet,
+    markLiveDeliverySet: () => { liveSet = true; },
     read: () => state,
     patch: (p: WorkflowPolicyPatch) => {
       calls.push(p);
@@ -88,7 +91,7 @@ test("a grant applies to the policy as it is now, so an entry added meanwhile su
   const s = store({ repoAllowlist: ["/seed"], liveEnabled: false });
   s.read().repoAllowlist.push("/auto/trusted");
   const result = changeRepositoryTrust({ op: "grant", repo: "/r/a", enableLive: true }, s);
-  assert.deepEqual(result, { policy: s.read(), liveChanged: true, repoChanged: true });
+  assert.deepEqual(result, { policy: s.read(), liveChanged: true, repoChanged: true, liveFirstSet: false });
   assert.deepEqual(s.read().repoAllowlist, ["/seed", "/auto/trusted", "/r/a"]);
   assert.equal(s.read().liveEnabled, true);
 });

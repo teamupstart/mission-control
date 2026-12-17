@@ -14,6 +14,20 @@ import { WORKFLOW_HISTORY_RETENTION_FLAG } from "@shared/feature-flag-registry.t
 import type { WorkflowRetentionPolicy } from "./retention.ts";
 
 const CONFIG_ENTRY = APP_CONFIG_ENTRIES.workflows;
+const LIVE_SET_ENTRY = APP_CONFIG_ENTRIES.liveDeliverySet;
+
+/**
+ * Whether the operator has ever set Live delivery. Only a stored `false` means never: an absent or
+ * unreadable marker reads as set, so no path can change an operator's choice by mistake.
+ */
+export function liveDeliverySet(): boolean {
+  return getAppConfig(LIVE_SET_ENTRY) !== false;
+}
+
+/** Records that the operator has set Live delivery, on or off. Idempotent. */
+export function markLiveDeliverySet(): void {
+  if (getAppConfig(LIVE_SET_ENTRY) !== true) setAppConfig(LIVE_SET_ENTRY, true);
+}
 
 export function workflowHistoryMode() {
   return featureEnabled(WORKFLOW_HISTORY_RETENTION_FLAG) ? "age-only" : "legacy";
@@ -161,6 +175,7 @@ export function resolveTaskWorkflowId(
  * never reads it back: the stored read drops it whenever the map is present.
  */
 export function setWorkflowPolicy(input: WorkflowPolicyInput): WorkflowPolicy {
+  const priorLive = getWorkflowPolicy().liveEnabled;
   const next = schemasByMode[workflowHistoryMode()].write.parse(keepStoredCommandConsent(input));
   setAppConfig(CONFIG_ENTRY, {
     ...next,
@@ -168,6 +183,8 @@ export function setWorkflowPolicy(input: WorkflowPolicyInput): WorkflowPolicy {
     retention: retentionOverridesSchema.parse(input.retention ?? {}),
     defaultWorkflowId: taskDefaultWorkflowId("ship", next.kindWorkflowDefaults),
   });
+  // A full replace always carries the field, so only a change is the operator setting it.
+  if (next.liveEnabled !== priorLive) markLiveDeliverySet();
   return next;
 }
 
@@ -188,6 +205,8 @@ export function patchWorkflowPolicy(patch: WorkflowPolicyPatch): WorkflowPolicy 
       defaultWorkflowId: taskDefaultWorkflowId("ship", kindWorkflowDefaults),
     }),
   });
+  // Every path that changes Live delivery lands here, so it records the choice in one place.
+  if (preferences.liveEnabled !== undefined) markLiveDeliverySet();
   return getWorkflowPolicy();
 }
 

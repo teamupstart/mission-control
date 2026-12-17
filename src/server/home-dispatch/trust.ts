@@ -8,14 +8,18 @@ import type { HomeSessionTrust } from "@shared/home-dispatch.ts";
 import { REPO_ALLOWLIST_MAX, type WorkflowPolicyPatch } from "@shared/protocol.ts";
 import type { WorkflowPolicy } from "@shared/workflow.ts";
 import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
-import { getWorkflowPolicy, patchWorkflowPolicy } from "../workflows/config.ts";
+import { getWorkflowPolicy, liveDeliverySet, markLiveDeliverySet, patchWorkflowPolicy } from "../workflows/config.ts";
 
 export interface TrustPolicyStore {
   read: () => WorkflowPolicy;
   patch: (patch: WorkflowPolicyPatch) => WorkflowPolicy;
+  /** Whether the operator has ever set Live delivery. False only on an install no one has set it on yet. */
+  liveDeliverySet: () => boolean;
+  /** Records that the operator has set Live delivery. Idempotent. */
+  markLiveDeliverySet: () => void;
 }
 
-const workflowPolicyStore: TrustPolicyStore = { read: getWorkflowPolicy, patch: patchWorkflowPolicy };
+const workflowPolicyStore: TrustPolicyStore = { read: getWorkflowPolicy, patch: patchWorkflowPolicy, liveDeliverySet, markLiveDeliverySet };
 
 /**
  * Trusts `repoRoot` for workflows when auto-trust is on and it is not covered yet, and says where
@@ -66,11 +70,13 @@ export function autoTrustRepository(
 /**
  * What `mctl trust` asks the daemon to change. The daemon applies it to the policy as it is now, so
  * a grant or revoke never writes back an older copy of the allowlist over an entry that auto-trust
- * (or the dashboard) added a moment earlier. `enableLive` is separate and explicit: `mctl setup`
- * trusts a repository without touching the machine-wide Live delivery switch.
+ * (or the dashboard) added a moment earlier. `enableLive` is separate and explicit. `firstSetup` is
+ * `mctl setup`'s way: Live delivery is turned on only if the operator has never set it (the daemon
+ * decides, against its own marker), and the choice is recorded either way, so a rerun never undoes
+ * an opt-out.
  */
 export const WorkflowTrustChangeSchema = z.discriminatedUnion("op", [
-  z.strictObject({ op: z.literal("grant"), repo: z.string().min(1).max(4096), enableLive: z.boolean() }),
+  z.strictObject({ op: z.literal("grant"), repo: z.string().min(1).max(4096), enableLive: z.boolean(), firstSetup: z.boolean().optional() }),
   z.strictObject({ op: z.literal("revoke"), repo: z.string().min(1).max(4096) }),
   // Only the machine-wide switch: no repository entry is read or written.
   z.strictObject({ op: z.literal("enable-live") }),
@@ -82,6 +88,8 @@ export interface TrustChangeResult {
   liveChanged: boolean;
   /** The repository's own entry was added (grant) or removed (revoke). */
   repoChanged: boolean;
+  /** This was the first time Live delivery was set on this install, and a first-setup grant turned it on. */
+  liveFirstSet: boolean;
 }
 
 /** An allowlist entry without a trailing slash, as `repoAllowlisted` compares it. */
@@ -97,8 +105,13 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
   const patch: WorkflowPolicyPatch = {};
   let liveChanged = false;
   let repoChanged = false;
+  let liveFirstSet = false;
+  // The operator chose Live delivery by asking for it, so the choice is recorded even when it was already on.
+  let liveChosen = false;
   if (change.op === "grant") {
-    if (change.enableLive && !current.liveEnabled) {
+    liveFirstSet = change.firstSetup === true && !store.liveDeliverySet();
+    liveChosen = change.enableLive || liveFirstSet;
+    if ((change.enableLive || liveFirstSet) && !current.liveEnabled) {
       patch.liveEnabled = true;
       liveChanged = true;
     }
@@ -112,6 +125,7 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
       repoChanged = true;
     }
   } else if (change.op === "enable-live") {
+    liveChosen = true;
     if (!current.liveEnabled) {
       patch.liveEnabled = true;
       liveChanged = true;
@@ -123,6 +137,7 @@ export function changeRepositoryTrust(change: WorkflowTrustChange, store: TrustP
       repoChanged = true;
     }
   }
-  if (!liveChanged && !repoChanged) return { policy: current, liveChanged, repoChanged };
-  return { policy: store.patch(patch), liveChanged, repoChanged };
+  const policy = liveChanged || repoChanged ? store.patch(patch) : current;
+  if (liveChosen) store.markLiveDeliverySet();
+  return { policy, liveChanged, repoChanged, liveFirstSet };
 }

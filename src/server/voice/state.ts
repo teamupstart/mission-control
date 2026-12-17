@@ -1088,8 +1088,16 @@ export class VoiceStateStore {
    * discards it, and a post that arrives anyway, even after listening resumed, is an ordinary refusal.
    */
   private noteListeningStopped() {
-    this.withdrawals = [];
+    this.forgetWithdrawals();
     this.stoppedListeningAt = Date.now();
+  }
+
+  /**
+   * Drop every withdrawal record, pinned ones included: a stop to listening and a reset of voice state
+   * do this. A post still waiting for its key state then keeps no words (see the utterance route).
+   */
+  forgetWithdrawals() {
+    this.withdrawals = [];
   }
 
   /** Whether speech that began at `capturedAt` (Unix ms) began before the operator last asked to stop listening. */
@@ -2232,7 +2240,7 @@ export class VoiceStateStore {
     this.lastPhysicalKeyHostUs = -1;
     this.releases.clear();
     this.latestRelease = undefined;
-    this.withdrawals = [];
+    this.forgetWithdrawals();
     this.stoppedListeningAt = undefined;
     this.holdRoster = undefined;
     this.previousBinding = undefined;

@@ -803,7 +803,8 @@ for (const lapse of ["withdrawal window", "listener hello", "record cleared"] as
     if (lapse === "record cleared") {
       // The record goes while the post waits, with no shell report: the store's next change ends the wait
       // with nothing left to say when the key came up.
-      (voiceStateStore as unknown as { withdrawals: unknown[] }).withdrawals = [];
+      voiceStateStore.forgetWithdrawals();
+      assert.equal(voiceStateStore.withdrawnHoldCause(held.revision), undefined, "the record is gone");
       voiceStateStore.publish();
     } else {
       skewMs += lapse === "withdrawal window" ? 2 * VOICE_MAX_HOLD_MS + 60_000 : VOICE_HELLO_LAPSE_MS + 1_000;

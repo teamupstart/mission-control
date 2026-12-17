@@ -3903,7 +3903,6 @@ export class TaskManager {
     workUnit?: TaskWorkUnitSource,
     operatorRequest = false,
   ): Task {
-    if (!liveRun.allowsStart() && !input.backlog) throw new LiveRunDraining();
     const creator = taskKindCreator(input.kind);
     const refusal = taskKindBacklogRefusal(input.kind);
     if (creator === "resident-launch") {
@@ -4081,6 +4080,7 @@ export class TaskManager {
     validatePlanInputDependencies({ planInputs, dependencies });
     const mustBacklog = dependencies.some((dependency) => dependency.satisfiedAt === null);
     const backlogged = Boolean(input.backlog) || mustBacklog;
+    if (!backlogged && !liveRun.allowsStart()) throw new LiveRunDraining();
     // The ONE edit that makes "work that files itself arrives at the bottom" true for every
     // automatic filer at once - a task source sweep, a recurring mission, a retro follow-up,
     // an ensemble member, an MCP `create_task`. They all come through here with

@@ -24,7 +24,7 @@ const { closeDb, openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { HookIngestSchema } = await import("../src/shared/protocol.ts");
 const { captureTerminalEnv } = await import("../src/shared/harness-runtime.mjs");
-const { originatingAgent, setProcessReader } = await import("../src/server/discovery/hook-origin.ts");
+const { originCacheSize, originatingAgent, setProcessReader } = await import("../src/server/discovery/hook-origin.ts");
 openDb();
 
 const CWD = "/work/shared";
@@ -150,6 +150,29 @@ test("the origin is the nearest agent process; shells and non-agents are stepped
   assert.equal(originatingAgent(30), null, "an unreadable process table");
   table({ 40: [41, "sh"], 41: [40, "sh"] });
   assert.equal(originatingAgent(40), null, "a cycle terminates");
+});
+
+test("the origin walk is bounded in hops and in time, and its cache does not grow without limit", () => {
+  let reads = 0;
+  setProcessReader((pid) => { reads += 1; return { ppid: pid + 1, command: "-zsh" }; });
+  assert.equal(originatingAgent(100), null);
+  assert.ok(reads <= 5, `at most five reads for a chain with no agent, saw ${reads}`);
+  // A reader that never answers in time cannot hold the walk past its budget.
+  setProcessReader((pid, timeoutMs) => {
+    const end = performance.now() + timeoutMs;
+    while (performance.now() < end) { /* a slow ps */ }
+    return { ppid: pid + 1, command: "-zsh" };
+  });
+  const started = performance.now();
+  assert.equal(originatingAgent(200), null);
+  assert.ok(performance.now() - started < 600, "the whole walk stays inside its budget");
+  // Stale entries are evicted as new hooks arrive; the map is capped.
+  setProcessReader(() => null);
+  originatingAgent(1000, 0);
+  originatingAgent(1001, 60_000);
+  assert.equal(originCacheSize(), 1, "the expired entry was dropped when the next hook arrived");
+  for (let pid = 2000; pid < 2600; pid += 1) originatingAgent(pid, 60_000);
+  assert.ok(originCacheSize() <= 256, `cache stays bounded, held ${originCacheSize()}`);
 });
 
 test("the wire accepts the starting pid and rejects a malformed one", () => {

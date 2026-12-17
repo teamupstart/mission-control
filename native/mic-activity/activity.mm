@@ -67,12 +67,18 @@ static OSStatus scan(int32_t listener, bool *busy, std::vector<std::string> *app
     // Every process is still queried, so a later failing query fails the scan exactly as before.
     if (input == 0) continue;
     *busy = true;
-    if (apps && apps->size() < kMaxApps) {
+    if (apps) {
       std::string name = appName(objects[i], pid);
       // Distinct names: two processes of one app share an identifier and are one holder, so a second one
       // neither repeats the name nor uses up one of the slots that another app could take.
       if (!name.empty() && std::find(apps->begin(), apps->end(), name) == apps->end()) apps->push_back(name);
     }
+  }
+  // The cap is applied to the sorted names, not to the order CoreAudio lists the processes in, so the same
+  // holders always give the same eight and a changed enumeration order is no change in who holds the microphone.
+  if (apps) {
+    std::sort(apps->begin(), apps->end());
+    if (apps->size() > kMaxApps) apps->resize(kMaxApps);
   }
   return noErr;
 }

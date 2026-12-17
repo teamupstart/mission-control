@@ -797,7 +797,6 @@ for (const failure of ["unavailable", "stalled"] as const) {
     await enableVoice(daemon);
     const endpoint = daemon.baseURL + "/api/voice/indicators";
     const preference = (id: string, enabled = true) => page.request.put(endpoint, { data: { id, enabled } });
-    expect((await preference("edge", false)).ok()).toBe(true);
     expect((await preference("floating")).ok()).toBe(true);
     const snapshotReady = Promise.withResolvers<void>();
     const releaseSnapshot = Promise.withResolvers<void>();
@@ -832,8 +831,8 @@ for (const failure of ["unavailable", "stalled"] as const) {
       await page.goto(daemon.baseURL + "/#/settings/voice");
       await snapshotReady.promise;
       await openVoiceTab(page, "On screen");
-      const edge = page.getByRole("checkbox", { name: "Edge light" });
-      await edge.check();
+      const topbar = page.getByRole("checkbox", { name: "Top-bar segment" });
+      await topbar.check();
       await saved.promise;
       releaseSnapshot.resolve();
       await expect(page.getByRole("checkbox", { name: "Floating button" })).toBeChecked();
@@ -841,11 +840,13 @@ for (const failure of ["unavailable", "stalled"] as const) {
       await firstReconciliation.promise;
       // Observe the retry before the next streamed edit can supersede the read.
       await expect.poll(() => reads, { timeout: 10_000 }).toBeGreaterThanOrEqual(3);
-      expect((await preference("topbar")).ok()).toBe(true);
-      await expect(edge).toBeEnabled();
-      await expect(edge).toBeChecked();
-      await expect(page.locator("button.vi-edge")).toBeVisible();
-      await expect(page.getByRole("checkbox", { name: "Top-bar segment" })).toBeChecked();
+      expect((await preference("composer")).ok()).toBe(true);
+      await expect(topbar).toBeEnabled();
+      await expect(topbar).toBeChecked();
+      await expect(page.locator("button.vi-topbar")).toBeVisible();
+      await expect(page.getByRole("checkbox", { name: "Floating button" })).toBeChecked();
+      await expect(page.getByRole("checkbox", { name: "Edge light" })).toBeChecked();
+      await expect(page.getByRole("checkbox", { name: "Composer microphone" })).toBeChecked();
     } finally {
       releaseSnapshot.resolve();
       releaseSave.resolve();

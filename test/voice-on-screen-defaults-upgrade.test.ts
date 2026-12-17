@@ -25,7 +25,7 @@ test.after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function legacyDatabase(rows: { voice?: string; ui?: string }, version = 158): DatabaseSync {
+function legacyDatabase(rows: { voice?: string; ui?: string }, version = 159): DatabaseSync {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL); PRAGMA user_version = ${version};`);
   if (rows.voice !== undefined) db.prepare("INSERT INTO app_config VALUES ('voice', ?)").run(rows.voice);
@@ -49,7 +49,7 @@ test("fresh installs and missing fields default to Floating capsule, Corner toas
 
   const db = openDb();
   try {
-    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 159);
+    assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 160);
     assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
     const voice = getVoiceConfig();
     assert.equal(voice.transcriptStyle, "capsule");
@@ -61,7 +61,7 @@ test("fresh installs and missing fields default to Floating capsule, Corner toas
   }
 });
 
-test("schema 159 migrates existing users with different on-screen settings once while preserving unrelated preferences", () => {
+test("schema 160 migrates existing users with different on-screen settings once while preserving unrelated preferences", () => {
   const cases = [
     {
       name: "previous defaults",
@@ -166,16 +166,16 @@ test("schema 159 migrates existing users with different on-screen settings once 
   }
 });
 
-test("subsequent user edits after schema 159 persist across restarts without being reset", () => {
+test("subsequent user edits after schema 160 persist across restarts without being reset", () => {
   const dbPath = join(home, "harness.db");
   rmSync(dbPath, { force: true });
   rmSync(`${dbPath}-wal`, { force: true });
   rmSync(`${dbPath}-shm`, { force: true });
 
-  // Seed a pre-159 database on disk with old values and unrelated settings.
+  // Seed a pre-160 database on disk with old values and unrelated settings.
   const seed = new DatabaseSync(dbPath);
   try {
-    seed.exec("CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL); PRAGMA user_version = 158;");
+    seed.exec("CREATE TABLE app_config (key TEXT PRIMARY KEY, value TEXT NOT NULL); PRAGMA user_version = 159;");
     seed.prepare("INSERT INTO app_config VALUES ('voice', ?)").run(JSON.stringify({
       listeningMode: "push-to-talk",
       transcriptStyle: "card",
@@ -191,7 +191,7 @@ test("subsequent user edits after schema 159 persist across restarts without bei
     seed.close();
   }
 
-  // First open: schema 159 migration applies the new defaults once.
+  // First open: schema 160 migration applies the new defaults once.
   openDb();
   try {
     const migratedVoice = getVoiceConfig();
@@ -235,10 +235,10 @@ test("subsequent user edits after schema 159 persist across restarts without bei
   }
 });
 
-test("schema 159 never reruns on databases already at or past 159 and leaves missing or corrupt rows untouched", () => {
+test("schema 160 never reruns on databases already at or past 160 and leaves missing or corrupt rows untouched", () => {
   const alreadyMigratedVoice = JSON.stringify({ transcriptStyle: "card", transcriptWords: 15 });
   const alreadyMigratedUi = JSON.stringify({ layout: "console", voice: { confirmation: "pill", indicators: [] } });
-  const current = legacyDatabase({ voice: alreadyMigratedVoice, ui: alreadyMigratedUi }, 159);
+  const current = legacyDatabase({ voice: alreadyMigratedVoice, ui: alreadyMigratedUi }, 160);
   try {
     upgradeDatabaseToCurrentSchema(current);
     assert.equal(readRow(current, "voice"), alreadyMigratedVoice);
@@ -247,8 +247,8 @@ test("schema 159 never reruns on databases already at or past 159 and leaves mis
     current.close();
   }
 
-  // Above schema 159 (version 160): the >= 159 guard skips migration directly, and full upgrade refuses newer schemas without mutating rows.
-  const future = legacyDatabase({ voice: alreadyMigratedVoice, ui: alreadyMigratedUi }, 160);
+  // Above schema 160 (version 161): the >= 160 guard skips migration directly, and full upgrade refuses newer schemas without mutating rows.
+  const future = legacyDatabase({ voice: alreadyMigratedVoice, ui: alreadyMigratedUi }, 161);
   try {
     migrateVoiceOnScreenDefaults(future);
     assert.equal(readRow(future, "voice"), alreadyMigratedVoice);
@@ -263,7 +263,7 @@ test("schema 159 never reruns on databases already at or past 159 and leaves mis
   // Already matching defaults and missing voice key trigger no UPDATE and preserve exact formatting.
   const alreadyMatchingVoice = '{  "listeningMode": "always-on",  "transcriptStyle": "capsule",  "transcriptWords": 50  }';
   const noVoiceUi = '{  "layout": "console",  "richText": false  }';
-  const matching = legacyDatabase({ voice: alreadyMatchingVoice, ui: noVoiceUi }, 158);
+  const matching = legacyDatabase({ voice: alreadyMatchingVoice, ui: noVoiceUi }, 159);
   try {
     matching.exec(`
       CREATE TRIGGER forbid_noop_update BEFORE UPDATE ON app_config
@@ -278,25 +278,25 @@ test("schema 159 never reruns on databases already at or past 159 and leaves mis
     matching.close();
   }
 
-  // Indicator lists at the pre-159 32-entry limit (including a known unrelated indicator at the
+  // Indicator lists at the pre-160 32-entry limit (including a known unrelated indicator at the
   // tail) preserve every existing entry while enabling status-line and edge within VOICE_INDICATORS_MAX.
-  const pre159Max = 32;
+  const pre160Max = 32;
   const capacityCases = [
     {
-      name: "32 entries (pre-159 max) missing both required indicators with known indicator at tail",
-      indicators: [...Array.from({ length: pre159Max - 1 }, (_, i) => `future-${i}`), "topbar"],
-      expected: [...Array.from({ length: pre159Max - 1 }, (_, i) => `future-${i}`), "topbar", "status-line", "edge"],
+      name: "32 entries (pre-160 max) missing both required indicators with known indicator at tail",
+      indicators: [...Array.from({ length: pre160Max - 1 }, (_, i) => `future-${i}`), "topbar"],
+      expected: [...Array.from({ length: pre160Max - 1 }, (_, i) => `future-${i}`), "topbar", "status-line", "edge"],
     },
     {
-      name: "32 entries (pre-159 max) missing status-line only",
-      indicators: ["edge", ...Array.from({ length: pre159Max - 2 }, (_, i) => `future-${i}`), "topbar"],
-      expected: ["edge", ...Array.from({ length: pre159Max - 2 }, (_, i) => `future-${i}`), "topbar", "status-line"],
+      name: "32 entries (pre-160 max) missing status-line only",
+      indicators: ["edge", ...Array.from({ length: pre160Max - 2 }, (_, i) => `future-${i}`), "topbar"],
+      expected: ["edge", ...Array.from({ length: pre160Max - 2 }, (_, i) => `future-${i}`), "topbar", "status-line"],
     },
   ];
   for (const scenario of capacityCases) {
     const db = legacyDatabase({
       ui: JSON.stringify({ layout: "console", voice: { confirmation: "pill", indicators: scenario.indicators } }),
-    }, 158);
+    }, 159);
     try {
       upgradeDatabaseToCurrentSchema(db);
       const migratedUi = JSON.parse(readRow(db, "ui")!) as { voice: unknown };
@@ -307,7 +307,7 @@ test("schema 159 never reruns on databases already at or past 159 and leaves mis
     }
   }
 
-  // Missing, over-pre-159-bound, and corrupt rows stay untouched (fail closed).
+  // Missing, over-pre-160-bound, and corrupt rows stay untouched (fail closed).
   for (const bad of [
     { voice: undefined, ui: undefined },
     { voice: "{", ui: "null" },
@@ -319,11 +319,11 @@ test("schema 159 never reruns on databases already at or past 159 and leaves mis
       voice: undefined,
       ui: JSON.stringify({
         layout: "console",
-        voice: { confirmation: "pill", indicators: Array.from({ length: pre159Max + 1 }, (_, i) => `future-${i}`) },
+        voice: { confirmation: "pill", indicators: Array.from({ length: pre160Max + 1 }, (_, i) => `future-${i}`) },
       }),
     },
   ]) {
-    const db = legacyDatabase(bad, 158);
+    const db = legacyDatabase(bad, 159);
     try {
       upgradeDatabaseToCurrentSchema(db);
       assert.equal(readRow(db, "voice"), bad.voice);
@@ -336,7 +336,7 @@ test("schema 159 never reruns on databases already at or past 159 and leaves mis
   // Malformed JSON in the UI row stays byte-for-byte intact while a valid voice row still migrates.
   const malformedUi = "{";
   const validVoice = JSON.stringify({ listeningMode: "push-to-talk", transcriptStyle: "card", transcriptWords: 15 });
-  const malformedUiDb = legacyDatabase({ voice: validVoice, ui: malformedUi }, 158);
+  const malformedUiDb = legacyDatabase({ voice: validVoice, ui: malformedUi }, 159);
   try {
     upgradeDatabaseToCurrentSchema(malformedUiDb);
     assert.equal(
@@ -354,7 +354,7 @@ test("schema 159 never reruns on databases already at or past 159 and leaves mis
   }
 });
 
-test("schema 159 rolls back both voice and ui writes when the second update fails, allowing a clean retry", () => {
+test("schema 160 rolls back both voice and ui writes when the second update fails, allowing a clean retry", () => {
   const initialVoice = JSON.stringify({
     listeningMode: "push-to-talk",
     transcriptStyle: "card",
@@ -364,7 +364,7 @@ test("schema 159 rolls back both voice and ui writes when the second update fail
     layout: "console",
     voice: { confirmation: "popover", indicators: ["topbar"] },
   });
-  const db = legacyDatabase({ voice: initialVoice, ui: initialUi }, 158);
+  const db = legacyDatabase({ voice: initialVoice, ui: initialUi }, 159);
   try {
     db.exec(`
       CREATE TRIGGER fail_ui_update BEFORE UPDATE ON app_config
@@ -378,8 +378,8 @@ test("schema 159 rolls back both voice and ui writes when the second update fail
     assert.equal(readRow(db, "ui"), initialUi, "ui row retains its original value");
     assert.equal(
       (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
-      158,
-      "schema version stays at 158 so the next start retries the migration",
+      159,
+      "schema version stays at 159 so the next start retries the migration",
     );
 
     db.exec("DROP TRIGGER fail_ui_update;");
@@ -425,7 +425,7 @@ test("VoiceUiConfigSchema and VoiceUiConfigPatchSchema accept exactly 34 indicat
 });
 
 for (const failingRow of ["voice", "ui"] as const) {
-  test(`schema 159 recovers from an injected serialization failure in the ${failingRow} row, keeping it intact and migrating the other row`, (t) => {
+  test(`schema 160 recovers from an injected serialization failure in the ${failingRow} row, keeping it intact and migrating the other row`, (t) => {
     const voiceJson = JSON.stringify({
       listeningMode: "push-to-talk",
       transcriptStyle: "card",
@@ -448,7 +448,7 @@ for (const failingRow of ["voice", "ui"] as const) {
       return realStringify(value, replacer as never, space as never);
     }) as typeof JSON.stringify);
 
-    const db = legacyDatabase({ voice: voiceJson, ui: uiJson }, 158);
+    const db = legacyDatabase({ voice: voiceJson, ui: uiJson }, 159);
     try {
       upgradeDatabaseToCurrentSchema(db);
       assert.equal(injectedThrows, 1, "exercised the serialization catch handler for the injected failure");
@@ -477,11 +477,11 @@ for (const failingRow of ["voice", "ui"] as const) {
   });
 }
 
-test("schema 159 migrates partially populated voice and ui.voice records while resolving omitted companion fields to the new defaults", () => {
+test("schema 160 migrates partially populated voice and ui.voice records while resolving omitted companion fields to the new defaults", () => {
   const wordsAndConfirmationOnly = legacyDatabase({
     voice: JSON.stringify({ listeningMode: "push-to-talk", transcriptWords: 15 }),
     ui: JSON.stringify({ layout: "console", voice: { confirmation: "popover" } }),
-  }, 158);
+  }, 159);
   try {
     upgradeDatabaseToCurrentSchema(wordsAndConfirmationOnly);
     assert.equal(
@@ -503,7 +503,7 @@ test("schema 159 migrates partially populated voice and ui.voice records while r
   const styleAndIndicatorsOnly = legacyDatabase({
     voice: JSON.stringify({ separatorWord: "mango", transcriptStyle: "card" }),
     ui: JSON.stringify({ richText: false, voice: { indicators: ["topbar"] } }),
-  }, 158);
+  }, 159);
   try {
     upgradeDatabaseToCurrentSchema(styleAndIndicatorsOnly);
     const storedVoice = JSON.parse(readRow(styleAndIndicatorsOnly, "voice")!) as Record<string, unknown>;
@@ -518,8 +518,8 @@ test("schema 159 migrates partially populated voice and ui.voice records while r
   }
 });
 
-test("schema 159 validates only its own historical fields so future changes to unrelated settings cannot skip migration", () => {
-  // Unrelated field (`endOfSpeechMs: 1234`) fails the live VoiceConfigSchema, yet schema 159
+test("schema 160 validates only its own historical fields so future changes to unrelated settings cannot skip migration", () => {
+  // Unrelated field (`endOfSpeechMs: 1234`) fails the live VoiceConfigSchema, yet schema 160
   // still migrates the transcript fields and preserves the unrelated field verbatim.
   const voiceWithChangedUnrelatedField = {
     endOfSpeechMs: 1234,
@@ -534,7 +534,7 @@ test("schema 159 validates only its own historical fields so future changes to u
   const db = legacyDatabase({
     voice: JSON.stringify(voiceWithChangedUnrelatedField),
     ui: JSON.stringify(uiWithExtraVoiceField),
-  }, 158);
+  }, 159);
   try {
     upgradeDatabaseToCurrentSchema(db);
     assert.deepEqual(JSON.parse(readRow(db, "voice")!), {
@@ -550,14 +550,14 @@ test("schema 159 validates only its own historical fields so future changes to u
     db.close();
   }
 
-  // Invalid values on the fields schema 159 actually modifies still fail closed untouched.
+  // Invalid values on the fields schema 160 actually modifies still fail closed untouched.
   for (const invalid of [
     { voice: JSON.stringify({ transcriptStyle: "banner", transcriptWords: 15 }), ui: undefined },
     { voice: undefined, ui: JSON.stringify({ voice: { confirmation: "banner", indicators: ["topbar"] } }) },
     { voice: undefined, ui: JSON.stringify({ voice: { confirmation: "pill", indicators: [""] } }) },
     { voice: undefined, ui: JSON.stringify({ voice: { confirmation: "pill", indicators: ["x".repeat(65)] } }) },
   ]) {
-    const badDb = legacyDatabase(invalid, 158);
+    const badDb = legacyDatabase(invalid, 159);
     try {
       upgradeDatabaseToCurrentSchema(badDb);
       assert.equal(readRow(badDb, "voice"), invalid.voice);

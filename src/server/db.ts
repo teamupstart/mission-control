@@ -522,10 +522,11 @@ let checkpointer: WalCheckpointer | undefined;
 //      structured context-only bodies (`reviews.body_is_context`), both nullable with no backfill.
 // 158: `gemini_recovery_note_evidence`, an additive table persisting Gemini workflow
 //      recovery-note transcript boundaries and native turn identities across daemon restarts.
-// 159: one-time rollout of Voice > On-screen defaults (`transcriptStyle: "capsule"`,
+// 159: keep the exact system resident SDK shutdown target across task rebinds and daemon restarts.
+// 160: one-time rollout of Voice > On-screen defaults (`transcriptStyle: "capsule"`,
 //      `transcriptWords: 50`, `ui.voice.confirmation: "toast"`, and `status-line` + `edge`
 //      indicators enabled) onto existing stored `voice` and `ui` records. Later changes stick.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 159;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 160;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4539,19 +4540,19 @@ function migrateCodeRabbitFollowUp(d: DatabaseSync): void {
 }
 
 /**
- * Schema 159 migration for stored `voice` and `ui.voice` rows.
+ * Schema 160 migration for stored `voice` and `ui.voice` rows.
  *
  * Validation stays frozen to the historical fields this migration modifies so future schema
- * changes to unrelated settings cannot skip schema 159.
+ * changes to unrelated settings cannot skip schema 160.
  */
 export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
   // Keep this boundary fixed when CURRENT_DATABASE_SCHEMA_VERSION advances.
-  if (databaseSchemaVersion(d) >= 159) return;
+  if (databaseSchemaVersion(d) >= 160) return;
   const targetTranscriptStyle = "capsule";
   const targetTranscriptWords = 50;
   const targetConfirmation = "toast";
   const targetIndicators = ["status-line", "edge"] as const;
-  const pre159IndicatorsMax = 32;
+  const pre160IndicatorsMax = 32;
   const isValidHistoricalTranscriptStyle = (value: unknown): boolean =>
     value === undefined || value === "card" || value === "capsule";
   const isValidHistoricalTranscriptWords = (value: unknown): boolean =>
@@ -4561,7 +4562,7 @@ export function migrateVoiceOnScreenDefaults(d: DatabaseSync): void {
   const isValidHistoricalIndicators = (value: unknown): value is string[] | undefined =>
     value === undefined ||
     (Array.isArray(value) &&
-      value.length <= pre159IndicatorsMax &&
+      value.length <= pre160IndicatorsMax &&
       value.every((item) => typeof item === "string" && item.length >= 1 && item.length <= 64));
 
   const voiceEntry = APP_CONFIG_ENTRIES.voice;
@@ -7392,12 +7393,13 @@ function migrateIntentProposals(d: DatabaseSync): void {
  * - `system_resident_supervision`: the supervisor's durable state per system resident - the
  *   request id of the launch attempt in flight (reused by a retry after a crash), the consecutive
  *   failures, why relaunching stopped, and the hash of the launch inputs (knowledge digest,
- *   version and Persona guidance) the live run launched with.
+ *   version and Persona guidance) the live run launched with. Schema 159 adds the SDK session
+ *   whose departure the supervisor must confirm before it can launch a replacement.
  *
- * Additive: an upgraded database gains two empty tables and a NULL column, in one transaction.
+ * All additions are made in one transaction. Existing rows have no recorded shutdown target.
  */
 function migrateSystemResidents(d: DatabaseSync): void {
-  // One transaction, so a fresh database pays one commit for all four statements, not four.
+  // One transaction so a fresh database pays one commit for the whole migration.
   d.exec("BEGIN IMMEDIATE;");
   try {
     d.exec(`
@@ -7419,6 +7421,7 @@ function migrateSystemResidents(d: DatabaseSync): void {
         updated_at      INTEGER NOT NULL
       );
     `);
+    addColumn(d, "system_resident_supervision", "closing_session_id", "TEXT");
     addColumn(d, "resident_runs", "system_live_slot", "TEXT");
     d.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_resident_runs_system_live_slot
       ON resident_runs(system_live_slot) WHERE system_live_slot IS NOT NULL`);
@@ -8759,6 +8762,17 @@ export function workCycleFor(logicalKey: string): WorkCycleSummary | null {
 
 export function hasDeliveredSpokenHold(logicalKey: string): boolean {
   return !!openDb().prepare("SELECT 1 FROM session_work_cycles WHERE logical_key = ? AND spoken_hold = 1").get(logicalKey);
+}
+
+/** Read both keys without merging their histories during startup recovery. */
+export function workCyclesSettledBy(sessionId: string, nativeId: string, completedAt: number): boolean {
+  if (hasDeliveredSpokenHold(sessionId) || hasDeliveredSpokenHold(nativeId)) return false;
+  const sdk = workCycleFor(sessionId);
+  const native = workCycleFor(nativeId);
+  if (native?.active || (native?.completedAt ?? 0) > completedAt || (sdk?.completedAt ?? 0) > completedAt) return false;
+  // The first prompt can arm the SDK id before the native id binds. Only a
+  // later completion on that bound conversation can settle this launch marker.
+  return !sdk?.active || (sdk.generation === 0 && workStartPredatesCompletion(native, sdk.updatedAt));
 }
 
 /** A first native binding names the same receiving turn. A later /clear uses its own cycle. */

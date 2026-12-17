@@ -131,3 +131,20 @@ test("a hook the lookup refuses for a tracked transfer is not recorded and leave
   assert.equal(registry.unmatchedHookSummary().byReason.no_match, 1);
   assert.equal(after.length, 1);
 });
+
+test("the 257th id evicts the oldest, and the evicted id is recorded and warned again", (t) => {
+  const registry = new Registry();
+  const lines = warnings(t, () => {
+    for (let i = 0; i < 256; i++) registry.applyHook(hook(`agent-cap-${i}`, "/nowhere"));
+  });
+  assert.equal(lines.length, 256);
+  assert.equal(registry.unmatchedHookSummary().records.length, 256);
+  const again = warnings(t, () => registry.applyHook(hook("agent-cap-256", "/nowhere")));
+  const ids = registry.unmatchedHookSummary().records.map((r) => r.agentSessionId);
+  assert.equal(ids.length, 256);
+  assert.equal(ids.includes("agent-cap-0"), false, "the oldest id was evicted");
+  assert.equal(ids.includes("agent-cap-256"), true, "the new record is kept");
+  assert.equal(again.length, 1);
+  const rewarn = warnings(t, () => registry.applyHook(hook("agent-cap-0", "/nowhere")));
+  assert.equal(rewarn.length, 1, "an evicted id warns again on its next miss");
+});

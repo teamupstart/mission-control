@@ -286,11 +286,11 @@ session receives them. See [precise session status](sessions.md#precise-status-c
 
 When a hook reaches the daemon and matches no session, `daemon.log` carries one
 `[registry] hook <event> from <agent> session <id> matched no session (<reason>[, cwd <path>]); further hooks from it are counted, not logged`
-line per agent session id, not per event. `ambiguous_cwd` means several sessions share the hook's directory and
+line per retained agent session id, not per event. `ambiguous_cwd` means several sessions share the hook's directory and
 the cwd fallback refused to guess; `no_match` means nothing matched at all. Both point at broken
 session binding. A session hidden by discovery (`terminals.externalSessions` off) is counted
 under `hidden_by_admission` and never logged, because that is by design. The record is capped at
-256 agent session ids; the oldest leaves first.
+256 agent session ids; the oldest leaves first, and an id that was evicted warns again on its next miss.
 
 ## Every Claude turn prints a hook error with `MODULE_NOT_FOUND`
 

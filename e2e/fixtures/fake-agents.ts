@@ -636,6 +636,49 @@ const FAKE_WEZTERM = [
 ].join("\n");
 
 /**
+ * What `FAKE_GH` answers the clone service (`gh repo view --json`, `gh api user`, `gh repo clone`)
+ * and the `gh auth status` probe. Absent means: signed in as `ada`, no repository known to the
+ * account (so a clone is "not found"), which is what every spec that never clones expects.
+ */
+export interface FakeGhCloneScript {
+  /** `gh auth status` and every `gh api` call refuse, as a signed-out gh does. */
+  signedOut?: boolean;
+  /** The signed-in login (default `ada`). */
+  login?: string;
+  /** Organization logins the account belongs to. */
+  orgs?: string[];
+  /** `owner/name` slugs the account can read; every other slug is "not found". */
+  known?: string[];
+  /** Organizations whose repositories answer with the SAML SSO refusal and its authorize link. */
+  sso?: string[];
+  /** The bare repository a clone copies. Required to clone. */
+  bare?: string;
+  /** `diskUsage` in `repo view`, in KB (default 120). */
+  sizeKb?: number;
+  /**
+   * `ok` (default); `network` (fails with a partial folder); `progress` (prints percent lines);
+   * `hold` (prints 40% and waits until `holdFile` exists, so a spec can look at a clone mid-way
+   * or cancel it).
+   */
+  clone?: "ok" | "network" | "progress" | "hold";
+  holdFile?: string;
+  /** `repo view` waits until this file exists before answering, so a spec can move on while a lookup is in flight. */
+  viewHoldFile?: string;
+  /** Like `viewHoldFile`, for one repository: its `repo view` waits until its own file exists. */
+  viewHolds?: Record<string, string>;
+}
+
+/** Where a spec scripts `FAKE_GH`'s clone behavior for one daemon. */
+export function ghCloneScriptPath(home: string): string {
+  return join(home, "gh-clone-script.json");
+}
+
+/** Script what `gh` answers the clone service, from now on. Re-read by the fake per call. */
+export function writeGhCloneScript(home: string, script: FakeGhCloneScript): void {
+  writeFileSync(ghCloneScriptPath(home), JSON.stringify(script, null, 2));
+}
+
+/**
  * The stand-in `gh`, so a spec can watch what the daemon asks GitHub to do - and so that it
  * never actually asks.
  *
@@ -716,6 +759,24 @@ function writebackScript() {
     return fallback;
   }
 }
+/** The clone script, re-read per call. Absent means signed in as ada, knowing no repository. */
+function cloneScript() {
+  const path = process.env.MC_E2E_GH_CLONE;
+  if (!path) return {};
+  try {
+    return JSON.parse(require("node:fs").readFileSync(path, "utf8"));
+  } catch {
+    return {};
+  }
+}
+const clone = cloneScript();
+/** Only a spec that scripted the clone service gets its gh api user answers; the Inspector's own login read keeps its fixed bot login. */
+const cloneScripted = Object.keys(clone).length > 0;
+/** What a signed-out gh prints, and its exit code. */
+function signedOutExit() {
+  process.stderr.write("To get started with GitHub CLI, please run:  gh auth login\\n");
+  process.exit(4);
+}
 const REQUIRED_LABELS = ${JSON.stringify(PRODUCT_ISSUE_REQUIRED_LABELS)};
 const product = productScript();
 /** Fail exactly the scripted preflight question, the way the real CLI fails it. */
@@ -733,7 +794,73 @@ if (argv[0] === "--version") {
   );
 } else if (command.startsWith("auth status")) {
   preflightRefusal("gh-auth");
+  if (clone.signedOut) {
+    process.stderr.write("You are not logged into any GitHub hosts. To log in, run: gh auth login\\n");
+    process.exit(1);
+  }
   process.stdout.write("Logged in to github.com as fake\\n");
+} else if (command.startsWith("auth login")) {
+  // Only a record: the sign-in the daemon opens runs in a terminal the e2e fake never executes.
+  process.stdout.write("fake gh: sign-in is not performed\\n");
+} else if (cloneScripted && argv[0] === "api" && argv[1] === "user") {
+  if (clone.signedOut) signedOutExit();
+  process.stdout.write((clone.login || "ada") + "\\n");
+} else if (cloneScripted && argv[0] === "api" && argv[1] === "user/orgs") {
+  if (clone.signedOut) signedOutExit();
+  for (const org of clone.orgs || []) process.stdout.write(org + "\\n");
+} else if (command.startsWith("repo view") && (argv[argv.indexOf("--json") + 1] || "").includes("viewerPermission")) {
+  // The clone service's read (it asks for \`viewerPermission\`). The product reporter's preflight and the
+  // pull-request default-branch read also pass --json, with other fields, and keep their own answers.
+  if (clone.signedOut) signedOutExit();
+  const target = argv[2];
+  const org = (clone.sso || []).find((name) => target.toLowerCase().startsWith(name.toLowerCase() + "/"));
+  if (org) {
+    process.stderr.write("GraphQL: Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. (repository)\\n");
+    process.stderr.write("Authorize in your web browser:  https://github.com/orgs/" + org + "/sso?authorization_request=abc123\\n");
+    process.exit(1);
+  }
+  if (!(clone.known || []).some((slug) => slug.toLowerCase() === target.toLowerCase())) {
+    process.stderr.write("GraphQL: Could not resolve to a Repository with the name '" + target + "'. (repository)\\n");
+    process.exit(1);
+  }
+  const holdFile = (clone.viewHolds || {})[target] || clone.viewHoldFile;
+  if (holdFile) {
+    const fs = require("node:fs");
+    const until = Date.now() + 60000;
+    while (!fs.existsSync(holdFile) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  const [owner] = target.split("/");
+  process.stdout.write(JSON.stringify({
+    nameWithOwner: target, visibility: "PUBLIC", isFork: false, parent: null, isArchived: false,
+    diskUsage: clone.sizeKb || 120, defaultBranchRef: { name: "main" }, viewerPermission: "WRITE",
+    owner: { login: owner },
+  }) + "\\n");
+} else if (command.startsWith("repo clone")) {
+  if (clone.signedOut) signedOutExit();
+  const fs = require("node:fs");
+  const slug = argv[2];
+  const dest = argv[3];
+  const mode = clone.clone || "ok";
+  const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  if (mode === "network") {
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(require("node:path").join(dest, ".partial"), "partial");
+    process.stderr.write("fatal: unable to access 'https://github.com/" + slug + "/': Could not resolve host: github.com\\n");
+    process.exit(128);
+  }
+  if (mode === "progress") {
+    for (let i = 10; i <= 80; i += 10) { process.stderr.write("Receiving objects: " + i + "% (" + i + "/100)\\r"); sleep(40); }
+  }
+  if (mode === "hold") {
+    process.stderr.write("Receiving objects:  40% (40/100)\\r");
+    const until = Date.now() + 60000;
+    while (clone.holdFile && !fs.existsSync(clone.holdFile) && Date.now() < until) sleep(50);
+  }
+  const git = require("node:child_process").spawnSync("git", ["clone", "--quiet", "--no-hardlinks", clone.bare, dest], { stdio: "inherit" });
+  if (git.status !== 0) process.exit(git.status || 1);
+  // As gh leaves it: origin is the repository's GitHub address.
+  require("node:child_process").spawnSync("git", ["-C", dest, "remote", "set-url", "origin", "https://github.com/" + slug + ".git"]);
+  process.stderr.write("Receiving objects: 100% (2/2), done.\\nResolving deltas: 100% (1/1), done.\\n");
 } else if (command.startsWith("repo view")) {
   preflightRefusal("repository");
   process.stdout.write((argv[2] || "acme/public-issues") + "\\n");

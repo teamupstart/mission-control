@@ -863,10 +863,35 @@ above your home directory, not inside Mission Control's state, not inside a git 
 tree, and an existing folder rather than a file. While `MISSION_WORKSPACE_DIRS` sets the indexed
 directories it must be one of them or inside one, because a clone the index cannot see would be
 invisible. The setting is protected: sessions cannot read or change it through `mission_settings`,
-and its **Clone folder** control is declared but withheld from Settings search, because the Settings
-row it would jump to is drawn by a later phase. Until then the folder is saved through
-`PUT /api/repos/clone/config` or by confirming the suggestion when starting a clone. It names a folder on this machine, so settings
-backups neither capture nor restore it.
+and its **Clone folder** control is found by Settings search and jumps to the **Clone folder** row
+in Setup > Repositories, which shows the saved folder (or the suggestion, marked "suggested, not
+saved yet") with a **change** control that saves through `PUT /api/repos/clone/config` and says why
+a folder is refused. The folder is also saved by confirming the suggestion when starting a clone.
+It names a folder on this machine, so settings backups neither capture nor restore it.
+
+**The first-run card.** While the index holds no repository, Dispatch's Repo step (in Guided and
+plain modes), Setup > Repositories and the empty fleet lead to one card. **Clone from GitHub**
+takes a name or a `github.com` address, asks `gh` about it once typing pauses, and shows what it
+found: owner, visibility, size and where the clone would land. **Clone into** is a required choice
+on this card: the suggestion is shown and **Clone** stays disabled until the folder is confirmed
+with **Use this folder** or changed. While `MISSION_WORKSPACE_DIRS` sets the index, the card still clones: the folder must be one of the indexed directories or inside one, and any other is refused in a sentence beside the control. Trust is offered in the same click: with Trusted folders on,
+"Trust every repository in `<folder>`" (`trust: "folder"`), otherwise "Trust this repository". The
+box starts ticked only when the owner is the signed-in account or one of its organizations, and is
+unticked with "You are not a member of `<owner>`" otherwise; a folder an existing trusted folder
+already covers shows "Covered by the trusted folder X" and asks nothing. There is no YOLO option.
+Progress, **Cancel clone**, a failure's sentence with **Retry**, the SSO authorize link and **Sign
+in with gh** appear on the one shared clone row. A finished clone says what was trusted and lists
+the agent configuration it carries (see step 5 above), and in Dispatch the checkout becomes the
+Repo field while the row and its notice stay under it until the form is submitted or closed;
+Guided resumes at Kind. **My checkouts are elsewhere** indexes a folder through the same route as
+the directory editor, and the card leaves once the index holds a repository, except while it holds
+a clone, so the clone's own success does not remove its notice. With the flag off none of this
+draws.
+
+**Sign in with gh.** While the flag is on, Setup's **GitHub authentication** row offers **Sign in
+with gh** in place of its guide link: the daemon opens `gh auth login --web --hostname github.com`
+in the visible terminal you pick, with the daemon's own `HOME` so the sign-in lands where Setup's
+`gh auth status` check reads it. A failed clone row whose reason is `gh-auth` offers the same action.
 
 **What a clone does, in order.**
 

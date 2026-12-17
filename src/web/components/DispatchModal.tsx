@@ -36,6 +36,7 @@ import {
 import {
   BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,
   GEMINI_INTEGRATION_FLAG_ID,
+  REPOSITORY_CLONE_FLAG_ID,
   TRUSTED_FOLDERS_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
@@ -155,6 +156,9 @@ import {
 } from "./GuidedDispatch.tsx";
 import { useGuidedDispatch } from "../lib/guided-dispatch.ts";
 import { DISPATCH_DRAFT_GAP_REASON, dispatchDraftGap, dispatchRepoNote } from "../lib/dispatch-repo-notes.ts";
+import { DispatchFirstRunCard, dispatchRepoCount } from "./DispatchFirstRunCard.tsx";
+import { firstRunCardVisible } from "../lib/first-run-clone.ts";
+import { openSetupFor } from "../lib/clone-setup-link.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import {
   GUIDED_HARNESS_KEYS,
@@ -1703,6 +1707,7 @@ function DispatchModal({
   // The Dispatch trust card (`DispatchTrustCard`): missing trust fixed in place rather than by a
   // trip to Settings. Off, the Live-delivery refusal keeps its Grant it in Trust door.
   const trustedFoldersOn = useFeatureFlag(TRUSTED_FOLDERS_FLAG_ID);
+  const repositoryCloneOn = useFeatureFlag(REPOSITORY_CLONE_FLAG_ID);
   const closeSourceOnDelete = useFeatureFlag(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   useEffect(() => {
@@ -3340,12 +3345,17 @@ function DispatchModal({
   }
 
   const uncertain = (id: string) => voiceFill?.unsure.includes(id) || undefined;
-  const repoNote = dispatchRepoNote({
+  const firstRunRepoCount = dispatchRepoCount({ repos, loading: reposLoading, unavailable: reposUnavailable });
+  // With the clone preview on and nothing indexed, the first-run card stands in for phase 1's
+  // "No repositories on this machine yet." note; a typed GitHub name keeps its own note.
+  const firstRunCard = firstRunCardVisible({ flagOn: repositoryCloneOn, repoCount: firstRunRepoCount, holdsClone: false });
+  const dispatchedRepoNote = dispatchRepoNote({
     value: draft.repoRoot,
     repos,
     loading: reposLoading,
     unavailable: reposUnavailable,
   });
+  const repoNote = firstRunCard && dispatchedRepoNote === "empty" ? null : dispatchedRepoNote;
   // The brief - repo, title, task - is shared by both modes but arranged differently:
   // Single leads repo-then-task with the title folded into Backlog details, Ensemble puts
   // repo and title side by side above the shared composer. One JSX definition each, so the
@@ -3761,6 +3771,17 @@ function DispatchModal({
         ) : (
           repoField
         )}
+        {/* A sibling of the Repo `<label>`, never inside it: a label names its control from its
+            own text, and the card's fields would rewrite the Repo field's accessible name. */}
+        <DispatchFirstRunCard
+          repoCount={firstRunRepoCount}
+          onOpenSetup={(code) => { onClose(); openSetupFor(code); }}
+          onHandBack={(job) => {
+            update({ repoRoot: job.destination });
+            // The Repo question is answered by the checkout that just landed: Guided resumes at Kind.
+            answerGuidedRepo();
+          }}
+        />
 
         {taskField}
         {!ensembleMode && !tourDemo && isGrillFirstTaskKind(draft.kind) && (

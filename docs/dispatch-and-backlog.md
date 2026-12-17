@@ -618,7 +618,12 @@ same way. Nothing changes on submit, so the daemon still refuses a path that is 
 checkout. A disabled **Dispatch now** or **Add to backlog** says what it is waiting for on hover
 and focus: **Choose a repository first**, then **Describe the task first**. The empty fleet,
 while Setup reports no repository, offers **Dispatch your first agent** and **Set up
-repositories** under its usual sentences.
+repositories** under its usual sentences. With the
+[Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) preview
+on, the empty index shows the first-run clone card in the Repo step instead of the note: a GitHub
+name or address is cloned into a clone folder you confirm, trusted in the same click if you tick
+it, and the checkout then fills the Repo field with the clone's done row, and the agent
+configuration it carries, still under it (Guided resumes at Kind).
 
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,

@@ -180,11 +180,13 @@ function RunButton({
   opening,
   onClick,
   purpose = "install",
+  label = "Run in a terminal",
 }: {
   disabled: boolean;
   opening: boolean;
   onClick(): void;
   purpose?: SetupCommandPurpose;
+  label?: string;
 }): React.JSX.Element {
   return (
     <Tooltip label={`Open this daemon-owned ${purpose === "sign-in" ? "sign-in" : "install"} command in the selected visible terminal`}>
@@ -194,7 +196,7 @@ function RunButton({
         disabled={disabled}
         onClick={onClick}
       >
-        {opening ? "Opening..." : "Run in a terminal"}
+        {opening ? "Opening..." : label}
       </button>
     </Tooltip>
   );
@@ -238,6 +240,8 @@ function CommandRemedy({
           opening={opening}
           onClick={() => void launch()}
           purpose={purpose}
+          // The GitHub CLI's sign-in is the one the first-run clone card also offers, by this name.
+          label={id === "gh-auth" ? "Sign in with gh" : undefined}
         />
       </div>
       <LaunchNotice result={result} purpose={purpose} />

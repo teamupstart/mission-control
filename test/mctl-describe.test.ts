@@ -1,0 +1,231 @@
+// `mctl describe` and the `get_launch_context` MCP tool: one daemon read, `GET /dispatch/launch-context`,
+// that names a task by call sign, title or id and prints what Mission Control injected at launch.
+// The name resolver is tested bare; the route runs through the real app with the headless-mode flag;
+// the command runs through the CLI's injectable fetch against that same app.
+import assert from "node:assert/strict";
+import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { after, beforeEach, test } from "node:test";
+import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// Above the imports: `openDb` refuses a state dir this file did not name.
+const home = realpathSync(tempDir("mission-describe-"));
+process.env.MISSION_HOME = home;
+
+const { buildApp } = await import("../src/server/routes.ts");
+const { Registry } = await import("../src/server/registry.ts");
+const { ReviewManager } = await import("../src/server/reviews.ts");
+const { QueueManager } = await import("../src/server/queue.ts");
+const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+const { closeDb, insertStandingInstructions } = await import("../src/server/db.ts");
+const { ensureToken } = await import("../src/server/auth.ts");
+const flags = await import("../src/server/feature-flags/index.ts");
+const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
+const { resolveLaunchTask } = await import("../src/server/home-dispatch/launch-context.ts");
+const { HomeDispatchTaskLaunchContextSchema } = await import("../src/shared/home-dispatch.ts");
+const { command: describe, launchContextPath } = await import("../src/cli/commands/describe.ts");
+
+after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
+
+const registry = new Registry();
+const app = buildApp({
+  registry, reviews: new ReviewManager(registry), tasks: new TaskManager(registry), queues: new QueueManager(registry),
+  workflows: { runs: () => [], bindingSummaries: () => [], runEndedReason: () => null, localPlanPublication: () => null } as never,
+});
+const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "x-harness-surface": "cli" };
+const setFlag = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled }).ok, true);
+beforeEach(() => setFlag(true));
+
+/** A directory no task owns: where a hand-started session runs. */
+const operatorDir = join(home, "operator");
+mkdirSync(operatorDir, { recursive: true });
+
+const discovered: DiscoveredSession[] = [];
+function liveSession(id: string): string {
+  discovered.push({
+    syntheticId: id, agent: "claude", name: id, nameSource: "process", cwd: join(home, "w", id), gitBranch: "feature",
+    pid: 1, tty: "ttys1", terminals: [mkMuxHandle({ session: id, windowName: "w", windowIndex: 0, paneId: `%${discovered.length + 1}` })],
+    startedAt: 0,
+  } as DiscoveredSession);
+  registry.applyDiscovery(discovered);
+  return id;
+}
+
+function addTask(over: Parameters<typeof mkTask>[0] & { id: string }): void {
+  registry.upsertTask(mkTask({ title: over.id, createdAt: 1_000, updatedAt: 1_000, ...over }));
+}
+
+const read = (query: Record<string, string>) => app.request("/dispatch/launch-context?" + new URLSearchParams(query).toString(), { headers });
+const body = async (res: Response) => (await res.json()) as Record<string, any>;
+
+// ---- name resolution ----
+
+const t = (id: string, title: string, callSign: string | null = null) => mkTask({ id, title, callSign });
+
+test("a task is named by id, call sign or title, exact in any letter case, in that order", () => {
+  const tasks = [t("a1", "Fix the parser", "Quasar"), t("b2", "Quasar rewrite"), t("c3", "Add retries", "Nova")];
+  assert.equal((resolveLaunchTask(tasks, "a1") as { task: { id: string } }).task.id, "a1");
+  assert.equal((resolveLaunchTask(tasks, "  quasar ") as { task: { id: string } }).task.id, "a1", "a call sign beats a title that is longer");
+  assert.equal((resolveLaunchTask(tasks, "ADD RETRIES") as { task: { id: string } }).task.id, "c3");
+  assert.equal((resolveLaunchTask(tasks, "parser") as { task: { id: string } }).task.id, "a1", "words in one title name it");
+  assert.deepEqual(resolveLaunchTask(tasks, "nope"), { ok: false, reason: "none" });
+  assert.deepEqual(resolveLaunchTask(tasks, "  "), { ok: false, reason: "none" });
+});
+
+test("a name that fits several tasks lists them all and picks none", () => {
+  const tasks = [t("a1", "Fix the parser", "Nova"), t("b2", "Other", "Nova"), t("c3", "Fix the lexer")];
+  const match = resolveLaunchTask(tasks, "nova");
+  assert.equal(match.ok, false);
+  assert.equal(match.ok === false && match.reason === "ambiguous" && match.candidates.map((c) => c.id).join(), "a1,b2");
+  const title = resolveLaunchTask(tasks, "fix the");
+  assert.equal(title.ok === false && title.reason === "ambiguous" && title.candidates.length, 2);
+});
+
+// ---- the route ----
+
+test("a dashboard task is readable from a hand-started session with no registry entry and no live worker", async () => {
+  // No origin stamp (a dashboard task), another repository, and a worker the registry no longer holds.
+  addTask({ id: "gone-1", title: "Rework billing", callSign: "Quasar", status: "done", kind: "ship", repoRoot: join(home, "elsewhere"), sessionId: "ended-worker" });
+  insertStandingInstructions({
+    noteKey: "ended-worker", text: "Never use an em dash.", mechanism: "claude-append-system-prompt",
+    sources: [{ repoPath: join(home, "elsewhere"), matchedKey: null }], createdAt: 1, repoTaskSkills: null,
+  });
+  const res = await read({ task: "quasar", cwd: operatorDir });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = HomeDispatchTaskLaunchContextSchema.parse(await res.json());
+  assert.equal(answer.task.callSign, "Quasar");
+  assert.equal(answer.liveSession, false);
+  assert.match(answer.notice ?? "", /not live/);
+  const byId = Object.fromEntries(answer.launch.sections.map((s) => [s.id, s]));
+  assert.deepEqual(answer.launch.sections.map((s) => s.id), ["standing", "skill", "context", "contract"]);
+  // Kept: the snapshot's text, exactly as stored.
+  assert.equal(byId.standing!.state, "sent");
+  assert.equal(byId.standing!.text, "Never use an em dash.");
+  // Not kept: turn one is in a transcript only a live session reads. Said plainly, never "none".
+  assert.equal(byId.contract!.state, "degraded");
+  assert.match(byId.contract!.detail, /^not kept/);
+  assert.equal(byId.contract!.text, null);
+});
+
+test("a section whose snapshot is gone is not kept, never none", async () => {
+  addTask({ id: "gone-2", title: "No snapshot", callSign: "Orbit", status: "done", kind: "ship", sessionId: "never-recorded" });
+  const answer = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Orbit", cwd: operatorDir })).json());
+  const byId = Object.fromEntries(answer.launch.sections.map((s) => [s.id, s]));
+  assert.equal(byId.standing!.state, "degraded");
+  assert.match(byId.standing!.detail, /^not kept/);
+  assert.equal(byId.skill!.state, "degraded");
+});
+
+test("a live worker's sections are the stored ones and the answer says its session is live", async () => {
+  const worker = liveSession("w-live");
+  addTask({ id: "live-1", title: "Live task", callSign: "Pulsar", status: "running", kind: "bugfix", sessionId: worker });
+  registry.recordStandingInstructions(worker, { text: "Be brief.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }] }, { included: [], skipped: [] });
+  const answer = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Pulsar", cwd: operatorDir })).json());
+  assert.equal(answer.liveSession, true);
+  assert.equal(answer.notice, null);
+  assert.equal(answer.launch.sections.find((s) => s.id === "standing")!.text, "Be brief.");
+});
+
+test("a Mission Control worker is refused, by session id and by working directory", async () => {
+  const worker = liveSession("w-asker");
+  addTask({ id: "asker", title: "The asker", status: "running", kind: "ship", sessionId: worker, worktreePath: join(home, "worktree-asker") });
+  mkdirSync(join(home, "worktree-asker", "src"), { recursive: true });
+  const bySession = await read({ task: "Pulsar", session: worker, cwd: operatorDir });
+  assert.equal(bySession.status, 403);
+  assert.equal((await body(bySession)).code, "worker_refused");
+  const byCwd = await read({ task: "Pulsar", cwd: join(home, "worktree-asker", "src") });
+  assert.equal(byCwd.status, 403);
+  assert.equal((await body(byCwd)).code, "worker_refused");
+  // A session id the registry does not know is a hand-started session, not a worker.
+  assert.equal((await read({ task: "Pulsar", session: "hand-started", cwd: operatorDir })).status, 200);
+});
+
+test("refusals: unknown, ambiguous, not launched, no caller, and the flag off", async () => {
+  addTask({ id: "dup-1", title: "Twin one", callSign: "Twin", status: "done", kind: "ship", sessionId: "s-dup-1" });
+  addTask({ id: "dup-2", title: "Twin two", callSign: "Twin", status: "done", kind: "ship", sessionId: "s-dup-2" });
+  addTask({ id: "idle-1", title: "Idle backlog", callSign: "Idle", status: "backlog", kind: "ship", sessionId: null as never });
+  const none = await read({ task: "does-not-exist", cwd: operatorDir });
+  assert.equal(none.status, 404);
+  assert.equal((await body(none)).code, "no_such_task");
+  const twin = await read({ task: "Twin", cwd: operatorDir });
+  assert.equal(twin.status, 409);
+  const twinBody = await body(twin);
+  assert.equal(twinBody.code, "ambiguous_task");
+  assert.deepEqual(twinBody.candidates.map((c: { id: string }) => c.id).sort(), ["dup-1", "dup-2"]);
+  assert.equal((await body(await read({ task: "dup-2", cwd: operatorDir }))).task.id, "dup-2", "the id settles it");
+  const idle = await read({ task: "Idle", cwd: operatorDir });
+  assert.equal(idle.status, 409);
+  assert.equal((await body(idle)).code, "not_launched");
+  assert.equal((await read({ task: "Twin" })).status, 400, "neither session nor cwd: fail closed");
+  setFlag(false);
+  const off = await read({ task: "Twin", cwd: operatorDir });
+  assert.equal(off.status, 404);
+  assert.equal((await body(off)).feature, "headless-mode");
+});
+
+// ---- the command ----
+
+function run(args: string[], env: Record<string, string> = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const seen: string[] = [];
+  const io = {
+    stdout: (s: string) => out.push(s), stderr: (s: string) => err.push(s), env: { MISSION_API_TOKEN: ensureToken(), ...env },
+    cwd: operatorDir, stdinIsTty: false,
+    fetch: async (url: string, init?: RequestInit) => {
+      const u = new URL(url);
+      seen.push(u.pathname + u.search);
+      return app.request(u.pathname + u.search, { method: init?.method ?? "GET", headers: { ...headers, ...(init?.headers as Record<string, string>) } });
+    },
+  };
+  return describe.run(args, io as never).then((code) => ({ code, out: out.join(""), err: err.join(""), seen }));
+}
+
+test("mctl describe prints each section as the daemon stored it, and --json prints the raw answer", async () => {
+  addTask({ id: "cmd-1", title: "Rework billing 2", callSign: "Vega", status: "done", kind: "ship", sessionId: "cmd-worker" });
+  insertStandingInstructions({
+    noteKey: "cmd-worker", text: "Line one.\nLine two.", mechanism: "claude-append-system-prompt",
+    sources: [{ repoPath: "/r", matchedKey: null }], createdAt: 1, repoTaskSkills: null,
+  });
+  const plain = await run(["vega", "--no-color"]);
+  assert.equal(plain.code, 0, plain.err);
+  assert.match(plain.out, /^Rework billing 2 "Vega"/);
+  assert.match(plain.out, /Standing instructions {2}\[sent\]/);
+  assert.match(plain.out, /\nLine one\.\nLine two\.\n/, "the stored text, byte for byte");
+  assert.match(plain.out, /Mission Control {2}\[degraded\] {2}not kept/);
+  assert.match(plain.out, /not live/);
+
+  const json = await run(["Vega", "--json"]);
+  assert.equal(json.code, 0);
+  const raw = JSON.parse(json.out) as { launch: { sections: { id: string; text: string | null }[] } };
+  assert.equal(raw.launch.sections[0]!.text, "Line one.\nLine two.");
+  assert.equal(json.out.trim().split("\n").length, 1, "one line of JSON, nothing else");
+});
+
+test("mctl describe names this process for the daemon, joins a multi-word name, and lists an ambiguous one", async () => {
+  assert.equal(launchContextPath("Vega", { env: { MISSION_SESSION_ID: " s-1 " }, cwd: "/x y" }), "/dispatch/launch-context?task=Vega&cwd=%2Fx+y&session=s-1");
+  const words = await run(["Rework", "billing", "2"]);
+  assert.equal(words.code, 0, words.err);
+  assert.match(words.seen[0]!, /task=Rework\+billing\+2/);
+
+  const twin = await run(["Twin"]);
+  assert.equal(twin.code, 2);
+  assert.match(twin.err, /2 tasks are named Twin/);
+  assert.match(twin.err, /id dup-1/);
+  assert.match(twin.err, /id dup-2/);
+
+  const missing = await run(["zzz"]);
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /no task named zzz/);
+  assert.equal((await run([])).code, 2);
+});
+
+test("mctl describe run inside a worker is refused by the daemon's worker rule", async () => {
+  const worker = liveSession("w-cmd-asker");
+  addTask({ id: "cmd-asker", title: "Cmd asker", status: "running", kind: "ship", sessionId: worker });
+  const refused = await run(["Vega"], { MISSION_SESSION_ID: worker });
+  assert.equal(refused.code, 1);
+  assert.match(refused.err, /not available inside a Mission Control worker/);
+  assert.equal(refused.out, "");
+});

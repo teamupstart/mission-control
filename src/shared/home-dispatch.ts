@@ -839,6 +839,57 @@ export const HomeDispatchLaunchContextSchema = z.object({
 });
 export type HomeDispatchLaunchContext = z.infer<typeof HomeDispatchLaunchContextSchema>;
 
+/**
+ * `GET /dispatch/launch-context?task=&session=&cwd=`: the operator's read of what Mission Control
+ * injected into any task at launch, named by call sign, title or id. `mctl describe` and the
+ * `get_launch_context` MCP tool both print `launch.sections` as the daemon wrote them.
+ */
+export const HomeDispatchTaskLaunchContextQuerySchema = z.object({
+  task: Text,
+  /** The asking session's id, when it has one: a Mission Control worker is refused. */
+  session: Text.optional(),
+  /** The asking process's working directory: a task's worktree is refused. */
+  cwd: Text.optional(),
+});
+export type HomeDispatchTaskLaunchContextQuery = z.infer<typeof HomeDispatchTaskLaunchContextQuerySchema>;
+
+/** One task as the operator's read names it, enough to tell two of the same name apart. */
+export const HomeDispatchLaunchContextTaskSchema = z.object({
+  id: Text,
+  title: z.string(),
+  callSign: z.string().nullable(),
+  kind: z.string(),
+  status: z.string(),
+  repoName: z.string().nullable(),
+});
+export type HomeDispatchLaunchContextTask = z.infer<typeof HomeDispatchLaunchContextTaskSchema>;
+
+export const HomeDispatchTaskLaunchContextSchema = z.object({
+  task: HomeDispatchLaunchContextTaskSchema,
+  /** Whether the task's worker session was still live, so the transcript could be read. */
+  liveSession: z.boolean(),
+  /** Set when parts of the record were not kept, in the daemon's words. */
+  notice: z.string().nullable(),
+  launch: HomeDispatchLaunchContextSchema,
+});
+export type HomeDispatchTaskLaunchContext = z.infer<typeof HomeDispatchTaskLaunchContextSchema>;
+
+/** Why `GET /dispatch/launch-context` refused. A name that fits several tasks answers 409 with `candidates`. */
+export const TASK_LAUNCH_CONTEXT_CODES = {
+  workerRefused: "worker_refused",
+  noSuchTask: "no_such_task",
+  ambiguousTask: "ambiguous_task",
+  notLaunched: "not_launched",
+} as const;
+export type TaskLaunchContextCode = (typeof TASK_LAUNCH_CONTEXT_CODES)[keyof typeof TASK_LAUNCH_CONTEXT_CODES];
+
+export const HomeDispatchLaunchContextRefusalSchema = z.object({
+  error: z.string(),
+  code: z.string().optional(),
+  candidates: z.array(HomeDispatchLaunchContextTaskSchema).optional(),
+});
+export type HomeDispatchLaunchContextRefusal = z.infer<typeof HomeDispatchLaunchContextRefusalSchema>;
+
 export const HomeDispatchSendRequestSchema = z.object({
   sessionId: Text,
   text: z.string().min(1).max(HOME_DISPATCH_SEND_MAX_CHARS),

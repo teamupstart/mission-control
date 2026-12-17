@@ -78,8 +78,8 @@ export type PiSessionEvent =
   | { type: "turn_end" }
   /** An assistant message began streaming. The ONE activity event per message. */
   | { type: "message_start" }
-  /** An assistant message is final. Carries the turn's usage and any provider error. */
-  | { type: "message_end"; assistant: PiAssistantSummary | null }
+  /** A message is final. Assistant entries carry usage/errors; user entries mark transcript flush order. */
+  | { type: "message_end"; assistant: PiAssistantSummary | null; user?: true }
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; command: string | null; opensPullRequest?: boolean }
   | { type: "tool_execution_update"; toolCallId: string; toolName: string }
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; prUrls?: string[] }

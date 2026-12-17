@@ -127,6 +127,11 @@ function usageOf(usage: {
   };
 }
 
+/** True when a Pi `message_end` carries a user message that SessionManager is about to persist. */
+function isUserMessage(message: unknown): boolean {
+  return Boolean(message && typeof message === "object" && (message as { role?: unknown }).role === "user");
+}
+
 /** Everything the driver reads off one finished assistant message, or null if it is not one. */
 function assistantSummary(message: unknown): PiAssistantSummary | null {
   if (!message || typeof message !== "object") return null;
@@ -196,7 +201,11 @@ export function narrowPiEvent(event: AgentSessionEvent): PiSessionEvent | null {
     case "message_start":
       return { type: "message_start" };
     case "message_end":
-      return { type: "message_end", assistant: assistantSummary(event.message) };
+      return {
+        type: "message_end",
+        assistant: assistantSummary(event.message),
+        ...(isUserMessage(event.message) ? { user: true as const } : {}),
+      };
     case "tool_execution_start":
       return {
         type: "tool_execution_start",

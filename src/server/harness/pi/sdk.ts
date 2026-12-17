@@ -3,10 +3,12 @@ import { injectionFingerprint } from "../../injections.ts";
 import { startPi } from "./sdk-startup.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import type { PiUIBridge } from "./sdk-ui.ts";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import type { SdkSendDisposition, ThinkingLevel } from "@shared/types.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
+import { transcriptSnapshot } from "../../transcript-boundary.ts";
 import { providerOverflowFigures, turnOverflowMessage } from "@shared/context-fit.ts";
 import type {
   SdkEvent,
@@ -163,6 +165,23 @@ class PiSdkSession implements SdkSessionHandle {
   /** `agent_settled` count, so a delivery can tell whether ITS run produced a completion. */
   private settled = 0;
   private turnActive = false;
+  private aborting = false;
+  private activeUserMessageSeen = false;
+  private activeTurnLifecycle: ((delivered: boolean) => void) | null = null;
+  private readonly steeredQueue: Array<{
+    fingerprint: string | null;
+    onAccepted: () => void;
+    onFinished: (delivered: boolean) => void;
+    decrementCount: () => void;
+  }> = [];
+  private readonly consumedSteered: Array<{
+    onFinished: (delivered: boolean) => void;
+  }> = [];
+  private static readonly MAX_DISPATCHED_FINGERPRINTS_PER_SESSION = 256;
+  private readonly dispatchedBySession = new Map<
+    string,
+    Map<string, { count: number; firstOffset: number | null; firstFileId: string | null }>
+  >();
   private readonly prTools = new Set<string>();
   private modelId: string | null;
 
@@ -197,6 +216,9 @@ class PiSdkSession implements SdkSessionHandle {
   attach(): void {
     this.unsubscribe = this.session.subscribe((event) => this.onEvent(event));
     this.runtime.onSessionReplaced(async (session) => {
+      const previousSessionId = this.session.sessionId;
+      this.finishActiveLifecycles(true);
+      this.dispatchedBySession.delete(previousSessionId);
       this.ui.invalidate();
       this.ui.resume();
       this.unsubscribe();
@@ -297,6 +319,79 @@ class PiSdkSession implements SdkSessionHandle {
       ? await Promise.all(turn.images.map((image) => encodeImage(image.path, image.mediaType)))
       : undefined;
     const session = this.session;
+    const sessionId = session.sessionId;
+    const sessionFile = session.sessionFile;
+    const fingerprint = turn.text ? injectionFingerprint(turn.text) : null;
+    const sessionCounts = this.dispatchedBySession.get(sessionId)
+      ?? new Map<string, { count: number; firstOffset: number | null; firstFileId: string | null }>();
+    if (!this.dispatchedBySession.has(sessionId)) this.dispatchedBySession.set(sessionId, sessionCounts);
+    const existing = fingerprint ? sessionCounts.get(fingerprint) : undefined;
+    let priorSameFingerprint = 0;
+    let priorStartOffset: number | null = null;
+    let priorStartFileId: string | null = null;
+    if (fingerprint) {
+      if (existing) {
+        priorSameFingerprint = existing.count;
+        priorStartOffset = existing.firstOffset;
+        priorStartFileId = existing.firstFileId;
+      } else if (sessionFile) {
+        const snap = transcriptSnapshot(sessionFile);
+        priorStartOffset = snap ? snap.size : (existsSync(sessionFile) ? null : 0);
+        priorStartFileId = snap?.fileId ?? null;
+      }
+    }
+    let counted = false;
+    const decrementCount = (): void => {
+      if (!counted || !fingerprint) return;
+      counted = false;
+      const entry = sessionCounts.get(fingerprint);
+      if (!entry) return;
+      if (entry.count > 1) entry.count -= 1;
+      else sessionCounts.delete(fingerprint);
+    };
+    if (fingerprint) {
+      if (existing) {
+        existing.count += 1;
+        sessionCounts.delete(fingerprint);
+        sessionCounts.set(fingerprint, existing);
+      } else {
+        sessionCounts.set(fingerprint, { count: 1, firstOffset: priorStartOffset, firstFileId: priorStartFileId });
+      }
+      if (sessionCounts.size > PiSdkSession.MAX_DISPATCHED_FINGERPRINTS_PER_SESSION) {
+        const pinned = new Set<string>([fingerprint]);
+        for (const queuedSteer of this.steeredQueue) {
+          if (queuedSteer.fingerprint) pinned.add(queuedSteer.fingerprint);
+        }
+        for (const key of sessionCounts.keys()) {
+          if (sessionCounts.size <= PiSdkSession.MAX_DISPATCHED_FINGERPRINTS_PER_SESSION) break;
+          if (pinned.has(key)) continue;
+          sessionCounts.delete(key);
+        }
+      }
+      counted = true;
+    }
+    const lifecycle = turn.turnLifecycle;
+    let lifecycleAccepted = false;
+    let lifecycleFinished = false;
+    const notifyAccepted = (): void => {
+      if (lifecycleAccepted || lifecycleFinished) return;
+      lifecycleAccepted = true;
+      if (lifecycle?.onSettled) {
+        this.invokeTurnLifecycle("accepted", sessionId, () => lifecycle.onSettled?.("accepted", true));
+      }
+    };
+    const notifyFinished = (delivered: boolean): void => {
+      if (lifecycleFinished) return;
+      lifecycleFinished = true;
+      if (lifecycle?.onSettled) {
+        this.invokeTurnLifecycle("finished", sessionId, () => lifecycle.onSettled?.("finished", delivered));
+      }
+    };
+    if (lifecycle?.beforeStart) {
+      this.invokeTurnLifecycle("beforeStart", sessionId, () =>
+        lifecycle.beforeStart?.({ priorSameFingerprint, priorStartOffset, priorStartFileId }),
+      );
+    }
     const before = this.settled;
     let steered = false;
     let accepted = false;
@@ -316,14 +411,25 @@ class PiSdkSession implements SdkSessionHandle {
             steered = session.streaming;
             if (!steered) {
               this.turnActive = true;
+              this.activeUserMessageSeen = false;
+              this.activeTurnLifecycle = notifyFinished;
               this.activity = null;
               this.publish("working");
+              notifyAccepted();
+            } else {
+              this.steeredQueue.push({
+                fingerprint,
+                onAccepted: notifyAccepted,
+                onFinished: notifyFinished,
+                decrementCount,
+              });
             }
             resolve();
           },
         })
         .then(
           () => {
+            if (steered) return;
             // A prompt that was accepted and STARTED a run has, by the time it resolves,
             // already emitted its `agent_settled`. One that has not is a turn that ran
             // nothing - Pi dispatches a registered extension command and returns - and the
@@ -335,11 +441,17 @@ class PiSdkSession implements SdkSessionHandle {
             // afterwards. `this.settled` is still what it was, so without the identity check
             // an abandoned turn would retire a reservation the REPLACEMENT never made and
             // publish idle over a conversation that never ran it.
-            if (this.session !== session) return;
-            if (accepted && !steered && this.settled === before) this.completeTurn();
+            if (this.session !== session) {
+              notifyFinished(true);
+              return;
+            }
+            if (accepted && this.settled === before) this.completeTurn();
+            else notifyFinished(true);
           },
           (err) => {
             if (!accepted) {
+              decrementCount();
+              notifyFinished(false);
               // A preflight refusal while Pi is STREAMING is the withheld-behaviour refusal
               // above and nothing else: Pi's credential and model checks live in the branch
               // it takes when idle, so a busy session has only one way to say no. Reported as
@@ -353,12 +465,17 @@ class PiSdkSession implements SdkSessionHandle {
               reject(classifyPiFailure(err, this.providerOfRecord()));
               return;
             }
+            if (steered) return;
             // Accepted and then failed: the turn is Pi's now, and its own `agent_settled`
             // has already retired the reservation. Surface it where an operator can see it -
             // unless a clear has since replaced the conversation, in which case this is the
             // abort that clear performed and the note belongs to nobody.
-            if (this.session !== session) return;
+            if (this.session !== session) {
+              notifyFinished(true);
+              return;
+            }
             if (this.turnActive && this.settled === before) this.completeTurn();
+            else notifyFinished(true);
             this.note(piTurnFailure(err, this.providerOfRecord()));
           },
         );
@@ -377,10 +494,12 @@ class PiSdkSession implements SdkSessionHandle {
     // Cancellation resumes extension code. Refuse chained questions until abort has
     // drained the accepted turn, or that continuation can block abort on a fresh ask.
     this.ui.suspend();
+    this.aborting = true;
     try {
       if (!this.session.idle) await this.session.abort();
-      this.completeTurn();
+      this.completeTurn(true);
     } finally {
+      this.aborting = false;
       this.ui.resume();
     }
   }
@@ -464,6 +583,7 @@ class PiSdkSession implements SdkSessionHandle {
           classifyPiFailure(err, this.providerOfRecord()).message,
       );
     }
+    this.finishActiveLifecycles(true);
     try {
       await this.runtime.dispose();
       this.runtimeClosed = Promise.resolve();
@@ -497,6 +617,21 @@ class PiSdkSession implements SdkSessionHandle {
         // says nothing a card can show. The final is where the turn's usage, its model and
         // its provider error actually live.
         if (event.assistant) this.lastAssistant = event.assistant;
+        if (event.user) {
+          if (!this.activeUserMessageSeen) {
+            this.activeUserMessageSeen = true;
+          } else {
+            const next = this.steeredQueue.shift();
+            if (next) {
+              this.consumedSteered.push(next);
+              // Pi calls `sessionManager.appendMessage` synchronously right after notifying
+              // subscribers of `message_end`, so a microtask observes the flushed user record.
+              queueMicrotask(() => {
+                if (!this.stopped) next.onAccepted();
+              });
+            }
+          }
+        }
         return;
       case "turn_end":
         this.activity = null;
@@ -547,12 +682,45 @@ class PiSdkSession implements SdkSessionHandle {
         return;
       case "agent_settled":
         this.settled += 1;
-        this.completeTurn();
+        this.completeTurn(this.aborting);
         return;
       case "thinking_level_changed":
         // Read back off the transcript by `piPassiveRead`, which is the one reader of a
         // session's effort. Republishing it here would be a second source for one fact.
         return;
+    }
+  }
+
+  private invokeTurnLifecycle(
+    phase: "beforeStart" | "accepted" | "finished",
+    sessionId: string,
+    fn: () => void,
+  ): void {
+    try {
+      fn();
+    } catch (err) {
+      console.error(
+        `[pi-sdk] turn attribution callback failed (phase=${phase}, session=${sessionId}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  private finishActiveLifecycles(aborted: boolean): void {
+    this.activeUserMessageSeen = false;
+    const active = this.activeTurnLifecycle;
+    this.activeTurnLifecycle = null;
+    active?.(true);
+    const consumed = this.consumedSteered.splice(0);
+    for (const entry of consumed) entry.onFinished(true);
+    const pendingSteered = this.steeredQueue.splice(0);
+    for (const entry of pendingSteered) {
+      if (aborted) {
+        entry.decrementCount();
+        entry.onFinished(false);
+      } else {
+        entry.onFinished(true);
+      }
     }
   }
 
@@ -564,9 +732,10 @@ class PiSdkSession implements SdkSessionHandle {
    * transition while any remain, so an idle emitted first would show a parked card with
    * work still outstanding.
    */
-  private completeTurn(): void {
+  private completeTurn(aborted = false): void {
     if (!this.turnActive || this.stopped || this.clearing) return;
     this.turnActive = false;
+    this.finishActiveLifecycles(aborted);
     this.prTools.clear();
     const failure = this.lastAssistant?.stopReason === "error" || !!this.lastAssistant?.errorMessage;
     if (this.lastAssistant?.modelId) this.modelId = this.lastAssistant.modelId;
@@ -628,6 +797,7 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
   return {
     runsInDaemon: true,
     answersRequests: true,
+    confirmStartedTranscriptTurn: true,
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // REFUSED rather than dropped. Both are capabilities Pi does not have and nothing
       // declares it does (`mcp: null`, `multiRepoDispatch: null`), so arriving here means a

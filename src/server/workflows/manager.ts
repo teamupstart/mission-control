@@ -11636,10 +11636,10 @@ export class WorkflowManager {
                 minTs: Math.floor(at / 1000) * 1000,
               };
             }
-          } else if (result.delivery === "queued") {
-            // A queued packet has not been accepted by agy yet: persist NO durable attribution
-            // until turnLifecycle observes acceptance/completion, so a pre-dispatch restart or
-            // pre-accept rejection never misclassifies a later identical operator turn.
+          } else if (result.delivery === "queued" || result.delivery === "steered") {
+            // A queued or steered packet has not been written to the transcript yet: persist NO
+            // durable attribution until turnLifecycle observes acceptance/completion, so a pre-dispatch
+            // restart or pre-consume abort never misclassifies a later identical operator turn.
             if (!submitState.lifecycleArmed) submitState.closed = true;
           } else {
             submitState.closed = true;

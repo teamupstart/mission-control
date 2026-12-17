@@ -489,6 +489,20 @@ for (const [mode, message] of [
   });
 }
 
+for (const mode of ["compact-post-estimated", "compact-post-malformed"]) {
+  test(`${mode} after native compaction gives no receipt or compacted event and stays resumable`, async (t) => {
+    const { launch } = await fixture(t, mode);
+    const h = await launch({ prompt: "prime" });
+    await h.next("state");
+    await h.next("turn_done");
+    await h.next("state");
+    await assert.rejects(h.handle.compact!(""), /not confirmed/);
+    // The very next event is the exit: no compacted event was published.
+    assert.equal((await h.next("exited")).resumable, true);
+    assert.equal((await launch({ resume: h.bound.agentSessionId })).bound.agentSessionId, h.bound.agentSessionId);
+  });
+}
+
 for (const mode of ["compact-hang", "compact-disconnect"]) {
   test(`${mode} closes the session without a receipt and the native ID resumes`, async (t) => {
     process.env.MISSION_RESIDENT_COMPACTION_STALL_MS = "200";

@@ -455,6 +455,8 @@ async function compactSession(
     if (after.limit !== before.limit || after.used >= before.used) {
       throw new FactoryCompactionError("Factory compaction did not lower the measured context.");
     }
+    // A disconnect can arrive in the same read as the final stats.
+    if (transport.signal.aborted) throw new Error("closed");
     return { before: before.used, contextTokens: after.used, contextWindow: after.limit, removedCount: reply.removedCount };
   } catch (error) {
     if (error instanceof FactoryCompactionError) throw error;

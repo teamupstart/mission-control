@@ -81,9 +81,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   } else if (method === "droid.get_context_stats") {
     const used = readUsed();
-    write({ id, result: mode === "stats-malformed" ? { used: "many" } : {
+    const post = used === 1000;
+    write({ id, result: mode === "stats-malformed" || (post && mode === "compact-post-malformed") ? { used: "many" } : {
       used, remaining: 100000 - used, limit: 100000, updatedAt: "2026-01-01T00:00:00Z",
-      accuracy: mode === "compact-estimated" ? "estimated" : "exact",
+      accuracy: mode === "compact-estimated" || (post && mode === "compact-post-estimated") ? "estimated" : "exact",
     } });
   } else if (method === "droid.compact_session") {
     appendFileSync("calls.jsonl", JSON.stringify({ method: "compact-params", params }) + "\n");

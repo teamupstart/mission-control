@@ -4052,7 +4052,15 @@ and reset it, in Settings > **Reports**
 child reads it once as it starts (`GET /mcp/reports/guidance`, with a short timeout and the
 default on any failure), so a change reaches sessions started afterwards and a running session
 keeps what it started with. Progress stays on `report_status`, and anything urgent or needing
-your decision is a `request_input` question; that half of the description never changes.
+your decision is a `request_input` question; that half of the description never changes. When the
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) preview is on,
+`GET /mcp/reports/guidance` also supplies a separate `style` paragraph matching
+`ui.inbox.writtenDetail` (**Concise** or **Detailed**): for reports posted under your guidance
+above (such as requested results or review-worthy findings), it asks agents to update the same
+unread result with `replaces` and follow the selected writing detail while explicitly deferring
+to your saved posting instructions and any explicit operator request for more or less detail.
+Your custom posting policy, editable 2,000-character guidance budget, ordinary conversation
+answers, and spoken answer length stay unchanged.
 
 - **Stored apart from questions.** A report has its own table and never becomes a review: the
   session does not turn amber, nothing counts toward **need you** or **to answer**, completion is

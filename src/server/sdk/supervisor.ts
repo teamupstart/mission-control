@@ -995,6 +995,11 @@ export class SdkSupervisor {
     return this.handles.get(id) ?? null;
   }
 
+  /** A send can reserve work before the first working event, or finish before its acknowledgement. */
+  hasOutstandingTurn(id: string): boolean {
+    return this.acceptingTurns.has(id) || !!this.unfinishedTurns.get(id) || this.capacityRetries.has(id);
+  }
+
   /**
    * Claim this session for a terminal handoff, or refuse because one is already under way.
    *
@@ -1141,6 +1146,7 @@ export class SdkSupervisor {
   /** Wait behind earlier sends and exclude new turns until the checkout is stable. */
   withIdleCheckout<T>(id: string, restore: () => Promise<T>): Promise<T> {
     return this.serialize(id, async () => {
+      // Sends clear acceptingTurns before this serialized operation can run.
       if (this.unfinishedTurns.get(id) || this.capacityRetries.has(id)) {
         throw new Error("Wait for the winning SDK turn to finish before retrying.");
       }

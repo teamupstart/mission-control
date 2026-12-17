@@ -140,12 +140,13 @@ test("a written cache round-trips", () => {
       notify: { blockingQuestions: false, filedQuestions: false, reports: false, stuck: false },
       reportsInInbox: false,
     },
-    // Two categories off, so only a copied record round-trips them.
+    // Two categories off and writtenDetail off its default, so only a copied record round-trips them.
     inbox: {
       categories: {
         sessionControl: true, parkedMenus: true, ensembleGates: true, pipelines: false,
         stuck: true, waitingOnYou: true, replies: true, reports: false,
       },
+      writtenDetail: "detailed",
     },
     // Seeded, off its default, so only a copied field round-trips it.
     inboxCategoriesSeeded: true,
@@ -218,6 +219,7 @@ test("a written cache round-trips", () => {
   assert.equal(config.inbox.categories.pipelines, false);
   assert.equal(config.inbox.categories.reports, false);
   assert.equal(config.inbox.categories.stuck, true);
+  assert.equal(config.inbox.writtenDetail, "detailed");
   assert.equal(config.inboxCategoriesSeeded, true);
   assert.equal(config.richText, false);
   assert.equal(config.keybindingHints, false);

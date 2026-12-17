@@ -1,8 +1,9 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { refreshLoginShellPath } from "./path-env.ts";
 import { executableLocator } from "../executables/locator.ts";
+import { processLifetime } from "../platform/process-lifetime.ts";
 
 /** Refresh the daemon's process PATH through the shared, cooldown-bounded shell probe. */
 export async function refreshProcessPathFromLoginShell(
@@ -339,5 +340,129 @@ export async function prepareRun(bin: string, args: string[], opts: RunOptions =
       child.stdin?.on("error", () => {});
       child.stdin?.end(opts.input);
     }
+  });
+}
+
+export interface StreamingSpawnOptions {
+  cwd?: string;
+  /** Overlaid on the executable locator's environment; an `undefined` value removes the name. */
+  env?: Record<string, string | undefined>;
+  signal?: AbortSignal;
+  /** The whole run's budget; the process group is stopped when it passes. */
+  timeoutMs: number;
+  /** Called for every complete line, split on `\r` as well as `\n`: git redraws progress with `\r`. */
+  onLine?: (line: string, stream: "stdout" | "stderr") => void;
+  /** Bytes of stdout kept in the result (the rest is dropped, never the child). Default 4 MiB. */
+  maxStdoutBytes?: number;
+}
+
+export interface StreamingSpawnResult {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  /** The last 64 KiB of stderr: enough to classify a failure, never the whole of a clone's progress. */
+  stderr: string;
+  timedOut: boolean;
+  aborted: boolean;
+  /** The executable could not be found or started; `stderr` says why. */
+  notStarted: boolean;
+}
+
+const STDERR_TAIL_BYTES = 64 * 1024;
+const GROUP_KILL_GRACE_MS = 3000;
+
+/**
+ * Run a command whose output matters while it runs: `run()` buffers everything until exit, which
+ * cannot show a clone's progress or stop its children. Resolved through the same executable
+ * locator and environment as `run()`. The child leads its own process group, and an abort or the
+ * timeout stops the whole group - `gh repo clone` runs `git` as a child, and stopping only `gh`
+ * would leave git writing into a folder the caller is about to remove. The group is also swept
+ * after a normal exit, so nothing outlives the promise. Never rejects.
+ */
+export async function spawnStreaming(
+  bin: string,
+  args: string[],
+  opts: StreamingSpawnOptions,
+): Promise<StreamingSpawnResult> {
+  const result = (partial: Partial<StreamingSpawnResult>): StreamingSpawnResult => ({
+    code: null, signal: null, stdout: "", stderr: "", timedOut: false, aborted: false, notStarted: false, ...partial,
+  });
+  if (opts.signal?.aborted) return result({ aborted: true });
+  const executable = await executableLocator.resolveCommand(bin, { cwd: opts.cwd });
+  if (!executable) {
+    return result({ notStarted: true, stderr: `executable "${bin}" was not found in the executable environment` });
+  }
+  if (opts.signal?.aborted) return result({ aborted: true });
+  const env: NodeJS.ProcessEnv = { ...executable.env, ...opts.env };
+  for (const [name, value] of Object.entries(env)) if (value === undefined) delete env[name];
+
+  return new Promise<StreamingSpawnResult>((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(executable.path, args, {
+        ...processLifetime.treeRootOptions, cwd: opts.cwd, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+      });
+    } catch (error) {
+      resolve(result({ notStarted: true, stderr: error instanceof Error ? error.message : String(error) }));
+      return;
+    }
+    const pid = child.pid;
+    let timedOut = false;
+    let aborted = false;
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+    const partial = { stdout: "", stderr: "" };
+    const maxStdout = opts.maxStdoutBytes ?? 4 * 1024 * 1024;
+
+    // SIGTERM first, so git can clean up after itself; the whole tree gets SIGKILL after a grace
+    // period and again once the leader is gone, whatever it left behind.
+    const terminateTree = () => {
+      try {
+        if (pid !== undefined) processLifetime.signalTree(pid, "SIGTERM");
+        else child.kill("SIGTERM");
+      } catch {
+        try { child.kill("SIGTERM"); } catch { /* already gone */ }
+      }
+    };
+    let escalate: NodeJS.Timeout | null = null;
+    const stop = () => {
+      terminateTree();
+      escalate ??= setTimeout(() => processLifetime.killTree(child), GROUP_KILL_GRACE_MS);
+    };
+    const timer = setTimeout(() => { timedOut = true; stop(); }, opts.timeoutMs);
+    const onAbort = () => { aborted = true; stop(); };
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+
+    const feed = (stream: "stdout" | "stderr", chunk: string) => {
+      if (stream === "stdout") {
+        if (stdout.length < maxStdout) stdout += chunk;
+      } else {
+        stderr = (stderr + chunk).slice(-STDERR_TAIL_BYTES);
+      }
+      if (!opts.onLine) return;
+      const lines = (partial[stream] + chunk).split(/[\r\n]/);
+      partial[stream] = lines.pop() ?? "";
+      for (const line of lines) if (line) opts.onLine(line, stream);
+    };
+    child.stdout?.setEncoding("utf8").on("data", (chunk: string) => feed("stdout", chunk));
+    child.stderr?.setEncoding("utf8").on("data", (chunk: string) => feed("stderr", chunk));
+
+    const finish = (partialResult: Partial<StreamingSpawnResult>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (escalate) clearTimeout(escalate);
+      opts.signal?.removeEventListener("abort", onAbort);
+      // Whatever still holds the group after the leader is gone is swept before anyone removes
+      // the folder it was writing to.
+      processLifetime.killTree(child);
+      for (const stream of ["stdout", "stderr"] as const) {
+        if (opts.onLine && partial[stream]) opts.onLine(partial[stream], stream);
+      }
+      resolve(result({ stdout, stderr, timedOut, aborted, ...partialResult }));
+    };
+    child.on("error", (error) => finish({ notStarted: pid === undefined, stderr: stderr || error.message }));
+    child.on("close", (code, signal) => finish({ code, signal }));
   });
 }

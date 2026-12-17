@@ -9,7 +9,7 @@
 // stays free of behaviour at import time. `llm.ts` does not import back; the pairing guard
 // below needs to enumerate the providers whose catalogs it compares.
 
-import type { AgentType } from "./types.ts";
+import type { AgentType, ThinkingLevel } from "./types.ts";
 import { LLM_RUNNER_IDS } from "./llm.ts";
 import type { LlmRunnerId } from "./llm.ts";
 
@@ -201,28 +201,49 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
   ],
 };
 
+const AGY_EFFORT_ID_SUFFIX = /^(.+)-(low|medium|high|xhigh|max)$/i;
+const AGY_EFFORT_LABEL_SUFFIX = /\s*\((?:low|medium|high|xhigh|extra(?:\s+high)?|max)\)\s*$/i;
+
+/**
+ * Split an Antigravity CLI effort-suffixed model id (`gemini-4-neon-high`) into its base model id
+ * (`gemini-4-neon`) and embedded effort (`high`). Base ids without an effort suffix
+ * (`gemini-4-neon`, `gemini-pro-orchestrator-neon`) return `{ baseId, effort: null }`.
+ */
+export function splitAgyModelId(id: string): { baseId: string; effort: ThinkingLevel | null } {
+  const trimmed = id.trim();
+  const match = AGY_EFFORT_ID_SUFFIX.exec(trimmed);
+  if (!match) return { baseId: trimmed, effort: null };
+  return { baseId: match[1]!, effort: match[2]!.toLowerCase() as ThinkingLevel };
+}
+
+/**
+ * Remove a trailing parenthetical effort suffix (`Gemini 4 Neon (High)` -> `Gemini 4 Neon`)
+ * when its model id carried an effort suffix, leaving non-effort qualifiers such as
+ * `Orchestrator (Neon)` untouched.
+ */
+export function stripAgyEffortLabel(label: string, effort: ThinkingLevel | null): string {
+  const trimmed = label.trim();
+  if (!effort) return trimmed;
+  return trimmed.replace(AGY_EFFORT_LABEL_SUFFIX, "").trim() || trimmed;
+}
+
 /** One agy model as a shipped choice: Gemini 4 models take 1,048,576 tokens, Claude 1,000,000. */
 function agyModel(id: string, label: string, hint: string): ShippedHarnessModelChoice {
   return { id, label, hint, provider: null, contextWindow: id.startsWith("claude-") ? 1_000_000 : 1_048_576, reasoning: true, inputModes: ["text", "image"] };
 }
 
 /**
- * The Gemini harness's shipped models: the Antigravity CLI's own effort-suffixed ids, as agy
- * 1.5.28 listed them for a Google AI Pro account (`spike-findings.md` answer 7). A Gemini
- * session runs on `agy acp`, whose `session/set_model` takes only these, so the session pickers
- * offer them until `agy models` answers. `MODEL_CATALOG.gemini` above stays the Gemini CLI's
- * list for the offline runner, which still runs `gemini -p` until it moves to agy.
+ * The Gemini harness's shipped models: the Antigravity CLI's base model ids without effort
+ * suffixes, matching agy's own ACP `configOptions.model` selector. Effort is chosen separately
+ * and sent via ACP `thought_level`, just like Claude and Codex. `MODEL_CATALOG.gemini` above
+ * stays the Gemini CLI's list for the offline runner.
  */
 export const AGY_MODEL_CATALOG: readonly ShippedHarnessModelChoice[] = [
-  agyModel("gemini-4-neon-high", "Gemini 4 Neon (High)", "most capable"),
-  agyModel("gemini-4-neon-medium", "Gemini 4 Neon (Medium)", "strong all-rounder"),
-  agyModel("gemini-4-neon-low", "Gemini 4 Neon (Low)", "faster Neon"),
-  agyModel("gemini-4-carbon-high", "Gemini 4 Carbon (High)", "balanced, deeper thinking"),
-  agyModel("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)", "balanced everyday work"),
-  agyModel("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)", "fast"),
-  agyModel("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)", "fastest"),
-  agyModel("claude-opus-5-5-high", "Claude Opus 5.5 (High)", "Claude through Antigravity"),
-  agyModel("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)", "Claude through Antigravity"),
+  agyModel("gemini-4-neon", "Gemini 4 Neon", "most capable"),
+  agyModel("gemini-4-carbon", "Gemini 4 Carbon", "balanced everyday work"),
+  agyModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", "fast, lightweight"),
+  agyModel("claude-opus-5-5", "Claude Opus 5.5", "Claude through Antigravity"),
+  agyModel("claude-sonnet-5-5", "Claude Sonnet 5.5", "Claude through Antigravity"),
 ];
 
 /**

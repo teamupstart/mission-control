@@ -249,6 +249,7 @@ const NEW_SESSION: Record<string, unknown> = {
   configOptions: (RECORDED_NEW_SESSION.configOptions as Array<{ id: string }>).filter(option => option.id !== "mode"),
 };
 const RECORDED_MODEL = (NEW_SESSION.models as { currentModelId: string }).currentModelId;
+const RECORDED_BASE_MODEL = (NEW_SESSION.configOptions as Array<{ id: string; currentValue?: string }>).find(o => o.id === "model")!.currentValue!;
 const ALL_SESSION_CAPS = (INIT.agentCapabilities as { sessionCapabilities: Record<string, unknown> }).sessionCapabilities;
 
 /** The recorded handshake, with only the named session capabilities (and `extra`) advertised. */
@@ -395,12 +396,14 @@ test("a fresh launch handshakes, opens a session, applies the model and mode, an
   assert.equal(handle.recoveryProcessId, 5151);
 });
 
-test("with no model chosen, the card names the model agy opened the session on", async () => {
+test("with no model chosen, the card names the base model and default effort agy opened the session on", async () => {
   const server = new FakeAcp(replies());
   const { events } = await launch(server);
   await until(() => kinds(events, "bound").length === 1, "bound");
   assert.equal(server.calls("session/set_model").length, 0);
-  assert.equal((kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>).modelId, RECORDED_MODEL);
+  const bound = kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>;
+  assert.equal(bound.modelId, RECORDED_BASE_MODEL);
+  assert.equal(bound.effort, "high");
 });
 
 test("reselecting Neon on resume discards the pre-selection effort even without an options update", async () => {
@@ -2280,13 +2283,13 @@ test("chunks, thoughts and tool calls become the card's activity, and the turn's
     cacheRead: 200,
     cacheWrite: 10,
     reasoningOutput: 50,
-    modelId: RECORDED_MODEL,
+    modelId: RECORDED_BASE_MODEL,
     // The recording's Google AI Pro tier spends quota, even on a model with a known price.
     costUsd: null,
     quotaOnly: true,
     turnId: `${SESSION}:step-3`,
     models: [{
-      modelId: RECORDED_MODEL,
+      modelId: RECORDED_BASE_MODEL,
       input: 1200,
       output: 300,
       reasoningOutput: 50,

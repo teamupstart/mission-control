@@ -301,6 +301,30 @@ test(`capture refusal explains ${automatic ? "automatic same-round recovery" : "
       await dashboard.reload();
       await expect(header).toContainText(state === "pending" ? "Criterion mapping will retry automatically" : "mapping recovery stopped after 2 attempts");
     }
+    for (const state of ["pending", "stalled", "exhausted"]) {
+      withDaemonDb(daemon, (db) => db.prepare("UPDATE workflow_runs SET current_phase = 'pull_request_draft_capture', gate_state_json = ? WHERE id = ?").run(
+        JSON.stringify({
+          error: "Prepare and stage the pull request draft for repo-01 before review using get_pull_request_writing and stage_pull_request_draft.",
+          code: "pull_request_draft_missing",
+          repoSlot: "repo-01",
+          preparationRecovery: {
+            ...saved.preparationRecovery,
+            kind: "pr_draft",
+            state,
+            attempts: state === "exhausted" ? 3 : 0,
+            limit: 3,
+            retryAt: null,
+          },
+        }), runId));
+      await dashboard.reload();
+      await expect(header).toContainText(
+        state === "pending"
+          ? "Automatic pull request draft repair 1 of 3 asks the session to stage the required pull request draft"
+          : state === "stalled"
+            ? "no draft was staged within 15 minutes"
+            : "Automatic pull request draft repair stopped after 3 attempts",
+      );
+    }
     withDaemonDb(daemon, (db) => db.prepare("UPDATE workflow_runs SET current_phase = 'image_evidence_capture', gate_state_json = ? WHERE id = ?").run(originalGate, runId));
     await dashboard.reload();
     const cwd = realpathSync(session!.cwd);

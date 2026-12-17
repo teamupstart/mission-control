@@ -653,3 +653,99 @@ test("speaker overlay distinguishes replay of a stored reply from a voice sample
     }
   }
 });
+
+/** The [voice] speech lines written while `run` goes. */
+async function speechLines(run: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  try { await run(); } finally { console.warn = original; }
+  return lines.filter(line => line.startsWith("[voice] speech "));
+}
+
+test("a later part stopped before it starts is told apart from one stopped after it starts", async t => {
+  enable(t);
+  let clock = 1_000;
+  const { store, player } = rig(t, true, undefined, () => clock);
+  await player.start();
+  const outcomes: AnnouncementOutcome[] = [];
+  const kinds = (lines: string[]) => lines.map(line => line.split(" ")[2] + ":" + (line.match(/ part=(\d+)\/\d+/u)?.[1] ?? "?"));
+  // Every record of one answer, whatever its part, carries the opened job's id, so they can be correlated.
+  let openedId = "";
+  const sameJob = (lines: string[]) => lines.every(line => line.endsWith(" job=" + openedId));
+
+  // Part 1 starts and ends; part 2 is handed over and the answer is stopped before the listener starts it.
+  const before = await speechLines(async () => {
+    const job = store.speech.open("announcement", "", null, answer(outcomes));
+    assert.ok(job);
+    openedId = job.id;
+    await flush();
+    assert.equal((await player.audio(job.id, "1")).status, 200);
+    assert.equal((await player.event(job.id, { type: "started", part: 1 })).status, 200);
+    clock += 40;
+    assert.equal((await player.event(job.id, { type: "part-ended", part: 1 })).status, 200);
+    await flush();
+    assert.equal((await player.audio(job.id, "2")).status, 200);
+    clock += 25;
+    store.speech.stop(job.id, "stopped", "talk-key");
+    await flush();
+    assert.equal((await player.event(job.id, { type: "ended", outcome: "stopped", part: 2 })).status, 200);
+    await flush();
+  });
+  assert.deepEqual(kinds(before), ["handed:1", "started:1", "handed:2", "playback:2"], before.join("\n"));
+  assert.ok(sameJob(before), "every record, for both parts, carries the opened job's id (" + openedId + "):\n" + before.join("\n"));
+  assert.match(before.at(-1)!, / heard=no sinceStartMs=0 .* part=2\/3 /u, "part 2 never started, whatever part 1 did:\n" + before.at(-1));
+
+  // The same answer, stopped after part 2 started: the line says so, with that part's own elapsed time.
+  const after = await speechLines(async () => {
+    const job = store.speech.open("announcement", "", null, answer(outcomes));
+    assert.ok(job);
+    openedId = job.id;
+    await flush();
+    assert.equal((await player.audio(job.id, "1")).status, 200);
+    assert.equal((await player.event(job.id, { type: "started", part: 1 })).status, 200);
+    clock += 40;
+    assert.equal((await player.event(job.id, { type: "part-ended", part: 1 })).status, 200);
+    await flush();
+    assert.equal((await player.audio(job.id, "2")).status, 200);
+    assert.equal((await player.event(job.id, { type: "started", part: 2 })).status, 200);
+    clock += 15;
+    store.speech.stop(job.id, "stopped", "talk-key");
+    await flush();
+    assert.equal((await player.event(job.id, { type: "ended", outcome: "stopped", part: 2 })).status, 200);
+    await flush();
+  });
+  assert.deepEqual(kinds(after), ["handed:1", "started:1", "handed:2", "started:2", "playback:2"], after.join("\n"));
+  assert.ok(sameJob(after), "every record, for both parts, carries the opened job's id (" + openedId + "):\n" + after.join("\n"));
+  assert.match(after.at(-1)!, / heard=yes sinceStartMs=15 .* part=2\/3 /u, "the elapsed time is part 2's, not part 1's:\n" + after.at(-1));
+});
+
+test("a three-part reply that plays to the end logs each part's handoff and start and a finished outcome for the last part", async t => {
+  enable(t);
+  let clock = 1_000;
+  const { store, player } = rig(t, true, undefined, () => clock);
+  await player.start();
+  const outcomes: AnnouncementOutcome[] = [];
+  let openedId = "";
+  const lines = await speechLines(async () => {
+    const job = store.speech.open("announcement", "", null, answer(outcomes));
+    assert.ok(job);
+    await flush();
+    openedId = job.id;
+    for (const part of [1, 2, 3]) {
+      assert.equal((await player.audio(job.id, String(part))).status, 200);
+      assert.equal((await player.event(job.id, { type: "started", part })).status, 200);
+      clock += 10 * part;
+      const last = part === 3;
+      assert.equal((await player.event(job.id, last ? { type: "ended", outcome: "finished", part } : { type: "part-ended", part })).status, 200);
+      await flush();
+    }
+  });
+  const kinds = lines.map(line => line.split(" ")[2] + ":" + (line.match(/ part=(\d+)\/\d+/u)?.[1] ?? "?"));
+  assert.deepEqual(kinds, ["handed:1", "started:1", "handed:2", "started:2", "handed:3", "started:3", "playback:3"], lines.join("\n"));
+  assert.ok(lines.every(line => line.endsWith(" job=" + openedId)), "every record of the three parts carries the opened job's id (" + openedId + "):\n" + lines.join("\n"));
+  const playback = lines.at(-1)!;
+  assert.match(playback, /outcome=finished cause=- handedOff=yes heard=yes sinceStartMs=30 /u, "the last part's own elapsed time, not the whole answer's:\n" + playback);
+  assert.match(playback, / part=3\/3 /u);
+  assert.deepEqual(outcomes, ["finished"]);
+});

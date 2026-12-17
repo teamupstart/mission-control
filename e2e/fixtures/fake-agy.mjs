@@ -95,15 +95,36 @@ const flagValue = (name) => {
   return undefined;
 };
 
-/** The models agy 1.5.28 offered the probe account, cut to one of each family. */
+/** The models agy 1.5.28 offered the probe account, including multiple effort-suffixed variants per model. */
 const MODELS = [
   { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+  { modelId: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" },
+  { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
   ...(state.suffixlessNeon ? [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon (Auto)" }] : []),
   { modelId: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)" },
+  { modelId: "gemini-4-carbon-high", name: "Gemini 4 Carbon (High)" },
   { modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" },
   { modelId: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (Low)" },
+  { modelId: "claude-sonnet-5-5-high", name: "Claude Sonnet 5.5 (High)" },
 ];
-const DEFAULT_MODEL = MODELS[0].modelId;
+const DEFAULT_MODEL = typeof state.openingModel === "string" ? state.openingModel : MODELS[0].modelId;
+const baseModelOf = (id) => id.replace(/-(low|medium|high|xhigh)$/, "");
+const BASE_MODEL_OPTIONS = [...new Map(
+  MODELS.map((m) => [
+    baseModelOf(m.modelId),
+    { value: baseModelOf(m.modelId), name: m.name.replace(/ \(.*\)$/, "") },
+  ]),
+).values()];
+const defaultEffortFor = (modelId) => {
+  const suffix = /-(low|medium|high|xhigh)$/.exec(modelId)?.[1];
+  if (suffix) return suffix;
+  if (modelId === "gemini-4-neon") {
+    return state.suffixlessNeon === "unreported" ? null : state.suffixlessNeon ? "medium" : "high";
+  }
+  if (modelId === "gemini-4-carbon") return "medium";
+  if (modelId === "gemini-4-hydrogen" || modelId === "claude-sonnet-5-5") return "low";
+  return "high";
+};
 
 const TOKENS = { input_tokens: 1200, output_tokens: 40, thinking_tokens: 0, cache_read_tokens: 200, total_tokens: 1440 };
 
@@ -319,8 +340,8 @@ function serveAcp() {
       name: "Model",
       category: "model",
       type: "select",
-      currentValue: session.model.replace(/-(low|medium|high|xhigh)$/, ""),
-      options: MODELS.map((m) => ({ value: m.modelId.replace(/-(low|medium|high|xhigh)$/, ""), name: m.name.replace(/ \(.*\)$/, "") })),
+      currentValue: baseModelOf(session.model),
+      options: BASE_MODEL_OPTIONS,
     },
     {
       id: "thought_level",
@@ -932,13 +953,11 @@ function serveAcp() {
       case "session/set_model": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
-        if (state.rejectModelRestore && session.model === "gemini-4-carbon-medium" && params.modelId === "gemini-4-neon-high") {
+        if (state.rejectModelRestore && baseModelOf(session.model) === "gemini-4-carbon" && baseModelOf(params.modelId) === "gemini-4-neon") {
           return fail(-32602, "Neon unavailable");
         }
         session.model = params.modelId;
-        session.effort = session.model === "gemini-4-neon"
-          ? (state.suffixlessNeon === "unreported" ? null : "medium")
-          : /-(low|medium|high|xhigh)$/.exec(session.model)?.[1] ?? "high";
+        session.effort = defaultEffortFor(session.model);
         ok({});
         if (state.silentModelReset) return;
         return update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
@@ -952,16 +971,16 @@ function serveAcp() {
           return fail(-32601, "Method not found");
         }
         if (state.conflictingModel && params.configId === "model" && params.value === "gemini-4-neon") {
-          session.model = "gemini-4-carbon-medium";
+          session.model = "gemini-4-carbon";
           session.effort = "medium";
         }
         // Simulate a switch that loses the selected effort and then refuses restoration.
-        if (params.configId === "thought_level" && !(state.rejectModelRestore && session.model === "gemini-4-carbon-medium")) {
+        if (params.configId === "thought_level" && !(state.rejectModelRestore && baseModelOf(session.model) === "gemini-4-carbon")) {
           session.effort = params.value;
           // Confirm the requested level on the wrong model, leaving Neon Low available for rollback.
           if (state.conflictingEffortModel) {
-            if (session.model === "gemini-4-carbon-medium") session.model = "gemini-4-neon-high";
-            else if (params.value === "medium") session.model = "gemini-4-carbon-medium";
+            if (baseModelOf(session.model) === "gemini-4-carbon") session.model = "gemini-4-neon";
+            else if (params.value === "medium") session.model = "gemini-4-carbon";
           }
         }
         if (params.configId === "mode") {

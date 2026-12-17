@@ -65,6 +65,7 @@ class FactoryDriver implements LaunchedSdkSession {
   readonly setEffort = null;
   readonly clearContext = null;
   private active: ActiveTurn | null = null;
+  private unrecordedCompletion: { usage: SdkUsage | null } | null = null;
   private stopping = false;
   private readonly toolIds = new Set<string>();
 
@@ -145,7 +146,15 @@ class FactoryDriver implements LaunchedSdkSession {
       // transport reserved until both arrive, so the next turn cannot race it.
       if (current.interrupt) await current.interrupt;
       if (this.stopping || this.session.signal.aborted) return;
-      this.transcript.finish();
+      try {
+        this.transcript.finish();
+      } catch {
+        // Droid confirmed completion. Retire the driver, but let close retry
+        // the settled reply before reporting completion to the supervisor.
+        this.unrecordedCompletion = { usage };
+        this.release();
+        return;
+      }
       this.active = null;
       this.events.emit({ kind: "turn_done", usage });
       const activity = outcome === "failed" ? failure : outcome === "interrupted" ? "Interrupted" : null;
@@ -188,9 +197,15 @@ class FactoryDriver implements LaunchedSdkSession {
       : diagnostic instanceof FactoryDiagnostic ? diagnostic.message : "Factory Droid ended unexpectedly.";
     try {
       this.transcript.close();
+      if (this.unrecordedCompletion) {
+        this.events.emit({ kind: "turn_done", usage: this.unrecordedCompletion.usage });
+        reason = "Factory Droid stopped after it recovered a failed transcript write.";
+      }
     } catch {
       reason = "Factory Droid exited and could not finish writing its transcript.";
     }
+    this.unrecordedCompletion = null;
+    this.active = null;
     this.events.emit({ kind: "exited", resumable: true, reason });
     this.events.end();
   }

@@ -771,3 +771,35 @@ test("a session reads a verified-only review's stdout through the approved-field
   expect(read.body, who).not.toMatch(/Synthetic account data|Synthetic extra prose|Synthetic nested prose|Synthetic vendor message|future_event|review_context|expectedDuration/);
  }
 });
+
+// The CLI's exit code does not decide a review that finished with unverified findings: the verified findings do. So
+// the same failed verdict can sit beside exit 0, 1 or 2, and the card must say the code that was recorded.
+for (const exitCode of [0, 2] as const) {
+ test(`a verified major finding fails the review and the card reports the CLI's exit ${exitCode}`, async ({ dashboard, daemon }) => {
+  test.setTimeout(240_000);
+  yaml(daemon, "reviews: {auto_review: {enabled: true}}");
+  writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ reviewedFiles: true, verifiedSeverities: ["major"], unverified: 2, unverifiedExit: exitCode }));
+  const r = await start(dashboard, daemon);
+  await expect.poll(async () => (await crAttemptAsOperator(dashboard, daemon, r.id))?.output, { timeout: 90_000 })
+   .toMatchObject({ status: "failed", exitCode, review: { status: "complete", counts: { major: 1 }, unverified: 2 } });
+  const attempt = (await crAttemptAsOperator(dashboard, daemon, r.id))!;
+  // The failed verdict and the packet delivered to the session carry the verified finding and nothing about the unverified ones.
+  expect(JSON.stringify(attempt.verdict)).toContain("Verify all retained CodeRabbit findings and repair valid issues");
+  expect(JSON.stringify(attempt.verdict)).not.toMatch(/unverified|could not verify|Synthetic unverified/i);
+  await expect.poll(async () => (await detail(daemon, r.id)).deliveries.length, { timeout: 60_000 }).toBeGreaterThan(0);
+  const delivered = (await detail(daemon, r.id)).deliveries.map(delivery => delivery.payload).join("\n");
+  expect(delivered).toContain("Synthetic major verified");
+  expect(delivered).not.toMatch(/unverified|could not verify|Synthetic unverified/i);
+  // The card reports the exit code that was recorded, in the row and in the detail, and does not say "non-zero".
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + r.id);
+  const card = dashboard.getByRole("main").locator(".wf-run-check").filter({ hasText: "Command · coderabbit" });
+  await expect(card.locator(".workflow-chip").first()).toHaveText("Failed");
+  await expect(card).toContainText("exit " + exitCode);
+  const sentence = card.locator(".wf-run-check-sentence");
+  await expect(sentence).toContainText("exited with code " + exitCode);
+  await expect(sentence).toContainText("A verified finding at or above the threshold, not the exit code, failed this review");
+  await expect(sentence).not.toContainText("non-zero");
+  await sentence.scrollIntoViewIfNeeded();
+  await shotUnverified(dashboard, "after-failed-exit-" + exitCode);
+ });
+}

@@ -2369,10 +2369,19 @@ export function checkStatusView(status: WorkflowCheckStatus): { label: string; s
  * verified findings alone decide the result, so "exited zero" would contradict `exit N` on the same card.
  */
 export function checkOutcomeSentence(outcome: Pick<WorkflowCheckOutcome, "status" | "exitCode" | "slot">): string {
-  if (outcome.status === "passed" && outcome.exitCode !== null && outcome.exitCode !== 0) {
-    return outcome.slot === "coderabbit"
-      ? `The review ran and the CLI exited with code ${outcome.exitCode}. Its verified findings, not the exit code, decided this result.`
-      : `The configured command ran in this repository and exited with code ${outcome.exitCode}.`;
+  const code = outcome.exitCode;
+  if (outcome.slot === "coderabbit" && code !== null) {
+    // The CLI's exit code does not decide a review that finished with unverified findings: the verified findings
+    // do, so the same verdict can sit beside exit 0, 1 or 2. Say the recorded code, whatever the verdict.
+    if (outcome.status === "passed" && code !== 0) {
+      return `The review ran and the CLI exited with code ${code}. Its verified findings, not the exit code, decided this result.`;
+    }
+    if (outcome.status === "failed") {
+      return `The review ran and the CLI exited with code ${code}. A verified finding at or above the threshold, not the exit code, failed this review. Its output is below.`;
+    }
+  }
+  if (outcome.status === "passed" && code !== null && code !== 0) {
+    return `The configured command ran in this repository and exited with code ${code}.`;
   }
   return checkStatusView(outcome.status).sentence;
 }

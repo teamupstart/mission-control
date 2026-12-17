@@ -1743,8 +1743,8 @@ export class WorkflowManager {
   readCommandOutput(input: {
     runId: string; attemptId: string; artifactId: string;
     cursor?: string | null; limit?: number;
-  }) {
-    return this.options.commandArtifacts?.read(input) ?? null;
+  }, audience: "operator" | "session" = "operator") {
+    return this.options.commandArtifacts?.read(input, audience) ?? null;
   }
 
   /** Add current recovery facts at the response boundary, never to persisted run rows. */

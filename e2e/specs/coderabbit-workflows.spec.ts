@@ -514,3 +514,250 @@ for (const [name, failures] of [["recovers with one slot", 1], ["retry limit", 3
   }
  });
 }
+
+// CLI 0.9.5 can finish a review (`complete`, outcome completed) whose gate is "incomplete" because
+// it could not verify some findings. Verified findings decide the review; unverified ones are
+// advisory, shown on the card and handed to the session labelled, and never block.
+async function shotUnverified(page: Page, name: string) {
+ if (!process.env.MC_E2E_EVIDENCE) return;
+ const dir = artifactsDir("coderabbit-unverified");
+ mkdirSync(dir, { recursive: true });
+ await page.screenshot({ path: dir + name + ".png", fullPage: true, mask: [page.locator(".wf-run-worklist-row-line").filter({ hasText: /^\/(?:Users|home|private|tmp)\// })] });
+}
+const reviewCalls = (d: DaemonHandle) => readFileSync(join(d.recordDir, "coderabbit.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(call => call.args[0] === "review");
+const crAttempt = async (d: DaemonHandle, id: string) => (await detail(d, id)).attempts.find(a => a.nodeId === "cr")!;
+/**
+ * One retained-output read, as each kind of caller makes it. Only the dashboard's own page (a same-origin
+ * browser fetch) is the operator; the MCP tool names the session audience; and an agent calling the
+ * API directly - with the machine token, or with nothing at all - is never the operator.
+ */
+type Reader = "operator" | "mcp-tool" | "machine-token" | "bare-client";
+async function readRetained(page: Page, d: DaemonHandle, url: string, who: Reader): Promise<{ status: number; body: string }> {
+ if (who === "operator") {
+  return await page.evaluate(async (target) => { const r = await fetch(target); return { status: r.status, body: await r.text() }; }, url);
+ }
+ const target = who === "mcp-tool" ? url + (url.includes("?") ? "&" : "?") + "audience=session" : url;
+ const headers: Record<string, string> = who === "machine-token" ? { "x-harness-token": readFileSync(join(d.home, "token"), "utf8").trim() } : {};
+ const response = await fetch(d.baseURL + target, { headers });
+ return { status: response.status, body: await response.text() };
+}
+/** The cr attempt as the operator's dashboard reads it, unverified count and warning included. */
+const crAttemptAsOperator = async (page: Page, d: DaemonHandle, id: string) => {
+ const read = await readRetained(page, d, "/api/workflow-runs/" + id, "operator");
+ return (JSON.parse(read.body) as WorkflowRunDetail).attempts.find(a => a.nodeId === "cr");
+};
+/**
+ * Run detail as two kinds of caller read it. The operator's dashboard gets the cause with its counts; a
+ * session (machine token, or nothing at all) gets the same incomplete status in safe wording and no
+ * mention of unverified findings anywhere in the record.
+ */
+async function expectBothViews(page: Page, d: DaemonHandle, runId: string, operatorCause: string) {
+ const operatorDetail = await readRetained(page, d, "/api/workflow-runs/" + runId, "operator");
+ expect(operatorDetail.body).toContain(operatorCause);
+ for (const who of ["machine-token", "bare-client"] as const) {
+  const read = await readRetained(page, d, "/api/workflow-runs/" + runId, who);
+  expect(read.status, who).toBe(200);
+  const detailBody = JSON.parse(read.body) as WorkflowRunDetail;
+  const cr = detailBody.attempts.find(a => a.nodeId === "cr")!;
+  expect(cr.state, who).toBe("error");
+  const review = (cr.output as { review: { status: string; diagnostic: string } }).review;
+  expect(review.status, who).toBe("incomplete");
+  expect(review.diagnostic, who).toContain("did not complete consistently");
+  expect(read.body, who).not.toContain(operatorCause);
+  // The attempt's own error text and every event payload are the same record, so none of them says it either.
+  expect(JSON.stringify([cr.error, cr.output, detailBody.events ?? []]), who).not.toMatch(/unverified/i);
+ }
+}
+const outputUrl = (runId: string, attemptId: string, artifactId: string) => "/api/workflow-runs/" + runId + "/attempts/" + attemptId + "/command-output/" + artifactId;
+type UnverifiedOutput = { status: string; warning?: string; exitCode: number; review: { status: string; unverified?: number; diagnostic: string; counts: Record<string, number>; remainingRuns?: number } };
+
+for (const { name, script, warning, chip, shotName } of [
+ { name: "only unverified findings", script: { reviewedFiles: true, unverified: 2 }, shotName: "after-only-unverified",
+  warning: /could not verify any of its 2 findings, so nothing in this review was verified/, chip: "Passed with warning" },
+ { name: "verified minor findings plus unverified findings", script: { reviewedFiles: true, verifiedSeverities: ["minor"], unverified: 1 }, shotName: "after-minor-plus-unverified",
+  warning: /1 finding could not be verified by CodeRabbit and was not counted toward the gate/, chip: "Passed with warning" },
+] as const) {
+ test(`a review that finishes with ${name} passes with a visible warning and spends one run`, async ({ dashboard, daemon }) => {
+  test.setTimeout(240_000);
+  yaml(daemon, "reviews: {auto_review: {enabled: true}}");
+  writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify(script));
+  const r = await start(dashboard, daemon);
+  await expect.poll(async () => (await detail(daemon, r.id)).run.status, { timeout: 90_000 }).toBe("completed");
+  const attempt = (await crAttemptAsOperator(dashboard, daemon, r.id))!;
+  const output = attempt.output as UnverifiedOutput;
+  expect(output.status).toBe("passed");
+  expect(output.warning).toMatch(warning);
+  // The CLI's exit code for this case is scriptable in the fake; the default is its failure code.
+  expect(output.exitCode).toBe(1);
+  expect(output.review).toMatchObject({ status: "complete", unverified: script.unverified, remainingRuns: 9 });
+  expect(output.review.counts.major).toBe(0);
+  // Unverified findings are for the operator only: nothing the session or a reviewer reads carries them.
+  const sessionFacing = JSON.stringify([attempt.verdict, output.note]);
+  expect(attempt.verdict).toMatchObject({ verdict: "pass" });
+  expect(sessionFacing).not.toMatch(/unverified|could not verify|Synthetic unverified/i);
+  expect((await detail(daemon, r.id)).deliveries).toHaveLength(0);
+  // One execution only: no retry was spent and no fix round was started.
+  expect(reviewCalls(daemon)).toHaveLength(1);
+  expect((await detail(daemon, r.id)).attempts.filter(a => a.nodeId === "cr")).toHaveLength(1);
+
+  await dashboard.setViewportSize({ width: 1280, height: 1000 });
+  await dashboard.goto(daemon.baseURL + "/#/runs/" + r.id);
+  const main = dashboard.getByRole("main");
+  await expect(main).not.toContainText("did not complete");
+  await expect(dashboard.getByRole("link", { name: "Settings > Setup" })).toHaveCount(0);
+  const card = main.locator(".wf-run-check").filter({ hasText: "Command · coderabbit" });
+  await expect(card.locator(".workflow-chip").first()).toHaveText(chip);
+  await expect(card.getByRole("status").filter({ hasText: warning })).toBeVisible();
+  const group = card.getByRole("group", { name: "Unverified CodeRabbit findings" });
+  await expect(group).toContainText("unverified, may be wrong");
+  await expect(group).toContainText("Never counted toward the gate");
+  await expect(group).toContainText("Synthetic unverified note 1");
+  await group.scrollIntoViewIfNeeded();
+  await shotUnverified(dashboard, shotName);
+  await card.getByRole("button", { name: /Load findings/ }).click();
+  await expect(card.locator(".wf-run-command-artifact pre")).toContainText("Synthetic unverified note 1");
+  await expect(card.locator(".wf-run-command-artifact pre")).toContainText("unverified, may be wrong");
+ });
+}
+
+test("verified blocking findings plus unverified findings fail on the verified findings and reach the session", async ({ dashboard, daemon }) => {
+ test.setTimeout(240_000);
+ yaml(daemon, "reviews: {auto_review: {enabled: true}}");
+ writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ reviewedFiles: true, verifiedSeverities: ["major"], unverified: 2 }));
+ const r = await start(dashboard, daemon);
+ await expect.poll(async () => (await crAttemptAsOperator(dashboard, daemon, r.id))?.output, { timeout: 90_000 }).toMatchObject({ status: "failed", review: { status: "complete", counts: { major: 1 }, unverified: 2 } });
+ const attempt = (await crAttemptAsOperator(dashboard, daemon, r.id))!;
+ // The verdict is what the owning session is asked to act on.
+ const verdict = JSON.stringify(attempt.verdict);
+ expect(verdict).toContain("Verify all retained CodeRabbit findings and repair valid issues");
+ expect(verdict).toContain("read_workflow_command_output");
+ expect(verdict).not.toMatch(/unverified|could not verify|Synthetic unverified/i);
+  // The packet delivered to the owning session asks for the verified repair and says nothing of unverified findings.
+ await expect.poll(async () => (await detail(daemon, r.id)).deliveries.length, { timeout: 60_000 }).toBeGreaterThan(0);
+ const delivered = (await detail(daemon, r.id)).deliveries.map(delivery => delivery.payload).join("\n");
+ expect(delivered).toContain("Verify all retained CodeRabbit findings and repair valid issues");
+ expect(delivered).toContain("Synthetic major verified");
+ expect(delivered).not.toMatch(/unverified|could not verify|Synthetic unverified/i);
+ // What a session can read back, however it asks: through the MCP tool, with the machine token, or with nothing.
+ const artifacts = (attempt.output as { artifacts: Array<{ id: string; kind: string }> }).artifacts;
+ const artifactId = (kind: string) => artifacts.find(a => a.kind === kind)!.id;
+ for (const who of ["mcp-tool", "machine-token", "bare-client"] as const) {
+  const findings = await readRetained(dashboard, daemon, outputUrl(r.id, attempt.id, artifactId("findings")), who);
+  expect(findings.status, who).toBe(200);
+  expect(findings.body, who).toContain("Synthetic major verified");
+  expect(findings.body, who).not.toMatch(/unverified|Synthetic unverified/i);
+  const stdout = await readRetained(dashboard, daemon, outputUrl(r.id, attempt.id, artifactId("stdout")), who);
+  expect(stdout.status, who).toBe(409);
+  expect(stdout.body, who).toContain("available to the operator only");
+  expect(stdout.body, who).not.toMatch(/unverified|verify/i);
+  const runDetail = await readRetained(dashboard, daemon, "/api/workflow-runs/" + r.id, who);
+  expect(runDetail.body, who).toContain("Synthetic major verified");
+  expect(runDetail.body, who).not.toMatch(/"unverified":|unverifiedTitles|could not verify any of its|Synthetic unverified note/);
+ }
+ // The operator's dashboard still reads everything.
+ expect((await readRetained(dashboard, daemon, outputUrl(r.id, attempt.id, artifactId("findings")), "operator")).body).toContain("Synthetic unverified note 2");
+ expect((await readRetained(dashboard, daemon, outputUrl(r.id, attempt.id, artifactId("stdout")), "operator")).body).toContain("Synthetic unverified note 1");
+ expect(JSON.stringify(attempt.verdict)).not.toContain(artifacts.find(a => a.kind === "stdout")!.id);
+ await dashboard.setViewportSize({ width: 1280, height: 1000 });
+ await dashboard.goto(daemon.baseURL + "/#/runs/" + r.id);
+ const main = dashboard.getByRole("main");
+ await expect(main).not.toContainText("did not complete");
+ const group = main.getByRole("group", { name: "Unverified CodeRabbit findings" });
+ await expect(group).toContainText("Synthetic unverified note 2");
+ await group.scrollIntoViewIfNeeded();
+ await shotUnverified(dashboard, "after-verified-major-plus-unverified");
+});
+
+test("an unverified count that disagrees with the events stays incomplete and names that cause", async ({ dashboard, daemon }) => {
+ yaml(daemon, "reviews: {auto_review: {enabled: true}}");
+ writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ reviewedFiles: true, unverified: 2, unverifiedCount: 3 }));
+ const r = await start(dashboard, daemon);
+ await expect.poll(async () => (await crAttempt(daemon, r.id) as { state?: string } | undefined)?.state, { timeout: 60_000 }).toBe("error");
+ const attempt = (await crAttemptAsOperator(dashboard, daemon, r.id))!;
+ expect(attempt.verdict).toBeNull();
+ expect(attempt.output).toMatchObject({ review: { status: "incomplete", diagnostic: "CodeRabbit reported 3 unverified findings but sent 2" } });
+ await expectBothViews(dashboard, daemon, r.id, "CodeRabbit reported 3 unverified findings but sent 2");
+ await dashboard.goto(daemon.baseURL + "/#/runs/" + r.id);
+ await expect(dashboard.getByRole("main")).toContainText("CodeRabbit reported 3 unverified findings but sent 2");
+ await expect(dashboard.getByRole("main")).not.toContainText("did not complete with full fresh coverage");
+ await expect(dashboard.getByRole("link", { name: "Settings > Setup" })).toHaveCount(0);
+ await shotUnverified(dashboard, "after-count-mismatch");
+});
+
+for (const { spelling, extra } of [
+ { spelling: "literal", extra: {} },
+ // The parser decodes JSON, so an escaped type is the same record; a guard that searches bytes would miss it.
+ { spelling: "JSON-escaped", extra: { unverifiedEscapedType: true } },
+] as const) test(`a rejected unverified record (${spelling} type) stays incomplete, is inspectable by the operator and unreadable by a session`, async ({ dashboard, daemon }) => {
+ test.setTimeout(240_000);
+ yaml(daemon, "reviews: {auto_review: {enabled: true}}");
+ // One malformed unverified record (its line range runs backwards) and nothing else unverified.
+ writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ reviewedFiles: true, unverified: 1, unverifiedBadRange: true, ...extra }));
+ const r = await start(dashboard, daemon);
+ await expect.poll(async () => (await crAttempt(daemon, r.id) as { state?: string } | undefined)?.state, { timeout: 60_000 }).toBe("error");
+ const attempt = await crAttempt(daemon, r.id);
+ expect(attempt.verdict).toBeNull();
+ expect(attempt.output).toMatchObject({ review: { status: "incomplete", diagnostic: "Invalid CodeRabbit line range" } });
+ // The parser counted nothing as unverified, so the guard cannot lean on a count.
+ expect((attempt.output as { review: { unverified?: number } }).review.unverified ?? 0).toBe(0);
+ await dashboard.goto(daemon.baseURL + "/#/runs/" + r.id);
+ await expect(dashboard.getByRole("main")).toContainText("Invalid CodeRabbit line range");
+ const artifacts = (await detail(daemon, r.id)).attempts.find(a => a.id === attempt.id)!.commandArtifacts ?? [];
+ const stdoutArtifact = artifacts.find(a => a.kind === "stdout");
+ expect(stdoutArtifact, "the stream was retained").toBeTruthy();
+ const url = outputUrl(r.id, attempt.id, stdoutArtifact!.id);
+ // The operator can inspect the retained record.
+ const operator = await readRetained(dashboard, daemon, url, "operator");
+ expect(operator.status).toBe(200);
+ expect(operator.body).toContain("Synthetic unverified note 1");
+ // A session cannot, by any route in.
+ for (const who of ["mcp-tool", "machine-token", "bare-client"] as const) {
+  const read = await readRetained(dashboard, daemon, url, who);
+  expect(read.status, who).toBe(409);
+  expect(read.body, who).toContain("available to the operator only");
+  expect(read.body, who).not.toMatch(/Synthetic unverified/);
+ }
+});
+
+test("a completion that counts unverified findings but sent no records is incomplete and its stream is operator-only", async ({ dashboard, daemon }) => {
+ test.setTimeout(240_000);
+ yaml(daemon, "reviews: {auto_review: {enabled: true}}");
+ writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ reviewedFiles: true, unverifiedCountOnly: 3 }));
+ const r = await start(dashboard, daemon);
+ await expect.poll(async () => (await crAttempt(daemon, r.id) as { state?: string } | undefined)?.state, { timeout: 60_000 }).toBe("error");
+ const attempt = (await crAttemptAsOperator(dashboard, daemon, r.id))!;
+ expect(attempt.output).toMatchObject({ review: { status: "incomplete", diagnostic: "CodeRabbit reported 3 unverified findings but sent 0" } });
+ await expectBothViews(dashboard, daemon, r.id, "CodeRabbit reported 3 unverified findings but sent 0");
+ const stdoutArtifact = ((await detail(daemon, r.id)).attempts.find(a => a.id === attempt.id)!.commandArtifacts ?? []).find(a => a.kind === "stdout")!;
+ const url = outputUrl(r.id, attempt.id, stdoutArtifact.id);
+ // The completion's own count is in the stream: the operator can read it, a session cannot, by any route in.
+ expect((await readRetained(dashboard, daemon, url, "operator")).body).toContain("unverifiedFindings");
+ for (const who of ["mcp-tool", "machine-token", "bare-client"] as const) {
+  const read = await readRetained(dashboard, daemon, url, who);
+  expect(read.status, who).toBe(409);
+  expect(read.body, who).not.toContain("unverifiedFindings");
+ }
+});
+
+test("a session reads a verified-only review's stdout through the approved-field projection; the operator reads it raw", async ({ dashboard, daemon }) => {
+ test.setTimeout(240_000);
+ yaml(daemon, "reviews: {auto_review: {enabled: true}}");
+ // Nothing unverified at all: every line is a JSON record, so the stream passes the guard and is still raw vendor output.
+ writeFileSync(join(daemon.home, "coderabbit-script.json"), JSON.stringify({ reviewedFiles: true, verifiedSeverities: ["major"], vendorNoise: true }));
+ const r = await start(dashboard, daemon);
+ await expect.poll(async () => (await crAttempt(daemon, r.id) as { output?: { status?: string } } | undefined)?.output?.status, { timeout: 90_000 }).toBe("failed");
+ const attempt = (await crAttemptAsOperator(dashboard, daemon, r.id))!;
+ const stdoutArtifact = ((attempt.output as { artifacts: Array<{ id: string; kind: string }> }).artifacts).find(a => a.kind === "stdout")!;
+ const url = outputUrl(r.id, attempt.id, stdoutArtifact.id);
+ // The dashboard's retained copy is the whole raw stream, vendor prose included.
+ const operator = await readRetained(dashboard, daemon, url, "operator");
+ expect(operator.status).toBe(200);
+ for (const prose of ["Synthetic account data", "Synthetic extra prose", "Synthetic nested prose"]) expect(operator.body).toContain(prose);
+ // Every session route gets the projection: the verified finding's own text stays, nothing else the vendor printed.
+ for (const who of ["mcp-tool", "machine-token", "bare-client"] as const) {
+  const read = await readRetained(dashboard, daemon, url, who);
+  expect(read.status, who).toBe(200);
+  expect(read.body, who).toContain("Synthetic major verified comment");
+  expect(read.body, who).not.toMatch(/Synthetic account data|Synthetic extra prose|Synthetic nested prose|Synthetic vendor message|future_event|review_context|expectedDuration/);
+ }
+});

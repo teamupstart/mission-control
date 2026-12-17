@@ -101,8 +101,9 @@ import { isStackPromptKind } from "@shared/stacking.ts";
 import { StackAwaitReplacementSchema, type ForemanConfig } from "@shared/protocol.ts";
 import { isTerminalState as codeRabbitTerminalItem } from "@shared/queue.ts";
 import {
-  registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
+  isOperatorDashboardRequest, registerSessionControlRoutes, sessionControlActor, sessionControlCaller, sessionControlCallerRefusal,
 } from "./session-control.ts";
+import { redactUnverifiedResponse } from "./workflows/session-redaction.ts";
 import { operatorRefusal } from "./operator-policy.ts";
 import { registerReportRoutes } from "./report-routes.ts";
 import { registerVoiceReplyRoutes } from "./voice-replies-routes.ts";
@@ -3689,6 +3690,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const result = manager.reattach(c.req.param("id"), parsed.data.sessionId);
     return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
   });
+  // Findings CodeRabbit could not verify are the operator's alone. Only a request that is demonstrably the
+  // dashboard (same-origin, no machine token or agent credential) sees the whole record of a run; anything
+  // else - an agent with its token, or a bare local client that sends neither - gets the session's view
+  // of every run route. The MCP workflow routes apply the same redaction to what they proxy.
+  const agentRunView: MiddlewareHandler = async (c, next) => {
+    await next();
+    if (!isOperatorDashboardRequest(c)) c.res = await redactUnverifiedResponse(c.res);
+  };
+  app.use("/api/workflow-runs", agentRunView);
+  app.use("/api/workflow-runs/*", agentRunView);
   app.get("/api/workflow-runs", (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -3805,7 +3816,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       });
       if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
       try {
-        const page = manager.readCommandOutput(parsed.data);
+        // The MCP tool reads through this route on a session's behalf and marks it; the dashboard does not.
+        const page = manager.readCommandOutput(parsed.data, c.req.query("audience") === "session" || !isOperatorDashboardRequest(c) ? "session" : "operator");
         return page ? c.json(page) : c.json({ error: "Command output service unavailable" }, 503);
       } catch (error) {
         const known = error instanceof CommandArtifactReadError ? error : null;

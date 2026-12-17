@@ -850,8 +850,9 @@ clone can start. The one thing that still runs is the cleanup at daemon start, w
 partial folders an interrupted clone left behind (see **Jobs** below). Turning the flag on needs the
 operator: sessions cannot, because a clone writes into folders that may be trusted.
 
-**The clone folder** (`repoClone.directory`) is where clones land, one folder for every owner:
-`<folder>/<name>`, or `<folder>/<owner>-<name>` when that name is taken by something else. It is
+**The clone folder** (`repoClone.directory`) is where clones land. One clone folder serves
+every owner, and each checkout gets its own folder inside it: `<folder>/<name>`, or
+`<folder>/<owner>-<name>` when that name is taken by something else. It is
 empty until you confirm one, and until then Mission Control suggests the folder that directly holds
 the most indexed checkouts (a tie goes to the shallower folder, then the name), or, with nothing
 indexed, the first of `~/workspace`, `~/code`, `~/dev` and `~/upstart` that exists, otherwise

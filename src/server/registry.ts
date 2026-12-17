@@ -686,6 +686,8 @@ export type UnmatchedHookReason = "hidden_by_admission" | "ambiguous_cwd" | "no_
 /** Out-parameter `findSessionByEnv` fills when its cwd fallback is what found no session. */
 export interface HookMiss {
   reason?: Exclude<UnmatchedHookReason, "no_match">;
+  /** The lookup refused on purpose (a tracked transfer): not a binding failure, so not recorded. */
+  expected?: true;
 }
 export interface UnmatchedHookRecord {
   agent: string;
@@ -4976,7 +4978,7 @@ export class Registry extends EventEmitter {
     }
     const miss: HookMiss = {};
     const target = this.findSessionForHook(evt, key, { miss });
-    if (!target) this.noteUnmatchedHook(evt, ts, miss.reason ?? "no_match");
+    if (!target && !miss.expected) this.noteUnmatchedHook(evt, ts, miss.reason ?? "no_match");
     if (target && taskSessionClosureForSession(target.id)?.retiredAt != null) return;
     // A hook process starts and POSTs on its own schedule, so one stamped before its
     // conversation's last completion can land after it - an SDK driver's `turn_done` most
@@ -5760,7 +5762,10 @@ export class Registry extends EventEmitter {
     key: string | null = overlayKeyFromEnv(env),
     options: { includeRetiredMissionTargets?: boolean; agent?: AgentType; miss?: HookMiss } = {},
   ): Session | undefined {
-    if (agentSessionId && (transferForNote(agentSessionId) || transferForSource(agentSessionId))) return undefined;
+    if (agentSessionId && (transferForNote(agentSessionId) || transferForSource(agentSessionId))) {
+      if (options.miss) options.miss.expected = true;
+      return undefined;
+    }
     let candidates = new Map([...this.sessions].filter(([id]) => !transferRetiredSource(id)));
     if (options.includeRetiredMissionTargets) {
       candidates = new Map(candidates);
@@ -5809,8 +5814,11 @@ export class Registry extends EventEmitter {
       // A session discovery hid (outside sessions off) counts toward that uniqueness too.
       // It has no card but still runs hooks, and it would otherwise be bound to the one
       // visible card that shares its directory. With the setting on, nothing is hidden.
+      const matches = [...candidates.values()].filter((s) => s.cwd === cwd && !transferHold(s));
       if (this.hiddenCwds.has(cwd)) {
-        if (options.miss) options.miss.reason = "hidden_by_admission";
+        // A visible session sharing the directory with a hidden one may be the caller: that
+        // hook failed to bind and is as ambiguous as any shared cwd, so it must still warn.
+        if (options.miss) options.miss.reason = matches.length > 0 ? "ambiguous_cwd" : "hidden_by_admission";
         return undefined;
       }
       // Uniqueness is judged over every card in the directory, exactly as before: a PID-less
@@ -5818,7 +5826,6 @@ export class Registry extends EventEmitter {
       // cannot be told apart from either. Only then is the one match vetoed when its root pid
       // is known and is NOT the originating agent, so a parent sharing the cwd cannot be
       // mistaken for its own undiscovered child.
-      const matches = [...candidates.values()].filter((s) => s.cwd === cwd && !transferHold(s));
       const only = matches.length === 1 ? matches[0]! : undefined;
       if (only && !(origin && only.pid > 0 && only.pid !== origin.pid)) return only;
       if (matches.length > 1 && options.miss) options.miss.reason = "ambiguous_cwd";

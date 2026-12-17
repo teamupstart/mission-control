@@ -101,3 +101,33 @@ test("a bound hook records nothing, and the record stays bounded", () => {
   }
   assert.equal(registry.unmatchedHookSummary().records.length, 256);
 });
+
+test("a cwd shared by a visible and a hidden session is ambiguous and warns", (t) => {
+  const registry = new Registry();
+  registry.applyDiscovery([mkDiscovered("vis", "/both", "%1")], [], new Set(["/both"]));
+  const lines = warnings(t, () => {
+    for (let i = 0; i < 2; i++) registry.applyHook(hook("agent-both", "/both"));
+  });
+  const summary = registry.unmatchedHookSummary();
+  assert.equal(summary.byReason.ambiguous_cwd, 1);
+  assert.equal(summary.byReason.hidden_by_admission, 0);
+  assert.equal(lines.length, 1);
+});
+
+test("a hook the lookup refuses for a tracked transfer is not recorded and leaves the warning available", async (t) => {
+  const { reserveSessionTransfer, updateSessionTransfer } = await import("../src/server/session-transfers/store.ts");
+  const registry = new Registry();
+  registry.applyDiscovery([mkDiscovered("src", "/xfer", "%1")]);
+  const transfer = reserveSessionTransfer({ sourceSessionId: "src", noteKey: "agent-xfer", taskId: null,
+    facts: { agent: "claude", nativeId: "agent-xfer", sourceName: "Transfer", sourceRuntime: "sdk", sourceEpisodeId: null,
+      cwd: "/xfer", repoRoot: null, taskIdentity: null, taskEpisodeId: null, bindings: [], leaseRoot: "/unused",
+      leaseId: "unused", backend: null, home: null, sourceStopped: false, stopStarted: false, sourceProcess: null,
+      launchAt: null, launchOutcome: "not_started", canEnd: false } });
+  const lines = warnings(t, () => registry.applyHook(hook("agent-xfer", "/xfer")));
+  assert.equal(registry.unmatchedHookSummary().records.length, 0);
+  assert.deepEqual(lines, []);
+  updateSessionTransfer(transfer, { state: "aborted" });
+  const after = warnings(t, () => registry.applyHook(hook("agent-xfer", "/nowhere")));
+  assert.equal(registry.unmatchedHookSummary().byReason.no_match, 1);
+  assert.equal(after.length, 1);
+});

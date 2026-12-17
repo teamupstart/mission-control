@@ -186,6 +186,16 @@ async function smokeDaemon() {
           await new Promise((r) => setTimeout(r, POLL_MS));
         }
         console.log("[smoke] WAL checkpoint worker loads from the build");
+        // The workflow worker is lazy. Health alone cannot expose a missing bundle.
+        const page = await fetch(`http://127.0.0.1:${PORT}/api/workflow-runs?limit=1`, {
+          signal: AbortSignal.timeout(BOOT_TIMEOUT_MS),
+        }).catch(() => null);
+        if (!page?.ok || !Array.isArray((await page.json().catch(() => ({}))).items)) {
+          fail("the bundled workflow reader did not return a run page");
+          console.error(output.trimEnd());
+          return;
+        }
+        console.log("[smoke] read-only workflow worker serves a run page from the build");
         await smokeForeman(home);
         return;
       }

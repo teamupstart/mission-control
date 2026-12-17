@@ -339,6 +339,52 @@ test("MCP run reads and pagination are scoped before limiting, and credentials c
   await f.call("get_workflow_run", { runId: own[0]!.run.id }, /Control other sessions/i);
 });
 
+test("MCP denies a pending scoped page when an owned binding is orphaned after the worker read", async t => {
+  const f = await fixture(t);
+  const own = f.seed(f.caller.id);
+  f.registry.setSessionControlEnabled(f.caller.id, false);
+  const read = f.workflows.runPage.bind(f.workflows);
+  const pending = t.mock.method(f.workflows, "runPage", async (input: Parameters<typeof read>[0]) => {
+    assert.equal(input.owner?.sessionId, f.caller.id);
+    const page = await read(input);
+    assert.ok(page.items.some(item => item.id === own.run.id));
+    f.store.orphanBinding(own.run.bindingId, "session_disappeared");
+    return page;
+  });
+  const denied = await f.app.request("/mcp/workflows/list", { method: "POST",
+    headers: { host: "localhost", "content-type": "application/json", "x-harness-token": ensureToken(),
+      "x-mission-scout-credential": f.credential() }, body: "{}" });
+  assert.equal(pending.mock.callCount(), 1);
+  assert.equal(denied.status, 403);
+  const body = await denied.json() as { error: string };
+  assert.deepEqual(Object.keys(body), ["error"]);
+  assert.match(body.error, /Control other sessions/);
+  assert.ok(!body.error.includes(own.run.id));
+});
+
+test("MCP denies a pending workflow page when broad read access is revoked", async t => {
+  const f = await fixture(t);
+  const other = f.seed();
+  f.registry.setSessionControlEnabled(f.caller.id, true, "read");
+  const read = f.workflows.runPage.bind(f.workflows);
+  const pending = t.mock.method(f.workflows, "runPage", async (input: Parameters<typeof read>[0]) => {
+    const page = await read(input);
+    assert.equal(input.owner, undefined);
+    assert.ok(page.items.some(item => item.id === other.run.id));
+    f.registry.setSessionControlEnabled(f.caller.id, false);
+    return page;
+  });
+  const denied = await f.app.request("/mcp/workflows/list", { method: "POST",
+    headers: { host: "localhost", "content-type": "application/json", "x-harness-token": ensureToken(),
+      "x-mission-scout-credential": f.credential() }, body: "{}" });
+  assert.equal(pending.mock.callCount(), 1);
+  assert.equal(denied.status, 403);
+  const body = await denied.json() as { error: string };
+  assert.deepEqual(Object.keys(body), ["error"]);
+  assert.match(body.error, /Control other sessions/);
+  assert.ok(!body.error.includes(other.run.id));
+});
+
 test("MCP retained Command output uses the same owning-session authorization and opaque paging", async (t) => {
   const f = await fixture(t);
   const own = f.seed(f.caller.id);

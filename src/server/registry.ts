@@ -1230,8 +1230,36 @@ export function invalidatesReportCounts(event: ServerEvent): boolean {
   }
 }
 
+/** Registry values are replaced on update. Track Shipping inputs at the
+ * mutation boundary, including negative polls that emit no session event. */
+class ObservationMap<T> extends Map<string, T> {
+  revision = 0;
+
+  constructor(private readonly changed: (prior: T | undefined, next: T) => boolean) {
+    super();
+  }
+
+  override set(id: string, value: T): this {
+    if (this.changed(this.get(id), value)) this.revision++;
+    return super.set(id, value);
+  }
+
+  override delete(id: string): boolean {
+    if (!super.delete(id)) return false;
+    this.revision++;
+    return true;
+  }
+
+  override clear(): void {
+    if (this.size) this.revision++;
+    super.clear();
+  }
+}
+
 export class Registry extends EventEmitter {
-  private sessions = new Map<string, Session>();
+  private readonly sessions = new ObservationMap<Session>((prior, next) =>
+    prior?.prUrl !== next.prUrl || prior?.prState !== next.prState ||
+    (prior?.state === "exited") !== (next.state === "exited"));
   /** A successful partial lookup (null) is checked again when the wrapper home appears. */
   private readonly checkedWarningHomes = new Map<string, string | null>();
   /** Accepted steers the agent has not read yet, by note key. See `recordSteeredTurn`. */
@@ -1247,7 +1275,12 @@ export class Registry extends EventEmitter {
   private managedPipelineCallers = new Map<string, ManagedPipelineCaller>();
   /** Transient provider reservations that cancellation may need to name before host launch. */
   private pipelineEngineerReservations = new Map<string, PipelineEngineerReservationBoundary>();
-  private prObservations = new Map<string, PrObservation | null>();
+  private readonly prObservations = new ObservationMap<PrObservation | null>((prior, next) => prior !== next);
+
+  get shippingObservationRevision(): number {
+    return this.sessions.revision + this.prObservations.revision;
+  }
+
   /**
    * Pull requests each session has already been announced as the author of.
    *

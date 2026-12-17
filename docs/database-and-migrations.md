@@ -17,6 +17,83 @@ The practical implication is that a schema change is not just a new-table change
 also open safely against an operator's existing database. Keep the migration beside the
 schema and create dependent indexes only after the columns exist.
 
+Schema 160 indexes workflow image paths, retained command keys, rejected Persona
+operations, pull request actions and open runs per binding. An index on run ID and event
+time lets the daemon recheck recent activity before cancelling a blocked run.
+Delivery state, attempt state and workload indexes support retention page checks.
+The JSON indexes guard malformed historical rows.
+Shipping checks at most 128 active bindings per page, yielding between pages. A
+partial index lets it skip archived bindings. Each pass stops at the last binding
+row ID present at its start. The read-only worker validates cold gates in batches
+shared by overlapping polls. The daemon accepts a result only while its original
+cache reservation still exists. A live pass skips gates pinned to other PRs and
+checks observations for the remaining owners. Before releasing the veto it verifies
+that the writer's change count and the registry's observation revision still match.
+The registry tracks changes to PR URLs, PR states, exit status and poll results,
+including the first negative poll. Comparing revisions avoids a second walk of
+all observed sessions. An unrelated change can also force a retry.
+After three retries or a failed gate read, Shipping defers the merge to a later sweep.
+
+The writer's SQLite TEMP table holds a run ID, pending request ID, PR key, entry
+time and wait reason. Large owner sets can spill to disk without forcing another
+validation of the fingerprints.
+Connection-local triggers invalidate the entry on status, phase or gate edits, run
+replacement and deletion. A rollback restores the previous decision. Local Inspector
+checks keep up to 16 output digests and their pass or no-pass decisions. The latest
+attempt and submission are always read again.
+
+Dashboard and MCP run pages, evidence audit aggregates and retention candidate discovery
+use a [workflow reader](../src/server/workflows/read-worker.ts). Indexed status checks can
+skip an empty sweep. Even one potentially eligible run sends discovery to the worker.
+It opens a read-only SQLite connection and takes one WAL snapshot per request. A failed
+query closes its snapshot and rejects only that request. Retention
+returns candidate IDs and cursor positions. Only stale blocked candidates need a live
+Shipping check. The daemon checks one binding immediately before cancellation and yields
+after at most four candidates. The cursor advances past protected runs too.
+
+Before each legacy deletion page the worker uses the completion-time and ID index
+to check for enough newer eligible runs. A binding reset can move a candidate into
+the protected set without changing its timestamp. The daemon compares its connection's
+SQLite change counter across the worker read. It defers the run if three consecutive
+reads overlap writes. A failed count stops deletion and preserves notifications for
+earlier commits. The first unfinished deletion page records `retention_delete_keep`
+in the same transaction. A non-null value distinguishes a partial deletion from
+intact history. Partial runs do not count toward the legacy floor. A later sweep
+can finish an interrupted deletion at the same or a lower floor. An increased
+floor requires enough newer intact runs. The age cutoff and reader checks still apply.
+
+The daemon commits at most four submission packets per transaction. It validates
+historical images and text artifacts in pages of 64 per ledger and submission,
+then prunes their bodies in pages of the same size. Current intake limits still
+apply to new captures. Fully pruned manifests can exceed those counts. If the
+manifest would exceed the snapshot byte limit, the ledger keeps the metadata and
+the snapshot keeps the complete counts and byte totals. After interruption the
+daemon reuses the stored summary and prunes any remaining bodies.
+Other ledgers, including attempts, events and delivery turns, drain in batches of at most
+512 rows per table. Retention validates each packet before cancelling its queued
+readers or releasing its snapshot claim. A malformed later page leaves that claim
+active and the snapshot available. A failed compaction prevents history deletion.
+Before deleting a page the daemon checks each submission for unreleased snapshot
+claims and queued, running, retrying or waiting attempts, even without a workload.
+Archiving cancels waiting session actions. An older terminal run may still have
+one recorded as waiting. Its action snapshot distinguishes it from a waiting
+repository reader, and the observer cannot resume it.
+The submission ID is the claim primary key, so a transaction can release at most
+four claims. A partial index locates live delivery turns.
+Compaction revisits receipts for previously pruned payloads after interruption.
+The next ledger read deletes discarded receipts and schedules any remaining pages.
+Deletion drains turns before removing their parent to bound cascading deletes.
+The daemon yields outside the transaction, then checks policy and eligibility before
+continuing. Compaction rebuilds totals from each packet's pruning summary on restart.
+Deletion starts at the oldest remaining submission and removes the run last. Releasing
+a reservation reclaims its staging row in the same transaction if no reference remains.
+
+Command cleanup streams directory entries, checks each key by
+index and yields after at most 64 entries. A failed directory read or temporary
+file removal logs the error code without the storage path. The next sweep
+retries the leftover entries. The retained image reference
+check and rename into trash stay together on the daemon so captures cannot race the move.
+
 `workflow_decision_recording_order` (schema 104) gives human input answers and direct run
 decisions a shared sequence within their recording transactions. Each sequence entry is
 removed with its source row. See

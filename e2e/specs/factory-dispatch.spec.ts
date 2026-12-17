@@ -1,6 +1,6 @@
 import { build } from "esbuild";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { Session, Task } from "../../src/shared/types.ts";
@@ -38,6 +38,13 @@ const test = base.extend<{ verifiedFixture: boolean }>({
     }
   },
 });
+
+async function captureActivity(page: Page, name: string) {
+  if (process.env.MC_E2E_EVIDENCE !== "1") return;
+  const dir = "e2e/.artifacts/factory-live-activity";
+  mkdirSync(dir, { recursive: true });
+  await page.locator(".console-detail").screenshot({ path: join(dir, `${name}.png`) });
+}
 
 async function openDocument(page: Page, repo: string) {
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
@@ -139,7 +146,22 @@ test.describe("offline verified release boundary", () => {
     expect(launch.cwd).not.toBe(daemon.repo);
     expect(launch.params).toMatchObject({ sessionId: session.agentSessionId, modelId: "custom:fixture", reasoningEffort: "high" });
     expect(session.runtime).toBe("sdk");
-    await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+    const sessionRow = page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title });
+    await sessionRow.click();
+    const partial = page.getByText("Droid is checking the workspace.", { exact: true });
+    await expect(partial).toBeVisible();
+    await expect(page.getByText("Droid checked the assigned workspace.", { exact: true })).toHaveCount(0);
+    const rail = page.getByRole("region", { name: "Conversation rail" });
+    await expect(rail.getByText("Invoked", { exact: true })).toBeVisible();
+    const reopened = await page.context().newPage();
+    try {
+      await reopened.goto(`${daemon.baseURL}/#/fleet`);
+      await reopened.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
+      await expect(reopened.getByText("Droid is checking the workspace.", { exact: true })).toBeVisible();
+      await expect(reopened.getByText("Droid is checking the workspace.", { exact: true })).toHaveCount(1);
+    } finally {
+      await reopened.close();
+    }
     await expect(page.locator(".console-detail .pane-dialog")).toHaveCount(0);
     await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
     const inbox = page.getByRole("dialog", { name: "Attention inbox" });
@@ -149,7 +171,19 @@ test.describe("offline verified release boundary", () => {
     await expect.poll(() => records(daemon.home).filter((entry) => entry.method === "answer").map((entry) => entry.result))
       .toEqual([{ selectedOption: "proceed_once" }]);
     await page.keyboard.press("Escape");
-    await expect(page.getByText("Droid checked the assigned workspace.", { exact: true })).toBeVisible();
+    await expect(rail.getByText("Output received", { exact: true })).toBeVisible();
+    await expect(page.getByText("Droid is checking the workspace. The command returned output.", { exact: true })).toBeVisible();
+    await expect(rail.getByText("Failed (exit code 7)", { exact: true })).toHaveCount(0);
+    await captureActivity(page, "01-live-output");
+    writeFileSync(join(daemon.home, "factory-release-result"), "");
+    const final = page.getByText("Droid checked the assigned workspace.", { exact: true });
+    await expect(final).toBeVisible();
+    await expect(final).toHaveCount(1);
+    await expect(partial).toHaveCount(0);
+    await expect(rail.getByText("Failed (exit code 7)", { exact: true })).toBeVisible();
+    await expect(page.locator(".transcript-log").getByText("Failed (exit code 7)", { exact: true })).toBeVisible();
+    await expect(page.getByText("fixture raw tool output")).toHaveCount(0);
+    await captureActivity(page, "02-confirmed-tool-failure");
 
     const interrupted = await post(daemon.baseURL, `/api/sessions/${session.id}/send`, { text: "request fixture approval before restart" });
     expect(interrupted.ok, await interrupted.text()).toBe(true);

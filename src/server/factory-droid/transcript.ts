@@ -2,23 +2,40 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type { TranscriptMessage } from "@shared/types.ts";
 import type { TranscriptSpec } from "../harness/types.ts";
 import { jsonlMessages } from "../transcript.ts";
+import { factoryProse, MAX_FACTORY_PROSE, MAX_FACTORY_TOOLS, type FactoryEvidence } from "./evidence.ts";
 
+const toolsSchema = z.array(z.object({
+  id: z.string().regex(/^[a-f0-9]{64}$/),
+  name: z.string().max(32),
+  activity: z.object({
+    state: z.enum(["result", "failed", "not_run", "unconfirmed"]),
+    exitCode: z.int().min(-2147483648).max(2147483647).optional(),
+  }),
+})).max(MAX_FACTORY_TOOLS);
 const recordSchema = z.object({
   id: z.string().min(1),
   role: z.enum(["user", "assistant"]),
   text: z.string(),
   ts: z.int().nonnegative(),
+  tools: toolsSchema.optional(),
 });
 
-export const factoryMessages = jsonlMessages({
-  parse(record) {
-    const result = recordSchema.safeParse(record);
-    return result.success ? { ...result.data, tools: [] } : null;
-  },
-  narration: () => null,
-});
+// Live evidence is not part of a byte-anchored history page. Only the owning
+// driver can publish it; readers reopening the SSE stream get the current whole turn.
+const liveTurns = new Map<string, () => TranscriptMessage | null>();
+export const factoryMessages = {
+  ...jsonlMessages({
+    parse(record) {
+      const result = recordSchema.safeParse(record);
+      return result.success ? { ...result.data, tools: result.data.tools ?? [] } : null;
+    },
+    narration: () => null,
+  }),
+  live: (path: string) => liveTurns.get(path)?.() ?? null,
+};
 
 export const factoryTranscript: TranscriptSpec = {
   metaSource: "transcript",
@@ -29,21 +46,13 @@ export const factoryTranscript: TranscriptSpec = {
   subagentLaunch: null,
 };
 
-interface TextBlock {
-  messageId: string;
-  blockIndex: number;
-  text: string;
-}
-
-// Bound pending text even if Droid streams a single block for the whole turn.
-const MAX_PENDING_CHARS = 256 * 1024;
-
-/** Append accepted input and assistant prose to the session's private display transcript. */
-export function openFactoryTranscript(home: string) {
+/** Append accepted input and settled evidence to the session's private display transcript. */
+export function openFactoryTranscript(home: string, key: string) {
   const path = join(home, "mission-transcript.jsonl");
   const flags = constants.O_CREAT | constants.O_RDWR | constants.O_APPEND |
     constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const fd = openSync(path, flags, 0o600);
+  let recentToolIds: string[];
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid?.() || (stat.mode & 0o077)) {
@@ -55,40 +64,40 @@ export function openFactoryTranscript(home: string) {
       readSync(fd, last, 0, 1, stat.size - 1);
       if (last[0] !== 10) writeFileSync(fd, "\n");
     }
+    recentToolIds = factoryMessages.initial(path).messages.flatMap((m) => m.tools.flatMap((tool) => tool.id ? [tool.id] : []));
   } catch (error) {
     closeSync(fd);
     throw error;
   }
 
-  let pending: TextBlock | undefined;
+  let pending: { id: string; evidence: FactoryEvidence } | undefined;
   let closed = false;
-  function append(role: "user" | "assistant", text: string) {
-    const record = { id: randomUUID(), role, text, ts: Date.now() };
+  function append(record: TranscriptMessage) {
     writeFileSync(fd, JSON.stringify(record) + "\n");
   }
   function finish() {
     if (!pending) return;
-    const { text } = pending;
-    pending = undefined;
-    append("assistant", text);
+    try {
+      const settled = pending.evidence.project(pending.id, true);
+      if (settled) append(settled);
+    } finally {
+      pending = undefined;
+      liveTurns.delete(path);
+    }
   }
 
   return {
     path,
-    user(text: string) {
-      if (closed) throw new Error("Factory transcript is closed.");
-      finish();
-      append("user", text);
-    },
-    assistant(delta: TextBlock) {
-      if (closed) throw new Error("Factory transcript is closed.");
-      if (!delta.text) return;
-      if (pending && (pending.messageId !== delta.messageId || pending.blockIndex !== delta.blockIndex)) {
-        finish();
-      }
-      if (pending) pending.text += delta.text;
-      else pending = { ...delta };
-      if (pending.text.length >= MAX_PENDING_CHARS) finish();
+    recentToolIds,
+    start(text: string, evidence: FactoryEvidence) {
+      if (closed || pending) throw new Error("Factory transcript cannot accept a new turn.");
+      const some = text.slice(0, MAX_FACTORY_PROSE);
+      const clipped = some.length < text.length;
+      const clean = factoryProse(some, key, clipped) + (clipped ? "\n[Factory input truncated]" : "");
+      append({ id: randomUUID(), role: "user", text: clean, ts: Date.now(), tools: [] });
+      const id = randomUUID();
+      pending = { id, evidence };
+      liveTurns.set(path, () => evidence.project(id));
     },
     finish,
     close() {

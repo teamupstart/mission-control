@@ -28,6 +28,16 @@ const object = z.object({}).loose();
 const BUILTIN_NAMES = new Set(["Execute", "Read", "LS", "Glob", "Grep", "Edit", "Create", "ApplyPatch", "WebSearch", "FetchUrl", "Task", "TaskOutput", "TodoWrite"]);
 const CREDENTIAL_LINE = /(?:\b(?:api[-_ ]?key|(?:access|refresh|auth)[-_ ]?token|password|secret|authorization)\s*["']?\s*[:=]|\bBearer\s|\b[a-z][\w+.-]{0,20}:\/\/[^\s/]+@)/i;
 
+// A quoted key ending in "token" (including a bare "token") followed by : or =.
+const TOKEN_FIELD = /["'][\w-]*token["']\s*[:=]/i;
+// Case-sensitive so prose like "basic usage" is untouched. The payload must look like base64
+// (digit, +, /, = or three capitals) so "Basic Authentication" is not a credential.
+const BASIC_CREDENTIAL = /\bBasic\s+(?=[A-Za-z0-9+/]*(?:[0-9+/=]|[A-Z][a-z]*[A-Z][a-z]*[A-Z]))[A-Za-z0-9+/]{8,}={0,2}(?![\w+/=])/;
+
+function holdsCredentialLine(line: string): boolean {
+  return CREDENTIAL_LINE.test(line) || TOKEN_FIELD.test(line) || BASIC_CREDENTIAL.test(line);
+}
+
 function visible(value: Record<string, unknown>): boolean {
   return !value.hidden && !value.private && !value.hiddenFromUserViews && !value.modelOnly &&
     (value.visibility === undefined || value.visibility === "both" || value.visibility === "user_only");
@@ -51,7 +61,7 @@ export function factoryProse(text: string, key: string, partial = false): string
   return clean.split("\n").map((line) => {
     // Also mask an echoed prefix if Droid disconnects or we hit the display limit mid-key.
     const possibleKey = key && (line.includes(key) || (key.length > 8 && line.includes(key.slice(0, 8))));
-    return possibleKey || holdsSecretShape(line) || CREDENTIAL_LINE.test(line) ? "[Factory output redacted]" : line;
+    return possibleKey || holdsSecretShape(line) || holdsCredentialLine(line) ? "[Factory output redacted]" : line;
   }).join("\n");
 }
 

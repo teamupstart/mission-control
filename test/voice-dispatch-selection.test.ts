@@ -36,6 +36,7 @@ test("requires a spoken effort level that will survive native launch resolution"
   assert.equal(spokenDispatchEffort("max", "at max effort", "codex", "gpt-6.2-sol", models), undefined);
   assert.equal(spokenDispatchEffort("extra high", "at extra high effort", "codex", "gpt-5.4", models), "xhigh");
   assert.equal(spokenDispatchEffort("high", "at extra high effort", "codex", "gpt-5.4", models), undefined);
+  assert.equal(spokenDispatchEffort("xhigh", "at extra high effort", "gemini", "gemini-4-neon", models), "xhigh");
   assert.equal(spokenDispatchEffort("xhigh", "at extra high effort", "gemini", "gemini-4-neon-high", models), "xhigh");
   assert.equal(spokenDispatchEffort("xhigh", "at extra high effort", "gemini", "gemini-3.1-pro-preview", models), undefined);
   assert.equal(spokenDispatchEffort("default", "use default effort", "codex", "gpt-5.4", models), "");

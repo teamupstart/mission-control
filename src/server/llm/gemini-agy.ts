@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { splitAgyModelId } from "@shared/model.ts";
 import type { LlmRunOptions } from "@shared/llm.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { locateExecutable } from "../executables/locator.ts";
@@ -470,14 +471,24 @@ export async function runAgyOneShot(
       let modelId = typeof asRecord(session.models)?.currentModelId === "string"
         ? asRecord(session.models)!.currentModelId as string
         : "";
+      const available = offeredModels(session);
+      const normalized = opts.model ? splitAgyModelId(opts.model) : null;
+      const requestedModel = normalized && available.has(normalized.baseId)
+        ? normalized.baseId
+        : opts.model && available.has(opts.model)
+          ? opts.model
+          : null;
       // A Gemini CLI model id (`gemini-2.5-flash`) is not one agy offers, and agy answers it with
       // `-32602 Unknown model ID`. Until the job catalog lists agy's own ids, a model agy does not
       // offer runs on the account's default instead of failing every job that names one.
-      if (opts.model && offeredModels(session).has(opts.model)) {
-        await step("session/set_model", { sessionId, modelId: opts.model }, "session/set_model");
-        modelId = opts.model;
+      if (requestedModel) {
+        await step("session/set_model", { sessionId, modelId: requestedModel }, "session/set_model");
+        modelId = requestedModel;
       }
-      const level = thoughtLevel(session, opts);
+      const level = thoughtLevel(
+        session,
+        opts.effort ? opts : normalized?.effort ? { ...opts, effort: normalized.effort } : opts,
+      );
       if (level) {
         await step("session/set_config_option", { sessionId, configId: "thought_level", value: level }, "session/set_config_option");
       }

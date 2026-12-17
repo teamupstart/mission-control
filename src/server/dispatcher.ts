@@ -50,6 +50,7 @@ import {
   capabilitiesFor,
   carriesMissionMcp,
   harnessUnavailableWhy,
+  normalizeHarnessModelSelection,
   skillCommand,
 } from "@shared/harness-capabilities.ts";
 import {
@@ -982,13 +983,15 @@ export class Dispatcher {
       // adjacent: a kind's effort is checked against the model THIS launch resolved, because
       // `levelsFor` narrows per model. Passing `task.model` here instead would ask the
       // question about a pin the task may not even carry.
-      const { model, tier } = resolveDispatchModelWithTier(
+      const resolvedModel = resolveDispatchModelWithTier(
         task.agent,
         task.model,
         options.defaultModel ?? null,
         task.kind,
       );
-      const effort = resolveDispatchEffort(task.agent, task.effort, task.kind, model);
+      const resolvedEffort = resolveDispatchEffort(task.agent, task.effort, task.kind, resolvedModel.model);
+      const { model, effort } = normalizeHarnessModelSelection(task.agent, resolvedModel.model, resolvedEffort);
+      const tier = resolvedModel.tier;
       // The advisor, rendered by the harness that declares it on BOTH arms below. Resolved
       // against the model THIS launch resolved, because Settings -> Harnesses chooses it per
       // model. Null renders nothing at all, so an Inherit launch is byte-identical to one

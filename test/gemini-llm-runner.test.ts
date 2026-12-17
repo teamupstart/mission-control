@@ -326,9 +326,14 @@ test("a caller's system prompt goes to agy's append slot, not into the prompt", 
 
 test("a model and effort agy offers are set; a Gemini CLI model id runs on agy's default", async () => {
   clearRecording();
-  await runner.run("pick", { model: "gemini-4-hydrogen-low", effort: "medium", timeoutMs: 30_000 });
-  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-hydrogen-low"]);
+  await runner.run("pick", { model: "gemini-4-hydrogen", effort: "medium", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-hydrogen"]);
   assert.deepEqual(acpRequests("session/set_config_option").map((p) => [p.configId, p.value]), [["thought_level", "medium"]]);
+
+  clearRecording();
+  await runner.run("pick", { model: "gemini-4-hydrogen-low", timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/set_model").map((p) => p.modelId), ["gemini-4-hydrogen"]);
+  assert.deepEqual(acpRequests("session/set_config_option").map((p) => [p.configId, p.value]), [["thought_level", "low"]]);
 
   clearRecording();
   const text = await runner.run("pick", { model: "gemini-2.5-flash", effort: "max", timeoutMs: 30_000 });

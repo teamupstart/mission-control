@@ -19,6 +19,7 @@ import { observedActivity } from "../src/web/lib/conversation-activity.ts";
 import {
   capabilitiesFor,
   harnessUnavailableWhy,
+  normalizeHarnessModelSelection,
   pickableAgentTypes,
   portableEffortLevels,
   resolveSessionRuntime,
@@ -158,7 +159,7 @@ test("the transcript reader pages forward and back across a line boundary, and r
 test("the passive read takes the model and non-overlapping context use from the newest model response", () => {
   const path = transcriptFile("passive", TRANSCRIPT.split("\n").slice(0, 4).join("\n") + "\n");
   const { meta, activity } = agyPassiveRead(path);
-  assert.equal(meta?.modelId, "gemini-4-neon-high");
+  assert.equal(meta?.modelId, "gemini-4-neon");
   // agy's input excludes cached reads, so the context in use is their sum.
   assert.equal(meta?.contextTokens, 2100 + 9000);
   assert.equal(meta?.contextWindow, 1_048_576);
@@ -186,27 +187,43 @@ test("detection recognises agy and treats its own subcommands as background", ()
   }
 });
 
-test("the model catalog reads `agy models`: tab-separated rows after its progress line", () => {
-  const stdout = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\nnot a row\n";
+test("the model catalog reads `agy models` and collapses effort-suffixed rows into base models", () => {
+  const stdout = [
+    "Fetching available models...",
+    "gemini-4-neon-high\tGemini 4 Neon (High)",
+    "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+    "gemini-4-neon-medium\tGemini 4 Neon (Medium)",
+    "gemini-4-neon-low\tGemini 4 Neon (Low)",
+    "gemini-pro-orchestrator-neon\tOrchestrator (Neon)",
+    "claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)",
+    "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)",
+    "not a row",
+    "",
+  ].join("\n");
   assert.deepEqual(parseAgyModels(stdout).map((c) => [c.id, c.label, c.contextWindow]), [
-    ["gemini-4-neon-high", "Gemini 4 Neon (High)", 1_048_576],
-    ["claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)", 1_000_000],
+    ["gemini-4-neon", "Gemini 4 Neon", 1_048_576],
+    ["gemini-pro-orchestrator-neon", "Orchestrator (Neon)", 1_048_576],
+    ["claude-sonnet-5-5", "Claude Sonnet 5.5", 1_000_000],
   ]);
   assert.equal(HARNESSES.gemini.models.shipped, AGY_SHIPPED_MODELS);
   assert.ok(AGY_SHIPPED_MODELS.every((model) => !model.id.startsWith("gemini-2")), "shipped ids are agy's, not Gemini CLI's");
+  assert.ok(
+    AGY_SHIPPED_MODELS.every((model) => !/-(?:low|medium|high|xhigh|max)$/i.test(model.id)),
+    "shipped agy ids do not embed effort suffixes",
+  );
 });
 
-test("discoverAgyModels: signed out -> unavailable, listed -> choices, missing or slow -> failure", async () => {
+test("discoverAgyModels: signed out -> unavailable, listed -> deduplicated choices, missing or slow -> failure", async () => {
   const ok = { stderr: "", outcomeUnknown: false, overflowed: false };
   const listed = await discoverAgyModels("agy", {
     resolve: async () => "/bin/agy",
     exec: async (_bin, args) => {
       assert.deepEqual(args, ["models"]);
-      return { ...ok, stdout: "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\n", code: 0 };
+      return { ...ok, stdout: "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)\n", code: 0 };
     },
   });
   assert.equal(listed.ok, true);
-  if (listed.ok) assert.deepEqual(listed.choices.map((c) => c.id), ["gemini-4-neon-high"]);
+  if (listed.ok) assert.deepEqual(listed.choices.map((c) => [c.id, c.label]), [["gemini-4-neon", "Gemini 4 Neon"]]);
 
   const signedOut = await discoverAgyModels("agy", {
     resolve: async () => "/bin/agy",
@@ -267,13 +284,39 @@ test("preview flag capability gate hides Gemini when off and retains saved value
   assert.deepEqual(portableEffortLevels(visibleAgentTypes(true)), ["low", "medium", "high"]);
 });
 
-test("agy offers xhigh on Neon and Hydrogen and only common levels without a model", () => {
+test("agy offers xhigh on Neon and Hydrogen, no effort on Orchestrator, and common levels elsewhere", () => {
   const effort = capabilitiesFor("gemini").effort!;
   assert.deepEqual(effort.launchArgs("high"), []);
-  for (const model of ["gemini-4-neon-low", "gemini-4-hydrogen-high"]) {
+  for (const model of ["gemini-4-neon", "gemini-4-neon-low", "gemini-4-hydrogen", "gemini-4-hydrogen-high"]) {
     assert.deepEqual(effort.levelsFor(model), ["low", "medium", "high", "xhigh"]);
   }
-  for (const model of [null, "gemini-4-carbon-medium", "claude-sonnet-5-5-low"]) {
+  for (const model of [null, "gemini-4-carbon", "gemini-4-carbon-medium", "claude-sonnet-5-5", "claude-sonnet-5-5-low"]) {
     assert.deepEqual(effort.levelsFor(model), ["low", "medium", "high"]);
   }
+  for (const model of ["gemini-pro-orchestrator", "gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon"]) {
+    assert.deepEqual(effort.levelsFor(model), []);
+  }
+});
+
+test("normalizeHarnessModelSelection splits legacy effort-suffixed Gemini ids without overriding explicit effort", () => {
+  assert.deepEqual(normalizeHarnessModelSelection("gemini", "gemini-4-neon-high", null), {
+    model: "gemini-4-neon",
+    effort: "high",
+  });
+  assert.deepEqual(normalizeHarnessModelSelection("gemini", "gemini-4-neon-high", "low"), {
+    model: "gemini-4-neon",
+    effort: "low",
+  });
+  assert.deepEqual(normalizeHarnessModelSelection("gemini", "gemini-4-carbon-xhigh", null), {
+    model: "gemini-4-carbon",
+    effort: null,
+  });
+  assert.deepEqual(normalizeHarnessModelSelection("gemini", "gemini-pro-orchestrator-neon", null), {
+    model: "gemini-pro-orchestrator-neon",
+    effort: null,
+  });
+  assert.deepEqual(normalizeHarnessModelSelection("claude", "claude-opus-5-5", "high"), {
+    model: "claude-opus-5-5",
+    effort: "high",
+  });
 });

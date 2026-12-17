@@ -126,7 +126,7 @@ test("a Gemini resident pins its MCP servers and launches on exactly that set, w
   await expect(profile).toContainText("Native backstop: unavailable on this harness");
   // An agy model from the shipped catalog. The profile is on call, so it carries no spend cap;
   // a capped Gemini resident is covered by the next test.
-  await profile.getByRole("combobox", { name: "Model", exact: true }).selectOption("gemini-4-carbon-medium");
+  await profile.getByRole("combobox", { name: "Model", exact: true }).selectOption("gemini-4-carbon");
   await capture(profile, "gemini-profile");
   await profile.getByRole("button", { name: "Save" }).click();
 
@@ -178,7 +178,7 @@ test("a looping Gemini resident keeps a spend cap on a priced agy model and laun
   await expect.poll(async () => {
     const created = await page.request.post(`${daemon.baseURL}/api/residents/profiles`, { data: { settings: {
       identity: { name: "Gemini Spender" }, instructions: { markdown: "Watch the fleet." },
-      execution: { agent: "gemini", model: "claude-sonnet-5-5-medium" }, loop: { enabled: true, spendCapUsd: null },
+      execution: { agent: "gemini", model: "claude-sonnet-5-5" }, loop: { enabled: true, spendCapUsd: null },
     } } });
     if (created.ok()) profile = await created.json() as ResidentProfile;
     return created.ok() ? "created" : await created.text();
@@ -197,7 +197,7 @@ test("a looping Gemini resident keeps a spend cap on a priced agy model and laun
   await expect(editor.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
 
   // Gemini 4 Neon has a published rate: the cap is kept and the profile saves with it.
-  await select.selectOption("gemini-4-neon-high");
+  await select.selectOption("gemini-4-neon");
   await expect(select.locator("option:checked")).not.toContainText("spend cap unavailable");
   await expect(cap).toHaveValue("20");
   await expect(cap).not.toHaveAttribute("aria-invalid", "true");
@@ -206,7 +206,7 @@ test("a looping Gemini resident keeps a spend cap on a priced agy model and laun
   await expect(editor).toContainText("Revision 2");
   const stored = ((await (await page.request.get(`${daemon.baseURL}/api/residents/profiles`)).json()) as ResidentProfile[])
     .find((p) => p.id === profileId)!;
-  expect(stored.settings.execution.model).toBe("gemini-4-neon-high");
+  expect(stored.settings.execution.model).toBe("gemini-4-neon");
   expect(stored.settings.loop.spendCapUsd).toBe(20);
 
   await editor.getByRole("button", { name: "Launch" }).click();

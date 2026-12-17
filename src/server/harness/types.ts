@@ -429,6 +429,8 @@ export interface TranscriptMessages {
   replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
   /** Complete turns from `pos` to the captured EOF (default: current EOF). Throws if unreadable. */
   appended(path: string, pos: number, through?: number): TranscriptStreamRead;
+  /** Current unsaved assistant snapshot, if supported. Keep its reference stable until it changes. */
+  live?(path: string): TranscriptMessage | null;
   /**
    * The current active narration, or null when there is none. Null is also the right
    * answer for a harness with no such notion. It is a

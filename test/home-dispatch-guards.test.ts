@@ -255,7 +255,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 628);
+  // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
+  assert.equal(others.length, 629);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -276,7 +277,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c4e09c3221f767e3122c1724c6a971ec46c162c9548e7f912c1a3afde03e5418");
+    "64525c18ee2d8ff9d07b1788685daf1939afbc8618778fcbcc3826b455fd9abd");
 });
 
 function sourceFiles(dir: string): string[] {

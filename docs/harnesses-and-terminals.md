@@ -153,6 +153,33 @@ is needed. Resume requires the same home, the original checkout and autonomy off
 Interrupt stops the active turn without closing the session. A lost connection
 ends the driver without reporting a completed turn.
 
+#### Live conversation and tool evidence
+
+After Droid acknowledges a prompt, the conversation can show partial assistant prose
+and observed tool activity while the turn is still running. Reopening the conversation
+reads the current snapshot, not a replay of the deltas. Droid's final assistant message
+replaces the corresponding streamed blocks. The daemon appends one display record for
+the assistant side of each turn, also retaining accepted partial evidence on interrupt,
+connection loss or orderly daemon shutdown. A hard daemon kill can lose the in-memory
+snapshot. Resume does not import native history or replace old text-only records.
+
+The driver matches notifications to the bound session and its one active send, then
+matches progress and results to a tool invocation in that turn. Current JSON-RPC tool
+notifications do not carry a turn ID. The driver ignores mismatched IDs when supplied
+and keeps a bounded set of recent tool IDs to reject replays. Approval remains in
+Attention; neither approval, output chunks nor turn completion proves a tool succeeded.
+The conversation and Activity rail show a confirmed tool result or failure only with
+matching native terminal evidence, including numeric Execute exit status when reported.
+An unresolved invocation stays **Result unconfirmed** when the turn ends.
+
+The display record omits tool arguments, raw output, private messages and model-only
+content. Assistant prose is capped and screened for recognizable credential material;
+live text holds the last unfinished word to avoid emitting a partial credential. This is
+a display safeguard, not credential isolation or protection from arbitrary sensitive prose.
+[Live-output coverage](https://github.com/teamupstart/mission-control/issues/2395) uses
+fake Droid over the documented JSON-RPC transport and the real browser stream. It does
+not verify a credentialed CLI or change the Dispatch release gate.
+
 The driver forwards blocking AskUser questions and supported tool approvals to
 the attention inbox. Only an operator can answer the current request. Execute,
 Create and Edit requests must describe every action in full and offer both

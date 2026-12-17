@@ -1,5 +1,5 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
-import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
@@ -62,6 +62,13 @@ export interface SettingsControl {
   backup: SettingsBackupCoverage;
   /** A preview flag the control is drawn under (a gated shortcut's row): off, search leaves it out. */
   featureFlag?: FeatureFlagId;
+  /**
+   * The control is declared (its setting, its searchable metadata, its backup coverage) before the
+   * page draws its row. Search leaves it out, flag or not: a hit that jumps to nothing is worse
+   * than none. The phase that draws the row deletes this field and its entry in
+   * `ANCHORS_NOT_DRAWN_YET` (`test/settings-search.test.ts`).
+   */
+  withheld?: true;
 }
 
 export const SETUP_TOURS_ANCHOR = "setup/tours";
@@ -977,6 +984,20 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("repo-index"),
   },
   {
+    id: "repository-clone-folder",
+    label: "Clone folder",
+    description: "Choose the folder repositories cloned from GitHub land in.",
+    category: "setup",
+    anchor: "setup/repositories-clone-folder",
+    keywords: ["clone", "folder", "github", "repository", "directory"],
+    kind: "jump",
+    featureFlag: REPOSITORY_CLONE_FLAG_ID,
+    // Phase 3 (the first-run card) draws this row in Setup > Repositories and removes this line.
+    withheld: true,
+    // A folder on this machine: a snapshot from another one must not point clones at it.
+    backup: backupNotApplicable("machine-local"),
+  },
+  {
     id: "repository-index-rescan",
     label: "Rescan repositories now",
     description: "Drop the repository discovery cache and walk the indexed directories now.",
@@ -1742,7 +1763,8 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
  */
 export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsControl[] {
   return ALL_SETTINGS_CONTROLS.filter((control) =>
-    settingsCategoryAvailable(control.category, flags)
+    !control.withheld
+    && settingsCategoryAvailable(control.category, flags)
     && (!control.featureFlag || resolveFeatureFlag(control.featureFlag, flags)));
 }
 

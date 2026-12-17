@@ -247,7 +247,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with `backlog-delete-close-source` off.
   // POST /api/whats-new/:id/ack refuses unknown cards; POST /api/whats-new/ack validates batch ids.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 619);
+  // The repository clone preview adds GET and PUT /api/repos/clone/config, POST /api/repos/clone/resolve,
+  // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
+  // with `repository-clone` off.
+  assert.equal(others.length, 625);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -263,7 +266,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "80c10a1e3a689f30ec34337ea42c404dee869b7b30db7a5756a4d8413022b9e7");
+    "339d3be693f26ab658ca1aac361f9a57eeef24c8e4d3e39dbfc6e78864b3767b");
 });
 
 function sourceFiles(dir: string): string[] {

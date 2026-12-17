@@ -602,6 +602,12 @@ export class WorkflowCommandArtifactService {
         "command_output_unavailable", row.unavailable_reason ?? "Retained Command output is unavailable", 409,
       );
     }
+    // CodeRabbit's stderr is the vendor's own prose, which nothing here can vouch for: operator-only for a
+    // session. Decided from the row alone, before the retained file is touched, so a missing, unreadable or
+    // replaced body can neither change the answer nor make the daemon open anything on a session's behalf.
+    if (audience === "session" && row.kind === "stderr" && this.isCodeRabbitStream(row)) {
+      throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
+    }
     const path = this.bodyPath(row.storage_key);
     let fd: number | null = null;
     try {
@@ -632,10 +638,6 @@ export class WorkflowCommandArtifactService {
           const checked = wholeBody();
           end = codeRabbitVerifiedFindingsEnd(checked);
           servedBody = checked;
-        }
-        // CodeRabbit's stderr is the vendor's own prose, which nothing here can vouch for: operator-only.
-        if (row.kind === "stderr" && this.isCodeRabbitStream(row)) {
-          throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
         }
         // A CodeRabbit stdout that passed the guard is still raw vendor output: unknown events, extra fields,
         // messages, banners. A session reads it through the approved-field projection, paged over the

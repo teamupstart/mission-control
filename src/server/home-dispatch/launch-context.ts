@@ -346,30 +346,23 @@ interface LaunchRecordIds {
 export function launchRecordIds(task: Task): LaunchRecordIds | null {
   const sessionIds: string[] = [];
   const noteKeys: string[] = [];
+  const agentSessionIds: string[] = [];
   const add = (list: string[], id: string | null | undefined) => {
     if (id && !list.includes(id)) list.push(id);
   };
-  const agentSessionIds: string[] = [];
-  const consider = (sessionId: string | null | undefined, agentSessionId?: string | null) => {
-    add(sessionIds, sessionId);
-    // A binding that names its agent conversation is keyed by it alone: the Mission session id
-    // may by now key a newer conversation's record.
-    if (agentSessionId) {
-      add(noteKeys, agentSessionId);
-      return;
-    }
-    add(noteKeys, sessionId ? lastAgentBinding(sessionId) : null);
-    add(noteKeys, sessionId);
-  };
-  consider(task.sessionId);
-  const current = taskWorkEpisodeForTask(task.id);
-  if (current) {
-    consider(current.sessionId, current.agentSessionId);
-    add(agentSessionIds, current.agentSessionId);
+  // The conversations the task itself recorded come first and alone: a Mission session id outlives
+  // a `/clear`, so its latest binding and its own id may key a newer conversation's records.
+  const bindings = [taskWorkEpisodeForTask(task.id), ...historicalTaskWorkEpisodeBindingsForTask(task.id)].filter((b) => b !== null);
+  add(sessionIds, task.sessionId);
+  for (const binding of bindings) {
+    add(sessionIds, binding.sessionId);
+    add(agentSessionIds, binding.agentSessionId);
+    add(noteKeys, binding.agentSessionId);
   }
-  for (const past of historicalTaskWorkEpisodeBindingsForTask(task.id)) {
-    consider(past.sessionId, past.agentSessionId);
-    add(agentSessionIds, past.agentSessionId);
+  // Only a task with no recorded conversation falls back to what its session pointer can tell.
+  if (agentSessionIds.length === 0 && task.sessionId) {
+    add(noteKeys, lastAgentBinding(task.sessionId));
+    add(noteKeys, task.sessionId);
   }
   const sessionId = sessionIds[0];
   return sessionId === undefined ? null : { sessionId, sessionIds, noteKeys, agentSessionIds };

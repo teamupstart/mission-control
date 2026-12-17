@@ -354,3 +354,15 @@ test("a verified credential naming a live worker session is refused, and one nam
   assert.equal(hand.status, 200, await hand.clone().text());
   assert.equal((await body(hand)).task.id, "cred-target-2");
 });
+
+test("a task that recorded its conversation reads that conversation's records, not the session's newer one", async () => {
+  addTask({ id: "cleared-1", title: "Cleared once", callSign: "Cleared", status: "done", kind: "ship", sessionId: "cleared-session" });
+  bindTaskWorkEpisode({ taskId: "cleared-1", episodeId: "ep-cl", sessionId: "cleared-session", agentSessionId: "conv-first", branch: null, prUrl: null, prHeadSha: null, mergedAt: null, boundAt: 1, updatedAt: 1 });
+  // After /clear the session's latest binding, and the records under it, are the newer conversation's.
+  recordAgentBinding("cleared-session", "conv-second", 2);
+  const snapshot = (noteKey: string, text: string) => insertStandingInstructions({ noteKey, text, mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }], createdAt: 1, repoTaskSkills: null });
+  snapshot("conv-second", "From the second conversation.");
+  snapshot("conv-first", "From the first conversation.");
+  const answer = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Cleared", cwd: operatorDir })).json());
+  assert.equal(answer.launch.sections.find((s) => s.id === "standing")!.text, "From the first conversation.");
+});

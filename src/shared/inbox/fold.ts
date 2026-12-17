@@ -16,7 +16,7 @@ import {
   type PipelineCommission,
   type PipelineCommissionAttention,
 } from "../pipeline.ts";
-import { activePaneDialog } from "../session.ts";
+import { activePaneDialog, isSettling } from "../session.ts";
 import type { AttentionDismissalKey } from "../protocol.ts";
 import { reportAuthorLabel, reportToRead, type ReportItem } from "../reports.ts";
 import type { VoiceReplyItem } from "../voice-replies.ts";
@@ -48,16 +48,6 @@ export function pipelineSessionDisplay(
       )
     : null;
   return attention ? { label: attention.title, tone: "attention" } : runtimeState;
-}
-
-/**
- * A session on its way out, whose questions can no longer be delivered.
- *
- * The same two states `stateDisplay` returns on ABOVE its `pendingReviews` check, named once
- * so the fold and the pulse cannot drift apart on what "settling" means.
- */
-function isSettling(session: Session): boolean {
-  return session.state === "exited" || session.state === "stopping";
 }
 
 /**
@@ -887,7 +877,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     (a, b) => b.forMs - a.forMs || (a.sessionId < b.sessionId ? -1 : 1),
   )) {
     const session = sessionById.get(stall.sessionId);
-    if (!session || isSettling(session) || session.state === "working") continue;
+    if (!session || isSettling(session) || session.state === "working" || session.state === "starting") continue;
     const item: AttentionItem = {
       kind: "session_stuck",
       id: stallDismissalKey(session.id, stall).itemId,

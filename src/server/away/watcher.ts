@@ -2,7 +2,7 @@ import { envVar } from "../config.ts";
 import { unref } from "../util/timers.ts";
 import { detectAlerts, stuckAlert } from "@shared/alerts.ts";
 import type { Alert, AlertScope } from "@shared/alerts.ts";
-import { detectStalls, NO_UNPUSHED } from "@shared/stall.ts";
+import { detectStalls, NO_UNPUSHED, stallStillAppliesToSession } from "@shared/stall.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { UnpushedObserver } from "./unpushed-observer.ts";
 import {
@@ -375,31 +375,14 @@ export function startAwayWatcher(
 
   /**
    * Immediately drop stalls that a live session event has already cleared, without waiting out the
-   * 5-second change debounce. This keeps `/api/away/stalls` and the Inbox counts stream in lockstep
-   * as soon as a session enters `working`, records fresh activity, or leaves.
+   * 5-second change debounce. Delegates to the shared `stallStillAppliesToSession` predicate so
+   * `/api/away/stalls` and the Inbox counts stream stay aligned with `detectStall`.
    */
   const pruneClearedStallsForSession = (session: Session): void => {
     if (stalls.length === 0) return;
-    const activity = session.lastActivity ?? session.firstSeen;
-    const remaining = stalls.filter((stall) => {
-      if (stall.sessionId !== session.id) return true;
-      if (session.state === "exited" || session.state === "stopping" || session.pause) return false;
-      if (stall.kind === "escalated") {
-        if (session.state === "working" || session.note?.disposition !== "escalated") return false;
-        if (session.lastActivity !== null && session.lastActivity > session.note.updatedAt) return false;
-        return true;
-      }
-      if (stall.kind === "silent-working") {
-        if (session.state !== "working" && session.state !== "starting") return false;
-        if (stall.since !== undefined && activity > stall.since) return false;
-        return true;
-      }
-      // Idle stalls (`unfinished-work`, `workflow-parked`) clear immediately when the session
-      // enters `working`/`starting` or records fresh activity past the stall episode's start.
-      if (session.state === "working" || session.state === "starting") return false;
-      if (stall.since !== undefined && activity > stall.since) return false;
-      return true;
-    });
+    const remaining = stalls.filter(
+      (stall) => stall.sessionId !== session.id || stallStillAppliesToSession(stall, session),
+    );
     if (remaining.length === stalls.length) return;
     stalls = remaining;
     announceStallsChanged();

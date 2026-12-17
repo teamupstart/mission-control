@@ -214,16 +214,21 @@ test("a new activity episode retires an idle stall even if the session returns t
   }
 });
 
-test("entering working immediately retires cached stalls of every kind before the next poll", () => {
-  const workingIdle = mkSession({ id: "s-idle", name: "s-idle", state: "working", lastActivity: 0 });
-  const workingParked = mkSession({ id: "s-parked", name: "s-parked", state: "working", lastActivity: 0 });
-  const workingSilent = mkSession({ id: "s-silent", name: "s-silent", state: "working", lastActivity: 0 });
-  const workingEsc = mkSession({ id: "s-escalated", name: "s-escalated", state: "working", lastActivity: 0 });
-  assert.deepEqual(currentStalls(ALL, [workingIdle, workingParked, workingSilent, workingEsc]), []);
+test("entering working or starting immediately retires cached stalls of every kind before the next poll", () => {
+  for (const state of ["working", "starting"] as const) {
+    const activeIdle = mkSession({ id: "s-idle", name: "s-idle", state, lastActivity: 0 });
+    const activeParked = mkSession({ id: "s-parked", name: "s-parked", state, lastActivity: 0 });
+    const activeSilent = mkSession({ id: "s-silent", name: "s-silent", state, lastActivity: 0 });
+    const activeEsc = mkSession({ id: "s-escalated", name: "s-escalated", state, lastActivity: 0 });
+    assert.deepEqual(currentStalls(ALL, [activeIdle, activeParked, activeSilent, activeEsc]), []);
+  }
 
-  // Returning to idle with fresh activity past an escalation's timestamp keeps it retired, and
-  // retiring the note disposition while idle clears it immediately too.
+  // An escalated stall stays valid while idle with `lastActivity: null` even if `firstSeen > since`,
+  // matching the watcher and `detectStall`, and retires immediately once activity advances or the
+  // note leaves `escalated`.
   const escalatedAt100 = { ...ESCALATED, since: 100 };
+  const idleNullActivity = mkSession({ id: "s-escalated", name: "s-escalated", state: "idle", firstSeen: 500, lastActivity: null });
+  assert.deepEqual(currentStalls([escalatedAt100], [idleNullActivity]), [escalatedAt100]);
   const idleAfterWork = mkSession({ id: "s-escalated", name: "s-escalated", state: "idle", lastActivity: 200 });
   assert.deepEqual(currentStalls([escalatedAt100], [idleAfterWork]), []);
   const idleNoteRetired = mkSession({

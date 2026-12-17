@@ -11,7 +11,6 @@ import { captureCard, postCachePlan, runningAgent, setupCards } from "../fixture
 import { say, voiceToken } from "../fixtures/voice.ts";
 import { serveStallPoll } from "../fixtures/stall-poll.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { INBOX_MESSAGES } from "../../src/shared/inbox.ts";
 import { openSpokenRepliesSection } from "../fixtures/voice-settings.ts";
 
 async function postReport(daemon: DaemonHandle, session: Session, title: string, file?: string): Promise<ReportItem> {
@@ -54,8 +53,8 @@ test("Steve's Open report and Mark read run from his Report's focus, Mark read s
   const steve = await runningAgent(page, daemon, "Steve");
   writeFileSync(join(steve.cwd!, "diagnosis.md"), "# Build failure diagnosed\nBuild the native addon before the tests.");
   const report = await postReport(daemon, steve, "Build failure diagnosed", "diagnosis.md");
-  await serveStallPoll(page, () => [{ sessionId: steve.id, kind: "silent-working", fingerprint: "silent-1", reason: "Working but silent for 12m", forMs: 720000,
-    facts: { kind: "silent-working", activity: "Running npm test", quietSince: 0 } }]);
+  await serveStallPoll(page, () => [{ sessionId: steve.id, kind: "escalated", fingerprint: "escalated-1", reason: "Escalated to you 6m ago, still unanswered", forMs: 360000,
+    facts: { kind: "escalated", text: "Approve the migration?" } }]);
   const dialog = page.getByRole("dialog", { name: "Attention inbox" });
   // The pane draws the selected row alone, so the report and the Stuck card take turns in it.
   const row = dialog.getByRole("region", { name: "Selected item" }).locator(".inbox-stuck");
@@ -95,13 +94,8 @@ test("Steve's Open report and Mark read run from his Report's focus, Mark read s
   expect((await storedReport(daemon, report.id)).readBy).toBe("mark-read");
   // The read report leaves, and the pane moves on to Steve's Stuck card.
   await expect(card).toHaveCount(0);
-  await expect(row.locator(".vh-foot")).toContainText("Steve, nudge");
-  await say(daemon, "Steve, nudge");
+  await expect(row.locator(".vh-foot q")).toHaveText(["Steve, …"]);
   await captureCard(dialog, "stuck-card-nudge");
-  await expect.poll(async () => {
-    const response = await page.request.get(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/transcript");
-    return (await response.json()).messages.some((m: { text: string; role: string }) => m.role === "user" && m.text.includes(INBOX_MESSAGES.nudge));
-  }).toBe(true);
   // Entering working immediately withdraws Steve's Stuck row from the Inbox; interrupting returns
   // him to idle so his Stuck row and open-card voice reply work again.
   expect((await page.request.post(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/send", {
@@ -109,7 +103,7 @@ test("Steve's Open report and Mark read run from his Report's focus, Mark read s
   })).ok()).toBe(true);
   await expect(row).toHaveCount(0, { timeout: 15_000 });
   expect((await page.request.post(daemon.baseURL + "/api/sessions/" + encodeURIComponent(steve.id) + "/interrupt", { data: {} })).ok()).toBe(true);
-  await expect(row.locator(".vh-foot q")).toHaveText(["Steve, nudge", "Steve, …"], { timeout: 15_000 });
+  await expect(row.locator(".vh-foot q")).toHaveText(["Steve, …"], { timeout: 15_000 });
   await captureCard(row, "stuck-voice-foot");
   await say(daemon, "reply, run the focused check");
   await expect.poll(async () => {

@@ -12,7 +12,7 @@
 
 import { isActiveTask } from "./task-status.ts";
 import type { Session } from "./types.ts";
-import { hasBlocker, isAwaiting, reportBucket } from "./session.ts";
+import { hasBlocker, isAwaiting, isSettling, reportBucket } from "./session.ts";
 import { heldBySnoozedPlan } from "./async-input.ts";
 import { workflowRunIsOpen, workflowRunParkedOnSession, workflowRunResumesItself } from "./workflow.ts";
 import type { WorkflowExternalSourceKind, WorkflowRunSummary } from "./workflow.ts";
@@ -398,7 +398,7 @@ export function detectStall(
   now: number,
   th: StallThresholds = DEFAULT_STALL_THRESHOLDS,
 ): Stall | null {
-  if (s.state === "exited" || s.state === "stopping") return null;
+  if (isSettling(s)) return null;
   // Paused on purpose: silence is the point, and a stalled-session alert would only report
   // the operator's own decision back to them.
   if (s.pause) return null;
@@ -406,12 +406,13 @@ export function detectStall(
 
   // 1. Foreman escalated a decision to you and it is still sitting there. The most
   //    certain of the three: something explicitly asked for a human and got no reply.
-  //    Once the session resumes working, or its activity moves past when Foreman wrote the
-  //    escalation, that escalation is no longer a live stall - so working withdraws it
-  //    immediately and going idle afterward never pops an old escalation back up.
+  //    Once the session resumes working (or starts a turn), or its activity moves past when
+  //    Foreman wrote the escalation, that escalation is no longer a live stall - so working
+  //    withdraws it immediately and going idle afterward never pops an old escalation back up.
   if (
     s.note?.disposition === "escalated" &&
     s.state !== "working" &&
+    s.state !== "starting" &&
     (s.lastActivity === null || s.lastActivity <= s.note.updatedAt)
   ) {
     const age = now - s.note.updatedAt;
@@ -492,6 +493,40 @@ export function detectStall(
   }
 
   return null;
+}
+
+/**
+ * Whether a previously-detected stall still applies to `session`'s live state.
+ *
+ * Shared by the daemon's live event pruning (`startAwayWatcher`) and the web client's
+ * cached-stall filter (`currentStalls`) so both enforce `detectStall`'s kind-by-kind rules
+ * without waiting out the 5-second watcher debounce or poll interval. Exhaustive over
+ * `StallKind`: adding a new stall rule requires naming its clearing condition here too.
+ */
+export function stallStillAppliesToSession(stall: Stall, session: Session): boolean {
+  if (isSettling(session) || session.pause) return false;
+  const activity = quietSince(session);
+  switch (stall.kind) {
+    case "escalated":
+      if (session.state === "working" || session.state === "starting") return false;
+      if (session.note) {
+        if (session.note.disposition !== "escalated") return false;
+        if (session.lastActivity !== null && session.lastActivity > session.note.updatedAt) return false;
+      }
+      if (stall.since !== undefined && session.lastActivity !== null && session.lastActivity > stall.since) {
+        return false;
+      }
+      return true;
+    case "silent-working":
+      if (session.state !== "working" && session.state !== "starting") return false;
+      if (stall.since !== undefined && activity > stall.since) return false;
+      return true;
+    case "unfinished-work":
+    case "workflow-parked":
+      if (session.state === "working" || session.state === "starting") return false;
+      if (stall.since !== undefined && activity > stall.since) return false;
+      return true;
+  }
 }
 
 /** Every currently-stuck session, at most one stall each. */

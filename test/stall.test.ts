@@ -5,6 +5,7 @@ import {
   detectStall,
   detectStalls,
   NO_UNPUSHED,
+  stallStillAppliesToSession,
   type StallThresholds,
   type UnpushedByRun,
 } from "../src/shared/stall.ts";
@@ -762,4 +763,42 @@ test("a session that moved and then stalled again is a new episode, with the sam
     one(mkSession({ state: "idle", note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), TH.escalationMs)!.fingerprint,
     one(mkSession({ state: "idle", note: mkNote({ brief: "Approve?", updatedAt: 0 }) }), 60 * MIN)!.fingerprint,
   );
+});
+
+test("stallStillAppliesToSession shares detectStall's clearing rules across every stall kind", () => {
+  const idleBase = mkSession({ state: "idle", firstSeen: 1000, lastActivity: null, note: mkNote({ updatedAt: 100 }) });
+  const escalated = one(idleBase, 100 + TH.escalationMs)!;
+  assert.equal(escalated.kind, "escalated");
+
+  // Escalations stay valid while idle with null lastActivity (even when firstSeen > note.updatedAt).
+  assert.equal(stallStillAppliesToSession(escalated, idleBase), true);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, lastActivity: 100 }), true);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, lastActivity: 101 }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, state: "working" }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, state: "starting" }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, note: mkNote({ disposition: "answered", updatedAt: 100 }) }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, state: "exited" }), false);
+  assert.equal(stallStillAppliesToSession(escalated, { ...idleBase, state: "stopping" }), false);
+  assert.equal(stallStillAppliesToSession(escalated, {
+    ...idleBase,
+    pause: { reason: "operator", phase: "frozen", since: 200, interrupted: null, stopped: true },
+  }), false);
+
+  // Silent-working applies only while working/starting with no newer activity.
+  const workingBase = mkSession({ state: "working", lastActivity: 100, firstSeen: 100 });
+  const silent = one(workingBase, 100 + TH.workingMs)!;
+  assert.equal(silent.kind, "silent-working");
+  assert.equal(stallStillAppliesToSession(silent, workingBase), true);
+  assert.equal(stallStillAppliesToSession(silent, { ...workingBase, state: "starting" }), true);
+  assert.equal(stallStillAppliesToSession(silent, { ...workingBase, state: "idle" }), false);
+  assert.equal(stallStillAppliesToSession(silent, { ...workingBase, lastActivity: 101 }), false);
+
+  // Idle stalls clear on working, starting, or activity past `since`.
+  const taskIdle = mkSession({ state: "idle", lastActivity: 100, firstSeen: 100, task: mkTask({ id: "t1" }) });
+  const unfinished = one(taskIdle, 100 + TH.unfinishedMs)!;
+  assert.equal(unfinished.kind, "unfinished-work");
+  assert.equal(stallStillAppliesToSession(unfinished, taskIdle), true);
+  assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, state: "working" }), false);
+  assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, state: "starting" }), false);
+  assert.equal(stallStillAppliesToSession(unfinished, { ...taskIdle, lastActivity: 101 }), false);
 });

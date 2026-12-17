@@ -755,10 +755,13 @@ for (const outcome of ["key-up at once", "key-up after a second", "still down", 
   });
 }
 
-// The same wait, in dedicated Push-to-talk, where a refusal keeps a message's words, near the end of the
-// withdrawal's retention window: the record would expire while the post waits. It stays until the post is
-// decided, so with no shell report the request still completes without keeping any words.
-test("a replaced hold whose withdrawal would expire while it waits for its key-up still keeps no unconfirmed words", async t => {
+// The same wait, in dedicated Push-to-talk, where a refusal keeps a message's words, with no shell report
+// while it waits, and either the withdrawal's retention window passing (the record would expire) or the
+// listener's hello lapsing. Either way nothing confirmed when the key came up, so the request completes
+// without keeping any words.
+for (const lapse of ["withdrawal window", "listener hello"] as const) test(lapse === "withdrawal window"
+  ? "a replaced hold whose withdrawal would expire while it waits for its key-up still keeps no unconfirmed words"
+  : "a replaced hold whose listener lapses while it waits for its key-up still keeps no unconfirmed words", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Math.floor(voiceHostTimeUs() / 1000) - 1000 });
   t.mock.method(console, "warn", () => {});
   let skewMs = 0;
@@ -792,12 +795,14 @@ test("a replaced hold whose withdrawal would expire while it waits for its key-u
       "x-voice-capture-start-host-us": String(start * 1000), "x-voice-capture-end-host-ms": String(endedAt) },
       body: JSON.stringify({ ...capture("Steve check the build and this tail", "expires-while-waiting"), capturedAt: start }) });
     await settle();
-    // The withdrawal's retention window passes while the post waits, and no shell report arrives.
-    skewMs += 2 * VOICE_MAX_HOLD_MS + 60_000;
+    // While the post waits, no shell report arrives, and the withdrawal's window passes or the
+    // listener's hello lapses.
+    skewMs += lapse === "withdrawal window" ? 2 * VOICE_MAX_HOLD_MS + 60_000 : VOICE_HELLO_LAPSE_MS + 1_000;
     t.mock.timers.tick(VOICE_SHELL_REPORT_LAPSE_MS);
     const response = await pending;
     assert.deepEqual(await response.json(), { accepted: false }, "the request completes");
     assert.equal(response.headers.get("x-voice-release-revision"), null);
+    if (lapse === "listener hello") assert.equal(voiceStateStore.state().mode, "unavailable", "the listener lapsed");
     assert.deepEqual((await readHeard()).filter(entry => entry.id === "expires-while-waiting"), [], "no unconfirmed words are kept");
     assert.ok(!queued("Steve").some(text => text.includes("check the build")), "nor delivered");
   } finally {

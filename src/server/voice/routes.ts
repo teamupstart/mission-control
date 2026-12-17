@@ -1188,7 +1188,10 @@ export function registerVoiceUtteranceRoutes(
           c.header(VOICE_RELEASE_TIME_HEADER, String(boundary.at));
           return c.json({ accepted: false });
         }
-        if (releaseUs === undefined && voiceStateStore.keyStateFor(submitted, end) !== "settled") {
+        // A post that waited needs its record to the end: one gone before confirmation (cleared while the
+        // daemon reset its voice state) says nothing about the key either, so it keeps no words.
+        const vanished = waiting && voiceStateStore.withdrawnHoldCause(submitted) === undefined;
+        if (releaseUs === undefined && (vanished || voiceStateStore.keyStateFor(submitted, end) !== "settled")) {
           // No report ever said when the key came up: say so, without the words, which could run past it.
           console.warn(`[voice] declined a push-to-talk utterance stage=key-up-unconfirmed local=false revision=${logToken(submitted)}`);
           if (!noticed.has(receivedUtterance.id) && !voiceStateStore.spokenBeforeListeningStopped(receivedUtterance.capturedAt)) {

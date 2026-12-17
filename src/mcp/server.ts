@@ -1120,13 +1120,13 @@ server.registerTool(
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
-  async ({ task }) => {
+  async ({ task }, extra) => {
     try {
       // `session` and `cwd` are how the daemon tells a worker from an operator's own session:
       // a hand-started session is not tracked by the registry, so the daemon is told, not asked.
       const query = new URLSearchParams({ task, cwd: process.cwd() });
       if (SESSION_ID) query.set("session", SESSION_ID);
-      const res = await http(`/dispatch/launch-context?${query.toString()}`, "GET");
+      const res = await http(`/dispatch/launch-context?${query.toString()}`, "GET", undefined, false, untilCancelledOr(extra.signal, 30_000));
       const text = await res.text();
       if (!res.ok) {
         const feature = /"feature":"headless-mode"/.test(text) ? " Headless mode is off: turn on the Headless mode preview in Mission Control." : "";

@@ -1095,6 +1095,8 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },
+  // The operator's read for `mctl describe` and `get_launch_context`: any task, named by call sign, title or id.
+  { method: "GET", path: "/dispatch/launch-context", owner: "P9" },
   // The same sections, for a worker named by its session id (what a headless dispatcher holds).
   { method: "GET", path: "/dispatch/workers/:workerSessionId/launch-context", owner: "P9" },
   { method: "POST", path: "/dispatch/tasks/:taskId/send", owner: "P9" },

@@ -18,7 +18,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
-const { closeDb, insertStandingInstructions } = await import("../src/server/db.ts");
+const { bindTaskWorkEpisode, closeDb, insertStandingInstructions, recordAgentBinding } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
@@ -204,21 +204,33 @@ test("mctl describe prints each section as the daemon stored it, and --json prin
 });
 
 test("mctl describe names this process for the daemon, joins a multi-word name, and lists an ambiguous one", async () => {
+  // Its own fixtures, so it runs alone as well as after the others.
+  addTask({ id: "own-words", title: "Polish the launch card", status: "done", kind: "ship", sessionId: "own-words-session" });
+  addTask({ id: "own-twin-1", title: "Own twin one", callSign: "OwnTwin", status: "done", kind: "ship", sessionId: "own-twin-1-s" });
+  addTask({ id: "own-twin-2", title: "Own twin two", callSign: "OwnTwin", status: "done", kind: "ship", sessionId: "own-twin-2-s" });
   assert.equal(launchContextPath("Vega", { env: { MISSION_SESSION_ID: " s-1 " }, cwd: "/x y" }), "/dispatch/launch-context?task=Vega&cwd=%2Fx+y&session=s-1");
-  const words = await run(["Rework", "billing", "2"]);
+  const words = await run(["Polish", "the", "launch", "card"]);
   assert.equal(words.code, 0, words.err);
-  assert.match(words.seen[0]!, /task=Rework\+billing\+2/);
+  assert.match(words.seen[0]!, /task=Polish\+the\+launch\+card/);
 
-  const twin = await run(["Twin"]);
+  const twin = await run(["OwnTwin"]);
   assert.equal(twin.code, 2);
-  assert.match(twin.err, /2 tasks are named Twin/);
-  assert.match(twin.err, /id dup-1/);
-  assert.match(twin.err, /id dup-2/);
+  assert.match(twin.err, /2 tasks are named OwnTwin/);
+  assert.match(twin.err, /id own-twin-1/);
+  assert.match(twin.err, /id own-twin-2/);
 
   const missing = await run(["zzz"]);
   assert.equal(missing.code, 1);
   assert.match(missing.err, /no task named zzz/);
   assert.equal((await run([])).code, 2);
+});
+
+test("a worker's own --json answer is the daemon body, and each section keeps its stored text", async () => {
+  addTask({ id: "own-json", title: "Own json", callSign: "OwnJson", status: "done", kind: "ship", sessionId: "own-json-s" });
+  insertStandingInstructions({ noteKey: "own-json-s", text: "Stored.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }], createdAt: 1, repoTaskSkills: null });
+  const json = await run(["OwnJson", "--json"]);
+  assert.equal(json.code, 0, json.err);
+  assert.equal((JSON.parse(json.out) as { launch: { sections: { text: string | null }[] } }).launch.sections[0]!.text, "Stored.");
 });
 
 test("mctl describe run inside a worker is refused by the daemon's worker rule", async () => {
@@ -228,4 +240,43 @@ test("mctl describe run inside a worker is refused by the daemon's worker rule",
   assert.equal(refused.code, 1);
   assert.match(refused.err, /not available inside a Mission Control worker/);
   assert.equal(refused.out, "");
+});
+
+// ---- where the launch record is kept ----
+
+test("an ended task whose snapshot is keyed by its agent session id still shows it", async () => {
+  addTask({ id: "agent-key", title: "Agent keyed", callSign: "Keyed", status: "done", kind: "ship", sessionId: "mission-id-1" });
+  recordAgentBinding("mission-id-1", "agent-uuid-1", 1);
+  insertStandingInstructions({ noteKey: "agent-uuid-1", text: "Kept under the agent id.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }], createdAt: 1, repoTaskSkills: null });
+  const answer = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Keyed", cwd: operatorDir })).json());
+  const standing = answer.launch.sections.find((s) => s.id === "standing")!;
+  assert.equal(standing.state, "sent");
+  assert.equal(standing.text, "Kept under the agent id.");
+});
+
+test("a launched task whose session pointer moved on is read through its work-episode binding, not reported as never launched", async () => {
+  addTask({ id: "moved-on", title: "Moved on", callSign: "Drifter", status: "done", kind: "ship", sessionId: null as never });
+  bindTaskWorkEpisode({
+    taskId: "moved-on", episodeId: "ep-1", sessionId: "moved-session", agentSessionId: "moved-agent", branch: null, prUrl: null,
+    prHeadSha: null, mergedAt: null, boundAt: 1, updatedAt: 1,
+  });
+  insertStandingInstructions({ noteKey: "moved-agent", text: "Still here.", mechanism: "claude-append-system-prompt", sources: [{ repoPath: "/r", matchedKey: null }], createdAt: 1, repoTaskSkills: null });
+  const res = await read({ task: "Drifter", cwd: operatorDir });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = HomeDispatchTaskLaunchContextSchema.parse(await res.json());
+  assert.equal(answer.launch.sessionId, "moved-session");
+  assert.equal(answer.launch.sections.find((s) => s.id === "standing")!.text, "Still here.");
+});
+
+test("an exited session that lingers in the registry is read from the stored records, not as live", async () => {
+  const worker = liveSession("w-exited");
+  addTask({ id: "exited-1", title: "Exited one", callSign: "Ghost", status: "done", kind: "ship", sessionId: worker });
+  discovered.pop();
+  registry.applyDiscovery(discovered);
+  const state = registry.getSession(worker)?.state;
+  // Whether the registry still holds it or has dropped it, the answer is the stored-record path.
+  assert.ok(state === undefined || state === "exited", `state ${state}`);
+  const answer = HomeDispatchTaskLaunchContextSchema.parse(await (await read({ task: "Ghost", cwd: operatorDir })).json());
+  assert.equal(answer.liveSession, false);
+  assert.match(answer.notice ?? "", /not live/);
 });

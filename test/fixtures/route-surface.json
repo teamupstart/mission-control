@@ -217,6 +217,7 @@
   "GET /dispatch/catalog/:name": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/config": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/inbox": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "GET /dispatch/launch-context": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/open-acks/:nonce": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/open-targets": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/readiness": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",

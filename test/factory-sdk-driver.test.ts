@@ -106,12 +106,27 @@ test("binds the selected model and verifies the saved model and effort before re
   assert.equal(first.bound.modelId, selection.model);
   const resume = first.bound.agentSessionId;
   await first.handle.stop();
-  await assert.rejects(launch({ ...selection, resume, effort: "low" }), { code: "startup" });
-  await assert.rejects(launch({ model: "other", prompt: "never" }), { code: "startup" });
+  await assert.rejects(launch({ ...selection, resume, effort: "low" }), /did not confirm the requested Factory model settings/);
+  await assert.rejects(launch({ model: "other", prompt: "never" }), /selected Factory model is unavailable/);
   const restored = await launch({ ...selection, resume });
   assert.equal(restored.bound.modelId, selection.model);
   await restored.handle.stop();
   assert.equal((await calls()).some((call) => call.method === "droid.add_user_message"), false);
+});
+
+test("failed startup-home removal has a safe diagnostic and does not mask startup refusal", async (t) => {
+  if (process.getuid?.() === 0) return t.skip("root bypasses directory mode");
+  const { config, launch, owned } = await fixture(t, "cleanup-denied");
+  const warning = t.mock.method(console, "warn", () => {});
+  try {
+    await assert.rejects(launch(), { code: "startup" });
+    assert.equal(owned.size, 0);
+    const diagnostics = warning.mock.calls.map((call) => String(call.arguments[0])).join("\n");
+    assert.match(diagnostics, /could not remove failed startup home.*factory-droid-/i);
+    assert.doesNotMatch(diagnostics, /synthetic-droid-test/);
+  } finally {
+    await chmod(config.stateDir, 0o700);
+  }
 });
 
 test("completion cannot release the turn before the interrupt acknowledgement", async (t) => {

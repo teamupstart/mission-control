@@ -1014,7 +1014,7 @@ async function runBacklogAutopilot(client: ForemanClient, cfg: ForemanConfig): P
   recentlyActed.set(action.task.id, now);
   const r = await client.dispatchTask(
     action.task.id,
-    cfg.backlogDefaultModel[action.task.agent],
+    cfg.backlogDefaultModel[action.task.agent] ?? null,
   );
   if (!r.ok) {
     if (taskRefused(r.status)) recentlyActed.delete(action.task.id);

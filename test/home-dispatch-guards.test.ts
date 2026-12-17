@@ -270,10 +270,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
+  // Factory registration adds its default fields to GET /api/harnesses/config and the explicit
+  // null advisor to GET /api/harnesses/advisor.
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a7e9ddf7348ec77941978d9e28bf68ff51c514558884be916655a9dd386e4acd");
+    "663402dfe1ffb6c4d7df6a36de74ebe2a293d41ccfc4ba37aacdeff8384f0839");
 });
 
 function sourceFiles(dir: string): string[] {

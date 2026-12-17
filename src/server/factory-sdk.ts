@@ -6,6 +6,7 @@ import { withAgentTraceContext } from "./agent-trace-context.ts";
 import { withWorkUnit } from "./agent-work-unit.ts";
 import { FactoryDiagnostic, factoryResponseDiagnostic, factoryTurnFailure } from "./factory-droid/diagnostics.ts";
 import type { FactoryInbox } from "./factory-droid/inbox.ts";
+import { compactionStallMs, type CompactionResult } from "./harness/compaction.ts";
 import type { SdkLaunchOptions } from "./harness/types.ts";
 import { processLifetime } from "./platform/process-lifetime.ts";
 import { spawnSdkChild } from "./sdk/spawn-child.ts";
@@ -20,7 +21,7 @@ interface FactoryConnectionOptions extends Pick<SdkLaunchOptions, "childOwner" |
   signal?: AbortSignal;
 }
 
-type Request = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+type Request = (method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<unknown>;
 
 interface FactorySessionOptions extends FactoryConnectionOptions {
   /** Private home and transcript belong to this exact native session. */
@@ -42,7 +43,18 @@ export interface FactorySession {
   id: string;
   cwd: string;
   sendText(text: string, options?: FactoryTextTurnOptions): Promise<FactoryTurnOutcome>;
+  /** Compact the idle conversation in place, proving the native ID and measured context. */
+  compact(customInstructions?: string): Promise<FactoryCompaction>;
 }
+
+/** Measured by `droid.get_context_stats` before and after `droid.compact_session`, never inferred. */
+export interface FactoryCompaction extends CompactionResult {
+  contextWindow: number;
+  before: number;
+  removedCount: number;
+}
+
+export class FactoryCompactionError extends Error {}
 
 interface FactoryTextTurnOptions {
   inbox?: FactoryInbox;
@@ -132,6 +144,13 @@ const textDeltaSchema = z.object({
   textDelta: z.string(),
 });
 const turnAcknowledgmentSchema = z.object({});
+const compactionSchema = z.object({ newSessionId: z.string().min(1), removedCount: z.int().nonnegative() });
+const contextStatsSchema = z.object({
+  used: z.int().nonnegative(),
+  remaining: z.int().nonnegative(),
+  limit: z.int().positive(),
+  accuracy: z.string().optional(),
+});
 
 export class FactorySelectionError extends Error {}
 
@@ -250,11 +269,11 @@ async function withFactoryTransport<T>(
     if (Buffer.byteLength(buffer) > MAX_FRAME_BYTES) fail(new FactoryDiagnostic("frame-limit"));
   });
 
-  const request: Request = async (method, params = {}) => {
+  const request: Request = async (method, params = {}, timeoutMs = REQUEST_TIMEOUT_MS) => {
     if (lifetime.signal.reason instanceof FactoryDiagnostic) throw lifetime.signal.reason;
     if (lifetime.signal.aborted || pending) throw new Error(failure);
     const id = randomUUID();
-    const timer = setTimeout(fail, REQUEST_TIMEOUT_MS);
+    const timer = setTimeout(fail, timeoutMs);
     try {
       return await new Promise<unknown>((resolve, reject) => {
         pending = { id, resolve, reject };
@@ -377,9 +396,11 @@ export async function withFactorySession<T>(
         if (modelId === undefined) validateFactoryModel(models, reported.data.modelId, reasoningEffort);
       }
       if (transport.signal.aborted) throw new Error(failure);
+      const gate = { busy: false };
       return await operation({
         id, cwd, modelId: boundModelId, pid: transport.pid, signal: transport.signal,
-        sendText: factoryTextSender(transport, id, interactive),
+        sendText: factoryTextSender(transport, id, interactive, gate),
+        compact: (instructions) => compactSession(transport, id, gate, instructions),
         async interrupt() {
           const ack = await request("droid.interrupt_session");
           if (!turnAcknowledgmentSchema.safeParse(ack).success) {
@@ -399,15 +420,61 @@ export async function withFactorySession<T>(
   });
 }
 
-function factoryTextSender(transport: FactoryTransport, sessionId: string, interactive: boolean): FactorySession["sendText"] {
-  let busy = false;
+async function contextStats(request: Request) {
+  const stats = contextStatsSchema.parse(await request("droid.get_context_stats"));
+  // An estimate is not a measurement, and a window the native counts cannot fit in is not a window.
+  if (stats.accuracy !== "exact" || stats.used > stats.limit) throw new Error("Factory context stats are not an exact measurement.");
+  return stats;
+}
+
+/**
+ * One in-place native compaction. Success needs the same native ID back and an exact,
+ * strictly lower measured context. Any timeout or lost connection closes the transport,
+ * so no receipt can follow an outcome that was not confirmed.
+ */
+async function compactSession(
+  transport: FactoryTransport,
+  sessionId: string,
+  gate: { busy: boolean },
+  customInstructions: string | undefined,
+): Promise<FactoryCompaction> {
+  if (gate.busy) throw new FactoryCompactionError("A Factory turn or compaction is already running.");
+  if (transport.signal.aborted) throw new FactoryCompactionError("Factory Droid is closed.");
+  gate.busy = true;
+  try {
+    const before = await contextStats(transport.request);
+    const reply = compactionSchema.parse(await transport.request(
+      "droid.compact_session", customInstructions ? { customInstructions } : {}, compactionStallMs(),
+    ));
+    if (reply.newSessionId !== sessionId) {
+      // The child may now be bound to another conversation. Nothing may write through it.
+      transport.invalidate();
+      throw new FactoryCompactionError("Factory compaction changed the native session ID.");
+    }
+    const after = await contextStats(transport.request);
+    if (after.limit !== before.limit || after.used >= before.used) {
+      throw new FactoryCompactionError("Factory compaction did not lower the measured context.");
+    }
+    return { before: before.used, contextTokens: after.used, contextWindow: after.limit, removedCount: reply.removedCount };
+  } catch (error) {
+    if (error instanceof FactoryCompactionError) throw error;
+    transport.invalidate();
+    throw new FactoryCompactionError("Factory compaction was not confirmed.");
+  } finally {
+    gate.busy = false;
+  }
+}
+
+function factoryTextSender(
+  transport: FactoryTransport, sessionId: string, interactive: boolean, gate: { busy: boolean },
+): FactorySession["sendText"] {
   return async (text, options = {}) => {
-    if (busy) throw new Error("A Factory turn is already running.");
+    if (gate.busy) throw new Error("A Factory turn is already running.");
     if (transport.signal.aborted || options.signal?.aborted) throw new Error("The Factory turn cannot start.");
 
     if (Boolean(options.inbox) !== interactive) throw new Error("Factory turn has no matching permission policy.");
     const { inbox } = options;
-    busy = true;
+    gate.busy = true;
     const turnId = randomUUID();
     let resolveOutcome!: (result: FactoryTurnOutcome) => void;
     let rejectOutcome!: (error: Error) => void;
@@ -483,7 +550,7 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
       unsubscribe();
       transport.signal.removeEventListener("abort", abort);
       options.signal?.removeEventListener("abort", transport.invalidate);
-      busy = false;
+      gate.busy = false;
     }
   };
 }

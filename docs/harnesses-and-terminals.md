@@ -143,6 +143,17 @@ before acquiring a worktree. The driver checks again at startup and confirms any
 pinned model and effort with Droid before sending turn one. An interrupted session
 resumes the native conversation without sending a recovery prompt.
 
+The driver can compact an idle owned session in place with native `droid.compact_session`
+on the same transport, so no second writer exists. It reads `droid.get_context_stats`
+before and after and reports success only when both are exact, the window is unchanged and
+used context fell. It never infers context from `removedCount`. A changed native ID, an
+estimated or malformed reply, a timeout, or a disconnect closes the session, gives no
+receipt, and leaves the native ID resumable. A running turn, a pending approval or
+question, or another compaction refuses it before anything is sent. The Mission display
+transcript is not rewritten. Only the supervisor's existing compaction hook reaches this;
+resident loops stay refused at launch and no UI control is offered. Verified offline
+against a fake Droid only, not a real authenticated Droid (#2393).
+
 Each native conversation keeps its private home and display transcript under
 `factory-droid-<native UUID>` in the daemon state directory. Fresh startup failure
 removes the just-created home after the child drains. A failed resume leaves the

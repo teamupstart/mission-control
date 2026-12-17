@@ -64,6 +64,7 @@ import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
+import { DEFAULT_INBOX_WRITTEN_DETAIL, INBOX_WRITTEN_DETAILS, type InboxWrittenDetail } from "./inbox/written-detail.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
@@ -1340,10 +1341,17 @@ export const ReportGuidanceUpdateSchema = z.object({
     .transform((text) => (text ? text : null)),
 }).strict();
 
+export const InboxWrittenDetailSchema = z.enum(INBOX_WRITTEN_DETAILS);
+
 /**
- * What the guidance routes answer: the saved text, the text in force, the default and the limit.
- * Every field is required, and the dashboard parses an answer against this rather than filling
- * a missing field in, so a malformed answer reads as a failure and never as an empty editor.
+ * What the dashboard guidance routes (`GET`/`PUT /api/reports/guidance`) answer: the saved text,
+ * the text in force, the default, the limit, and (when `focused-inbox` is on) the separate Report
+ * writing style and active `writtenDetail`. Every base field (`guidance`, `effective`,
+ * `defaultGuidance`, `limit`) is required, and the dashboard parses an answer against this rather
+ * than filling a missing base field in, so a malformed answer reads as a failure and never as an
+ * empty editor; the two Focused Inbox fields (`style`, `writtenDetail`) are optional and omitted
+ * while `focused-inbox` is off. (`GET /mcp/reports/guidance` uses a smaller payload of
+ * `{ guidance, style? }`.)
  */
 export const ReportGuidanceViewSchema = z.object({
   /** The operator's own text, or null while the default is in force. */
@@ -1352,6 +1360,10 @@ export const ReportGuidanceViewSchema = z.object({
   effective: z.string(),
   defaultGuidance: z.string(),
   limit: z.number().int().positive(),
+  /** Effective Report writing style appended while `focused-inbox` is on; omitted when off. */
+  style: z.string().optional(),
+  /** Active `inbox.writtenDetail` preference backing `style`; omitted when `focused-inbox` is off. */
+  writtenDetail: InboxWrittenDetailSchema.optional(),
 });
 export type ReportGuidanceView = z.infer<typeof ReportGuidanceViewSchema>;
 
@@ -4895,6 +4907,7 @@ export const UI_CONFIG_DEFAULTS = {
    */
   inbox: {
     categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+    writtenDetail: DEFAULT_INBOX_WRITTEN_DETAIL as InboxWrittenDetail,
   },
   /**
    * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
@@ -5139,6 +5152,9 @@ export const UiConfigSchema = z.object({
           z.ZodDefault<z.ZodBoolean>
         >)
         .prefault({}),
+      writtenDetail: InboxWrittenDetailSchema
+        .default(UI_CONFIG_DEFAULTS.inbox.writtenDetail)
+        .catch(UI_CONFIG_DEFAULTS.inbox.writtenDetail),
     })
     .prefault({}),
   /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
@@ -5398,6 +5414,27 @@ export const UiConfigPatchSchema = z.preprocess(
     voice: VoiceUiConfigPatchSchema.optional(),
     // Strict for the same reason: an unknown size or side is a 400, never a stored default.
     copilot: CopilotConsoleConfigPatchSchema.optional(),
+    // Partial inbox update: preserves untouched sibling categories and `writtenDetail`, while
+    // rejecting unknown `writtenDetail` values instead of silently defaulting them.
+    inbox: z
+      .object({
+        categories: z
+          .object(
+            Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, z.boolean().optional()])) as Record<
+              InboxCategory,
+              z.ZodOptional<z.ZodBoolean>
+            >,
+          )
+          .strict()
+          .optional(),
+        writtenDetail: InboxWrittenDetailSchema.optional(),
+      })
+      .strict()
+      .refine(
+        (o) => (o.categories !== undefined && Object.keys(o.categories).length > 0) || o.writtenDetail !== undefined,
+        { message: "empty inbox config update" },
+      )
+      .optional(),
   }).refine(
     (o) => Object.keys(o).length > 0,
     { message: "empty config update" },

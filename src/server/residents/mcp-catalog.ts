@@ -655,7 +655,10 @@ export function parseGeminiServer(name: string, entry: unknown): GlobalMcpDefini
   };
 }
 
-/** agy's own servers. A missing file means none; the file may hold comments. Read, never written. */
+/**
+ * agy's own servers. A missing, empty (0-byte), whitespace-only, or comments-only file means
+ * none. Read, never written.
+ */
 export function readGeminiGlobalMcp(path = agyMcpConfigPath(), now = Date.now()): GlobalMcpRead {
   let text: string;
   try {
@@ -664,8 +667,9 @@ export function readGeminiGlobalMcp(path = agyMcpConfigPath(), now = Date.now())
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { agent: "gemini", servers: [], problem: null, readAt: now };
     return { agent: "gemini", servers: [], problem: `could not read ${path}`, readAt: now };
   }
+  const content = text.replace(/^\uFEFF/, "");
   const errors: ParseError[] = [];
-  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
+  const parsed: unknown = parseJsonc(content, errors, { allowTrailingComma: true, allowEmptyContent: true });
   if (errors.length > 0) return { agent: "gemini", servers: [], problem: `${path} is not valid JSON`, readAt: now };
   const table = PLAIN(parsed) ? parsed.mcpServers : undefined;
   if (table === undefined) return { agent: "gemini", servers: [], problem: null, readAt: now };

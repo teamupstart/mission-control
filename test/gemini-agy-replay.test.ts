@@ -300,7 +300,8 @@ test("the launch handshakes and opens the session exactly as the probe did", asy
   await until(() => kinds(events, "bound").length === 1, "bound");
   const bound = kinds(events, "bound")[0] as Extract<SdkEvent, { kind: "bound" }>;
   assert.equal(bound.agentSessionId, SESSION);
-  assert.equal(bound.modelId, "gemini-4-neon-high");
+  assert.equal(bound.modelId, "gemini-4-neon");
+  assert.equal(bound.effort, "high");
   assert.deepEqual(replay.mismatches, []);
   await handle.stop();
 });
@@ -330,7 +331,7 @@ test("the recorded streamed turn reaches the ledger under agy's step id, its cou
   assert.equal(done.usage?.cacheRead, usage.cachedReadTokens);
   assert.equal(done.usage?.output, usage.outputTokens);
   assert.equal(done.usage!.input + done.usage!.cacheRead + done.usage!.cacheWrite + done.usage!.output, usage.totalTokens);
-  assert.equal(done.usage?.models?.[0]?.modelId, "gemini-4-neon-high");
+  assert.equal(done.usage?.models?.[0]?.modelId, "gemini-4-neon");
   assert.deepEqual(replay.mismatches, []);
   await handle.stop();
 });

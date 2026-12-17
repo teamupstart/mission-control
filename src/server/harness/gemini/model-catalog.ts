@@ -5,7 +5,7 @@ import {
   type HarnessModelCatalogChoice,
   type HarnessModelCatalogProblem,
 } from "@shared/protocol.ts";
-import { AGY_MODEL_CATALOG } from "@shared/model.ts";
+import { AGY_MODEL_CATALOG, splitAgyModelId, stripAgyEffortLabel } from "@shared/model.ts";
 import type { ModelCatalogDiscoveryResult } from "../types.ts";
 import { agentSubprocessEnv, cleanupAgentSubprocessEnv } from "../../agent-subprocess-env.ts";
 import { resolveBinPath, run, type RunResult } from "../../util/exec.ts";
@@ -13,11 +13,12 @@ import { agyContextWindowSize } from "./meta.ts";
 
 // The Gemini harness's model catalog, read from the Antigravity CLI (`agy models`).
 //
-// Session model ids must be agy's own: `session/set_model` takes the ids `agy models` prints and
-// `session/new` lists in `models.availableModels`, which are the same 20 effort-suffixed ids
-// (`gemini-4-neon-high`, `claude-sonnet-5-5-low`) on 1.5.28 (spike answer 7). `agy models` asks
-// agy's backend for the account's list, so it fails when agy is signed out; it sends no prompt
-// and spends no tokens. Its stdout is a "Fetching available models..." line, then one
+// `agy models` prints effort-suffixed variants (`gemini-4-neon-high\tGemini 4 Neon (High)`),
+// while ACP selects the base model id (`gemini-4-neon`) and `thought_level` independently. We
+// collapse effort-suffixed rows into their base model id and label in first-seen order so Gemini
+// pickers match Claude and Codex (one model choice plus a separate Effort picker). `agy models`
+// asks agy's backend for the account's list, so it fails when agy is signed out; it sends no
+// prompt and spends no tokens. Its stdout is a "Fetching available models..." line, then one
 // `<id>\t<name>` row per model.
 
 export const AGY_MODEL_CATALOG_BOUNDS = {
@@ -62,17 +63,22 @@ function agyChoice(id: string, label: string): HarnessModelCatalogChoice {
   };
 }
 
-/** The `<id>\t<name>` rows `agy models` printed, skipping its progress line and anything malformed. */
+/**
+ * The `<id>\t<name>` rows `agy models` printed, collapsed to deduplicated base model ids without
+ * effort suffixes, skipping its progress line and anything malformed.
+ */
 export function parseAgyModels(stdout: string): HarnessModelCatalogChoice[] {
   const seen = new Set<string>();
   const choices: HarnessModelCatalogChoice[] = [];
   for (const line of stdout.split("\n")) {
     const [rawId, rawName] = line.split("\t");
-    const id = rawId?.trim() ?? "";
-    if (!id || rawName === undefined || seen.has(id) || !ModelIdSchema.safeParse(id).success) continue;
-    const label = rawName.trim().slice(0, HARNESS_MODEL_CATALOG_LIMITS.labelChars) || id;
-    seen.add(id);
-    choices.push(agyChoice(id, label));
+    const parsedId = rawId?.trim() ?? "";
+    if (!parsedId || rawName === undefined || !ModelIdSchema.safeParse(parsedId).success) continue;
+    const { baseId, effort } = splitAgyModelId(parsedId);
+    if (!baseId || seen.has(baseId) || !ModelIdSchema.safeParse(baseId).success) continue;
+    const label = stripAgyEffortLabel(rawName, effort).slice(0, HARNESS_MODEL_CATALOG_LIMITS.labelChars) || baseId;
+    seen.add(baseId);
+    choices.push(agyChoice(baseId, label));
   }
   return choices;
 }

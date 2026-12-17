@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 import { getRequestListener } from "@hono/node-server";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { VERIFY_FAILURE_CAP } from "../src/server/foreman/queue-machine.ts";
+import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
+import { INTENT_MAX } from "../src/shared/protocol.ts";
 import { isWrapupPayload } from "../src/shared/queue.ts";
 import type { Session, SessionDiff, SessionQueue } from "../src/shared/types.ts";
 import type { WorkflowStagedEvidenceList } from "../src/shared/workflow.ts";
@@ -3424,6 +3426,21 @@ test("a draft that fails still sends the filing with the current intent, for whi
   assert.match(out, /could not draft a replacement intent .*; with no new wording to offer, the daemon files no card/);
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
 });
+
+for (const budgetSpent of [false, true]) {
+  test(`a goal that carries the handoff hold, over-long, with a failed draft files no mismatch card (${budgetSpent ? "budget_spent" : "stale"})`, async () => {
+    // The hold sits past the first INTENT_MAX characters, where the worker's cut for a failed draft would lose it.
+    const objective = `${SHIP_GOAL}\n${"x".repeat(INTENT_MAX)}\n${GOAL_OPERATOR_HANDOFF_ONLY}`;
+    const { stub, out, calls } = await runIntentStalePass({
+      preview: true, mismatch: "none", draftFails: true, filingUnchanged: true,
+      ...(budgetSpent ? { plainHold: true, budgetSpent: true } : {}),
+      goal: { objective, prompt: objective, focus: SHIP_GOAL },
+    });
+    assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 0, `no filing, so no truncated fallback\n${out}`);
+    assert.equal(calls.filter((c) => c === "draft").length, 0, `nothing was drafted\n${out}`);
+    assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+  });
+}
 
 test("a goal the operator confirmed at the current version tells the verifier so", async () => {
   const confirmedAt = Date.now() - 600_000;

@@ -63,6 +63,11 @@ test("a no-op card filed before the rule is withdrawn from the Inbox, and an unc
   const foremanRow = items.getByRole("option", { name: FOREMAN_CARD });
   await expect(questionRow).toHaveCount(1);
   await expect(foremanRow).toHaveCount(1);
+  // The count on the Inbox's "To answer" tab is read from the page, so the drop is the operator's view of it.
+  const toAnswer = inbox.getByRole("tab", { name: /^To answer/ });
+  const counted = async () => Number((await toAnswer.locator(".inbox-split-count").textContent())?.trim());
+  const before = await counted();
+  expect(before, "both intent cards are counted").toBeGreaterThanOrEqual(2);
 
   // Make the second card what an older build left behind: its stored wording is the session's own.
   const rewritten = withDaemonDb(daemon, (db) => db.prepare(
@@ -84,6 +89,7 @@ test("a no-op card filed before the rule is withdrawn from the Inbox, and an unc
   // The Inbox shows one intent card fewer: the question about the current wording.
   await expect(foremanRow).toHaveCount(0);
   await expect(questionRow).toHaveCount(1);
+  await expect.poll(counted, { message: "the withdrawn card should leave the count" }).toBe(before - 1);
   await questionRow.click();
   await expect(inbox.getByRole("region", { name: "Selected item" })
     .getByText("No wording has changed. Open Advanced to edit the proposed intent.")).toBeVisible();

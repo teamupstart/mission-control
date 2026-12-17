@@ -1235,8 +1235,9 @@ identities to agree. Only the current unanswered request follows the return.
 because **Auto mode on dispatch** is off, the running session was manually switched out of its
 autonomous dispatch mode, the fallback harness is not installed or signed in, or the fallback
 harness does not support the profile's MCP mode), the resident stays on its primary. Look for
-**Fallback blocked** in the dock, drawer or Board. An expanded Residents drawer card and the
-resident's Console band state the cause directly. The notice survives a reload and clears when the primary answers an operator turn
+**Fallback blocked** in the dock, drawer or Board. The cause appears when you hover the label,
+and an expanded Residents drawer card and the resident's Console band print it directly. The
+notice survives a reload and clears when the primary answers an operator turn
 or the run ends. The daemon log also records the refusal. A later eligible exhaustion checks
 the policy again. A newer request replaces the saved request.
 

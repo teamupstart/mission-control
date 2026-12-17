@@ -131,6 +131,15 @@ test("when the walk finds no agent, the reported pid itself binds a same-agent r
   }
 });
 
+test("a PID-less card beside the child's terminal parent keeps the cwd ambiguous", () => {
+  table({ 8888: [591, "claude -p"], 591: [1, "claude"] });
+  const registry = new Registry();
+  const sdk = { ...paneless(0), syntheticId: "sdk-card", pid: 0, tty: null } as unknown as DiscoveredSession;
+  registry.applyDiscovery([paneless(591), sdk]);
+  // Two cards share the cwd, so the undiscovered child binds to neither.
+  assert.equal(registry.findSessionByEnv({ agentPid: 8888 }, "child-conversation", CWD), undefined);
+});
+
 test("the origin is the nearest agent process; shells and non-agents are stepped over", () => {
   table({ 10: [11, "sh -c hook"], 11: [12, "-zsh"], 12: [13, "claude"], 13: [1, "claude"] });
   assert.deepEqual(originatingAgent(10), { pid: 12, agent: "claude" });

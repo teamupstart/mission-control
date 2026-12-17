@@ -5698,11 +5698,14 @@ export class Registry extends EventEmitter {
       // It has no card but still runs hooks, and it would otherwise be bound to the one
       // visible card that shares its directory. With the setting on, nothing is hidden.
       if (this.hiddenCwds.has(cwd)) return undefined;
-      // A card whose root pid is known and is NOT the originating agent is provably another
-      // process, so a parent that shares the cwd cannot be mistaken for its own child.
-      const matches = [...candidates.values()].filter((s) =>
-        s.cwd === cwd && !transferHold(s) && !(origin && s.pid > 0 && s.pid !== origin.pid));
-      if (matches.length === 1) return matches[0];
+      // Uniqueness is judged over every card in the directory, exactly as before: a PID-less
+      // card (an SDK session) beside a terminal parent is still two cards, and the caller
+      // cannot be told apart from either. Only then is the one match vetoed when its root pid
+      // is known and is NOT the originating agent, so a parent sharing the cwd cannot be
+      // mistaken for its own undiscovered child.
+      const matches = [...candidates.values()].filter((s) => s.cwd === cwd && !transferHold(s));
+      const only = matches.length === 1 ? matches[0]! : undefined;
+      if (only && !(origin && only.pid > 0 && only.pid !== origin.pid)) return only;
     }
     return undefined;
   }

@@ -17,16 +17,38 @@ function session(overrides: Record<string, unknown> = {}) {
   };
 }
 
-test("a Claude session is asked to publish the exact file, unchanged, with the Artifact tool", () => {
+test("a Claude session is asked to create a Claude artifact from the exact file, unchanged, without naming a tool", () => {
   const state = artifactPublishState(session(), REPORT, false);
   assert.equal(state.ok, true);
   if (!state.ok) return;
   assert.equal(state.label, "Claude artifact");
   assert.match(state.prompt, /^Publish docs\/reports\/auth-flow\/report\.html as a Claude artifact\./);
-  assert.match(state.prompt, /Artifact tool with file_path set to exactly that file/);
+  // The exact file, from its path: the property to look for, not a tool to call.
+  assert.match(state.prompt, /from the file at exactly that path/);
+  assert.match(state.prompt, /reads the file from its path, not one that takes the page's text as an argument/);
+  assert.match(state.prompt, /never create the artifact by pasting, retyping or copying the file's content/);
+  // Unchanged.
   assert.match(state.prompt, /do not edit, rewrite, reformat, regenerate or copy it first/);
-  assert.match(state.prompt, /If the Artifact tool is not available in this session, say so and stop/);
-  assert.match(state.prompt, /Reply with the artifact's claude\.ai link\./);
+  assert.match(state.prompt, /do not add or change any content/);
+  // The stop rule applies only to a session with no way at all to create a Claude artifact.
+  assert.match(
+    state.prompt,
+    /If this session has no way at all to create a Claude artifact, say so and stop without publishing anything else/,
+  );
+  assert.match(state.prompt, /Reply with the artifact's claude\.ai link\.$/);
+});
+
+test("the Claude publish prompt names no tool, so an equivalent under another name is not 'unavailable'", () => {
+  // 2026-12-18: a session with an artifacts MCP server's publish-from-file tool read "the
+  // Artifact tool is not available" literally, stopped and published nothing.
+  const state = artifactPublishState(session(), REPORT, false);
+  assert.equal(state.ok, true);
+  if (!state.ok) return;
+  assert.doesNotMatch(state.prompt, /\bArtifact tool\b/);
+  assert.doesNotMatch(state.prompt, /file_path|mcp__|publish_files|publish_version/);
+  assert.doesNotMatch(state.prompt, /`/);
+  // The stop rule is no longer conditional on a tool by name.
+  assert.doesNotMatch(state.prompt, /is not available/);
 });
 
 test("Markdown and .htm sources publish; other files say which types can", () => {

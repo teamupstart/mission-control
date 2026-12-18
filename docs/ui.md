@@ -102,7 +102,7 @@ dividing a day's spend by a week's pull requests would mean nothing.
 
 **Review shows two attention counts**, such as `1 needs you · 31 stalled`. **Needs you**
 counts runs waiting for operator action outside the blocked state. **Stalled** counts all
-blocked runs, including [judge repair pauses](workflows.md#per-judge-repair-limits-preview).
+blocked runs, including [judge repair pauses](workflows.md#per-judge-repair-limits).
 For a judge repair pause, choose **Open run** in the Review drawer, then **Skip judge and
 continue** in Runs to resume. If a run blocked because its session disappeared, the pending
 session action was cancelled. Answering its old prompt leaves the run blocked. The Review

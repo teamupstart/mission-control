@@ -591,3 +591,10 @@ test("review repairs 5: a reply ending in later moves a start-now request to the
   runGatePrompt(typed("yes"));
   assert.equal(runGateTaskRefusal(shelved), null);
 });
+
+test("review repairs 6: deferring the save is not a request to start now", () => {
+  assert.equal(startModeIn("Backend, but don't save it yet"), null);
+  assert.equal(startModeIn("don't save it for now"), null);
+  assert.equal(startModeIn("don't save it, start it"), "now");
+  assert.equal(startModeIn("don't shelve it"), "now");
+});

@@ -153,7 +153,7 @@ const BACKLOG_NAMED = new RegExp(
   "i",
 );
 /** A backlog phrase the operator rules out: "instead of saving it to the backlog", "not the backlog", "don't shelve it". */
-const NEGATED_BACKLOG = /\b(?:instead of|rather than)\b[^.!?,;]*\bbacklog\b|\bnot\s+(?:(?:to|in|into|on|onto)\s+)?(?:the|my|our)\s+(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b|\b(?:don'?t|do not)\s+(?:shelve|save|queue|park)\b/i;
+const NEGATED_BACKLOG = /\b(?:instead of|rather than)\b[^.!?,;]*\bbacklog\b|\bnot\s+(?:(?:to|in|into|on|onto)\s+)?(?:the|my|our)\s+(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b|\b(?:don'?t|do not)\s+(?:shelve|save|queue|park)\b(?![^.!?]*\b(?:yet|for now)\b)/i;
 /** A reply that asks to start now, or to leave the backlog. "No need to start it now" declines the start, so a negation before the verb does not count. */
 const START_NOW = new RegExp(String.raw`${NEGATED_BACKLOG.source}|(?<!\b(?:no need to|need not|not|don'?t|do not|never|without)\s+)\b(?:start|run|launch)\b[^.!?]*\b(?:now|immediately)\b`, "i");
 

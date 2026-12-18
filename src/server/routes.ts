@@ -10635,7 +10635,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         const sameTask = (taskId: string | null) => target.kind === "session" && target.taskId !== null && target.taskId === taskId;
         if (open?.kind === "reply") {
           const reply = replies?.get(open.id);
-          return reply && (reply.author.key === key || sameTask(reply.taskId)) ? open : undefined;
+          return reply && replies?.isListedVisible(reply) && (reply.author.key === key || sameTask(reply.taskId)) ? open : undefined;
         }
         if (open) {
           const report = reports?.get(open.id);

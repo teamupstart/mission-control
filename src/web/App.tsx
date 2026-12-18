@@ -63,6 +63,7 @@ import { sessionTransferUnresolved } from "@shared/session-transfer.ts";
 import { api, acknowledgeTelemetryOrganizationNotice, fetchReport, fetchRepos } from "./lib/api.ts";
 import { pinnedToShow, placeReport, reportToShow, resolvedReport, type ReportPlacement } from "./lib/report-notification.ts";
 import { markAllReportsRead } from "./lib/report-state.ts";
+import { markReplyGroupRead } from "./lib/reply-batch.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import { beginOperation } from "./lib/operation-context.ts";
 import { useEventStream } from "./useEventStream.ts";
@@ -814,9 +815,22 @@ export function App(): React.JSX.Element {
       targetFor: (reply: VoiceReplyItem) => replyTarget(reply, streamSessions, residentRuns),
       onReply: async (reply: VoiceReplyItem, text: string) =>
         sent(reply, text, result(await api.replyToVoiceReply(reply.id, text), "Could not send the reply")),
+      onReplyWithHandoff: async (reply: VoiceReplyItem, text: string, confirmTargetSessionId?: string) => {
+        const outcome = await api.replyToVoiceReply(reply.id, text, confirmTargetSessionId);
+        const refused = result(outcome, "Could not send the reply");
+        if (refused === null) clearReportDraft(replyDraftKey(reply), text);
+        return {
+          error: refused,
+          ...(outcome.code ? { code: outcome.code } : {}),
+          ...(outcome.currentTargetSessionId ? { currentTargetSessionId: outcome.currentTargetSessionId } : {}),
+          ...(outcome.currentTargetName ? { currentTargetName: outcome.currentTargetName } : {}),
+        };
+      },
       onFollowUp: async (reply: VoiceReplyItem, text: string) =>
         sent(reply, text, result(await api.followUpVoiceReply(reply.id, text), "Could not start the follow-up task")),
       onMarkRead: async (reply: VoiceReplyItem) => result(await api.markVoiceReplyRead(reply.id), "Could not mark this reply read"),
+      onMarkGroupRead: (groupKey: string, capturedReplies: readonly VoiceReplyItem[]) =>
+        markReplyGroupRead(groupKey, capturedReplies, (batch) => api.markVoiceRepliesReadBatch(batch)),
       onPlay: async (reply: VoiceReplyItem) => playingReplyJob?.cardId === reply.id
         ? result(await api.stopVoiceSpeech(playingReplyJob.id), "Could not stop playback")
         : result(await api.playVoiceReply(reply.id), "Could not play this reply"),
@@ -827,6 +841,7 @@ export function App(): React.JSX.Element {
         const read = await api.voiceReplyPlayback(reply.id);
         return read.ok ? read.unavailable : null;
       },
+      sessionNameFor: (sessionId: string) => streamSessions.find((session) => session.id === sessionId)?.name ?? null,
     };
   }, [playingReplyJob, voice, streamSessions, residentRuns]);
   // The inbox card's controls: the entry's, plus where a reply can go, reply and follow-up, and
@@ -3781,6 +3796,7 @@ export function App(): React.JSX.Element {
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
             ...(inboxLaunchFailures ? { launchFailures: true } : {}),
+            ...(focusedInbox ? { focusedInbox: true } : {}),
             ...inboxReplies,
           },
     [
@@ -3802,6 +3818,7 @@ export function App(): React.JSX.Element {
       inboxCategories,
       attentionSnoozes.snoozes,
       inboxLaunchFailures,
+      focusedInbox,
       inboxReplies,
     ],
   );
@@ -3815,6 +3832,7 @@ export function App(): React.JSX.Element {
           ? foldWhileDismissalsUnknown(reports, sessions, undefined, {
             categories: inboxCategories,
             inboxRules: true,
+            ...(focusedInbox ? { focusedInbox: true } : {}),
             ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
             ...inboxReplies,
           })
@@ -3822,10 +3840,14 @@ export function App(): React.JSX.Element {
             alertSettings.reportsInInbox ? reports : undefined,
             sessions,
             mutedReportAuthors,
-            { ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}), ...inboxReplies },
+            {
+              ...(focusedInbox ? { focusedInbox: true } : {}),
+              ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
+              ...inboxReplies,
+            },
           )
         : foldAttention(attentionInput),
-    [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
+    [attentionInput, inboxRules, focusedInbox, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
       inboxLaunchFailures, tasks, inboxReplies],
   );
   const voiceNavigation = useVoiceNavigation(!activeTour && !overlays.anyOpen && !workflowDirty ? formClient : undefined,

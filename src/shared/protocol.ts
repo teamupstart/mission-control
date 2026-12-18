@@ -1314,6 +1314,15 @@ export const ReportReplySchema = z.object({
 });
 
 /**
+ * `POST /api/voice/replies/:id/reply`: extends `ReportReplySchema` with an optional deliberate
+ * handoff confirmation (`confirmTargetSessionId`) required under `focused-inbox` when the Reply's
+ * originating conversation changed or a resident was relaunched in a replacement session.
+ */
+export const VoiceReplyAnswerSchema = ReportReplySchema.extend({
+  confirmTargetSessionId: z.string().trim().min(1).max(200).optional(),
+}).strict();
+
+/**
  * `POST /api/reports/:id/follow-up`: the operator's words for the new task. Optional, because a
  * retry dispatches the task the first call created and reads no words.
  */

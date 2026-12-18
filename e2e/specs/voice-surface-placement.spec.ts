@@ -230,6 +230,9 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
     await resetButton.click();
     await expect(picker).toHaveValue("top-center");
     await expect(resetButton).toBeDisabled();
+    // The reset shows Top center while its save is still in flight. Until it lands, the next
+    // change is ignored and its response is the one `failedRequest` below would see.
+    await expect(resetButton).not.toHaveAttribute("aria-busy");
 
     // Fail the initial save and the first Retry to verify both select and Retry preserve keyboard focus.
     let remainingFailures = 2;

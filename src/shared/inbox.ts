@@ -142,6 +142,13 @@ export const INBOX_ACTIONS = [
   { id: "mute-replies", label: "Mute replies", spoken: null, clickOnly: "dismissal" },
   // Expand or collapse a Reply or Report preview to read its full retained Markdown.
   { id: "toggle-full-text", label: "Show full text", spoken: null, clickOnly: "disclosure" },
+  // Focused Inbox Phase 3: conversation-group disclosure, explicit snapshot batch read, member
+  // selection, user-directed conversation navigation, and replacement-target handoff confirmation.
+  { id: "toggle-originals", label: "Show originals", spoken: null, clickOnly: "disclosure" },
+  { id: "mark-group-read", label: "Mark read", spoken: null, clickOnly: "section-wide" },
+  { id: "open-conversation", label: "Open conversation", spoken: null, clickOnly: "navigation" },
+  { id: "select-original", label: "Select original", spoken: null, clickOnly: "disclosure" },
+  { id: "confirm-handoff", label: "Confirm handoff", spoken: null, clickOnly: "disclosure" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

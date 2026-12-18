@@ -7,6 +7,7 @@ import {
   reconcilePreservedReplyDrafts,
   restorePreservedReplyDraftIfReturned,
 } from "./lib/reportDrafts.ts";
+import { clearReplyGroupSummaryCache } from "./lib/inbox-split.ts";
 import { withReportUpserted } from "./lib/report-state.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
 import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
@@ -683,6 +684,7 @@ export function useEventStream(): MissionState {
           setReportMutes(msg.reportMutes ?? []);
           // Absent from a daemon that predates Replies, which is none at all.
           const snapshotReplies = msg.voiceReplies ?? [];
+          clearReplyGroupSummaryCache();
           setVoiceReplies(new Map(snapshotReplies.map((reply) => [reply.id, reply])));
           reconcilePreservedReplyDrafts(new Set(snapshotReplies.map((reply) => reply.id)));
           setReplyMutes(msg.replyMutes ?? []);

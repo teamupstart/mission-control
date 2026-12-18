@@ -2720,7 +2720,7 @@ test("PendingTurnManager queued Gemini recovery note creating transcript after d
   }
 });
 
-test("non-Gemini recovery-note deliveries (Claude SDK, Pi SDK, terminal) record no new provenance anchors and retain existing attribution", async () => {
+test("recovery-note provenance matches SDK capabilities across Claude SDK, Pi SDK, and terminal sessions", async () => {
   const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
   const { forgetInjections, recoveryNoteEvidenceFor } = await import("../src/server/injections.ts");
   const { sessionMessages } = await import("../src/server/harness/index.ts");
@@ -2872,8 +2872,9 @@ test("non-Gemini recovery-note deliveries (Claude SDK, Pi SDK, terminal) record 
     }
   }
 
-  // 2) Pi SDK (no clientMessageIds, no confirmStartedTranscriptTurn): must NOT arm turnLifecycle
-  //    or record acceptance-time turn evidence, and retains existing text-keyed attribution.
+  // 2) Pi SDK (confirmStartedTranscriptTurn: true, no clientMessageIds): arms turnLifecycle,
+  //    records durable turn-level recovery evidence across daemon restart, excludes only the
+  //    daemon recovery note, and preserves a later verbatim human repeat.
   {
     const transcriptPath = join(home, "non-gemini-recovery-pi-sdk.jsonl");
     const lines: string[] = [
@@ -2919,23 +2920,27 @@ test("non-Gemini recovery-note deliveries (Claude SDK, Pi SDK, terminal) record 
         sendWhenIdle: async (_id, turn, beforeSend) => {
           assert.equal(beforeSend?.(), null);
           seenTurn = turn;
+          turn.turnLifecycle?.beforeStart?.({ priorSameFingerprint: 0 });
+          const nowIso = new Date().toISOString();
           lines.push(
             JSON.stringify({
               type: "message",
               id: "p-note",
               parentId: "p-0",
-              timestamp: iso(1),
+              timestamp: nowIso,
               message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
             }),
             JSON.stringify({
               type: "message",
               id: "p-after",
               parentId: "p-note",
-              timestamp: iso(2),
+              timestamp: nowIso,
               message: { role: "assistant", content: [{ type: "text", text: "Pi handled recovery note" }] },
             }),
           );
           writeFileSync(transcriptPath, lines.join("\n") + "\n");
+          turn.turnLifecycle?.onSettled?.("accepted", true);
+          turn.turnLifecycle?.onSettled?.("finished", true);
           setImmediate(drainDone);
           return "started";
         },
@@ -2953,14 +2958,36 @@ test("non-Gemini recovery-note deliveries (Claude SDK, Pi SDK, terminal) record 
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       assert.equal(seenTurn?.clientMessageId, undefined, "Pi SDK recovery note must not set clientMessageId");
-      assert.equal(seenTurn?.turnLifecycle, undefined, "Pi SDK recovery note must not arm Gemini turnLifecycle");
-      assert.deepEqual(recoveryNoteEvidenceFor(session.id), [], "Pi SDK recovery note must not record turn-level recovery evidence");
+      assert.ok(seenTurn?.turnLifecycle?.beforeStart && seenTurn?.turnLifecycle?.onSettled, "Pi SDK recovery note must arm turnLifecycle");
+      assert.equal(recoveryNoteEvidenceFor(session.id).length, 1, "Pi SDK recovery note must record turn-level recovery evidence");
+
+      // Append a later verbatim human repeat and clear in-memory injections to simulate restart.
+      const repeatIso = new Date(Date.now() + 1_000).toISOString();
+      lines.push(
+        JSON.stringify({
+          type: "message",
+          id: "p-repeat",
+          parentId: "p-after",
+          timestamp: repeatIso,
+          message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "p-repeat-after",
+          parentId: "p-repeat",
+          timestamp: repeatIso,
+          message: { role: "assistant", content: [{ type: "text", text: "Pi handled human repeat" }] },
+        }),
+      );
+      writeFileSync(transcriptPath, lines.join("\n") + "\n");
+      forgetInjections(session.id);
+      clearResolvedPendingTurnCache();
 
       const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
       assert.deepEqual(
         intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
-        ["p-0"],
-        "Pi SDK live intent must retain existing recovery-note attribution",
+        ["p-0", "p-repeat"],
+        "Pi SDK live intent must exclude the daemon recovery note and preserve a later verbatim human repeat after restart",
       );
       const captured = await readWorkflowContextRaw(registry, binding, [], []);
       const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
@@ -2969,8 +2996,10 @@ test("non-Gemini recovery-note deliveries (Claude SDK, Pi SDK, terminal) record 
         [
           { role: "user", content: "Pi opening ask" },
           { role: "assistant", content: "Pi handled recovery note" },
+          { role: "user", content: recoveryNote },
+          { role: "assistant", content: "Pi handled human repeat" },
         ],
-        "Pi SDK frozen capture must retain existing recovery-note attribution",
+        "Pi SDK frozen capture must exclude only the daemon recovery note and preserve the later human repeat",
       );
     } finally {
       outbox.stop();
@@ -3102,7 +3131,7 @@ test("non-Gemini recovery-note deliveries (Claude SDK, Pi SDK, terminal) record 
   }
 });
 
-test("identical-text non-Gemini recovery-note pair (operator text before daemon delivery) matches previous attribution in live intent and frozen capture", async () => {
+test("identical-text recovery-note pair (operator text before daemon delivery) matches capability attribution in live intent and frozen capture", async () => {
   const { recoveryNoteText } = await import("../src/shared/workflow-recovery-moves.ts");
   const { forgetInjections, recoveryNoteEvidenceFor } = await import("../src/server/injections.ts");
   const { sessionMessages } = await import("../src/server/harness/index.ts");
@@ -3199,7 +3228,7 @@ test("identical-text non-Gemini recovery-note pair (operator text before daemon 
     const outbox = new PendingTurnManager(
       registry,
       {
-        sendWhenIdle: async (_id, _turn, beforeSend) => {
+        sendWhenIdle: async (_id, turn, beforeSend) => {
           assert.equal(beforeSend?.(), null);
           if (agent === "claude") {
             lines.push(
@@ -3217,24 +3246,30 @@ test("identical-text non-Gemini recovery-note pair (operator text before daemon 
               }),
             );
           } else {
+            turn.turnLifecycle?.beforeStart?.({ priorSameFingerprint: 0 });
+            const daemonIso = new Date().toISOString();
             lines.push(
               JSON.stringify({
                 type: "message",
                 id: `${agent}-daemon-note`,
                 parentId: `${agent}-ack-op`,
-                timestamp: iso(3),
+                timestamp: daemonIso,
                 message: { role: "user", content: [{ type: "text", text: recoveryNote }] },
               }),
               JSON.stringify({
                 type: "message",
                 id: `${agent}-ack-daemon`,
                 parentId: `${agent}-daemon-note`,
-                timestamp: iso(4),
+                timestamp: daemonIso,
                 message: { role: "assistant", content: [{ type: "text", text: `${agent} acked daemon note` }] },
               }),
             );
           }
           writeFileSync(transcriptPath, lines.join("\n") + "\n");
+          if (agent === "pi") {
+            turn.turnLifecycle?.onSettled?.("accepted", true);
+            turn.turnLifecycle?.onSettled?.("finished", true);
+          }
           setImmediate(drainDone);
           return "started";
         },
@@ -3251,38 +3286,69 @@ test("identical-text non-Gemini recovery-note pair (operator text before daemon 
       await drained;
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      assert.deepEqual(recoveryNoteEvidenceFor(session.id), [], `${agent} must not record Gemini recovery provenance`);
+      if (agent === "claude") {
+        assert.deepEqual(recoveryNoteEvidenceFor(session.id), [], `${agent} must not record turn-level recovery provenance`);
 
-      // Previous text-keyed attribution baseline on the raw parsed messages:
-      const rawMessages = sessionMessages(session)!.read.window(transcriptPath, 12, 68).messages;
-      const previousAttributed = attributeWorkflowContextTranscript(session.id, rawMessages, []);
-      const previousDecisionIds = humanTranscriptDecisions(previousAttributed).map((d) => d.source.id);
-      const previousTranscript = previousAttributed
-        .filter((m) => m.origin !== "workflow")
-        .map((m) => ({ role: m.role, content: m.text }));
-      assert.deepEqual(previousDecisionIds, [`${agent}-0`], `${agent}: baseline excludes both identical-text turns`);
+        // Previous text-keyed attribution baseline on the raw parsed messages:
+        const rawMessages = sessionMessages(session)!.read.window(transcriptPath, 12, 68).messages;
+        const previousAttributed = attributeWorkflowContextTranscript(session.id, rawMessages, []);
+        const previousDecisionIds = humanTranscriptDecisions(previousAttributed).map((d) => d.source.id);
+        const previousTranscript = previousAttributed
+          .filter((m) => m.origin !== "workflow")
+          .map((m) => ({ role: m.role, content: m.text }));
+        assert.deepEqual(previousDecisionIds, [`${agent}-0`], `${agent}: baseline excludes both identical-text turns`);
 
-      // Live intent and frozen capture must match the previous attribution behavior exactly
-      // (the daemon recovery note must NOT slip through as an operator decision).
-      const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
-      assert.deepEqual(
-        intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
-        previousDecisionIds,
-        `${agent}: live intent must match previous attribution and never expose daemon recovery note as an operator decision`,
-      );
+        // Live intent and frozen capture must match the previous attribution behavior exactly
+        // (the daemon recovery note must NOT slip through as an operator decision).
+        const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+        assert.deepEqual(
+          intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          previousDecisionIds,
+          `${agent}: live intent must match previous attribution and never expose daemon recovery note as an operator decision`,
+        );
 
-      const captured = await readWorkflowContextRaw(registry, binding, [], []);
-      const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
-      assert.deepEqual(
-        parsed.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
-        previousDecisionIds,
-        `${agent}: frozen humanDecisions must match previous attribution`,
-      );
-      assert.deepEqual(
-        parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
-        previousTranscript,
-        `${agent}: frozen evidence.transcript must match previous attribution`,
-      );
+        const captured = await readWorkflowContextRaw(registry, binding, [], []);
+        const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+        assert.deepEqual(
+          parsed.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          previousDecisionIds,
+          `${agent}: frozen humanDecisions must match previous attribution`,
+        );
+        assert.deepEqual(
+          parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+          previousTranscript,
+          `${agent}: frozen evidence.transcript must match previous attribution`,
+        );
+      } else {
+        // Pi SDK now declares confirmStartedTranscriptTurn: true, so turn-level recovery
+        // provenance preserves the earlier identical operator turn while excluding only the daemon note.
+        assert.equal(recoveryNoteEvidenceFor(session.id).length, 1, "pi must record turn-level recovery provenance");
+
+        const intent = readWorkflowIntentSnapshot(registry, binding, [])!;
+        assert.deepEqual(
+          intent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["pi-0", "pi-op-note"],
+          "pi: live intent must preserve earlier identical operator turn and exclude daemon recovery note",
+        );
+
+        const captured = await readWorkflowContextRaw(registry, binding, [], []);
+        const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+        assert.deepEqual(
+          parsed.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["pi-0", "pi-op-note"],
+          "pi: frozen humanDecisions must preserve earlier identical operator turn and exclude daemon recovery note",
+        );
+        assert.deepEqual(
+          parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+          [
+            { role: "user", content: "pi opening ask" },
+            { role: "user", content: recoveryNote },
+            { role: "assistant", content: "pi acked operator note" },
+            { role: "assistant", content: "pi acked daemon note" },
+          ],
+          "pi: frozen evidence.transcript must preserve earlier identical operator turn and exclude daemon recovery note",
+        );
+      }
     } finally {
       outbox.stop();
       forgetInjections(session.id);

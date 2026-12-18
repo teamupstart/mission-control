@@ -33,6 +33,11 @@ const NODE = { session: "session-node", action: "action-node", end: "end-node" }
 const PROMPT = "# Tidy the workspace\n\nRemove the stray scratch file and say so.\n";
 const SHORTCUT_EVIDENCE = artifactsDir("board-workflow-shortcut");
 
+// Keep pull-request-writing off so session-action execution specs do not block on PR-draft preflight.
+test.beforeEach(async ({ daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
+});
+
 /** Capture the two asserted Board states without rewriting evidence on an ordinary run. */
 async function captureBoardShortcut(page: Page, name: string): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;

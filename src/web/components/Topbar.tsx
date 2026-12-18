@@ -1,5 +1,7 @@
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { VoiceIndicator } from "./VoiceIndicators.tsx";
 import type { Ref, RefObject } from "react";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 
 import { FleetPauseControl } from "./FleetPauseControl.tsx";
 import type { AwayConfig } from "@shared/protocol.ts";
@@ -559,6 +561,7 @@ function FleetPulse({
   lostTasks: number;
   onOpenLostTasks: () => void;
 }): React.JSX.Element {
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
   return (
     <div className={`pulse${connected ? "" : " is-down"}`}>
       {/* The connection segment, now the Keep Awake control. It keeps the leading
@@ -622,7 +625,9 @@ function FleetPulse({
           label="to read"
           tone="neutral"
           onClick={onOpenInbox}
-          tip={`${toRead} agent report${toRead === 1 ? "" : "s"} waiting to be read. Open the inbox`}
+          tip={focusedInbox
+            ? `${toRead} item${toRead === 1 ? "" : "s"} waiting to be read. Open the inbox`
+            : `${toRead} agent report${toRead === 1 ? "" : "s"} waiting to be read. Open the inbox`}
         />
       )}
       {replyFailures > 0 && (

@@ -236,8 +236,8 @@ Mission Control supports five kinds of work:
 
 **Residents** are long-running agents with a standing role. Author a resident profile once - a
 Persona, instructions, a harness, model and effort - on the Residents page, then launch it from
-**Dispatch > Resident**. It runs in the Agent SDK of Claude Code, Codex or, while the
-`gemini-integration` preview flag is on, Gemini on the Antigravity CLI, with its persona as standing instructions, and ends
+**Dispatch > Resident**. It runs in the Agent SDK of Claude Code, Codex or (while the
+default-on `gemini-integration` flag is on) Gemini on the Antigravity CLI, with its persona as standing instructions, and ends
 only when you choose **Complete & close**. Choose a repository for a task worktree, or **No repository**
 for a private working directory removed when the run ends. A profile can also let its resident
 control your other sessions; only a Launch click in the desktop app grants that, to that run. Read
@@ -280,14 +280,14 @@ preferences through their Settings owners. Trust grants, credentials and actions
 confirmation stay with the operator. Turn off access in Trust to revoke it for running sessions.
 [Skills and settings](docs/skills-and-settings.md#let-a-session-change-the-theme)
 
-With the [Resident loop settings preview](docs/residents.md#resident-loop-settings-preview), a
+With [Resident loop settings](docs/residents.md#resident-loop-settings) (on by default), a
 resident can find profiles by name and change its own active hours and default wake cadence.
 
 ## Mission Control skills
 
 On a new installation, Mission Control enables its shipped skills for Claude Code, Codex,
-and Pi sessions it starts or resumes, and for Gemini sessions on Antigravity while the Gemini preview
-is on. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
+Pi and (while the default-on `gemini-integration` flag is on) Gemini sessions on Antigravity
+it starts or resumes. In Settings → Skills, switch off the whole catalog or individual skills, or turn on
 **Also install for sessions Mission Control didn't start** to include sessions you start yourself.
 The Mockups rollout enables that row once for existing installations, preserving the master
 switch. Later opt-outs stay in force after updates.
@@ -567,10 +567,10 @@ setting in the app or use the environment variable as a process-level fallback:
 | --- | --- | --- | --- | --- |
 | Claude | `sdk`, `print` | `llm.claudeTransport` | `MISSION_CLAUDE_TRANSPORT` | `sdk` |
 | Codex | `exec`, `sdk` | `llm.codexTransport` | `MISSION_CODEX_TRANSPORT` | `exec` |
-| Gemini (preview) | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
+| Gemini | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
 
 Gemini is offered as an offline provider (`MISSION_LLM_RUNNER=gemini`, or per job in
-**Settings > Models**) only while the `gemini-integration` preview flag is on. Turning the flag
+**Settings > Models**) while the default-on `gemini-integration` flag is on. Turning the flag
 off keeps every saved Gemini choice and runs the next provider down instead. The `sdk` transport
 reads `GEMINI_API_KEY` or Vertex AI settings from Mission Control's environment; Mission Control
 never prompts for or stores Google credentials.

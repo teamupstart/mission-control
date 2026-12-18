@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure } from "@shared/voice-replies.ts";
 import { dismissPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
@@ -39,15 +39,26 @@ import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFi
 import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
 import { SnoozedInboxRow, SnoozedStuckInboxRow } from "./ReviewSnooze.tsx";
+import { voiceReplyGroupKey } from "@shared/inbox/reply-groups.ts";
 import { ReportCard } from "./ReportCard.tsx";
-import { ReplyCard, type InboxReplyControls } from "./ReplyCard.tsx";
+import { ReplyCard, ReplyGroupCard, type InboxReplyControls } from "./ReplyCard.tsx";
 import type { ReplyTarget, ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
 import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
-import { INBOX_SPLIT_KIND_LABELS, inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry, type InboxViewBookmark } from "../lib/inbox-split.ts";
+import {
+  INBOX_SPLIT_KIND_LABELS,
+  entryHoldsReply,
+  deepLinkReplyUnavailable,
+  extractReplyDeepLinkId,
+  inboxSplitEntries,
+  initialQuestionFocusId,
+  initialSplitKey,
+  type InboxSplitEntry,
+  type InboxViewBookmark,
+} from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
 import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
@@ -416,6 +427,22 @@ export function AttentionInbox({
       error={readRefused.get(report.id) ?? null}
     />
   );
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const deepLinkReplyId = extractReplyDeepLinkId(focusEntryKey);
+  const augmentedReplies = useMemo<InboxReplyControls | undefined>(
+    () =>
+      replies
+        ? {
+            ...replies,
+            onOpenSession: replies.onOpenSession ?? ((sessionId: string) => {
+              onClose();
+              onOpenSession(sessionId);
+            }),
+            liveSessionIds: replies.liveSessionIds ?? liveSessionIds,
+          }
+        : undefined,
+    [replies, onClose, onOpenSession, liveSessionIds],
+  );
   // One row's card and its refused dismissal, drawn in the pane for the selected entry, narrowed
   // to its one question or report.
   const itemNode = (item: AttentionItem) => (
@@ -425,7 +452,9 @@ export function AttentionInbox({
         initialQuestionId={initialQuestionId}
         questionTitleRef={questionTitle}
         reports={reports}
-        replies={replies}
+        replies={augmentedReplies}
+        focusedInbox={focusedInbox}
+        deepLinkReplyId={deepLinkReplyId}
         onMarkRead={markRead}
         onMute={mute}
         readRefused={readRefused}
@@ -460,7 +489,6 @@ export function AttentionInbox({
       onClick={markAllRead}
     />
   );
-  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
   const preservedDrafts = usePreservedReplyDrafts();
   const [writtenDetail] = useInboxWrittenDetail();
   const [dismissFailureError, setDismissFailureError] = useState<string | null>(null);
@@ -472,6 +500,14 @@ export function AttentionInbox({
     : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
   const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
   const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport, { focusedInbox, writtenDetail });
+  // Decided once per open: a linked Reply the operator then clears is gone, not unavailable.
+  const deepLinkListed = deepLinkReplyId !== null && splitEntries.some((entry) => entryHoldsReply(entry, deepLinkReplyId));
+  const [deepLinkSeen, setDeepLinkSeen] = useState<string | null>(null);
+  useEffect(() => {
+    if (deepLinkListed) setDeepLinkSeen(deepLinkReplyId);
+  }, [deepLinkListed, deepLinkReplyId]);
+  const missingDeepLinkReply = focusedInbox && deepLinkReplyUnavailable({ deepLinkReplyId, listed: deepLinkListed, seen: deepLinkSeen });
+
 
   const inbox = (
     <Overlay
@@ -546,6 +582,13 @@ export function AttentionInbox({
           <span className="inbox-split-kind">Opened from a notification</span>
           <p className={`inbox-line${pinned.status === "failed" ? " inbox-error" : " dim"}`} role={pinned.status === "failed" ? "alert" : undefined}>
             {pinned.status === "failed" ? "This report could not be loaded." : "Loading the report..."}
+          </p>
+        </section>
+      )}
+      {missingDeepLinkReply && (
+        <section className="modal-bleed inbox-split-notice" aria-label="Linked reply unavailable">
+          <p className="inbox-line dim" role="status">
+            That reply is no longer in the inbox (it may have been marked read or expired). No action was retargeted.
           </p>
         </section>
       )}
@@ -756,7 +799,7 @@ function useItemSubject(item: AttentionItem): InboxSubject {
   const runs = useContext(ResidentNamesContext);
   const sessions = useContext(LiveSessionsContext);
   if ("session" in item) return sessionSubject(item.session, runs, spokenNames);
-  const filed = item.kind === "agent_reports" ? item.reports[0] : item.kind === "voice_replies" ? item.replies[0] : undefined;
+  const filed = item.kind === "agent_reports" ? item.reports[0] : item.kind === "voice_replies" ? item.replies.at(-1) ?? item.replies[0] : undefined;
   if (filed) return authorSubject(filed, sessions, runs, spokenNames);
   return { name: inboxSubject(item), colorId: null, ...(KIND_GLYPHS[item.kind] && { glyph: KIND_GLYPHS[item.kind] }) };
 }
@@ -915,6 +958,8 @@ function InboxItem({
   questionTitleRef,
   reports,
   replies,
+  focusedInbox,
+  deepLinkReplyId,
   onMarkRead,
   onMute,
   readRefused,
@@ -938,6 +983,8 @@ function InboxItem({
   questionTitleRef: Ref<HTMLHeadingElement>;
   reports: InboxReportControls;
   replies?: InboxReplyControls;
+  focusedInbox?: boolean;
+  deepLinkReplyId?: string | null;
   onMarkRead: (report: ReportItem) => void;
   onMute: (report: ReportItem) => void;
   readRefused: ReadonlyMap<string, string>;
@@ -1230,6 +1277,22 @@ function InboxItem({
       return <LaunchFailureInboxCard group={item.group} subject={subject} onShow={onShowLaunchFailure} onLeave={onLeave} />;
     case "voice_replies":
       // No Dismiss: Mark read is a Reply's dismissal. Listed only while `replies` is wired.
+      if (focusedInbox || item.conversationGrouped) {
+        const groupKey = item.groupKey ?? (item.replies[0] ? voiceReplyGroupKey(item.replies[0]) : item.id);
+        return (
+          <section className="inbox-item inbox-reports inbox-replies" aria-label={`Replies from ${item.authorName}`}>
+            {replies && item.replies.length > 0 && (
+              <ReplyGroupCard
+                key={groupKey}
+                groupKey={groupKey}
+                replies={item.replies}
+                controls={replies}
+                initialReplyId={deepLinkReplyId}
+              />
+            )}
+          </section>
+        );
+      }
       return (
         <section className="inbox-item inbox-reports inbox-replies" aria-label={`Replies from ${item.authorName}`}>
           {replies && item.replies.map((reply) => <ReplyCard key={reply.id} reply={reply} controls={replies} />)}

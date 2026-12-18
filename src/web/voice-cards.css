@@ -453,3 +453,363 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 }
 /* A settled resend receipt: the words went out again, on a resend command. */
 .vc-tag { margin-left: 6px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted); font: 500 10.5px var(--sans); letter-spacing: .02em; }
+
+/* ---- Option B: Voice surfaces placement (Settings > Voice > On screen) ---- */
+.vsm-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.vsm-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.vsm-head-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.vsm-head-text .settings-group-label {
+  margin-bottom: 2px;
+}
+.vsm-lead {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.vsm-map {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-2);
+}
+.vsm-menubar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  min-height: 28px;
+  padding: 4px 10px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.vsm-menubar.is-browser .vsm-menubar-title {
+  color: var(--dim);
+}
+.vsm-menubar-title {
+  font-weight: 600;
+}
+.vsm-tray-zone {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px dashed var(--border);
+  background: color-mix(in oklab, var(--panel) 55%, transparent);
+  color: var(--muted);
+  font: 500 10px var(--mono);
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.vsm-tray-zone.is-dimmed {
+  color: var(--dim);
+  opacity: 0.85;
+}
+.vsm-tray-zone.is-occupied {
+  border-style: solid;
+  border-color: var(--border-strong, var(--border));
+  background: var(--panel);
+  color: var(--fg);
+}
+.vsm-tray-zone.is-float {
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: color-mix(in oklab, var(--working) 8%, var(--panel));
+}
+.vsm-tray-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.vsm-canvas {
+  position: relative;
+  padding: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: auto minmax(34px, auto) auto;
+  gap: 8px;
+  background: radial-gradient(
+    circle at 50% 45%,
+    color-mix(in oklab, var(--panel) 55%, var(--bg)) 0%,
+    var(--bg) 100%
+  );
+}
+.vsm-zone {
+  min-width: 0;
+  min-height: 68px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  background: color-mix(in oklab, var(--panel) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  box-sizing: border-box;
+}
+.vsm-zone.is-occupied {
+  border-style: solid;
+  border-color: var(--border-strong, var(--border));
+  background: var(--panel);
+}
+.vsm-zone.is-float {
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: color-mix(in oklab, var(--working) 7%, var(--panel));
+}
+.vsm-zone-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 4px;
+  font: 600 10px var(--mono);
+  color: var(--dim);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.vsm-zone-scope {
+  font-size: 9.5px;
+  padding: 0 5px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.vsm-zone.is-float .vsm-zone-scope {
+  color: var(--working);
+  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
+}
+
+.vsm-chip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  font: 600 11px/1.3 var(--sans);
+  color: var(--fg);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.vsm-chip-countdown { border-left: 3px solid var(--working); }
+.vsm-chip-notices { border-left: 3px solid var(--danger); }
+.vsm-chip-picker { border-left: 3px solid var(--attention); }
+.vsm-chip-fallback {
+  font: 600 9.5px/1.2 var(--mono);
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  padding: 1px 5px;
+}
+
+.vsm-ghost {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font: 500 10px/1.3 var(--sans);
+  color: var(--dim);
+  border: 1px dashed var(--border);
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+
+.vsm-center-watermark {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--dim);
+}
+.vsm-center-watermark span {
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+}
+.vsm-bottom-center {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  padding-bottom: 4px;
+}
+.vsm-status-line {
+  font-size: 10px;
+  color: var(--dim);
+  text-align: center;
+}
+
+.vsm-rows {
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.vsm-row-group + .vsm-row-group {
+  border-top: 1px solid var(--border-soft);
+}
+.vsm-row {
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  border-radius: 0;
+}
+.vsm-row .kb-row-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.vsm-row-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.vsm-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.vsm-dot-countdown { background: var(--working); }
+.vsm-dot-notices { background: var(--danger); }
+.vsm-dot-picker { background: var(--attention); }
+
+.vsm-row-controls {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px 8px;
+}
+.vsm-scope {
+  font: 600 10px/1.3 var(--mono);
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--bg-2);
+  white-space: nowrap;
+}
+.vsm-scope.is-float {
+  color: var(--working);
+  border-color: color-mix(in oklab, var(--working) 45%, var(--border));
+  background: color-mix(in oklab, var(--working) 10%, var(--panel));
+}
+.vsm-scope.is-fallback {
+  color: var(--attention);
+  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  background: color-mix(in oklab, var(--attention) 10%, var(--panel));
+}
+.vsm-select {
+  min-width: 0;
+  max-width: 100%;
+}
+.vsm-select:focus-visible,
+.vsm-section button:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 2px;
+}
+
+.vsm-save-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--danger) 10%, var(--panel));
+  border: 1px solid color-mix(in oklab, var(--danger) 45%, var(--border));
+  color: var(--danger-text, var(--danger));
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.vsm-row-group .vsm-save-alert {
+  border-radius: 0;
+  border-inline: 0;
+  border-bottom: 0;
+}
+.vsm-save-alert-msg {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vsm-save-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.vsm-section button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.vsm-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vsm-note {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--panel-2);
+  border: 1px solid var(--border-soft);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.vsm-note strong {
+  color: var(--fg);
+}
+.vsm-note.is-info {
+  border-color: color-mix(in oklab, var(--working) 35%, var(--border));
+}
+
+@media (max-width: 560px) {
+  .vsm-canvas {
+    padding: 6px;
+    gap: 5px;
+  }
+  .vsm-zone {
+    padding: 5px 6px;
+    min-height: 56px;
+  }
+  .vsm-chip {
+    font-size: 10px;
+    padding: 2px 5px;
+  }
+  .vsm-row-controls {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

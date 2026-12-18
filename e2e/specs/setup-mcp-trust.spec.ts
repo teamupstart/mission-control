@@ -355,19 +355,23 @@ test("Codex MCP trust without the desktop bridge names where the install lives",
   await expect(row.getByRole("button", { name: "Install Claude integrations" })).toHaveCount(0);
 });
 
-test("Gemini (Antigravity) MCP trust is gated by gemini-integration, repairs strict JSON settings, and preserves restrictions", async ({ page, daemon }) => {
+test("Gemini (Antigravity) MCP trust is default-on, gated by gemini-integration, repairs strict JSON settings, and preserves restrictions", async ({ page, daemon }) => {
   const dir = join(daemon.home, ".gemini", "antigravity-cli");
   const path = join(dir, "settings.json");
   const anchor = "dependency-agy-mcp-trust";
 
-  // Flag off: hidden in Setup and refused by POST /api/setup/service without creating settings.json.
+  // Flag explicitly off: hidden in Setup and refused by POST /api/setup/service without creating settings.json.
+  const disable = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "gemini-integration", enabled: false },
+  });
+  expect(disable.ok()).toBe(true);
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   await openSetupFamily(page, "extensions");
   await expect(setupRow(page, anchor)).toHaveCount(0);
   const offRes = await page.request.post(`${daemon.baseURL}/api/setup/service`, { data: { service: "agy-mcp-trust" } });
   expect(offRes.status()).toBe(404);
 
-  // Enable gemini-integration and seed an Antigravity settings.json with unrelated keys + restrictions.
+  // Re-enable gemini-integration and seed an Antigravity settings.json with unrelated keys + restrictions.
   const enable = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
     data: { kind: "flag", id: "gemini-integration", enabled: true },
   });

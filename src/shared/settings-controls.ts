@@ -1061,8 +1061,6 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["clone", "folder", "github", "repository", "directory"],
     kind: "jump",
     featureFlag: REPOSITORY_CLONE_FLAG_ID,
-    // Phase 3 (the first-run card) draws this row in Setup > Repositories and removes this line.
-    withheld: true,
     // A folder on this machine: a snapshot from another one must not point clones at it.
     backup: backupNotApplicable("machine-local"),
   },

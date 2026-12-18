@@ -499,7 +499,7 @@ test("the readme names every transport value and which one ships as the default"
   );
   assert.match(
     readme,
-    /\| Gemini \(preview\) \|[^\n]*\| `headless` \|\s*$/m,
+    /\| Gemini \|[^\n]*\| `headless` \|\s*$/m,
     "README.md must show headless as the shipped Gemini default",
   );
 });

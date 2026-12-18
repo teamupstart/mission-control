@@ -3,21 +3,12 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
-import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 
-/** Settings > Display preview flag gating, overview hub, drill-in preview updates, saved summaries, navigation, and 720px layout. */
+/** Settings > Display default-on overview hub, live flag opt-out, drill-in preview updates, saved summaries, navigation, and 720px layout. */
 
 const EVIDENCE = artifactsDir("display-settings-hub");
-
-async function setDisplayHubFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  const res = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "display-settings-hub", enabled }),
-  });
-  expect(res.ok, `PUT /api/feature-flags answered ${res.status}`).toBe(true);
-}
 
 async function shoot(target: Page | Locator, name: string): Promise<void> {
   if (process.env.MC_E2E_EVIDENCE !== "1") return;
@@ -28,51 +19,31 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
   console.log(`CAPTURED e2e/.artifacts/display-settings-hub/${name}.png`);
 }
 
-test("Display keeps the stacked view by default and switches live when Display settings hub is toggled", async ({
+test("Display opens on the overview hub by default and switches live when Display settings hub is toggled", async ({
   page,
   daemon,
 }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
 
-  // Default (preview flag off): legacy stacked Display page with all sections mounted together,
-  // including Layout directly on the page (no Theme & layout sub-panel).
-  await expect(page.getByRole("region", { name: "Display sections" })).toHaveCount(0);
-  await expect(page.locator('[data-anchor="display/layout"]')).toBeVisible();
+  // Default-on: six-card overview hub renders without enabling the flag first.
+  const hub = page.getByRole("region", { name: "Display sections" });
+  await expect(hub).toBeVisible();
+  const themeLayoutCard = hub.getByRole("button", { name: "Theme & layout", exact: true });
+  await themeLayoutCard.click();
   await expect(page.getByRole("heading", { name: "Layout", exact: true })).toBeVisible();
-  await expect(page.locator('[data-anchor="display/board-card"]')).toBeVisible();
-  await expect(page.locator('[data-anchor="display/board-card"]')).toContainText("Settings → Display → Residents");
-  await expect(page.locator('[data-anchor="display/pause-controls"]')).toBeVisible();
-  await expect(page.locator('[data-anchor="display/topbar"]')).toBeVisible();
 
-  // Save Display preferences (Layout + Skin) while on the stacked view.
+  // Save Display preferences (Layout + Skin) while on the hub view.
   await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Console/ }).check();
   await page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }).check();
   await expect(page.locator("html")).toHaveAttribute("data-skin", "daylight");
 
-  // Enable Display settings hub from Settings > Feature flags -> Display switches live without reload.
+  // Disable Display settings hub from Settings > Feature flags > Advanced -> Display switches live to stacked view.
   await page.getByRole("tab", { name: "Feature flags" }).click();
-  const flagToggle = page.getByRole("button", { name: "Display settings hub: off", exact: true });
-  await expect(flagToggle).toBeVisible();
-  await flagToggle.click();
-  await expect(page.getByRole("button", { name: "Display settings hub: on", exact: true })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-
-  await page.getByRole("tab", { name: "Display" }).click();
-  const hub = page.getByRole("region", { name: "Display sections" });
-  await expect(hub).toBeVisible();
-  const themeLayoutCard = hub.getByRole("button", { name: "Theme & layout", exact: true });
-  await expect(themeLayoutCard).toContainText("Daylight");
-  await expect(themeLayoutCard).toContainText("Console");
-  await themeLayoutCard.click();
-  await expect(page.getByRole("heading", { name: "Layout", exact: true })).toBeVisible();
-  await expect(page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Console/ })).toBeChecked();
-
-  // Switching the preview flag back off restores the stacked view live and keeps saved settings.
-  await page.getByRole("tab", { name: "Feature flags" }).click();
-  await page.getByRole("button", { name: "Display settings hub: on", exact: true }).click();
+  await openFeatureFlagsAdvanced(page);
+  const flagOn = page.getByRole("button", { name: "Display settings hub: on", exact: true });
+  await expect(flagOn).toBeVisible();
+  await flagOn.click();
   await expect(page.getByRole("button", { name: "Display settings hub: off", exact: true })).toHaveAttribute(
     "aria-pressed",
     "false",
@@ -81,15 +52,36 @@ test("Display keeps the stacked view by default and switches live when Display s
   await page.getByRole("tab", { name: "Display" }).click();
   await expect(hub).toHaveCount(0);
   await expect(page.locator('[data-anchor="display/layout"]')).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Layout", exact: true })).toBeVisible();
+  await expect(page.locator('[data-anchor="display/board-card"]')).toBeVisible();
+  await expect(page.locator('[data-anchor="display/board-card"]')).toContainText("Settings → Display → Residents");
+  await expect(page.locator('[data-anchor="display/pause-controls"]')).toBeVisible();
+  await expect(page.locator('[data-anchor="display/topbar"]')).toBeVisible();
   await expect(page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Console/ })).toBeChecked();
   await expect(page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true })).toBeChecked();
+
+  // Switching the flag back on restores the overview hub live and keeps saved settings.
+  await page.getByRole("tab", { name: "Feature flags" }).click();
+  await openFeatureFlagsAdvanced(page);
+  await page.getByRole("button", { name: "Display settings hub: off", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Display settings hub: on", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+
+  await page.getByRole("tab", { name: "Display" }).click();
+  await expect(hub).toBeVisible();
+  await expect(themeLayoutCard).toContainText("Daylight");
+  await expect(themeLayoutCard).toContainText("Console");
+  await themeLayoutCard.click();
+  await expect(page.getByRole("heading", { name: "Layout", exact: true })).toBeVisible();
+  await expect(page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Console/ })).toBeChecked();
 });
 
 test("Display opens on a six-card overview hub, updates previews, and saves summaries", async ({
   page,
   daemon,
 }) => {
-  await setDisplayHubFlag(daemon, true);
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
 
@@ -134,8 +126,8 @@ test("Display opens on a six-card overview hub, updates previews, and saves summ
   await expect(pauseCard).toContainText("Console: 2 active");
   await expect(pauseCard).toHaveAccessibleDescription(/Card: Run chip.*Console: 2 active/);
   await expect(topbarCard).toContainText("All items shown");
-  await expect(topbarCard).toContainText("Line: Condensed");
-  await expect(topbarCard).toHaveAccessibleDescription(/All items shown.*Line: Condensed/);
+  await expect(topbarCard).toContainText("Line: Disabled");
+  await expect(topbarCard).toHaveAccessibleDescription(/All items shown.*Line: Disabled/);
 
   await shoot(page, "01-display-hub-desktop");
 
@@ -326,9 +318,14 @@ test("Display opens on a six-card overview hub, updates previews, and saves summ
   await topbarPanel.getByRole("radiogroup", { name: "Top bar: Recurring missions" }).getByRole("radio", { name: "Minimized", exact: true }).check();
   await expect(topbarPreview.locator(".missions-btn")).toHaveClass(/tb-compact/);
 
-  // Line preview visibly changes between Condensed, Expanded, and Disabled.
+  // Line preview starts Disabled (the shipped default) and visibly changes between Disabled, Condensed, and Expanded.
   const lineStage = topbarPanel.locator(".line-preview-stage");
   const lineGroup = topbarPanel.getByRole("radiogroup", { name: "Line density" });
+  await expect(lineGroup.getByRole("radio", { name: /^Disabled/ })).toBeChecked();
+  await expect(lineStage.locator(".line")).toHaveCount(0);
+  await expect(lineStage.locator(".line-preview-off")).toBeVisible();
+
+  await lineGroup.getByRole("radio", { name: /^Condensed/ }).check();
   await expect(lineStage.locator(".line")).toHaveClass(/is-condensed/);
   await expect(lineStage.locator(".ls-sub")).toHaveCount(0);
 
@@ -381,7 +378,6 @@ test("keyboard navigation walks and wraps the sibling tablist, and deep links ha
   page,
   daemon,
 }) => {
-  await setDisplayHubFlag(daemon, true);
   await page.setViewportSize({ width: 1280, height: 860 });
 
   // Direct URL anchor deep link jumps straight into Conversation and flashes Working indicator.
@@ -503,7 +499,6 @@ test("Display hub switches between one and two columns at its 720px breakpoint w
   page,
   daemon,
 }) => {
-  await setDisplayHubFlag(daemon, true);
   const measure = () =>
     page.evaluate(() => {
       const cards = Array.from(document.querySelectorAll(".display-hub-card"));
@@ -582,4 +577,57 @@ test("Display hub switches between one and two columns at its 720px breakpoint w
   await narrowTopbarTab.click();
   await expect(narrowTopbarTab).toHaveAttribute("aria-selected", "true");
   await expect(page.locator('[data-anchor="display/topbar"]')).toBeVisible();
+});
+
+test("deep link replays into the stacked Display layout when an explicit off override flips display-settings-hub on hydration", async ({
+  page,
+  daemon,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  const disable = await page.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "display-settings-hub", enabled: false },
+  });
+  expect(disable.ok()).toBe(true);
+
+  // Hold the first SSE snapshot so the initial render deterministically consumes the deep link
+  // under the default-on registry value (true), then release it to trigger the true -> false flip.
+  const releaseEvents = Promise.withResolvers<void>();
+  await page.route(
+    "**/events",
+    async (route) => {
+      await releaseEvents.promise;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+
+  try {
+    await page.goto(`${daemon.baseURL}/#/settings/display?anchor=display%2Ftopbar`);
+
+    // Pre-hydration: the hub mounts the Top bar & Line sub-panel and consumes the initial flash.
+    const siblingTabs = page.getByRole("tablist", { name: "Display sections" });
+    await expect(siblingTabs).toBeVisible();
+    await expect(siblingTabs.getByRole("tab", { name: "Top bar & Line", exact: true })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    const topbar = page.locator('[data-anchor="display/topbar"]');
+    await expect(topbar).toBeVisible();
+    await expect(topbar).toHaveClass(/settings-flash/);
+    await expect(page.locator('[data-anchor="display/layout"]')).toHaveCount(0);
+
+    // Release hydration: the stored false override flips display-settings-hub true -> false,
+    // replacing the hub sub-panel with the stacked Display layout and replaying the deep link.
+    releaseEvents.resolve();
+
+    await expect(siblingTabs).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Display sections" })).toHaveCount(0);
+    await expect(page.locator('[data-anchor="display/layout"]')).toBeVisible();
+    await expect(topbar).toBeVisible();
+    await expect(topbar).toHaveClass(/settings-flash/);
+    await expect(topbar).toBeInViewport();
+  } finally {
+    releaseEvents.resolve();
+    await page.unroute("**/events");
+  }
 });

@@ -7,6 +7,7 @@ import { WorkflowCompletionStallNotice, stallRunUnreconciled } from "../src/web/
 import type { Session } from "../src/shared/types.ts";
 import type { WorkflowBindingSummary, WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { LADDER_SUMMARY } from "./helpers/workflow-ladder.ts";
+import { workflowUnstartedCauseText } from "../src/shared/workflow-unstarted.ts";
 import { hasTooltip } from "./helpers/markup.ts";
 
 // A Foreman-complete binding gets its run only from Foreman's claim, and Foreman claims only
@@ -139,4 +140,27 @@ test("the badge rule matches the daemon's freeze-time classifier", () => {
   assert.equal(stallRunUnreconciled(goal(3, 3, "unclear")), false, "needs more context, resolved");
   assert.equal(stallRunUnreconciled(goal(1, 0, "steer")), false, "the opening ask never counts");
   assert.equal(stallRunUnreconciled({ goal: null }), false);
+});
+
+test("the daemon's unstarted-workflow facts name every cause on the chip, matching the Stuck row", () => {
+  // With `foreman-workflow-auto-submit` on, the chip reads the same projection the inbox row does,
+  // so a session with a resolved goal still says why its workflow did not start.
+  const resolved: StallSession = {
+    ...STALLED,
+    goal: { ...STALLED.goal!, relationship: "steer" },
+  };
+  for (const cause of ["artifact_only", "human_ended", "stale_signal", "operator_hold", "held", "unknown_skip"] as const) {
+    const reason = workflowCompletionStallReason(resolved, { ...BINDING, id: "b1" }, [], {
+      bindingId: "b1",
+      workflowName: "No-Mistakes Review",
+      workflowVersion: 8,
+      cause,
+    });
+    assert.equal(reason, `No-Mistakes Review v8 has not started: ${workflowUnstartedCauseText(cause)}.`);
+  }
+  const unstarted = { bindingId: "b1", workflowName: "No-Mistakes Review", workflowVersion: 8, cause: "artifact_only" as const };
+  assert.equal(workflowCompletionStallReason(resolved, { ...BINDING, id: "other" }, [], unstarted), null,
+    "another binding's facts were borrowed");
+  assert.equal(workflowCompletionStallReason(resolved, { ...BINDING, id: "b1" }, [run("running")], unstarted), null,
+    "an open run still drew the chip");
 });

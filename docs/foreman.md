@@ -199,7 +199,9 @@ implementation is, because that clause was deferred - and nothing else about the
 The Ship/Bugfix contract comes from the task's durable `Kind`, never from transcript prose.
 See [Task completion contract](agent-guides/architecture.md#task-completion-contract) for the
 shared per-kind requirements and deferred shipping boundary.
-Personal sessions retain their ordinary completion boundary. See
+Personal sessions retain their ordinary completion boundary. Prompted completion judges a
+hook-instrumented session once it has stopped, by a fresh hook or by a fresh idle state the
+transcript poller observed, so a session whose hooks went quiet is still picked up. See
 [work queues](work-queues.md) for the whole prompted path.
 
 <a id="workflow-decision-history"></a>
@@ -310,7 +312,12 @@ budget still applies. Manual bindings continue to require manual submission.
 
 **Each consumed completion records why it stopped.** The queue row carries the current
 generation's outcome - `held`, `workflow_claimed`, `asked`, `direct_handoff`, `retired`,
-`empty`, or `verification_failed` - with a bounded summary and, for a hold, its blocking gaps.
+`empty`, `verification_failed`, or `operator_submitted` - with a bounded summary and, for a hold,
+its blocking gaps. A `retired` decision for a review-artifact diff also says whether an active
+Foreman Complete binding was left waiting (`bindingPending`), which the
+[unstarted-workflow row](workflows.md#when-a-bound-workflow-has-not-started) reads. If the
+binding cannot be read, Foreman holds the generation and tries again on its next pass instead
+of retiring it.
 New decisions also carry the intent episode and consecutive held round. Each persisted gap keeps
 its verifier kind, severity, and strike count, so the next completed generation in that same
 episode can show the verifier which demands have already survived a recovery turn. A legacy
@@ -443,7 +450,11 @@ Guarded drain writes use a dedicated daemon route. A worker connected to an olde
 receives a missing-route error and leaves the drain untouched. Desktop updates stop the owned
 worker and daemon before switching bundles. See [desktop updates](desktop-and-packaging.md#updates-from-the-installed-app).
 
-To recover a prompted completion that Foreman already retired as a review artifact, first check the
+With the `foreman-workflow-auto-submit` preview on, a retired review-artifact completion whose
+Foreman Complete binding is still waiting is listed in the inbox with **Submit now**, which starts
+the bound workflow on the session's current objective. See
+[When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started).
+Otherwise, to recover a prompted completion that Foreman already retired as a review artifact, first check the
 session's completion entry in `foreman.log` for the retired generation and artifact reason. Verify
 that the session still owns the checkout, the intended Foreman-complete binding has no submission,
 and no PR or direct shipping handoff already owns the work. Send a new human instruction naming
@@ -457,8 +468,16 @@ confirmed misclassification and honor any outstanding stop or no-PR instruction.
 its completion boundary, but it retires that automatic pass without offering or sending a
 shipping action. The agent remains available for another conversational turn until you choose
 **Complete**. Explicitly selecting a Workflow in Dispatch opts that chat into the ordinary
-completion path. Like a ship task, it is then judged by the review-artifact safeguard's
-diff check alone, never by its wording.
+completion path. So does binding a **Foreman complete** Workflow to its session from the
+console bind chip, which attaches the binding without changing the task: while that binding is
+active it counts as the chat's explicit Workflow, and the same applies to a resident task.
+Either way, like a ship task, it is then judged by the review-artifact safeguard's diff check
+alone, never by its wording, and the bound Workflow starts from Foreman's completion claim.
+If Foreman cannot read whether a binding owns the session, for example because the binding
+is paused, it leaves the completion pending rather than retiring it, writes `automatic wrap-up
+held - the workflow binding's ownership could not be read` to `foreman.log` once per completed
+turn, and asks again on the next pass. A Manual binding does not count: it waits for your
+submit, so the chat stays human-ended.
 
 **A `plan` task is exempt from the second safeguard**, and only from that one. Its objective
 says "write a plan" and its diff lands entirely under `docs/plans/`, so it would match both
@@ -572,7 +591,13 @@ SQLite, so a restart of either process changes nothing.
   by a new verification rather than a repeat of its gaps. A notice that failed starts nothing, and
   after the window the covered verdict recovers or escalates as before.
 
-A failed draft does not lose the question: the card is filed with the current intent in the box.
+A draft that returns the current intent's wording, and a failed draft (which falls back to the
+current intent), leave nothing to decide: the daemon refuses the filing with 409 and files no
+card, so you are not asked. The worker then treats the filing as one the daemon refused, which is
+an ordinary hold for `stale` and an escalation as before for `budget_spent`. Because the episode
+still has no Foreman card, the next verification that finds the intent stale drafts again. Wording
+is compared ignoring spacing and line endings only: dropping the line `Automatic handoff: operator
+only` is a change and still asks.
 What the operator's answers do is described under
 [Intent cards](sessions.md#intent-cards).
 

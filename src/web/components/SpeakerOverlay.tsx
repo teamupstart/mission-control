@@ -3,7 +3,7 @@ import type { VoicePlaybackWaitResponse, VoiceState } from "@shared/voice.ts";
 import { VOICE_MONOTONIC_TIME_HEADER } from "@shared/voice-answers.ts";
 import { captionTiming, captionWordOffsets, sameSpeechPart, SPEAKER_HOLD_MS, SPEAKER_FADE_MS, type SpeakerOverlayState, type SpeechPartId } from "@shared/voice-speech.ts";
 import { fetchVoiceCardTime, fetchVoiceState } from "../lib/api.ts";
-import { refineVoiceCardClock, VoiceCardClock, type VoiceClockSample } from "../lib/voice-card-clock.ts";
+import { probeVoiceCardClock, refineVoiceCardClock, VoiceCardClock, type VoiceClockSample } from "../lib/voice-card-clock.ts";
 
 const CAPTION_WORDS = 12;
 const PROGRESS_REFRESH_MS = 200;
@@ -51,12 +51,9 @@ function useOverlayOffset(connection?: VoiceClockSample) {
     setOffset(initial.offset);
     if (!initial.uncertain) return;
     const controller = new AbortController();
-    void refineVoiceCardClock(clock, async () => {
-      const sent = performance.now();
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(500)]);
-      const stamp = await fetchVoiceCardTime(signal, VOICE_MONOTONIC_TIME_HEADER);
-      return stamp === null ? null : { sent, received: performance.now(), stamp };
-    }, estimate => setOffset(estimate.offset), controller.signal, [0, 100]);
+    void refineVoiceCardClock(clock,
+      () => probeVoiceCardClock(signal => fetchVoiceCardTime(signal, VOICE_MONOTONIC_TIME_HEADER), controller.signal),
+      estimate => setOffset(estimate.offset), controller.signal, [0, 100]);
     return () => controller.abort();
   }, [connection]);
   return offset;

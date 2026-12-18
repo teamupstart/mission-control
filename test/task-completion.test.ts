@@ -296,13 +296,13 @@ test("bugfix shares ship's deferred-shipping boundary while adding investigation
   assert.doesNotMatch(ship, /## Bug fix task/);
   assert.ok(bugfix.includes(`do not ${deferredImperativeList(bugfixContract)}`));
   assert.deepEqual(bugfixContract.deferred, shipContract.deferred);
-  const investigateIdx = bugfixContract.complete.findIndex((item) => /investigated before implementing/i.test(item));
-  const basisIdx = bugfixContract.complete.findIndex((item) => /evidence.*root cause or any remaining uncertainty.*options with their tradeoffs/i.test(item));
-  const askIdx = bugfixContract.complete.findIndex((item) => /asked which path to take through request_input.*answered before/i.test(item));
-  const implIdx = bugfixContract.complete.findIndex((item) => /chosen fix is implemented/i.test(item));
+  const investigateIdx = bugfixContract.complete.findIndex((item) => /deeply investigated to its root cause and reproduced where practical before framing options or implementing/i.test(item));
+  const basisIdx = bugfixContract.complete.findIndex((item) => /evidence.*root cause or any remaining uncertainty.*options with their tradeoffs.*remove, simplify, or avoid path when warranted/i.test(item));
+  const askIdx = bugfixContract.complete.findIndex((item) => /asked which path to take through request_input.*answered before implementing the chosen path/i.test(item));
+  const implIdx = bugfixContract.complete.findIndex((item) => /chosen path is implemented/i.test(item));
   assert.ok(
     investigateIdx >= 0 && basisIdx > investigateIdx && askIdx > basisIdx && implIdx > askIdx,
-    "bugfix completion contract must require investigation, operator-facing basis, request_input answer, and then implementation in order",
+    "bugfix completion contract must require deep root-cause investigation and reproduction, operator-facing basis with warranted remove/simplify/avoid options, request_input answer, and then implementation in order",
   );
 });
 

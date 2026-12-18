@@ -23,6 +23,7 @@ import {
   VOICE_MODE_LABEL,
   VOICE_RECORDING_ID_HEADER,
   VOICE_REASON_TEXT,
+  voiceCapable,
   type VoiceConfig,
   type VoiceMode,
   type VoiceState,
@@ -585,7 +586,10 @@ export function VoiceSettingsPanel({
         </span>
       </label>}
     </div>
-    <VoiceCardPlacement />
+    <VoiceCardPlacement
+      voiceConfig={config}
+      desktopFloating={typeof window !== "undefined" && !!window.missionDesktop?.isDesktop && voiceCapable(voice, "floating-windows")}
+    />
     <VoiceIndicatorSettings />
   </>;
 

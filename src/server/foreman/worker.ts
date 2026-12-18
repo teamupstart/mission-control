@@ -15,7 +15,6 @@ import type {
   PromptedRecoveryClaim,
 } from "@shared/protocol.ts";
 import {
-  INTENT_MAX,
   PROMPTED_DECISION_GAPS_MAX,
   PROMPTED_DECISION_GAP_DETAIL_MAX,
   PROMPTED_DECISION_GAP_ID_MAX,
@@ -86,6 +85,7 @@ import {
   hasPane,
   inFlightItem,
   planFromVerify,
+  queueDrained,
   reconcileGaps,
   tickTargets,
 } from "./queue-machine.ts";
@@ -150,11 +150,16 @@ import {
   tryWorkflowCompletionClaim,
 } from "./workflow-claim.ts";
 import { operatorAnswersDigest } from "../workflows/operator-answers.ts";
-import { automaticWrapupBlock, diffChangedPaths as changedPaths, diffReviewPaths } from "./wrapup-eligibility.ts";
+import {
+  automaticWrapupBlock,
+  diffChangedPaths as changedPaths,
+  diffReviewPaths,
+  kindRequiresExplicitWorkflow,
+} from "./wrapup-eligibility.ts";
 import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
-import { draftProposedIntent } from "./intent-draft.ts";
+import { draftProposedIntent, intentDraftFallback } from "./intent-draft.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { IntentMismatchTrigger } from "@shared/intent.ts";
@@ -1411,7 +1416,9 @@ function intentGapLine(gap: { path?: string | null; detail: string }): string {
 
 /**
  * Draft a replacement intent and file Foreman's mismatch card for the episode `intent` names. A
- * failed draft files the card with the current intent in the box rather than losing the question.
+ * draft that leaves the intent's wording as it is, and a failed draft (which falls back to the
+ * current intent), have nothing to offer: the daemon refuses to file that card, so the operator is
+ * not asked and the next verification that finds the intent stale drafts again.
  * `asked` when the operator now has a card for the conversation: this one, or one the daemon says is
  * already open. `unknown` when the daemon never answered, so the card may have been stored: the
  * caller holds, and a later pass reads the state. Any other refusal changes nothing and returns
@@ -1434,7 +1441,13 @@ async function fileIntentMismatchCard(
     transcript,
   }, ...roleModelOptions(cfg, "review")));
   if (drafted.kind === "failed") {
-    log(`${session.name}: could not draft a replacement intent (${drafted.reason}); the card offers the current intent`);
+    log(`${session.name}: could not draft a replacement intent (${drafted.reason}); with no new wording to offer, the daemon files no card`);
+  }
+  // The fallback for a failed draft is the current intent, for which the daemon files no card.
+  const proposedIntent = drafted.kind === "draft" ? drafted.proposedIntent : intentDraftFallback(intent.objective);
+  if (proposedIntent === null) {
+    log(`${session.name}: intent mismatch card not filed (the current intent cut to fit would lift the operator's handoff hold)`);
+    return "not-asked";
   }
   const filing = await client.fileIntentMismatch(session.id, {
     expectedIntent: intent,
@@ -1442,8 +1455,7 @@ async function fileIntentMismatchCard(
     // The filing refuses a blank reason or gap line, so a verdict that left one blank still files.
     reason: oneLine(reason, 2_000) || "Foreman's verifier found the work and the intent apart.",
     gaps: gaps.filter((line) => line.trim() !== "").slice(0, 10),
-    // The fallback is the current intent, cut to what the card's box and Accept can hold.
-    proposedIntent: drafted.kind === "draft" ? drafted.proposedIntent : intent.objective.trim().slice(0, INTENT_MAX),
+    proposedIntent,
   });
   if (filing.kind === "filed") {
     log(`${session.name}: asked the operator whether the intent is out of date (${trigger}, review ${filing.reviewId})`);
@@ -2039,6 +2051,7 @@ function reasonLabel(reason: Exclude<ShipShepherdDecision, { kind: "skip" }>["re
     case "idle_ambiguous": return "ambiguous idle checkout";
     case "direct_handoff_missing_pr": return "missing direct-handoff PR";
     case "verification_failed": return "verification failure";
+    case "workflow_unstarted": return "unstarted bound workflow";
   }
 }
 
@@ -2075,6 +2088,96 @@ async function sweepOrphanedQueues(client: ForemanClient): Promise<void> {
 }
 
 /**
+ * Whether an active Foreman Complete binding stands in for this session's explicit Workflow
+ * (`AutomaticWrapupInput.automaticBinding`).
+ *
+ * The console bind chip attaches a binding in the workflow store and never writes
+ * `task.workflowId`, so a chip-bound chat or resident task reads as "no explicit Workflow"
+ * from the task row alone and was retired as human-ended before its Workflow could start.
+ * The daemon's publication-ownership answer is the one place that sees the binding, and it
+ * is the same read the plan path already makes.
+ *
+ * Answers `bound: false` without a read for every kind that does not need one, and for a task
+ * that already selected a Workflow, so only an unselected chat or resident pays for the request.
+ * Answers `unreadable` with its reason when ownership cannot be read: the daemon's own reason for
+ * a paused, orphaned or unreadable binding, or the failed request's error. Those need different
+ * fixes, so the reason is kept for the log. A `human_ended` block CONSUMES the completion, so
+ * every caller holds on `unreadable` and asks again next tick rather than retiring a completion
+ * whose binding might still own it.
+ */
+export type AutomaticBindingAnswer = { bound: boolean } | { unreadable: string };
+
+export async function automaticBindingFor(
+  client: Pick<ForemanClient, "planPublicationContext">,
+  session: Pick<Session, "id" | "task">,
+): Promise<AutomaticBindingAnswer> {
+  const task = session.task;
+  if (!task || !kindRequiresExplicitWorkflow(task.kind) || task.workflowId !== null) return { bound: false };
+  const read = await client.planPublicationContext(session.id).then(
+    (context) => ({ context }),
+    (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+  );
+  if ("error" in read) return { unreadable: `the ownership read failed (${read.error})` };
+  if (read.context.owner === "unavailable") return { unreadable: read.context.reason };
+  return { bound: read.context.owner === "workflow" && read.context.triggerMode === "foreman_complete" };
+}
+
+/**
+ * Whether this session's active binding is a Foreman Complete one that a review-artifact retire
+ * would leave waiting (`PromptedCompletionDecision.bindingPending`), for any task kind. Null when
+ * the ownership read failed. A paused or orphaned binding answers false: it starts nothing either
+ * way, and its own ownership notice is how the operator learns about it.
+ */
+export async function bindingPendingFor(
+  client: Pick<ForemanClient, "planPublicationContext">,
+  session: Pick<Session, "id">,
+): Promise<boolean | null> {
+  const context = await client.planPublicationContext(session.id).catch(() => null);
+  if (!context) return null;
+  return context.owner === "workflow" && context.triggerMode === "foreman_complete";
+}
+
+/** True only for an answer that names an active Foreman Complete binding. */
+function boundAnswer(answer: AutomaticBindingAnswer): boolean {
+  return "bound" in answer && answer.bound;
+}
+
+/** The reason a binding answer could not be read, or null when it was. */
+function unreadableReason(answer: AutomaticBindingAnswer): string | null {
+  return "unreadable" in answer ? answer.unreadable : null;
+}
+
+/**
+ * Whether a direct-ship latch must prove, in the daemon's own write, that no binding owns the
+ * session.
+ *
+ * A chat or resident can reach direct shipping only through an explicit Workflow, and a chip
+ * binding is one. The worker's reads of that binding are observations, not locks: a binding
+ * attached after the last read would otherwise get the direct-ship instruction typed beside
+ * it. Sending `owner: "skill"` makes the consume statement refuse the latch whenever any
+ * non-archived binding exists for the note (`consumePromptedGeneration` in `db.ts`), so a
+ * refused write types nothing. Only the direct-ship write carries it: a held consume records
+ * no handoff and must not be refused for a binding.
+ */
+function directShipNeedsUnboundOwner(session: Pick<Session, "task">, plan: "auto-wrapup" | "hold"): boolean {
+  return plan === "auto-wrapup" && kindRequiresExplicitWorkflow(session.task?.kind);
+}
+
+/** Logs a held binding read once per completed generation rather than once per tick. */
+const bindingHolds = new PromptedHoldLog();
+
+function noteBindingHold(session: Session, live: readonly Session[], reason: string | null): void {
+  bindingHolds.retainOnly(new Set(live.map((s) => s.agentSessionId ?? s.id)));
+  const key = session.agentSessionId ?? session.id;
+  if (reason === null) {
+    bindingHolds.forget(key);
+    return;
+  }
+  if (!bindingHolds.shouldLog(key, session.workCycle?.generation ?? 0)) return;
+  log(`${session.name}: automatic wrap-up held - the workflow binding's ownership could not be read: ${reason}`);
+}
+
+/**
  * The evidence read a drained queue's completion takes before any card or Workflow claim.
  *
  * The pure machines catch durable task kind and explicit output contracts before reaching
@@ -2090,6 +2193,7 @@ export async function drainCompletionEvidence(
   cfg: Pick<ForemanConfig, "skipScoutWrapup" | "skipReviewArtifactWrapup">,
   session: Pick<Session, "id" | "task">,
   objective: string | null,
+  automaticBinding: boolean,
 ): Promise<{ diff: SessionDiff | null; transcriptAnchor: number | null; block: AutomaticWrapupBlock | null }> {
   const [diff, transcriptAnchor] = await Promise.all([
     client.diff(session.id).catch(() => null),
@@ -2098,6 +2202,7 @@ export async function drainCompletionEvidence(
   const block = automaticWrapupBlock({
     taskKind: session.task?.kind ?? null,
     workflowId: session.task?.workflowId ?? null,
+    automaticBinding,
     objective,
     // A truncated patch is not a complete file list. Treating its visible prefix as
     // exhaustive could hide a later source file and incorrectly classify a mixed change.
@@ -2193,6 +2298,11 @@ async function processTarget(
   const goalRead = await client.goal(fresh.id).then((goal) => ({ goal }), () => null);
   const intent = goalRead?.goal ?? null;
   const actions = queueActions(client, cfg, resolvedSessionIntent(intent));
+  // Only the drained-queue wrap-up reads the binding, so only a drained queue pays for it.
+  const bindingAnswer: AutomaticBindingAnswer = queueDrained(queue.items) && queue.wrapupAskedAt === null
+    ? await automaticBindingFor(client, fresh)
+    : { bound: false };
+  const automaticBinding = boundAnswer(bindingAnswer);
 
   const action = decideQueueTick({
     session: fresh,
@@ -2202,6 +2312,7 @@ async function processTarget(
     cfg: qcfg,
     mayActLive: foremanMayActLive(cfg, fresh.cwd, fresh.repoRoot),
     now: Date.now(),
+    automaticBinding,
   });
 
   if (action.kind === "triage") {
@@ -2221,6 +2332,12 @@ async function processTarget(
   if (!goalRead && (action.kind === "ask-wrapup" || action.kind === "skip-wrapup" || action.kind === "auto-wrapup")) {
     return false;
   }
+  // An unreadable binding decides no wrap-up: a skip would consume the drain on a completion
+  // the binding may still own, and an ask or a direct instruction could race it.
+  const wrapupAction = action.kind === "ask-wrapup" || action.kind === "skip-wrapup" || action.kind === "auto-wrapup";
+  const bindingHold = wrapupAction ? unreadableReason(bindingAnswer) : null;
+  noteBindingHold(fresh, live, bindingHold);
+  if (bindingHold !== null) return false;
   if (action.kind === "ask-wrapup" || action.kind === "auto-wrapup") {
     const completionIntent = action.kind === "auto-wrapup"
       ? action.intentGuard
@@ -2230,6 +2347,7 @@ async function processTarget(
       cfg,
       fresh,
       completionIntent?.objective ?? null,
+      automaticBinding,
     );
     if (block) {
       // The same settled-idle evidence the queue machine's own retirement waits for: an
@@ -2264,6 +2382,13 @@ async function processTarget(
       if (claim.kind === "claimed") {
         log(`${fresh.name}: workflow claimed queue completion for run ${claim.result.runId}`);
         return true;
+      }
+      // The binding was this chat's only explicit Workflow. Removed between the read and the
+      // claim, it leaves a human-ended task: hold, and the next tick's read retires it rather
+      // than typing a shipping instruction the operator never chose.
+      if (automaticBinding && claim.result.reason === "no_binding") {
+        log(`${fresh.name}: automatic wrap-up held - the workflow binding was removed before its claim`);
+        return false;
       }
       if (claim.result.reason === "manual_trigger") {
         // A Manual binding is an existing operator choice. It may own PR creation itself,
@@ -2427,6 +2552,12 @@ async function refreshPromptedCandidate(
     client.goal(session.id).catch(() => null),
   ]);
   if (!queueRead) return null;
+  // Re-read, not carried: a binding detached while the verifier ran must turn a chip-bound
+  // chat back into a human-ended one here, or the no-binding claim below would fall through
+  // to direct shipping on a task the operator never sent to automatic shipping.
+  const bindingAnswer = await automaticBindingFor(client, session);
+  if (unreadableReason(bindingAnswer) !== null) return null;
+  const automaticBinding = boundAnswer(bindingAnswer);
   const current = decidePromptedWrapup({
     session,
     bucket: reportBucket(session, sessions),
@@ -2434,6 +2565,7 @@ async function refreshPromptedCandidate(
     intent,
     cfg: pcfg,
     now: Date.now(),
+    automaticBinding,
   });
   if (
     current.kind !== expected.kind ||
@@ -2489,6 +2621,15 @@ export async function processPromptedWrapup(
   // A failed read is not evidence of anything: decide nothing and retry next tick.
   const goal = await client.goal(session.id).catch(() => null);
 
+  // A chip-bound chat or resident task has no `workflowId`; its binding is its explicit
+  // Workflow. Resolved once here and handed to both eligibility asks below. An unreadable
+  // answer holds rather than letting the decision retire the completion as human-ended.
+  const bindingAnswer = await automaticBindingFor(client, session);
+  const bindingHold = unreadableReason(bindingAnswer);
+  noteBindingHold(session, live, bindingHold);
+  if (bindingHold !== null) return false;
+  const automaticBinding = boundAnswer(bindingAnswer);
+
   const candidate = decidePromptedWrapup({
     session,
     bucket: reportBucket(session, live),
@@ -2496,6 +2637,7 @@ export async function processPromptedWrapup(
     intent: goal,
     cfg: pcfg,
     now: Date.now(),
+    automaticBinding,
   });
   notePromptedHold(session, live, candidate);
   if (candidate.kind === "skip") return false;
@@ -2615,9 +2757,19 @@ export async function processPromptedWrapup(
     session,
     candidate.objective,
     cfg,
+    automaticBinding,
     diff.truncated ? null : diffReviewPaths(diff.patch),
   );
   if (block) {
+    // R2: a review-artifact retire on a session whose Foreman Complete binding is still waiting
+    // says so on the decision, which is what makes it visible as an unstarted workflow rather
+    // than a silent retire. Read for any task kind; a failed read holds and retries next tick,
+    // because the decision is written once and a missing mark would hide the workflow for good.
+    const pending = block.kind === "review_artifact" ? await bindingPendingFor(client, session) : false;
+    if (pending === null) {
+      log(`${session.name}: prompted wrap-up held - the workflow binding's ownership could not be read`);
+      return false;
+    }
     const current = await refreshPromptedCandidate(client, pcfg, candidate);
     if (
       !current ||
@@ -2625,11 +2777,12 @@ export async function processPromptedWrapup(
         outcome: "retired",
         summary: block.reason,
         gaps: [],
+        ...(pending ? { bindingPending: true as const } : {}),
       }))
     ) {
       return false;
     }
-    log(`${session.name}: prompted automatic wrap-up skipped - ${block.reason}`);
+    log(`${session.name}: prompted automatic wrap-up skipped - ${block.reason}${pending ? " (its bound workflow has not started)" : ""}`);
     return true;
   }
 
@@ -2925,7 +3078,11 @@ export async function processPromptedWrapup(
         : { outcome: "held", summary: plan.why, gaps: blockingDecisionGaps(trackedDecisionGaps) },
       {
         ...(plan.kind === "auto-wrapup" ? { directHandoff: "direct-ship" as const } : {}),
-        ...(planPublication ? { expectedPlanPublication: planPublication } : {}),
+        ...(planPublication
+          ? { expectedPlanPublication: planPublication }
+          : directShipNeedsUnboundOwner(current.session, plan.kind)
+            ? { expectedPlanPublication: { owner: "skill" as const } }
+            : {}),
       },
     ))
   ) return false;
@@ -3061,6 +3218,7 @@ function boundedDecision(decision: PromptedCompletionDisposition): PromptedCompl
       detail: clamp(gap.detail, PROMPTED_DECISION_GAP_DETAIL_MAX),
       strikes: gap.strikes,
     })),
+    ...(decision.bindingPending ? { bindingPending: true as const } : {}),
   };
 }
 

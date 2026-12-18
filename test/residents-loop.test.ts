@@ -225,9 +225,15 @@ test("loop schedule settings are discoverable by name, scoped to the resident an
   const { call, get: read, manager, registry } = settingsFixture(f);
   const key = "residents.profile.loopSchedule";
   const get = () => read(key);
+  assert.deepEqual(call({ operation: "find", query: "watcher" }), {
+    ok: true,
+    operation: "find",
+    matches: [{ key, label: "Watcher loop schedule", access: "read-write" }],
+  });
+  enableLiveSchedules(false);
   assert.deepEqual(call({ operation: "find", query: "watcher" }), { ok: true, operation: "find", matches: [] });
   enableLiveSchedules(true);
-  t.after(() => enableLiveSchedules(false));
+  t.after(() => enableLiveSchedules(true));
   for (const query of ["watcher", "resident", "loop", "hours", "interval", "active"]) {
     const found = call({ operation: "find", query });
     assert.ok(found.ok && found.operation === "find" && found.matches.some(m => m.key === key && m.access === "read-write"));

@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { dispatchedSdkHookIdentity } from "../fixtures/sdk-hook-identity.ts";
 
 /**
@@ -113,6 +114,7 @@ test("a skin repaints the dashboard behind Settings at once, persists, and a ref
 
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Display" }).click();
+  await openDisplaySection(page, "Theme & layout");
   const picker = page.getByRole("radiogroup", { name: "Skin" });
   await expect(picker).toBeVisible();
   await expect(picker.getByRole("radio")).toHaveCount(Object.keys(SKINS).length);
@@ -140,6 +142,7 @@ test("a skin repaints the dashboard behind Settings at once, persists, and a ref
   // ---- a reload comes back in it, from the first paint ----
   await page.reload();
   await expectPainted(page, "Daylight");
+  await openDisplaySection(page, "Theme & layout");
   await expect(page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }))
     .toBeChecked();
   observed("Daylight survived a reload");
@@ -232,6 +235,7 @@ async function chrome(page: Page): Promise<{
 async function openDisplaySettings(page: Page): Promise<ReturnType<Page["getByRole"]>> {
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Display" }).click();
+  await openDisplaySection(page, "Theme & layout");
   const picker = page.getByRole("radiogroup", { name: "Skin" });
   await expect(picker).toBeVisible();
   return picker;
@@ -242,6 +246,14 @@ test("Paper, Blueprint and Neon Dusk each apply live, persist, and leave the top
   daemon,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  // The Line ships Disabled by default; enable it explicitly here because this spec verifies
+  // that every decorated skin preserves the Line's geometry and typography.
+  const lineOn = await fetch(`${daemon.baseURL}/api/ui/config`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ lineHidden: false }),
+  });
+  expect(lineOn.ok, "the daemon should accept enabling the Line").toBe(true);
   const seeded = await fetch(`${daemon.baseURL}/api/tasks`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -289,6 +301,7 @@ test("Paper, Blueprint and Neon Dusk each apply live, persist, and leave the top
     // ---- persisted: a reload comes back in it ----
     await page.reload();
     await expectPainted(page, name);
+    await openDisplaySection(page, "Theme & layout");
     await expect(page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name, exact: true }))
       .toBeChecked();
     const settingsHeading = page.getByRole("heading", { name: "Settings", level: 2 });
@@ -398,6 +411,7 @@ test("a workflow canvas minimap shows the skin chosen while it was off screen", 
   // Settings is its own route, so the canvas is not on screen while the skin is chosen.
   await page.getByRole("button", { name: /^Settings(?:$| -)/ }).click();
   await page.getByRole("tab", { name: "Display" }).click();
+  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("radiogroup", { name: "Skin" }).getByRole("radio", { name: "Daylight", exact: true }).check();
   await expectPainted(page, "Daylight");
   await expect.poll(() => storedSkin(daemon.baseURL)).toBe("daylight");
@@ -441,7 +455,7 @@ test.describe("Neon Dusk", () => {
     const stored = await fetch(`${daemon.baseURL}/api/ui/config`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ skin: "neon-dusk" }),
+      body: JSON.stringify({ skin: "neon-dusk", lineHidden: false }),
     });
     expect(stored.ok).toBe(true);
     // A parked backlog task: a queue nothing can start, which turns the Line's Backlog stage -

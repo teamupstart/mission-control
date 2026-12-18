@@ -406,6 +406,8 @@ test("a launch initializes, starts a thread, binds it, and delivers turn one", a
   assert.deepEqual((turn?.params as { input: unknown[] })?.input, [
     { type: "text", text: "do the thing", text_elements: [] },
   ]);
+  // The handle records the turn-one text it actually delivered, for launch presentation.
+  assert.equal(handle.acceptedPromptText, "do the thing");
 
   await handle.stop();
   await drained;
@@ -547,6 +549,10 @@ test("an unusable config/read delivers standing instructions in turn one instead
     // And the handle SAYS so, because the launch snapshot records the channel that really
     // carried the text and an assignment later reads it to decide whether to repeat the rule.
     assert.equal(handle.standingInstructionsMechanism, "prompt-prefix");
+    // The handle records the bytes that were delivered, not the operator's bare request, so
+    // launch presentation hides the in-prompt block instead of showing it as the user's words.
+    assert.equal(handle.acceptedPromptText, turn.input[0]?.text);
+    assert.notEqual(handle.acceptedPromptText, "do the thing");
   }
 });
 

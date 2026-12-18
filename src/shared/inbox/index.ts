@@ -18,10 +18,29 @@ export {
 } from "./written-detail.ts";
 export {
   buildInboxWrittenPreview,
+  classifyInboxOutcomeTone,
   inboxListPreview,
+  type InboxOutcomeTone,
   type InboxPreviewReference,
   type InboxWrittenPreview,
 } from "./preview.ts";
+export {
+  buildReplyGroupLocalSummary,
+  chunkReplyBatch,
+  isVerifiedReplyConversationKey,
+  projectVisibleReplyGroups,
+  replyBatchSnapshotToken,
+  VOICE_REPLY_GROUP_CARD_PREFIX,
+  voiceReplyGroupCardKey,
+  voiceReplyGroupKey,
+  type ProjectReplyGroupsInput,
+  type ReplyGroupCaveat,
+  type ReplyGroupLocalSummary,
+  type ReplyGroupReference,
+  type ReplyGroupTimelineEntry,
+  type ReplySnapshotMember,
+  type VisibleReplyGroup,
+} from "./reply-groups.ts";
 export {
   BLOCKED_LABEL,
   blockedDrawingOf,

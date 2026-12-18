@@ -27,7 +27,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -171,7 +171,9 @@ import { dismissAttentionItems, listAttentionDismissals } from "./attention-dism
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
-import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WorkflowUnstartedSubmitSchema } from "@shared/workflow-unstarted.ts";
+import { acceptAndStartUnstartedWorkflow, submitUnstartedWorkflow } from "./workflow-unstarted.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -701,7 +703,7 @@ import {
 import { startSetupService } from "./setup/service.ts";
 import { locateExecutable } from "./executables/locator.ts";
 import { acknowledgeSetupRows } from "@shared/setup-banner.ts";
-import type { SetupChecksView } from "@shared/setup-catalog.ts";
+import { setupReadingFlags, type SetupChecksView } from "@shared/setup-catalog.ts";
 import { createSetupSnapshotTracker } from "./setup/snapshots.ts";
 import { costTelemetryStatus, setCostConfig } from "./cost.ts";
 import {
@@ -2080,8 +2082,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
   const setupSnapshots = createSetupSnapshotTracker(randomUUID);
-  /** The Setup probe round in flight, which a concurrent `GET /api/setup/checks` joins. */
-  let setupRound: Promise<SetupChecksView> | null = null;
+  /** The Setup probe round in flight, keyed by its resolved flag stamp so a read after a flag toggle never joins a stale round. */
+  let setupRound: { flagsKey: string; promise: Promise<SetupChecksView> } | null = null;
   // Bound to THIS daemon's stored per-multiplexer terminal preference, which is what makes
   // the terminal a raised multiplexer session opens the one the operator picked. The
   // mechanism defaults are Automatic on their own - see `automaticFocusEmulator` - so every
@@ -3401,10 +3403,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdateBuiltinWorkflowRoundLimitSchema);
     if (!parsed.ok) return parsed.res;
-    if (parsed.data.judgeRepairPolicy !== undefined) {
-      const disabled = disabledFeatureResponse(c, WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID);
-      if (disabled) return disabled;
-    }
     const result = manager.setBuiltinRoundLimit(c.req.param("id"), parsed.data.maxRepairRounds,
       undefined, parsed.data.judgeRepairPolicy);
     return result.ok ? c.json({ workflow: result.workflow, summary: result.summary }) : workflowFailure(c, result);
@@ -8717,6 +8715,61 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(result.goal);
   });
 
+  // The unstarted-workflow safety net (docs/workflows.md#when-a-bound-workflow-has-not-started):
+  // the inbox row's Submit now, and Accept intent and start workflow for an unresolved intent.
+  // The operator's alone: Foreman's own submit is a later phase with its own route. Each names the
+  // episode it was drawn for, and the daemon recomputes the classification before acting.
+  app.post("/api/sessions/:id/workflow-unstarted/submit", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can start this workflow from here." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = submitUnstartedWorkflow(
+      { registry, workflows: manager }, c.req.param("id"), parsed.data.expected, "operator",
+    );
+    return result.ok
+      ? c.json({ record: result.record, runId: result.runId, idempotent: result.idempotent }, result.idempotent ? 200 : 202)
+      : c.json({
+        error: result.error,
+        code: result.code,
+        record: result.record,
+        ...(result.reviewId ? { reviewId: result.reviewId } : {}),
+      }, result.status);
+  });
+  app.post("/api/sessions/:id/workflow-unstarted/accept-and-start", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can accept this intent and start its workflow." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = acceptAndStartUnstartedWorkflow(
+      { registry, workflows: manager },
+      c.req.param("id"),
+      parsed.data.expected,
+      featureEnabled(EDITABLE_INTENT_FLAG_ID),
+    );
+    if (!result.ok) {
+      return c.json({
+        error: result.error,
+        code: result.code,
+        accepted: false,
+        ...(result.reviewId ? { reviewId: result.reviewId } : {}),
+      }, result.status);
+    }
+    const submit = result.submit;
+    // Both results: the intent is accepted either way, and a refused submit says why.
+    return submit.ok
+      ? c.json({ accepted: true, record: submit.record, runId: submit.runId, idempotent: submit.idempotent }, 202)
+      : c.json({
+        accepted: true,
+        error: submit.error,
+        code: submit.code,
+        record: submit.record,
+        ...(submit.reviewId ? { reviewId: submit.reviewId } : {}),
+      }, submit.status);
+  });
+
   // The intent a session is judged against, as a document (docs/plans/editable-intent, contract
   // C6): the Goal, its History, the opening request and the steering notes. A dashboard read,
   // behind the `editable-intent` preview like every intent route.
@@ -10686,7 +10739,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         const sameTask = (taskId: string | null) => target.kind === "session" && target.taskId !== null && target.taskId === taskId;
         if (open?.kind === "reply") {
           const reply = replies?.get(open.id);
-          return reply && (reply.author.key === key || sameTask(reply.taskId)) ? open : undefined;
+          return reply && replies?.isListedVisible(reply) && (reply.author.key === key || sameTask(reply.taskId)) ? open : undefined;
         }
         if (open) {
           const report = reports?.get(open.id);
@@ -10907,12 +10960,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // side. Each response still gets its own snapshot token, and a read after the round settles
   // probes again.
   app.get("/api/setup/checks", async (c) => {
-    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => {
-      setupRound = null;
-      // A Copilot paused because no harness could run it checks again once Setup has looked.
-      deps.copilot?.harnessesChecked();
-    });
-    return c.json(setupSnapshots.issue(await setupRound));
+    const activeDeps = setupDeps ?? defaultSetupDeps();
+    const flagsKey = setupReadingFlags(activeDeps.flagEnabled ?? featureEnabled) ?? "";
+    let round = setupRound && setupRound.flagsKey === flagsKey ? setupRound : null;
+    if (!round) {
+      const started: { flagsKey: string; promise: Promise<SetupChecksView> } = {
+        flagsKey,
+        promise: setupChecksView(activeDeps).finally(() => {
+          if (setupRound === started) setupRound = null;
+          // A Copilot paused because no harness could run it checks again once Setup has looked.
+          deps.copilot?.harnessesChecked();
+        }),
+      };
+      setupRound = started;
+      round = started;
+    }
+    return c.json(setupSnapshots.issue(await round.promise));
   });
 
   // Pi's independently launched CLI asks the serving daemon which runtime owns our bridge.

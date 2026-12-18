@@ -1220,6 +1220,13 @@ export type SdkModelSelector = (model: string) => Promise<void | SdkModelSelecti
 
 export interface SdkLaunchReceipt {
   readonly acceptedPromptFingerprint: string | null | Promise<string | null>;
+  /**
+   * The exact turn-one text the driver actually delivered, when settled synchronously at launch.
+   * Drivers that fall back from an out-of-band system-prompt channel to turn-one prose send
+   * different bytes than `opts.prompt`; recording this keeps launch presentation anchored to the
+   * bytes that actually landed in the transcript.
+   */
+  readonly acceptedPromptText?: string | null;
 }
 
 /**

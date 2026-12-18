@@ -127,6 +127,28 @@ function notifyInspection(
     observedAt,
   );
 }
+
+/**
+ * The observation the end-of-tick signal reports for one pull request: what the durable ledger
+ * says now, or what this tick fetched, whichever was recorded later.
+ *
+ * The ledger wins when it is at least as new as the fetch, which is how an in-tick Shipping merge
+ * (it flips `observedState` to MERGED after the fetched OPEN snapshot) reaches subscribers. State
+ * and timestamp always come from the same side, so a signal never pairs an older state with a
+ * newer instant. `fallbackAt` stamps a tick that has neither a ledger row nor a fetch.
+ */
+export function finalInspectionObservation(
+  latest: Pick<InspectorPr, "observedState" | "observedAt" | "observedHeadSha"> | null,
+  observed: { headSha: string; state: PrSnapshot["state"]; at: number } | null,
+  fallbackAt: number,
+): { headSha: string | null; state: PrSnapshot["state"] | null; at: number } {
+  const headSha = observed?.headSha ?? latest?.observedHeadSha ?? null;
+  if (latest?.observedAt != null && (observed === null || latest.observedAt >= observed.at)) {
+    return { headSha, state: latest.observedState ?? observed?.state ?? null, at: latest.observedAt };
+  }
+  return { headSha, state: observed?.state ?? latest?.observedState ?? null, at: observed?.at ?? fallbackAt };
+}
+
 /**
  * Sized for a whole-diff review WITH tool round-trips inside it, from measurement.
  *
@@ -2030,15 +2052,11 @@ export function startInspector(registry: Registry, options: InspectorStartOption
             options.workflowGate ?? (() => "none"),
             options.localReview ?? noLocalReview,
           ));
-          // Re-read after every completed review or failure. The immediate signal above
-          // reports the fetched GitHub head; this one carries the resulting durable ledger.
-          notifyInspection(
-            registry,
-            fresh.key,
-            observed.value?.headSha ?? null,
-            observed.value?.state ?? null,
-            observed.value?.at ?? Date.now(),
-          );
+          // Re-read after every completed review, merge or failure. The immediate signal above
+          // reports the fetched GitHub head; this one carries the resulting durable ledger
+          // (including an in-tick Shipping merge that flipped observedState to MERGED).
+          const final = finalInspectionObservation(getInspectorPr(fresh.key), observed.value, Date.now());
+          notifyInspection(registry, fresh.key, final.headSha, final.state, final.at);
         }
         // Once per sweep, unconditionally. An earlier version did this only when a PR
         // "advanced", which quietly excluded the states most worth seeing: a PR whose

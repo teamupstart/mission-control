@@ -461,6 +461,7 @@ interface LaunchConfig {
  */
 class CodexSdkSession implements SdkSessionHandle {
   acceptedPromptFingerprint: string | null = null;
+  acceptedPromptText: string | null = null;
   /**
    * How this launch actually carried the operator's standing instructions, when it is not
    * what was asked for. Set once, during launch, before the handle is returned.
@@ -960,6 +961,7 @@ class CodexSdkSession implements SdkSessionHandle {
       await this.startTurn(threadId, input);
     }
     this.acceptedPromptFingerprint = injectionFingerprint(prompt);
+    this.acceptedPromptText = prompt;
   }
 
   /**

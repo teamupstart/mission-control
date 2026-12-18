@@ -8,6 +8,7 @@ import { tempDir } from "../../test/temp-root.mjs";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { seedRepo, type DaemonHandle } from "../fixtures/daemon.ts";
+import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 
 const EVIDENCE = artifactsDir("dispatch-trust-card");
@@ -57,6 +58,9 @@ async function allowlists(daemon: DaemonHandle): Promise<Record<"foreman" | "wor
 async function turnOnTrustedFolders(page: Page, daemon: DaemonHandle): Promise<void> {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "trusted-folders", enabled: true }, "PUT");
   await page.reload();
+  // The first stream snapshot applies the seeded flag offs and redraws the topbar. A click before
+  // it can press Dispatch and release over the Residents button that slides under the pointer.
+  await expectDashboardReady(page);
 }
 
 /**

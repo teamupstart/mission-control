@@ -619,7 +619,7 @@ for (const harness of [
     record(home: string, thread: string, tokens: number): void {
       const dir = join(home, ".gemini", "antigravity-cli", "brain", thread, ".system_generated", "logs");
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "transcript.jsonl"), JSON.stringify({
+      writeFileSync(join(dir, "transcript_full.jsonl"), JSON.stringify({
         type: "PLANNER_RESPONSE", step_index: 1, status: "DONE", created_at: "2026-12-15T10:00:00.000Z",
         model: "gemini-3.1-pro", input_tokens: tokens - 1_000, cache_read_tokens: 1_000,
       }) + "\n");

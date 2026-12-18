@@ -78,8 +78,8 @@ export type PiSessionEvent =
   | { type: "turn_end" }
   /** An assistant message began streaming. The ONE activity event per message. */
   | { type: "message_start" }
-  /** An assistant message is final. Carries the turn's usage and any provider error. */
-  | { type: "message_end"; assistant: PiAssistantSummary | null }
+  /** A message is final. Assistant entries carry usage/errors; user entries mark transcript flush order. */
+  | { type: "message_end"; assistant: PiAssistantSummary | null; user?: true }
   | { type: "tool_execution_start"; toolCallId: string; toolName: string; command: string | null; opensPullRequest?: boolean }
   | { type: "tool_execution_update"; toolCallId: string; toolName: string }
   | { type: "tool_execution_end"; toolCallId: string; toolName: string; isError: boolean; prUrls?: string[] }
@@ -99,6 +99,12 @@ export interface PiImage {
 /** How a busy session's turn is queued. Pi's own two words. */
 export type PiStreamingBehavior = "steer" | "followUp";
 
+/**
+ * How Pi dispatched an accepted prompt, in Pi's own words: it started a run, queued the text
+ * into the run in progress, or handled it without either (an extension command or input hook).
+ */
+export type PiPromptOutcome = "started" | "queued" | "handled";
+
 export interface PiPromptOptions {
   /** Required when the session is streaming; omitted starts a fresh turn. */
   streamingBehavior?: PiStreamingBehavior;
@@ -110,8 +116,12 @@ export interface PiPromptOptions {
    * has to know whether the harness took the message. Pi calls this the moment it has -
    * `true` once the turn is handled, queued, or started. A preflight refusal skips
    * this callback and rejects instead.
+   *
+   * `outcome` is how Pi dispatched it. Read it rather than `streaming`: Pi marks a run active
+   * BEFORE it reports `started`, so `streaming` is already true for an idle start. An absent
+   * outcome (a caller that does not report one) leaves `streaming` as the only signal.
    */
-  preflightResult(accepted: boolean): void;
+  preflightResult(accepted: boolean, outcome?: PiPromptOutcome): void;
 }
 
 /**
@@ -136,6 +146,11 @@ export interface PiSession {
   prompt(text: string, options: PiPromptOptions): Promise<void>;
   /** Stop the running turn and wait for the agent to be idle. */
   abort(): Promise<void>;
+  /**
+   * Drop every queued steer and follow-up. `abort()` ends the run but KEEPS these, and the next
+   * run starts by draining them, so a packet that never flushed would still land later.
+   */
+  clearQueue(): void;
   /** Session-local model change. Rejects when the provider has no configured auth. */
   setModel(model: PiModelRef): Promise<void>;
   /** Session-local thinking change, clamped by Pi to what the model supports. */

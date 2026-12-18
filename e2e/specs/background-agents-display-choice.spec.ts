@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
@@ -104,6 +105,7 @@ async function go(page: Page, hash: string): Promise<void> {
 /** Settings > Display, with the Background sub-agents picker in view. */
 async function openPicker(page: Page): Promise<{ picker: Locator; preview: Locator }> {
   await go(page, "#/settings/display");
+  await openDisplaySection(page, "Board cards");
   const panel = page.locator('[data-anchor="display/board-card"]');
   const picker = panel.getByRole("radiogroup", { name: "Board card: Background sub-agents" });
   await picker.scrollIntoViewIfNeeded();

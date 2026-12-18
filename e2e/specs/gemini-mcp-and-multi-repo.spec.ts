@@ -8,6 +8,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import { recordsIn } from "../fixtures/records.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expectRowStatus, openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 
 /**
  * Gemini (Antigravity) inside the Mission Control ecosystem, end to end on `agy acp`: a
@@ -50,6 +51,18 @@ async function task(daemon: DaemonHandle, id: string): Promise<Task | undefined>
   return tasks.find((t) => t.id === id);
 }
 
+async function setGeminiFlag(page: Page, daemon: DaemonHandle, enabled: boolean): Promise<void> {
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await openFeatureFlagsAdvanced(page);
+  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
+  await expect(flag).toBeVisible();
+  const target = enabled ? "true" : "false";
+  if ((await flag.getAttribute("aria-pressed")) !== target) {
+    await flag.click();
+  }
+  await expect(flag).toHaveAccessibleName(`Gemini via Antigravity CLI: ${enabled ? "on" : "off"}`);
+}
+
 test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes both checkouts and records its tokens", async ({
   dashboard: page,
   daemon,
@@ -57,10 +70,6 @@ test("a two-repo Gemini task carries Mission's tools, asks in the inbox, writes 
   test.setTimeout(180_000);
   // Preserve this test's paid-account pricing check. The default fake uses Google plan quota.
   writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ apiKey: true }));
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
-  await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   // Exercise the driver's Mission MCP allowlist through a native permission request.
   // The fixture handles this command without a permission request in Auto.
@@ -169,10 +178,6 @@ test("a Gemini SDK session receives the repository's standing instructions out o
 }) => {
   test.setTimeout(120_000);
   const rule = "Run the Gemini linter before every commit.";
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
-  await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   await page.goto(`${daemon.baseURL}/#/settings/standing-instructions`);
   await page.getByPlaceholder("/path/to/repository (or a subdirectory)").fill(daemon.repo);
@@ -236,10 +241,11 @@ test("a Gemini SDK session receives the repository's standing instructions out o
   await shoot(page, "gemini-standing-received");
 });
 
-test("the Skills panel names Gemini's skills directory only while its preview flag is on", async ({
+test("the Skills panel names Gemini's skills directory only while its flag is on", async ({
   dashboard: page,
   daemon,
 }) => {
+  await setGeminiFlag(page, daemon, false);
   await page.goto(`${daemon.baseURL}/#/settings/skills`);
   const blurb = page.locator(".skills-blurb");
   const globalInstall = page.locator(".kb-row").filter({
@@ -250,10 +256,7 @@ test("the Skills panel names Gemini's skills directory only while its preview fl
   await expect(globalInstall).not.toContainText("~/.gemini/skills");
   await expect(blurb).not.toContainText("Gemini");
 
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
-  await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+  await setGeminiFlag(page, daemon, true);
 
   await page.goto(`${daemon.baseURL}/#/settings/skills`);
   await expect(globalInstall).toContainText("~/.gemini/skills");
@@ -263,12 +266,12 @@ test("the Skills panel names Gemini's skills directory only while its preview fl
   await shoot(page, "skills-panel-gemini-on");
 });
 
-test("the Ensemble roster offers Gemini as a candidate only while its preview flag is on", async ({
+test("the Ensemble roster offers Gemini as a candidate only while its flag is on", async ({
   dashboard: page,
   daemon,
 }) => {
   // A member submits through Mission's MCP launch, which Gemini now carries, so it is a candidate
-  // like Claude and Codex. While the preview is off it is not offered at all.
+  // like Claude and Codex. While the flag is off it is not offered at all.
   const rosterOffers = async (): Promise<string[]> => {
     await page.goto(`${daemon.baseURL}/#/fleet`);
     await page.getByRole("button", { name: "Dispatch" }).click();
@@ -281,12 +284,10 @@ test("the Ensemble roster offers Gemini as a candidate only while its preview fl
     await expect(dialog).toBeHidden();
     return offered;
   };
+  await setGeminiFlag(page, daemon, false);
   expect(await rosterOffers()).not.toContain("Gemini (Antigravity)");
 
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
-  await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+  await setGeminiFlag(page, daemon, true);
   expect(await rosterOffers()).toEqual(expect.arrayContaining(["Claude Code", "Codex", "Gemini (Antigravity)"]));
   await shoot(page, "ensemble-roster");
 });
@@ -308,10 +309,6 @@ test("Setup offers Gemini (Antigravity) MCP trust, retires legacy gemini-mcp-tru
   const original = '{\n  // mine\n  "mcpServers": {\n    "mission-control": { "command": "node", "args": ["server.mjs"] }\n  }\n}\n';
   writeFileSync(settings, original);
 
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
-  await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
   // Legacy `gemini-mcp-trust` stays retired; `agy-mcp-trust` is offered under Agent extensions.
   await expect.poll(rowIds).toContain("agy-cli");
   expect(await rowIds()).toContain("agy-mcp-trust");
@@ -345,10 +342,6 @@ test("Setup offers Gemini (Antigravity) MCP trust, retires legacy gemini-mcp-tru
 });
 
 async function enableGeminiManualApproval(page: Page, daemon: DaemonHandle): Promise<void> {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flag = page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
-  await flag.click();
-  await expect(flag).toHaveAccessibleName("Gemini via Antigravity CLI: on");
   const config = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { autoModeOnDispatch: false } });
   expect(config.ok(), await config.text()).toBe(true);
 }

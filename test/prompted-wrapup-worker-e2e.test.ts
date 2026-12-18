@@ -539,6 +539,8 @@ test("a changed-file chat retires before verification or shipping", async () => 
     if (p === "/api/queues") return { status: 200, json: [] };
     if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
     if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    // No binding: the daemon's ownership answer for an unbound session.
+    if (p === "/api/sessions/s1/plan-publication") return { status: 200, json: { owner: "skill" } };
     if (p === "/api/sessions/s1/diff") {
       return {
         status: 200,
@@ -584,10 +586,323 @@ test("a changed-file chat retires before verification or shipping", async () => 
   await stub.close();
 
   assert.equal(retired, true, out);
+  assert.ok(stub.to("GET", "/api/sessions/s1/plan-publication").length > 0, `retired without reading the binding\n${out}`);
   assert.equal(stub.to("GET", "/api/sessions/s1/diff").length, 0, out);
   assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, out);
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
   assert.equal(claudeCalls(fake.log).length, 0, out);
+});
+
+/**
+ * A chat whose binding answer the worker cannot read. Retiring it as human-ended would consume
+ * a completion its Foreman Complete binding may own, so the worker holds and asks again.
+ */
+test("an unreadable binding holds a chat completion instead of retiring it", async () => {
+  const repo = tmp("pw-chat-unreadable-");
+  const fake = mkFakeClaude({ fail: false });
+  const session = mkSession(repo, { task: mkTaskSummary({ kind: "chat", workflowId: null }) });
+  const queue = mkQueue(repo);
+
+  const stub = await startStub((_req, url) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") {
+      return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapup: "pr" }) };
+    }
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/sessions") {
+      const now = Date.now();
+      return { status: 200, json: [{ ...session, lastSeen: now, lastActivity: now - 120_000 }] };
+    }
+    if (p === "/api/reviews") return { status: 200, json: [] };
+    if (p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    if (p === "/api/sessions/s1/plan-publication") {
+      return { status: 200, json: { owner: "unavailable", reason: "The workflow binding is paused or orphaned; resolve its ownership before publication" } };
+    }
+    return { status: 200, json: null };
+  });
+
+  // No `until`: the property is that nothing happens, so the worker runs two idle cadences.
+  const out = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 2 * IDLE_SETTLE_MS });
+  await stub.close();
+
+  assert.ok(stub.to("GET", "/api/sessions/s1/plan-publication").length >= 2, `the binding was never re-read\n${out}`);
+  assert.equal(stub.calls.filter((c) => c.path.endsWith("/wrapup/prompted")).length, 0, `retired on an unreadable binding\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, out);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+  assert.equal(claudeCalls(fake.log).length, 0, out);
+  assert.equal(
+    out.split("the workflow binding's ownership could not be read").length - 1,
+    1,
+    `the held binding was not logged exactly once for its generation\n${out}`,
+  );
+});
+
+/**
+ * The console bind chip attaches a Foreman Complete binding and never writes
+ * `task.workflowId`. That binding is the chat's explicit Workflow: the completion reaches the
+ * verifier and claims the bound run, through the session whose hooks lapsed and whose idle
+ * only the transcript poller observed.
+ */
+test("a chip-bound chat with a lapsed hook reaches verification and claims its binding", async () => {
+  const repo = tmp("pw-chat-chip-");
+  const fake = mkFakeClaude({ fail: false });
+  const session = mkSession(repo, {
+    task: mkTaskSummary({ kind: "chat", workflowId: null }),
+    instrumented: false,
+    stateConfirmed: true,
+  });
+  const stopAt = Date.now() - 120_000;
+  let queue = mkQueue(repo);
+
+  const stub = await startStub((_req, url, raw) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") {
+      return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapup: "pr" }) };
+    }
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/sessions") {
+      return { status: 200, json: [{ ...session, lastSeen: Date.now(), lastActivity: stopAt }] };
+    }
+    if (p === "/api/reviews") return { status: 200, json: [] };
+    if (p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    if (p === "/api/sessions/s1/plan-publication") {
+      return {
+        status: 200,
+        json: { owner: "workflow", bindingId: "binding-chip", workflowVersionId: "wfv-1", triggerMode: "foreman_complete" },
+      };
+    }
+    if (p === "/api/sessions/s1/diff") {
+      return {
+        status: 200,
+        json: { ok: true, patch: "diff --git a/up.ts b/up.ts\n+retry();\n", truncated: false, headSha: "abc123" },
+      };
+    }
+    if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/transcript") {
+      return {
+        status: 200,
+        json: {
+          messages: [{ role: "user", text: GOAL, tools: [] }, { role: "assistant", text: "Added a retry.", tools: [] }],
+          truncated: false,
+        },
+      };
+    }
+    if (p === "/api/sessions/s1/workflow-completion") {
+      const body = JSON.parse(raw) as { expectedWorkCycle: { generation: number } };
+      queue = { ...queue, promptedConsumedGeneration: body.expectedWorkCycle.generation, updatedAt: Date.now() };
+      return { status: 200, json: { claimed: true, runId: "run-chip", submissionId: "sub-1", state: "started" } };
+    }
+    if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
+    if (p === "/api/sessions/s1/queue/wrapup/prompted") return { status: 200, json: { ok: true } };
+    if (p === "/api/sessions/s1/inject") return { status: 200, json: { ok: true } };
+    return { status: 200, json: null };
+  });
+
+  const out = await runWorker({
+    port: stub.port,
+    claudeBin: fake.bin,
+    claudeLog: fake.log,
+    ms: 20_000,
+    until: () => stub.to("POST", "/api/sessions/s1/workflow-completion").length > 0,
+  });
+  await stub.close();
+
+  const claims = stub.to("POST", "/api/sessions/s1/workflow-completion");
+  assert.equal(claims.length, 1, `expected exactly one workflow claim\n${out}`);
+  assert.equal(stub.calls.filter((c) => c.path.endsWith("/wrapup/prompted")).length, 0, `retired as human-ended\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, `Straight to PR ran beside the binding\n${out}`);
+  assert.equal(claudeCalls(fake.log).length, 1, out);
+  assert.match(out, /workflow claimed prompted completion for run run-chip/);
+});
+
+const CHIP_BINDING = { owner: "workflow", bindingId: "binding-chip", workflowVersionId: "wfv-1", triggerMode: "foreman_complete" };
+
+/**
+ * A chip-bound chat whose one work-queue item is verified, so its queue has drained and the drain
+ * trigger owns the wrap-up. `planPublication` answers the binding read; `completion` answers the
+ * Workflow claim. Every write the drain could make is recorded by the stub.
+ */
+async function drainedChatStub(
+  repo: string,
+  opts: { planPublication: () => { status: number; json: unknown }; completion?: { status: number; json: unknown } },
+): Promise<Stub> {
+  const now = Date.now();
+  const session = mkSession(repo, {
+    task: mkTaskSummary({ kind: "chat", workflowId: null }),
+    queue: {
+      openCount: 0, totalCount: 1, inFlightState: null, inFlightIntent: null, round: 0, blockingGaps: 0,
+      verifiedCount: 1, escalatedCount: 0, drained: true, wrapupAskedAt: null, wrapupAnswered: false, updatedAt: now,
+    },
+  });
+  const queue = mkQueue(repo, {
+    items: [{
+      id: "item-1", noteKey: "agent-1", seq: 0, intent: "Add retry handling to the uploader.", state: "verified",
+      round: 0, baseSha: null, transcriptAnchor: null, gaps: [], sendAttempts: 1, verifyFailures: 0,
+      escalationReason: null, lastVerdict: "done", approvedAt: null, proposedPayload: null, recoveredAt: null,
+      revision: 1, createdAt: now - 300_000, updatedAt: now - 200_000, sentAt: now - 300_000, completedAt: now - 200_000,
+    }],
+  });
+  return startStub((_req, url) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") {
+      return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapupTriggers: ["drain"], wrapup: "pr" }) };
+    }
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/sessions") {
+      return { status: 200, json: [{ ...session, lastSeen: Date.now(), lastActivity: Date.now() - 120_000 }] };
+    }
+    if (p === "/api/reviews") return { status: 200, json: [] };
+    if (p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    if (p === "/api/sessions/s1/plan-publication") return opts.planPublication();
+    if (p === "/api/sessions/s1/diff") {
+      return { status: 200, json: { ok: true, patch: "diff --git a/up.ts b/up.ts\n+retry();\n", truncated: false, headSha: "abc123" } };
+    }
+    if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/workflow-completion") return opts.completion ?? { status: 200, json: null };
+    if (p.startsWith("/api/sessions/s1/queue/wrapup")) return { status: 200, json: { ok: true } };
+    if (p === "/api/sessions/s1/inject") return { status: 200, json: { ok: true } };
+    return { status: 200, json: null };
+  });
+}
+
+/**
+ * An `until` that is met only after `cond` has held for `windowMs` more, so the worker stays alive
+ * through a further idle cadence and a hold that lapses on its next tick is still observed.
+ */
+function andThenObserve(cond: (out: string) => boolean, windowMs: number): (out: string) => boolean {
+  let seenAt = 0;
+  return (out) => {
+    if (seenAt === 0 && cond(out)) seenAt = Date.now();
+    return seenAt > 0 && Date.now() - seenAt >= windowMs;
+  };
+}
+
+/** Every write by which a drained queue's wrap-up could act. */
+function drainWrites(stub: Stub): Recorded[] {
+  return stub.calls.filter((c) => c.method === "POST" && (c.path.startsWith("/api/sessions/s1/queue/wrapup") || c.path === "/api/sessions/s1/inject"));
+}
+
+test("a drained chat whose binding cannot be read holds its wrap-up and names why", async () => {
+  const repo = tmp("pw-drain-unreadable-");
+  const fake = mkFakeClaude({ fail: false });
+  const stub = await drainedChatStub(repo, { planPublication: () => ({ status: 503, json: { error: "Workflow manager unavailable" } }) });
+  // Two idle cadences, so a hold that lapsed into a skip or an ask on a later tick would show.
+  const out = await runWorker({ port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 2 * IDLE_SETTLE_MS });
+  await stub.close();
+
+  assert.ok(stub.to("GET", "/api/sessions/s1/plan-publication").length >= 2, `the binding was not re-read\n${out}`);
+  assert.deepEqual(drainWrites(stub), [], `the drain retired, asked or shipped on an unreadable binding\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, out);
+  assert.match(out, /automatic wrap-up held - the workflow binding's ownership could not be read: the ownership read failed/);
+});
+
+test("a drained chip-bound chat whose claim finds no binding holds instead of shipping", async () => {
+  const repo = tmp("pw-drain-nobinding-");
+  const fake = mkFakeClaude({ fail: false });
+  const stub = await drainedChatStub(repo, {
+    planPublication: () => ({ status: 200, json: CHIP_BINDING }),
+    completion: { status: 200, json: { claimed: false, reason: "no_binding" } },
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 20_000 + IDLE_SETTLE_MS,
+    until: andThenObserve((o) => o.includes("binding was removed before its claim"), IDLE_SETTLE_MS),
+  });
+  await stub.close();
+
+  assert.ok(stub.to("POST", "/api/sessions/s1/workflow-completion").length >= 1, `the bound drain never claimed\n${out}`);
+  assert.deepEqual(drainWrites(stub), [], `a chat with a detached binding was retired or shipped\n${out}`);
+  assert.match(out, /automatic wrap-up held - the workflow binding was removed before its claim/);
+});
+
+/** A chip-bound prompted chat whose stub answers the binding read through `planPublication`. */
+async function promptedChipChatStub(
+  repo: string,
+  opts: { planPublication: (stub: { transcriptRead: boolean }) => unknown; completion: unknown; consume: { status: number; json: unknown } },
+): Promise<Stub & { consumes: () => Recorded[] }> {
+  const session = mkSession(repo, { task: mkTaskSummary({ kind: "chat", workflowId: null }) });
+  const state = { transcriptRead: false };
+  const stub = await startStub((_req, url) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo], wrapup: "pr" }) };
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/sessions") return { status: 200, json: [{ ...session, lastSeen: Date.now(), lastActivity: Date.now() - 120_000 }] };
+    if (p === "/api/reviews") return { status: 200, json: [] };
+    if (p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/sessions/s1/queue") return { status: 200, json: mkQueue(repo) };
+    if (p === "/api/sessions/s1/goal") return { status: 200, json: goalRecord };
+    if (p === "/api/sessions/s1/plan-publication") return { status: 200, json: opts.planPublication(state) };
+    if (p === "/api/sessions/s1/diff") {
+      return { status: 200, json: { ok: true, patch: "diff --git a/up.ts b/up.ts\n+retry();\n", truncated: false, headSha: "abc123" } };
+    }
+    if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: 100 } };
+    if (p === "/api/sessions/s1/transcript") {
+      state.transcriptRead = true;
+      return {
+        status: 200,
+        json: { messages: [{ role: "user", text: GOAL, tools: [] }, { role: "assistant", text: "Added a retry.", tools: [] }], truncated: false },
+      };
+    }
+    if (p === "/api/sessions/s1/workflow-completion") return { status: 200, json: opts.completion };
+    if (p === "/api/sessions/s1/standards") return { status: 200, json: { docs: [], truncated: false } };
+    if (p === "/api/sessions/s1/queue/wrapup/prompted") return opts.consume;
+    if (p === "/api/sessions/s1/inject") return { status: 200, json: { ok: true } };
+    return { status: 200, json: null };
+  });
+  return { ...stub, consumes: () => stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted") };
+}
+
+test("a binding detached while the verifier runs turns a chip-bound chat back into a human-ended one", async () => {
+  const repo = tmp("pw-chat-detach-");
+  const fake = mkFakeClaude({ fail: false });
+  // Bound for the decision; detached from the moment the verifier's evidence was gathered.
+  const stub = await promptedChipChatStub(repo, {
+    planPublication: (s) => s.transcriptRead ? { owner: "skill" } : CHIP_BINDING,
+    completion: { claimed: false, reason: "no_binding" },
+    consume: { status: 200, json: { ok: true } },
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 30_000,
+    until: () => stub.consumes().length > 0,
+  });
+  await stub.close();
+
+  assert.equal(claudeCalls(fake.log).length, 1, `expected one verification before the detach\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/workflow-completion").length, 0, `claimed after the binding detached\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, `shipped a chat with no Workflow\n${out}`);
+  const [retire] = stub.consumes();
+  const body = retire?.body as { directHandoff?: string; decision?: { outcome?: string; summary?: string } } | undefined;
+  assert.equal(body?.directHandoff ?? null, null, out);
+  assert.equal(body?.decision?.outcome, "retired", out);
+  assert.match(body?.decision?.summary ?? "", /linked chat task has no explicit Workflow/, out);
+});
+
+test("a chip-bound chat's direct-ship latch asks the daemon to prove no binding owns it", async () => {
+  const repo = tmp("pw-chat-latch-guard-");
+  const fake = mkFakeClaude({ fail: false });
+  // The claim saw no binding, but one is attached again by the time the latch is written. The
+  // daemon's consume refuses an `owner: "skill"` latch while a binding exists (409 here), and a
+  // refused latch must type nothing.
+  const stub = await promptedChipChatStub(repo, {
+    planPublication: () => CHIP_BINDING,
+    completion: { claimed: false, reason: "no_binding" },
+    consume: { status: 409, json: { error: "prompted work-cycle generation is no longer current" } },
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 30_000 + IDLE_SETTLE_MS,
+    until: andThenObserve(() => stub.consumes().length > 0, IDLE_SETTLE_MS),
+  });
+  await stub.close();
+
+  const latch = stub.consumes()[0]?.body as { directHandoff?: string; expectedPlanPublication?: unknown } | undefined;
+  assert.equal(latch?.directHandoff, "direct-ship", out);
+  assert.deepEqual(latch?.expectedPlanPublication, { owner: "skill" }, `the latch carried no unbound-owner guard\n${out}`);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, `typed the direct-ship instruction beside a binding\n${out}`);
 });
 
 test("an explicit chat Workflow reaches ordinary verification and claims that Workflow", async () => {

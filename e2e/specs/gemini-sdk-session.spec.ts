@@ -33,7 +33,6 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(EVIDENCE, `${name}.png`) });
 }
 
-const flagToggle = (page: Page) => page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
 
 /** Every ACP request the fake received for one method, oldest first. */
 function acp<T = Record<string, unknown>>(daemon: DaemonHandle, method: string): T[] {
@@ -97,11 +96,7 @@ async function openInbox(page: Page): Promise<Locator> {
 }
 
 async function enableAndDispatch(page: Page, daemon: DaemonHandle, intent: string, model?: string, effort?: string): Promise<{ task: Task; session: Session }> {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await flagToggle(page).click();
-  await expect(flagToggle(page)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
-
-  // Gemini has one runtime: agy acp, driven in process.
+  // Gemini defaults on and has one runtime: agy acp, driven in process.
   const config = (await (await fetch(`${daemon.baseURL}/api/harnesses/config`)).json()) as {
     sessionRuntime: Record<string, string>;
   };
@@ -206,10 +201,6 @@ test("Gemini keeps the harness's starting approvals when Auto mode on dispatch i
   dashboard: page,
   daemon,
 }) => {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await flagToggle(page).click();
-  await expect(flagToggle(page)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
-
   await page.goto(`${daemon.baseURL}/#/settings/harnesses`);
   const setting = page.getByRole("checkbox", { name: /Start every dispatched .* with its harness's declared auto-mode posture/ });
   const saved = page.waitForResponse((r) => r.url().endsWith("/api/harnesses/config") && r.request().method() === "PUT");
@@ -926,9 +917,6 @@ test("a Gemini task hibernates and Resume reopens the same agy conversation", as
 test("a signed-out agy refuses the dispatch with the Antigravity sign-in step", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ signedIn: false }));
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await flagToggle(page).click();
-  await expect(flagToggle(page)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.getByRole("button", { name: "Dispatch" }).click();

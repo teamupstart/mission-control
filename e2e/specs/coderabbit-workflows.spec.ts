@@ -12,6 +12,11 @@ async function api<T>(d:DaemonHandle,path:string,body?:unknown,method?:string):P
  const r=await fetch(`${d.baseURL}${path}`,{method:method??(body===undefined?"GET":"POST"),headers:{"content-type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});
  if(!r.ok)throw new Error(`${path}: ${r.status} ${await r.text()}`);return await r.json() as T;
 }
+
+// Keep pull-request-writing off so CodeRabbit workflow runs do not block on PR-draft preflight.
+test.beforeEach(async ({ daemon }) => {
+ await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
+});
 function git(d:DaemonHandle,...args:string[]){return execFileSync("git",["-C",d.repo,...args],{encoding:"utf8"}).trim();}
 function yaml(d:DaemonHandle,source:string|null){
  if(source!==null)writeFileSync(join(d.repo,".coderabbit.yaml"),source);

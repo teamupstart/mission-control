@@ -42,12 +42,38 @@ function useTranscriptClearsToasts(
   }, [aside, active, placement, transcriptHost]);
 }
 
-export function VoiceWindowProvider({ state, enabled, acknowledgeVoiceMode, openSetup, children }: {
-  state: VoiceState | null; enabled: boolean; acknowledgeVoiceMode(ack: VoiceState): void; openSetup(): void; children: ReactNode;
+export function shouldShowVoiceMuteFailure(
+  failure: { muted: boolean } | null,
+  enabled: boolean,
+  mode: VoiceMode | undefined,
+): boolean {
+  return Boolean(
+    failure && enabled && mode && mode !== "off"
+    && (mode === "unavailable" || (mode === "muted") !== failure.muted),
+  );
+}
+
+export function VoiceWindowProvider({
+  state,
+  enabled,
+  acknowledgeVoiceMode,
+  openSetup,
+  routeFailureToNotices = false,
+  onMuteFailureChange,
+  children,
+}: {
+  state: VoiceState | null;
+  enabled: boolean;
+  acknowledgeVoiceMode(ack: VoiceState): void;
+  openSetup(): void;
+  routeFailureToNotices?: boolean;
+  onMuteFailureChange?: (failure: { message: string; dismiss: () => void } | null) => void;
+  children: ReactNode;
 }) {
   const [failure, setFailure] = useState<{ muted: boolean; message: string } | null>(null);
   const [pendingMute, setPendingMute] = useState<boolean | null>(null);
   const activeRequest = useRef<AbortController | null>(null);
+  const dismissFailure = useCallback(() => setFailure(null), []);
   useEffect(() => {
     if (!enabled) setPendingMute(null);
     return () => {
@@ -75,13 +101,20 @@ export function VoiceWindowProvider({ state, enabled, acknowledgeVoiceMode, open
     }
   }, [acknowledgeVoiceMode]);
   const mode = state?.mode;
-  const showFailure = failure && enabled && mode && mode !== "off"
-    && (mode === "unavailable" || (mode === "muted") !== failure.muted);
+  const showFailure = shouldShowVoiceMuteFailure(failure, enabled, mode);
   // Retire the alert when any window achieves the requested state. A later unmute must
   // not resurrect an old mute failure.
   useEffect(() => {
     if (failure && !showFailure) setFailure(null);
   }, [failure, showFailure]);
+  const failureMessage = showFailure && failure ? failure.message : null;
+  useEffect(() => {
+    if (!onMuteFailureChange) return;
+    onMuteFailureChange(routeFailureToNotices && failureMessage ? { message: failureMessage, dismiss: dismissFailure } : null);
+  }, [onMuteFailureChange, routeFailureToNotices, failureMessage, dismissFailure]);
+  useEffect(() => () => {
+    onMuteFailureChange?.(null);
+  }, [onMuteFailureChange]);
   const value = useMemo(() => enabled && state ? {
     state, openSetup, setMuted, mutePending: pendingMute !== null,
   } : null, [enabled, state, openSetup, setMuted, pendingMute]);
@@ -108,10 +141,10 @@ export function VoiceWindowProvider({ state, enabled, acknowledgeVoiceMode, open
     {enabled && <div className={pendingMute === null ? "sr-only" : "vi-window-feedback"} role="status" aria-label="Voice feedback">
       {pendingMute === null ? phaseLabel : (pendingMute ? "Muting voice…" : "Unmuting voice…")}
     </div>}
-    {showFailure && <div className="vi-window-feedback">
+    {showFailure && failure && !routeFailureToNotices && <div className="vi-window-feedback">
       <span role="alert">{failure.message}</span>
       <Tooltip label="Dismiss voice error"><button type="button" className="btn btn-ghost"
-        aria-label="Dismiss voice error" onClick={() => setFailure(null)}>Dismiss</button></Tooltip>
+        aria-label="Dismiss voice error" onClick={dismissFailure}>Dismiss</button></Tooltip>
     </div>}
   </VoiceWindow.Provider>;
 }

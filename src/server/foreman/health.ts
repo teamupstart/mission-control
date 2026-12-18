@@ -6,6 +6,7 @@ import type {
   ForemanHealthIssue, ForemanHealthOperation, ForemanHealthSnapshot,
 } from "@shared/foreman-health.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
+import { LiveRunDraining } from "../live-run.ts";
 
 export interface ForemanHealthContext {
   operation: ForemanHealthOperation;
@@ -106,7 +107,7 @@ export class ForemanHealthTracker {
       else if (recoverOnSuccess) this.success(context);
       return result;
     } catch (error) {
-      this.failure(context, error);
+      if (!(error instanceof LiveRunDraining)) this.failure(context, error);
       throw error;
     }
   }

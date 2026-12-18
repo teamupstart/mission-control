@@ -334,8 +334,12 @@ export function readRetro(deps: Pick<HomeDispatchDeps, "registry">, subject: Sub
     // With the ledger on, the retro is committing until it reports what it wrote: a report that waits for its task's
     // completion counts, and so does the retro ending.
     const unreported = outcomeLedgerEnabled() && waiting === undefined;
-    // Unreported work ends with its work task, or after the worker has sat idle for COMMIT_IDLE_MS.
-    const abandoned = unreported && ((!vehicle.isTask && isTerminalTask(subject.task.status)) || idleForMs(vehicle.session, resolvedAt, now) > COMMIT_IDLE_MS);
+    // Unreported work ends with a work task that finished AFTER the answer (one that had finished before is the
+    // common case of a retro typed into finished work), or after the worker has sat idle for COMMIT_IDLE_MS.
+    // A worker waiting on a permission prompt or a question is waiting on someone, so it is never abandoned.
+    const workEndedAfterAnswer = !vehicle.isTask && isTerminalTask(subject.task.status) && (subject.task.completedAt ?? 0) > resolvedAt;
+    const waitingOnPerson = vehicle.session?.state === "awaiting_input";
+    const abandoned = unreported && !waitingOnPerson && (workEndedAfterAnswer || idleForMs(vehicle.session, resolvedAt, now) > COMMIT_IDLE_MS);
     if (writes && (working || (unreported && !abandoned)) && !vehicleEnded(vehicle)) return { stage: "committing", stageAt: resolvedAt, review: null, done: null };
     return done(resolvedAt);
   }

@@ -455,16 +455,34 @@ test("with the ledger on, a retro that has not reported stays Committing while t
   }
 });
 
-test("with the ledger on, an unreported typed retro whose work task is done reads as not confirmed at once", () => {
+test("an unreported typed retro: a work task that finished before the answer does not end it, one that finished after does", () => {
   ledgerOn(true);
   try {
-    const s = scene();
-    const { r } = answeredAdd(s);
-    patchSession(s, r.session.id, { state: "idle" });
-    s.registry.upsertTask({ ...s.registry.getTask(r.task.id)!, status: "done", completedAt: Date.now(), updatedAt: Date.now() });
-    const done = readRetro(s.deps, { ...r.subject(), task: s.registry.getTask(r.task.id)! }, Date.now() + COMMIT_GRACE_MS * 2);
-    assert.equal(done.stage, "done");
-    assert.equal(done.done?.landed, null);
+    const finish = (s: Scene, taskId: string, completedAt: number) => s.registry.upsertTask({ ...s.registry.getTask(taskId)!, status: "done", completedAt, updatedAt: completedAt });
+    const readAt = (s: Scene, r: ReturnType<typeof retroing>, resolvedAt: number, offset: number) =>
+      readRetro(s.deps, { ...r.subject(), task: s.registry.getTask(r.task.id)! }, resolvedAt + offset);
+
+    const before = scene();
+    const a = answeredAdd(before);
+    const resolvedA = before.registry.getReview(a.review.id)!.resolvedAt!;
+    finish(before, a.r.task.id, resolvedA - 60_000);
+    patchSession(before, a.r.session.id, { state: "idle", lastActivity: resolvedA });
+    assert.equal(readAt(before, a.r, resolvedA, 20_000).stage, "committing", "finished before the answer, idle at +20s");
+    patchSession(before, a.r.session.id, { state: "awaiting_input", lastActivity: resolvedA });
+    assert.equal(readAt(before, a.r, resolvedA, 20_000).stage, "committing", "waiting on a permission prompt at +20s");
+    patchSession(before, a.r.session.id, { state: "idle", lastActivity: resolvedA });
+    assert.equal(readAt(before, a.r, resolvedA, COMMIT_IDLE_MS + 1).stage, "done", "idle past ten minutes");
+
+    const after = scene();
+    const b = answeredAdd(after);
+    const resolvedB = after.registry.getReview(b.review.id)!.resolvedAt!;
+    patchSession(after, b.r.session.id, { state: "idle", lastActivity: resolvedB });
+    finish(after, b.r.task.id, resolvedB + 5_000);
+    const ended = readAt(after, b.r, resolvedB, 20_000);
+    assert.equal(ended.stage, "done", "the work task ended after the answer");
+    assert.equal(ended.done?.landed, null);
+    patchSession(after, b.r.session.id, { state: "awaiting_input" });
+    assert.equal(readAt(after, b.r, resolvedB, 20_000).stage, "committing", "even then, a worker waiting on a prompt is not abandoned");
   } finally {
     ledgerOn(false);
   }

@@ -241,7 +241,7 @@ problems. `mctl setup --off` disables the flag without uninstalling the mod. Wit
 has an expandable `mctl setup` sub-menu that checks and fixes the install; see
 [Set up from Settings](headless-mode.md#set-up-from-settings).
 
-`headless-mode` is the only flag for everything headless: the launcher menu and Claude's own `mctl run`, the `ctrl+x` keyboard shortcuts, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
+`headless-mode` is the only flag for everything headless: the launcher menu and Claude's own `mctl run`, the `ctrl+x` keyboard shortcuts, `/mission-control-answer`, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
 transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
 `GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher`, `modv2-keys` and `task-proposal-card` previews are

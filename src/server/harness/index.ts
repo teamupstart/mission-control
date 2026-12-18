@@ -1,10 +1,10 @@
-import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mjs";
+import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV, stateDir } from "@shared/harness-runtime.mjs";
 import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
 import { claudeResumeTools, codexResumeTools, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
-import type { AgentType, PermissionMode, Session } from "@shared/types.ts";
+import type { AgentType, PermissionMode, Session, SessionRuntime } from "@shared/types.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
 import { MODEL_CATALOG } from "@shared/model.ts";
 import { resolveBinSpec } from "./bin.ts";
@@ -55,6 +55,9 @@ import { geminiTui } from "./gemini/tui.ts";
 import { AGY_SHIPPED_MODELS, discoverAgyModels } from "./gemini/model-catalog.ts";
 import { geminiSdk } from "./gemini/sdk.ts";
 import { resolveBinPath } from "../util/exec.ts";
+import { createFactorySdk } from "../factory-droid/sdk.ts";
+import { factoryTranscript } from "../factory-droid/transcript.ts";
+import { discoverFactoryModels, factoryBin, factoryDispatchEnabled } from "./factory.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
 //
@@ -300,6 +303,23 @@ export const HARNESSES: Record<AgentType, Harness> = {
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
     terminalInputGuidance: null,
   },
+  factory: {
+    ...HARNESS_CAPABILITIES.factory,
+    resumeTools: async () => { throw new Error("Factory Droid does not hand off to a terminal."); },
+    transcript: factoryTranscript,
+    usage: null,
+    hooks: null,
+    detect: { commands: [], argvSignatures: [], background: { subcommands: [], flags: [] } },
+    bin: factoryBin,
+    models: { shipped: [], discover: discoverFactoryModels },
+    tui: null,
+    control: { kind: "stream-json" },
+    sdk: createFactorySdk({ enabled: factoryDispatchEnabled, stateDir, binary: () => resolveBinSpec(factoryBin) }),
+    resume: null,
+    advisorEnvironment: null,
+    turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    terminalInputGuidance: null,
+  },
 };
 
 /** The harness for an agent. Total by construction - the Record cannot have a hole. */
@@ -405,6 +425,31 @@ export async function resumeArgvFor(
 }
 
 /**
+ * Whether this harness on `runtime` can detect the Foreman Complete boundary.
+ *
+ * The capability-only half of `foremanAutomationAuthorized`, shared with Workflow launch
+ * and binding guards so pre-session dispatch checks and live-session checks agree on the
+ * same two-arm rule:
+ *
+ *  - Embedded (`sdk`) sessions are instrumented by construction through the driver's
+ *    `state` / `turn_done` stream, so `harness.hooks` is the wrong question; they need a
+ *    work queue and a driver that can surface requests (`answersRequests`).
+ *  - Terminal (`terminal`) sessions need a work queue and a hook spec (`harness.hooks`).
+ */
+export function foremanCompleteSupported(agent: AgentType, runtime: SessionRuntime): boolean {
+  const harness = HARNESSES[agent];
+  if (!harness.workQueue) return false;
+  if (harness.workQueue.runtimes && !harness.workQueue.runtimes.includes(runtime)) return false;
+  // An embedded session is instrumented by construction - but Foreman must also be able to
+  // ANSWER it, and a driver that cannot surface its harness's questions would hand back a
+  // session stopped somewhere nobody can reach. `answersRequests` is where that is declared;
+  // see `SdkSpec`. A build with no driver for this harness answers false here too, which is
+  // the honest reading of a stored `sdk` runtime it can no longer serve.
+  if (runtime === "sdk") return harness.sdk?.answersRequests === true;
+  return harness.hooks !== null;
+}
+
+/**
  * Whether Foreman may automate this session.
  *
  * TWO ARMS, split by RUNTIME rather than by agent, and the split is the whole of it: the
@@ -430,17 +475,10 @@ export async function resumeArgvFor(
  * The human-visible half of the same decision is `workQueueBlockedReason`.
  */
 export function foremanAutomationAuthorized(session: Session): boolean {
-  const harness = HARNESSES[session.agent];
-  if (!harness.workQueue) return false;
-  if (harness.workQueue.runtimes && !harness.workQueue.runtimes.includes(session.runtime)) return false;
-  // An embedded session is instrumented by construction - but Foreman must also be able to
-  // ANSWER it, and a driver that cannot surface its harness's questions would hand back a
-  // session stopped somewhere nobody can reach. `answersRequests` is where that is declared;
-  // see `SdkSpec`. A build with no driver for this harness answers false here too, which is
-  // the honest reading of a stored `sdk` runtime it can no longer serve.
-  if (session.runtime === "sdk") return harness.sdk?.answersRequests === true;
-  if (!harness.hooks) return false;
-  return harness.hooks.scope === "machine" || session.hooksSeen;
+  if (!foremanCompleteSupported(session.agent, session.runtime)) return false;
+  if (session.runtime === "sdk") return true;
+  const hooks = HARNESSES[session.agent].hooks;
+  return hooks !== null && (hooks.scope === "machine" || session.hooksSeen);
 }
 
 /**

@@ -2009,6 +2009,10 @@ test("busy spoken message takes the live ask list on idle, matches its composed 
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { unexpectedActiveSdkDelivery } = await import("./helpers/pending-turn-sender.ts");
   applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+  // The delivered text is compared exactly. Spoken inbox announcements is on by default and would
+  // add its spoken-reply request line, so this test runs with it switched off.
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true }));
   const registry = new Registry();
   const reviews = new ReviewManager(registry);
   const id = "sdk:claim-time";

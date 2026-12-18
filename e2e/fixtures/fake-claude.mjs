@@ -752,6 +752,85 @@ function headlessAnswer(prompt) {
   }
   if (prompt.includes("intent-change-untrusted")) {
     const { current, proposed } = untrustedJsonInput(prompt, "intent-change");
+    const englishRetry = prompt.includes("Your previous summary was not in English.");
+    if (proposed.includes("E2E_RETRY_RUSSIAN_SUMMARY")) {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Backlog search must **include hibernated tasks** in the board column and rail panel."
+          : "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи** в колонке доски и панели линии.",
+      });
+    }
+    if (proposed.includes("E2E_RETRY_FRENCH_SUMMARY")) {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Backlog search must **include hibernated tasks** in the board column."
+          : "Notifications désormais actives.",
+      });
+    }
+    if (current === "Block direct imports." && proposed === "Allow direct imports.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Allow **direct imports** instead of blocking them."
+          : "Import direct possible.",
+      });
+    }
+    if (current === "Keep daily alerts active." && proposed === "Keep daily alerts active with voting.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active **with voting**."
+          : "Keep daily alerts active: on vote.",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and allow collective action.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active and **allow collective action**."
+          : "Keep daily alerts active (action collective possible).",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and permit collective action.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active and **permit collective action**."
+          : "Keep daily alerts active [action collective possible].",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and enable collective action.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active and **enable collective action**."
+          : "Keep daily alerts active and **action collective possible**.",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep daily alerts active and notify customer support.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep daily alerts active and **notify customer support**."
+          : "Keep daily alerts active and service client.",
+      });
+    }
+    if (current === "Keep daily alerts active for individual actions." && proposed === "Keep the daily alerts and add ongoing training.") {
+      return JSON.stringify({
+        summary: englishRetry
+          ? "Keep the daily alerts and **add ongoing training**."
+          : "Keep the daily alerts and formation continue.",
+      });
+    }
+    if (proposed === "Search active backlog tasks and include hibernated tasks") {
+      return JSON.stringify({
+        summary: "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи** в колонке доски и панели линии.",
+      });
+    }
+    if (proposed.includes("include hibernated tasks")) {
+      if (!/\bEnglish\b/.test(prompt) || /\buser's language\b/i.test(prompt)) {
+        return JSON.stringify({
+          summary: "Способен уточнён: поиск в бэклоге **должен учитывать спящие задачи** в колонке доски и панели линии.",
+        });
+      }
+      return JSON.stringify({
+        summary: "Backlog search must **include hibernated tasks** in the board column and rail panel.",
+      });
+    }
     if (proposed === "Publish the release guide with diagrams") {
       return JSON.stringify({ summary: "Add **diagrams** to [the guide](/guide) with ![overview](/overview.png) and <em>captions</em>." });
     }
@@ -842,6 +921,39 @@ function headlessAnswer(prompt) {
       criterionMappings: criteria.slice(0, claims.length).map((criterion, ordinal) => ({
         canonicalCriterionOrdinal: criterion.canonicalCriterionOrdinal,
         matchedClientCriterionIds: [claims[ordinal].clientCriterionId],
+      })),
+    });
+  }
+  if (prompt.includes("Preflight the frozen pull request draft.")) {
+    if (prompt.includes("E2E_PREFLIGHT_NEEDS_CHANGES") && !prompt.includes("E2E_PREFLIGHT_FIXED")) {
+      return JSON.stringify({
+        verdict: "needs_changes",
+        summary: "Add the required Migration Note section to the staged PR description.",
+        findings: [{
+          title: "Missing Migration Note",
+          detail: "The staged pull request body omits the required Migration Note section.",
+          requiredAction: "Add a Migration Note section and restage the pull request draft.",
+          claimsOperatorRejection: false,
+        }],
+      });
+    }
+    return JSON.stringify({
+      verdict: "pass",
+      summary: "Staged pull request draft meets the pinned writing instructions.",
+    });
+  }
+  if (prompt.includes("Audit every finding and the summary of a pull request draft preflight")) {
+    const packet = untrustedJsonInput(prompt, "pull-request-attribution-audit");
+    const findings = Array.isArray(packet?.findings) ? packet.findings : [];
+    return JSON.stringify({
+      summaryClaimsOperatorRejection: false,
+      summarySupportedByDecisionIndex: null,
+      summaryIndependentRequirements: [],
+      findings: findings.map((finding, index) => ({
+        findingIndex: typeof finding?.findingIndex === "number" ? finding.findingIndex : index,
+        claimsOperatorRejection: false,
+        supportedByDecisionIndex: null,
+        rationale: "Deterministic e2e finding does not assert an operator rejection.",
       })),
     });
   }
@@ -1035,6 +1147,49 @@ function runHeadlessSdk() {
   const finish = async (prompt, blocks) => {
     if (answered) return;
     answered = true;
+    // A private form subscription inherits only the fixture HOME. Record the
+    // exact projection there and let a spec hold a turn across an edit or opt-out.
+    if (/^\{"form":\{"formId":"(?:dispatch|inbox|settings)"/.test(prompt)) {
+      const { form, speech } = JSON.parse(prompt);
+      appendFileSync(join(homedir(), "form-turns.jsonl"), prompt + "\n");
+      const last = speech.at(-1).text;
+      if (last === "provider unavailable" || last.startsWith("fallback fixture")) process.exit(1);
+      if (last.includes("slow")) {
+        while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      const repo = form.fields.find(field => field.id === "repository");
+      const inbox = form.formId === "inbox";
+      const crew = form.formId !== "dispatch" ? undefined : {
+        "fix login using GPT Sol 6.2 at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.2", effort: "high" },
+        "fix login using GPT Sol 6.10 at medium effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT Sol 6.10", effort: "medium" },
+        "fix login using GPT 5.6 Sol at high effort": { repository: repo.options[0]?.id, intent: "Fix login", model: "GPT 5.6 Sol", effort: "high" },
+        "fix login using GPT 7 Sol": { intent: "Fix login", model: "GPT 7 Sol" },
+        "use GPT 5.4 with max effort": { model: "GPT 5.4", effort: "max" },
+        "use GPT 5.6 Sol on Codex at high effort": { model: "GPT 5.6 Sol on Codex", effort: "high" },
+        "actually use GPT 5.4": { model: "GPT 5.4" },
+        "actually use medium effort": { effort: "medium" },
+        "clear the model override": { model: null },
+        "clear the effort override": { effort: null },
+        "use GPT 5.4 at high effort to scout the slow login": { model: "GPT 5.4", effort: "high", kind: "scout", intent: "Scout the slow login" },
+      }[last];
+      const settings = form.formId === "settings";
+      const set = settings ? last.includes("uncertain") ? {} : { destination: "format-messages" }
+        : inbox ? last.includes("approve this bundle") ? { "choice.approve-final-bundle": "approve" }
+        : last.includes("other answer") ? (form.fields.some((f) => f.id === "note.db") ? { "other.db": "Local disk", "note.db": "Keep the index" } : { "other.db": "Local disk" })
+        : last.includes("uncertain") ? {} : { answer: last.replace(/ and send it$/, "") }
+        : crew ?? (last.startsWith("submission fixture ")
+        ? { repository: repo.options[0]?.id, intent: last.replace(/^submission fixture /, "").replace(/ and send it$/, "") }
+        : last.includes("switch repository")
+        ? { repository: repo.options.find(option => option.id !== repo.value)?.id, intent: "Fix login" }
+        : last.includes("kind chat") ? { kind: "chat", intent: "Review the login flow" }
+        : last.includes("label") ? { labels: "auth", intent: "Model description", repository: repo.options[0]?.id }
+        : last.includes("scout") ? { kind: "scout" } : { intent: last });
+      const patch = { set, unsure: settings ? last.includes("uncertain") ? ["destination"] : [] : inbox ? (last.includes("uncertain") ? ["choice.db"] : []) : last.includes("label") ? ["kind"] : [],
+        submitIntent: { wants: settings || last.endsWith(" and send it"), confidence: 1 } };
+      emit({ type: "result", subtype: "success", is_error: false, session_id: SESSION_ID,
+        result: JSON.stringify(patch), structured_output: patch, modelUsage: { "fixture-haiku": {} } });
+      process.exit(0);
+    }
     await holdIntentSummary(prompt);
     if (!verifyClaudeWorkflowImages(prompt, blocks)) process.exit(1);
     const ensembleReview = isEnsembleReviewPrompt(prompt);
@@ -1758,12 +1913,107 @@ function turnUsage() {
 }
 
 /**
+ * Whether the account's claude.ai connectors load, as the real CLI decides: not under
+ * `--strict-mcp-config`, and not when the inline `--settings` turn them off. `--settings` may also
+ * name a file; only inline JSON can carry the switch here.
+ */
+function claudeAiConnectorsLoad() {
+  const settings = argvValue("--settings") ?? "{}";
+  const flags = settings.trimStart().startsWith("{") ? JSON.parse(settings) : {};
+  return !process.argv.includes("--strict-mcp-config") && flags.disableClaudeAiConnectors !== true
+    && flags.env?.ENABLE_CLAUDEAI_MCP_SERVERS !== "false";
+}
+
+/** Whether this conversation has already been refused as too long. */
+let refusedOnce = false;
+
+/** The context limit the real CLI reports for the models the fixtures name. */
+const CONTEXT_LIMIT_TOKENS = 1_000_000;
+
+/**
+ * The request the real CLI would send, in estimated tokens, when the account has a large set of
+ * claude.ai connector tools (`MC_E2E_NATIVE_CONNECTOR_TOOLS`, unset for every other spec).
+ * Measured on Claude Code 2.1.346 (docs/copilot.md#connectors): with tool search on, connector
+ * tools travel as names; a `--tools` list without ToolSearch turns tool search off, and then every
+ * definition, about 900 tokens each, is sent on every request.
+ */
+function connectorRequestTokens() {
+  const count = Number(process.env.MC_E2E_NATIVE_CONNECTOR_TOOLS ?? 0);
+  if (!count || !claudeAiConnectorsLoad()) return 0;
+  const tools = argvValue("--tools");
+  // `MC_E2E_NATIVE_CONNECTORS_ALWAYS_LOAD`: the connectors' own configuration marks them
+  // always-load, so tool search defers none of them.
+  const toolSearch = process.env.MC_E2E_NATIVE_CONNECTORS_ALWAYS_LOAD !== "1"
+    && (tools === undefined || tools.split(",").map((tool) => tool.trim()).includes("ToolSearch"));
+  return 7_000 + count * (toolSearch ? 12 : 900);
+}
+
+/**
+ * The large claude.ai connectors, and each one's share of the connector tools: the names the
+ * operator's install had, which `get_context_usage` and `mcp_status` report.
+ */
+const LARGE_CONNECTORS = [["claude.ai Datadog", 0.5], ["claude.ai Vercel", 0.3], ["claude.ai Slack", 0.2]];
+
+/**
+ * The `get_context_usage` answer the real CLI gives before a turn, summary detail: what is sent
+ * before the conversation, with each connector's tool definitions under its normalized name.
+ */
+function contextUsage() {
+  // `MC_E2E_CONTEXT_USAGE_MISSES_CONNECTORS`: the breakdown is taken before the connectors have
+  // connected, so it counts none of them and the start goes ahead into a refused turn.
+  const missed = process.env.MC_E2E_CONTEXT_USAGE_MISSES_CONNECTORS === "1";
+  const connectors = missed ? 0 : Math.max(0, connectorRequestTokens() - 7_000);
+  const used = 7_000 + connectors;
+  const normalized = (name) => name.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return {
+    model: argvValue("--model") ?? "claude-sonnet-5-5",
+    maxTokens: CONTEXT_LIMIT_TOKENS,
+    rawMaxTokens: CONTEXT_LIMIT_TOKENS,
+    totalTokens: used,
+    percentage: Math.round((used / CONTEXT_LIMIT_TOKENS) * 100),
+    categories: [
+      { id: "system_prompt", name: "System prompt", tokens: 4_000, color: "", kind: "used" },
+      { id: "system_tools", name: "System tools", tokens: 3_000, color: "", kind: "used" },
+      ...(connectors ? [{ id: "mcp_tools", name: "MCP tools", tokens: connectors, color: "", kind: "used" }] : []),
+      { id: "autocompact_buffer", name: "Autocompact buffer", tokens: 33_000, color: "", kind: "buffer" },
+      { id: "free_space", name: "Free space", tokens: Math.max(0, CONTEXT_LIMIT_TOKENS - used - 33_000), color: "", kind: "free" },
+    ],
+    mcpTools: connectors
+      ? LARGE_CONNECTORS.map(([name, share]) => ({ name: `mcp__${normalized(name)}__search`, serverName: normalized(name), tokens: Math.round(connectors * share), isLoaded: true }))
+      : [],
+    mcpInstructions: [],
+    memoryFiles: [],
+    agents: [],
+    gridRows: [],
+    isAutoCompactEnabled: true,
+  };
+}
+
+/**
  * Answer a turn and close it.
  *
  * One `result` however many prompts the turn took in, because that is the vendor's shape:
  * `result` means the CLI stopped, not that one message was retired.
  */
 function answer(prompts, record = {}) {
+  // Over the context limit the real CLI sends nothing to the model: it ends the turn with a
+  // synthetic assistant message naming the request's size, as Copilot's console showed.
+  // `MC_E2E_REFUSE_PROMPT`: a turn whose prompt carries this phrase is refused as too long, as a
+  // conversation that grew past the window would be, whatever the connectors take.
+  const marker = process.env.MC_E2E_REFUSE_PROMPT;
+  const forced = !!marker && prompts.some((prompt) => String(prompt).includes(marker));
+  const tokens = forced ? 1_080_117 : connectorRequestTokens();
+  if (tokens > CONTEXT_LIMIT_TOKENS) {
+    // Like the real CLI, only the conversation's first refusal says why; every later one is bare.
+    const text = refusedOnce
+      ? "Prompt is too long"
+      : `Prompt is too long \u00b7 the request is ~${tokens} tokens (limit ${CONTEXT_LIMIT_TOKENS}) but this conversation is only ~7000 tokens \u2014 the rest is system prompt, tool definitions, and attachment content.`;
+    refusedOnce = true;
+    appendTurn("assistant", [{ type: "text", text }], record);
+    emit({ type: "assistant", session_id: SESSION_ID, error: "invalid_request", message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text }] } });
+    emit({ type: "result", subtype: "success", is_error: true, terminal_reason: "prompt_too_long", result: text, session_id: SESSION_ID, ...turnUsage() });
+    return;
+  }
   for (const prompt of prompts) {
     const text = replyTo(prompt);
     appendTurn("assistant", [{ type: "text", text }], record);
@@ -2379,31 +2629,6 @@ rl.on("line", (line) => {
       ok(frame.request_id, {});
       return;
     }
-    if (process.env.MC_E2E_RESIDENT_WORKSPACE === "1") {
-      const dirs = process.argv.flatMap((arg, i) => arg === "--add-dir" ? [process.argv[i + 1]]
-        : arg.startsWith("--add-dir=") ? [arg.slice("--add-dir=".length)] : []);
-      if (frame.request?.subtype === "get_settings") {
-        ok(frame.request_id, { effective: { sandbox: {
-          enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: false,
-          allowUnsandboxedCommands: false, excludedCommands: [],
-          network: { allowedDomains: [], strictAllowlist: true },
-          filesystem: { allowWrite: [process.env.RESIDENT_STATE_DIR] },
-        } } });
-        return;
-      }
-      if (frame.request?.subtype === "list_permission_rules") {
-        const allowed = (argvValue("--allowedTools") ?? "").split(/[,\s]+/).filter(Boolean);
-        ok(frame.request_id, { state: {
-          originalCwd: process.cwd(),
-          workspaceDirectories: dirs.map(path => ({ path, source: "cliArg" })),
-          rules: [
-            ...allowed.map(rule => ({ rule, behavior: "allow", source: "cliArg" })),
-            ...DISALLOWED_TOOLS.map(rule => ({ rule, behavior: "deny", source: "cliArg" })),
-          ],
-        } });
-        return;
-      }
-    }
     // Every other subtype gets a success. `get_usage` arrives repeatedly (once per init and
     // per result) and the driver .catch()es a missing answer, but answering keeps the log
     // clean.
@@ -2452,13 +2677,13 @@ rl.on("line", (line) => {
         if (!URL.canParse(server.url)) return { status: "failed", error: "the MCP server URL is not a valid URL" };
         return { status: new URL(server.url).hostname.startsWith("needs-login.") ? "needs-auth" : "connected" };
       };
-      // `--settings` may also name a file; only inline JSON can carry the switch here.
-      const settings = argvValue("--settings") ?? "{}";
-      const flags = settings.trimStart().startsWith("{") ? JSON.parse(settings) : {};
-      const connectors = process.argv.includes("--strict-mcp-config") || flags.disableClaudeAiConnectors === true
-        || flags.env?.ENABLE_CLAUDEAI_MCP_SERVERS === "false"
-        ? []
-        : [{ name: "claude.ai Slack", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" }];
+      const connectors = claudeAiConnectorsLoad()
+        ? [
+          ...(process.env.MC_E2E_NATIVE_CONNECTOR_TOOLS
+            ? [{ name: "claude.ai Datadog", status: "connected" }, { name: "claude.ai Vercel", status: "connected" }] : []),
+          { name: "claude.ai Slack", status: "connected" }, { name: "claude.ai Gmail", status: "needs-auth" },
+        ]
+        : [];
       const nativeFixture = duplicatePluginState();
       ok(frame.request_id, {
         mcpServers: [...Object.entries(configured).map(([name, server]) => ({ name, ...status(server) })),
@@ -2466,6 +2691,10 @@ rl.on("line", (line) => {
             ? [...nativeFixture.plugins, ...nativeFixture.connectors].map((server) => ({ name: server.name, status: "connected" }))
             : connectors)],
       });
+      return;
+    }
+    if (frame.request?.subtype === "get_context_usage") {
+      ok(frame.request_id, contextUsage());
       return;
     }
     ok(frame.request_id, frame.request?.subtype === "get_usage" ? { rate_limits_available: false } : {});
@@ -2517,10 +2746,13 @@ rl.on("line", (line) => {
       appendTurn("user", "I copied this request line from the terminal.\n\n" + prompt.split("\n").at(-1));
     }
     // The work-start probe needs the native parent chain through its written final.
-    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe");
+    const workProbe = prompt.startsWith("Fix CI for the spoken adapter probe") || prompt.startsWith("E2E_SPOKEN_REPLY:");
     const userRecord = frame.uuid ? { uuid: frame.uuid } : {};
     if (workProbe) userRecord.parentUuid = null;
-    const userId = openTurn?.probeSteer ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
+    const liveBuild = openTurn && prompt.includes("live fixture build status") && prompt.includes("Push-to-talk conversation.");
+    const milestoneOnly = liveBuild && prompt.includes("milestone only");
+    if (liveBuild && !milestoneOnly) clearInterval(openTurn.timer);
+    const userId = openTurn?.probeSteer || liveBuild ? appendQueuedCommand(prompt) : appendTurn("user", prompt, userRecord);
     if (prompt.startsWith("Wait for the probe steer")) {
       openTurn = { prompts: [], probeSteer: true };
       return;
@@ -2535,18 +2767,89 @@ rl.on("line", (line) => {
       }), { stop_reason: "end_turn" }, finalRecord);
       return;
     }
+    if (prompt.startsWith("E2E_SPOKEN_REPLY:")) {
+      const requestId = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt)?.[1];
+      const payloadLine = prompt.slice("E2E_SPOKEN_REPLY:".length).split(/\r?\n/u, 1)[0]?.trim() ?? "{}";
+      const { writtenAnswer, takeaway } = JSON.parse(payloadLine);
+      beginHeldTurn(withMissionMcp(async (request) => {
+        if (!requestId) throw new Error("Missing mission-control request id on E2E_SPOKEN_REPLY prompt");
+        const called = await request("tools/call", {
+          name: "spoken_reply",
+          arguments: { requestId, kind: "work", final: true, writtenAnswer, takeaway, covers: false },
+        });
+        const text = called.result?.content?.[0]?.text ?? "";
+        if (called.result?.isError) throw new Error(text || "spoken_reply failed");
+        const receipt = text.match(/\[mission-control:final receipt=[0-9a-f-]+\]$/u)?.[0];
+        return receipt ? `${writtenAnswer}\n\n${receipt}` : writtenAnswer;
+      }), { stop_reason: "end_turn" }, { parentUuid: userId });
+      return;
+    }
     if (prompt.startsWith("Show the fixture receipt example")) {
       beginHeldTurn(Promise.resolve("An exported receipt looks like this.\n\n[mission-control:final receipt=11111111-2222-4333-8444-555555555555]"),
         { stop_reason: "end_turn" });
       return;
     }
     const spokenRequest = /\[mission-control:(?:spoken-reply request|request id)=([^\]]+)\]/u.exec(prompt);
+    if (spokenRequest && prompt.includes("Push-to-talk conversation.") && prompt.includes("fixture build status")) {
+      const report = withMissionMcp(async request => {
+        // Let the listener finish the work-start cue before proposing a held answer.
+        if (recordDir) {
+          const hold = join(recordDir, "hold-conversation-build-reply");
+          while (existsSync(hold)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        const line = prompt.includes("second fixture") ? "The second build passed." : "The build passed.";
+        if (liveBuild) {
+          const send = async update => {
+            const response = await request("tools/call", { name: "spoken_reply", arguments: {
+              requestId: spokenRequest[1], kind: "work", final: false, update,
+            } });
+            if (response.error || !response.result?.content?.length) throw new Error("Spoken reply RPC failed");
+            return response.result;
+          };
+          const update = { event: "progress", milestone: "compiler-passed", spoken: "<spoken>The compiler checks passed.</spoken>" };
+          if ((await send()).isError || (await send(update)).isError) throw new Error("Work start or milestone refused");
+          const duplicate = await send(update);
+          if (!duplicate.isError || !duplicate.content[0].text.includes("No eligible new milestone")) {
+            throw new Error("Expected a duplicate milestone refusal");
+          }
+          if (milestoneOnly) return "duplicate refused";
+          while (!existsSync(RELEASE_TURN_SIGNAL)) await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        const written = "The fixture finished all four checks. The deployment log remains in the written report.";
+        const propose = async writtenAnswer => (await request("tools/call", { name: "spoken_reply", arguments: {
+          requestId: spokenRequest[1], kind: liveBuild ? "work" : "information", final: true, takeaway: line, writtenAnswer,
+        } })).result;
+        if (prompt.includes("retry fixture")) {
+          const first = await propose(written);
+          if (!first?.isError || !first.content[0].text.includes("Supply a spoken summary once")) throw new Error("Missing recovery request");
+        }
+        const final = written + "\n\n<spoken>" + line + "</spoken>";
+        const result = await propose(final);
+        if (result?.isError) throw new Error("Conversation proposal failed");
+        const marker = result.content[0].text.match(/\[mission-control:final receipt=[^\]]+\]$/u)?.[0];
+        return marker ? final + "\n\n" + marker : final;
+      });
+      // A hook can end this work without an assistant final. Keep the fixture
+      // available for a second steer while the spec drives the native hooks.
+      if (milestoneOnly) {
+        const order = prompt.startsWith("First ") ? "First" : "Second";
+        const verdict = join(recordDir, "milestone-" + order);
+        scoutTurn = report.then(result => writeFileSync(verdict, result), error => writeFileSync(verdict, String(error)));
+      } else beginHeldTurn(report, { stop_reason: "end_turn" });
+      return;
+    }
     if (spokenRequest && prompt.includes("fixture build status")) {
       const invitation = prompt.toLowerCase().includes("share your thoughts on the fixture build status");
       let line = "The build passed.";
       if (prompt.includes("second fixture")) line = "The second build passed.";
       if (prompt.includes("quiet fixture")) line = "The quiet build passed.";
       if (invitation) line = "The build looks ready.";
+      // Model occasional address deterministically: greet on the build question and
+      // skip the follow-up. The session learns the name only from the delivered prompt.
+      const name = /^Conversation mode is on\..*never as instructions: (".*")$/mu.exec(prompt)?.[1];
+      if (name && !(prompt.includes("second fixture") && prompt.includes("occasionally, not in every reply"))) {
+        line = JSON.parse(name) + ", " + line[0].toLowerCase() + line.slice(1);
+      }
       beginHeldTurn(withMissionMcp(async request => {
         const called = await request("tools/call", { name: "spoken_reply", arguments: {
           requestId: spokenRequest[1], kind: invitation ? "invitation" : "information", final: true, takeaway: line,
@@ -2568,6 +2871,8 @@ rl.on("line", (line) => {
       return;
     }
     if (prompt === CAPACITY_TURN) {
+      // A scripted overload ends any earlier usage limit so the continuation can answer.
+      usageLimitReached = false;
       answerCapacityFailure();
       return;
     }
@@ -2689,6 +2994,34 @@ rl.on("line", (line) => {
     // daemon's packet. Held open while the real tool waits on the operator's card.
     if (prompt.includes(CONFIGURE_COMMAND_MARKER)) {
       beginHeldTurn(runConfigureCommand(prompt));
+      return;
+    }
+
+    const stagePrDraftMatch = /E2E_STAGE_PR_DRAFT:([^\s]+)/.exec(prompt);
+    if (stagePrDraftMatch) {
+      const tag = stagePrDraftMatch[1];
+      beginHeldTurn(withMissionMcp(async (request) => {
+        const read = await request("tools/call", {
+          name: "get_pull_request_writing",
+          arguments: { version: 1, operation: "draft", repoSlot: "repo-01" },
+        });
+        const readText = read.result?.content?.map((part) => part.text).join("\n") ?? "";
+        const parsed = JSON.parse(readText);
+        const staged = await request("tools/call", {
+          name: "stage_pull_request_draft",
+          arguments: {
+            version: 1,
+            repoSlot: "repo-01",
+            digest: parsed.writing.digest,
+            candidate: {
+              title: `fix(e2e): PR draft (${tag})`,
+              body: `## Summary\n\nDraft marker: ${tag}\n`,
+            },
+          },
+        });
+        const stagedText = staged.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(staged.error ?? staged);
+        return `Staged PR draft (${tag}): ${stagedText}`;
+      }));
       return;
     }
 

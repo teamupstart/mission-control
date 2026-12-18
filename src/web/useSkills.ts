@@ -1,8 +1,9 @@
 import { useSettingsConfigRevision } from "./lib/settings-config-refresh.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SkillsConfigPatch } from "@shared/protocol.ts";
+import type { SkillsConfigPatch } from "@shared/skills-config.ts";
+import type { PullRequestWritingUpdate } from "@shared/pull-request-writing-source.ts";
 import type { SkillsView } from "@shared/types.ts";
-import { api, fetchSkills } from "./lib/api.ts";
+import { api, fetchSkills, readPullRequestWritingSettings, savePullRequestWritingSettings } from "./lib/api.ts";
 
 // The skills catalog + what's switched on, for the settings panel. Polled rather
 // than streamed for the reason useForeman.ts gives about its own config: this is
@@ -111,6 +112,62 @@ export function useSkills(): SkillsState {
   );
 
   return { view, update, error };
+}
+
+/** The preview editor owns a draft separately from the daemon's current Skills revision. */
+export function usePullRequestWritingSettings() {
+  const [settings, setSettings] = useState<Awaited<ReturnType<typeof readPullRequestWritingSettings>>>();
+  const [readError, setReadError] = useState<string | null>(null);
+  const requestSequence = useRef(0);
+  const applied = useRef({ sequence: 0, revision: "" });
+  const obsoleteRevision = useRef<{ throughSequence: number; revision: string } | null>(null);
+  const settingsRevision = useSettingsConfigRevision("skills");
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    const sequence = ++requestSequence.current;
+    const result = await readPullRequestWritingSettings(signal);
+    if (signal?.aborted || sequence <= applied.current.sequence) return;
+    if (!result.revision) {
+      if (sequence === requestSequence.current) setReadError(result.error ?? "Could not load the active instructions.");
+      return;
+    }
+    // A read started before a write completed can still carry its starting revision.
+    const obsolete = obsoleteRevision.current;
+    if (obsolete && sequence <= obsolete.throughSequence && result.revision === obsolete.revision) return;
+    // Failed reads leave room for an in-flight read to supply newer settings.
+    applied.current = { sequence, revision: result.revision };
+    setSettings(result);
+    setReadError(null);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void refresh(controller.signal);
+    return () => controller.abort();
+  }, [refresh, settingsRevision]);
+
+  async function save(update: PullRequestWritingUpdate) {
+    const sequence = ++requestSequence.current;
+    const result = await savePullRequestWritingSettings(update);
+    const latest = applied.current;
+    const revisionChanged = Boolean(result.revision && result.revision !== update.expectedRevision);
+    const stale = result.status === 409 && revisionChanged;
+    if (revisionChanged && (result.ok || stale)) {
+      obsoleteRevision.current = { throughSequence: requestSequence.current, revision: update.expectedRevision };
+    }
+    if (result.ok && result.revision) {
+      // A read of the write's starting revision has not observed the commit.
+      if (sequence > latest.sequence || latest.revision === update.expectedRevision) {
+        applied.current = { sequence: Math.max(sequence, latest.sequence), revision: result.revision };
+        setSettings(result);
+      }
+    }
+    await refresh();
+    if (result.ok) return { kind: "saved" } as const;
+    if (stale) return { kind: "stale" } as const;
+    return { kind: "rejected", error: result.error } as const;
+  }
+
+  return { settings, refresh, readError, save };
 }
 
 /**

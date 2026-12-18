@@ -17,9 +17,14 @@ import { PLAN_APPROVAL_DECISION, PLAN_APPROVAL_OPTION } from "@shared/managed-pl
 import { isApprovingActor } from "@shared/review-item.ts";
 import { isAchievementOperator } from "../actors.ts";
 import type { PlanDecisionAnswer, ReviewActor, ServerEvent, TaskKind } from "@shared/types.ts";
-import { pullRequestKey, pullRequestRepoKey } from "../../db.ts";
+import { pullRequestKey, pullRequestRepoKey, SYSTEM_RESIDENT_RUNS_SQL } from "../../db.ts";
 import { notTourDemoEnsembleSql, notTourDemoTaskSql, rememberTourSessions, TOUR_DEMO_SESSIONS_SQL } from "../exclusions.ts";
 import type { AchievementSource, AchievementSourceReading } from "../tracker.ts";
+
+/** A `resident_runs` row Copilot's supervisor did not launch. */
+const NOT_SYSTEM_RESIDENT_RUN = `id NOT IN (SELECT id FROM (${SYSTEM_RESIDENT_RUNS_SQL}))`;
+/** A task (`t`) that is not one of Copilot's runs. */
+const NOT_SYSTEM_RESIDENT_TASK = `t.id NOT IN (SELECT task_id FROM (${SYSTEM_RESIDENT_RUNS_SQL}))`;
 
 /** First-time achievements earned by a merged pull request from a task of this kind. */
 const FIRST_MERGE_BY_KIND: Partial<Record<TaskKind, string>> = {
@@ -146,13 +151,17 @@ export function readOutcomes(db: DatabaseSync): AchievementSourceReading {
   }
   if (exists(db, `SELECT 1 FROM tasks t WHERE t.kind = 'chat' AND t.status = 'done' AND ${NOT_TOUR}`)) keys.add("first-chat");
   if (exists(db, `SELECT 1 FROM tasks t WHERE t.kind = 'pipeline' AND t.status = 'done' AND ${NOT_TOUR}`)) keys.add("first-pipeline");
-  if (exists(db, "SELECT 1 FROM resident_runs WHERE launch_state = 'launched'")) keys.add("first-resident");
+  // Copilot is a resident Mission Control runs for everyone, so it earns no resident achievement
+  // and its tasks, completed on every restart, are not tasks the person completed.
+  if (exists(db, `SELECT 1 FROM resident_runs WHERE launch_state = 'launched' AND ${NOT_SYSTEM_RESIDENT_RUN}`)) {
+    keys.add("first-resident");
+  }
 
   return {
     keys: [...keys],
     ladders: {
       "prs-shipped": prs.size,
-      "tasks-completed": count(db, `SELECT COUNT(*) AS n FROM tasks t WHERE t.status = 'done' AND ${NOT_TOUR}`),
+      "tasks-completed": count(db, `SELECT COUNT(*) AS n FROM tasks t WHERE t.status = 'done' AND ${NOT_TOUR} AND ${NOT_SYSTEM_RESIDENT_TASK}`),
       "plans-approved": plans.approvedPlans,
       // Every answerer counts here, Foreman included: the ladder counts cards answered.
       "questions-answered": count(db, `SELECT COUNT(*) AS n FROM reviews r WHERE r.kind = 'input' AND r.status = 'answered'

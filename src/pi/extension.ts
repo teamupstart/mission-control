@@ -6,6 +6,7 @@ import {
   BASE_URL, envVar, readClientToken, MISSION_AGENT_SESSION_ID_ENV, MISSION_PI_DISPATCH_INSTRUCTIONS_ENV, MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV,
 } from "@shared/harness-runtime.mjs";
 import { postHookEvent } from "@shared/hook-bridge.mjs";
+import { pullRequestEdit } from "@shared/pr-command.mjs";
 import type { PiApi, PiContext, PiEvent } from "./api.ts";
 import { hookBody, PI_EVENTS, statusBody } from "./event-map.ts";
 import { McpClient } from "./mcp-client.ts";
@@ -67,6 +68,15 @@ function configure(pi: PiApi, mcpEnv?: NodeJS.ProcessEnv): void {
   const commands = new Map<string, string>();
   const safe = (fn: (event: PiEvent, ctx: PiContext) => Promise<unknown>) =>
     async (event: PiEvent, ctx: PiContext) => { try { return await fn(event, ctx); } catch { return undefined; } };
+
+  pi.on("tool_call", safe(async (event, ctx) => {
+    const edit = event.toolName === "bash" ? pullRequestEdit(event.input?.command) : undefined;
+    if (!edit) return;
+    const body = hookBody({ ...event, type: "tool_execution_start" }, ctx);
+    if (!body) return;
+    const decision = await postHookEvent({ ...body, pullRequestEdit: { ...edit, checkOnly: true } });
+    if (decision?.decision === "block" && typeof decision.reason === "string") return { block: true, reason: decision.reason };
+  }));
 
   for (const name of Object.keys(PI_EVENTS)) pi.on(name, safe(async (event, ctx) => {
     if (event.type === "session_shutdown") { client?.close(); client = null; commands.clear(); }

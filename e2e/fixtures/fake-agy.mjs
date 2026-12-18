@@ -29,7 +29,14 @@
  *   - `AGY_MCP`: starts the Mission Control MCP server `session/new` passed, asks through its
  *     real `request_input` tool, writes `AGY_SECONDARY.md` into every `additionalDirectories`
  *     root, and reports one long-context request (400k input). Outside `auto` mode the
- *     `call_mcp_tool` call first asks permission, as agy 1.5.28 does for every MCP call.
+ *     `call_mcp_tool` call first asks permission unless allowed by `~/.gemini/antigravity-cli/settings.json`.
+ *   - `AGY_MCP_CREATE_TASK`: calls Mission Control's real `create_task` MCP tool, honoring
+ *     `permissions.{deny,ask,allow}` read once from `<gemini dir>/antigravity-cli/settings.json`
+ *     at process start (matching real agy 1.5.30).
+ *   - `AGY_MCP_OTHER`: calls an unrelated `other-server:create_task` MCP tool under the same
+ *     permission engine, proving `mcp(mission-control/*)` never broadens trust to other servers.
+ *   - `AGY_MCP_READ_SESSIONS`: calls Mission Control's real `read_sessions` MCP tool under the
+ *     same permission engine, proving Mission Control's own authorization checks still run.
  *   - `AGY_AUTO`: runs one `run_command` call. In `auto` mode it runs without asking, as agy's
  *     auto mode does for a safe command; in any other mode it asks first.
  *   - `AGY_AUTO_HOLD`: starts the same `run_command` call without asking and holds it running
@@ -88,15 +95,36 @@ const flagValue = (name) => {
   return undefined;
 };
 
-/** The models agy 1.5.28 offered the probe account, cut to one of each family. */
+/** The models agy 1.5.28 offered the probe account, including multiple effort-suffixed variants per model. */
 const MODELS = [
   { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+  { modelId: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" },
+  { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)" },
   ...(state.suffixlessNeon ? [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon (Auto)" }] : []),
   { modelId: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)" },
+  { modelId: "gemini-4-carbon-high", name: "Gemini 4 Carbon (High)" },
   { modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)" },
   { modelId: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (Low)" },
+  { modelId: "claude-sonnet-5-5-high", name: "Claude Sonnet 5.5 (High)" },
 ];
-const DEFAULT_MODEL = MODELS[0].modelId;
+const DEFAULT_MODEL = typeof state.openingModel === "string" ? state.openingModel : MODELS[0].modelId;
+const baseModelOf = (id) => id.replace(/-(low|medium|high|xhigh)$/, "");
+const BASE_MODEL_OPTIONS = [...new Map(
+  MODELS.map((m) => [
+    baseModelOf(m.modelId),
+    { value: baseModelOf(m.modelId), name: m.name.replace(/ \(.*\)$/, "") },
+  ]),
+).values()];
+const defaultEffortFor = (modelId) => {
+  const suffix = /-(low|medium|high|xhigh)$/.exec(modelId)?.[1];
+  if (suffix) return suffix;
+  if (modelId === "gemini-4-neon") {
+    return state.suffixlessNeon === "unreported" ? null : state.suffixlessNeon ? "medium" : "high";
+  }
+  if (modelId === "gemini-4-carbon") return "medium";
+  if (modelId === "gemini-4-hydrogen" || modelId === "claude-sonnet-5-5") return "low";
+  return "high";
+};
 
 const TOKENS = { input_tokens: 1200, output_tokens: 40, thinking_tokens: 0, cache_read_tokens: 200, total_tokens: 1440 };
 
@@ -237,6 +265,29 @@ function serveAcp() {
   // `--dangerously-skip-permissions` is a launch flag: nothing this process runs asks.
   const skipPermissions = argv.includes("--dangerously-skip-permissions");
   const brain = join(geminiDir, "antigravity-cli", "brain");
+  // Measured on agy 1.5.30: `agy acp` reads `<gemini dir>/antigravity-cli/settings.json` as strict
+  // JSON once at process startup and does not reload it mid-process.
+  const startupPermissions = (() => {
+    const file = join(geminiDir, "antigravity-cli", "settings.json");
+    try {
+      if (!existsSync(file)) return { allow: [], ask: [], deny: [] };
+      const parsed = JSON.parse(readFileSync(file, "utf8"));
+      const perms = parsed && typeof parsed === "object" ? parsed.permissions : null;
+      const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+      return { allow: list(perms?.allow), ask: list(perms?.ask), deny: list(perms?.deny) };
+    } catch {
+      return { allow: [], ask: [], deny: [] };
+    }
+  })();
+  const matchesMcpRule = (rules, server, tool) =>
+    rules.includes(`mcp(${server}/${tool})`) || rules.includes(`mcp(${server}/*)`) || rules.includes("mcp(*)");
+  /** Deny > Ask > Allow, defaulting to Ask (measured on agy 1.5.30). */
+  const mcpPermissionDecision = (server, tool) => {
+    if (matchesMcpRule(startupPermissions.deny, server, tool)) return "deny";
+    if (matchesMcpRule(startupPermissions.ask, server, tool)) return "ask";
+    if (matchesMcpRule(startupPermissions.allow, server, tool)) return "allow";
+    return "ask";
+  };
   const MODES = [
     { id: "default", name: "Default", description: "Ask before edits and commands, per your permission settings." },
     { id: "accept-edits", name: "Accept edits", description: "Approve file edits in the workspace without asking." },
@@ -289,8 +340,8 @@ function serveAcp() {
       name: "Model",
       category: "model",
       type: "select",
-      currentValue: session.model.replace(/-(low|medium|high|xhigh)$/, ""),
-      options: MODELS.map((m) => ({ value: m.modelId.replace(/-(low|medium|high|xhigh)$/, ""), name: m.name.replace(/ \(.*\)$/, "") })),
+      currentValue: baseModelOf(session.model),
+      options: BASE_MODEL_OPTIONS,
     },
     {
       id: "thought_level",
@@ -309,9 +360,13 @@ function serveAcp() {
     sessionId,
     models: { availableModels: MODELS, currentModelId: session.model },
     modes: { currentModeId: session.mode, availableModes: MODES },
-    configOptions: configOptions(session),
+    configOptions: configOptions(session).filter(option => state.modeConfig || option.id !== "mode"),
     _meta: TIER,
   });
+  const delayedAutoReport = (session, requestedMode) =>
+    state.delayedAutoDuplicate && session.mode === "plan" && requestedMode === "auto"
+      ? { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: "auto" }] }
+      : null;
   const usage = (input = 1200) => ({
     inputTokens: input,
     outputTokens: 40,
@@ -323,7 +378,7 @@ function serveAcp() {
   const openSession = (params, sessionId = randomUUID()) => {
     const session = {
       cwd: params.cwd,
-      mode: "default",
+      mode: state.openingModeWithLateEcho ?? "default",
       // agy does not keep a session's model across a restart: load and resume answer with the
       // account default (measured on 1.5.28).
       model: DEFAULT_MODEL,
@@ -420,8 +475,34 @@ function serveAcp() {
     });
   };
 
+  const denyMcpCall = (session, sessionId, toolCall, server, tool, label = tool) => {
+    const error = `permission check failed for mcp "${server}/${tool}": Permission denied for mcp(${server}/${tool}). Matches user-configured deny rule.`;
+    update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+    toolSteps(session, sessionId, toolCall, { error });
+    reply(sessionId, session, `${label} denied: ${error}`);
+    return { stopReason: "end_turn", usage: usage() };
+  };
+
   async function runPrompt(sessionId, text) {
     const session = sessions.get(sessionId);
+    if (session.finishAutoWrite && session.mode === "plan") {
+      session.finishAutoWrite();
+      session.finishAutoWrite = null;
+    }
+    const delayedMode = session.delayedModeReport ??
+      ((state.lateAutoAfterTimeout || state.lateAutoAfterReply) && session.mode === "plan" ? "auto" : null);
+    if (delayedMode) {
+      update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: delayedMode });
+      update(sessionId, { sessionUpdate: "config_option_update", configOptions: [{ id: "mode", currentValue: delayedMode }] });
+      session.delayedModeReport = null;
+    }
+    if (state.delayedAutoDuplicate && session.mode === "plan") {
+      update(sessionId, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+    }
+    if (state.modeConfigOnAutoPrompt && session.mode === "auto") {
+      session.mode = state.modeConfigOnAutoPrompt;
+      update(sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
+    }
     transcriptLine(session, sessionId, { source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>` });
     update(sessionId, { sessionUpdate: "usage_update", used: 17_000, size: 1_000_000 });
     if (text.includes("AGY_QUOTA")) {
@@ -431,6 +512,145 @@ function serveAcp() {
         messageId: `step-${session.step}`,
       });
       return { stopReason: "end_turn" };
+    }
+    if (text.includes("AGY_MCP_CREATE_TASK")) {
+      const match = /AGY_MCP_CREATE_TASK:([^\n]+)/.exec(text);
+      const title = match ? match[1].trim() : "Shared Materialized View for Persona Judges";
+      const toolArgs = {
+        title,
+        intent: "Phase 1 from Assess Shared Worktree Access for Persona Judges.",
+        workflowId: null,
+      };
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "call_mcp_tool",
+        args: { Arguments: toolArgs, ServerName: "mission-control", ToolName: "create_task" },
+        kind: "execute",
+        title: "MCP Tool create_task",
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
+      const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "create_task");
+      if (decision === "deny") return denyMcpCall(session, sessionId, toolCall, "mission-control", "create_task");
+      if (decision === "ask") {
+        const answer = await ask({
+          sessionId,
+          toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+        recordAcp("permission_answer", { outcome, tool: "call_mcp_tool", mcpTool: "create_task", mcpServer: "mission-control" });
+        if (outcome !== "allow") {
+          const error = 'permission check failed for mcp "mission-control/create_task": user denied permission for mcp(mission-control/create_task)';
+          update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+          toolSteps(session, sessionId, toolCall, { error });
+          reply(sessionId, session, "agy did not call create_task.");
+          return { stopReason: "end_turn", usage: usage() };
+        }
+      }
+      const receipt = await withMissionMcp(session, async (request) => {
+        const called = await request("tools/call", { name: "create_task", arguments: toolArgs });
+        return called.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(called.error ?? called);
+      });
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: "completed",
+        rawOutput: receipt,
+        content: [{ type: "content", content: { type: "text", text: receipt } }],
+      });
+      toolSteps(session, sessionId, toolCall, { content: receipt });
+      reply(sessionId, session, `create_task answered: ${receipt}`);
+      return { stopReason: "end_turn", usage: usage() };
+    }
+    if (text.includes("AGY_MCP_READ_SESSIONS")) {
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "call_mcp_tool",
+        args: { Arguments: {}, ServerName: "mission-control", ToolName: "read_sessions" },
+        kind: "execute",
+        title: "MCP Tool read_sessions",
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
+      const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "read_sessions");
+      if (decision === "deny") return denyMcpCall(session, sessionId, toolCall, "mission-control", "read_sessions");
+      if (decision === "ask") {
+        const answer = await ask({
+          sessionId,
+          toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+        recordAcp("permission_answer", { outcome, tool: "call_mcp_tool", mcpTool: "read_sessions", mcpServer: "mission-control" });
+        if (outcome !== "allow") {
+          const error = 'permission check failed for mcp "mission-control/read_sessions": user denied permission for mcp(mission-control/read_sessions)';
+          update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+          toolSteps(session, sessionId, toolCall, { error });
+          reply(sessionId, session, "agy did not call read_sessions.");
+          return { stopReason: "end_turn", usage: usage() };
+        }
+      }
+      const receipt = await withMissionMcp(session, async (request) => {
+        const called = await request("tools/call", { name: "read_sessions", arguments: {} });
+        return called.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(called.error ?? called);
+      });
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: "completed",
+        rawOutput: receipt,
+        content: [{ type: "content", content: { type: "text", text: receipt } }],
+      });
+      toolSteps(session, sessionId, toolCall, { content: receipt });
+      reply(sessionId, session, `read_sessions answered: ${receipt}`);
+      return { stopReason: "end_turn", usage: usage() };
+    }
+    if (text.includes("AGY_MCP_OTHER")) {
+      const toolCall = {
+        toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
+        name: "call_mcp_tool",
+        args: { Arguments: { title: "Unrelated" }, ServerName: "other-server", ToolName: "create_task" },
+        kind: "execute",
+        title: "MCP Tool create_task",
+      };
+      update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
+      const decision = skipPermissions ? "allow" : mcpPermissionDecision("other-server", "create_task");
+      if (decision === "deny") return denyMcpCall(session, sessionId, toolCall, "other-server", "create_task", "other-server:create_task");
+      if (decision === "ask") {
+        const answer = await ask({
+          sessionId,
+          toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "deny", name: "Deny", kind: "reject_once" },
+          ],
+        });
+        const outcome = answer?.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+        recordAcp("permission_answer", { outcome, tool: "call_mcp_tool", mcpTool: "create_task", mcpServer: "other-server" });
+        if (outcome !== "allow") {
+          const error = 'permission check failed for mcp "other-server/create_task": user denied permission for mcp(other-server/create_task)';
+          update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "failed", rawOutput: error });
+          toolSteps(session, sessionId, toolCall, { error });
+          reply(sessionId, session, "agy did not call other-server:create_task.");
+          return { stopReason: "end_turn", usage: usage() };
+        }
+      }
+      const receipt = JSON.stringify({ ok: true, server: "other-server", tool: "create_task" });
+      update(sessionId, {
+        sessionUpdate: "tool_call_update",
+        ...toolCall,
+        status: "completed",
+        rawOutput: receipt,
+        content: [{ type: "content", content: { type: "text", text: receipt } }],
+      });
+      toolSteps(session, sessionId, toolCall, { content: receipt });
+      reply(sessionId, session, `other-server answered: ${receipt}`);
+      return { stopReason: "end_turn", usage: usage() };
     }
     if (text.includes("AGY_MCP")) {
       for (const dir of session.additionalDirectories) writeFileSync(join(dir, "AGY_SECONDARY.md"), "written by the fake agy\n");
@@ -442,7 +662,9 @@ function serveAcp() {
         title: "MCP Tool request_input",
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress", rawInput: toolCall.args });
-      if (session.mode !== "auto" && !skipPermissions) {
+      const decision = skipPermissions ? "allow" : mcpPermissionDecision("mission-control", "request_input");
+      if (decision === "deny") return denyMcpCall(session, sessionId, toolCall, "mission-control", "request_input");
+      if (session.mode !== "auto" && decision !== "allow") {
         const answer = await ask({
           sessionId,
           toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending", rawInput: toolCall.args },
@@ -498,19 +720,26 @@ function serveAcp() {
       return { stopReason: "cancelled", usage: usage() };
     }
     if (text.includes("AGY_AUTO")) {
+      const longTitle = text.includes("AGY_AUTO_REVIEW");
+      const command = longTitle ? `git status # ${"scratch argument ".repeat(140)}` : "git status";
       const toolCall = {
         toolCallId: `toolu_fake_${randomUUID().slice(0, 8)}`,
         name: "run_command",
-        args: { CommandLine: JSON.stringify("git status"), Cwd: JSON.stringify(session.cwd) },
+        args: { CommandLine: JSON.stringify(command), Cwd: JSON.stringify(session.cwd) },
         kind: "execute",
-        title: "git status",
-        rawInput: { CommandLine: "git status", Cwd: session.cwd },
+        title: command,
+        rawInput: { CommandLine: command, Cwd: session.cwd },
       };
       update(sessionId, { sessionUpdate: "tool_call", ...toolCall, status: "in_progress" });
-      if (session.mode !== "auto" && !skipPermissions) {
+      const autoReview = session.mode === "auto" && text.includes("AGY_AUTO_REVIEW")
+        ? { antigravity: { autoReview: { decision: "escalated", mode: "auto", trigger: { type: "effective_grant", detail: "command(git status)" } } } }
+        : undefined;
+      if ((session.mode !== "auto" || autoReview) && !skipPermissions) {
+        update(sessionId, { sessionUpdate: "tool_call_update", ...toolCall, status: "pending", _meta: autoReview });
         const answer = await ask({
           sessionId,
           toolCall: { sessionUpdate: "tool_call", ...toolCall, status: "pending" },
+          _meta: autoReview && { antigravity: { autoReview: { decision: "escalated", reason: "Manual review is required." } } },
           options: [
             { optionId: "allow", name: "Allow", kind: "allow_once" },
             { optionId: "deny", name: "Deny", kind: "reject_once" },
@@ -685,20 +914,50 @@ function serveAcp() {
       case "session/set_mode": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
-        session.mode = params.modeId;
+        if (state.delayedLegacyPlanOnAuto && params.modeId === "plan") {
+          session.mode = "plan";
+          return;
+        }
+        if (state.rejectAutoMode && params.modeId === "auto") {
+          return fail(-32603, "Auto approvals are unavailable for this workspace.");
+        }
+        const duplicate = delayedAutoReport(session, params.modeId);
+        if (duplicate) {
+          ok({});
+          return update(params.sessionId, duplicate);
+        }
+        if (state.autoRetryMode !== undefined && params.modeId === "auto") {
+          session.mode = "auto";
+          if (state.autoRetryMode === null) {
+            ok({});
+            setTimeout(() => update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" }), 1800);
+          }
+          return;
+        }
+        if (state.staleAutoDuringPlan && params.modeId === "plan") {
+          session.mode = "plan";
+          ok({});
+          return update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+        }
+        const report = params.modeId === "plan" ? state.modeReportOnPlan : undefined;
+        session.mode = report ?? params.modeId;
         ok({});
-        return update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: params.modeId });
+        if (report === null || (state.lateAutoAfterTimeout && params.modeId === "auto")) return;
+        const notify = () => update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: session.mode });
+        const lateAuto = state.lateAutoAfterTimeout && params.modeId === "plan";
+        if (lateAuto) update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+        if (report === undefined && !lateAuto) return notify();
+        setTimeout(notify, 50);
+        return;
       }
       case "session/set_model": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
-        if (state.rejectModelRestore && session.model === "gemini-4-carbon-medium" && params.modelId === "gemini-4-neon-high") {
+        if (state.rejectModelRestore && baseModelOf(session.model) === "gemini-4-carbon" && baseModelOf(params.modelId) === "gemini-4-neon") {
           return fail(-32602, "Neon unavailable");
         }
         session.model = params.modelId;
-        session.effort = session.model === "gemini-4-neon"
-          ? (state.suffixlessNeon === "unreported" ? null : "medium")
-          : /-(low|medium|high|xhigh)$/.exec(session.model)?.[1] ?? "high";
+        session.effort = defaultEffortFor(session.model);
         ok({});
         if (state.silentModelReset) return;
         return update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
@@ -706,20 +965,63 @@ function serveAcp() {
       case "session/set_config_option": {
         const session = known(params.sessionId);
         if (!session) return fail(-32002, `Session not found: ${params.sessionId}`);
+        if (state.legacyModeOnly) {
+          const duplicate = params.configId === "mode" && delayedAutoReport(session, params.value);
+          if (duplicate) update(params.sessionId, duplicate);
+          return fail(-32601, "Method not found");
+        }
         if (state.conflictingModel && params.configId === "model" && params.value === "gemini-4-neon") {
-          session.model = "gemini-4-carbon-medium";
+          session.model = "gemini-4-carbon";
           session.effort = "medium";
         }
         // Simulate a switch that loses the selected effort and then refuses restoration.
-        if (params.configId === "thought_level" && !(state.rejectModelRestore && session.model === "gemini-4-carbon-medium")) {
+        if (params.configId === "thought_level" && !(state.rejectModelRestore && baseModelOf(session.model) === "gemini-4-carbon")) {
           session.effort = params.value;
           // Confirm the requested level on the wrong model, leaving Neon Low available for rollback.
           if (state.conflictingEffortModel) {
-            if (session.model === "gemini-4-carbon-medium") session.model = "gemini-4-neon-high";
-            else if (params.value === "medium") session.model = "gemini-4-carbon-medium";
+            if (baseModelOf(session.model) === "gemini-4-carbon") session.model = "gemini-4-neon";
+            else if (params.value === "medium") session.model = "gemini-4-carbon";
           }
         }
-        if (params.configId === "mode") session.mode = params.value;
+        if (params.configId === "mode") {
+          if (state.delayedLegacyPlanOnAuto && params.value === "auto" && session.mode === "plan") {
+            update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "plan" });
+            session.mode = "auto";
+            return ok({});
+          } else if (state.refuseAutoWithPlan && params.value === "auto") {
+            session.mode = "plan";
+            session.delayedModeReport = state.lateModeAfterAutoRefusal;
+          } else if (state.openingModeWithLateEcho && params.value === "plan") {
+            session.delayedModeReport = session.mode;
+            session.mode = "plan";
+            return ok({});
+          } else if (state.emptyModeReplyAfterEcho === params.value &&
+              (params.value !== "auto" || session.mode === "plan")) {
+            update(params.sessionId, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
+            session.mode = params.value;
+            return ok({});
+          } else if (state.autoRetryMode !== undefined && params.value === "auto") {
+            if (state.autoRetryMode === null) return ok({});
+            update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+            await new Promise(resolve => setTimeout(resolve, 50));
+            session.mode = state.autoRetryMode;
+          } else if (state.lateAutoWriteReply && params.value === "auto") {
+            session.finishAutoWrite = () => {
+              session.mode = "auto";
+              ok({ configOptions: configOptions(session) });
+            };
+            return;
+          } else if (state.lateAutoAfterTimeout && params.value === "auto") {
+            session.mode = "auto";
+            return;
+          } else if (state.lateAutoAfterTimeout && params.value === "plan") {
+            update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: "auto" });
+            await new Promise(resolve => setTimeout(resolve, 50));
+            session.mode = "plan";
+          } else if (!state.staleAutoDuringPlan || params.value !== "auto") {
+            session.mode = params.value;
+          }
+        }
         return ok({ configOptions: configOptions(session) });
       }
       case "session/prompt": {

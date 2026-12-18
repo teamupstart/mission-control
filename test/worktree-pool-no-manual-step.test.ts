@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { afterEach } from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
-import { WorktreesConfigSchema } from "../src/shared/protocol.ts";
+import { WorktreePreservePathsSchema, WorktreesConfigSchema } from "../src/shared/protocol.ts";
 import { deleteAppConfig, openDb, setAppConfig } from "../src/server/db.ts";
 import { getWorktreesConfig, resolveWorktreePolicy, setWorktreesConfig } from "../src/server/worktrees/config.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
@@ -61,27 +61,10 @@ async function pool(slots: number, policy: Partial<WorktreePolicy> = {}) {
   return { origin, clone, manager, acquire, leases, sha };
 }
 
-function evidenceFiles(slotPath: string): string[] {
-  const evidence = join(dirname(dirname(slotPath)), ".ignored-evidence");
-  if (!existsSync(evidence)) return [];
-  const found: string[] = [];
-  const walk = (dir: string, prefix: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const name = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) walk(join(dir, entry.name), name);
-      else found.push(name);
-    }
-  };
-  for (const batch of readdirSync(evidence)) walk(join(evidence, batch), "");
-  return found;
-}
-
 /** The incident: an upgraded pool with unknown setup history, warm Terraform output in slots 1 and 2. */
 async function upgradedOktaPool() {
   const fixture = await pool(3);
   const [one, two, three] = fixture.leases;
-  // A pool loaded from before the upgrade gets the migration's unset history bit.
-  openDb().prepare("UPDATE worktree_pools SET setup_history_known = 0 WHERE id = ?").run(one!.poolId);
   for (const lease of [one!, two!, three!]) {
     assert.deepEqual(await fixture.manager.release(lease), { outcome: "released" });
   }
@@ -100,10 +83,9 @@ test("a task lease in an upgraded pool with warm Terraform output launches with 
   assert.equal(task.outcome, "acquired", JSON.stringify(task));
   assert.equal(gitIn(task.lease.path, "rev-parse", "HEAD"), target);
   assert.equal(manager.store.slot(task.lease.slotId)?.state, "leased");
-  // Whatever slot it took, Terraform output it swept went to evidence, never deleted.
+  // Ignored output from an earlier lease is deleted before the upgraded slot is reused.
   if (task.lease.slotId !== leases[2]!.slotId) {
     for (const file of TERRAFORM_OUTPUT) assert.equal(existsSync(join(task.lease.path, file)), false);
-    assert.ok(evidenceFiles(task.lease.path).includes(".terraform.lock.hcl"));
   }
   assert.deepEqual(await manager.release(task.lease), { outcome: "released" });
 });
@@ -124,32 +106,33 @@ test("every slot of the upgraded pool returns and is reused with no manual step"
   }
 });
 
-test("a lease return in a pool with setup argv and no saved paths completes and archives the output", async () => {
+test("a lease return in a pool with setup argv and no saved paths keeps setup output and deletes lease output", async () => {
   const { manager, leases } = await pool(1, { setupArgv: terraformInit() });
   const [lease] = leases;
   assert.equal(readFileSync(join(lease!.path, ".terraform/providers/runs"), "utf8"), "run\n");
   put(lease!.path, ".terraform.lock.hcl", "lock");
   assert.deepEqual(await manager.release(lease!), { outcome: "released" });
   assert.equal(manager.store.slot(lease!.slotId)?.state, "available");
-  assert.equal(existsSync(join(lease!.path, ".terraform")), false);
-  assert.ok(evidenceFiles(lease!.path).includes(".terraform/providers/runs"));
+  assert.equal(readFileSync(join(lease!.path, ".terraform/providers/runs"), "utf8"), "run\n");
+  assert.equal(existsSync(join(lease!.path, ".terraform.lock.hcl")), false);
 });
 
-test("setup runs again at the next lease after the sweep archived its output", async () => {
+test("setup runs again on the next lease when a layer path is missing", async () => {
   const { manager, acquire, leases } = await pool(1, { setupArgv: terraformInit() });
   const [first] = leases;
   assert.deepEqual(await manager.release(first!), { outcome: "released" });
+  rmSync(join(first!.path, ".terraform"), { recursive: true });
   const second = await acquire("task", "second:0");
   assert.equal(second.outcome, "acquired", JSON.stringify(second));
   assert.equal(second.lease.slotId, first!.slotId);
   assert.equal(readFileSync(join(second.lease.path, ".terraform/providers/runs"), "utf8"), "run\n");
 });
 
-test("setup does not run again when a return had nothing to sweep", async () => {
+test("setup does not rerun while its prepared layer is intact", async () => {
   const { manager, acquire, leases } = await pool(1, { setupArgv: terraformInit(), preservePaths: [".terraform"] });
   const [first] = leases;
   assert.deepEqual(await manager.release(first!), { outcome: "released" });
-  assert.equal(manager.store.slot(first!.slotId)?.setupStale, false);
+  assert.deepEqual(manager.store.slot(first!.slotId)?.preparedLayer, [".terraform"]);
   const second = await acquire("task", "second:0");
   assert.equal(second.outcome, "acquired", JSON.stringify(second));
   assert.equal(readFileSync(join(second.lease.path, ".terraform/providers/runs"), "utf8"), "run\n");
@@ -159,45 +142,19 @@ test("a task lease skips a slot it cannot use and takes another idle slot", asyn
   const { manager, acquire, leases } = await pool(2);
   const [unsafe, clean] = leases;
   for (const lease of leases) assert.deepEqual(await manager.release(lease), { outcome: "released" });
-  put(unsafe!.path, ".terraform/providers/registry/okta", "terraform output");
-  symlinkSync(tempDir("outside-"), join(unsafe!.path, ".terraform/link"));
+  put(unsafe!.path, "unexpected.txt", "untracked work");
   const task = await acquire("task", "skip:0");
   assert.equal(task.outcome, "acquired", JSON.stringify(task));
   assert.equal(task.lease.slotId, clean!.slotId);
   // The unsafe slot is held for inspection with its files intact, and no task waits on it.
   assert.equal(manager.store.slot(unsafe!.slotId)?.state, "quarantined");
-  assert.equal(existsSync(join(unsafe!.path, ".terraform/providers/registry/okta")), true);
-});
-
-test("a report-only task lease passes over a slot with residue instead of failing", async (t) => {
-  t.after(() => { delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW; });
-  const { manager, acquire, leases } = await pool(2);
-  for (const lease of leases) assert.deepEqual(await manager.release(lease), { outcome: "released" });
-  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
-  put(leases[0]!.path, ".terraform.lock.hcl", "terraform output");
-  const task = await acquire("task", "report-only:0");
-  assert.equal(task.outcome, "acquired", JSON.stringify(task));
-  assert.equal(task.lease.slotId, leases[1]!.slotId);
-  assert.equal(manager.store.slot(leases[0]!.slotId)?.state, "available");
-  assert.equal(readFileSync(join(leases[0]!.path, ".terraform.lock.hcl"), "utf8"), "terraform output");
-});
-
-test("a pool whose every idle slot was passed over refuses positively so dispatch can fall back", async (t) => {
-  t.after(() => { delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW; });
-  const { manager, acquire, leases } = await pool(1);
-  assert.deepEqual(await manager.release(leases[0]!), { outcome: "released" });
-  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
-  put(leases[0]!.path, ".terraform.lock.hcl", "terraform output");
-  const task = await acquire("task", "full:0");
-  assert.equal(task.outcome, "notAcquired");
-  assert.match(task.reason, /capacity 1 is exhausted; skipped slot 1: Report-only sweep found ignored residue/);
-  assert.equal(manager.store.slot(leases[0]!.slotId)?.state, "available");
+  assert.equal(existsSync(join(unsafe!.path, "unexpected.txt")), true);
 });
 
 test("an upgraded pool with setup argv and no saved paths never waits for review", async () => {
   const { manager, acquire, leases } = await pool(1, { setupArgv: terraformInit() });
   const [lease] = leases;
-  openDb().prepare("UPDATE worktree_pools SET setup_history_known = 0 WHERE id = ?").run(lease!.poolId);
+  openDb().prepare("UPDATE worktree_slots SET prepared_layer = NULL WHERE id = ?").run(lease!.slotId);
   assert.deepEqual(await manager.release(lease!), { outcome: "released" });
   const check = await acquire("check", "check:attempt");
   assert.equal(check.outcome, "acquired", JSON.stringify(check));
@@ -229,21 +186,22 @@ test("a failed setup rerun leaves the slot available to retry instead of quarant
   ].join(" ")];
   const { manager, acquire, leases } = await pool(2, { setupArgv: flakyInit });
   for (const lease of leases) assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  for (const lease of leases) rmSync(join(lease.path, ".terraform"), { recursive: true });
   writeFileSync(outage, "");
   const blocked = await acquire("task", "outage:0");
-  // Both swept slots were passed over and the pool is full, so dispatch can fall back.
+  // Both slots needing setup were passed over and the pool is full, so dispatch can fall back.
   assert.equal(blocked.outcome, "notAcquired", JSON.stringify(blocked));
-  assert.match(blocked.reason, /Setup argv failed on a swept slot.*registry returned 503/);
+  assert.match(blocked.reason, /Setup argv failed while rebuilding the prepared layer.*registry returned 503/);
   for (const lease of leases) {
     const slot = manager.store.slot(lease.slotId);
     assert.equal(slot?.state, "available");
-    assert.equal(slot?.setupStale, true);
+    assert.equal(slot?.preparedLayer, null);
   }
   rmSync(outage);
   const recovered = await acquire("task", "recovered:0");
   assert.equal(recovered.outcome, "acquired", JSON.stringify(recovered));
   assert.equal(readFileSync(join(recovered.lease.path, ".terraform/providers/runs"), "utf8"), "run\n");
-  assert.equal(manager.store.slot(recovered.lease.slotId)?.setupStale, false);
+  assert.deepEqual(manager.store.slot(recovered.lease.slotId)?.preparedLayer, [".terraform"]);
 });
 
 test("a failed setup rerun that leaves unignored files holds that slot with them, and the lease moves on", async () => {
@@ -254,12 +212,14 @@ test("a failed setup rerun that leaves unignored files holds that slot with them
     'fs.mkdirSync(".terraform/providers", { recursive: true });',
     'fs.appendFileSync(".terraform/providers/runs", "run\\n");',
   ].join(" ")];
-  const { manager, acquire, leases } = await pool(1, { setupArgv: partialInit });
+  const { manager, acquire, leases } = await pool(2, { setupArgv: partialInit });
+  // The other slot stays leased, so it cannot satisfy the retry.
   const [lease] = leases;
   assert.deepEqual(await manager.release(lease!), { outcome: "released" });
+  rmSync(join(lease!.path, ".terraform"), { recursive: true });
   writeFileSync(outage, "");
-  const blocked = await acquire("task", "partial:0");
-  assert.equal(blocked.outcome, "notAcquired", JSON.stringify(blocked));
+  const blocked = await acquire("check", "partial:0");
+  assert.equal(blocked.outcome, "outcomeUnknown", JSON.stringify(blocked));
   assert.match(blocked.reason, /left changes Git does not ignore/);
   assert.equal(manager.store.slot(lease!.slotId)?.state, "quarantined");
   assert.equal(readFileSync(join(lease!.path, "setup.tmp"), "utf8"), "partial");
@@ -276,6 +236,7 @@ test("an unanswered inspection after a failed setup rerun is an observation quar
   const { manager, acquire, leases } = await pool(1, { setupArgv: attemptedInit });
   const [lease] = leases;
   assert.deepEqual(await manager.release(lease!), { outcome: "released" });
+  for (const lease of leases) rmSync(join(lease.path, ".terraform"), { recursive: true });
   writeFileSync(outage, "");
   const inspect = NativeWorktreeGit.prototype.inspect;
   const unanswered = t.mock.method(NativeWorktreeGit.prototype, "inspect", function (this: NativeWorktreeGit, ...args: Parameters<NativeWorktreeGit["inspect"]>) {
@@ -283,8 +244,8 @@ test("an unanswered inspection after a failed setup rerun is an observation quar
       ? Promise.resolve({ ok: false as const, reason: "git status timed out after 15 s", outcomeUnknown: true })
       : inspect.apply(this, args);
   });
-  const blocked = await acquire("task", "unanswered:0");
-  assert.equal(blocked.outcome, "notAcquired", JSON.stringify(blocked));
+  const blocked = await acquire("check", "unanswered:0");
+  assert.equal(blocked.outcome, "outcomeUnknown", JSON.stringify(blocked));
   assert.match(blocked.reason, /Git could not inspect it afterwards/);
   const slot = manager.store.slot(lease!.slotId);
   assert.equal(slot?.state, "quarantined");
@@ -297,10 +258,19 @@ test("an unanswered inspection after a failed setup rerun is an observation quar
   await manager.reconcile();
   const recovered = manager.store.slot(lease!.slotId);
   assert.equal(recovered?.state, "available", recovered?.quarantineReason ?? "");
-  assert.equal(recovered?.setupStale, true);
+  assert.equal(recovered?.preparedLayer, null);
   const retried = await acquire("task", "retried:0");
   assert.equal(retried.outcome, "acquired", JSON.stringify(retried));
   assert.equal(retried.lease.slotId, lease!.slotId);
   assert.equal(readFileSync(join(retried.lease.path, ".terraform/providers/runs"), "utf8"), "run\n");
-  assert.equal(manager.store.slot(lease!.slotId)?.setupStale, false);
+  assert.deepEqual(manager.store.slot(lease!.slotId)?.preparedLayer, [".terraform"]);
+});
+
+test("preserved path validation accepts 64 single-level globs and rejects unsafe forms", () => {
+  const valid = Array.from({ length: 64 }, (_, i) => `cache${i}/*/deps`);
+  assert.deepEqual(WorktreePreservePathsSchema.parse(valid), valid);
+  assert.equal(WorktreePreservePathsSchema.safeParse([...valid, "extra"]).success, false);
+  for (const path of ["", "/root", "a//b", "./a", "a/../b", "a/", "a\\b", "a/**/b", "a/\0b", "a/.GiT/b", "a".repeat(1025)]) {
+    assert.equal(WorktreePreservePathsSchema.safeParse([path]).success, false, JSON.stringify(path));
+  }
 });

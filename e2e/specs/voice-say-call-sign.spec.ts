@@ -9,7 +9,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test as base } from "../fixtures/test.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { beSpeaker, enableVoice, startModelServer, voiceToken, type ModelServer } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { downloadSpeakerVoices, openSpokenRepliesSection, openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // "Always say the agent's call sign" (`spokenReplies.sayCallSign`) in Settings > Voice > Spoken
 // replies: the switch persists across a reload, and the line the daemon prepares for the fake
@@ -81,19 +81,30 @@ async function speakerOf(daemon: DaemonHandle, session: Session): Promise<Speake
 test("the call sign switch persists, and every spoken line starts with the speaker's call sign only while it is on", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await enableVoice(daemon);
-  // Without the Spoken inbox announcements preview the switch is absent, like the other preview switches.
+  // Spoken inbox announcements is on by default. With it switched off the switch is absent, like the
+  // other spoken-reply switches.
+  const announcementsOff = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "voice-spoken-replies", enabled: false }) });
+  expect(announcementsOff.ok).toBe(true);
+  // Replies in the inbox is on by default and would add "More is in your inbox." to the lines below.
+  const repliesOff = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "voice-inbox-replies", enabled: false }) });
+  expect(repliesOff.ok).toBe(true);
   await openVoiceTab(page, "Spoken replies", daemon.baseURL);
   const replies = page.getByRole("region", { name: "Spoken replies" });
   await expect(replies.getByRole("checkbox", { name: "Speak replies aloud", exact: true })).toBeVisible();
   await expect(replies.getByRole("checkbox", { name: LABEL, exact: true })).toHaveCount(0);
   await expect(replies.getByRole("checkbox", { name: "Direct answers", exact: true })).toHaveCount(0);
+  // The section strip is drawn and offers only what works without the preview: no Announcements.
+  await expect(page.getByRole("tablist", { name: "Spoken replies sections" }).getByRole("tab"))
+    .toHaveText(["Playback", "Answers", "Names & captions"]);
   const flag = await fetch(daemon.baseURL + "/api/feature-flags", { method: "PUT", headers: { "content-type": "application/json" },
     body: JSON.stringify({ kind: "flag", id: "voice-spoken-replies", enabled: true }) });
   expect(flag.ok).toBe(true);
   const speaker = await beSpeaker(daemon);
   const lines: Array<{ setting: "off" | "on"; producer: string; speaker: string; spoken: string; written?: string }> = [];
   try {
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Names & captions", daemon.baseURL);
     const group = replies.getByRole("group", { name: "Who is speaking" });
     const callSign = group.getByRole("checkbox", { name: LABEL, exact: true });
     await expect(callSign).not.toBeChecked();
@@ -101,15 +112,18 @@ test("the call sign switch persists, and every spoken line starts with the speak
     await expect(group).toContainText(LABEL);
     await expect(group).toContainText("Start every spoken answer, acknowledgment and inbox announcement with the speaker's call sign, as in “Finch: CI passed.”");
     await expect(group).toContainText("A session without a call sign speaks without one. Off at first.");
-    // It sits with the other spoken reply switches, above Direct answers.
+    // It sits in Names & captions, after Your name and above Say who you focused and the overlay rows.
     const order = await replies.getByRole("checkbox").evaluateAll(boxes => boxes.map(box => box.getAttribute("aria-label")));
-    expect(order.indexOf(LABEL)).toBe(order.indexOf("Direct answers") - 1);
-    // The Inbox announcements label keeps a settings group's space from the row above it.
+    expect(order).toEqual([LABEL, "Say who you focused", "Speaker overlay", "Live captions"]);
+    await expect(replies.locator(".kb-row").first()).toContainText("Your name");
+    // In Announcements, the New inbox items label keeps a settings group's space from the row above it.
+    await openSpokenRepliesSection(page, "Announcements");
     const completion = replies.locator(".kb-row").filter({ hasText: "Completion acknowledgment" });
-    const inboxLabel = replies.getByRole("heading", { name: "Inbox announcements", level: 4 });
+    const inboxLabel = replies.getByRole("heading", { name: "New inbox items", level: 4 });
     const above = (await completion.boundingBox())!;
     const label = (await inboxLabel.boundingBox())!;
     expect(label.y - (above.y + above.height)).toBeGreaterThanOrEqual(12);
+    await openSpokenRepliesSection(page, "Names & captions");
     const switchTip = group.locator("label.skill-switch");
     await expect(switchTip).toHaveAccessibleDescription("Say the call sign before each spoken line");
     await callSign.check();
@@ -118,21 +132,27 @@ test("the call sign switch persists, and every spoken line starts with the speak
 
     // A reload reads the saved choice back from the daemon.
     await page.reload();
-    await openVoiceTab(page, "Spoken replies");
+    await openSpokenRepliesSection(page, "Names & captions");
     await expect(callSign).toBeChecked();
-    await replies.getByRole("button", { name: /^Download/ }).click();
-    await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.", { timeout: 30_000 });
+    await downloadSpeakerVoices(page);
+    await openSpokenRepliesSection(page, "Names & captions");
     await capture(replies, "settings-on");
     // With Speak replies aloud off, nothing is spoken; the switch keeps its choice and stays
-    // editable, as its neighbours do, and the panel says why announcements are silent.
+    // editable, as its neighbours do, and Announcements says why announcements are silent.
     const playback = replies.getByRole("checkbox", { name: "Speak replies aloud", exact: true });
+    await openSpokenRepliesSection(page, "Playback");
     await playback.uncheck();
+    await openSpokenRepliesSection(page, "Announcements");
     await expect(replies).toContainText("Off while Speak replies aloud is off. Turn it on to hear announcements.");
+    await openSpokenRepliesSection(page, "Names & captions");
     await expect(callSign).toBeChecked();
     await expect(callSign).toBeEnabled();
-    await expect(replies.getByRole("checkbox", { name: "Direct answers", exact: true })).toBeEnabled();
     await capture(replies, "settings-playback-off");
+    await openSpokenRepliesSection(page, "Answers");
+    await expect(replies.getByRole("checkbox", { name: "Direct answers", exact: true })).toBeEnabled();
+    await openSpokenRepliesSection(page, "Playback");
     await playback.check();
+    await openSpokenRepliesSection(page, "Announcements");
     await expect(replies).toContainText("Each session and resident speaks in its own Mission Control voice.");
 
     const finch = await runningAgent(page, daemon, "Finch");
@@ -173,11 +193,11 @@ test("the call sign switch persists, and every spoken line starts with the speak
     await expectHeard("report announcement", "on", "I published “Lint status” in your inbox.", unnamedVoice, "(no call sign)");
 
     // Off again: the same producers speak exactly what they did before the setting existed.
-    await openVoiceTab(page, "Spoken replies", daemon.baseURL);
+    await openSpokenRepliesSection(page, "Names & captions", daemon.baseURL);
     await callSign.uncheck();
     await expect.poll(() => savedSetting(daemon)).toBe(false);
     await page.reload();
-    await openVoiceTab(page, "Spoken replies");
+    await openSpokenRepliesSection(page, "Names & captions");
     await expect(callSign).not.toBeChecked();
     await capture(replies, "settings-off");
     await postReport(daemon, finch, "Deploy status");

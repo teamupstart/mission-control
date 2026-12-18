@@ -8,7 +8,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { settled } from "../fixtures/settle.ts";
 import { say } from "../fixtures/voice.ts";
-import { openVoiceTab } from "../fixtures/voice-settings.ts";
+import { openNamesAndRoutingSection } from "../fixtures/voice-settings.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 // The built-in Sidekick, the project manager on call: installed by the daemon on a fresh home
@@ -68,7 +68,7 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(shipped).toContainText(`${BUILTIN} ships with Mission Control and is read-only.`);
   await expect(shipped.getByRole("button", { name: "Save" })).toHaveCount(0);
   await expect(shipped.getByRole("button", { name: "Archive" })).toHaveCount(0);
-  await expect(shipped.getByLabel("Name")).toBeDisabled();
+  await expect(shipped.getByLabel("Name", { exact: true })).toBeDisabled();
   // The role is the built-in Sidekick Persona; the profile's own instructions ship empty.
   const persona = shipped.getByRole("combobox", { name: "Persona" });
   await expect(persona).toBeDisabled();
@@ -110,7 +110,7 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(identity.locator(".voice-meter-good")).toHaveText("Distinctive");
   await capture(identity, "02-sidekick-reference-name");
 
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   const row = roster.getByRole("row").filter({ has: page.getByRole("cell", { name: `"${BUILTIN}"`, exact: true }) });
   await expect(row.getByRole("cell")).toHaveText([BUILTIN, "Resident", `"${BUILTIN}"`, "Not running", "Distinct"]);
@@ -174,10 +174,8 @@ test("a Sidekick copy saves Terra as its primary model when Codex was its fallba
   await page.getByRole("region", { name: "Resident profile Sidekick", exact: true })
     .getByRole("button", { name: "Duplicate to edit" }).click();
   const draft = page.getByRole("region", { name: "New resident profile" });
-  await draft.getByRole("radio", { name: "All native sources (not pinned)" }).click();
+  await expect(draft.getByRole("radio", { name: "All native sources (not pinned)" })).toBeChecked();
   const confirm = page.getByRole("dialog", { name: "Import all native MCP sources" });
-  await expectContentClearsBorder(confirm);
-  await confirm.getByRole("button", { name: "Import all sources" }).click();
   await draft.getByText("Advanced: model fallback", { exact: true }).click();
   await draft.getByRole("checkbox", { name: "Use a fallback" }).check();
   await expect(draft.getByRole("combobox", { name: "Fallback harness" })).toHaveValue("codex");
@@ -328,7 +326,7 @@ test("a launched Sidekick runs on its pinned revision and its reference name rea
   // Speak to it by its reference name, with no cancel window, and the message reaches its session.
   await setFlag(daemon, "voice", true);
   expect((await request.put(`${daemon.baseURL}/api/voice/config`, { data: { muted: false, cancelWindow: { enabled: false } } })).ok()).toBe(true);
-  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await openNamesAndRoutingSection(page, "Addressable names", daemon.baseURL);
   const roster = page.getByRole("table", { name: "Agents that answer to a spoken name" });
   await expect(roster.getByRole("row").filter({ has: page.getByRole("cell", { name: `"${BUILTIN}"`, exact: true }) }).getByRole("cell"))
     .toHaveText([BUILTIN, "Resident", `"${BUILTIN}"`, "Running", "Distinct"]);

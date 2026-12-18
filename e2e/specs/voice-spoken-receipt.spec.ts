@@ -6,11 +6,16 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { handOver, hasTmux, paneSession, PANE_AGENT_DAEMON, startPaneAgent } from "../fixtures/pane-agent.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { say } from "../fixtures/voice.ts";
+import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
 
 test.use({ ...PANE_AGENT_DAEMON, daemonEnv: { ...PANE_AGENT_DAEMON.daemonEnv,
   NODE_OPTIONS: "--import=" + new URL("../fixtures/spoken-proof-worker.mjs", import.meta.url).href,
 } });
 test.skip(!hasTmux(), "tmux is required for terminal pickup");
+
+// These tests compare the delivered words exactly. Spoken inbox announcements is on by default and
+// adds its spoken-reply request line to a spoken message, so every test here switches it off.
+test.beforeEach(async ({ daemon }) => { await setFeatureFlag(daemon.baseURL, "voice-spoken-replies", false); });
 
 test("a terminal conversation restores late spoken receipts and rechecks rewritten native records", async ({ dashboard, daemon, request }) => {
   test.setTimeout(90_000);

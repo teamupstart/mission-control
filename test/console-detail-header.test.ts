@@ -171,7 +171,7 @@ test("the relocated objective keeps GoalLine's state-specific tooltip", () => {
   assert.ok(
     hasTooltip(
       html,
-      "Implement durable session objectives (latest instruction may change this objective; automatic wrap-up is paused) Open Foreman intent to accept the objective as is.",
+      "Implement durable session objectives (latest instruction may change this objective; automatic wrap-up is paused) Open the Intent tab to accept the intent as is.",
     ),
     "the unclear variant's tooltip should survive the move",
   );
@@ -191,9 +191,9 @@ test("the resolving tooltip names the same exit as the unclear one", () => {
   assert.ok(
     hasTooltip(
       html,
-      "Implement durable session objectives (reconciling the latest instruction with this objective) Open Foreman intent to accept the objective as is.",
+      "Implement durable session objectives (reconciling the latest instruction with this objective) Open the Intent tab to accept the intent as is.",
     ),
-    "the resolving variant names the drawer's Accept objective as is",
+    "the resolving variant points to the Intent tab by default",
   );
 });
 

@@ -85,7 +85,7 @@ test("the design reviewer ships as a read-only built-in carrying its limits", as
   await expect(nameField(dashboard)).toHaveValue(DESIGN);
   // Read-only, and with no Save to press rather than a disabled one.
   await expect(nameField(dashboard)).toHaveAttribute("readonly", "");
-  await expect(dashboard.getByRole("button", { name: "Save" })).toHaveCount(0);
+  await expect(dashboard.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expect(dashboard.getByRole("button", { name: "Duplicate to edit" })).toBeVisible();
 
   // The document itself, read the way the reviewer will read it. Preview rather than the

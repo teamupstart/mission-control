@@ -14,7 +14,7 @@ const CHORDS = HEADLESS_SHORTCUTS.map((shortcut) => shortcut.chord);
 /** What an earlier build of `mctl setup` wrote: every chord in Global and in Pane, the pane chord on the typed command. */
 const earlierBuild = () => {
   const bindings = Object.fromEntries(HEADLESS_SHORTCUTS.map((s) => [s.chord, s.target.kind === "pane" ? "command:mission-control-inbox" : `command:${s.command}`]));
-  return { bindings: [{ context: "Global", bindings: { "ctrl+x m": "app:cycleDiffBase", ...bindings } }, { context: "Pane", bindings: { ...bindings } }] };
+  return { bindings: [{ context: "Global", bindings: { "ctrl+x z": "app:cycleDiffBase", ...bindings } }, { context: "Pane", bindings: { ...bindings } }] };
 };
 
 test("the file is Claude Code's: CLAUDE_CONFIG_DIR when set, else ~/.claude", () => {
@@ -45,7 +45,7 @@ test("an earlier build's Global and Pane entries move to Chat, the pane chord on
   assert.deepEqual(moved, CHORDS, "each chord once, though Global and Pane both held it");
   assert.deepEqual(skipped, []);
   assert.deepEqual(blocksOf(next), [
-    { context: "Global", bindings: { "ctrl+x m": "app:cycleDiffBase" } },
+    { context: "Global", bindings: { "ctrl+x z": "app:cycleDiffBase" } },
     { context: "Chat", bindings: Object.fromEntries(HEADLESS_SHORTCUTS.map((s) => [s.chord, `command:${s.command}`])) },
   ], "the person's own Global entry stays, and the emptied Pane block goes");
   assert.equal(mergeShortcuts(next).next, null, "a second merge changes nothing");
@@ -107,7 +107,7 @@ test("--off takes away only the mod's entries, wherever they are bound, and leav
   ], "the person's own binding of the typed inbox command, on a chord of theirs, is theirs");
   assert.deepEqual(removeShortcuts(next), { next: null, removed: 0 });
   assert.deepEqual(removeShortcuts(null), { next: null, removed: 0 });
-  assert.deepEqual(blocksOf(removeShortcuts(earlierBuild()).next), [{ context: "Global", bindings: { "ctrl+x m": "app:cycleDiffBase" } }], "an earlier build's entries go too");
+  assert.deepEqual(blocksOf(removeShortcuts(earlierBuild()).next), [{ context: "Global", bindings: { "ctrl+x z": "app:cycleDiffBase" } }], "an earlier build's entries go too");
 });
 
 test("reading tells a missing or empty file from one that is not JSON, and a write lands whole", async () => {
@@ -141,11 +141,11 @@ test("the keys step binds the chords, says so once, and leaves a chord the perso
   const r = keysRig();
   const first = await r.run();
   assert.equal(first.status, "ok");
-  assert.equal(first.message, `bound 23 chords (ctrl+x i, d, 1-9, r 1-9, ], [, /) in ${r.path}`);
+  assert.equal(first.message, `bound 26 chords (ctrl+x i, d, a, m, w, 1-9, r 1-9, ], [, /) in ${r.path}`);
   assert.deepEqual(await r.run(), { id: "keys", status: "ok", message: `the keyboard shortcuts are already bound in ${r.path}` });
 
   r.write({ bindings: [{ context: "Global", bindings: { "ctrl+x d": "command:their-own" } }] });
-  assert.equal((await r.run()).message, `bound 22 chords (ctrl+x i, ctrl+x 1, ctrl+x 2, ctrl+x 3, …) in ${r.path}; left ctrl+x d as you bound it`);
+  assert.equal((await r.run()).message, `bound 25 chords (ctrl+x i, ctrl+x a, ctrl+x m, ctrl+x w, …) in ${r.path}; left ctrl+x d as you bound it`);
 
   const file = r.read() as { bindings: Blocks };
   delete file.bindings[1]!.bindings["ctrl+x /"];
@@ -156,7 +156,7 @@ test("the keys step binds the chords, says so once, and leaves a chord the perso
 test("the keys step moves an earlier build's entries into Chat and says so", async () => {
   const r = keysRig();
   r.write(earlierBuild());
-  assert.equal((await r.run()).message, `moved 23 chords (ctrl+x i, d, 1-9, r 1-9, ], [, /) into the Chat context, the one Claude Code runs commands from`);
+  assert.equal((await r.run()).message, `moved 26 chords (ctrl+x i, d, a, m, w, 1-9, r 1-9, ], [, /) into the Chat context, the one Claude Code runs commands from`);
   assert.deepEqual(blocksOf(r.read()).map((block) => block.context), ["Global", "Chat"]);
 });
 
@@ -182,17 +182,17 @@ test("doctor's keys check warns with the fix until every chord is bound in Chat"
   const r = keysRig();
   const none = await checkKeys(r.deps);
   assert.equal(none.status, "warn");
-  assert.equal(none.message, "23 of 23 keyboard shortcuts are not bound (ctrl+x i, ctrl+x d, ctrl+x 1, ctrl+x 2, …)");
+  assert.equal(none.message, "26 of 26 keyboard shortcuts are not bound (ctrl+x i, ctrl+x d, ctrl+x a, ctrl+x m, …)");
   assert.match(none.fix ?? "", /Run `mctl setup`/);
 
   r.write(earlierBuild());
   assert.equal(
     (await checkKeys(r.deps)).message,
-    "23 of 23 keyboard shortcuts are not bound in the Chat context, the one Claude Code runs commands from (ctrl+x i, ctrl+x d, ctrl+x 1, ctrl+x 2, …)",
+    "26 of 26 keyboard shortcuts are not bound in the Chat context, the one Claude Code runs commands from (ctrl+x i, ctrl+x d, ctrl+x a, ctrl+x m, …)",
   );
 
   await r.run();
-  assert.deepEqual(await checkKeys(r.deps), { name: "keys", status: "ok", message: "all 23 keyboard shortcuts are bound" });
+  assert.deepEqual(await checkKeys(r.deps), { name: "keys", status: "ok", message: "all 26 keyboard shortcuts are bound" });
 
   // A rebinding counts as bound; a missing one does not.
   const file = r.read() as { bindings: Blocks };
@@ -201,7 +201,7 @@ test("doctor's keys check warns with the fix until every chord is bound in Chat"
   delete chat["ctrl+x 1"];
   delete chat["ctrl+x /"];
   r.write(file);
-  assert.equal((await checkKeys(r.deps)).message, "1 of 23 keyboard shortcuts are not bound (ctrl+x /)");
+  assert.equal((await checkKeys(r.deps)).message, "1 of 26 keyboard shortcuts are not bound (ctrl+x /)");
 
   writeFileSync(r.path, "{");
   assert.equal((await checkKeys(r.deps)).status, "warn", "an unreadable file is a warning, never a failure");

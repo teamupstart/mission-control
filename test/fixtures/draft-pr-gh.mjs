@@ -24,13 +24,17 @@ const field = (name) => {
 };
 if (restCreate || args[1] === "create") {
   const number = prs.length + 1;
+  const bodyField = restCreate ? field("body") : option("--body");
+  const bodyFile = bodyField?.startsWith("@")
+    && args.some((arg, i) => arg === `body=${bodyField}` && args[i - 1] === "-F");
   const pr = { number, url: `https://github.example.test/fixture/repo/pull/${number}`,
     isDraft: restCreate
       ? args.some((arg, i) => arg === "draft=true" && args[i - 1] === "-F")
       : args.includes("--draft"),
     state: "OPEN",
+    baseRefName: (restCreate ? field("base") : option("--base")) ?? "main",
     title: (restCreate ? field("title") : option("--title")) ?? "",
-    body: (restCreate ? field("body") : option("--body")) ?? "", comments: [] };
+    body: bodyFile ? readFileSync(bodyField.slice(1), "utf8") : bodyField ?? "", comments: [] };
   prs.push(pr);
   writeFileSync(path, JSON.stringify(prs));
   console.log(pr.url);
@@ -39,7 +43,9 @@ if (restCreate || args[1] === "create") {
   assert.ok(pr, "a PR must exist before it can be read or updated");
   if (args[1] === "edit") {
     if (option("--title") !== undefined) pr.title = option("--title");
-    if (option("--body") !== undefined) pr.body = option("--body");
+    const file = option("--body-file");
+    const body = file === undefined ? option("--body") : readFileSync(file, "utf8");
+    if (body !== undefined) pr.body = body;
   } else if (args[1] === "comment") {
     assert.ok(option("--body"), "a comment needs a body");
     pr.comments.push({ url: `${pr.url}#issuecomment-${pr.comments.length + 1}`, body: option("--body") });

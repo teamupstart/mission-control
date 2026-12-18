@@ -385,6 +385,11 @@ export function spokenNameWarningLabel(warning: SpokenNameWarning): string {
   }
 }
 
+/** Why a name is heard as another agent's: the reason both the dashboard's warning and a refusal give. */
+export function soundsLikeReason(names: readonly string[]): string {
+  return `It can be heard as ${either(names)}, which another agent answers to.`;
+}
+
 /** A warning as one sentence that says why, and that the name can be kept. */
 export function spokenNameWarningText(warning: SpokenNameWarning, name: string, referenceName = false): string {
   const said = name.trim().replace(/\s+/g, " ");
@@ -393,7 +398,7 @@ export function spokenNameWarningText(warning: SpokenNameWarning, name: string, 
     case "control-word":
       return `“${warning.word}” is a word voice listens for on its own, so ${label} can be taken for it. You can keep it; another name is safer.`;
     case "sounds-like":
-      return `It can be heard as ${either(warning.names)}, which another agent answers to. You can keep it; a name that sounds different is safer.`;
+      return `${soundsLikeReason(warning.names)} You can keep it; a name that sounds different is safer.`;
     case "common-word":
       return !referenceName && said.toLowerCase() === "will"
         ? "Sentences like “Will you grab the door?” start the same way. You can keep it; a rarer name is safer."

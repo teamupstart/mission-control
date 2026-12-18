@@ -176,6 +176,180 @@ test("a review answer survives closing the modal and reloading the page", async 
   expect(stored).toBeNull();
 });
 
+async function enableDirectAnswers(daemon: DaemonHandle): Promise<void> {
+  const res = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled: true }),
+  });
+  expect(res.ok, await res.text()).toBe(true);
+}
+
+test("a legacy parked draft with both Other and Note keeps the selection and both text values on reopen and submit", async ({
+  dashboard,
+  daemon,
+}) => {
+  await enableDirectAnswers(daemon);
+  await dispatch(dashboard, daemon);
+  const planId = await ask(daemon, PLAN);
+
+  // Seed a pre-change draft holding distinct Other and Note values alongside a selection.
+  await dashboard.evaluate((id) => {
+    sessionStorage.setItem(
+      "mission.reviewDrafts",
+      JSON.stringify({
+        [id]: {
+          note: "",
+          answer: "",
+          approveFuture: false,
+          decisions: {
+            store: {
+              selected: ["disk"],
+              other: "or a sidecar sqlite file",
+              note: "cap it at 200 turns",
+            },
+          },
+        },
+      }),
+    );
+  }, planId);
+
+  await dashboard.reload();
+  const modal = await openReview(dashboard);
+  await expect(modal.getByRole("radio", { name: /On disk beside the transcript/ })).toBeChecked();
+  await expect(
+    modal.getByRole("textbox", { name: "Optional context: Where should the cache live?" }),
+  ).toHaveValue("or a sidecar sqlite file\ncap it at 200 turns");
+
+  await modal.getByRole("button", { name: "Submit" }).click();
+  await expect(modal).toBeHidden();
+
+  const plan = await agentResult(daemon, planId);
+  expect(plan.status).toBe("answered");
+  expect(plan.selections).toEqual([
+    {
+      decisionId: "store",
+      selected: ["disk"],
+      other: "or a sidecar sqlite file",
+      note: "cap it at 200 turns",
+    },
+  ]);
+  expect(plan.response).toContain("On disk beside the transcript");
+  expect(plan.response).toContain("or a sidecar sqlite file");
+  expect(plan.response).toContain("cap it at 200 turns");
+});
+
+test("a legacy parked note-only draft with no selection submits directly as Other without editing", async ({
+  dashboard,
+  daemon,
+}) => {
+  await enableDirectAnswers(daemon);
+  await dispatch(dashboard, daemon);
+  const planId = await ask(daemon, PLAN);
+
+  // Seed a pre-change draft carrying only a multiline `note`, with no option selected and empty `other`.
+  await dashboard.evaluate((id) => {
+    sessionStorage.setItem(
+      "mission.reviewDrafts",
+      JSON.stringify({
+        [id]: {
+          note: "",
+          answer: "",
+          approveFuture: false,
+          decisions: {
+            store: {
+              selected: [],
+              other: "",
+              note: "Keep cache in SQLite\nwith a 50MB cap.",
+            },
+          },
+        },
+      }),
+    );
+  }, planId);
+
+  await dashboard.reload();
+  const modal = await openReview(dashboard);
+  await expect(modal.getByRole("radio", { name: /In memory per session/ })).not.toBeChecked();
+  await expect(modal.getByRole("radio", { name: /On disk beside the transcript/ })).not.toBeChecked();
+  await expect(
+    modal.getByRole("textbox", { name: "Your answer: Where should the cache live?" }),
+  ).toHaveValue("Keep cache in SQLite\nwith a 50MB cap.");
+
+  const submit = modal.getByRole("button", { name: "Submit" });
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(modal).toBeHidden();
+
+  const plan = await agentResult(daemon, planId);
+  expect(plan.status).toBe("answered");
+  expect(plan.selections).toEqual([
+    {
+      decisionId: "store",
+      selected: [],
+      other: "Keep cache in SQLite\nwith a 50MB cap.",
+    },
+  ]);
+  expect(plan.response).toContain("Other: Keep cache in SQLite\nwith a 50MB cap.");
+});
+
+test("clearing a choice on a legacy draft with both Other and Note keeps focus on the textarea and submits the full text as Other", async ({
+  dashboard,
+  daemon,
+}) => {
+  await enableDirectAnswers(daemon);
+  await dispatch(dashboard, daemon);
+  const planId = await ask(daemon, PLAN);
+
+  // Seed a pre-change draft holding distinct Other and Note values alongside a selection.
+  await dashboard.evaluate((id) => {
+    sessionStorage.setItem(
+      "mission.reviewDrafts",
+      JSON.stringify({
+        [id]: {
+          note: "",
+          answer: "",
+          approveFuture: false,
+          decisions: {
+            store: {
+              selected: ["disk"],
+              other: "or a sidecar sqlite file",
+              note: "cap it at 200 turns",
+            },
+          },
+        },
+      }),
+    );
+  }, planId);
+
+  await dashboard.reload();
+  const modal = await openReview(dashboard);
+  const clearBtn = modal.getByRole("button", { name: /^Clear choice/ });
+  await clearBtn.focus();
+  await expect(clearBtn).toBeFocused();
+  await clearBtn.press("Enter");
+
+  await expect(modal.getByRole("radio", { name: /On disk beside the transcript/ })).not.toBeChecked();
+  const answerBox = modal.getByRole("textbox", { name: "Your answer: Where should the cache live?" });
+  await expect(answerBox).toBeFocused();
+  await expect(answerBox).toHaveValue("or a sidecar sqlite file\ncap it at 200 turns");
+
+  await modal.getByRole("button", { name: "Submit" }).click();
+  await expect(modal).toBeHidden();
+
+  const plan = await agentResult(daemon, planId);
+  expect(plan.status).toBe("answered");
+  expect(plan.selections).toEqual([
+    {
+      decisionId: "store",
+      selected: [],
+      other: "or a sidecar sqlite file\ncap it at 200 turns",
+    },
+  ]);
+  expect(plan.response).toContain("Other: or a sidecar sqlite file\ncap it at 200 turns");
+  expect(plan.response).not.toContain("Note:");
+});
+
 test("an approval note survives a close and reopen", async ({ dashboard, daemon }) => {
   await dispatch(dashboard, daemon);
   await ask(daemon, {

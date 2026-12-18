@@ -530,7 +530,7 @@ test("startup stops before migrations when it cannot create a recovery point", (
   untouched.close();
 });
 
-function openDbAt(home: string): ReturnType<typeof spawnSync> {
+function openDbAt(home: string) {
   return spawnSync(
     process.execPath,
     [
@@ -543,6 +543,54 @@ function openDbAt(home: string): ReturnType<typeof spawnSync> {
     { cwd: process.cwd(), env: { ...process.env, MISSION_HOME: home }, encoding: "utf8" },
   );
 }
+
+test("version 142 gets a recovery point before the reviewed PR schema is installed", () => {
+  const home = fixture("mission-database-backup-reviewed-pr-");
+  const created = openDbAt(home);
+  assert.equal(created.status, 0, created.stderr);
+  const sourcePath = join(home, "harness.db");
+  const source = new DatabaseSync(sourcePath);
+  try {
+    source.exec(`
+      DROP TABLE workflow_pull_request_drafts;
+      ALTER TABLE inspector_prs DROP COLUMN observed_default_branch;
+      ALTER TABLE inspector_prs DROP COLUMN observed_head_repository;
+      PRAGMA user_version = 142;
+    `);
+  } finally {
+    source.close();
+  }
+
+  const opened = openDbAt(home);
+  assert.equal(opened.status, 0, opened.stderr);
+  const backupRoot = join(home, "backups", "database");
+  const backups = existsSync(backupRoot) ? readdirSync(backupRoot).filter(name => name.startsWith("pre-migration-")) : [];
+  assert.equal(backups.length, 1, "the version 142 upgrade must create a recovery point");
+
+  function reviewedPrSchema(path: string) {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      return {
+        version: db.prepare("PRAGMA user_version").get()?.user_version,
+        draftTable: !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'workflow_pull_request_drafts'").get(),
+        observationColumns: db.prepare(`
+          SELECT name FROM pragma_table_info('inspector_prs')
+          WHERE name IN ('observed_default_branch', 'observed_head_repository') ORDER BY name
+        `).all().map(row => row.name),
+      };
+    } finally {
+      db.close();
+    }
+  }
+
+  assert.deepEqual(reviewedPrSchema(join(backupRoot, backups[0]!)), {
+    version: 142, draftTable: false, observationColumns: [],
+  });
+  assert.deepEqual(reviewedPrSchema(sourcePath), {
+    version: CURRENT_DATABASE_SCHEMA_VERSION, draftTable: true,
+    observationColumns: ["observed_default_branch", "observed_head_repository"],
+  });
+});
 
 for (const [label, storedValue, expected] of [
   ["keeps the stored preMigrationCount", JSON.stringify({ preMigrationCount: 4 }), 4],

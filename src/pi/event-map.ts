@@ -17,7 +17,7 @@ export function hookBody(event: PiEvent, ctx: PiContext, command?: string): Hook
   if (!mapped || (event.type === "input" && !["interactive", "rpc"].includes(event.source ?? ""))) return null;
   const body: HookIngest = {
     agent: "pi", event: mapped, sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd,
-    transcriptPath: ctx.sessionManager.getSessionFile() ?? null, env: captureTerminalEnv(), ts: Date.now(),
+    transcriptPath: ctx.sessionManager.getSessionFile() ?? null, env: captureTerminalEnv({ inProcess: true }), ts: Date.now(),
     toolName: event.toolName, prompt: event.text, source: event.source, reason: event.reason,
     message: event.kind ? [event.kind, event.title].filter(Boolean).join(": ") : undefined,
   };
@@ -36,7 +36,7 @@ export function statusBody(event: PiEvent, ctx: PiContext): StatusLineIngest {
   const level = event.level ?? ctx.thinkingLevel;
   const effort = THINKING_LEVELS.find((shared) => shared === level);
   return {
-    sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, env: captureTerminalEnv(), ts: Date.now(),
+    sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, env: captureTerminalEnv({ inProcess: true }), ts: Date.now(),
     model: model ? { id: model.id, displayName: model.name } : undefined,
     contextWindow: usage ? { tokens: usage.tokens ?? undefined, contextWindowSize: usage.contextWindow, usedPercentage: usage.percent ?? undefined } : undefined,
     effort,

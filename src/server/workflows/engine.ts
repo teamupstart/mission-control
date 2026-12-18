@@ -1,13 +1,15 @@
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { usageFallbackRunner, isUsageExhaustion, ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
-import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
 import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
 import { workingTreeStatusDigest } from "./repository-probe-evidence.ts";
 import { capturedHead, matchesCapturedHead } from "./commit-id.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
+import { liveInspectorGrants, localInspectorDenial } from "./local-inspector.ts";
+import { runSerialInspector, type SerialInspectorOptions } from "./local-inspector-serial.ts";
 import { RepositoryReview } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -15,7 +17,7 @@ import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { resolveCodeRabbitComparison } from "./coderabbit.ts";
-import { PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
+import { codeRabbitReviewIsClean, PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
 import { personaReviewInput, personaReviewInputDigest, personaContractViolation } from "./persona-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { operatorAnswersDigest } from "./operator-answers.ts";
@@ -34,6 +36,7 @@ import type {
   WorkflowEdge,
   WorkflowEdgeReceipt,
   WorkflowJson,
+  WorkflowJudgeRepairPolicy,
   WorkflowNodeAttempt,
   WorkflowRun,
   WorkflowSubmission,
@@ -164,6 +167,8 @@ import type { WorkflowBinding } from "@shared/workflow.ts";
 
 export interface WorkflowEngineOptions {
   repositoryExecutor?: PersonaWorkloadExecutor;
+  /** Inject serial review options for tests. In production, a submission captured with automatic-v1 selects serial review. */
+  serialInspector?: SerialInspectorOptions;
   commandArtifacts?: WorkflowCommandArtifactService;
   /**
    * Stacked pull requests: the verified base a stacked task's review compares against, for
@@ -212,8 +217,8 @@ export interface WorkflowEngineOptions {
    * subscriber that acts once per launch keeps its own guard. Must not throw.
    */
   onSubmissionActivated?: (submissionId: string) => void;
-  /** Claims a successful End for an external final gate. Returns true when claimed. */
-  onSubmissionSucceeded?: (submissionId: string) => boolean;
+  /** Claims a successful End for an external final gate. Check isCurrent after asynchronous work before writing. */
+  onSubmissionSucceeded?: (submissionId: string, isCurrent: () => boolean) => boolean | Promise<boolean>;
   /**
    * The daemon's ceiling on check commands, which is NOT the review budget.
    *
@@ -452,8 +457,10 @@ function checkVerdict(
   );
   const quote = tail.text.trim() || "The command printed nothing before it failed.";
   const dropped = tail.droppedBytes + outcome.truncatedBytes;
+  // A CodeRabbit review's raw stream may hold findings that are the operator's, so the session is pointed at
+  // the findings stream (verified findings) and never at the raw stdout or stderr.
   const reader = outcome.artifacts
-    .filter((artifact) => artifact.availability === "retained")
+    .filter((artifact) => artifact.availability === "retained" && !(coderabbit && (artifact.kind === "stdout" || artifact.kind === "stderr")))
     .map((artifact) =>
       `read_workflow_command_output({ runId: ${JSON.stringify(runId)}, attemptId: `
       + `${JSON.stringify(attemptId)}, artifactId: ${JSON.stringify(artifact.id)} })`)
@@ -508,9 +515,21 @@ function disabledVerdict(node: WorkflowVerdictNode): PersonaVerdict | null {
   });
 }
 
+function judgeRepairSkipVerdict(name: string, limit: number): PersonaVerdict {
+  const summary = `${name} reached its limit of ${limit} repair ${limit === 1 ? "round" : "rounds"} and was skipped for the rest of this run.`;
+  return { verdict: "pass", summary, approvalDetails: { reason: summary, evidence: [] }, confidence: 1 };
+}
+
 /** The operator-disabled set, tolerant of rows written before the column existed. */
 function disabledNodes(run: WorkflowRun): readonly string[] {
   return run.disabledNodeIds ?? [];
+}
+
+function judgePauseLimit(attempt: WorkflowNodeAttempt): number | null {
+  const { output } = attempt;
+  return output && typeof output === "object" && !Array.isArray(output) && typeof output.judgeRepairPause === "number"
+    ? output.judgeRepairPause
+    : null;
 }
 
 export class WorkflowEngine {
@@ -535,12 +554,14 @@ export class WorkflowEngine {
   private readonly workflowCommand: (slot: WorkflowCheckSlot) => WorkflowCommandView | null;
   private readonly stackDiffBase: NonNullable<WorkflowEngineOptions["stackDiffBase"]>;
   private readonly repositoryReview: RepositoryReview;
+  private readonly serialInspector: WorkflowEngineOptions["serialInspector"];
   private readonly commandArtifacts?: WorkflowCommandArtifactService;
   private stopped = true;
   private checkShutdown = new AbortController();
   private pumping = false;
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = new Set<Promise<void>>();
+  private readonly settlingEnds = new Set<string>();
   private scheduledAttempts = new Set<string>();
   private readonly scheduledCodeRabbitRuns = new Set<string>();
   /**
@@ -557,6 +578,7 @@ export class WorkflowEngine {
     options: WorkflowEngineOptions = {},
   ) {
     this.commandArtifacts = options.commandArtifacts;
+    this.serialInspector = options.serialInspector;
     this.limit = options.schedule
       ?? createReviewScheduler(options.concurrency ?? DEFAULT_REVIEW_CONCURRENCY);
     this.now = options.now ?? Date.now;
@@ -632,6 +654,17 @@ export class WorkflowEngine {
     queueMicrotask(() => void this.pump());
   }
 
+  // The ordinary resumption sweep also covers lost notifications and host sleep.
+  // A live scheduled attempt still owns its bounded workload, even past a wake.
+  reconcileInspectorWaits(now: number) {
+    if (this.stopped) return;
+    for (const id of this.store.dueInspectorAttempts(now)) {
+      if (this.scheduledAttempts.has(id)) continue;
+      this.store.waitForInspector(id, now, "interruption");
+      this.wake();
+    }
+  }
+
   reconcileTerminalRepositoryWorkloads() {
     return this.repositoryReview.reconcileTerminalRuns();
   }
@@ -674,6 +707,20 @@ export class WorkflowEngine {
     this.wake();
   }
 
+  /** Continue a running submission from its existing receipts after an operator releases it. */
+  continueSubmission(run: WorkflowRun, version: WorkflowVersion): void {
+    const submission = this.store.latestSubmission(run.id);
+    if (submission?.status === "running") {
+      this.advanceStructure(submission, version);
+      // Restart leaves interrupted siblings parked until the operator releases the pause.
+      if (this.store.getRun(run.id)?.status === "running"
+        && this.store.listAttempts(submission.id).some((attempt) => this.restartInterrupted(attempt))) {
+        this.recoverSubmission(submission, version);
+      }
+    }
+    this.wake();
+  }
+
   private advanceStructure(submission: WorkflowSubmission, version: WorkflowVersion): void {
     const graph = version.graph;
     const sessionNode = graph.nodes.find((node) => node.kind === "session");
@@ -689,7 +736,9 @@ export class WorkflowEngine {
     const seedSession = submission.segment === 0
       || submission.refinementReason === "evidence_preflight"
       || submission.refinementReason === "evidence_recovery"
-      || submission.refinementReason === "evidence_capture_repair";
+      || submission.refinementReason === "evidence_capture_repair"
+      || submission.refinementReason === "pull_request_draft_preflight"
+      || submission.refinementReason === "pull_request_draft_capture";
     let changed = true;
     let checkedPersonaDecisions = false;
     while (changed) {
@@ -738,7 +787,21 @@ export class WorkflowEngine {
           if (this.holdForOperatorDecisions(run, latestSubmission)) return;
           checkedPersonaDecisions = true;
         }
-        const verdict: PersonaVerdict = parsed.data;
+        let verdict = parsed.data;
+        const pausedJudgeLimit = judgePauseLimit(completed);
+        if (isPersona(verdictNode) && pausedJudgeLimit !== null) {
+          if (!disabledNodes(run).includes(verdictNode.id)) {
+            this.store.blockForJudgeRepairLimit(run, verdictNode.id, verdictNode.persona.name,
+              pausedJudgeLimit, this.now());
+            this.onRunChanged(run.id);
+            return;
+          }
+          verdict = judgeRepairSkipVerdict(verdictNode.persona.name, pausedJudgeLimit);
+          this.store.releasePausedJudgeAttempt(completed.id, verdict, jsonValue({
+            ...requestedChangePacket(parsed.data, verdictNode.persona.name),
+            outcome: "pass", judgeRepairSkip: pausedJudgeLimit, originalVerdict: parsed.data,
+          }), this.now());
+        }
         const packet = jsonValue({
           outcome: verdict.verdict,
           persona: verdictAuthor(verdictNode),
@@ -997,27 +1060,7 @@ export class WorkflowEngine {
         if (existingEnd?.state === "completed") {
           const existingOutcome = outcome(existingEnd.output);
           if (existingOutcome) {
-            if (
-              existingOutcome === "pass"
-              && version.completionPolicy.kind === "inspector"
-              && this.onSubmissionSucceeded(submission.id)
-            ) {
-              this.onRunChanged(submission.runId);
-              return;
-            }
-            this.store.setSubmissionState(
-              submission.id,
-              existingOutcome === "pass" ? "completed" : "failed",
-              this.now(),
-            );
-            this.store.setRunState(
-              submission.runId,
-              existingOutcome === "pass" ? "completed" : "failed",
-              existingOutcome === "pass" ? "complete" : "failed_outcome",
-              existingEnd.output,
-              this.now(),
-            );
-            this.onRunChanged(submission.runId);
+            this.settleEnd(submission, version, existingOutcome, existingEnd.output);
             return;
           }
           continue;
@@ -1044,29 +1087,57 @@ export class WorkflowEngine {
           output: packet,
         }, this.now());
         this.store.appendEvent(submission.runId, "workflow_end", packet, this.now());
-        if (
-          endOutcome === "pass"
-          && version.completionPolicy.kind === "inspector"
-          && this.onSubmissionSucceeded(submission.id)
-        ) {
-          this.onRunChanged(submission.runId);
-          return;
-        }
-        this.store.setSubmissionState(submission.id, endOutcome === "pass" ? "completed" : "failed", this.now());
-        this.store.setRunState(
-          submission.runId,
-          endOutcome === "pass" ? "completed" : "failed",
-          endOutcome === "pass" ? "complete" : "failed_outcome",
-          {
-            ...packet,
-            completionPolicy: "none",
-          },
-          this.now(),
-        );
-        this.onRunChanged(submission.runId);
+        this.settleEnd(submission, version, endOutcome, { ...packet, completionPolicy: "none" });
         return;
       }
     }
+  }
+
+  private settleEnd(submission: WorkflowSubmission, version: WorkflowVersion, endOutcome: "pass" | "fail", output: WorkflowJson): void {
+    const { id, runId } = submission;
+    if (this.settlingEnds.has(id)) return;
+    // Structural activation can reach End before the scheduler starts. Only shutdown
+    // invalidates work already in flight, alongside a replaced submission or stopped run.
+    const shutdown = this.checkShutdown.signal;
+    const isCurrent = () => {
+      if (shutdown.aborted || this.store.getRun(runId)?.status !== "running") return false;
+      const latest = this.store.latestSubmissionMetadata(runId);
+      return latest?.id === id && latest.status === "running";
+    };
+    if (!isCurrent()) return;
+    const settle = (claimed: boolean) => {
+      if (!claimed && isCurrent()) {
+        const passed = endOutcome === "pass";
+        const status = passed ? "completed" : "failed";
+        const now = this.now();
+        this.store.transact(() => {
+          this.store.setSubmissionState(id, status, now);
+          this.store.setRunState(runId, status, passed ? "complete" : "failed_outcome", output, now);
+        });
+      }
+      this.onRunChanged(runId);
+    };
+    const claimed = endOutcome === "pass" && version.completionPolicy.kind === "inspector"
+      && this.onSubmissionSucceeded(id, isCurrent);
+    if (typeof claimed === "boolean") {
+      settle(claimed);
+      return;
+    }
+    // End is already durable. Recovery takes the same path if the final check was interrupted.
+    this.settlingEnds.add(id);
+    const pending = claimed.then(settle).catch(error => {
+      try {
+        if (!isCurrent()) return;
+        this.store.setRunState(runId, "blocked", "inspector_gate_context_invalid", { error: String(error) }, this.now());
+        this.onRunChanged(runId);
+      } catch (blockError) {
+        console.error(`[workflow] could not record Inspector settlement failure for ${runId}:`, error, blockError);
+      }
+    }).finally(() => {
+      this.settlingEnds.delete(id);
+      this.inFlight.delete(pending);
+    });
+    this.inFlight.add(pending);
   }
 
   private async pump(): Promise<void> {
@@ -1097,6 +1168,7 @@ export class WorkflowEngine {
         // would still have made every waiting and running check occupy one of the three
         // tool-less model-review slots, which is exactly what a separate budget is for.
         const skipCheckLimit = resolved && target?.kind === "check"
+          && !(target.slot === "inspector" && this.store.hasInspectorReservation(attempt.id))
           && this.checkBudgetAlreadySpent(resolved.run, target);
         const checkLimitHeld = target?.kind === "check" && !skipCheckLimit;
         // The held check slot goes to the attempt, which gives it up while a dependency claim
@@ -1197,7 +1269,16 @@ export class WorkflowEngine {
     let { run } = resolved;
     if (run.status !== "running" || submission.status !== "running") return;
     if (this.settleOperatorDecisionHold(submission)) return;
-    if (isPersona(node) && this.holdForOperatorDecisions(run, submission)) return;
+    if (isPersona(node)) {
+      if (this.holdForOperatorDecisions(run, submission)) return;
+      // Releasing a judge-repair pause also disables the node. Keep the recorded skip reason.
+      const skippedLimit = this.store.skippedJudgeRepairLimit(run.id, node.id);
+      if (skippedLimit !== null) {
+        this.runSkippedAttempt(initial, submission, run, version, node,
+          judgeRepairSkipVerdict(node.persona.name, skippedLimit), undefined, skippedLimit);
+        return;
+      }
+    }
     // The operator disabled this node for this run: auto-pass instead of running it.
     // Checked HERE, at claim time, rather than at attempt creation, so ONE synthesis site
     // covers both halves of the promise - a node disabled before a round starts and a node
@@ -1206,6 +1287,9 @@ export class WorkflowEngine {
     // which is exactly the "has not reached that phase yet" boundary.
     const skipDisabled = (currentRun: WorkflowRun): boolean => {
       if (!isVerdictNode(node) || !disabledNodes(currentRun).includes(node.id)) return false;
+      // An interrupted automatic review already started. A later toggle cannot
+      // supply a pass in place of its missing aggregate.
+      if (isCheck(node) && node.slot === "inspector" && this.store.hasInspectorReservation(initial.id)) return false;
       const verdict = disabledVerdict(node);
       if (!verdict) return false;
       this.runSkippedAttempt(initial, submission, currentRun, version, node, verdict);
@@ -1520,7 +1604,7 @@ export class WorkflowEngine {
     }
     for (let index = consumed; index < (claimed.reviewInput ? 2 : 1); index++) {
       if (readRepository && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) {
-        this.handleInfrastructureFailure(claimed, run.id, "Persona repository access preview is off", true);
+        this.handleInfrastructureFailure(claimed, run.id, "Persona repository access is turned off in Settings > Feature flags", true);
         return;
       }
       const providerState = claimed.reviewInput
@@ -1685,15 +1769,24 @@ export class WorkflowEngine {
       this.onRunChanged(run.id);
       return;
     }
+    const repairLimit = verdict.verdict === "fail" && featureEnabled(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID)
+      ? this.exhaustedJudgePolicy(latestRun, submission, node.id)
+      : null;
+    const routedVerdict = repairLimit?.exhaustion === "skip"
+      ? judgeRepairSkipVerdict(node.persona.name, repairLimit.maxRounds)
+      : verdict;
+    const paused = repairLimit?.exhaustion === "pause";
     const receiptPayload = jsonValue({
-        outcome: verdict.verdict,
-        persona: node.persona.name,
-        verdict,
-      });
+      outcome: routedVerdict.verdict, persona: node.persona.name, verdict: routedVerdict,
+    });
     this.store.finishAttemptWithReceipts(claimed.id, {
-      verdict: jsonValue(verdict),
-      output: jsonValue(packet),
-      receipts: edgesFrom(version.graph, node.id, verdict.verdict).map((edge) => ({
+      verdict: jsonValue(routedVerdict),
+      output: jsonValue(repairLimit
+        ? paused
+          ? { ...packet, judgeRepairPause: repairLimit.maxRounds }
+          : { ...packet, outcome: "pass", judgeRepairSkip: repairLimit.maxRounds, originalVerdict: verdict }
+        : packet),
+      receipts: paused ? [] : edgesFrom(version.graph, node.id, routedVerdict.verdict).map((edge) => ({
         edgeId: edge.id,
         payload: receiptPayload,
       })),
@@ -1750,6 +1843,16 @@ export class WorkflowEngine {
     this.onRunChanged(run.id);
   }
 
+  private exhaustedJudgePolicy(
+    run: WorkflowRun, submission: WorkflowSubmission, nodeId: string,
+  ): WorkflowJudgeRepairPolicy | null {
+    const policy = this.store.getBinding(run.bindingId)?.judgeRepairPolicy;
+    // The first failure requests the initial repair. Only later failed repair rounds spend
+    // this judge's allowance; repeated attempts and evidence segments in one round count once.
+    return policy && this.store.failedJudgeRoundsBefore(run.id, nodeId, submission.round) >= policy.maxRounds
+      ? policy : null;
+  }
+
   private holdForOperatorDecisions(run: WorkflowRun, submission: WorkflowSubmission): boolean {
     const error = this.operatorDecisionHold(run, submission);
     if (error === null) return false;
@@ -1786,6 +1889,7 @@ export class WorkflowEngine {
     node: WorkflowVerdictNode,
     verdict: PersonaVerdict,
     priorPass?: WorkflowNodeAttempt,
+    judgeRepairSkip?: number,
   ): void {
     // Null runner and model, as a Check records: no provider was ever asked.
     const claimed = this.store.claimAttempt(initial.id, null, null, this.now());
@@ -1811,17 +1915,21 @@ export class WorkflowEngine {
       verdict: jsonValue(verdict),
       output: jsonValue(priorPass
         ? { outcome: verdict.verdict, reusedPassAttemptId: priorPass.id }
-        : { outcome: verdict.verdict, disabled: true }),
+        : judgeRepairSkip !== undefined
+          ? { outcome: verdict.verdict, judgeRepairSkip }
+          : { outcome: verdict.verdict, disabled: true }),
       receipts: edgesFrom(version.graph, node.id, verdict.verdict).map((edge) => ({
         edgeId: edge.id,
         payload: receiptPayload,
       })),
     }, this.now());
-    this.store.appendEvent(run.id, priorPass ? "judge_pass_reused" : "disabled_node_auto_passed", {
-      nodeId: node.id,
-      persona: author,
-      submissionId: submission.id,
-    }, this.now());
+    if (judgeRepairSkip === undefined) {
+      this.store.appendEvent(run.id, priorPass ? "judge_pass_reused" : "disabled_node_auto_passed", {
+        nodeId: node.id,
+        persona: author,
+        submissionId: submission.id,
+      }, this.now());
+    }
     this.advanceStructure(submission, version);
     this.onRunChanged(run.id);
   }
@@ -1946,8 +2054,7 @@ export class WorkflowEngine {
       : undefined;
     const priorCleanReview = previousReview?.attempt.state === "completed"
       && previousReview.attempt.submissionId !== submission.id
-      && previousReview.review.status === "complete"
-      && Object.values(previousReview.review.counts).every(count => count === 0)
+      && codeRabbitReviewIsClean(previousReview.review)
       ? WorkflowCheckOutcomeSchema.safeParse(previousReview.attempt.output)
       : null;
     // On the fallback path the slot is only taken around the executor, after the attempt ref
@@ -1986,14 +2093,17 @@ export class WorkflowEngine {
     const resolveInspector = (config: ReturnType<typeof getInspectorConfig>) =>
       inspectorExecution ??= liveInspectorExecution(config);
     const reviewHead = reviewedCommit(submission.prHeadSha, context.data.evidence);
+    const automatic = context.data.evidence.localInspectorPolicy === "automatic-v1";
+    const serial = automatic ? { context: 0 as const } : this.serialInspector;
+    const serialAuthorized = () => !signal.aborted && !shutdown.aborted && !localInspectorDenial(
+      liveInspectorGrants(automatic, getInspectorConfig()), this.workflowPolicy(), binding.sessionCwd, binding.sessionRepoRoot);
     let result: Awaited<ReturnType<typeof runCheck>>;
     try {
       result = await runCheck({
         slot: node.slot,
         localInspector: inspector ? {
-          preview: featureEnabled(LOCAL_INSPECTOR_FLAG_ID),
-          enabled: inspector.enabled,
-          localReview: inspector.localReview,
+          automatic,
+          ...liveInspectorGrants(automatic, inspector),
           captured: context.data.evidence.localInspectorEnabled,
           hasArtifact: () => this.store.hasActiveRepositoryClaim(submission.id),
           goal: context.data.primaryGoal.openingAsk ?? context.data.primaryGoal.refined ?? context.data.primaryGoal.rawPrompt,
@@ -2002,15 +2112,26 @@ export class WorkflowEngine {
           resolveModel: async () => (await resolveInspector(inspector)).model.id,
           compare: async () => this.store.getLocalInspectorComparison(submission.id)
             ?? this.store.freezeLocalInspectorComparison(submission.id, await resolveReviewComparison({
-              repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead,
+              repoRoot: binding.sessionRepoRoot ?? "", headSha: reviewHead, streamingInventory: Boolean(serial),
               stackBase: () => this.stackDiffBase(binding),
             })),
+          serial: !serial ? undefined : input => runSerialInspector({
+            store: this.store, review: this.repositoryReview, schedule: this.limit, resolve: () => resolveInspector(inspector),
+            signal: AbortSignal.any([signal, shutdown]), ...serial, automatic,
+            changed: automatic ? () => this.onRunChanged(run.id) : undefined,
+            runId: run.id, nodeId: node.id, attemptId: claimed.id, submissionId: submission.id,
+            repoRoot: binding.sessionRepoRoot!, round: submission.round, segment: submission.segment,
+            authorized: serialAuthorized, commandArtifacts: this.commandArtifacts,
+          }, input),
           review: (prompt, timeoutMs, offDiffFindings) => this.limit(async () => this.reviewLocally(
             claimed, submission, run, await resolveInspector(inspector), prompt, timeoutMs, offDiffFindings, AbortSignal.any([signal, shutdown]),
           )),
-          retain: findings => findings.length && this.commandArtifacts ? [this.commandArtifacts.retainFindings(
-            { runId: run.id, submissionId: submission.id, attemptId: claimed.id }, Buffer.from(JSON.stringify(findings, null, 2)),
-          )] : [],
+          retain: findings => {
+            if (!findings.length || !this.commandArtifacts) return [];
+            return [this.commandArtifacts.retainLocalInspectorFindings(
+              { runId: run.id, submissionId: submission.id, attemptId: claimed.id }, findings,
+            )];
+          },
         } : undefined,
         coderabbit: node.slot === "coderabbit" ? {
           yaml: context.data.evidence.coderabbit,
@@ -2074,6 +2195,18 @@ export class WorkflowEngine {
       this.handleInfrastructureFailure(claimed, run.id, reason);
       return;
     }
+    const settledHold = result.kind === "action_required" && result.inspectorCondition === "snapshot";
+    if (result.kind === "inspector_wait_persisted" || (automatic && node.slot === "inspector" && shutdown.aborted && !settledHold)) {
+      const source = result.kind === "inspector_wait_persisted" ? "persisted" : "interruption";
+      this.store.transact(() => {
+        if (this.store.waitForInspector(claimed.id, this.now(), source) === "missing_wake")
+          this.handleCheckActionRequired(claimed, run.id,
+            "Local Inspector could not verify its retry time. Merge remains on hold. Submit a fresh snapshot.",
+            { inspectorCondition: "snapshot" });
+      });
+      this.onRunChanged(run.id);
+      return;
+    }
     // A check that could not finish because the host slept through it (its connection dropped,
     // or a deadline passed while nothing ran) is evidence about the host, not the change.
     if ((result.kind === "infrastructure" || result.kind === "retryable_connection")
@@ -2092,7 +2225,9 @@ export class WorkflowEngine {
       return;
     }
     if (result.kind === "action_required") {
-      this.handleCheckActionRequired(claimed, run.id, result.reason, result);
+      const park = () => this.handleCheckActionRequired(claimed, run.id, result.reason, result);
+      if (automatic && node.slot === "inspector") this.store.transact(park);
+      else park();
       return;
     }
     if (result.kind === "infrastructure") {
@@ -2103,7 +2238,7 @@ export class WorkflowEngine {
       return;
     }
 
-    const { outcome: checkOutcome } = result;
+    const { outcome: checkOutcome, canPublish } = result;
     if (checkOutcome.status === "budget_spent") {
       const failedRound = this.failedCheckOnDecisionResubmission(run, submission, node, context.data);
       if (failedRound !== null) {
@@ -2139,7 +2274,7 @@ export class WorkflowEngine {
       persona: author,
       verdict,
     });
-    this.store.finishAttemptWithReceipts(claimed.id, {
+    const publish = () => this.store.finishAttemptWithReceipts(claimed.id, {
       verdict: jsonValue(verdict),
       output: jsonValue(checkOutcome),
       receipts: edgesFrom(version.graph, node.id, verdict.verdict).map((edge) => ({
@@ -2147,6 +2282,14 @@ export class WorkflowEngine {
         payload: receiptPayload,
       })),
     }, this.now());
+    if (canPublish) {
+      // Keep the final scope check and the Command receipts in one transaction.
+      if (!this.store.transact(() => canPublish() && publish())) {
+        this.handleCheckActionRequired(claimed, run.id, "Local Inspector aggregate authorization expired before publication.",
+          automatic ? { inspectorCondition: serialAuthorized() ? "snapshot" : "permission" } : undefined);
+        return;
+      }
+    } else publish();
     this.store.appendEvent(run.id, "check_outcome", {
       nodeId: node.id,
       attemptId: claimed.id,
@@ -2594,7 +2737,7 @@ export class WorkflowEngine {
     attempt: WorkflowNodeAttempt,
     runId: string,
     reason: string,
-    details?: { localInspector?: LocalInspectorReview; setup?: boolean; review?: import("@shared/workflow.ts").CodeRabbitReviewSummary; artifacts?: import("@shared/workflow.ts").WorkflowCommandArtifactDescriptor[] },
+    details?: { inspectorCondition?: string; localInspector?: LocalInspectorReview; setup?: boolean; review?: import("@shared/workflow.ts").CodeRabbitReviewSummary; artifacts?: import("@shared/workflow.ts").WorkflowCommandArtifactDescriptor[] },
   ): void {
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
@@ -2604,6 +2747,7 @@ export class WorkflowEngine {
       return;
     }
     this.store.finishAttempt(attempt.id, { state: "error", error: reason, output: details ? jsonValue({
+      ...(details.inspectorCondition && { inspectorCondition: details.inspectorCondition }),
       ...(details.setup ? { setup: true } : {}),
       ...(details.localInspector ? { localInspector: LocalInspectorReviewSchema.parse(details.localInspector) } : {}),
       ...(details.review ? { review: details.review } : {}),
@@ -2826,143 +2970,177 @@ export class WorkflowEngine {
       for (const submissionId of this.store.restartRecoverySubmissionIds(run.id, run.status)) {
         const submission = this.store.getSubmission(submissionId);
         if (!submission) continue;
-        for (const attempt of this.store.listAttempts(submission.id)) {
-          if (attempt.state !== "running") continue;
-          const callError = this.store.lastPersonaCallErrorCode(attempt.id);
-          this.store.finishAttempt(attempt.id, {
-            state: "error",
-            error: callError === PERSONA_TURN_LIMIT || callError === "persona_token_exhausted" ? attempt.error : "Interrupted by daemon restart",
-          }, this.now());
-          // The same gate as the live path, and this is where it matters most: a daemon that
-          // died mid-check leaves a lease its startup reconciliation could not prove empty,
-          // and rolling the attempt over here is exactly how a second tree would be leased
-          // behind a build that outlived us.
-          if (this.blockedByUnresolvedLease(attempt, run.id, "Interrupted by daemon restart")) {
-            continue;
-          }
-          if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2)) {
-            this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
-            continue;
-          }
-          if (callError === "persona_token_exhausted") {
-            this.blockTokenExhaustion(attempt, run.id, attempt.error ?? "Provider token limit reached");
-            continue;
-          }
-          if (callError === "persona_provider_retryable") {
-            this.scheduleProviderRetry(attempt, run.id, attempt.error ?? "Provider call failed", true);
-            continue;
-          }
-          const providerState = attempt.reviewInput
-            ? this.store.personaProviderRetryState(attempt.reviewInput.operationId) : null;
-          if (providerState && this.now() >= providerState.firstFailureAt + PROVIDER_RETRY_WINDOW_MS) {
-            this.blockProviderRetryExhausted(attempt, run.id, "Provider retry window ended during daemon restart");
-            continue;
-          }
-          if (attempt.reviewInput ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) < 2 : this.infraAttemptsSpent(attempt) < MAX_INFRA_ATTEMPTS) {
-            this.store.insertAttempt({
-              id: randomUUID(),
-              submissionId: attempt.submissionId,
-              nodeId: attempt.nodeId,
-              attempt: attempt.attempt + 1,
-              state: "retry_wait",
-              persona: attempt.persona,
-              checkEvidence: attempt.checkEvidence,
-              reviewInput: attempt.reviewInput,
-              inputFingerprint: attempt.inputFingerprint,
-              retryAt: this.now(),
-              error: "Retrying interrupted tool-less call",
-              now: this.now(),
-            });
-          } else {
-            this.store.setSubmissionState(submission.id, "failed", this.now());
-            this.store.setRunState(run.id, "blocked", "infrastructure_error", {
-              nodeId: attempt.nodeId,
-              error: "Interrupted call exhausted its retry budget",
-            }, this.now());
-          }
-        }
-        const currentSubmission = this.store.getSubmission(submission.id);
         const currentRun = this.store.getRun(run.id);
-        if (currentSubmission?.status !== "running" || currentRun?.status !== "running") {
+        // A completed pause belongs to the operator. Recover interrupted siblings once
+        // the operator releases the submission, so their errors cannot replace the pause.
+        if (currentRun && submission.status === "running" && this.restoreJudgePause(currentRun, submission, version)) {
           continue;
         }
-        const errored = version.graph.nodes.filter(isVerdictNode).flatMap((node) => {
-          const attempt = this.store.latestAttemptForNode(submission.id, node.id);
-          return attempt?.state === "error" ? [attempt] : [];
-        });
-        const exhausted = errored.find((attempt) => {
-          const code = this.store.lastPersonaCallErrorCode(attempt.id);
-          if (code === PERSONA_TURN_LIMIT || code === "persona_provider_retryable" || code === "persona_token_exhausted") return false;
-          return attempt.reviewInput
-            ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2
-            : this.infraAttemptsSpent(attempt) >= MAX_INFRA_ATTEMPTS;
-        });
-        if (exhausted) {
-          const error = exhausted.error ?? "Infrastructure failure exhausted its retry budget";
-          const now = this.now();
-          this.store.setSubmissionState(submission.id, "failed", now);
-          this.store.setRunState(run.id, "blocked", "infrastructure_error", {
-            nodeId: exhausted.nodeId,
-            attempts: exhausted.attempt,
-            error,
-          }, now);
-          this.store.appendEvent(run.id, "persona_infrastructure_exhausted", {
-            nodeId: exhausted.nodeId,
-            attempts: exhausted.attempt,
-            error,
-          }, now);
-          continue;
-        }
-        for (const attempt of errored) {
-          if (this.blockedByUnresolvedLease(attempt, run.id, attempt.error ?? "Recovered infrastructure failure")) {
-            break;
-          }
-          const callError = this.store.lastPersonaCallErrorCode(attempt.id);
-          if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2)) {
-            this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
-            continue;
-          }
-          if (callError === "persona_token_exhausted") {
-            this.blockTokenExhaustion(attempt, run.id, attempt.error ?? "Provider token limit reached");
-            break;
-          }
-          if (callError === "persona_provider_retryable") {
-            this.scheduleProviderRetry(attempt, run.id, attempt.error ?? "Provider call failed", true);
-            continue;
-          }
-          const providerState = attempt.reviewInput
-            ? this.store.personaProviderRetryState(attempt.reviewInput.operationId) : null;
-          if (providerState && this.now() >= providerState.firstFailureAt + PROVIDER_RETRY_WINDOW_MS) {
-            this.blockProviderRetryExhausted(attempt, run.id, "Provider retry window ended during daemon restart");
-            break;
-          }
-          const now = this.now();
-          this.store.insertAttempt({
-            id: randomUUID(),
-            submissionId: attempt.submissionId,
-            nodeId: attempt.nodeId,
-            attempt: attempt.attempt + 1,
-            state: "retry_wait",
-            persona: attempt.persona,
-            checkEvidence: attempt.checkEvidence,
-            reviewInput: attempt.reviewInput,
-            inputFingerprint: attempt.inputFingerprint,
-            retryAt: now,
-            error: "Retrying recovered infrastructure failure",
-            now,
-          });
-          this.store.appendEvent(run.id, "persona_retry_scheduled", {
-            nodeId: attempt.nodeId,
-            attempt: attempt.attempt + 1,
-            retryAt: now,
-            error: attempt.error ?? "Recovered infrastructure failure",
-          }, now);
-        }
-        if (this.store.getRun(run.id)?.status === "running") {
-          this.advanceStructure(submission, version);
-        }
+        this.recoverSubmission(submission, version);
       }
       this.onRunChanged(run.id);
     }
+  }
+
+  private restoreJudgePause(run: WorkflowRun, submission: WorkflowSubmission, version: WorkflowVersion): boolean {
+    if (run.currentPhase === "judge_repair_limit") return true;
+    if (run.status !== "running") return false;
+    const disabled = disabledNodes(run);
+    const pending = version.graph.nodes.filter(isPersona).some((node) => {
+      if (disabled.includes(node.id)) return false;
+      const attempt = this.store.latestAttemptForNode(submission.id, node.id);
+      return attempt?.state === "completed" && judgePauseLimit(attempt) !== null;
+    });
+    if (!pending) return false;
+    this.advanceStructure(submission, version);
+    return this.store.getRun(run.id)?.currentPhase === "judge_repair_limit";
+  }
+
+  private recoverSubmission(submission: WorkflowSubmission, version: WorkflowVersion): void {
+    const runId = submission.runId;
+    for (const attempt of this.store.listAttempts(submission.id)) {
+      if (!this.restartInterrupted(attempt)) continue;
+      if (version.graph.nodes.some(n => n.id === attempt.nodeId && n.kind === "check" && n.slot === "inspector") &&
+          WorkflowContextSnapshotSchema.safeParse(submission.context).data?.evidence.localInspectorPolicy === "automatic-v1") {
+        this.store.waitForInspector(attempt.id, this.now(), "interruption");
+        continue;
+      }
+      const callError = this.store.lastPersonaCallErrorCode(attempt.id);
+      this.store.finishAttempt(attempt.id, {
+        state: "error",
+        error: callError === PERSONA_TURN_LIMIT || callError === "persona_token_exhausted" ? attempt.error : "Interrupted by daemon restart",
+      }, this.now());
+      // The same gate as the live path, and this is where it matters most: a daemon that
+      // died mid-check leaves a lease its startup reconciliation could not prove empty,
+      // and rolling the attempt over here is exactly how a second tree would be leased
+      // behind a build that outlived us.
+      if (this.blockedByUnresolvedLease(attempt, runId, "Interrupted by daemon restart")) {
+        continue;
+      }
+      if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2)) {
+        this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
+        continue;
+      }
+      if (callError === "persona_token_exhausted") {
+        this.blockTokenExhaustion(attempt, runId, attempt.error ?? "Provider token limit reached");
+        continue;
+      }
+      if (callError === "persona_provider_retryable") {
+        this.scheduleProviderRetry(attempt, runId, attempt.error ?? "Provider call failed", true);
+        continue;
+      }
+      const providerState = attempt.reviewInput
+        ? this.store.personaProviderRetryState(attempt.reviewInput.operationId) : null;
+      if (providerState && this.now() >= providerState.firstFailureAt + PROVIDER_RETRY_WINDOW_MS) {
+        this.blockProviderRetryExhausted(attempt, runId, "Provider retry window ended during daemon restart");
+        continue;
+      }
+      if (attempt.reviewInput ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) < 2 : this.infraAttemptsSpent(attempt) < MAX_INFRA_ATTEMPTS) {
+        this.store.insertAttempt({
+          id: randomUUID(),
+          submissionId: attempt.submissionId,
+          nodeId: attempt.nodeId,
+          attempt: attempt.attempt + 1,
+          state: "retry_wait",
+          persona: attempt.persona,
+          checkEvidence: attempt.checkEvidence,
+          reviewInput: attempt.reviewInput,
+          inputFingerprint: attempt.inputFingerprint,
+          retryAt: this.now(),
+          error: "Retrying interrupted tool-less call",
+          now: this.now(),
+        });
+      } else {
+        this.store.setSubmissionState(submission.id, "failed", this.now());
+        this.store.setRunState(runId, "blocked", "infrastructure_error", {
+          nodeId: attempt.nodeId,
+          error: "Interrupted call exhausted its retry budget",
+        }, this.now());
+      }
+    }
+    const currentSubmission = this.store.getSubmission(submission.id);
+    const currentRun = this.store.getRun(runId);
+    if (currentSubmission?.status !== "running" || currentRun?.status !== "running") {
+      return;
+    }
+    const errored = version.graph.nodes.filter(isVerdictNode).flatMap((node) => {
+      const attempt = this.store.latestAttemptForNode(submission.id, node.id);
+      return attempt?.state === "error" ? [attempt] : [];
+    });
+    const exhausted = errored.find((attempt) => {
+      const code = this.store.lastPersonaCallErrorCode(attempt.id);
+      if (code === PERSONA_TURN_LIMIT || code === "persona_provider_retryable" || code === "persona_token_exhausted") return false;
+      return attempt.reviewInput
+        ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2
+        : this.infraAttemptsSpent(attempt) >= MAX_INFRA_ATTEMPTS;
+    });
+    if (exhausted) {
+      const error = exhausted.error ?? "Infrastructure failure exhausted its retry budget";
+      const now = this.now();
+      this.store.setSubmissionState(submission.id, "failed", now);
+      this.store.setRunState(runId, "blocked", "infrastructure_error", {
+        nodeId: exhausted.nodeId,
+        attempts: exhausted.attempt,
+        error,
+      }, now);
+      this.store.appendEvent(runId, "persona_infrastructure_exhausted", {
+        nodeId: exhausted.nodeId,
+        attempts: exhausted.attempt,
+        error,
+      }, now);
+      return;
+    }
+    for (const attempt of errored) {
+      if (this.blockedByUnresolvedLease(attempt, runId, attempt.error ?? "Recovered infrastructure failure")) {
+        break;
+      }
+      const callError = this.store.lastPersonaCallErrorCode(attempt.id);
+      if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2)) {
+        this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
+        continue;
+      }
+      if (callError === "persona_token_exhausted") {
+        this.blockTokenExhaustion(attempt, runId, attempt.error ?? "Provider token limit reached");
+        break;
+      }
+      if (callError === "persona_provider_retryable") {
+        this.scheduleProviderRetry(attempt, runId, attempt.error ?? "Provider call failed", true);
+        continue;
+      }
+      const providerState = attempt.reviewInput
+        ? this.store.personaProviderRetryState(attempt.reviewInput.operationId) : null;
+      if (providerState && this.now() >= providerState.firstFailureAt + PROVIDER_RETRY_WINDOW_MS) {
+        this.blockProviderRetryExhausted(attempt, runId, "Provider retry window ended during daemon restart");
+        break;
+      }
+      const now = this.now();
+      this.store.insertAttempt({
+        id: randomUUID(),
+        submissionId: attempt.submissionId,
+        nodeId: attempt.nodeId,
+        attempt: attempt.attempt + 1,
+        state: "retry_wait",
+        persona: attempt.persona,
+        checkEvidence: attempt.checkEvidence,
+        reviewInput: attempt.reviewInput,
+        inputFingerprint: attempt.inputFingerprint,
+        retryAt: now,
+        error: "Retrying recovered infrastructure failure",
+        now,
+      });
+      this.store.appendEvent(runId, "persona_retry_scheduled", {
+        nodeId: attempt.nodeId,
+        attempt: attempt.attempt + 1,
+        retryAt: now,
+        error: attempt.error ?? "Recovered infrastructure failure",
+      }, now);
+    }
+    if (this.store.getRun(runId)?.status === "running") {
+      this.advanceStructure(submission, version);
+    }
+  }
+
+  private restartInterrupted(attempt: WorkflowNodeAttempt): boolean {
+    return attempt.state === "running" && !this.scheduledAttempts.has(attempt.id);
   }
 }

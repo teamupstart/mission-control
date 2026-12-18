@@ -1036,6 +1036,34 @@ function workAfterTheStallRecoveredOnASleptMac(ms: number): number {
   return spins;
 }
 
+/** The report in `dir` holds a snapshot: the profile started, and the snapshot landed, inside the stall. */
+function snapshotWritten(dir: string): boolean {
+  const name = existsSync(dir) ? readdirSync(dir).find((n) => n.endsWith(".json")) : undefined;
+  if (!name) return false;
+  try {
+    return (JSON.parse(readFileSync(join(dir, name), "utf8")) as LoopStallReport).snapshot !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Blocks the main thread until the watchdog has profiled the stall, rather than for a fixed time:
+ * on a loaded runner `Profiler.start` can land more than a second after detection, past the end of
+ * a fixed block, and the profile would then hold no sample of the stall. Checks every 10ms, so the
+ * samples land in this spin rather than in the check, and gives up after `maxMs`.
+ */
+function blockUntilTheStallIsProfiled(reportDir: string, maxMs = 20_000): boolean {
+  const deadline = Date.now() + maxMs;
+  let nextCheck = 0;
+  while (Date.now() < deadline) {
+    if (Date.now() < nextCheck) continue;
+    if (snapshotWritten(reportDir)) return true;
+    nextCheck = Date.now() + 10;
+  }
+  return false;
+}
+
 /** `process.hrtime` ahead of V8's profile clock by the 1135 s of sleep seen on the reporting Mac. */
 const SLEPT_MAC_HRTIME_AHEAD_US = 1_135_000_000;
 
@@ -1058,7 +1086,7 @@ for (const [label, hrtimeAheadUs, recoveredWork] of [
     });
     try {
       await settle(600);
-      blockTheMainThreadSynchronously(1_500);
+      assert.equal(blockUntilTheStallIsProfiled(reportDir), true, "the snapshot landed inside the stall");
       // Scheduled as the block ends, so it is due after the overdue heartbeat and runs right after
       // it: recovered work, which spins long enough for the late stop to land inside it. (A
       // timer that fell due before the heartbeat would run inside the busy period, and count as the

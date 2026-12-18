@@ -3,7 +3,7 @@ import type { HomeDispatchLaunchContext, HomeDispatchLaunchContextSection } from
 import { HomeDispatchTranscriptQuerySchema } from "@shared/home-dispatch.ts";
 import { announcedSkills, currentShaping, shapingCountsLabel, shapingDegradedReason, splitShapedTurn, withCurrentShaping, type TaskShaping } from "@shared/shaping.ts";
 import type { RepoTaskSkillRecord, RepoTaskSkillSkipped, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
-import type { Task, TaskKind, TranscriptMessage } from "@shared/types.ts";
+import type { Session, Task, TaskKind, TranscriptMessage } from "@shared/types.ts";
 import { parseRequestLine } from "@shared/voice-direct-answers.ts";
 import { getTaskShapingText } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
@@ -265,6 +265,25 @@ export function shapingOf(task: Task): LaunchContextInput["shaping"] {
   return { enabled: true, summary, delivered: getTaskShapingText(task.id)?.text ?? null };
 }
 
+/** The sections for one reached task and its live session: shared by the task-id route and the worker-id route. */
+async function launchContextFor(app: Hono, c: Context, deps: HomeDispatchDeps, task: Task, session: Session): Promise<HomeDispatchLaunchContext> {
+  // The head of the conversation holds the launch turn; one tail turn keeps the read small.
+  const reply = await inProcess(app, c, `/api/sessions/${encodeURIComponent(session.id)}/transcript?turns=1`);
+  const messages = reply.ok ? (((await reply.json()) as { messages?: TranscriptMessage[] }).messages ?? []) : [];
+  const { turn, request } = launchTurnText(deps, session.id, messages);
+  const snapshot = deps.registry.standingInstructionsFor(session.id);
+  return composeLaunchContext({
+    sessionId: session.id,
+    kind: task.kind,
+    hasRepository: taskHasRepository(task),
+    turn,
+    request,
+    standing: snapshot ? { text: snapshot.text, mechanism: snapshot.mechanism, sources: snapshot.sources } : null,
+    skills: snapshot?.repoTaskSkills ?? null,
+    shaping: shapingOf(task),
+  });
+}
+
 /**
  * `GET /dispatch/tasks/{taskId}/launch-context?session=` (headless mode): the card under a followed
  * task's first turn. Read once per follow, not on the chat poll: everything in it is fixed at launch.
@@ -278,22 +297,43 @@ export const launchContextHandler = (deps: HomeDispatchDeps, app: Hono): Handler
   const taskId = c.req.param("taskId") ?? "";
   const gate = reach(deps, outcome.resolved, taskId, false);
   if (!gate.ok) return c.json({ error: gate.error }, gate.status);
-  const { task, session } = gate;
+  return c.json(await launchContextFor(app, c, deps, gate.task, gate.session));
+};
 
-  // The head of the conversation holds the launch turn; one tail turn keeps the read small.
-  const reply = await inProcess(app, c, `/api/sessions/${encodeURIComponent(session.id)}/transcript?turns=1`);
-  const messages = reply.ok ? (((await reply.json()) as { messages?: TranscriptMessage[] }).messages ?? []) : [];
-  const { turn, request } = launchTurnText(deps, session.id, messages);
-  const snapshot = deps.registry.standingInstructionsFor(session.id);
-  const body = composeLaunchContext({
-    sessionId: session.id,
-    kind: task.kind,
-    hasRepository: taskHasRepository(task),
-    turn,
-    request,
-    standing: snapshot ? { text: snapshot.text, mechanism: snapshot.mechanism, sources: snapshot.sources } : null,
-    skills: snapshot?.repoTaskSkills ?? null,
-    shaping: shapingOf(task),
-  });
-  return c.json(body);
+/** Why `GET /dispatch/workers/{id}/launch-context` refused. Every refusal below is emitted from this table. */
+export const WORKER_LAUNCH_CONTEXT_CODES = {
+  /** The caller is not a registered home session (unregistered, a worker, or another repository). */
+  callerRefused: "caller_refused",
+  unknownSession: "unknown_session",
+  notDispatchedByCaller: "not_dispatched_by_caller",
+  sessionNotLive: "session_not_live",
+} as const;
+type WorkerLaunchContextCode = (typeof WORKER_LAUNCH_CONTEXT_CODES)[keyof typeof WORKER_LAUNCH_CONTEXT_CODES];
+
+const refuse = (c: Context, status: 400 | 403 | 404 | 409, error: string, code: WorkerLaunchContextCode) => c.json({ error, code }, status);
+
+/**
+ * `GET /dispatch/workers/{workerSessionId}/launch-context?session=` (headless mode): the same
+ * sections for a worker named by its session id, which is what a dispatcher holds (a task id is
+ * only its dispatch receipt). The id is resolved to the task bound to it, then reached under the
+ * ordinary read rule, so a home session reads the workers it dispatched or that its repository
+ * owns, and nothing else. The caller is always a registered home session: `session` is required
+ * and the command line's `repo`-scoped access is not offered here. Every refusal after the query
+ * parses carries a stable `code` beside its `error` words.
+ */
+export const workerLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Handler => async (c) => {
+  const query = HomeDispatchTranscriptQuerySchema.safeParse(c.req.query());
+  if (!query.success || !query.data.session) return c.json({ error: "invalid query: session is required" }, 400);
+  const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
+  if (!outcome.ok) return refuse(c, outcome.status, outcome.error, WORKER_LAUNCH_CONTEXT_CODES.callerRefused);
+  const workerId = c.req.param("workerSessionId") ?? "";
+  // A task keeps its session id after the session ends, so a finished worker is still found.
+  const task = deps.registry.listTasks().find((t) => t.sessionId === workerId);
+  if (!task) return refuse(c, 404, `no worker session ${workerId}`, WORKER_LAUNCH_CONTEXT_CODES.unknownSession);
+  const gate = reach(deps, outcome.resolved, task.id, false, { narrow: true });
+  if (!gate.ok) {
+    const code = gate.status === 403 ? WORKER_LAUNCH_CONTEXT_CODES.notDispatchedByCaller : WORKER_LAUNCH_CONTEXT_CODES.sessionNotLive;
+    return refuse(c, gate.status, gate.error, code);
+  }
+  return c.json(await launchContextFor(app, c, deps, gate.task, gate.session));
 };

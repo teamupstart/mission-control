@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { expect, test as base } from "../fixtures/test.ts";
+import { expect, test } from "../fixtures/voice-model.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expectRowStatus, openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
-import { beListener, sendHello, voiceToken, startModelServer, type Listener, type ModelServer } from "../fixtures/voice.ts";
+import { beListener, sendHello, voiceToken, type Listener, type ModelServer } from "../fixtures/voice.ts";
 
 // Voice addressing's speech model and microphone in Setup (Phase 8), end to end: the Voice family's
 // speech model row reads missing, Download shows a progress bar with its figures and Cancel and
@@ -24,23 +24,6 @@ async function capture(window: Page, name: string): Promise<void> {
   mkdirSync(EVIDENCE, { recursive: true });
   await window.screenshot({ path: `${EVIDENCE}${name}.png`, fullPage: true });
 }
-
-// The model server has to exist before the daemon starts: its address and manifest are read at
-// launch.
-const test = base.extend<{ models: ModelServer }>({
-  // eslint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
-  models: async ({}, provide) => {
-    const models = await startModelServer();
-    try {
-      await provide(models);
-    } finally {
-      await models.close();
-    }
-  },
-  daemonEnv: async ({ models }, provide) => {
-    await provide(models.env);
-  },
-});
 
 async function put(daemon: DaemonHandle, path: string, body: unknown): Promise<void> {
   const response = await fetch(`${daemon.baseURL}${path}`, {
@@ -116,16 +99,16 @@ test("switching the backend updates the verified model in Voice Setup", async ({
   await row.getByRole("button", { name: "Download" }).click();
   await expectRowStatus(page, MODEL_ROW, "Ready");
   await expect(row).toContainText(`voice/models/fluidaudio/${models.manifest.revision}`);
-  await expect(page.getByRole("button", { name: "Voice: listening. Mute", exact: true })).toBeVisible();
+  await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: listening. Mute");
 
   await put(daemon, "/api/voice/config", { backend: "sherpa-onnx" });
   expect(await sendHello(daemon, { backend: "fluidaudio" })).toBe(409);
   await expectRowStatus(page, MODEL_ROW, "Missing");
-  await expect(page.getByRole("button", { name: "Voice: not listening. Open Setup", exact: true })).toBeVisible();
+  await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: not listening. Open Setup");
   await row.getByRole("button", { name: "Download" }).click();
   await expectRowStatus(page, MODEL_ROW, "Ready");
   await expect(row).toContainText(`voice/models/sherpa-onnx/${models.manifest.revision} · checksum verified`);
-  await expect(page.getByRole("button", { name: "Voice: not listening. Open Setup", exact: true })).toBeVisible();
+  await expect(page.locator("button.vi-status-line")).toHaveAccessibleName("Voice: not listening. Open Setup");
   await capture(page, "sherpa-model-verified");
 
   await put(daemon, "/api/voice/config", { backend: "fluidaudio" });
@@ -330,4 +313,245 @@ test("desktop Setup explains an unavailable microphone controller and hides acti
   await expect(row).toContainText("Microphone controls are unavailable in this desktop app.");
   await expect(ask).toHaveCount(0);
   await expect(row.getByRole("button", {name: "Check again"})).toBeVisible();
+});
+
+function watchPracticeWrites(page: Page): string[] {
+  const writes: string[] = [];
+  page.on("request", request => {
+    if (!["GET", "HEAD"].includes(request.method()) && /\/api\/(feature-flags|voice\/config|voice\/model\/download|tours\/voice-practice\/start)$/.test(request.url())) {
+      writes.push(request.url());
+    }
+  });
+  return writes;
+}
+
+test("practice links both saved preferences to Settings > Voice while off and keeps the selected control through activation", async ({ page, daemon, models }) => {
+  await enableVoice(daemon);
+  await put(daemon, "/api/voice/config", { listeningMode: "push-to-talk", speech: { playback: false } });
+  await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false });
+  expect((await page.request.get(daemon.baseURL + "/api/voice/config")).status()).toBe(404);
+  const preferences = await page.request.get(daemon.baseURL + "/api/tours/voice-practice/preferences");
+  expect(await preferences.json()).toEqual({ listeningMode: "push-to-talk", playback: false });
+  const writes = watchPracticeWrites(page);
+  await page.goto(daemon.baseURL + "/#/voice/practice");
+  await expect(page.getByRole("heading", { name: "Voice addressing is off" })).toBeVisible();
+  const mode = page.getByRole("button", { name: "Listening mode · Push-to-talk" });
+  const replies = page.getByRole("button", { name: "Speak replies aloud · Off" });
+  for (const preference of [mode, replies]) {
+    await expect(preference).toBeVisible();
+    await expect(preference).toBeInViewport({ ratio: 1 });
+  }
+  await capture(page, "practice-disabled-links");
+  const back = page.getByRole("button", { name: "Return to voice practice" });
+  const enable = page.getByRole("button", { name: "Turn on Voice addressing" });
+  await mode.click();
+  await expect(page).toHaveURL(/#\/settings\/voice$/);
+  const listening = page.getByRole("combobox", { name: "Listening mode" });
+  await expect(listening).toHaveValue("push-to-talk");
+  await expect(listening).toBeDisabled();
+  await expect(page.locator('[data-anchor="voice/listening-mode"]')).toHaveClass(/settings-flash/);
+  await expect(enable).toBeEnabled();
+  await expect(listening).toBeInViewport({ ratio: 1 });
+  await expect(back).toBeInViewport({ ratio: 1 });
+  await capture(page, "practice-off-listening");
+  await back.click();
+  await replies.click();
+  await expect(page).toHaveURL(/#\/settings\/voice$/);
+  const playback = page.getByRole("checkbox", { name: "Speak replies aloud" });
+  await expect(playback).toBeDisabled();
+  await expect(playback).not.toBeChecked();
+  await expect(page.locator('[data-anchor="voice/speech-playback"]')).toHaveClass(/settings-flash/);
+  await expect(enable).toBeEnabled();
+  await capture(page, "practice-off-replies");
+  expect(writes).toEqual([]);
+  await enable.click();
+  await expect(playback).toBeEnabled();
+  await expect(playback).not.toBeChecked();
+  await expect(page.getByRole("tab", { name: "Spoken replies", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-anchor="voice/speech-playback"]')).toBeInViewport();
+  await capture(page, "practice-activated-replies");
+  await back.click();
+  await expect(mode).toBeVisible();
+  await expect(replies).toBeVisible();
+  expect(writes).toEqual([daemon.baseURL + "/api/feature-flags"]);
+  expect(models.requests).toEqual([]);
+});
+
+test("a rejected Voice activation leaves Voice off and allows retry from Setup without losing the saved step", async ({ dashboard: page, daemon, models }) => {
+  // Use the fixture's live capture backend even on hosts that default to recording-only Sherpa.
+  await enableVoice(daemon);
+  await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: false });
+  const progress = { passed: ["address"], skipped: ["cancel"], finished: false };
+  await page.evaluate(saved => localStorage.setItem("mission-control.voice-practice.progress", JSON.stringify(saved)), progress);
+  await page.goto(daemon.baseURL + "/#/voice/practice");
+  const step = page.getByText("Practice voice · step 3 of 9");
+  await expect(step).toBeVisible();
+  const setup = page.getByRole("button", { name: "Open Voice setup" });
+  await expect(setup).toHaveAccessibleDescription(/speech model and microphone/);
+  await setup.click();
+  const enable = page.getByRole("button", { name: "Turn on Voice addressing" });
+  const error = page.getByRole("alert").filter({ hasText: "Voice activation refused" });
+  let attempts = 0;
+  await page.route("**/api/feature-flags", route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    attempts++;
+    if (attempts === 1) return route.fulfill({ status: 503, json: { error: "Voice activation refused" } });
+    return route.continue();
+  });
+  await enable.click();
+  await expect(error).toBeVisible();
+  await expect(enable).toBeEnabled();
+  await expect(page.getByText("Voice addressing is off", { exact: true })).toBeVisible();
+  await expect(setupRow(page, MODEL_ROW)).toHaveCount(0);
+  expect((await page.request.get(daemon.baseURL + "/api/voice/config")).status()).toBe(404);
+  expect(attempts).toBe(1);
+  await capture(page, "practice-activation-refused");
+  await enable.click();
+  await expectRowStatus(page, MODEL_ROW, "Missing");
+  await expect(error).toHaveCount(0);
+  expect(attempts).toBe(2);
+  await page.getByRole("button", { name: "Return to voice practice" }).click();
+  await expect(page.getByRole("heading", { name: "Download the speech model" })).toBeVisible();
+  await expect(step).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("mission-control.voice-practice.progress"))).toBe(JSON.stringify(progress));
+  expect(models.requests).toEqual([]);
+});
+
+test("a failed optional preference read keeps Voice setup available and can be retried", async ({ page, daemon }) => {
+  const route = "**/api/tours/voice-practice/preferences";
+  await page.route(route, request => request.fulfill({ status: 503 }));
+  await page.goto(daemon.baseURL + "/#/voice/practice");
+  await expect(page.getByText(/Couldn’t read saved preferences/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open Voice setup" })).toBeEnabled();
+  await expect(page.getByText(/Listening mode ·/)).toHaveCount(0);
+  await page.unroute(route);
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(page.getByText("Listening mode · Always-on", { exact: true })).toBeVisible();
+  await expect(page.getByText("Speak replies aloud · On", { exact: true })).toBeVisible();
+});
+
+test("enabled Voice with a failed config read can retry saved choices while setup stays available", async ({ page, daemon, models }) => {
+  await enableVoice(daemon);
+  await put(daemon, "/api/voice/config", { listeningMode: "push-to-talk", speech: { playback: false } });
+  const writes = watchPracticeWrites(page);
+  const preferences = "**/api/tours/voice-practice/preferences";
+  await page.route("**/api/voice/config", route => route.fulfill({ status: 503 }));
+  await page.route(preferences, route => route.fulfill({ status: 503 }));
+  const failed = page.waitForResponse(response => response.url().endsWith("/api/voice/config") && response.status() === 503);
+  await page.goto(daemon.baseURL + "/#/voice/practice");
+  await failed;
+  const setup = page.getByRole("button", { name: "Open Voice setup" });
+  await expect(page.getByRole("heading", { name: "Download the speech model" })).toBeVisible();
+  await expect(page.getByText(/Couldn’t read saved preferences/)).toBeVisible();
+  await expect(setup).toBeEnabled();
+  await capture(page, "practice-enabled-retry");
+  await page.unroute(preferences);
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Listening mode · Push-to-talk" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Speak replies aloud · Off" })).toBeVisible();
+  await expect(page.getByText(/Couldn’t read saved preferences/)).toHaveCount(0);
+  await capture(page, "practice-enabled-recovered");
+  await setup.click();
+  await expectRowStatus(page, MODEL_ROW, "Missing");
+  expect(writes).toEqual([]);
+  expect(models.requests).toEqual([]);
+});
+
+test("direct practice waits for the snapshot and opens Setup > Voice before enabling Voice addressing", async ({ page, daemon, models }) => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/events", async route => {
+    await held;
+    await route.continue();
+  });
+  const writes = watchPracticeWrites(page);
+  await page.goto(daemon.baseURL + "/#/voice/practice", { waitUntil: "domcontentloaded" });
+  try {
+    await expect(page.getByRole("heading", { name: "Checking Voice" })).toBeVisible();
+    await expect(page.getByRole("list", { name: "What to say" })).toHaveCount(0);
+    await capture(page, "practice-checking");
+  } finally {
+    release();
+  }
+  await expect(page.getByRole("heading", { name: "Voice addressing is off" })).toBeVisible();
+  await expect(page.getByText("Listening mode · Always-on", { exact: true })).toBeVisible();
+  await expect(page.getByText("Speak replies aloud · On", { exact: true })).toBeVisible();
+  await capture(page, "practice-disabled-default-links");
+  const open = page.getByRole("button", { name: "Open Voice setup" });
+  await expect(open).toBeVisible();
+  await open.click();
+  await page.mouse.move(0, 0);
+  await expect(page).toHaveURL(/#\/settings\/setup$/);
+  const family = page.getByRole("navigation", { name: "Setup families" }).getByRole("button", { name: /^Voice(:|$)/ });
+  await expect(family).toHaveAttribute("aria-current", "true");
+  const enable = page.getByRole("button", { name: "Turn on Voice addressing" });
+  await expect(enable).toBeEnabled();
+  await expect(setupRow(page, MODEL_ROW)).toHaveCount(0);
+  await expect(setupRow(page, MICROPHONE_ROW)).toHaveCount(0);
+  const back = page.getByRole("button", { name: "Return to voice practice" });
+  await expect(back).toBeVisible();
+  await capture(page, "practice-disabled-setup");
+  await back.click();
+  await expect(page.getByRole("heading", { name: "Voice addressing is off" })).toBeVisible();
+  await open.click();
+  await expect(enable).toBeEnabled();
+  expect(writes).toEqual([]);
+  await enable.click();
+  await expectRowStatus(page, MODEL_ROW, "Missing");
+  await expectRowStatus(page, MICROPHONE_ROW, "Unknown");
+  await expect(family).toHaveAttribute("aria-current", "true");
+  await expect(back).toBeVisible();
+  expect(writes).toEqual([daemon.baseURL + "/api/feature-flags"]);
+  expect(models.requests).toEqual([]);
+});
+
+test("practice waits for an explicit model download and microphone access, then resumes the saved step", async ({ dashboard: page, daemon, models }) => {
+  await enableVoice(daemon);
+  const progress = JSON.stringify({ passed: ["address"], skipped: ["cancel"], finished: false });
+  await page.evaluate(saved => localStorage.setItem("mission-control.voice-practice.progress", saved), progress);
+  const starts: string[] = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/api/tours/voice-practice/start")) starts.push(request.url());
+  });
+  await page.goto(daemon.baseURL + "/#/voice/practice");
+  await expect(page.getByRole("heading", { name: "Download the speech model" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Listening mode · Always-on/ })).toBeVisible();
+  await expect(page.getByRole("list", { name: "What to say" })).toHaveCount(0);
+  await capture(page, "practice-missing-model");
+  await page.getByRole("button", { name: "Open Voice setup" }).click();
+  await expect(page.getByRole("navigation", { name: "Setup families" }).getByRole("button", { name: /^Voice:/ })).toHaveAttribute("aria-current", "true");
+  await expectRowStatus(page, MODEL_ROW, "Missing");
+  await expectRowStatus(page, MICROPHONE_ROW, "Unknown");
+  await capture(page, "practice-setup");
+  expect(models.requests).toHaveLength(0);
+  models.serve(models.largeFile, "hold");
+  await setupRow(page, MODEL_ROW).getByRole("button", { name: "Download" }).click();
+  await expect(setupRow(page, MODEL_ROW)).toContainText("2.0 MiB of 4.0 MiB");
+  await page.getByRole("button", { name: "Return to voice practice" }).click();
+  await expect(page.getByRole("heading", { name: "Downloading the speech model" })).toBeVisible();
+  models.release();
+  await expect(page.getByRole("heading", { name: "Waiting for the voice listener" })).toBeVisible();
+  expect(await sendHello(daemon, { backend: "fluidaudio", microphone: "denied" })).toBe(200);
+  await expect(page.getByRole("heading", { name: "Microphone access is denied" })).toBeVisible();
+  await capture(page, "practice-denied");
+  expect(await page.evaluate(() => localStorage.getItem("mission-control.voice-practice.progress"))).toBe(progress);
+  expect(starts).toEqual([]);
+  expect(await sendHello(daemon, { backend: "fluidaudio" })).toBe(200);
+  await expect(page.getByRole("heading", { name: "Focus, then dictate" })).toBeVisible();
+  await expect(page.getByRole("listitem", { name: /Say the name first: passed/ })).toBeVisible();
+  await expect(page.getByRole("listitem", { name: /Cancel before it sends: skipped/ })).toBeVisible();
+  await expect.poll(() => starts.length).toBe(1);
+  await capture(page, "practice-resumed");
+});
+
+test("practice explains the recording-only backend before suggesting a download", async ({ dashboard: page, daemon, models }) => {
+  await enableVoice(daemon);
+  await put(daemon, "/api/voice/config", { backend: "sherpa-onnx" });
+  await page.goto(daemon.baseURL + "/#/voice/practice");
+  await expect(page.getByRole("heading", { name: "Live microphone capture is unavailable" })).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("Sherpa processes recordings only");
+  await expect(page.getByRole("main")).toContainText("Apple silicon Mac");
+  await expect(page.getByRole("button", { name: "Open Voice setup" })).toBeVisible();
+  await capture(page, "practice-sherpa");
+  expect(models.requests).toHaveLength(0);
 });

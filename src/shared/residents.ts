@@ -44,6 +44,12 @@ export const RESIDENT_RESTART_PAUSE_REASON = "Restarting on new profile";
  * exact spelling, so it is never reworded.
  */
 export const RESIDENT_NEEDS_YOU_PAUSE_REASON = "needs-you";
+/**
+ * The pause reason the loop records when the provider refused a resident's turn as larger than
+ * its model's context window, so the next wake is not refused the same way. The session's card
+ * and the inbox carry the plain explanation (`Session.contextNotice`).
+ */
+export const RESIDENT_CONTEXT_OVERFLOW_PAUSE_REASON = "Paused: its last turn did not fit the model's context window";
 
 /**
  * The harnesses a resident may run on, in picker order.
@@ -111,9 +117,16 @@ export const ResidentIdentitySectionSchema = z.object({
    * strips it, so no operator profile can claim it. Read through `isSystemResident`.
    */
   system: z.boolean().optional(),
+  /**
+   * A copilot: a shipped, in-built helper (Copilot and Sidekick) that `mctl ls --copilot` lists
+   * apart from residents. A category of its own, not `system`: that one carries launch and relaunch
+   * semantics, and Sidekick is not a system resident. Only a shipped built-in states it; every
+   * request schema strips it. Read through `isCopilotResident`.
+   */
+  copilot: z.boolean().optional(),
 });
-/** Identity as a request may carry it: `system` is the shipped built-ins' alone. */
-const ResidentIdentityRequestSchema = ResidentIdentitySectionSchema.omit({ system: true });
+/** Identity as a request may carry it: `system` and `copilot` are the shipped built-ins' alone. */
+const ResidentIdentityRequestSchema = ResidentIdentitySectionSchema.omit({ system: true, copilot: true });
 
 /**
  * The Library Persona whose guidance becomes the resident's standing role, or `""` for none: a
@@ -448,8 +461,8 @@ export function residentFallbackWithholdsMcp(settings: ResidentProfileRevision):
 
 /**
  * The pinned revision as a run on its fallback reads it: the fallback's harness, model and
- * effort. Keep the primary selections as provenance. The daemon pins their resolved
- * definitions and checks portability before dispatch, never importing target defaults.
+ * effort. Keep the primary selections as provenance. The daemon checks pinned
+ * definitions for portability. All-native profiles load the destination's own configuration.
  */
 export function residentFallbackSettings(settings: ResidentProfileRevision): ResidentProfileRevision {
   const fallback = settings.execution.fallback;
@@ -524,6 +537,8 @@ export function residentCompactionFocus(profileFocus: string): string {
  * profile that omits it starts with the loop off, and an edit that omits it keeps what the
  * revision it edited had (`ResidentManager.updateProfile`).
  */
+export const ResidentWakeDelaySecondsSchema = z.number().int().min(1).max(604_800);
+
 const ResidentLoopInputSchema = z.object({
   /**
    * Whether the daemon wakes the resident on its cadence. Off, the resident runs its opening
@@ -532,7 +547,7 @@ const ResidentLoopInputSchema = z.object({
    */
   enabled: z.boolean().optional(),
   prompt: z.string().trim().min(1).max(8_000).default(RESIDENT_LOOP_PROMPT),
-  delaySeconds: z.number().int().min(1).max(604_800).default(300),
+  delaySeconds: ResidentWakeDelaySecondsSchema.default(300),
   minDelaySeconds: z.number().int().min(1).max(604_800).default(60),
   maxDelaySeconds: z.number().int().min(1).max(604_800).default(3_600),
   iterationCap: z.number().int().positive().max(100_000).nullable().default(200),
@@ -712,23 +727,47 @@ export const NewResidentProfileSettingsSchema = ResidentProfileRevisionRequestSc
     loop: { ...settings.loop, enabled: settings.loop.enabled ?? false },
   }));
 
-/** A profile as the catalog and the browser see it: the identity plus its current revision. */
-export interface ResidentProfile {
-  id: string;
-  name: string;
+/**
+ * What a new profile holds in every section a request does not set: the settings of a profile
+ * given only a name and a role, minus the sections that name or describe that role. The one
+ * place a client (`mctl resident create`) learns a default, so none keeps a copy of its own.
+ */
+export const ResidentProfileDefaultsSchema = ResidentProfileRevisionSchema.omit({
+  identity: true,
+  persona: true,
+  instructions: true,
+});
+export type ResidentProfileDefaults = z.infer<typeof ResidentProfileDefaultsSchema>;
+
+export function residentNewProfileDefaults(): ResidentProfileDefaults {
+  const { identity: _identity, persona: _persona, instructions: _instructions, ...defaults } = NewResidentProfileSettingsSchema.parse({
+    identity: { name: "defaults" },
+    instructions: { markdown: "defaults" },
+  });
+  return ResidentProfileDefaultsSchema.parse(defaults);
+}
+
+/**
+ * A profile as the catalog, the browser and `mctl` see it: the identity plus its current revision.
+ * The type is derived from this schema, so a field added here reaches every reader and `--json`.
+ */
+export const ResidentProfileSchema = z.object({
+  id: z.string().min(1),
+  name: z.string(),
   /** The current revision number; every save writes revision + 1. */
-  revision: number;
-  archivedAt: number | null;
-  createdAt: number;
-  updatedAt: number;
+  revision: z.number().int().positive(),
+  archivedAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
   /** The current revision's body. New launches pin this revision. */
-  settings: ResidentProfileRevision;
+  settings: ResidentProfileRevisionSchema,
   /**
    * Ships with Mission Control (`residents/*.md`): read-only, never archived, and replaced by a
    * new revision when an upgrade changes it. Absent on an operator's profile.
    */
-  builtin?: true;
-}
+  builtin: z.literal(true).optional(),
+});
+export type ResidentProfile = z.infer<typeof ResidentProfileSchema>;
 
 /**
  * The id prefix of a built-in resident profile, `builtin:<document slug>`. Durable: a run and
@@ -768,6 +807,21 @@ export type ResidentSystemSubject =
 export function isSystemResident(subject: ResidentSystemSubject): boolean {
   const id = subject.profileId ?? (subject as { id: string }).id;
   return isBuiltinResidentProfileId(id) && subject.settings.identity.system === true;
+}
+
+/** Anything `isCopilotResident` reads: a profile, a run or a run summary, like `ResidentSystemSubject`. */
+export type ResidentCopilotSubject =
+  | { id: string; profileId?: undefined; settings: { identity: { copilot?: boolean } } }
+  | { profileId: string; settings: { identity: { copilot?: boolean } } };
+
+/**
+ * Whether this is a copilot: a shipped built-in whose identity says `copilot`. The one test for it,
+ * so a listing never compares a profile id. Both halves are required, so an operator profile
+ * restored from a crafted snapshot can never become one.
+ */
+export function isCopilotResident(subject: ResidentCopilotSubject): boolean {
+  const id = subject.profileId ?? (subject as { id: string }).id;
+  return isBuiltinResidentProfileId(id) && subject.settings.identity.copilot === true;
 }
 
 /**
@@ -826,6 +880,8 @@ export type ResidentPersonaSnapshot = z.infer<typeof ResidentPersonaSnapshotSche
  * work episode and task all still match. The process id, the one part of the Registry's identity a
  * restart necessarily changes, is the only part not recorded.
  */
+export type ResidentControlSurface = "desktop" | "cli";
+
 export interface ResidentRunControl {
   authorizedAt: number | null;
   conversationId: string | null;
@@ -853,12 +909,20 @@ export interface ResidentRun extends ResidentLoopStatus {
   /** The session-control grant its Launch click gave it, if any. */
   control: ResidentRunControl;
   /**
+   * Which surface granted `control`: a desktop Launch click or `mctl resident start
+   * --control-sessions`. Present only on a run whose grant was authorized. A grant recorded
+   * before the surface was kept reads as `desktop`, the only surface that existed.
+   */
+  controlSurface?: ResidentControlSurface;
+  /**
    * Which execution it launched on. A `fallback` run's `settings` are already the fallback's
    * (`residentFallbackSettings`), so a reader of `settings.execution` sees what actually runs.
    */
   executionSlot: ResidentExecutionSlot;
   /** Why a fallback run is on its fallback, in a few words for its chip; null on its primary. */
   fallbackReason: string | null;
+  /** A failed automatic handoff on the primary, until an answer or replacement. */
+  fallbackProblem?: string;
   /**
    * When the primary reported its usage limit, for a run that moved to its fallback because of it;
    * null otherwise. Its return waits while no usage reading newer than this says the window reset.
@@ -913,6 +977,7 @@ export interface ResidentRunSummary extends ResidentLoopStatus {
    * is the fallback's chosen one, null for its harness's default.
    */
   fallback: { agent: ResidentAgent; model: string | null; reason: string | null } | null;
+  fallbackProblem?: string;
   createdAt: number;
 }
 
@@ -989,6 +1054,7 @@ export function residentRunSummary(run: ResidentRun): ResidentRunSummary | null 
     pauseReason: run.pauseReason, wakeReason: run.wakeReason, runRequestedAt: run.runRequestedAt,
     settings: residentRunSummarySettings(run.settings),
     executionSlot: run.executionSlot,
+    ...(run.fallbackProblem && { fallbackProblem: run.fallbackProblem }),
     fallback: run.executionSlot === "fallback"
       ? { agent: run.settings.execution.agent, model: run.settings.execution.model, reason: run.fallbackReason }
       : null,

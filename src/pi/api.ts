@@ -15,6 +15,7 @@ export interface PiEvent {
   toolName?: string;
   toolCallId?: string;
   args?: { command?: string };
+  input?: { command?: string };
   result?: { content?: { type: string; text?: string }[] };
   kind?: string;
   title?: string;

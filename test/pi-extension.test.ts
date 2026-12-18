@@ -11,9 +11,10 @@ import { hookBody, PI_EVENTS, statusBody } from "../src/pi/event-map.ts";
 import { piHooks } from "../src/server/harness/pi/hooks.ts";
 import { HookIngestSchema, StatusLineIngestSchema } from "../src/shared/protocol.ts";
 import { THINKING_LEVELS } from "../src/shared/types.ts";
-import extension, { missionControlBuild } from "../src/pi/extension.ts";
+import extension, { managedMissionExtension, missionControlBuild } from "../src/pi/extension.ts";
 import type { PiContext, PiEvent, PiTool } from "../src/pi/api.ts";
 import { tempDir } from "./temp-root.mjs";
+import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 
 const root = tempDir("pi-extension-");
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -187,6 +188,21 @@ test("factory owns no child and shutdown is safe before startup", async () => {
   try {
     for (const [type, handler] of handlers) await assert.doesNotReject(handler({ type }, {} as PiContext));
   } finally { globalThis.fetch = originalFetch; }
+});
+
+test("managed Pi tool_call blocks a stale PR edit and lets the current edit execute", async t => {
+  const edit = prEditHookFixture(t);
+  const handlers = new Map<string, (event: PiEvent, ctx: PiContext) => Promise<unknown>>();
+  managedMissionExtension({ sessionId: "sdk:pi-pr-edit", locator: "fixture" }, {})({
+    on: (name, handler) => { handlers.set(name, handler); },
+    registerTool: () => {},
+  });
+  const toolCall = handlers.get("tool_call")!;
+  const bash = (command: string) => toolCall({ type: "tool_call", toolName: "bash", input: { command } }, ctx);
+
+  assert.deepEqual(await bash(edit.staleCommand), { block: true, reason: edit.reason });
+  assert.equal(await bash(edit.currentCommand), undefined, "Pi should continue to the normal bash tool");
+  edit.assertRequests("pi", ctx.sessionManager.getSessionId(), ctx.cwd);
 });
 
 test("owned Pi bridge uses the serving daemon runtime and requires its explicit capability", async () => {

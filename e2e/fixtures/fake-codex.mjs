@@ -340,6 +340,30 @@ function codexWorkflowAnswer(prompt) {
   return "E2E Codex Mock";
 }
 
+/**
+ * `codex login status`, which the daemon runs before a resident launch on Codex. With the spec's
+ * `codex-logged-out` marker in the record dir it answers as the real CLI does when signed out.
+ * Without it the fake keeps its old answer (an unexpected-arguments failure below), which the
+ * daemon reads as "cannot tell" and never as signed out, so no other spec changes.
+ */
+if (process.argv[2] === "login" && process.argv[3] === "status"
+    && recordDir !== undefined && existsSync(join(recordDir, "codex-logged-out"))) {
+  process.stderr.write("Not logged in\n");
+  process.exit(1);
+}
+
+// One opt-in private form fallback. All other specs keep the usual failed probe.
+if (existsSync(join(homedir(), "form-fallback"))) {
+  if (process.argv[2] === "login" && process.argv[3] === "status") {
+    process.stdout.write("Logged in using ChatGPT\n");
+    process.exit(0);
+  }
+  if (process.argv.slice(2).join(" ") === "debug models --bundled") {
+    process.stdout.write(JSON.stringify({ models: [{ slug: "gpt-6-luna" }] }));
+    process.exit(0);
+  }
+}
+
 /** The workflow provider path is `codex exec --image ... -`, not the live app-server wire. */
 if (process.argv[2] === "exec") {
   await new Promise((done) => {
@@ -351,8 +375,21 @@ if (process.argv[2] === "exec") {
     }
     const chunks = [];
     process.stdin.on("data", (chunk) => chunks.push(chunk));
-    process.stdin.on("end", () => {
+    process.stdin.on("end", async () => {
       const prompt = Buffer.concat(chunks).toString("utf8");
+      if (prompt.includes("fallback fixture") && existsSync(join(homedir(), "form-fallback"))) {
+        writeFileSync(join(homedir(), "form-codex-turn"), prompt);
+        while (!existsSync(join(homedir(), "form-release"))) await new Promise(resolve => setTimeout(resolve, 25));
+        const text = JSON.stringify({ set: { intent: "Old draft", labels: "auth" }, unsure: [],
+          submitIntent: { wants: false, confidence: 0 } });
+        for (const frame of [{ type: "thread.started", thread_id: THREAD_ID },
+          { type: "item.completed", item: { type: "agent_message", text } },
+          { type: "turn.completed", usage: { input_tokens: 12, output_tokens: 7 } }]) {
+          process.stdout.write(JSON.stringify(frame) + "\n");
+        }
+        done();
+        return;
+      }
       const manifest = workflowImageManifest(prompt);
       const observed = imagePaths.map((path) => {
         const bytes = readFileSync(path);
@@ -407,6 +444,7 @@ if (process.env.MC_E2E_CODEX_OAUTH_MCP === "1" && process.argv.slice(2).join(" "
  */
 function sessionFlagConfig() {
   const features = {};
+  const tools = {};
   let webSearch;
   const argv = process.argv.slice(2);
   for (let index = 0; index < argv.length - 1; index++) {
@@ -414,11 +452,14 @@ function sessionFlagConfig() {
     const flag = argv[index + 1];
     const feature = /^features\.([A-Za-z0-9_]+)=(true|false)$/.exec(flag);
     if (feature) features[feature[1]] = feature[2] === "true";
+    const approval = /^mcp_servers\.mission-control\.tools\.(\w+)\.approval_mode="approve"$/.exec(flag);
+    if (approval) tools[approval[1]] = { approval_mode: "approve" };
     const search = /^web_search="([a-z]+)"$/.exec(flag);
     if (search) webSearch = search[1];
   }
   return {
     ...(Object.keys(features).length > 0 ? { features } : {}),
+    ...(Object.keys(tools).length ? { mcp_servers: { "mission-control": { tools } } } : {}),
     ...(webSearch ? { web_search: webSearch } : {}),
   };
 }
@@ -716,6 +757,23 @@ function runTurn(turnId, input, effort, model) {
     // `finishTurn` is idempotent.
     notify("thread/status/changed", { threadId: THREAD_ID, status: { type: "idle" } });
   };
+  // Use the actual launch registration and stdio server, never a direct daemon request.
+  if (prompt.startsWith("E2E_COPILOT_CALL ")) {
+    void (async () => {
+      const { codexDescriptor, stdioBridge } = await import("./spoken-reply-probe.mjs");
+      const { name, arguments: args } = JSON.parse(prompt.slice("E2E_COPILOT_CALL ".length));
+      const descriptor = codexDescriptor();
+      if (descriptor.tools?.[name]?.approval_mode !== "approve") throw Error("Missing per-tool approval");
+      const bridge = await stdioBridge(descriptor, name)();
+      try {
+        const result = JSON.parse(await bridge.call(args));
+        appendRollout("agent_message", `Filed ${result.title} in the ${result.status}.`);
+      } finally {
+        await bridge.close();
+      }
+    })().catch(error => appendRollout("agent_message", "MCP call failed: " + error.message)).finally(() => finish([]));
+    return;
+  }
   const probeReply = (words, waitForInput) => {
     void (async () => {
       const { probeFinal, stdioBridge, codexDescriptor } = await import("./spoken-reply-probe.mjs");

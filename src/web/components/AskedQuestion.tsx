@@ -1,9 +1,13 @@
+import { useContext } from "react";
 import { isFiledGate } from "@shared/async-input.ts";
+import { isReviewDismissed } from "@shared/inbox/index.ts";
 import type { ReviewItem, Session } from "@shared/types.ts";
-import { questionOutcome, questionStatusLine, useQuestionAgent } from "../lib/async-questions.ts";
+import { AttentionDismissalsContext, questionOutcome, questionStatusLine, useQuestionAgent } from "../lib/async-questions.ts";
 import { inputBody } from "../lib/reviews.ts";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { QuestionBody } from "./QuestionBody.tsx";
+import { InlineLinks, ReviewTitleText } from "./InlineLinks.tsx";
+import { plainLinkText } from "@shared/inbox-links.ts";
 import { RevisionTag } from "./ReviewRevision.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -34,23 +38,28 @@ export function AskedQuestionCard({
    */
   onAnswer?: (reviewId: string) => void;
 }): React.JSX.Element {
-  const outcome = questionOutcome(review);
+  const dismissed = useContext(AttentionDismissalsContext);
+  const dismissalsUnknown = review.status === "pending" && dismissed === null;
+  const hiddenInInbox = review.status === "pending" && isReviewDismissed(review, dismissed);
+  const outcome = questionOutcome(review, { dismissedFromInbox: hiddenInInbox, dismissalsUnknown });
   const agent = useQuestionAgent(session);
   const status = outcome.state === "open" ? questionStatusLine(review, agent) : null;
   const plan = isFiledGate(review);
   const who = plan ? "Plan filed" : "Asked";
   return (
-    <div className={`review-asked is-${outcome.state}`} role="note" aria-label={`${who}: ${review.title}`}>
+    <div className={`review-asked is-${outcome.state}`} role="note" aria-label={`${who}: ${plainLinkText(review.title)}`}>
       <div className="review-answer-head">
         <span className="review-answer-who review-asked-who">{who}</span>
-        <span className="review-answer-title">{review.title}</span>
+        <span className="review-answer-title">
+          <ReviewTitleText review={review} />
+        </span>
         <RevisionTag review={review} />
         <ConversationTimestamp at={review.createdAt} className="turn-time" />
       </div>
       <QuestionText review={review} />
       {review.meanwhile && (
         <p className="review-asked-meanwhile">
-          <span className="review-wait-tag">Meanwhile</span> {review.meanwhile}
+          <span className="review-wait-tag">Meanwhile</span> <InlineLinks text={review.meanwhile} />
         </p>
       )}
       <div className="review-asked-foot">
@@ -63,12 +72,26 @@ export function AskedQuestionCard({
         {outcome.state !== "open" && outcome.detail && (
           <span className="review-asked-detail">{outcome.detail}</span>
         )}
-        {outcome.state === "open" && onAnswer && (
+        {(outcome.state === "open" || hiddenInInbox) && onAnswer && (
           <>
             <span className="inbox-spacer" />
-            <Tooltip label={plan ? "Open this plan to make its decisions" : "Open this question to answer it"}>
-              <button type="button" className="btn" onClick={() => onAnswer(review.id)}>
-                {plan ? "Open" : "Answer"}
+            <Tooltip
+              label={
+                hiddenInInbox
+                  ? (plan
+                      ? "Open this dismissed plan to make its decisions"
+                      : "Open this dismissed question to answer it or set a reminder")
+                  : (plan
+                      ? "Open this plan to make its decisions"
+                      : "Open this question to answer it")
+              }
+            >
+              <button
+                type="button"
+                className={hiddenInInbox ? "btn btn-ghost" : "btn"}
+                onClick={() => onAnswer(review.id)}
+              >
+                {hiddenInInbox ? "Reopen" : plan ? "Open" : "Answer"}
               </button>
             </Tooltip>
           </>
@@ -86,10 +109,12 @@ export function AskedQuestionCard({
 export function ClosedQuestionCard({ review }: { review: ReviewItem }): React.JSX.Element {
   const outcome = questionOutcome(review);
   return (
-    <div className="review-asked is-closed" role="note" aria-label={`Closed: ${review.title}`}>
+    <div className="review-asked is-closed" role="note" aria-label={`Closed: ${plainLinkText(review.title)}`}>
       <div className="review-answer-head">
         <span className="review-answer-who review-asked-who">Closed</span>
-        <span className="review-answer-title">{review.title}</span>
+        <span className="review-answer-title">
+          <ReviewTitleText review={review} />
+        </span>
         <ConversationTimestamp at={review.snooze?.at ?? review.resolvedAt ?? review.createdAt} className="turn-time" />
       </div>
       <QuestionText review={review} />

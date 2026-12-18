@@ -26,6 +26,8 @@ export interface InboxSections {
 /** How Running is ordered: by launch while the keyboard shortcuts number it, else most recently changed first. */
 export interface GroupOptions {
   launchOrder?: boolean;
+  /** Headless mode is on: a finished task the daemon offers a retro for keeps a row on Running. Off, a cached read draws nothing it did not before. */
+  retroRows?: boolean;
 }
 
 /**
@@ -99,7 +101,7 @@ export function autopilotOn(item: Pick<HomeDispatchInboxItem, "state">): boolean
  *   banner and two here.
  * - **Running** sessions are the remaining non-resident active sessions (`isActiveSession`), most recently
  *   changed first, or oldest launch first while the keyboard shortcuts number them (`launchOrder`).
- *   Backlog, finished, failed and orphaned tasks are left out.
+ *   Backlog, failed and orphaned tasks are left out, and so are finished ones, except a ready task with a retro offer, which follows the running ones.
  * - **Backlog** is the remaining non-resident tasks that have not started (`isBacklog`): autopilot on
  *   first, in the queue's order, then autopilot off, most recently changed first.
  * - **Residents** are the resident runs still looping and not already in Needs you, in the daemon's
@@ -117,6 +119,13 @@ export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">,
   const sessions = inbox.items
     .filter((item) => !needing.has(item.taskId) && !item.resident && isActiveSession(item))
     .sort(options.launchOrder ? byLaunch : (a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
+
+  // A finished task the daemon offers a retro for stays on the first tab, after the running ones: its
+  // row is where Run retro is, and the offer is made when the work is done. Numbering is untouched.
+  const offered = inbox.items
+    .filter((item) => !needing.has(item.taskId) && !item.resident && item.state === "ready" && item.retro !== undefined)
+    .sort((a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
+  if (options.retroRows) sessions.push(...offered);
 
   const backlog = inbox.items
     .filter((item) => !needing.has(item.taskId) && !item.resident && isBacklog(item))
@@ -175,6 +184,15 @@ export function approvable(item: HomeDispatchInboxItem): item is HomeDispatchInb
   return item.pending !== undefined && !item.pending.dashboardOnly && item.pending.kind === "plan" && Boolean(item.pending.revisionHash);
 }
 
+/**
+ * Whether the run's card has a fix the person can run from the pane. The one test for "this card
+ * needs attention for its run": a spent repair budget is a warning only when something can be done
+ * about it here.
+ */
+export function hasRunnableFix(run: Pick<NonNullable<HomeDispatchInboxItem["run"]>, "fixes"> | undefined): boolean {
+  return (run?.fixes ?? []).some((fix) => fix.runnable);
+}
+
 /** The first eight characters of a plan revision, as v1 names one to the person. */
 export function shortRevision(revisionHash: string): string {
   return plain(revisionHash).slice(0, 8);
@@ -217,10 +235,7 @@ export function residentActions(run: Pick<HomeDispatchResident, "loopState" | "r
   }
 }
 
-/** Joins non-empty parts with ` · `, the separator every card line uses. */
-export function dotted(parts: readonly (string | null | undefined | false)[]): string {
-  return parts.filter((part): part is string => typeof part === "string" && part !== "").join(" · ");
-}
+export { dotted } from "../../mod/pane/text.ts";
 
 /**
  * How long something has taken, as a card reads it: `<1m`, `12m`, `3h 5m`, `2d 4h`. Coarser as it

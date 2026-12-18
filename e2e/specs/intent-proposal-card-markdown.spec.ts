@@ -120,7 +120,6 @@ async function expectRenderedMessage(page: Page, card: Locator): Promise<Locator
 }
 
 async function startInboxSession(dashboard: Page, daemon: DaemonHandle, current: string) {
-  await setFlag(dashboard, daemon, "editable-intent", true);
   await setFlag(dashboard, daemon, "inbox-title-bar", true);
   const id = await dispatch(dashboard, daemon, current);
   await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
@@ -240,6 +239,126 @@ test("the AI summary emphasizes bold text and shows Markdown links, images and H
   await capture(dashboard, inbox, "literal-summary");
 });
 
+test("the AI summary requests English and renders an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Searching in backlog does not filter hibernated tasks";
+  const proposed = "Searching in backlog must include hibernated tasks in the board column and rail panel.";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Backlog search must include hibernated tasks in the board column and rail panel.");
+  await capture(dashboard, inbox, "english-summary");
+});
+
+test("an initial non-Latin AI summary reply retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Searching in backlog does not filter hibernated tasks";
+  const proposed = "E2E_RETRY_RUSSIAN_SUMMARY Backlog search includes hibernated tasks in the board column and rail panel";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Backlog search must include hibernated tasks in the board column and rail panel.");
+  await capture(dashboard, inbox, "english-summary-after-russian-retry");
+});
+
+test("an initial accented French AI summary reply retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Searching in backlog does not filter hibernated tasks";
+  const proposed = "E2E_RETRY_FRENCH_SUMMARY Backlog search includes hibernated tasks in board column";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Backlog search must include hibernated tasks in the board column.");
+  await capture(dashboard, inbox, "english-summary-after-french-retry");
+});
+
+test("a persistently non-English AI summary reply falls back to a deterministic English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Search active backlog tasks";
+  const proposed = "Search active backlog tasks and include hibernated tasks";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Update the session intent with the proposed wording.");
+  await capture(dashboard, inbox, "english-summary-deterministic-fallback");
+});
+
+test("a shared-vocabulary French reply on English intents retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Block direct imports.";
+  const proposed = "Allow direct imports.";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Allow direct imports instead of blocking them.");
+  await capture(dashboard, inbox, "english-summary-after-shared-vocab-french");
+});
+
+test("a French reply with a shared pronoun and colon retries into an English summary in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Keep daily alerts active.";
+  const proposed = "Keep daily alerts active with voting.";
+  const id = await startInboxSession(dashboard, daemon, current);
+  await sendReplace(dashboard, daemon, id, proposed);
+  const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+  const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+  await expect(sentence).toHaveText("Keep daily alerts active with voting.");
+  await capture(dashboard, inbox, "english-summary-after-french-colon-pronoun");
+});
+
+test("delimited and conjunction-joined French clauses after an English lead-in retry into English summaries in the Inbox", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 720 });
+  const current = "Keep daily alerts active for individual actions.";
+  const variants = [
+    {
+      proposed: "Keep daily alerts active and allow collective action.",
+      expected: "Keep daily alerts active and allow collective action.",
+      screenshot: "english-summary-after-parenthesized-french",
+    },
+    {
+      proposed: "Keep daily alerts active and permit collective action.",
+      expected: "Keep daily alerts active and permit collective action.",
+      screenshot: "english-summary-after-bracketed-french",
+    },
+    {
+      proposed: "Keep daily alerts active and enable collective action.",
+      expected: "Keep daily alerts active and enable collective action.",
+      screenshot: "english-summary-after-conjunction-french",
+    },
+    {
+      proposed: "Keep daily alerts active and notify customer support.",
+      expected: "Keep daily alerts active and notify customer support.",
+      screenshot: "english-summary-after-short-conjunction-french",
+    },
+    {
+      proposed: "Keep the daily alerts and add ongoing training.",
+      expected: "Keep the daily alerts and add ongoing training.",
+      screenshot: "english-summary-after-determiner-french",
+    },
+  ] as const;
+  const id = await startInboxSession(dashboard, daemon, current);
+
+  for (let i = 0; i < variants.length; i++) {
+    const { proposed, expected, screenshot } = variants[i]!;
+    await sendReplace(dashboard, daemon, id, proposed);
+    const { card, inbox } = await openCollapsedProposal(dashboard, daemon, id, proposed);
+    const sentence = card.getByRole("group", { name: "AI summary" }).getByRole("paragraph");
+    await expect(sentence).toHaveText(expected);
+    await capture(dashboard, inbox, screenshot);
+    if (i < variants.length - 1) {
+      await card.getByRole("button", { name: "Keep current intent" }).click();
+      await expect.poll(async () => openIntentCards(daemon, id)).toBe(0);
+      await dashboard.keyboard.press("Escape");
+      await expect(inbox).toBeHidden();
+    }
+  }
+});
+
 async function openDigestProposal(dashboard: Page, daemon: DaemonHandle) {
   await dashboard.setViewportSize({ width: 1280, height: 720 });
   const current = "Email the sales digest to team leads every Friday at 9 am Eastern. Attach a CSV. Skip company holidays.";
@@ -330,7 +449,6 @@ test("Advanced reveals both full intents and Keep declines the proposal from a n
 
 test("a subagent hand-back files no intent card, and reopening the Inbox exposes the saved Markdown edit", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1400, height: 900 });
-  await setFlag(dashboard, daemon, "editable-intent", true);
   await setFlag(dashboard, daemon, "inbox-title-bar", true);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);
   const session = (await api<Array<{ id: string; agentSessionId: string | null; cwd: string }>>(daemon, "/api/sessions"))
@@ -416,7 +534,6 @@ test("a subagent hand-back files no intent card, and reopening the Inbox exposes
 
 test("the Review modal renders the same card's Markdown, and Keep current intent still answers it", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1400, height: 900 });
-  await setFlag(dashboard, daemon, "editable-intent", true);
   // With the title-bar Inbox off, the Intent tab's banner opens the card in the Review modal.
   await setFlag(dashboard, daemon, "inbox-title-bar", false);
   const sessionId = await dispatch(dashboard, daemon, OBJECTIVE);

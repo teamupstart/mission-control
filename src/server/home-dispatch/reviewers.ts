@@ -1,7 +1,9 @@
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type { HomeDispatchReviewer, ReviewerFailureClass } from "@shared/home-dispatch.ts";
 import type { WorkflowLlmCallState } from "@shared/workflow.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { openDb } from "../db.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 
 // Owner: P4. What the inbox reads from a workflow run's own rows (spec 7.7, 7.25): the reviewer
 // calls of its current round, and its check nodes. Both are plain reads of records the engine
@@ -13,6 +15,8 @@ interface RoundAttemptRow {
   state: string;
   persona_snapshot_json: string | null;
   session_action_snapshot_json: string | null;
+  /** A finished check's verdict: `pass`, or `fail` when its command failed. */
+  verdict_json: string | null;
   runner_id: string | null;
   model_id: string | null;
 }
@@ -43,7 +47,7 @@ function currentSubmissionId(runId: string): string | null {
 function attemptsOf(submissionId: string): RoundAttemptRow[] {
   const rows = openDb()
     .prepare(
-      `SELECT id, node_id, state, persona_snapshot_json, session_action_snapshot_json, runner_id, model_id
+      `SELECT id, node_id, state, persona_snapshot_json, session_action_snapshot_json, verdict_json, runner_id, model_id
          FROM workflow_node_attempts WHERE submission_id = ? ORDER BY node_id ASC, attempt ASC`,
     )
     .all(submissionId) as unknown as RoundAttemptRow[];
@@ -140,6 +144,16 @@ export function reviewerRowsFor(runId: string): HomeDispatchReviewer[] {
   });
 }
 
+function checkFailed(verdictJson: string | null): boolean {
+  // With headless mode off the inbox reads a completed check as passed, as it always did.
+  if (!verdictJson || !featureEnabled(HEADLESS_MODE_FLAG_ID)) return false;
+  try {
+    return (JSON.parse(verdictJson) as { verdict?: unknown }).verdict === "fail";
+  } catch {
+    return false;
+  }
+}
+
 /** One check node of the run's current round, for the Workflows tab (7.7). */
 export function runChecksFor(runId: string): { name: string; state: "passed" | "running" | "failed" | "pending" }[] {
   const submissionId = currentSubmissionId(runId);
@@ -148,7 +162,8 @@ export function runChecksFor(runId: string): { name: string; state: "passed" | "
     .filter((a) => a.persona_snapshot_json === null && a.session_action_snapshot_json === null)
     .map((a) => ({
       name: a.node_id,
-      state: a.state === "completed" ? "passed" as const
+      // A check that ran and failed is still a `completed` attempt: its outcome is in the verdict.
+      state: a.state === "completed" ? (checkFailed(a.verdict_json) ? "failed" as const : "passed" as const)
         : a.state === "running" ? "running" as const
         : a.state === "error" ? "failed" as const
         : "pending" as const,

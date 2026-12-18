@@ -1,5 +1,6 @@
 import { useContext, useMemo } from "react";
 import { RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { DISPLAY_ANCHORS } from "@shared/session-settings-metadata.ts";
 import { VOICE_FLAG, voiceCardsShowSpokenNames } from "@shared/voice.ts";
 import { ResidentDrawerInertNote } from "./ResidentPlacementPanel.tsx";
 import { VoiceWindow } from "./VoiceIndicators.tsx";
@@ -182,6 +183,11 @@ function ResidentCardNamePicker(): React.JSX.Element | null {
  * heading, where it is still read before the controls it answers, rather than after the
  * last of them where nobody scrolls to look.
  */
+const GROUP_ANCHORS: Partial<Record<DisplayItemGroup, string>> = {
+  conversation: DISPLAY_ANCHORS.conversationHeader,
+  working: DISPLAY_ANCHORS.workingIndicator,
+};
+
 function GroupCustomizer({
   group,
   hidden,
@@ -205,7 +211,7 @@ function GroupCustomizer({
   if (items.length === 0) return null;
   const copy = DISPLAY_GROUP_COPY[group];
   return (
-    <div className="board-card-customizer">
+    <div className="board-card-customizer" data-anchor={GROUP_ANCHORS[group]}>
       <div className="board-card-group-head">
         {showHeading && <h4 className="settings-subhead">{copy.heading}</h4>}
         <p className="settings-hint settings-blurb">{copy.blurb}</p>
@@ -260,7 +266,17 @@ function GroupCustomizer({
   );
 }
 
-export function BoardCardPanel(): React.JSX.Element {
+function DisplayGroupsSection({
+  groups: selectedGroups,
+  title,
+  anchor,
+  showFootnote,
+}: {
+  groups: readonly DisplayItemGroup[];
+  title: string;
+  anchor: string | null;
+  showFootnote: boolean;
+}): React.JSX.Element {
   const config = useUiConfig();
   const hidden = config.hiddenDisplayItems;
   const session = usePreviewSession();
@@ -278,7 +294,7 @@ export function BoardCardPanel(): React.JSX.Element {
     id: `${session.id}-call-sign`,
     name: "Migrate the billing reconciliation job to the new ledger",
   }), [session]);
-  const groups = DISPLAY_ITEM_GROUPS.filter((group) =>
+  const groups = selectedGroups.filter((group) =>
     DISPLAY_ITEMS.some((item) => item.group === group),
   );
   // One picture per group, keyed so a group added to the registry does not compile until it
@@ -342,13 +358,9 @@ export function BoardCardPanel(): React.JSX.Element {
     ),
   };
   return (
-    <section className="settings-section" data-anchor="display/board-card">
+    <section className="settings-section" data-anchor={anchor ?? undefined}>
       <div className="settings-section-head">
-        {/* Names the surfaces this section governs, not just the first of them. The
-            anchor stays `display/board-card` - it is what the settings index, two e2e
-            specs and any bookmarked deep link point at, and renaming an anchor to match a
-            heading is how a jump becomes a jump to nothing. */}
-        <h3>Session display</h3>
+        <h3>{title}</h3>
       </div>
 
       <div className="board-card-customizers">
@@ -363,13 +375,75 @@ export function BoardCardPanel(): React.JSX.Element {
         ))}
       </div>
 
-      <p className="settings-hint">
-        These are the runtime and context facts a session states. The flags that ask for you -
-        a draft or escalated note, a review, a queued turn, a pull request, an Inspector
-        verdict, a recurring mission, an ensemble - are always drawn and are not on this
-        list, so no setting here can make a session that needs you look like one that does
-        not. The choice is per browser, and a second dashboard tab picks it up on reload.
-      </p>
+      {showFootnote && (
+        <p className="settings-hint">
+          These are the runtime and context facts a session states. The flags that ask for you -
+          a draft or escalated note, a review, a queued turn, a pull request, an Inspector
+          verdict, a recurring mission, an ensemble - are always drawn and are not on this
+          list, so no setting here can make a session that needs you look like one that does
+          not. The choice is per browser, and a second dashboard tab picks it up on reload.
+        </p>
+      )}
     </section>
   );
+}
+
+interface DisplayGroupsSpec {
+  readonly groups: readonly DisplayItemGroup[];
+  readonly title: string;
+  readonly anchor: string | null;
+  readonly showFootnote: boolean;
+}
+
+function anchorsForDisplayGroups(spec: DisplayGroupsSpec): readonly string[] {
+  const anchors: string[] = [];
+  if (spec.anchor) anchors.push(spec.anchor);
+  for (const group of spec.groups) {
+    const groupAnchor = GROUP_ANCHORS[group];
+    if (groupAnchor) anchors.push(groupAnchor);
+  }
+  return anchors;
+}
+
+const BOARD_CARD_SETTINGS_SPEC: DisplayGroupsSpec = {
+  groups: ["card"],
+  title: "Board card",
+  // Keep `display/board-card` stable for search indexing and bookmarked deep links.
+  anchor: DISPLAY_ANCHORS.boardCard,
+  showFootnote: true,
+};
+
+const CONVERSATION_DISPLAY_SPEC: DisplayGroupsSpec = {
+  groups: ["conversation", "working"],
+  title: "Conversation & working display",
+  anchor: null,
+  showFootnote: false,
+};
+
+const COMBINED_SESSION_DISPLAY_SPEC: DisplayGroupsSpec = {
+  groups: DISPLAY_ITEM_GROUPS,
+  title: "Session display",
+  anchor: DISPLAY_ANCHORS.boardCard,
+  showFootnote: true,
+};
+
+/** Deep-link anchors owned by `BoardCardSettingsSection`, derived from its group spec. */
+export const BOARD_CARD_SETTINGS_ANCHORS = anchorsForDisplayGroups(BOARD_CARD_SETTINGS_SPEC);
+
+/** Deep-link anchors owned by `ConversationDisplaySection`, derived from its group spec. */
+export const CONVERSATION_DISPLAY_ANCHORS = anchorsForDisplayGroups(CONVERSATION_DISPLAY_SPEC);
+
+/** Board cards sub-panel: owns the Board card group, heading, anchor, and footnote. */
+export function BoardCardSettingsSection(): React.JSX.Element {
+  return <DisplayGroupsSection {...BOARD_CARD_SETTINGS_SPEC} />;
+}
+
+/** Conversation sub-panel's shared header & working-indicator customizers with live previews. */
+export function ConversationDisplaySection(): React.JSX.Element {
+  return <DisplayGroupsSection {...CONVERSATION_DISPLAY_SPEC} />;
+}
+
+/** Combined Session display panel (all display item groups), retained for direct callers and tests. */
+export function BoardCardPanel(): React.JSX.Element {
+  return <DisplayGroupsSection {...COMBINED_SESSION_DISPLAY_SPEC} />;
 }

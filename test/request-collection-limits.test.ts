@@ -1,3 +1,4 @@
+import { SKILLS_CONFIG_MAX_ENTRIES, SkillsConfigPatchSchema } from "../src/shared/skills-config.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { z } from "zod";
@@ -25,8 +26,6 @@ import {
   RecordEpisodeSchema,
   ReorderQueueSchema,
   ResolveReviewSchema,
-  SKILLS_CONFIG_MAX_ENTRIES,
-  SkillsConfigPatchSchema,
   StandingInstructionsUpdateSchema,
   UI_CONFIG_LIST_MAX,
   UiConfigPatchSchema,

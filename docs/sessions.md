@@ -715,11 +715,38 @@ stay on disk. Mission Control omits their historical messages and model metadata
   Control answers its own operator-input tools (`request_input`, `request_plan_decisions`)
   itself, so the question, not an approval card, reaches the inbox.
 - **Modes.** Default, Accept edits, Plan and Auto map to agy's `default`, `accept-edits`,
-  `plan` and `auto` modes through `session/set_mode`, at launch and live from the card. A
-  dispatch with auto mode on starts in Accept edits. Bypass permissions starts agy with
-  `--dangerously-skip-permissions` and cannot be switched to or from on a running session. A
-  tool call that ran without asking in auto mode, or that agy marks as auto-reviewed, shows
-  **Auto-approved** on the card.
+  `plan` and `auto` modes at launch and live from the card. When Antigravity advertises the
+  mode config option, Mission Control confirms the selection from its ACP reply. Older
+  sessions without the option use `session/set_mode` and a mode notification. A dispatch with
+  auto mode on requests native Auto before the first prompt. The session card follows Antigravity's mode
+  notifications and config-option updates. A live change saves the selected mode once
+  Antigravity confirms it. If a switch goes unconfirmed, the picker shows the latest
+  mode reported during the switch. The mode is unknown if no report arrived, a config
+  write only received an echo of its previous mode, or a notification could come from
+  an earlier write whose reply reported a different mode or whose confirmation was superseded.
+  A late echo of the pre-write mode leaves the mode unknown after an unconfirmed config write,
+  including when the opening reply supplied that mode.
+  A report matching the last confirmed mode restores the display after a delayed notification.
+  If a timed-out write later replies with a different mode or without confirming the mode,
+  the picker shows an unknown mode until it can confirm the effective mode again.
+  After an unconfirmed switch, any subsequent selection in that conversation requires
+  Antigravity to report the active mode in its reply. Notifications from unresolved writes
+  cannot establish the active mode during that selection. Returning to a mode selected through
+  `session/set_mode` also requires that reply, since a delayed duplicate can still report
+  the earlier selection. If an older Antigravity version cannot confirm the change,
+  start a new Gemini session and choose the required mode at launch.
+  To update Antigravity first, run `agy update`.
+  Bypass permissions starts agy with `--dangerously-skip-permissions`
+  and cannot be switched to or from on a running session.
+- **Auto can still ask.** Antigravity runs eligible commands automatically and can escalate a
+  command for manual review. The Inbox shows an escalation and the reason when Antigravity
+  supplies them, including a matching rule sent in a separate tool update. Choose **Yes** or
+  **No** for that request, even if you switch modes while it
+  is pending. If a harmless command regularly triggers review, check the matching Ask rule
+  in Antigravity's `/permissions`. [Antigravity CLI permissions](https://antigravity.google/docs/permissions/?tab=cli)
+- **Auto-approved activity.** The card counts completed calls that ran in Auto without a
+  permission request. A running call gets the **Auto-approved** label when agy explicitly
+  reports approval.
 - **Mission tools ride the launch.** Mission Control passes its MCP server in every
   `session/new`, resume and fork, so scouts, managed plans, operator questions, Ensemble
   workers and workflow and session control all work here.
@@ -1407,9 +1434,8 @@ line; they fetch the same account windows through the SDK instead. Reasoning eff
 no status line on either path: Claude writes the level each turn ran under onto that turn's
 own transcript record, which is where an embedded session's badge comes from - it never
 types `/effort`, so no slash-command echo would ever say. For the passive context
-meter, Mission Control applies each recognized model's default window: Fable 5, Opus 4.6+
-and Sonnet 4.6+ use 1M, while Opus/Sonnet 4.5 and Haiku 4.5 use 200k. An explicit window
-reported by Claude remains authoritative.
+meter, Mission Control uses the window Claude reports. When that is missing, an explicit
+size marker such as `[200k]` wins. A bare Claude model ID defaults to a 1M-token estimate.
 
 For a live **Agent SDK** session, click the model badge in the Console detail or Board card
 to open a dropdown, just like the effort picker. Choose a model from that harness's shared
@@ -2167,8 +2193,8 @@ objective, not a copy of the newest prompt or the step the agent happens to be w
 **Console detail draws it in the same place** - under the session's name, with the other
 facts that change rarely - rather than in a band above the transcript. There it takes one
 line and ellipses, and hovering gives you the whole sentence along with whatever the Goal's
-state has to add ("being refined", "automatic wrap-up is paused"). Both paused states end by
-naming their exit, **Accept objective as is** in the Foreman drawer. A harness that can never
+state has to add ("being refined", "automatic wrap-up is paused"). In either paused state the hover points to the
+[Intent tab](#the-intent-tab), or to the Foreman drawer if Editable intent is off. A harness that can never
 carry a Goal still says so there, in the same slot.
 
 The first substantive instruction establishes an immediate provisional objective with no
@@ -2266,7 +2292,9 @@ Resident wake turns carry the `resident` origin. The conversation displays the l
 without its delivery marker; the native transcript retains that marker for crash reconciliation.
 Human and compaction turns are not resident iterations. See [the resident loop](residents.md#the-persistent-loop).
 
-Each reconciliation records one of five relationships:
+By default, in a session judged by Foreman or a workflow, **replace** and **unclear** can
+open an [intent card](#intent-cards) before reconciliation finishes. The instruction stays
+pending until you decide. The following outcomes describe reconciliation without a card.
 
 - **initial** establishes the first objective;
 - **steer** changes the method, priority, sequence, or next step without shrinking the
@@ -2326,8 +2354,8 @@ transcript: it is judged unclear because its reply is not yet in view, waits for
 and is reconsidered once as soon as the reply can be shown. An approval whose reply was shown
 and still judged unclear is never asked again. The daemon log records the session and
 revision. An approval that is still ambiguous stays unclear and is not asked again, and a short
-reply the earlier verdict already saw whole keeps its verdict. **Accept objective as is**
-remains available in either case.
+reply the earlier verdict already saw whole keeps its verdict. You can confirm the current intent
+if no intent card is waiting.
 
 No command or special vocabulary is required. The model infers the relationship from the
 instruction and conversation. An amendment is accepted only when its proposed contract
@@ -2371,9 +2399,10 @@ ones. Prompted automatic wrap-up stays paused until every instruction has a reso
 unambiguous relationship. The same fail-closed rule covers migrated state whose missing prompt
 text cannot be recovered.
 
-**Accept objective as is** is the way out of that pause. While the Goal is reconciling or
-`unclear`, the Foreman drawer (opened from **Foreman intent** in the console header) offers it
-under the relationship, and the Goal line's hover names it. Pressing it records every pending
+While the Goal is reconciling or `unclear`, answer any [intent card](#intent-cards) first.
+Otherwise, choose **Accept intent as is** in the Intent tab. If you disabled Editable intent,
+open **Foreman intent** in the console header and choose **Accept objective as is** in the
+drawer. Either control records every pending
 instruction as steering, oldest first, with the rationale "Accepted by you: the current
 objective is the completion contract." An instruction whose text was lost before it could be
 stored is recorded as "(not captured)". An `unclear` verdict with nothing left pending records
@@ -2382,24 +2411,27 @@ reconcile before acceptance can confirm an eligible Goal. The relationship becom
 counts as resolved, and Foreman judges completion against the objective on its next tick,
 which can claim a bound Workflow. A run frozen afterwards carries those instructions as
 steering. It confirms the contract and never rewrites it: the objective, its version, the
-card sentence and the opening request are left exactly as they were. Growing or replacing
-the objective stays the reconciler's job, through the next **amend** or **replace**. A
-session with no objective yet has nothing to accept, so the drawer shows no button; its
+card sentence and the opening request are left exactly as they were. A
+session with no objective yet has nothing to accept, so there is no button; its
 next instruction becomes the objective. Pressing it again once the Goal has settled changes
-nothing. If the request fails, the drawer shows why under the button and the pause stays as it
+nothing. If the request fails, the control shows why and the pause stays as it
 was, so it can be pressed again. The route behind the control, and what it may and may not write, are specified in
 [Who may change a Goal's objective](agent-guides/change-contracts.md#who-may-change-a-goals-objective).
 
-#### The Intent tab (preview)
+#### The Intent tab
 
-With the **Editable intent** preview flag on (Settings > Feature flags), a session detail has an
-**Intent** tab, second after **Conversation**. Press Shift+I with a session selected, or click
+**Editable intent** is on by default for new and upgraded installations. An explicit off stays
+off. You can change it in **Settings > Feature flags > Advanced**. See
+[what changes on upgrade](feature-flags.md#editable-intent-on-upgrade) for pending proposals and runs.
+
+The **Intent** tab comes second after **Conversation**. Press Shift+I with a session selected, or click
 the Goal line under the title, to open it. The Foreman drawer's intent section becomes a short
 summary with an **Open the Intent tab** button. With the flag off, none of this appears and the
 drawer and Goal line work as described above.
 
-The tab shows the intent the session is judged against as a document, with its version and the
-last change. **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
+The tab shows the intent the session is judged against as a document, with its version, the
+last change, and a compact **?** help button explaining how Foreman uses task intent to judge
+completion and workflow submission eligibility (and how edits and proposals apply). **Edit** opens the text in a box; **Save intent** replaces it as a new version. The
 session is sent an **Intent notice** in its conversation with the new text, and its byline says
 Intent notice rather than you, so the notice is never read back as a new instruction. If the
 session cannot take messages, the tab says the version is saved but the session was not
@@ -2407,7 +2439,7 @@ notified, and that it keeps working to the previous text until it is told. Any
 instruction still waiting to be reconciled is recorded as steering, superseded by your edit. If
 the text you save drops the line `Automatic handoff: operator only`, the box warns that saving
 lifts the hold. While the intent is reconciling or `unclear`, **Accept intent as is** does what
-the drawer's accept button does. It is hidden while an [intent card](#intent-cards-preview) is
+the drawer's accept button does. It is hidden while an [intent card](#intent-cards) is
 open for the session, because the card is where that decision is made, and the daemon refuses
 the accept route with 409 until the card is answered.
 
@@ -2446,7 +2478,7 @@ without asking the classifier; any other first message is classified against the
 like a later instruction. The task's saved prompt is never rewritten. A carried-over row starts
 its conversation, so it cannot be reverted; edit the intent instead. Changes made without your
 click, carry-overs included, are also listed across every session under
-[Settings → Foreman](foreman.md#intent-changes-nobody-clicked-preview).
+[Settings → Foreman](foreman.md#intent-changes-nobody-clicked).
 
 **Workflow runs** lists each live workflow run of the conversation with the intent version it
 reviews. Your edit, your revert and an intent card you accept reach every such run: its next
@@ -2455,9 +2487,9 @@ does not, so the run is shown behind the current version, with **Apply to this r
 it, and **Open run** goes to the run. See
 [a run adopts an approved intent](workflows.md#a-run-adopts-an-approved-intent).
 
-#### Intent cards (preview)
+#### Intent cards
 
-With the **Editable intent** preview on, a large change to a judged session's intent asks you
+With **Editable intent** on, a large change to a judged session's intent asks you
 first. A **judged session** is one something decides is done: Foreman is invited, or a workflow
 is bound to its conversation. Other sessions behave as before.
 
@@ -2475,7 +2507,9 @@ open, its message stays unresolved, so the Goal reads as reconciling and Foreman
 session, and the classifier reads no further messages for that conversation: they wait in order
 and are classified once you answer. The tactical focus still updates at once.
 
-The inbox and review modal lead with a one-sentence **AI summary** of what would change.
+The inbox and review modal lead with a one-sentence **AI summary** of what would change, with a
+compact **?** help button beside the heading explaining why you review task intent and how approving
+or keeping affects Foreman wrap-up and workflow submission.
 When a card is filed, Mission Control asks the [Goal model](models.md) to compare the current
 and proposed wording. All windows share the result. A daemon restart can regenerate it for
 an open card. Identical wording needs no model call. If the proposal becomes stale, the card
@@ -2515,10 +2549,11 @@ a manual workflow submission is refused, and Foreman's completion claim is refus
 [Foreman](foreman.md)). Foreman never answers the card. The Intent tab's pip shows 1 and a banner
 links to the card, so a waiting card is visible without opening the inbox.
 
-A session can propose a change itself with two Mission Control tools, launched pre-approved
-while the preview is on: `get_intent` returns the intent, its version, whether something judges
+With the flag on, Mission Control pre-approves two tools for task kinds that can be judged.
+The task launch excludes residents from this pre-approval. `get_intent` returns the intent,
+its version, whether something judges
 the session and whether a card is open, and `propose_intent_change({ proposedIntent, reason })`
-files a proposal. A session launched with the preview on is told to propose only when its work
+files a proposal. A session launched with the flag on is told to propose only when its work
 shows the intent cannot or should not be met as written, never to restate your steering. The
 first matching row applies:
 
@@ -2526,6 +2561,7 @@ first matching row applies:
 |---|---|
 | A card is already open for the conversation | Joins that card as an alternative wording |
 | Judged session, no stop-asking grant | A card, **The session proposes a new intent**, is filed. The tool returns a receipt and the answer arrives later |
+| Judged session, proposal drops the operator-only handoff hold | A card asks for approval even with stop-asking granted |
 | Judged session, stop-asking granted | Applied at once, logged as **Proposal approved automatically**, **no click** |
 | Nothing judges the session | Refused: the intent was left unchanged |
 
@@ -2536,7 +2572,7 @@ and not to propose that change again, and the tool refuses the same text for the
 this task**, honoured with either answer, and the Intent tab has the same switch. While it is on,
 a `replace` applies as before (tagged **no click**), an `unclear` message is kept as steering on
 its own with a rationale that starts `Kept automatically:`, and a session's proposal applies at
-once. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
+once unless it would lift the operator-only handoff hold. It covers this task only, and turning the switch off revokes it. Each grant and revoke is a
 History row. A session with no task shows neither the checkbox nor the switch.
 
 **Foreman's mismatch card.** Foreman can ask too, when it finds that the work and the intent do
@@ -2559,11 +2595,11 @@ accepted instruction), and none while another intent card is open. After you ans
 ask again for that episode: a later held verdict is handled as before, and a spent budget
 escalates as before, but only once the work has been verified again after your answer. Its
 verifier is also told that you confirmed this version and when, so no message from before then
-can reopen the question. See [Foreman](foreman.md#editable-intent-mismatch-preview).
+can reopen the question. See [Foreman](foreman.md#editable-intent-mismatch).
 
-With the preview off, no card is filed and the classifier behaves as before. A card already open
+With the flag off, no card is filed and the classifier behaves as before. A card already open
 stays listed for reference but holds nothing and cannot be accepted; dismissing it closes it with
-no change to the intent, and the classifier reads its waiting message as before. If the preview
+no change to the intent, and the classifier reads its waiting message as before. If the flag
 is turned on again, a card that is still current holds and can be answered again. `mctl` answers
 cards and turns the switch through [its own doors](headless-mode.md).
 
@@ -2579,7 +2615,7 @@ What it deliberately isn't:
   deliveries also carry authorship, so Foreman and workflow instructions do not replace your
   Goal.
 - `/clear` starts a new session, so it wipes the goal; `/compact` keeps the same session
-  and leaves it alone. With the Editable intent preview on, a cleared session that belongs to a
+  and leaves it alone. With Editable intent on, a cleared session that belongs to a
   task starts from the task's carried-over intent instead (see above).
 
 **Codex sessions carry a Goal too**, and both tiers reach them. Agent SDK sessions for Claude
@@ -3605,8 +3641,9 @@ publishes nothing and returns `outcome=cancelled reason=chat published=false`.
 
 #### Remind me later
 
-Every question an agent asks through the `request_input` tool has a **Remind me later…** button
-beside **Dismiss**, on its card in the review modal and in the attention inbox. Use it when you
+Every question an agent asks through the `request_input` tool has a **Remind** button (with a
+clock icon, labelled "Remind me later") beside **Dismiss**, on its card in the review modal and in
+the attention inbox. Use it when you
 cannot decide yet but do not want the agent to stop. The button opens a short sheet in place of
 the answer form with two choices:
 
@@ -3656,8 +3693,9 @@ chose. For **Keep doing what it said** that is "You left it to do what it said i
 asked", never a claim that the agent kept working: by the time the question comes back it may have
 stopped, which the card's own status line says.
 
-Only `request_input`'s own questions offer this. Other cards drawn the same way act on what
-you select and have no agent told how to carry on: a public product issue confirmation, a
+Only `request_input`'s own questions offer this, and filed plan forms
+([Remind me later on a filed plan](#remind-me-later-on-a-filed-plan)). Other cards drawn
+the same way act on what you select and have no agent told how to carry on: a public product issue confirmation, a
 workflow Command override and a resident's proposed instruction changes. The operator alone can
 snooze or bring a question back early. Session control has no snooze command. The daemon refuses
 both from any other actor, such as a controlling session or Foreman, and from any request that
@@ -3781,15 +3819,17 @@ The form is still a gate:
 
 - The receipt says the plan is filed and not answered. The agent may do read-only preparation,
   makes no edits, commits, pushes, task creation or other outward action, does not file the form
-  again or poll, then says what is waiting and ends its turn. Nothing enforces read-only at the
+  again or poll, keeps holding if you choose **Remind me later**, then says what is waiting and
+  ends its turn. Nothing enforces read-only at the
   tool level; it is an instruction, as `request_input`'s receipt is.
 - The session is amber and the form counts in **to answer** from the moment it is filed, while
   the agent is still finishing its turn and after it stops. The session reads **to review**, and
   the "needs review" alert fires once, at filing. A resident with a filed form is held too.
 - The form is the one a blocking plan form uses: the inbox row, the review modal, Submit and
-  Dismiss, and the check that keeps a half-filled form from being submitted. It offers no
-  **Remind me later**, and its status line reads **Waiting on your decisions**, never "Still
-  working". The conversation shows a **Plan filed** entry where it was filed, with an **Open**
+  Dismiss, and the check that keeps a half-filled form from being submitted. It also offers
+  **Remind me later** (see [Remind me later on a filed plan](#remind-me-later-on-a-filed-plan)).
+  Its status line
+  reads **Waiting on your decisions**, never "Still working". The conversation shows a **Plan filed** entry where it was filed, with an **Open**
   button while it is open and how it ended afterwards.
 - Your answer reaches the agent as one message through the same outbox as a filed question's
   answer. It names the form and how long ago it was filed, the plan's title, an excerpt of the
@@ -3825,6 +3865,59 @@ withdrawable, and a merge leaves it open, as with any call-mode plan form. If th
 being cancelled, the form stays attached to it until a daemon restart, after which its answer arrives
 as a message.
 
+##### Remind me later on a filed plan
+
+A filed plan form has **Remind** (with a clock icon, labelled "Remind me later") beside **Dismiss**, on its card in the review modal and in the attention
+inbox, as a question does. Use it for a plan you cannot decide yet. It defers when you are asked,
+never the gate.
+
+- The sheet offers the same **Ask me again in** delays, 15 minutes to 1 day. It offers no
+  **Meanwhile** choice. A plan is never acted on before you approve it, so none of its options can
+  stand as a provisional answer, and the form's first decision speaks for none of the others.
+  Instead the sheet says what the agent does: only read-only preparation, holding everything that
+  depends on the plan, which is what its filing receipt told it. The daemon refuses any other
+  choice.
+- **Remind me at …** parks the form with the status `snoozed`. The agent's call returned when the
+  form was filed, so its receipt comes at once as a message, with the
+  `[mission-control:remind-later review=<id>]` marker: the plan is not approved, when you will be
+  asked again, what it does meanwhile (only read-only preparation, holding everything that depends
+  on the plan), not to file the form again or poll, and that the answer arrives later as a message.
+  It is sent once, on the first snooze: snoozing it again moves only the time. In the conversation
+  the delivered message is drawn as the blue **Snoozed** entry. If the agent files the same form
+  again while it is snoozed, the result says the same. A snooze is never approval. It records no selection, so `publish_plan` and the workflow
+  freeze still find no approval and a managed final bundle stays unapproved.
+- Anything you had picked or typed on the form stays in its draft for when it returns.
+- While it is snoozed, the session is not amber, the form is not counted in **to answer**, and the
+  inbox and the top bar list it apart as a **Snoozed plan**; see
+  [Snoozed questions](attention-and-alerts.md#snoozed-questions). The conversation shows the blue
+  **Snoozed** entry with **Answer now**, and the **Plan filed** entry reads **Snoozed: it comes
+  back to you later**, without **Open**.
+- Every hold of an open filed form stays. Prompted completion, workflow resumption and automatic
+  evidence preparation refuse, so a plan task cannot complete and its phase tasks, which wait on
+  it, are not released. Hibernation refuses, so its session is not closed. A resident is still
+  held off its cadence. Foreman sends nothing into the session (no ship recovery, queue item, pull
+  request follow-up or wrap-up), no backlog task is assigned to it, by Foreman or by hand, a
+  workflow session action reads it as waiting on you, and the
+  **idle with work unfinished** Stuck rule does not fire on it. A merge still closes it as
+  `orphaned` with the reason `merged`.
+- At the chosen time the daemon puts the form back to pending, on the same 15-second check and
+  after downtime too. The session turns amber again, the form counts in **to answer**, and its card
+  carries the **reminder** tag and a line saying when you snoozed it and that the plan is still not
+  approved. You can snooze it again: the new delay applies. Its return is silent, as a question's
+  is (see [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview)), and voice
+  fills only a pending form, so a snoozed one is not a voice target until it comes back.
+- Your answer or dismissal reaches the agent as the filed form's usual message, described above.
+- The agent can still take a snoozed form back with `withdraw_question`, or revise it with
+  `revises`, which withdraws it in the same step as it does an open one.
+- Only a filed form offers it. A plan form that waits inside its call does not: one from an older
+  MCP child, one in a session no message can reach, and a filed form that an older child re-asked.
+  Its agent is blocked in that call, and returning the call would end the form's completion hold,
+  while a session no message can reach could never hear the answer. The planning sessions of plan
+  workflows such as Plan Validation file their managed final bundle with `request_plan_decisions`,
+  so the same rule applies to them: filed, the form offers **Remind** beside **Dismiss**
+  and **Approve all future bundles for this task** beside **Submit**; waiting in a call, it does
+  not.
+
 ##### Revising a filed plan
 
 When scope changes after a plan is filed, the agent files the revised plan with
@@ -3832,7 +3925,8 @@ When scope changes after a plan is filed, the agent files the revised plan with
 filed form says so. You then see one card, tagged **Revision 2** (then 3, and so on), never two
 cards for one plan.
 
-- The earlier form may be still open or already withdrawn by its agent with `withdraw_question`.
+- The earlier form may be still open, pending or snoozed, or already withdrawn by its agent with
+  `withdraw_question`.
   An open one is withdrawn in the same step as the revision is filed, with the reason "Revised:
   replaced by revision N of this plan.", through the same write path `withdraw_question` uses. If
   filing fails, neither happens.
@@ -3961,7 +4055,15 @@ and reset it, in Settings > **Reports**
 child reads it once as it starts (`GET /mcp/reports/guidance`, with a short timeout and the
 default on any failure), so a change reaches sessions started afterwards and a running session
 keeps what it started with. Progress stays on `report_status`, and anything urgent or needing
-your decision is a `request_input` question; that half of the description never changes.
+your decision is a `request_input` question; that half of the description never changes. When the
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview) preview is on,
+`GET /mcp/reports/guidance` also supplies a separate `style` paragraph matching
+`ui.inbox.writtenDetail` (**Concise** or **Detailed**): for reports posted under your guidance
+above (such as requested results or review-worthy findings), it asks agents to update the same
+unread result with `replaces` and follow the selected writing detail while explicitly deferring
+to your saved posting instructions and any explicit operator request for more or less detail.
+Your custom posting policy, editable 2,000-character guidance budget, ordinary conversation
+answers, and spoken answer length stay unchanged.
 
 - **Stored apart from questions.** A report has its own table and never becomes a review: the
   session does not turn amber, nothing counts toward **need you** or **to answer**, completion is

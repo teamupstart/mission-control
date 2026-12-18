@@ -4,6 +4,7 @@ import { api } from "../lib/api.ts";
 import { BLOCKER_KIND_LABELS } from "../lib/blocker.ts";
 import { relativeTime } from "../lib/format.ts";
 import { useNow } from "../useNow.ts";
+import { HighlightedTitle, TaskTextExcerpt } from "./BacklogFilterControls.tsx";
 import { AgentDot } from "./session-bits.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -15,9 +16,16 @@ import { Tooltip } from "./Tooltip.tsx";
  * the board's columns are about running agents. It sits ABOVE the queued work so a blocked
  * task the operator parked is the first thing the column shows, not the last.
  *
- * Every hibernated task is drawn, so a conversation somebody hibernated always has a way back.
+ * Every matching hibernated task is drawn, so a conversation somebody hibernated always has a way back.
  */
-export function HibernatedSection({ tasks }: { tasks: Task[] }): React.JSX.Element | null {
+export function HibernatedSection({
+  tasks,
+  highlight = "",
+}: {
+  tasks: Task[];
+  /** The host's active search text, marked in titles and blockers so matches explain themselves. */
+  highlight?: string;
+}): React.JSX.Element | null {
   if (tasks.length === 0) return null;
   return (
     <section className="bl-hib" aria-label="Hibernated tasks">
@@ -28,7 +36,7 @@ export function HibernatedSection({ tasks }: { tasks: Task[] }): React.JSX.Eleme
       </h3>
       <ul className="bl-hib-list">
         {tasks.map((task) => (
-          <HibernatedCard key={task.id} task={task} />
+          <HibernatedCard key={task.id} task={task} highlight={highlight} />
         ))}
       </ul>
     </section>
@@ -44,7 +52,7 @@ export function MoonGlyph({ size = 11 }: { size?: number }): React.JSX.Element {
   );
 }
 
-function HibernatedCard({ task }: { task: Task }): React.JSX.Element {
+function HibernatedCard({ task, highlight }: { task: Task; highlight: string }): React.JSX.Element {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const record = task.hibernation ?? null;
@@ -71,12 +79,19 @@ function HibernatedCard({ task }: { task: Task }): React.JSX.Element {
       {/* The title on a line of its own, so a narrow column wraps it rather than cutting it. */}
       <span className="bl-hib-row">
         <AgentDot agent={task.agent} />
-        <span className="bl-hib-title">{task.title}</span>
+        <span className="bl-hib-title">
+          <HighlightedTitle text={task.title} query={highlight} />
+        </span>
       </span>
+      <TaskTextExcerpt task={task} query={highlight} className="bl-excerpt" />
       {record?.blocker && (
         <span className="bl-hib-blocker">
-          <span className="bl-hib-blocker-kind">{BLOCKER_KIND_LABELS[record.blocker.kind]}</span>
-          <span className="bl-hib-blocker-reason">{record.blocker.reason}</span>
+          <span className="bl-hib-blocker-kind">
+            <HighlightedTitle text={BLOCKER_KIND_LABELS[record.blocker.kind]} query={highlight} />
+          </span>
+          <span className="bl-hib-blocker-reason">
+            <HighlightedTitle text={record.blocker.reason} query={highlight} />
+          </span>
         </span>
       )}
       <span className="bl-hib-foot">
@@ -104,7 +119,7 @@ function HibernatedCard({ task }: { task: Task }): React.JSX.Element {
       </span>
       {failure && (
         <span className="bl-hib-failure" role="alert">
-          Could not resume: {failure.reason}. Its worktree and conversation are kept.
+          Could not resume: <HighlightedTitle text={failure.reason} query={highlight} />. Its worktree and conversation are kept.
         </span>
       )}
       {extra && (

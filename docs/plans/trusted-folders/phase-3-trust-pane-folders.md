@@ -61,8 +61,8 @@ line in `WorkflowSettingsPanel.tsx`, and their tests. Not in scope: the Dispatch
    The selectable checkboxes stay inside the list named "Repositories to add"
    (`TrustPanel.tsx:550`), which phase 1's spec and the existing Trust specs select by.
 4. **Typed path.** In `add()`, when `resolveRepo` answers "not a git repository" and the flag is on,
-   call `trustFolder(path)`; show the daemon's refusal sentence or its `indexWarning` in the existing
-   error line. A repository path keeps today's behavior.
+   call `trustFolder(path)`; show the daemon's refusal sentence in the existing error line. A folder
+   that cannot be indexed is refused (plan.md "Later decisions"), so `indexWarning` is always null. A repository path keeps today's behavior.
 5. **Matrix folder rows.** Before repository rows, one row per trusted folder: folder glyph, display
    path, "N repositories", dashed Foreman, Workflows and GitHub Inspector pills, "per repo" in the
    YOLO column, a disclosure button (`aria-expanded`, collapsed by default) and a remove button

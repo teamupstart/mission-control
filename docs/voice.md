@@ -1,8 +1,12 @@
 # Voice addressing
 
-Voice addressing is being built in phases behind the **Voice addressing** preview flag (`voice`).
-When it is finished, the operator will talk to an agent by name, with speech recognized on this
-machine; the plan is in [`docs/plans/voice-addressing-for-agents/`](plans/voice-addressing-for-agents/plan.md).
+Voice addressing lets the operator talk to an agent by name, with speech recognized on this
+machine. Its **Voice addressing** flag (`voice`) is on by default, with its switch under
+**Settings > Feature flags > Advanced**. Listening on Mac requires a downloaded speech model
+and microphone access. If you set both up previously, listening may resume after upgrade in
+your saved mode. Mute the microphone or switch Voice addressing off to stop listening.
+[Model routing](#the-model-step) requires explicit opt-in.
+See [Voice is on by default](feature-flags.md#voice-is-on-by-default). The plan is in [`docs/plans/voice-addressing-for-agents/`](plans/voice-addressing-for-agents/plan.md).
 
 While listening, Voice types into the focused text field in the active dashboard. This works in
 Dispatch, session messages, comments, search and other editable fields. The live microphone
@@ -153,8 +157,8 @@ If a protocol 4.0 helper is still running during an upgrade, restart it with the
 to use live delay changes.
 
 Settings > Voice > On screen > Confirmation card previews the corner toast, floating pill and tray popover.
-The floating pill is the default. On macOS it appears under the menu bar on the display with
-the pointer, including while the dashboard is minimized. A floating card appears without taking
+The bottom-right corner toast is the default. On macOS, the floating pill appears under the menu bar on the
+display with the pointer, including while the dashboard is minimized. A floating card appears without taking
 keyboard focus. From another app, use **⌘Tab** to switch to Mission Control. Press **⌘⌥V** or
 choose **View > Focus Voice Confirmation** to focus Cancel on a pending message. Use Tab or
 Shift-Tab to reach Send now. The tray popover hangs beneath the
@@ -200,9 +204,137 @@ snapshot omits the `voice` field. The dashboard redirects both `#/voice/pill` an
 view is open. It also hides the Voice settings category, the Voice setup family, and the
 Call sign and Reference name fields. Saved names become available again when the flag is on.
 
+## Voice form fill (preview)
+
+Enable **Voice addressing** and **Voice form fill** in Settings > Feature flags.
+In the foreground dashboard, outside a text field, say “Dispatch fix login in demo repo,
+kind bugfix, label it auth”. Always-on and push-to-talk both work. The keyword opens the
+ordinary single-task draft locally. See [Filling Dispatch by voice](dispatch-and-backlog.md#filling-dispatch-by-voice)
+for how to set and correct the task's model and effort.
+Once it opens, continue speaking through the form's autofocus. A listener without activity
+reports shows **Final speech only** and fills after each completed phrase.
+
+On a pause, Voice sends the form conversation, eligible field values and current choices
+(including repository paths and the draft's model and effort) to a capable provider. Fixed choices can use the Voice
+decision provider. Free text uses a signed-in subscription runner. Automatic can try
+both decision APIs, a named API stays exclusive among APIs, and Off skips those APIs.
+A model tag identifies the last accepted response. If a provider fails, Voice tries the
+next eligible provider. If none can answer or the conversation reaches its limit,
+finish manually. Attachments, dependency details and advanced settings stay out of the
+request. Speech and draft exchanges live in memory for this form only.
+
+A focused editor still receives ordinary dictation before activation. Voice practice,
+Inbox and focus commands keep their own routing.
+
+### Sending Dispatch by voice
+
+Once the draft is ready, say “send it” or “submit” on its own to use the enabled primary
+button, **Dispatch now** or **Schedule after dependencies**. You can also say the primary
+button's full label on its own. Say “Add to backlog” on its own when that button is enabled.
+A command waits for the last phrase to finish and applies its changes before sending. You
+can also submit with the ordinary buttons or keyboard shortcut.
+
+### Filling an Inbox answer
+
+Outside an editor, say “Inbox” and continue with your answer. Voice uses the question or
+plan you picked, or the only eligible one. When several are available, choose a numbered
+form by mouse, keyboard or a separate “Choose form two”. Your words stay local until you
+choose. Automatic highlighting never chooses between forms. Inside an editor, “Inbox”
+on its own still opens Inbox and surrounding dictation stays text.
+
+The selected questions, options and draft fields can go to the provider. Try “option B”,
+“select A and C” on a checkbox question, or “first one A and C, second one B” on a plan for
+local shortcuts. You can dictate Other and plan
+notes, edit by hand and review highlighted choices. **Plan forms by voice** must be on
+for plans. Switching rows, snoozing, closing or losing focus ends the voice session.
+The next question needs a new “Inbox”. A desktop confirmation still requires the desktop.
+
+Say “send it” or “submit” separately. Confident inferred sends use the same two-second
+countdown for questions, permissions and final approvals. See the managed plans guide for
+[standing approval of future bundles](managed-plans.md#exact-handoff-and-local-publication).
+
+### Navigating by voice
+
+With **Voice form fill** enabled, say “Settings format messages” outside an editor.
+Settings opens immediately. After the phrase finishes, the control scrolls into view
+and flashes. Say it again to repeat the jump. You can also say “Settings” alone and
+give the name, category and name, or search keywords in the next phrase.
+
+Voice searches the same index of visible settings as the command palette.
+A unique match stays local. If several controls match, use the numbered category and
+control buttons with the pointer or keyboard, or say “Choose setting two”. Moving
+focus alone leaves the choice open. A broad search asks for more detail. If nothing
+matches, try another name or use the sidebar or search. Say “stop” or use **Stop lookup**
+to end the lookup. Say “cancel” to return to the fleet.
+Changing pages or focusing an editor also ends the lookup.
+
+For a description that needs interpretation, the provider can receive the spoken
+lookup and up to twelve matching visible control IDs and names with their categories.
+It gets no setting values, credentials or switch bindings. The model tag identifies
+the response. An uncertain answer leaves the choice to you. Navigation cannot toggle
+a switch, edit a setting or submit a form.
+
+When [your track is available](achievements.md#page-and-settings), say “Achievements”
+on its own outside an editor to open it. Both bare commands run locally and leave
+achievement tracking unchanged.
+
+### Stopping or correcting a submission
+
+“Dispatch fix login in demo repo, kind bugfix, and send it” can start a countdown when the
+draft is ready and Voice is highly confident you want to send it. Both Dispatch and Inbox display the
+action and give you two seconds once **Stop voice submission** is visible. If the
+button goes out of view during the countdown, Voice stops the send and keeps the draft open.
+Say “stop”, “cancel”, “wait”, “hold on” or “don't send”, or choose **Stop voice submission**.
+Stop also works while Voice is preparing the submission, until the daemon begins the write.
+If Voice cannot confirm Stop, the form shows a warning while waiting for the response.
+A “cancel” spoken during a pending
+send keeps the draft open even if recognition finishes after the send was stopped or refused.
+A fresh idle “cancel” closes the form and preserves the draft. A valid spoken correction
+restarts a running countdown. During preparation, it keeps the corrected draft open for
+a fresh send. Manual changes require a fresh instruction.
+
+An inferred send needs a listener that can confirm it reported all speech starts before
+the deadline. Voice waits for any earlier speech to finish, even after the countdown
+reaches zero. Always-on supports this check with a compatible listener. Push-to-talk
+supports explicit commands after verified key-up. If Voice cannot confirm coverage,
+resolve a correction, or use the chosen action, review the draft and send it explicitly.
+Closing Dispatch or Inbox, changing windows, disconnecting, muting or disabling either preview ends
+voice filling and cancels any pending countdown.
+
+### Registering a voice form
+
+Declare a unique ID, whole-word keywords, eligible field metadata and action IDs in
+`src/shared/voice-form-targets.ts`. The default action ID drives “send it”, “submit” and inferred
+submission. Register action labels that should be recognized before the first snapshot.
+Offer the target from its existing dashboard owner
+only while eligible. Bind `useVoiceFormAdapter` to the mounted instance with live choices,
+updates through its validators, disclosure of affected fields and current button states.
+Targets with actions provide their normal submit handler. It performs preparation before
+requesting a revocable claim. Register target-specific operation and claim binding validators
+with the form. Dispatch requires a digest of the validated task body at claim admission.
+The native task route matches the digest and operation before starting its checks. It
+consumes the claim once, immediately before creating the task. The claim also binds the
+target, action and live draft revision. A confirmed refusal releases the matching claim
+so the operator can retry. The daemon acknowledges the
+visible Stop control with the deadline used to display the countdown. Any additional
+authorizations belong to the target's existing submission path.
+For read-only navigation, register a target with empty fields and actions, no default
+action and a navigation kind. Offer it with `offerNavigation` only while its existing
+route is available. A `page` handles the bare command locally. For a `lookup`, register
+a `VoiceLookup` under the target ID in the daemon. It owns choice and close commands,
+the bounded enum of visible metadata and the provider result. Have the dashboard
+require explicit selection for ambiguous or uncertain matches and recheck visibility
+before using the existing jump handler. Give a new destination its own tests and
+visibility checks before registering it.
+
+The daemon uses one capture subscriber and one foreground owner. A window receives
+a single-use reference over SSE and exchanges its projection and acknowledged edits via
+`POST /api/voice/forms`. Keep data out of snapshots, the Line and event payloads.
+Teardown releases the binding without clearing the draft.
+
 ## Listening from the desktop app
 
-Enable Voice addressing and its required previews in Settings. In Setup, download the speech
+Voice addressing and its spoken-reply flags are on by default. In Setup, download the speech
 model and choose **Ask macOS** to grant the microphone. The app also asks automatically when
 the verified model and listener are available. If the request fails while permission is still
 undetermined, the app retries with backoff. After a denial, **Open System Settings** opens
@@ -312,7 +444,8 @@ advertises that the listener can update the open capture in place. A 4.0 listene
 original directive throughout a capture, including when a countdown opens or expires, so its
 microphone keeps the buffered phrase. A listener can also submit a previously issued poll
 revision from the same automatic capture grant. Muting or changing the input or roster revokes
-all revisions of that grant. The Swift listener
+all revisions of that grant. A push-to-talk hold is not bound to the roster this way: see
+[A hold that captured nothing](#a-hold-that-captured-nothing). The Swift listener
 updates the open microphone's silence boundary in place. When a shorter delay closes a phrase
 immediately, up to 150 ms of quiet audio after the new boundary supplies the next phrase's lead-in.
 Sherpa reprocesses unfinished recording audio with the new delay. During silence it retains
@@ -351,7 +484,61 @@ the daemon checks the original key-down timestamp. It rejects a press that preda
 issuance even if the listener later opened the microphone. Daemon-directed capture for
 that hold depends on the daemon processing the shell's key-down report while the hold is active.
 If a grant is withdrawn during a direct hold, the microphone closes for the rest of that
-press. Release the shortcut and press it again to capture with the new input or mode.
+press. A listener that heard speech in the hold ends it at that moment instead of discarding it:
+it posts what it heard under the withdrawn grant's revision, with that moment as
+`x-voice-local-release-us`, and logs `event=hold-ended reason=directive-change`. The daemon refuses
+the revision and keeps the words in a **Not sent** row that the resend command can send. Release
+the shortcut and say the rest in a new hold, which captures with the new input or mode.
+
+A daemon-directed hold (Direct push-to-talk off, or a hold during an Always-on call auto-mute)
+whose revision the daemon replaces or withdraws while the key is down is kept the same way: the
+listener ends that capture at the change, posts what it heard under the old revision without a
+key-up header, and logs `event=hold-ended reason=directive-change`. The daemon refuses it and keeps
+the words in a **Not sent** row, in any listening mode. That includes the mode moving off Push-to-talk
+while the shell still reports the same key down, such as a call ending during a call auto-mute hold: the
+new directive carries no press, but the daemon records the old revision against the press still down
+(`changed=mode:listening`). The listener keeps at most eight ended holds decoding, whatever ended them, a
+key-up included: a ninth evicts the oldest, reported as not sent, or as unconfirmed when its upload was already in flight. When the new revision still captures, such
+as after an input change, the listener opens the microphone again under it, so the rest of the
+hold is heard and delivered at key-up as usual.
+
+A released hold the daemon can no longer deliver, because its release was withdrawn before its
+transcript posted (a spoken name passing to another agent, an input change, a lapsed shell lease),
+keeps its words too, direct or daemon-directed and in any listening mode. The daemon logs
+`push-to-talk released hold withdrawn`, keeps listing the revision in `x-voice-draining-revisions` so
+the listener finishes decoding and posts it, and keeps sending its key-up in `x-voice-release-revision`
+and `x-voice-release-host-ms` when the listener polls for it, so a release withdrawn before that poll
+still ends its capture at key-up and none of the audio after it reaches the words, for as long as such a post could arrive (the hold limit
+plus the dictation wait), then refuses the post into a **Not sent** row: “Not sent:
+voice capture changed before this message could be delivered. Say “send that to” and a name to
+resend it.” The same key-up reaches the
+listener for a daemon-directed revision an input change replaced while the key was down, when the key
+comes up before the listener polls again: that poll carries the key-up for the replaced revision too.
+When the shell's key-up report reaches the daemon only after the listener ended that capture, its post
+gets the same release headers and is clipped and retried before any words are kept. Its words are
+kept only once a shell report covers the capture's end (`keyStateFor` in
+`src/server/voice/state.ts`). A post that ended after the latest shell report, while the key still
+reads down, waits for the next report, for as long as the shell's lease
+(`VOICE_SHELL_REPORT_LAPSE_MS`). Its withdrawal record stays until the post is decided, even past the
+record's own retention window, so expiring mid-wait cannot let the words through unconfirmed:
+- A key-up, however late, clips it as above. Sending the listener back to clip restarts the record's
+  retention window, so the clipped retry still finds the key-up and still counts as push-to-talk.
+- The heartbeat still saying the key is down means the capture ended before key-up, so its words are
+  kept whole.
+- If no report arrives in that time, nothing says when the key came up. The notice reads “Not sent:
+  Mission Control could not confirm when the talk key came up. Say it again.” and keeps no words,
+  since some of them could have been spoken after it.
+
+A mute or turning Voice
+off is a request to stop listening: those still discard a released hold that has not posted, including
+one already withdrawn and still decoding, which leaves the draining list at once. Every withdrawal the
+daemon recorded goes with them, for holds still held as well as released ones, so a post that arrives
+after an unmute is an ordinary refusal that keeps no words. The daemon also remembers when listening
+last stopped: any speech that began by then keeps no words when its post arrives after listening
+resumed, a direct hold with its key-up header included, so it is neither delivered nor kept. While muted or off,
+every directive carries `x-voice-stop-listening: 1`, so the listener discards a released direct hold not
+in `x-voice-draining-revisions` too, and a hold still open is discarded instead of being ended and
+posted; the daemon keeps no words from a post that arrives anyway.
 
 The listener can also submit live transcript samples under the served grant and press revision
 while the shell key-down report is pending. On release or cancellation it posts
@@ -409,7 +596,9 @@ last callback, the helper finishes that hold with the audio already buffered thr
 releases the tap and opens the next hold. Daemon-directed capture rechecks the directive after closure.
 A second key press can record while the helper
 finishes decoding previous holds in spoken order. The daemon lists up to eight authorized
-released revisions in `x-voice-draining-revisions`. A poll that missed an intervening key-up
+released revisions in `x-voice-draining-revisions`, plus withdrawn releases it will refuse into
+Recently heard; `x-voice-stop-listening: 1` (muted or off) tells the listener to discard every released
+capture not listed, direct holds included. A poll that missed an intervening key-up
 also receives the release time for its queried revision. An ordinary capture stop discards unfinished work.
 The native helper dates the samples from the input tap's audio timestamp on the shared host
 clock, so a delayed callback still includes speech recorded before key-up. A gap in
@@ -542,8 +731,9 @@ commands, picks and cancels. Comparisons involving Unix-only captures use wall t
 Recently heard displays the original Unix `capturedAt`. If a POST races key-up
 and extends past it, the daemon returns `accepted: false` and the release headers. The
 helper transcribes the clipped PCM again before retrying. Successive key presses during the
-same call preserve the release exception. Manual mute, a change of recipient, listener or input,
-or leaving the call revokes it. When the shell lease lapses, a new call cannot
+same call preserve the release exception. Manual mute, a spoken name passing to another agent, a
+change of listener or input, or leaving the call revokes it. Agents starting or finishing do not. A
+revoked release that has not posted yet keeps its words in Recently heard, unless a mute revoked it. When the shell lease lapses, a new call cannot
 restore an earlier call's released revisions.
 With the window off the daemon acknowledges the capture as soon as it claims delivery.
 The card reports the final outcome when the queue or interrupt handler finishes.
@@ -684,8 +874,8 @@ with its own recall control when the daemon restores its session.
 
 A cough, a knock or background noise the recognizer writes as a word (“Mm.”, “Yeah.”, “So”) leaves
 “Yeah. Sidekick, check the build.” without an opening name, so the rule above drops it. The
-**Voice prefix recovery** preview flag (`voice-prefix-recovery`, in Settings > Feature flags, off by
-default) looks for the call sign in the **address window**: the first five words of the capture,
+**Voice prefix recovery** flag (`voice-prefix-recovery`, on by default, under Settings > Feature
+flags > Advanced) looks for the call sign in the **address window**: the first five words of the capture,
 `VOICE_ADDRESS_WINDOW_WORDS` in `src/shared/voice-routing.ts`. The rule is the same in Always-on
 and Push-to-talk.
 
@@ -760,7 +950,14 @@ Both still show their dropped words.
 
 ## The model step
 
-A sentence the names alone could not settle goes to one model step, with a five-second budget
+By default, Voice offers choices for an unclear sentence. To let a model help, choose
+**Settings > Voice > Names & routing > Allow model routing**. This saves the same explicit
+`voice: true` choice as switching **Voice addressing** on in **Feature flags > Advanced**.
+An existing explicit on still counts. The shipped default, **Enable all**, a saved or
+environment key and a signed-in Codex session do not grant consent. Switching Voice addressing
+off stops both Voice and model routing. Voice form fill keeps its separate opt-in.
+
+After opt-in, a sentence the names alone could not settle goes to one model step, with a five-second budget
 for the whole of it, process start included. It asks only what is left in doubt:
 
 - **Split or mention.** “Steve, check the build, and Alice, review the PR” is one card with two
@@ -841,7 +1038,175 @@ suite points both at a closed loopback port, and its daemons never inherit `OPEN
 `TYPESAFE_API_KEY`, so no spec reaches a real provider; a spec that drives the rung serves both
 endpoints with `startDecisionServer()`.
 
+## Push-to-talk conversations (preview)
+
+Turn on [Push-to-talk conversations](feature-flags.md#push-to-talk-conversations)
+in **Settings > Feature flags**. Make sure **Voice addressing** and **Spoken inbox
+announcements** are on. In Voice settings, choose **Push-to-talk**, register
+a shortcut, turn on **Speak replies aloud** and download the Mission Control voices.
+Connect the desktop listener and allow microphone access. The session needs its own
+available, unmuted speaker. The session toolbar shows why a call cannot start.
+
+Hold the shortcut, say “talk to Finch” or “Finch, let’s talk” and release.
+Use the whole phrase on its own. Voice skips leading fillers in “Um, hmm, Finch, let’s talk”.
+“Finch, let’s talk about the build” is an ordinary message.
+
+You can also open a running session from Console or Board and select **Conversation**
+beside its speaker. The button works even without a call sign. Listen for the introduction.
+The status line names the recipient in each window. Say “talk to Luna” or “Luna, let’s talk”
+to switch, or select the other session's button.
+
+If either command matches an ambiguous or unavailable call sign, Voice leaves the
+current conversation in place and sends nothing.
+
+For “Hmm Finch, let’s talk”, Voice tries **Finch** first. Only when Finch has no
+match does Voice try the exact call sign **Hmm Finch**.
+Say “talk to Hmm Finch” to choose the full name when both exist.
+
+Voice first checks whether the words after “talk to” match a call sign. If they don't,
+it still checks the name-first form. “Talk to Finch, let’s talk” can therefore reach
+an agent named **Talk to Finch**. If neither form matches, the current session gets the
+whole message, such as “Talk to the team.” Closing a window or staying silent does not hang up.
+
+While you're connected, Voice sends ordinary speech as one message as soon as you
+release the shortcut, with no cancellation countdown. Voice handles start, switch and
+end commands without sending them as messages. “Steve, check the build” goes to Finch,
+including Steve's name, until you switch. A focused draft stays intact.
+A busy session can take a follow-up while it works. You hear a
+queue notice only if the follow-up is still waiting when Mission Control hands
+the audio to the listener. If the agent has already read the message or you’ve
+recalled it, Mission Control skips the notice.
+
+Answer questions and approvals in the attention inbox. Other sessions stay silent.
+Press the shortcut during playback to stop the line and begin the next hold once
+the listener confirms silence. Work continues.
+
+Say “end conversation”, select the active button again or choose **End conversation**
+in the status line. Dictation and ordinary routing resume. Mute, detection of a phone
+call, loss of the session, speaker or listener, disabling a prerequisite, switching off
+the preview or restarting the daemon also ends the conversation. Start again explicitly.
+An accepted message can still arrive after hangup if the session is doing the same work.
+If the work episode changes before delivery, the message fails instead of going to the new episode.
+Unplayed conversation lines are
+discarded and never enter the held calls list.
+
+### Always-on listener qualification
+
+**No bundled audio route has passed live qualification yet.** The Conversation control
+explains when a listener cannot isolate speech and points to **Push-to-talk** in Voice
+settings. Your saved mode stays unchanged. Ordinary Always-on dictation and the standalone
+Sherpa listener continue to use the configured silence delay.
+
+Protocol 4.5 accepts a supervised FluidAudio listener that explicitly reports
+`near-end-v1` for the selected input and current output. The native prototype compares
+microphone frames with a synchronized playback reference, classifies the remaining
+signal locally and keeps up to 480 ms of opening audio in memory while the first
+part loads. Speech that starts during loading must continue past the first
+physical playback start to interrupt the reply. The listener stops the player
+locally. Between parts it keeps the same tap and grant, so speech confirmed
+in the silent gap can cancel the rest of the reply before the next part starts.
+Speech that begins in one part can also interrupt the next. The player reports the last part
+that actually started, even if the next part is loading. The daemon checks the
+listener, call generation, grant, job, part and physical times before admitting
+the turn. The listener keeps the opening audio while the daemon acknowledges
+the end of playback. Even a turn that finishes during that wait is delivered
+only after the same call and capture grant resume. Changing the route ends the call.
+
+In an active Always-on conversation, clear endings close after about one second of
+silence. For an uncertain ending, Voice may send the last few words (up to 120 characters)
+to a configured decision provider or eligible signed-in runner. This can consume API
+credits or subscription usage even with recipient routing off. The check gets no
+audio, session list or earlier dialogue. The active call status shows this disclosure
+even when you start the call by voice. The check only decides whether to wait. It uses
+the Voice model opt-in, provider order and availability checks. With Decision provider
+set to Off, no opt-in, an uncertain answer or a timeout, local capture allows about
+2.5 seconds of silence in total. Resuming speech cancels the check. A key release
+in Push-to-talk never requests a pause check.
+
+Before enabling a model pair and OS build, compare speaker-only playback with a
+nearby speaker on both speaker and headset routes. Include soft initial consonants,
+short “yes”, overlapping speech, assistant echoes, coughs, music, background noise
+and route changes. Report only aggregate counts, missed speech, false stops, retained
+first words, actual pause durations and onset-to-local-stop median and p95 per route.
+Require zero echo turns or negative-clip stops and target p95 at or below 250 ms.
+Automated fixtures do not qualify hardware.
+
+### Conversation delivery and privacy
+
+Voice owns one in-memory recipient, work episode and listener generation. The press
+and onset belong to that generation through key-up and decoding. The ordinary outbox
+keeps the original words. Each still-current delivery adds guidance for this turn only,
+including **Your name** when set. Joining produces no agent work. A busy introduction
+uses the session's working state. No agent takes a guest turn, no model selects a
+recipient and no microphone is opened outside the selected Voice mode.
+
+The session writes its full reply and one standalone `<spoken>…</spoken>` paragraph.
+The listener hears up to three short sentences and 25 words, even with ordinary direct
+answers disabled. The daemon checks the authenticated proposal against the native final.
+If the proposed block is missing or invalid, the same session gets one summary correction
+through `spoken_reply` before sealing its final. This avoids a separate tool-capable
+work turn. A failed correction produces a brief failure cue. Unverified prose never
+plays. Interrupted lines do not replay. Ordinary Recently heard, heard-log and written
+reply filing settings still apply.
+
 ## Spoken delivery
+
+### During a conversation
+
+A busy session can take a spoken follow-up immediately when its runtime supports
+steering. Only the first queued message can do this, and only in the same call,
+session, work episode and running turn. A pause, an outstanding tool call for review,
+a dialog or a delivery hold still takes precedence. Terminal sessions wait for idle.
+Conversation never interrupts the agent or expedites an ordinary spoken message.
+
+The outbox tries the original row once. If the agent declines before accepting,
+the same row waits for the session to become idle. If acceptance
+is uncertain, check the session before retrying. A restart does not resend a
+possibly accepted message. A steer earns its sent receipt when a matching user
+record appears in the native transcript. If the SDK queues the follow-up, its
+receipt stays queued across the current turn's end. The matching record binds
+the follow-up to the turn that reads it. If that turn ends without a match,
+Mission Control reports unconfirmed delivery and does not resend the message.
+**What the agent received** shows the guidance separately from your words.
+
+A working greeting counts as the start. For new work you can hear a start,
+a blocker or request for input, and the result. Quick answers can finish before
+the start plays. A question or decision directs you to the inbox and stays there.
+A delivery receipt alone leaves the end-of-turn notice enabled. Each completed
+turn gets a brief wait for a verified final, even if the next turn starts
+immediately. The neutral notice says only that the turn ended. If the speech
+queue refuses it, Mission Control retries once automatically. After that,
+a session update can prompt another attempt while the call stays connected.
+
+Each turn has one spoken outcome. The first verified final the speech queue
+accepts takes precedence over progress and can replace the neutral notice
+until the listener receives that notice for playback. A pending summary
+correction gets time to finish first. If it times out and the queue accepts
+“I couldn’t get a spoken answer,” that recovery cue becomes the turn’s outcome.
+
+Once the queue accepts a final or recovery cue, or hands the neutral notice
+to the listener, later replies for that turn stay in writing, even if verified.
+If the queue refuses the final or recovery cue, the neutral notice remains
+available. You can still hear the notice if the accepted audio expires before
+handoff while the call stays connected. Capacity retries continue the same
+work. Repeated events and interrupted audio do not replay.
+
+If you switch sessions before a turn’s outcome reaches the listener, returning
+to that session during the same call can restore the neutral notice. Ending
+the call discards pending notices.
+
+For a concrete milestone, the agent can use `spoken_reply` after its work-start
+receipt, with the same request ID, `kind` set to `work`, and `final` set to false.
+The `update` object carries `event` set to `progress`, a stable `milestone` key for
+the change and a single marked `spoken` line under the same limits as a final.
+The daemon checks the caller and native request again before handoff. It accepts
+at most one new milestone every three minutes per work cycle, including across
+a switch away and back. A new cycle starts with a fresh clock and can report
+the same milestone again. Within a cycle a new key alone cannot repeat a line. The recent keys
+and wording are compared by digest. Without live attribution you hear only
+state-based cues. No transcript scan turns unmarked prose into an announcement.
+
+### Outside a conversation
 
 An idle agent starts a turn. A busy agent receives the message after its current turn ends.
 Only non-spoken outbox rows offer **Steer now** and **Interrupt and deliver**.
@@ -952,7 +1317,8 @@ in a push-to-talk hold it shows “Not sent. No agent answers to “Orion”.”
 **Which message.** The source is the latest message in Recently heard heard at or before the
 command, in memory only. The heard log on disk is never read. A message is an entry the router
 treated as one: an addressed message or stop, an unaddressed utterance, a near miss, an unsure or
-recipient card, or the push-to-talk “Not sent” notice for a hold nobody could be offered.
+recipient card, the push-to-talk “Not sent” notice for a hold nobody could be offered, or a
+push-to-talk “Not sent” row that kept its words, such as a hold whose grant changed mid-hold.
 Commands, picks, answers, plan-form fills, inbox actions, notices and resend commands are passed
 over. That entry is then judged in this order, and the first rule that applies decides:
 
@@ -1038,7 +1404,59 @@ be widened from real data.
 
 Voice practice is a hands-on tour of everything voice does with an agent, on a page of its own at
 `#/voice/practice`. Start it from **Explore Mission Control**, from the tour shortcuts in Settings, or
-with **Start Practice voice** in the palette. The page asks for one thing at a time:
+with **Start Practice voice** in the palette. All four paths check the same live Voice state before
+starting the practice agents.
+
+### Get ready for voice
+
+If something is missing, **Get ready for voice** shows what to do next. **Open Voice setup**
+takes you directly to **Settings > Setup > Voice**, even when Voice is off. Choose **Turn on
+Voice addressing** there to enable it in all windows with your saved listening mode. The same
+pane then shows **Download** for a missing speech model and the **Microphone access** check.
+You can also return to practice without changing anything. Live desktop capture uses FluidAudio on Apple silicon
+with macOS 14 or later. [Sherpa](#the-speech-model) accepts recordings only.
+
+The page waits for the dashboard snapshot, model verification, a listener with the model
+loaded and microphone permission, and a confirmed shortcut if you use Push-to-talk. The
+listener reports its own microphone permission in `VoiceState.listenerMicrophone`. When the
+daemon blocks capture because the desktop app reports a denial, the card shows the System
+Settings remedy alongside any separate listener requirement. Otherwise the desktop report
+is a fallback when the listener has no permission report. A desktop grant alone cannot
+authorize capture.
+If macOS has yet to ask for permission, choose **Ask macOS** in Voice setup. A device
+restriction requires an administrator. For a denial, allow access in **System Settings**.
+While the listener is waiting for microphone access, the status line shows **Not listening**
+and opens Setup. The composer hides its spoken-name hint until the listener has access
+and Voice is listening again.
+A download, a slow check and a listener still loading
+the model each have their own status. The page follows live updates and starts practice when
+ready. Opening the card makes no changes, requests no permissions and launches no agents.
+
+You can skip **Optional preferences** to keep your saved choices. Select **Listening mode**
+or **Speak replies aloud** to open and highlight that control in **Settings > Voice**, even
+when Voice is off. If the saved choices can’t be read, choose **Try again** or continue
+with required setup. You can return without making changes. To edit a choice while Voice is
+off, select **Turn on Voice addressing** there. The same control opens for editing.
+A muted microphone or a call pause keeps typing available in a configured tour. If the
+listener disconnects or loses microphone access during practice, the instructions switch
+to typing. During a Push-to-talk hold, the status line can show another reason the hold
+is blocked. Practice keeps the typing box open while permission is pending. When access
+returns, the speaking prompts resume on the current step with the same practice agents
+and saved progress. On **Make it yours**, you can choose **Finish** without speaking.
+
+**Return to voice practice** stays in the Settings sidebar across categories and a reload in
+the same tab, even after the tour picker closes. It returns you to the exact step you were
+viewing, including a step you revisited with **Back**. The tab keeps this destination in
+`sessionStorage` separately from saved progress. Leaving for the fleet clears the return
+button. **Voice settings** is available from every step.
+Returning after **Finish** keeps the tour finished. If the agents couldn’t be closed,
+the warning and **Close them again** remain available after a Settings visit or reload
+in the same tab. If you reload before cleanup finishes, the page reports that it could
+not confirm closure. A retry targets only that run and its agents.
+
+### Practice steps
+
+The page asks for one thing at a time.
 
 1. **Say the name first.** "Echo, hello". The step first shows how voice listens, Always-on or
    Push-to-talk, with Settings > Voice's own Listening mode control and, in Push-to-talk, its
@@ -1066,7 +1484,7 @@ with **Start Practice voice** in the palette. The page asks for one thing at a t
 
 ### The practice agents
 
-Opening the page launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
+Starting a ready practice run launches two real chat tasks. Both carry the `tour-demo` and `voice-practice`
 labels, a fixed title for their role, and an intent that starts with
 `[Mission Control voice practice]`. All three marks must agree (`voicePracticeRole` in
 `src/shared/voice-practice.ts`). They run on the Claude Agent SDK runtime, but the binary the SDK
@@ -1136,11 +1554,11 @@ reply step also waits for Echo's answer in its transcript, and the question step
 thanks you for the answer, however it was given (`isPracticeAnsweredText`). See what voice heard
 and Make it yours are confirmed with a button. **Next** and **Back** are on every step but the
 last and the first: Next leaves a step that has not passed as skipped, and Back changes no
-progress. After three misses on a step, or while voice cannot hear (off, not listening or muted),
+progress. After three misses on a step, or while voice cannot hear (not listening or muted),
 Next is the primary button. Progress is kept in this
 browser's `localStorage` under `mission-control.voice-practice.progress`, and **Reset progress**
-clears it. Coming back to the page launches the agents again and resumes at the first step neither
-passed nor skipped.
+clears it. Reopening a ready tour after exiting launches the agents again and resumes at the first
+step neither passed nor skipped.
 
 **Type instead**, and the typing box that is always shown while voice cannot hear, sends a line
 to `POST /api/voice/practice/utterance { text }`. The line goes through the same router as speech,
@@ -1161,6 +1579,10 @@ name reaches that real agent, so the preview promises no tokens only for the pra
 the fleet.
 
 ### Starting and stopping
+
+`GET /api/tours/voice-practice/preferences` returns only the saved listening mode and playback
+switch for the setup card. It works while Voice is off, when the full Voice configuration is
+unavailable. Reading it never starts practice.
 
 `POST /api/tours/voice-practice/start { repoRoot, runId }` closes whatever an earlier run left
 open, picks the call signs and creates both tasks. The page sends the repository of the first task
@@ -1192,13 +1614,15 @@ it, because a new agent beside it would share its call sign.
 
 Voice practice is gated only by the `voice` flag, not by a preview flag of its own; see the
 [recorded exception](feature-flags.md#voice-practice-ships-behind-the-voice-flag-alone). While voice
-is off the page, its picker row, palette row and Settings shortcut are gone,
-`#/voice/practice` lands on the fleet, and the start route answers 404. Voice practice is listed in
+is off the picker row, palette row and Settings shortcut are gone, the direct link shows
+setup guidance, and the start route answers 404. Voice practice is listed in
 `ANNOUNCED_TOURS`, so a profile saved before it shipped sees the startup picker once with
 **Practice voice** featured. While voice is off the announcement stays owed, and it is made the
-first time the picker opens with voice on. Opening the page opens the
+first time the picker opens with voice on. Starting the agents opens the
 [achievements tour window](achievements.md#the-tour-window), and Finish counts toward Tour guide.
 
+`test/voice-practice-entry.test.ts` covers readiness and `e2e/specs/voice-model-setup.spec.ts`
+covers deep links, model download, permission, platform limits and return to practice.
 `test/voice-practice.test.ts` covers the identity, call signs, the scripted replies and every
 step's check; `test/voice-practice-http.test.ts` the typed route and the roster;
 `test/voice-practice-start.test.ts` the start and stop routes, including Echo and Nova taken
@@ -1213,9 +1637,10 @@ tasks the notice lists and its markup.
 
 ## Turning voice on
 
-Switch **Voice addressing** on in **Settings > Feature flags**. The Setup panel re-reads the
-machine when the flag changes in any window, so the **Settings > Setup > Voice** family appears as
-soon as the flag is switched.
+**Voice addressing** is on by default. An explicit off under **Settings > Feature flags >
+Advanced** stays off until you enable it again. Setup normally hides the Voice family while
+it is off. [Voice practice](#get-ready-for-voice) can still open that pane to offer activation.
+Setup re-reads the machine when the flag changes in any window.
 
 The family has two rows, both optional, so neither raises the Setup banner:
 
@@ -1373,6 +1798,22 @@ Two environment variables, read when the daemon starts:
   files whose digests the real manifest cannot name. It is held to the same schema, so its URLs
   are pinned to commits too, and a file that does not parse is ignored with a warning.
 
+## Your name
+
+See [Your name in the README](../README.md#your-name) for the upgrade prompt and how to
+change your name. The prompt appears even on upgrades with no saved dashboard preferences.
+It waits for settings to load and opens before startup tours. Fresh installations start
+with **Commander**. With Voice enabled, select the **Voice** family in **Settings > Setup**
+to find **Your name**. This name is separate from the call signs you use to address agents.
+
+The older name preference works independently of [Push-to-talk conversations](#push-to-talk-conversations-preview).
+With spoken replies enabled, say "Steve, start conversation mode" using the session's
+call sign. Keep addressing each message as usual. The session receives your saved name
+and guidance to use it occasionally in spoken replies. Say "Steve, end conversation" to
+stop. Repeating Start in the active session keeps the name it already has. To use an
+edited name, end the conversation and start it again. Starting a conversation with
+another session switches to that session and uses the latest saved name.
+
 ## Voice settings
 
 **Settings > Voice** opens with the mode line: a dot, the mode in words and, when voice cannot
@@ -1383,16 +1824,26 @@ search result opens the tab that holds its control before highlighting it.
 | Tab | Groups and rows |
 | --- | --- |
 | **Listening** | **Microphone**: Listening mode, Input device, Mute hotkey (Push-to-talk hotkey in Push-to-talk), Auto-mute on calls. **Ending a message**: End-of-speech delay, Separator word, Cancel window |
-| **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed) |
-| **Spoken replies** | **Spoken replies**: Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
+| **Names & routing** | Four section tabs, described in [Names & routing sections](#names--routing-sections): **Routing**, **Addressable names**, **Custom words** (while [its flag](#custom-words-preview) is on) and **Decision model** |
+| **Spoken replies** | Five section tabs, described in [Spoken replies sections](#spoken-replies-sections): **Playback**, **Answers**, **Announcements**, **Inbox replies** and **Names & captions** |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
 | **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
 
-In Push-to-talk, End-of-speech delay, Separator word, Auto-mute on calls and Ask aloud are
+In Push-to-talk, End-of-speech delay, Separator word and Ask aloud are
 disabled and keep their saved values, and each says why: End-of-speech delay reads “Applies to
 Always-on listening. Push-to-talk ends on key release.”, Separator word reads “Applies to Always-on
-listening. In Push-to-talk the word is ordinary speech.”, Auto-mute on calls reads “Applies to
-Always-on listening.”, and Ask aloud reads “Ask aloud requires Always-on listening.”
+listening. In Push-to-talk the word is ordinary speech.”, and Ask aloud reads “Ask aloud requires
+Always-on listening.”
+
+**Auto-mute on calls** is on by default and pauses Always-on listening when another app
+uses the microphone. Change it from either listening mode under **Listening > Microphone**.
+Changes save immediately and carry across dashboard reloads and daemon restarts. Push-to-talk
+still captures when you hold the shortcut during a call. The [spoken replies hold](#holding-spoken-replies-during-a-call-preview)
+has its own switch under **Spoken replies > Playback**.
+
+When the desktop reports that call detection is unsupported, the row explains why. You can
+turn a saved on preference off. Turning it on again requires a desktop that supports detection.
+A temporary polling error leaves the switch editable while the desktop retries.
 
 **Input device** chooses the microphone (`inputDevice`): **Built-in microphone**
 (`built-in`, the default), **macOS default input** (`system-default`), or one of the devices the
@@ -1407,32 +1858,81 @@ interprets the id.
 pause, as described at the top of this page. It is disabled in Push-to-talk, where key release ends
 the utterance and the word is ordinary speech.
 
+**Cancel window** (`cancelWindow`) offers `0.5 s`, `1 s`, `2 s`, `3 s`, `4 s`, `5 s`, `6 s`,
+`8 s`, `10 s`, `15 s`, `20 s`, `30 s` and **Off**. A saved length outside the preset list stays
+offered in the menu (see [Voice configuration](#voice-configuration) for the default and accepted
+range). Turning Cancel window **Off** keeps the saved duration so re-enabling it does not lose it.
+
 | Row | Tab | Field | Default |
 | --- | --- | --- | --- |
 | Mute hotkey / Push-to-talk hotkey | Listening | `hotkey` | Control+Command+Option+V |
 | Auto-mute on calls | Listening | `autoMuteDuringCalls` | on |
 | Separator word | Listening | `separatorWord` | `bagel` |
 | Cancel window (duration or Off) | Listening | `cancelWindow { enabled, seconds }` | on, 4 seconds |
-| When unsure (Ask or Show) | Names & routing | `whenUnsure` | `show` |
-| Custom words (preview) | Names & routing | `customWords [{ word, heardAs, boost }]` | none |
-| Speak replies aloud | Spoken replies | `speech.playback` | on |
-| Work started (preview) | Spoken replies | `spokenReplies.workStarted` | off |
-| Completion acknowledgment (preview) | Spoken replies | `spokenReplies.completionAcknowledgment` | off |
-| Direct answers (preview) | Spoken replies | `spokenReplies.directAnswers` | on |
-| When to answer aloud (preview) | Spoken replies | `spokenReplies.scope` | Addressed spoken messages |
-| Addressed messages (preview) | Spoken replies | `spokenReplies.intent` | Questions only |
-| Announce inbox questions (preview) | Spoken replies | `spokenReplies.inboxQuestions` | on |
-| Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
-| Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
-| Always say the agent's call sign (preview) | Spoken replies | `spokenReplies.sayCallSign` | off |
-| Hold spoken replies during calls (preview) | Spoken replies | `spokenReplies.holdDuringCalls` | on |
-| Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
+| When unsure (Ask or Show) | Names & routing > Routing | `whenUnsure` | `show` |
+| Bring Mission Control forward | Names & routing > Routing | `focusBringsForward` | off |
+| Custom words (preview) | Names & routing > Custom words | `customWords [{ word, heardAs, boost }]` | none |
+| Speak replies aloud | Spoken replies > Playback | `speech.playback` | on |
+| Speech speed | Spoken replies > Playback | `speech.speedIncrease` | See [Speech speed](#speech-speed) |
+| Work started (preview) | Spoken replies > Announcements | `spokenReplies.workStarted` | off |
+| Completion acknowledgment (preview) | Spoken replies > Announcements | `spokenReplies.completionAcknowledgment` | off |
+| Direct answers (preview) | Spoken replies > Answers | `spokenReplies.directAnswers` | on |
+| When to answer aloud (preview) | Spoken replies > Answers | `spokenReplies.scope` | Addressed spoken messages |
+| Addressed messages (preview) | Spoken replies > Answers | `spokenReplies.intent` | Questions only |
+| Announce inbox questions (preview) | Spoken replies > Announcements | `spokenReplies.inboxQuestions` | on |
+| Announce reports (preview) | Spoken replies > Announcements | `spokenReplies.reports` | on |
+| Private inbox announcements (preview) | Spoken replies > Announcements | `spokenReplies.privateAnnouncements` | off |
+| Speaker overlay (preview) | Spoken replies > Names & captions | `spokenReplies.speakerOverlay` | on |
+| Live captions (preview) | Spoken replies > Names & captions | `spokenReplies.liveCaptions` | off |
+| Always say the agent's call sign (preview) | Spoken replies > Names & captions | `spokenReplies.sayCallSign` | off |
+| Hold spoken replies during calls (preview) | Spoken replies > Playback | `spokenReplies.holdDuringCalls` | on |
+| Plan forms by voice | Spoken replies > Answers | `planFormsByVoice` | on |
 | Keep a log of what voice heard | Recently heard | `heardLog` | on |
+
+### Names & routing sections
+
+**Names & routing** shows one section at a time, using pill tabs under the Voice tabs (matching
+[Spoken replies](#spoken-replies-sections)). The tab opens on **Routing** and keeps the section you
+chose while you visit other Voice tabs. Left, Right, Home and End keys move between sections.
+Badges on the pills summarize addressable names and warnings, saved custom words, and the active
+decision model. A settings search result, a deep link, or **Fix a word** from Recently heard opens
+the section that holds its control before highlighting or focusing it.
+
+| Section | Groups and rows | Needs the flag |
+| --- | --- | --- |
+| **Routing** | **Unclear requests**: When unsure (Ask or Show) and a summary link to **Decision model**. **Voice focus commands**: Bring Mission Control forward | - |
+| **Addressable names** | **Who you can address**: summary counts, the [roster](#who-can-be-addressed) table, and any agents holding a reserved practice name | - |
+| **Custom words** | [Custom words](#custom-words-preview) list, Add word editor, Import or export, and Try a word | **Voice custom words** |
+| **Decision model** | Active provider status banner and opt-in, **Provider selection** ([decision model](#faster-routing)), and **Provider API keys** (OpenAI Decisions, Jev) | - |
+
+### Spoken replies sections
+
+**Spoken replies** shows one section at a time. Its sections are pill tabs under the Voice tabs,
+and a line under them says what the open section covers. The tab opens on **Playback** and keeps
+the section you chose while you visit other Voice tabs. Left and Right arrow keys move between
+sections and wrap at the ends. Until the Mission Control voices are downloaded, Announcements says
+they are silent and links to **Download them in Playback**. A settings search result or a deep
+link to a control opens the section that holds it before highlighting it. The result for the
+whole tab keeps the section that is open. A section whose flag is off is not offered, and a
+row whose flag is off is not drawn. If the open section's flag turns off, Playback opens. The
+flags are under Settings > Feature flags > Advanced.
+
+| Section | Rows | Needs the flag |
+| --- | --- | --- |
+| **Playback** | Speak replies aloud, the [voice picker](#mission-control-voices) with Play sample and the voice download, [Speech speed](#speech-speed), Hold spoken replies during calls | Hold spoken replies during calls needs **Spoken inbox announcements** |
+| **Answers** | Direct answers, When to answer aloud, Addressed messages, [Spoken answer length](#spoken-answer-length-preview). **Answering by voice**: Plan forms by voice | Every row but Plan forms by voice needs **Spoken inbox announcements**; Spoken answer length also needs **Spoken answer length** |
+| **Announcements** | **Your task**: Work started, Completion acknowledgment. **New inbox items**: Announce inbox questions, Announce reports, Private inbox announcements, and Stop announcement while one plays | **Spoken inbox announcements** |
+| **Inbox replies** | When to file, Which requests, Keep replies for (days), Muted replies | **Spoken inbox announcements** and **Voice replies in the inbox** |
+| **Names & captions** | [Your name](#your-name), Always say the agent's call sign, Say who you focused, Speaker overlay, Live captions | Always say the agent's call sign needs **Spoken inbox announcements**; the overlay rows also need **Speaker overlay** |
+
+With **Spoken inbox announcements** off, Spoken replies offers Playback, Answers and Names &
+captions: Speak replies aloud, the voice picker, Speech speed, Plan forms by voice, Your name and
+Say who you focused.
 
 ### Custom words (preview)
 
-Turn on **Voice custom words** (`voice-custom-words`) in Settings > Feature flags. A **Custom
-words** group then appears on the **Names & routing** tab, below **Who you can address**. It
+**Voice custom words** (`voice-custom-words`) is on by default, under Settings > Feature flags >
+Advanced. While it is on, **Custom words** appears as a section pill on the **Names & routing** tab. It
 lists words voice mishears and what speech-to-text writes instead, such as **MySQL** heard as
 “my sequel”. Voice writes the word wherever it hears one of its forms: in dictation into a focused
 field, in routed messages, and in the live preview.
@@ -1468,7 +1968,7 @@ field, in routed messages, and in the live preview.
   number and nothing is imported. Blank lines and lines starting with `#` are skipped.
 - **Try a word** runs the same replacement on what you type and shows what voice writes.
 - In **Recently heard**, each row has **Fix a word**. Select the misheard words in the row, then
-  press it: the Names & routing tab opens a new word with those words as its form, ready for the
+  press it: **Names & routing > Custom words** opens a new word with those words as its form, ready for the
   right spelling.
 
 The daemon applies the list before anything reads a transcript, in `src/server/voice/custom-words.ts`:
@@ -1567,29 +2067,29 @@ Bilder) at Strong and requires the transcript to stay unchanged
 
 ### Faster routing
 
-On the **Names & routing** tab, the **When a sentence is unclear** group chooses the decision model (`decisionProvider`) and holds a key for
-each provider, since a key belongs to a provider.
+On the **Names & routing** tab, the **Decision model** section chooses the decision model (`decisionProvider`) under **Provider selection** and holds a key for
+each provider under **Provider API keys**, since a key belongs to a provider.
 
-- The line at the top names the provider in use. When no provider is in use, it reads
-  “Not set: routing uses Luna for Codex sessions, and shows the candidates for others”.
+- The status reads **Model routing is off** until [explicit opt-in](#the-model-step).
+  After opt-in, it names the active key provider or describes which rosters can use the routing job.
 - **Decision model**: **Automatic** (null, the default), **Off** (`off`), **OpenAI Decisions**
   (`openai`) or **Jev** (`jev`). Automatic takes the first of four keys that exists, in a fixed
   order: a saved OpenAI Decisions key, a saved Jev key, `OPENAI_API_KEY` in the daemon's
-  environment, `TYPESAFE_API_KEY` in it. So a key in the environment alone switches the decision
-  model on, a saved key beats any environment key, and within each OpenAI Decisions comes first.
+  environment, `TYPESAFE_API_KEY` in it. Key selection only applies after opt-in.
   A provider chosen by name is used only with its own key; another provider's key is never sent
-  to it. Off sends nothing to either, whatever keys exist.
+  to it. Off skips both key providers. After opt-in, the signed-in Codex job can still run.
 - The **OpenAI Decisions key** and **Jev key** rows show **From the environment**, **Saved on
   this Mac** or **Not set**. Enter a key and choose **Save** to add or replace that provider's
   key. Choose **Remove** to delete its saved key. If that provider also has an environment key,
   its row then shows **From the environment**. Each action affects only the selected provider.
   If the daemon cannot read the key store, the rows flag the saved key status as unavailable.
-  The banner still names the provider receiving speech through an environment key, or
+  After opt-in the banner still names the provider receiving speech through an environment key, or
   describes the job and roster fallback when neither provider is in use.
   For storage and disclosure details, see [Saved voice decision keys](security.md#saved-voice-decision-keys).
 
 `GET /api/voice/decision-key` returns `{ provider, keys: { openai: { source }, jev: { source } } }`
-with `source` one of `settings`, `environment` or null. An unreadable store adds
+with `source` one of `settings`, `environment` or null. Before opt-in, the report includes
+`routingOptInRequired: true` and `provider: null` even when a key is present. An unreadable store adds
 `savedKeysUnavailable: true` and the report identifies the usable environment keys.
 Dashboard reads of both config and key status carry the provider selection revision and the
 order in which the daemon read the snapshot. A delayed poll can still show a new cancel-window
@@ -1605,33 +2105,36 @@ after the dashboard has reported the timeout.
 `{ provider, key }`. `DELETE /api/voice/decision-key?provider=openai` removes the saved OpenAI
 Decisions key. Both operations return the updated report.
 
+### Voice configuration
+
 The settings are one `app_config` entry, `voice`, read with defaults so a field an older build
 never wrote needs no migration.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `listeningMode` | `always-on` | Select `push-to-talk` for held capture |
-| `muted` | `false` | Always-on manual mute, by the tray, the hotkey or the dashboard. Operational: a settings restore leaves it alone |
+| `muted` | `false` | Always-on manual microphone mute, by the tray, the hotkey or the dashboard. Controls listening only and does not silence spoken playback. Operational: a settings restore leaves it alone |
 | `hotkey` | `cmd+ctrl+alt+v` | The shared desktop shortcut in the format the Keyboard panel records, or null for none |
 | `autoMuteDuringCalls` | `true` | Stop listening while another app uses the microphone |
 | `endOfSpeechMs` | `2000` | Silence before automatic submission, in milliseconds (500, 800, 1000, 1500, 2000, 3000 or 5000) |
-| `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" (1 to 30 seconds) |
+| `cancelWindow` | `{ enabled: true, seconds: 4 }` | How long a routed message waits for "cancel" before delivery, or a pending voice answer waits before submission (0.5 to 30 seconds in 0.5-second steps) |
 | `whenUnsure` | `show` | `show` the candidates, or `ask` aloud |
-| `speech` | `{ voice: null, playback: true }` | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent |
+| `speech` | `voice: null`, `playback: true`, and the [speech speed default](#speech-speed) | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent. `speedIncrease` controls the pace of Mission Control voices |
 | `planFormsByVoice` | `true` | Whether speech may fill a plan-decision form |
 | `heardLog` | `true` | Whether the text of what voice heard is kept on this Mac for seven days. See [The heard log](#the-heard-log) |
 | `inputDevice` | `built-in` | `built-in`, `system-default`, or a device id from a listener |
 | `decisionProvider` | `null` | Null for automatic, or `off`, `openai`, `jev` |
 | `showTranscript` | `true` | Show the live transcript during capture |
-| `transcriptStyle` | `card` | `card` or `capsule` |
+| `transcriptStyle` | `capsule` | `card` or `capsule` |
 | `transcriptCorner` | `bottom-right` | `bottom-left` or `bottom-right` |
-| `transcriptWords` | `20` | Whole number from 1 to 100 |
+| `transcriptWords` | `50` | Whole number from 1 to 100 |
 | `backend` | `auto` | `auto`, `fluidaudio` or `sherpa-onnx` |
 
 The settings snapshot backs them up under the `voice` domain, except `muted`.
 
 The dashboard's half is `ui.voice` in the UI config: `confirmation` (`pill`, `toast` or
-`popover`, default `pill`) and `indicators` (a list of indicator ids, default `["status-line"]`).
+`popover`, default `toast`) and `indicators` (a list of indicator ids, default `["status-line", "edge"]`).
+Upgrading from before schema 160 updates eligible saved `transcriptStyle`, `transcriptWords`, `ui.voice.confirmation`, and `ui.voice.indicators` fields once to these on-screen defaults while preserving unrelated preferences; omitted fields resolve through the current defaults, any row that cannot be read, validated against the historical field bounds, or rewritten safely is left untouched, and any changes saved afterward are kept.
 The indicators are configured under **Settings > Voice > On screen > In the window**. Select any combination of the status line, top-bar segment, floating button, edge light and composer microphone, or clear all five. Each checkbox sends its own `{ id, enabled }` to `PUT /api/voice/indicators`, so edits to different indicators in different windows are kept. The save response, config read, reconnect snapshot and live indicator event carry the same daemon-scoped `voiceIndicatorVersion` for a given selection. Windows ignore older revisions. In Always-on, click any indicator to mute or unmute. In Push-to-talk, the floating indicator and status line display the hold hint while waiting and “Release to finish” during capture. Hover over or focus a compact indicator to read the same guidance. When voice is unavailable, the control opens Setup. A shortcut appears only while the shell reports a working hotkey.
 
 If an indicator save takes over five seconds, Settings reports that the change is unconfirmed. You can use the checkboxes again while the dashboard refreshes the saved selection. If the write commits after that refresh, the daemon sends the final selection to every connected window. Reconnecting windows receive it in their snapshot.
@@ -1744,7 +2247,7 @@ from Supertone and carry the BigScience OpenRAIL-M licence, including the
 use restrictions in Attachment A. [Original model and licence](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE)
 and [pinned sherpa-onnx conversion](https://huggingface.co/csukuangfj2/sherpa-onnx-supertonic-3-tts-int8-2026-05-11/tree/cca5a0e6c96e1d2c720986bf7e75fcc81dee3ae4).
 
-In **Settings > Voice > Spoken replies**, Automatic uses F4 once downloaded on a
+In **Settings > Voice > Spoken replies > Playback**, Automatic uses F4 once downloaded on a
 listener that can play it. Until then it uses the best installed English voice
 the Mac listener offers, preferring Premium, then Enhanced, then standard.
 Without a playable voice, Mission Control shows the question on screen.
@@ -1766,10 +2269,24 @@ voice in System Settings > Accessibility > Read & Speak, or choose another voice
 As soon as the daemon reports a live sample, **Stop** can end it, even while
 the picker is waiting for the reply to its play request.
 
+### Speech speed
+
+With the **Voice addressing** preview enabled, **Speech speed** in **Settings > Voice >
+Spoken replies > Playback** sets how fast Mission Control voices speak. It accepts whole percentages
+from **0% (Normal)** to **100% faster (2×)**.
+The default is **25% faster (1.25×)** for any profile that has yet to save a speed,
+including profiles created before the slider was available.
+
+The next reply, announcement, routing question, focus confirmation or voice sample uses
+the saved speed. A reply already underway keeps its speed through its last part.
+Apple voices use their usual speed.
+While a speed change is saving, **Cancel sample** drops the queued sample and lets the speed
+save finish.
+
 ### Direct spoken answers (preview)
 
 With Voice addressing and the **Spoken inbox announcements** preview enabled, open
-**Settings > Voice > Spoken replies**. **Direct answers** lets a session or resident
+**Settings > Voice > Spoken replies > Answers**. **Direct answers** lets a session or resident
 answer in its assigned voice. Under **Addressed spoken messages**, “Finch, did CI
 pass?” can receive a brief spoken answer. **Questions only** uses the responder's
 classification of your request. Choose **Any message that invites a reply** to
@@ -1795,11 +2312,20 @@ example when several steers already share a Codex turn, the daemon asks
 the responder to append a daemon-issued receipt. That line is visible in native
 terminals and exported transcripts. The dashboard shows the full written
 answer with the verified receipt hidden. It also hides the request line on the
-operator turn that received it. A line copied from a terminal into another
+operator turn that received it, from the turn's first draw: a delivery whose native record is
+still being confirmed is hidden as well (`pendingRequestId`), so the line never flashes in the
+conversation and then disappears. A line copied from a terminal into another
 message stays visible and searchable. Each recipient of a split address has its own
-request. An operator dispatch reserves its request ID before launch. The agent's first
-prompt includes the request line only when the **Spoken inbox announcements** preview is
-enabled. If Pi's terminal environment has too little room for the extra task context,
+request.
+
+An operator turn carries the request line only while a session voice could speak the answer:
+Voice addressing and **Spoken inbox announcements** on, **Speak replies aloud** on, a listener
+that can play audio, and the Mission Control voices downloaded
+(`VoiceStateStore.spokenAnswersUnavailable`). Mute, a call and a held talk key do not count, since a
+held reply still plays after a call. Otherwise the agent receives your words alone and makes no
+`spoken_reply` call, so an installation that has not set up spoken replies pays nothing for them.
+An operator dispatch reserves its request ID before launch, and the agent's first prompt follows
+the same rule. If Pi's terminal environment has too little room for the extra task context,
 Pi falls back to the original prompt and keeps the preview's request line.
 A queued request follows its conversation through **Continue in terminal**. A session
 restored on the same SDK conversation and work episode can verify a staged receipt.
@@ -1809,8 +2335,9 @@ from another resident run remain silent.
 An eligible answer plays at most once. It uses the responder's takeaway of up to
 two sentences and 25 words, or “My reply is ready.” if the takeaway is missing,
 unsafe, or over budget. With [**Always say the agent's call sign**](#saying-the-call-sign-preview)
-on, the speaker's call sign comes first. The source mute, Voice mute, call detection, **Speak replies
-aloud**, and availability of that speaker's downloaded voice all apply at handoff. An answer that a
+on, the speaker's call sign comes first. The source mute, call detection, **Speak replies
+aloud**, and availability of that speaker's downloaded voice all apply at handoff. Microphone mute
+controls listening only and does not silence spoken answers. An answer that a
 detected call silences is [held for after the call](#holding-spoken-replies-during-a-call-preview).
 While you hold push-to-talk, a verified answer waits for release and is checked again.
 Reading the conversation in another window or reconnecting does not repeat it.
@@ -1870,9 +2397,75 @@ request or reply text. `SettleBlocker` and `WrittenFinalEvidence` in
 | `shared-turn` | Final outcome | The final could not be attributed to this request alone. A final that carries more than one receipt line settles none of their requests. |
 | `cancelled` | Final outcome | The turn was interrupted or replaced before the final. |
 
+### Speaker overlay (preview)
+
+**Speaker overlay** (`voice-speaker-overlay`) is on by default, and needs **Voice addressing** and
+**Spoken inbox announcements**. All three switches are under Settings > Feature flags > Advanced. In **Settings > Voice > Spoken replies > Names & captions**,
+**Speaker overlay** shows the current session or resident in a small pill below the top right
+of the title bar. On Fleet, the pill sits below the Line so its counts stay visible.
+After a disconnect, the pill stays hidden until the dashboard receives a fresh snapshot.
+It uses the call sign even when **Always say the agent's call sign** is off.
+Without one, it uses the speaker's display name. Voice samples and Mission Control's own prompts
+have no session speaker and do not show the pill.
+
+**Live captions** starts off. Turn it on to follow the spoken words below the name. Only the
+current audio part supplies captions. If you turn captions on during playback, the macOS listener
+uses the WAV already playing. It checks whole words in sequence against a second local speech
+model before using the sound level to locate each later onset. Standalone punctuation stays
+in the caption without taking a word's place. If recognition fails or matches only part of
+the line, the listener tries once more on the same audio without replaying it. The listener
+keeps the first pass if the new words conflict with the accepted prefix or their timings
+would run backward after restoring the accepted word starts. If the two
+models disagree on spelling, the listener checks the synthesis text against a competing
+whole word at the same position and time. When the models group words differently,
+the listener matches the full sequence against the caption segments and uses timed
+tokens inside each segment. For Japanese, it can also match local phonetic readings
+when both passes agree. A transient upload failure gets one separate retry.
+
+When recognition is unavailable or matches only part of a line, the daemon uses
+speech activity in the playing WAV to pace the remaining words. It detects when
+speech resumes after silence and uses sustained rises in volume for connected
+speech. These cues approximate word boundaries. Listener timings take precedence
+as they arrive. If there are too few cues, the remaining words wait for more
+timings or normal completion. On interruption, the caption keeps visible words
+reached by either the listener or the audio cues. Late timing reports update
+that cutoff against the original stop time.
+Captions always use the original spoken text. Timings that
+arrive during the fade can recover the spoken prefix without extending the one-second deadline.
+The dashboard checks progress shortly after each part starts and when captions
+are enabled during playback. With captions off, the check carries no caption text.
+The dashboard uses the connection's initial clock reading to estimate the response delay.
+If that reading is uncertain, it checks the daemon clock up to twice while the overlay is enabled.
+If the first progress read fails or takes 200 ms or longer and the part is still playing,
+the dashboard checks once more to catch up without repeating earlier words. The browser also
+finds word boundaries in text without spaces, such as Japanese.
+Timing resets at each new part and works even when the dashboard
+and daemon clocks disagree. Written-only text stays out of captions. When playback finishes, the caption
+shows the final words even if the dashboard fell behind. In either listening mode, the dashboard
+keeps a request open for the current part even when only the call sign is visible.
+It can start the fade on a normal finish
+or freeze the visible words on interruption before the event stream catches up.
+Switching listening modes keeps that request valid for the same daemon and audio part.
+If the stop update arrives late, the dashboard removes words
+scheduled to appear after the interruption. A progress check that confirms the same part has
+stopped applies the cutoff immediately, even if the event stream is delayed.
+If the progress check or open request finds a newer part playing, the overlay switches to its speaker and caption
+immediately. Older events arriving afterward cannot bring back the previous speaker.
+If the next speaker has already finished, the previous speaker disappears immediately,
+even when only the call sign is visible.
+Turning on captions during playback shows the current spoken words. Turning off captions clears
+the words, and turning off the overlay hides the whole pill. The newest setting takes effect
+as soon as the event stream, progress check or open request reports it. Older responses cannot
+reverse that choice.
+The name and caption stay for 800 ms and fade over 200 ms
+from the end or interruption of playback. A late stop update shortens or skips the fade.
+Turning off captions during the fade clears the words until speech starts again.
+A new speaker takes over immediately. Turning off the overlay hides both and keeps your caption
+preference for next time.
+
 ### Spoken inbox announcements (preview)
 
-With the **Spoken inbox announcements** preview (`voice-spoken-replies`, off by default), Voice
+With the **Spoken inbox announcements** flag (`voice-spoken-replies`, on by default), Voice
 addressing and **Speak replies aloud** all on, a session or resident says one short line when it
 files something new for you:
 
@@ -1924,14 +2517,15 @@ samples.
 
 **Silencing.** The session toolbar's speaker menu shows the session's voice and mutes that
 session; a resident's session shows and mutes its resident, which the resident editor also
-offers. A mute applies at once to lines waiting and playing, and lasts across launches. Manual
-mute, a detected call (even with call auto-mute off), turning Speak replies aloud or the preview
-off, or turning a switch off stops a line that is playing and drops what waits. A detected call
+offers. A source mute applies at once to lines waiting and playing, and lasts across launches. A
+detected call (even with call auto-mute off), turning **Speak replies aloud** or the preview
+off, or turning a switch off stops a line that is playing and drops what waits. Manual microphone
+mute controls listening only and does not stop or suppress announcements. A detected call
 keeps those lines instead while [**Hold spoken replies during calls**](#holding-spoken-replies-during-a-call-preview) is on. While the
 push-to-talk key is held a new line waits instead of starting, including one whose audio was
 being prepared when the key went down, and plays when the key is released if it is still fresh
 and eligible; releasing the key never stops a line. **Stop
-announcement** in Spoken replies stops the current line.
+announcement** in Spoken replies > Announcements stops the current line.
 
 **Order and recovery.** Announcements share the one speech queue with spoken questions and
 samples. The line already playing finishes; then a routing question or sample goes ahead of
@@ -1978,7 +2572,7 @@ their announcer when they are constructed.
 
 ### Replies in the inbox (preview)
 
-With the **Voice replies in the inbox** preview (`voice-inbox-replies`, off by default) on, along
+With the **Voice replies in the inbox** flag (`voice-inbox-replies`, on by default) on, along
 with Voice addressing and **Spoken inbox announcements**, the written reply to a voice request is
 filed under **Replies** in the inbox whenever it was not fully spoken. "Finch, fix CI." Finch
 works and writes its final. If the line Mission Control speaks is the generic cue, it says "My
@@ -1987,21 +2581,56 @@ call sign, with the age and the written reply. See
 [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
 
 **When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
-`covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
+`covers: true` when the spoken version carries the whole reply, and the request line asks for it
 only while this preview is on. The daemon then vetoes that attestation when the written final holds
 a link (with or without a scheme), a path, inline code, a fenced block, a Markdown table or an
-image. A reply is fully spoken only when `covers` was attested, the line that played was that
-takeaway rather than the generic cue, nothing was vetoed, and the line played to its end. One
-function decides this from the written text alone (`replyComplete` in
-`src/shared/voice-replies.ts`), so a restarted daemon decides the same way.
+image. A reply is fully spoken only when `covers` was attested, the line that played was the
+longest version supplied rather than a shorter fallback or the generic cue, nothing was vetoed, and
+the line played to its end. One pure function decides this (`replyComplete` /
+`evaluateReplyCoverage` in `src/shared/voice-replies.ts`), evaluated on the full written final
+before the 64 KiB storage limit.
+
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, the
+request marker and Push-to-talk conversation guidance ask for `covers: true` only when the spoken
+version carries every result, exception, remaining action and verification detail the operator
+needs. Strict coverage evaluation narrows only the standalone conjunction "and/or" while keeping
+unfamiliar slash tokens vetoed, strips only a single validated `<spoken>` transport paragraph in
+conversation mode, and conservatively files the written reply on unmatched numbers, polarity or
+negation contradictions, unspoken caveats or remaining steps, verification references, or uncertain
+paraphrases. Speech completion proves playback finished on a listener, never that a person heard it.
+Under **Every reply** (`always`), speech never suppresses new confirmed in-scope finals (except when
+a held answer was already verified under `unspoken` before you switched to **Every reply**; see
+**Held playback and duplicate clearing** below); if saving or filing fails transiently, storage
+recovery and delivery-failure notices apply as described under **Changes while a line waits**.
+
+**Held playback and duplicate clearing.** When a call holds a spoken direct answer under
+`focused-inbox`, Mission Control attempts to file the written fallback right away (scheduling
+bounded storage recovery if that write fails) and binds server-only proof (request reference,
+opaque conversation identity, spoken version, full-final coverage verdict, hold-time filing policy
+and render fingerprint) to the held record. Proof fields are never sent to the browser. Later, when
+**Play** or **Play all** finishes that held line completely, Mission Control clears only that
+matching filed written Reply (or settles a matching confirmed unfiled Reply whose filing write
+failed so storage recovery cannot create an unread duplicate, handled as `held-playback`) if the
+filing policy is `unspoken` at both hold time and verified playback time, the preview and
+generation remain live, the Reply is unexpired, the render fingerprint and stored version match,
+and no follow-up task or sent reply conflicts. Once verified playback has been recorded under
+`unspoken`, a later change to **Every reply** before retry or restart recovery still settles that
+already-verified completion. **Clear all**, **Mark read** on held audio, queue eviction,
+interrupted replay and ordinary Reply **Play** never clear written Replies. If verified playback is
+still awaiting Reply settlement and its completion record cannot be preserved outside
+`voice_call_holds`, **Clear all** fails and leaves the held audio in place rather than erasing that
+proof. Listeners without
+`audioParts` cannot play multi-part long answers from the held list and retain the written
+fallback. Turning off `focused-inbox` invalidates held proofs immediately while keeping held audio
+lines playable and existing filed Replies intact.
 
 | Request outcome (in scope) | Filed? |
 | --- | --- |
 | Takeaway played to the end, fully spoken | No with **Only when not fully spoken**; yes with **Every reply** |
 | Takeaway played to the end, not fully spoken | Yes |
 | Generic cue, or a filtered, expired or over-budget takeaway | Yes |
-| Stop, a talk-key press, mute, a call, a source mute or a setting change mid-line | Yes |
-| Playback off, Voice muted, a missing voice, no listener, a stale line, a refused admission | Yes |
+| Stop, a talk-key press, a call, a source mute or a setting change mid-line | Yes |
+| Playback off, a missing voice, no listener, a stale line, a refused admission | Yes |
 | Daemon restart while the line's outcome was pending | Yes, at startup |
 | The agent posted a report bound to this request | No; the report stands in |
 | Request cancelled or never confirmed | No |
@@ -2015,26 +2644,37 @@ in the conversation." A takeaway that is not fully spoken keeps its words, and t
 adds "More is in your inbox." after the budget check, the way it adds the call sign before the
 line. With the preview off every line is unchanged.
 
-**Settings.** **Settings > Voice > Spoken replies > Replies in the inbox** holds three settings.
+**Settings.** **Settings > Voice > Spoken replies > Inbox replies** holds three settings, above the **Muted replies** list.
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, **Settings > Inbox** exposes the same shared Reply filing, scope, retention, and muted-replies editor, warns before shortening retention so older stored Replies are not expired unexpectedly, and keeps **Spoken answer length** independent of **Written detail**.
 `mission_settings` can find and read them, and only the dashboard changes them, because they
 decide what operator reply text is stored and for how long.
 
 | Setting | Key | Values | Default |
 | --- | --- | --- | --- |
 | When to file | `voice.spokenReplies.replyFiling` | **Only when not fully spoken** (`unspoken`), **Every reply** (`always`) | `unspoken` |
-| Which requests | `voice.spokenReplies.replyScope` | **Spoken requests** (`voice`), **Spoken requests and typed ones that got a spoken cue** (`voice-and-cued`), **All operator requests** (`all`) | `voice-and-cued` |
+| Which requests | `voice.spokenReplies.replyScope` | **Spoken requests** (`voice`), **Spoken requests and typed ones that got a spoken cue** (`voice-and-cued`), **All operator requests** (`all`) | `voice` |
 | Keep replies for (days) | `voice.spokenReplies.replyRetentionDays` | whole days, 1 to 30 | 7 |
 
-A typed request is cued when its start or final line was handed to a listener. **All operator
-requests** includes a dispatch's first prompt. A reply you send from a Reply inherits the scope of
-the Reply it answers: its answer is in scope whenever that Reply's own request is under the current
-setting, so the answer to a typed inbox reply files under the default, and so on down a chain of
-replies. A Reply deleted at its cap passes nothing on. The group also lists **Muted replies** with
+By default only spoken requests are in scope, so a typed request on its own files no Reply even
+when its line was spoken. A typed request is cued when its start or final line was handed to a
+listener. **All operator requests** includes a dispatch's first prompt. A reply you send from a
+Reply is typed, and inherits the scope of the Reply it answers: its answer is in scope whenever
+that Reply's own request is in scope under the current setting. Under the default, the answer to
+a typed inbox reply to a spoken request's Reply files, and so on down a chain of replies. A Reply
+filed for a typed request under a wider scope passes nothing on once the setting is narrowed to
+**Spoken requests**. A Reply deleted at its cap passes nothing on. The group also lists **Muted replies** with
 **Unmute** for each agent.
+
+The default was `voice-and-cued` when this preview first shipped. A stored scope is always kept,
+and the new default applies only where none is stored. Every voice save stores the whole voice
+config, defaults included. So an install whose scope was still the old default when it saved any
+voice setting stores `voice-and-cued`, which cannot be told apart from a deliberate choice, and
+keeps that scope until **Which requests** is changed. An install that had selected **Spoken
+requests** or **All operator requests** stores that selection.
 
 **On a Reply.** **Play** speaks the stored takeaway again in the voice recorded on the Reply,
 through the speech manager's `reply` purpose: interactive, repeatable, and with no announcement
-claim, so it never stops a later Play. **Speak replies aloud**, Voice mute, a call, the speaker's
+claim, so it never stops a later Play. **Speak replies aloud**, a call, the speaker's
 mute and the voice's availability apply, and a disabled Play says why ("No spoken version was
 written." when there is none). Press it again to stop. Play never marks a Reply read. **Mark read**
 (Cmd+Enter) removes it. "Finch, mark read" works the way it does for reports: the open card first,
@@ -2055,15 +2695,32 @@ and the request its reply became (`follow_up_task_id`, `reply_request_id`), so b
 restart.
 
 **Report replacement.** When a session posts a report while it has exactly one open operator
-request from the last day, the report is bound to that request. A bound request files no Reply,
-and a Reply already filed for it leaves the inbox. With two or more open requests nothing binds and
-both stand.
+request from the last day, the report records that candidate request ID. With `focused-inbox` off,
+a bound request files no Reply and a Reply already filed for it leaves the inbox. With
+`focused-inbox` on, the candidate binding is preserved for later correlation without discarding or
+handling an eligible written Reply, so caveats and failed playbacks remain visible beside the
+report. With two or more open requests nothing binds and both stand. A report alone never creates a
+Reply.
 
-**Changes while a line waits.** Where the final line points is read when it speaks. If **Which
-requests** narrows to spoken requests while a typed request's line waits, that request files nothing
-and its line says the reply is in the conversation. `covers` counts only for the takeaway the line
-speaks: if the agent's first staging call came while the preview was off and a retry attested a
-different takeaway, the one spoken is treated as not complete, so its Reply files.
+**Changes while a line waits.** Where the final line points is read at every render and handoff. If
+**Which requests** narrows to spoken requests while a typed request's line waits, that request
+files nothing and its line says the reply is in the conversation. Under `focused-inbox`, hiding the
+**Replies** category or muting that speaker also switches the spoken cue away from promising an
+inbox Reply while filing continues. If saving a confirmed final to SQLite fails transiently, Mission Control stops promising inbox
+delivery, attempts to record a content-free failure marker (in SQLite or, if SQLite rejects the
+write, in a fallback file) without logging reply text, and runs bounded retries: initial
+confirm-time saves retry within the original outcome deadline, while any failed filing write
+retries until the later of the original outcome deadline and a separate bounded storage recovery
+window measured from the write failure. Recovery resolves that marker. Mission Control surfaces a content-free failure notice in the
+inbox if retries are exhausted during normal operation, if the bounded retry queue evicts a
+pending save, if an initial-save retry finds the delivery or session unavailable, or if the daemon
+restarts while an initial save or failed filing write remains unresolved with an undismissed
+failure marker retained in SQLite or in the fallback file. The notice offers **Open conversation**
+and **Dismiss** while that conversation is live; once the conversation has ended, it explains that
+the conversation is no longer open and still offers **Dismiss**. If Mission Control cannot save the
+dismissal, the notice stays visible so you can try again. `covers` counts only for the version the line speaks: if the agent's first
+staging call came while the preview was off and a retry attested a different version, the one
+spoken is treated as not complete, so its Reply files.
 
 **Stored, and for how long.** Mission Control stores the written reply (at most 64 KiB; a longer
 one keeps its start and says the rest is in the conversation) and the agent's takeaway in
@@ -2095,8 +2752,8 @@ every reply still waiting for its line's outcome files before the inbox is serve
 
 ### Saying the call sign (preview)
 
-**Always say the agent's call sign** (`spokenReplies.sayCallSign`, off by default) sits above
-**Direct answers** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+**Always say the agent's call sign** (`spokenReplies.sayCallSign`, off by default) sits under
+**Your name** in **Settings > Voice > Spoken replies > Names & captions** while the **Spoken inbox announcements**
 preview is on. Turned on, every line a session or resident speaks starts with its call sign, so you always
 know who is talking. It covers every producer: direct answers and their fallback, Work started,
 Completion acknowledgment, and inbox question, decision form and report announcements.
@@ -2136,9 +2793,9 @@ next line and never stops a line that is already prepared or playing.
 
 ### Spoken answer length (preview)
 
-With the **Spoken answer length** preview (`voice-answer-length`, off by default), Voice
-addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken replies** shows
-**Spoken answer length** under **Direct answers**:
+With the **Spoken answer length** flag (`voice-answer-length`, on by default), Voice
+addressing and **Spoken inbox announcements** on, **Settings > Voice > Spoken replies > Answers** shows
+**Spoken answer length** under **Addressed messages**:
 
 | Length | What is spoken | Budget |
 | --- | --- | --- |
@@ -2193,8 +2850,8 @@ runs late ends the answer after the last good part. The tail "More is in your in
 part when [Replies in the inbox](#replies-in-the-inbox-preview) files the rest.
 
 **Interruptions.** Pressing the talk key during a long answer, or during Play, stops it at once
-(see [Push-to-talk and spoken replies](#push-to-talk-and-spoken-replies)). Stop, Voice mute, a
-call, the speaker's mute and turning a setting off end the remaining parts. A routing question,
+(see [Push-to-talk and spoken replies](#push-to-talk-and-spoken-replies)). Stop, a
+call, the speaker's mute and turning **Speak replies aloud** or a category off end the remaining parts. A routing question,
 a voice sample or a focus confirmation admitted mid-answer waits for the part playing now, then
 the answer ends and that line plays: it needs the speaker and the microphone. Every one of these
 leaves the answer not fully spoken, so with Replies in the inbox on, its written reply files. A
@@ -2212,8 +2869,8 @@ spoken answer and its level are stored with the Reply (`voice_replies.spoken_ans
 
 ### Holding spoken replies during a call (preview)
 
-**Hold spoken replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits under
-**During a call** in **Settings > Voice > Spoken replies** while the **Spoken inbox announcements**
+**Hold spoken replies during calls** (`spokenReplies.holdDuringCalls`, on at first) sits at the end of
+**Settings > Voice > Spoken replies > Playback** while the **Spoken inbox announcements**
 preview is on. With it on, nothing speaks while a call is detected: no session, resident or
 Mission Control voice. Every line a session or resident would have said is kept in a list to play
 after the call. With it off, a call behaves as it did before the list existed: session and
@@ -2222,17 +2879,24 @@ resident lines and focus confirmations are dropped, a routing question stays sil
 
 The call is the one the desktop shell already detects for **Auto-mute on calls**: another app
 holding the microphone. Mission Control does not tell one calling app from another, so the panel
-says "Call detected". The hold follows the detection whatever **Auto-mute on calls** says; that
-switch decides only whether listening turns off too.
+says "Call detected", and any app that has the microphone running counts. The log names those
+apps ([Reading a call from the log](#reading-a-call-from-the-log)). The hold follows the
+detection whatever **Auto-mute on calls** says; that switch decides only whether listening turns
+off too.
 
 **What is held.** Every producer's line: direct answers and their fallback, Work started,
 Completion acknowledgment, inbox question and decision form announcements, and report
 announcements. A line already playing when the call starts stops through the listener's stop
 handshake and is held whole; lines waiting behind it are held too. A line its producer would no
-longer speak (stale, muted, switched off, over the spoken-line budget) is not held, and nothing is
-held while you have muted Voice, since mute drops every line. Each line
-keeps the speaker's call sign (or display name), the time, a kind, its words and an estimated play
-length:
+longer speak (stale, speaker muted, switched off, over the spoken-line budget) is not held, and nothing is
+held while **Speak replies aloud** is off. Microphone mute does not prevent holding replies during a call.
+
+Detailed and Extended answers keep their original words and length setting, even after a restart.
+Play reads them sentence by sentence. If **Spoken answer length** is now off or the listener
+cannot play parts, the answer stays unread and the panel explains why.
+
+Each line keeps the speaker's call sign (or display name), the time, its words, an estimated play
+length and one of the following kinds.
 
 | Kind | Held for |
 | --- | --- |
@@ -2247,7 +2911,13 @@ and **Play sample** answers "A call is in progress. Play a sample after it ends.
 **The tray and the panel.** While the call holds lines the menu bar title reads "4 held", and
 after the call "4 to play". The tray menu adds **Held Replies: 4 held** (or **to play**), which
 opens the tray popover with the held list above Recently heard. The same list shows at the top
-of **Settings > Voice > Recently heard**. During the call the panel says **Voice playback held**,
+of **Settings > Voice > Recently heard** in both the desktop and browser dashboards. From any
+other Voice tab, choose **Held replies** beside the listening status. It appears during a hold,
+even before the first reply, and stays while the list has entries. You can also search for
+“held replies” and choose **Recently heard**. A browser alone cannot detect calls. The desktop
+app reports microphone activity to the daemon that serves both dashboards.
+
+During the call the panel says **Voice playback held**,
 "Held since 12:41 - 4 replies, about 0:28 to play", and "Auto-listening is also off" when listening
 is auto-muted; the play buttons are disabled. A call with nothing held shows the banner during the
 call and nothing after it.
@@ -2262,18 +2932,47 @@ call and nothing after it.
 
 A line played to the end leaves the count and stays listed as read; a line stopped or cut off
 stays unread. Played and read lines are removed when the next call starts. Playing is refused
-during a call, while Voice is muted, while Speak replies aloud is off, or while the speaker's voice
+during a call, while Speak replies aloud is off, or while the speaker's voice
 is not ready, and the panel says why.
 
 **Bound and restart.** The list keeps the newest 50 lines. Past that, a line already played or
 read is removed first, then the oldest unread line, and the panel says how many were dropped. The
 list, its read marks and that count are kept in the daemon's database (`voice_call_holds`,
-`voice_call_hold_state`), so they survive a restart and a long call. These are the only spoken
-words Mission Control stores; they are deleted by Clear all, by the bound and when the next call
-starts once read, and they are never logged. Turning Voice or the preview off deletes the whole list,
-since no panel or route can then show or clear it; so does a daemon that starts with either off. A
-session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
+`voice_call_hold_state`), so they survive a restart and a long call. The held words are deleted
+by Clear all, by the bound and when the next call starts once read. They are never logged.
+Turning Voice or the preview off deletes the whole list because no panel or route can then show
+or clear it. The daemon also clears the list if it starts with either off. A session can turn **Hold spoken replies during calls** off, but only the operator can turn it on,
 because it is what stores the words.
+
+#### Reading a call from the log
+
+A hold that starts with no call you recognize, a line heard as its name alone, or a sample that
+played during a call can be explained from `daemon.log`. These lines carry names of apps, counts,
+durations and causes. They never carry a spoken word, a speaker's call sign or a title.
+
+```sh
+grep -E "Voice call|\[voice\] (call|speech)" ~/.mission-control/daemon.log
+```
+
+| Line | Written by |
+|---|---|
+| `Voice call detected apps=...` | The desktop, when the microphone check first sees another app with input running. `apps` lists up to eight distinct bundle identifiers or process names (`us.zoom.xos`; two processes of one app are one name; when more than eight apps hold the microphone, the eight that sort first, so the same holders always give the same list whatever order the system lists its processes in), or `unknown` when none could be read. A holder whose two name lookups (bundle identifier, then process name) both fail is left out of the list rather than given a stand-in name, so a call held only by such apps shows `unknown` and can never replace the last holder that was identified, which the end lines still name. The names come from the same scan that found the call, so they are the apps that held the microphone when it was seen. The log is private to your account (mode 0600), and only app names are written: no window title, no audio. |
+| `Voice call apps changed apps=...` | The desktop, when a call goes on but a different set of apps holds the microphone. The same apps listed in another order are no change. |
+| `Voice call cleared durationMs=... apps=...` | The desktop, when no other app has input running. Detection looks at the microphone every 500 ms and has no delay in either direction. |
+| `Voice call detection failed, keeping callActive=...: ...` and `Voice call detection recovered callActive=...` | The desktop, once each, when the microphone query starts and stops failing. While it fails the last reading is kept, so a call can look stuck. The settings row says "Retrying microphone check". |
+| `[voice] call detected holding=... autoMute=... detection=... apps=...` | The daemon, when it first sees a call in a fresh shell report. `holding` says whether lines are being held, `detection` is `failing` while the shell's query fails, and `apps` is the holder list in that report (`callApps`, marked `last-known:` while `detection=failing`). A holders message sampled after that report is written as `confirmed=... apps=unattached:...`, as the hold lines below explain. The daemon keeps only letters, digits, `_`, `.`, `-` and space in a name, turning anything else into `?`, and ignores a list of more than eight names or a name over 100 characters, so a report cannot add a line or a field to the log. |
+| `[voice] call cleared durationMs=... unread=... reason=... apps=...` | The daemon, when the call ends. `apps` is the last holder list the shell named during the call, which is not carried over from an earlier call. `unread` is the held list's unread count at that moment, whether or not lines were held when the call began. `reason=shell-report-lapsed` means the shell stopped reporting for 15 seconds, so the daemon ended the call itself. |
+| `[voice] call hold started reason=... unread=... apps=...` and `[voice] call hold ended reason=... durationMs=... unread=... apps=...` | The daemon, each time lines start or stop being held. A hold normally follows the call, but it can start or end on its own while a call continues, so it has lines of its own. `reason` lists every condition that changed since the last publication: `call-started` or `call-ended`, `setting-on` or `setting-off` (**Hold spoken replies during calls**), `preview-on` or `preview-off` (Spoken inbox announcements), `voice-on` or `voice-off`, joined with `+`, `startup` for the first publication, or `other` when the hold changed while none of those did. `apps` is who holds the microphone in the latest report while the call goes on, `unknown` when it names nobody or leaves the list out altogether (never an earlier call's or an earlier sample's name), `last-known:` followed by the names while the shell's microphone query is failing (it keeps its last reading then, so the names are not confirmed), and the last holder once the call has ended. A call whose shell report lapsed before a newer report arrived is ended in the log (`call cleared reason=shell-report-lapsed`, with the holder its last report or an earlier sample named, never a holder sampled after that report) before that report is applied, and the new report then has its own `call detected` line. Hold lines are written only when the held list itself starts or ends, so a hold that carries on across the late report has no hold line at that point and follows the same lifecycle it always did. The shell refreshes the list from every 500 ms sample while a call lasts, and carries it in every report the shell already sends (a change in the call or the capability, the hotkey, and the 5 second heartbeat). When only the holder changes while the call goes on, the shell sends the names alone in a holders message (`POST /voice/shell-holders`), never as a report, so call detection and holds last exactly as long as without the diagnostics. A line written while a call goes on, whether the call-start line or a hold line, names the holder in the latest report, unless the shell sampled a holders message after that report. Such a message cannot be told from one the next call sent while this call's report (a delayed start or a delayed end) is still in flight, so the line writes `confirmed=` followed by what the latest report itself read, then `apps=unattached:` followed by the newer names (`confirmed=us.zoom.xos apps=unattached:com.example.dictation`). `confirmed` is that report's own reading: `last-known:` followed by its names when its microphone query was failing, and `unknown` when it named nobody, never an older reading filling in. The next report covers the message, and later lines name it plainly. The lines that end a call keep their own rule below. Every holder reading, from a report or a holders message, is kept in the order the shell sampled it, and a call reads the readings inside it: from the report that started it to its end. A message from an earlier call, or one sampled after a lapsed call's last report, never names the call it was not sampled in, however late or early it arrives. One older than the report lifetime is dropped. The `last-known:` mark comes from the reading that supplied the names: a holders message is always a successful scan, so it is never marked. One that reaches the daemon before the report that starts the call is kept, since the shell may have sampled it after that report: it starts no call by itself and is read only while a report says a call is on. The last holder that the end lines name is likewise ordered by when the shell sampled it, not by when it arrived, so a heartbeat delayed behind a newer holders message does not put the earlier holder back. The daemon keeps the 32 newest readings and, beyond them, the newest identified one it dropped, so a call held for a long stretch of unresolved readings still names its last identified holder at its end, and the next call, which starts after that reading, never does. |
+| `[voice] speech playback purpose=... outcome=... cause=... handedOff=... heard=... sinceStartMs=... durationMs=... textChars=... nameChars=... part=... voice=... kind=... speaker=... call=... job=...` | The daemon, once for every spoken line when it ends, with the `job` of its `started` line. A `handed` line with no `started` line means the listener never reported a start, which can be a line it did not play, one still waiting, or a report that did not arrive. A `started` line with no `playback` line yet may belong to a line that is still playing. One that never gets its `playback` line is consistent with the daemon having stopped before the line ended (a daemon start-up line after the `started` line would say so), but the log alone does not prove it. For a long answer, `heard`, `sinceStartMs` and `durationMs` describe the part named by `part=`, never an earlier part: a part stopped before the listener started it says `heard=no` after the earlier parts' own `started` lines. `heard=yes` means the listener reported that part started, so `heard=yes` with `outcome=stopped` is a line that started and was interrupted. `sinceStartMs` is the daemon's elapsed time from the started report of the part named by `part=` to the line being finalized; for a start the listener reported only in its end receipt, it is the interval that receipt records between the recovered start and the end, or `-` when the two times do not order. It is not audio time: it includes any wait for the listener to acknowledge a stop, but starts afresh at each part of a long answer, so it never includes the earlier parts or the gaps between them. `sinceStartMs` well under `durationMs` (the synthesized length of the current part) is consistent with a cut-off, but neither it nor the character counts can say which words were heard: `nameChars` and `textChars` are lengths, not a position in the audio. `outcome` is `finished`, `stopped`, `failed`, `timed-out` or `dropped`. `cause` says why the daemon ended it (`call-hold`, `call`, `call-auto-mute`, `no-longer-valid`, `text-changed`, `talk-key`, `muted`, `push-to-talk`, `playback-off`, `voice-off`, `withdrawn`, `card-closed`, `yielded-to-next-line`, `next-part-failed`, `handoff-not-ready`, `invalid-before-start`, `invalid-before-handoff`, `over-budget`, `no-target`, `listener-changed`, `claim-refused`, `conversation-ended`), or `-` when the listener or a timer ended it. A routing question that call auto-mute interrupts says `call-auto-mute`, apart from `muted` (the microphone mute) and `push-to-talk` (the listening mode), since only the first is the call detector's doing. |
+| `[voice] speech opened purpose=... textChars=... call=... job=...` | The daemon, when a routing question, a sample or a focus line opens. These take no row in `voice_announcements`, so this line is their only record. `job` is the line's random identifier, shared with its `started` and `playback` lines and never derived from its words. |
+| `[voice] speech handed purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, when a line is handed to the listener: the same moment `voice_announcements.handed_at` is written, and for every purpose, including routing questions and samples that write no row. A long answer logs one more `handed` line, with its own `part=`, as each later part is handed over; `handed_at` is written once, for the first handoff. It is written at that moment, so a handoff stays discoverable even if no start or outcome follows. It records only that the daemon offered the line to the listener: not that the listener fetched it, started it or played any of it. |
+| `[voice] speech started purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when the listener first reports a line started (each later part of a long answer adds its own `started` line, with its own `part=`). It is written at that moment, so a daemon that exits before the line ends still leaves it. It records the listener's report that playback began and nothing more: not which words were audible, and not that audio came out. A start the listener reported only in its end receipt is logged when that receipt arrives, which can be after the call cleared, so it reads `recovered=yes startUs=<the receipt's start time> callAtReceipt=...` in place of `call=`: `callAtReceipt` is what the daemon saw when the receipt arrived, never the state when playback began. |
+
+`voice_announcements.handed_at` is written before the listener plays a line, so a row says a line
+was handed to speech, not that it was heard. The playback line records what the listener reported
+(that a line started, and how it ended) and the daemon's elapsed time between those two events. It
+cannot show which words reached the operator, or that audio came out at all. When the listener itself
+exits, its `Voice listener close pid=... code=...` line shows the same second.
 
 `GET /api/voice/held` returns `{ summary, lines }`, oldest first. `POST /api/voice/held/play`
 takes `{ ids? }` (all unread lines when absent) and answers 409 with a `reason` when it cannot
@@ -2331,12 +3030,14 @@ The helper loads on demand and exits after ten idle minutes or at daemon shutdow
 A synthesis request has five seconds,
 including one retry after a helper crash. A resolving card can warm the helper
 when Voice can ask aloud using a neural voice. Speech travels over private IPC as
-16-bit mono PCM WAV. The daemon caches the last 32 text and voice pairs in memory.
+16-bit mono PCM WAV. The daemon caches the last 32 text, voice and speed combinations in memory.
 
 The daemon forks `dist/voice-speaker/synth.mjs` with the verified revision directory
 as its argument. A `{ id, type: "warm" }` message is acknowledged after model load.
-A `{ id, type: "synthesize", text, voice }` message names a catalog voice such as
-`supertonic-3/F4`. The reply carries the matching ID, WAV bytes and exact
+A `{ id, type: "synthesize", text, voice, speed }` message names a catalog voice such as
+`supertonic-3/F4`. The helper synthesizes Supertonic 3 at 1x and applies pitch-preserving
+time-stretching when `speed` differs from 1, so faster playback keeps every word without
+clipping or shifting pitch. The reply carries the matching ID, WAV bytes and exact
 `durationMs`, or `failed: true`.
 
 ## Spoken names
@@ -2557,13 +3258,16 @@ absolute bound:
   the daemon first saw it stopped, even when the call sign was added later. That moment is held in memory only, so a restart starts the
   clock again and the name can stay listed for longer than a day.
 
-**Settings > Voice** draws the roster as a table, last on the **Names & routing** tab: the agent (a
-resident's profile name in its board colour, a session's task title), its kind, what to say, its
-state, and its check, "Distinct" or each warning. The table lists every resident and only the
+**Settings > Voice** draws the roster under **Names & routing > Addressable names**. Above the
+table, a summary strip counts residents, running sessions, any name warnings, and spoken-name
+coverage (whether every running session has a spoken name, or how many do not). The table shows the
+agent (a resident's profile name in its board colour, a session's task title), its kind, what to
+say, its state, and its check, "Distinct" or each warning. It lists every resident and only the
 sessions running now; a hibernated or stopped session stays on the roster voice routes by but is
-left out of the table. Past 20 rows the table scrolls under a header that stays in view. Under it, a line counts the live sessions no spoken name reaches and says they are
-answered through their open card with "reply". The table is read-only: names are set on the
-profile and in Dispatch.
+left out of the table. Past 20 rows the table scrolls under a header that stays in view. Under the
+table, a note explains how to answer an unnamed session through its open card by starting with
+"reply", and says that names are read-only here and set on a resident's profile or in Dispatch
+under Advanced.
 
 The roster reaches windows in the reconnect snapshot's `voice` field, on every `voice_state` frame,
 and on its own `voice_roster` frame when it alone changes. See
@@ -2653,6 +3357,8 @@ Dashboard routes live under `/api/voice/` behind the loopback gate:
 - The dashboard reserves a provider selection with `POST /api/voice/config/provider-intent`
   and sends the returned ticket in the config write's `x-voice-provider-ticket` header. A newer
   selection can commit immediately. An older write arriving afterwards receives 409.
+  When a key report confirms a newer selection, the provider menu follows it even if
+  the older write is still waiting for a response.
   A window with a stale view can retry Off when the daemon's last provider intent
   predates the click. An intervening reservation also invalidates that retry.
   An uncommitted reservation also counts when ordering clicks from different windows.
@@ -2664,6 +3370,14 @@ Dashboard routes live under `/api/voice/` behind the loopback gate:
   retry. If the change times out, it reads the current configuration and provider from the daemon.
   The daemon binds that deadline to the signed ticket and rejects a write that arrives after expiry.
   Fields replace, `cancelWindow` and `speech` merge per key, and an unknown field or out-of-range value is a 400.
+- `GET /api/voice/mute` returns an uncached `{ state }` snapshot. Live captions use the elapsed
+  playback time only when the speech job and part still match the caption on screen.
+  With `?whileSpeaking=<playbackRevision>`, a request follows the playing part across listening-mode
+  changes. The response includes `waitReason` (`playback`, `settings`, `cancelled` or `timeout`).
+  A disabled overlay returns `settings` whether it was turned off before or during the wait.
+  The dashboard renews a settings wait only if its newest confirmed settings still show the
+  playing part. If the request fails, the dashboard retries once while that part is still active.
+  A timeout reported by the daemon ends the wait without a retry.
 - `POST /api/voice/mute { muted }` sets `muted` and returns `{ state }`. A hotkey tap sends `{ toggle: true }` so even successive taps before a state update toggle the current value. While voice is enabled,
   the reply and the event stream carry the same daemon-scoped `modeVersion`. The dashboard
   displays the newest confirmed mode whichever arrives first.
@@ -2681,15 +3395,88 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
 
 - `POST /voice/listener/supervised` records a supervisor’s start or confirmed exit.
 - `GET /voice/speech/jobs/:id/audio` and `POST /voice/speech/jobs/:id/events` serve the holder’s WAV and accept its playback reports. These routes, listener hellos and directive polls use the private `x-mission-voice-instance` header. The hello body lists playback capabilities. Only its header identifies a speech target. The capture lease still uses `x-voice-listener-id`.
+
+  A [qualified Always-on listener](#always-on-listener-qualification) sends a receipt with
+  each playback event below. The table uses `start` for `{ generation, grant, part, startedUs }`.
+  Copy the UUIDs from `conversation.generation` and `conversation.overlap.grant`. Use the
+  one-based audible `part` (`1` for a single part) and its physical start time `startedUs`.
+  All timestamps are integer microseconds on the same monotonic host clock. `...start`
+  means to repeat those four fields directly in the receipt.
+
+  | Event field | Receipt | When to send |
+  | --- | --- | --- |
+  | `started.playback` | `start` | When the player starts the part. |
+  | `part-ended.finished` | `{ ...start, finishedUs }` | When a non-final part finishes naturally. Repeat `part` at the top level of the event. |
+  | `ended.finished` | `{ ...start, finishedUs }` | When the last or only part finishes naturally, with `outcome: "finished"`. |
+  | `ended.interruption` | `{ ...start, onsetUs, stoppedUs }` | When confirmed speech stops the reply, with `outcome: "stopped"`. |
+
+  `finishedUs` is the physical end of the part. Keep the original speech onset in `onsetUs`
+  even if it precedes this part. Use the confirmed local stop time for `stoppedUs`. Between
+  parts, use the last audible part's start fields and the time the listener cancelled the
+  remaining reply. The confirmed stop must occur within 500 ms of speech onset, and the
+  daemon must receive the `interruption` receipt within 2 seconds of that stop. Both limits
+  are inclusive. A stop without `interruption` cannot carry the turn into resumed capture.
+
+  If `started` is still awaiting acknowledgment, either `finished` receipt or the
+  `interruption` receipt can recover the playback start. The daemon verifies that the same capture
+  owner and player instance fetched the current part under the same job, generation and
+  grant at or before `startedUs`. An acknowledged start must match exactly.
+
+  Before uploading a retained turn, wait for `capture: true` with the same
+  `conversation.generation` and a `captureRevision` equal to the receipt's `grant`.
+
+  - An accepted `ended.interruption` registers its `onsetUs` on that grant. Skip the
+    separate speech start report for that onset.
+  - After natural completion (`ended.finished`), the listener must register the retained
+    onset. Once the grant resumes, send `POST /voice/listener/speech?revision=<grant>`
+    with `{ phase: "start", speechStartUs: onsetUs }` before uploading the turn. Use the
+    original speech onset, even if the turn ended while waiting for capture to resume.
+- A listener with a loaded recognizer can add `timings=1` to the audio request. When the audio
+  response or a later directive for the playing part includes `X-Mission-Caption-Timing: 1`,
+  it reports a `timings` event with the one-based `part`
+  and `words` containing `text` and `startMs` relative to the WAV. The daemon keeps only the start
+  times of the matching prefix of the synthesis input and discards the recognition text. The
+  response includes `matchedWords` and `complete` so the holder can retry an incomplete match.
+  With captions enabled, the holder can set `includeReference` to receive the normalized words
+  of that part as `reference` on a partial match. Repeating the last identical report returns
+  its acknowledgement during playback or the original interruption fade. A longer report
+  must preserve all accepted start times. While an interrupted part fades, the daemon
+  still accepts extensions from that part's holder and
+  publishes only the count of matched words that started by the original stop time.
+- On `GET /voice/listener/directive`, `capture: false` and `speak: null` without
+  `conversation.overlap` signal a microphone pause. Before the first playback part, a
+  qualified Always-on listener may also receive `conversation.leadIn` with `{ job, from }`.
+  `job` identifies the pending reply and `from` is the preceding ordinary capture grant's
+  `captureRevision` UUID. The listener can preserve speech across this pause only when
+  `conversation.generation` matches the current call and `from` matches the open tap.
+
+  - If speech is already confirmed, finish the turn on that ordinary grant before
+    acknowledging the pause. Keep polling with the previous directive revision while
+    recording, decoding or submitting the turn.
+  - If only an unconfirmed opening is buffered, save it in memory before closing the tap.
+
+  Close the tap, then acknowledge the pause by sending the pause directive's `revision`
+  on the next poll. Restore any saved opening on the new overlap grant only if the next
+  directive offers part 1 of the same job with the same `conversation.generation` and
+  `conversation.leadIn`. Otherwise discard the opening.
 - Multi-part jobs ([Spoken answer length](#spoken-answer-length-preview)): a listener that sends
   `speech.audioParts: true` in its hello can receive an `audio` directive with `part` (1-based) and
   `last`. It fetches each part with `GET /voice/speech/jobs/:id/audio?part=N`, which serves only the
   part the directive names now, and posts `{ "type": "part-ended", "part": N }` when a part other
-  than the last ends unstopped. The job stays held, so capture stays paused, and the next directive
-  names the next part. `ended` closes the job and releases the hold; `finished` before the last part
-  counts as stopped. A listener without `audioParts` never receives part fields.
-- `POST /voice/listener/hello { backend, version, devices, modelLoaded, microphone, speech?, reportsSpeechOnset? }`, sent by a
-  listener every 10 seconds. `version` is the listener protocol version. A hello with a different
+  than the last ends unstopped. A qualified Always-on listener adds the `part-ended.finished`
+  receipt above. The job stays held between parts. While the next part is being prepared,
+  a qualified listener can receive `capture: false` and `speak: null` with `conversation.overlap`.
+  Keep the existing microphone tap open and retain its buffered audio only if `conversation.generation`
+  matches the current call and the overlap's `job`, `part` and `grant` match the tap for the
+  part that just finished. Never open a tap from this silent directive.
+  `ended` closes the job and releases the hold. A `finished` outcome on `ended`
+  before the last part counts as stopped. A listener without `audioParts` never receives part fields.
+- `POST /voice/listener/hello { backend, version, devices, modelLoaded, microphone, speech?, reportsSpeechOnset?, interruption? }`,
+  sent by a listener every 10 seconds. If present, `interruption` requires exactly three fields.
+  Set `method` to `"near-end-v1"`, `inputDevice` to the selected input ID and `route` to a UUID
+  identifying the current input and output route. Keep that UUID stable across hellos until
+  the route changes. See [Always-on listener qualification](#always-on-listener-qualification)
+  for eligibility. `version` is the listener protocol version. A hello with a different
   major version from this daemon's (`4`) is refused with 409 `unsupported_protocol`.
   If there is no other active owner, the state's `listener` capability says why.
 - `POST /voice/listener/speech?revision=…` accepts `{ phase, speechStartUs }` from the
@@ -2702,6 +3489,18 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
   The final utterance carries the same onset and capture revision.
   A `finish` releases a segment that produced no accepted transcript, including overlong
   audio once it can no longer be recovered at key-up.
+- `POST /voice/listener/endpoint?revision=…` checks an uncertain pause in an Always-on turn.
+  Use the turn's capture revision in the query and send `{ generation, onsetUs, lastVoiceUs, text }`.
+  The `x-voice-listener-id` header must identify the current capture owner. Set `generation`
+  to the active call's `conversation.generation` UUID. Use monotonic host microseconds for
+  the registered speech onset (`onsetUs`) and the last voiced sample (`lastVoiceUs`).
+  Send only the end of the partial transcript in `text` (1 to 240 UTF-16 code units after
+  trimming). The daemon accepts one check per pause, starting at 900 ms of silence and
+  ending just before 2.5 seconds. A new pause must have a later `lastVoiceUs`.
+  `{ "complete": true }` allows early completion only if the same turn and pause are still
+  current. Ignore the result if speech resumes, ownership or generation changes, or the
+  deadline passes. On `{ "complete": false }` or a failed check, keep the local deadline.
+- `POST /voice/shell-holders { callApps, reportedAtHostUs }` carries only who holds the microphone while a call lasts (at most eight bundle identifiers or process names, each limited to letters, digits, `_`, `.`, `-` and space, so the daemon log cannot be given a line or a field). It is not a shell report: the daemon never reads it for the call, the microphone permission or the key and it renews nothing a report renews, so it cannot lengthen a call or a hold. Only the daemon's call and hold log lines read it, and only when the shell sampled it after the latest report.
 - `POST /voice/shell-report { capabilities, microphone, callActive, pushToTalk, pushToTalkSession?, reportedAtHostUs?, pushToTalkPressedAtHostUs?, pushToTalkReleasedAtHostUs?, pushToTalkUndelivered?, registeredHotkey, hotkeyError }`,
   sent by the desktop shell. `pushToTalkUndelivered: true` says the desktop could not write the dated
   press to the listener's hold pipe; it is sent only then and read only while `localHoldPolicy` is
@@ -2709,6 +3508,70 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
   accepted undated report lapses 15 seconds after arrival. Capability ids this build
   does not know are dropped rather than refused. When a shortcut trial fails, the desktop
   echoes its `pendingHotkeyId` in `hotkeyError.trialId`. Only a matching refusal ends that trial.
+
+### Form capture protocol
+
+The daemon has a private subscription for capture activity. It starts inactive and requires a
+subscriber before it asks a listener for activity. Capable listeners send
+`x-voice-form-capture: 1` on hello. The hello body stays compatible with older daemons.
+A capable listener starts reporting only when its directive includes a `formCapture.stream`
+ID. On the next directive poll, `formStream` echoes that ID, or an empty value if no stream
+was offered. A changed stream wakes the poll independently of capture authorization.
+The daemon can still expose authorized finals once to a subscriber for a legacy listener.
+It identifies those captures as final-only.
+
+`POST /voice/listener/form-activity?revision=…` accepts starts, pauses, cumulative words and
+invalidations from the current capture owner. Updates use the capture grant or revision and
+its first onset for identity. A start after a pause inside the same capture keeps that identity.
+The listener measures the 750 ms pause in classified PCM. The overlay preference, decoder
+latency and end-of-speech setting have their own clocks and rules. If ordinary capture ends
+sooner, the listener can still report a classified pause while final recognition is pending.
+The final settles any remaining speech. The daemon applies custom words to previews
+before it offers them to a subscriber. Swift dates each preview at the end of its PCM
+snapshot in monotonic host microseconds. Finals come through the existing utterance route and
+replace earlier text when recognition changes. A held pause carries no release authorization.
+The final must pass the same release and cutoff checks as ordinary dictation.
+Swift enrolls a held capture for private activity only before its first onset. A stream
+attached after that point receives the authorized final as final-only. A tap gap invalidates
+the existing private capture for the rest of the hold. Ordinary capture still decides
+which phrases can be joined and delivered at key-up.
+Both listeners let later captures publish their own previews while an earlier preview finishes.
+If Sherpa final recognition or upload fails, the started capture is invalidated.
+Sherpa limits how long an ordinary final waits for queued form reports. A start still
+waiting to be sent when a capture settles is dropped. If the ordinary final is delivered,
+the daemon marks it final-only. If an invalidation overtakes a start, the daemon remembers
+that identity through the capture timeout and refuses the late start.
+
+The private stream holds up to 64 capture identities with up to 16,384 characters of cumulative
+text per unresolved capture. It forgets final text after delivery. Drops, revocation,
+unsubscribe and timeout invalidate unresolved captures. Overflow invalidates the stream when
+it cannot make room by removing a terminal record. Form activity is ephemeral and travels
+only between the listener, daemon and subscriber.
+
+An Always-on deadline check binds a unique ID to the listener, live capture revision and host
+deadline in microseconds. Swift advances coverage on contiguous, classified microphone frames.
+Sherpa's development WAV path dates PCM when it enters the detector and waits for the 512 ms
+onset lookback to clear the deadline. A confirmed start uses the first window in Silero's
+confirmation interval, so earlier background audio above an amplitude threshold cannot date
+the start. Sherpa cannot prove live-microphone coverage or extrapolate
+past the recording. Both send an authenticated `form-coverage` acknowledgement only after
+earlier boundary reports have completed. Confirmation returns any reserved capture IDs whose
+speech started strictly before the deadline, even if recognition is still pending. A consumer
+waits for each reserved capture's authorized final or terminal invalidation before using its
+words. A confirmed empty set establishes quiet. An input gap, revoked capture, failed report or missing
+acknowledgement makes the affected coverage unavailable. Swift and Sherpa can resume activity
+and confirm a fresh deadline window after a refused report. If either listener's report queue fills,
+it sends an invalidation for the affected capture after draining the queue if its start may have
+reached the daemon. Sherpa withholds coverage while a discard is awaiting cleanup. Both listeners
+retry failed cleanup before a later check can confirm. A later
+onset can resume reporting on the same subscription. An acknowledgement must arrive before five
+seconds have elapsed past the deadline, even when the daemon's expiry callback has yet to run.
+When Sherpa receives overlapping checks, each retains its own deadline and acknowledgement.
+
+Direct and daemon-directed push-to-talk both support held activity and verified finals.
+Deadline checks for those modes return unavailable. The desktop hotkey callback and its reports
+can carry a delayed press or release, and currently provide no guarantee that all physical edges
+through a given timestamp have arrived. Ordinary message cancellation keeps its existing check.
 
 ### Desktop hotkey and microphone contention
 
@@ -2796,7 +3659,7 @@ empty, keeps its words through a pause and clears at key-up.
 ### First-preview hold measurements
 
 [`e2e/specs/voice-first-preview-hold.spec.ts`](../e2e/specs/voice-first-preview-hold.spec.ts) checks
-that the flag starts off, that its toggle changes the Always-on directive live without a new capture
+that a switched-off flag leaves the hold out of the directive, that its toggle changes the Always-on directive live without a new capture
 grant, and then measures the hold through the real overlay. Each native test drives the release Swift
 listener loop with a 16 kHz playlist at microphone callback pace, into an isolated daemon with three
 call-signed sessions. It plays the playlist once with the flag off and once with it on, and records
@@ -2999,7 +3862,8 @@ What these runs did not establish:
   offers the listener's devices. `startModelServer()` in `e2e/fixtures/voice.ts` stands in for
   Hugging Face with three small files and a manifest pinning them, so no spec downloads the real
   model.
-- `e2e/specs/voice-decision-key.spec.ts`: a saved OpenAI Decisions key reads **Saved on this Mac**
+- `e2e/specs/voice-decision-key.spec.ts` verifies manual choices before opt-in with both an environment
+  key and a signed-in Codex job. After opt-in a saved OpenAI Decisions key reads **Saved on this Mac**
   and the group names OpenAI Decisions, the page never holds the key, and Remove clears it; with
   keys on both rows Automatic names OpenAI Decisions and choosing Jev names Jev, and a split
   sentence reaches Jev with its own key; with `OPENAI_API_KEY` in the daemon's environment the
@@ -3011,8 +3875,8 @@ What these runs did not establish:
 ### Prefix recovery measurements
 
 [`e2e/specs/voice-prefix-recovery.spec.ts`](../e2e/specs/voice-prefix-recovery.spec.ts) has two tests.
-The first drives the dashboard with posted transcripts. The flag starts off and leaves “Um, Steve,
-check the build.” unrouted. Switched on in Settings > Feature flags, the flag routes that capture
+The first drives the dashboard with posted transcripts. Switched off, the flag leaves “Um, Steve,
+check the build.” unrouted. Switched back on under Settings > Feature flags > Advanced, it routes that capture
 and each message the operator reported dropped as an ordinary card. It opens an unsure card for
 “Fish. Steven, …” that sends only after a pick, and cancels with “Uh, cancel.”. With Will and Willow
 running, “Well, Luna, try the other branch.” and “Steven, check the build, Luna run the tests.”
@@ -3148,7 +4012,7 @@ The development set's silent guess is “Steve and Luna, check the build.”, wi
 opening-name rule sends it to Steve with the flag off as well, and recovery leaves it alone. The
 holdout's opener that offered other names, with the flag off as well as on, is “Well, Luna, try the
 other branch.”: the opening-name rule hears “Well” as close to both Will and Willow and asks which.
-That is the existing rule, not recovery. With a decision key saved, the model step would choose
+That is the existing rule, not recovery. After opt-in with a decision key saved, the model step would choose
 between Will and Willow for it.
 
 What the recognizer wrote explains most of the rest. It usually put a comma after a spoken name,
@@ -3309,7 +4173,7 @@ A sample requested through the audition route can play while muted.
 `speech.audio: true` and its installed English system voices. The trials below never
 showed the spoken question itself being recognized after the capture pause, but stray
 words appeared after some playbacks and in silent controls alike. Turn off **Speak
-replies aloud** in Settings > Voice > Spoken replies if a room's speakers and microphone
+replies aloud** in Settings > Voice > Spoken replies > Playback if a room's speakers and microphone
 pick up the voice. Ask aloud then falls back to the on-screen candidate rows.
 
 The macOS playback implementation consumes neural WAV bytes in memory and speaks system
@@ -3550,11 +4414,30 @@ a separate hold remains until all possible launches can be accounted for.
 With a question card open in the focused dashboard, say “Steve, option B” or “Steve, my answer is Postgres”.
 “Reply, neither yet” fills the text field of the focused question, including a question from an
 agent without a spoken name. If several cards from one agent are open, focus the one you mean.
-Choice-only cards show an option example in the footer. Cards that accept text also show how to dictate it.
+
+With voice on, the footer below the actions shows fixed commands for the choices on the card.
+On an ordinary single-choice question, the footer shows “Steve, pick A” or “Steve, select A”
+when a call sign is required. A checkbox question can take
+“Steve, my answer is A C” to choose the first and third options together. With two options,
+the example uses A and B. A question without a spoken name uses “reply” instead of the name.
+When the question allows **Other**, the footer also explains how to dictate a custom answer.
+Focus the Other field before speaking to enter text directly, without matching an option.
+
+On Echo’s [voice practice](#voice-practice) card, follow the footer and say “option B” without
+a call sign. The command stays the same whether
+[Voice card fill without a name](#card-fill-without-a-name-preview) is on or off.
+
 A bare answer matches a unique option label first. “Option two” always selects the second option.
-“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. They count
-only before a letter, number or ordinal, so “Steve, pick a name for the branch” stays a message. With no
+“Pick B”, “choose option two”, “select the second one” and “I pick two” work like “option”. These
+verbs count before option letters, a number or an ordinal, so “Steve, pick a name for the branch” stays a message. With no
 open question, “Steve, pick B” goes to Steve as a message instead of showing a notice. Spoken numbers such as “option eleven” and “option twenty-one” work like digits.
+For checkbox questions, “select A B C D” or “choose B and D” checks exactly the named options
+without dictating into Other. Use “reply, select B and D” on the focused card, or omit “reply”
+when filling the card without a name is enabled. With a call sign, a letter list stays a message
+unless the agent's possible answer targets were all checkbox questions when speech began. If
+the only question closes during transcription, the dashboard reports that there are no open
+questions. Use “reply” to select on the focused checkbox card if that agent also has a pending
+radio question.
 Other wording uses the option matcher. If the lookup fails, the card asks you to try again and the question stays pending.
 Asking for an unavailable option or a recommendation without a single recommended choice
 shows “No matching option.” The Other field stays as you left it and no countdown starts.
@@ -3622,9 +4505,9 @@ A window that cannot confirm its state during a companion submit must answer a f
 
 ### Card fill without a name (preview)
 
-Turn on **Voice card fill without a name** (`voice-card-fill`, in Settings > Feature flags, off by
-default) to answer the focused card without a call sign. A [voice practice](#voice-practice)
-agent's question takes an answer without a name with the preview off as well, and its card's hint
+**Voice card fill without a name** (`voice-card-fill`, on by default, under Settings > Feature
+flags > Advanced) lets you answer the focused card without a call sign. A [voice practice](#voice-practice)
+agent's question takes an answer without a name with the flag off as well, and its card's hint
 says so: the practice teaches “option B” as the answer to its own question. With a question or plan card focused in
 the dashboard, speech that does not start with a call sign answers that card, as “reply, …” does:
 “first one A, second one B”, “option two”, “pick B”, “Postgres” or “my answer is Postgres”, which
@@ -3650,12 +4533,22 @@ settles nothing, the card shows “No matching decision” and the draft stays. 
 a plan still sends only on a plain “submit” or a click.
 
 With the preview on, a call sign always starts a message: “Steve, option B”, “Steve, first one A”
-and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name and
-say so. `cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
+and “Steve, submit” go to Steve as messages and answer nothing. The footer hints drop the name.
+Say “pick A” or “select A” for one choice, or “A C” for two checkboxes.
+On a plan, say “first A, second C, third B” to fill three decisions in order. If the second
+allows several choices, “second A C” selects A and C together. The footer uses only letters
+available on each decision. These commands match locally without a model.
+`cardFill` in `src/server/voice/router.ts` makes the choice, `cardFillText` in
 `src/server/voice/plan-forms.ts` strips the leading words, and `modelCardFill` in
 `src/server/voice/card-fill.ts` asks the model.
 
 ### Fill a plan form by voice
+
+To see plan hints and answer by voice, enable Voice and check **Plan forms by voice**
+under **Settings > Voice > Spoken replies > Answers**. This setting is on by default.
+Turning it off hides the plan’s voice hints, ordinal badges and option letters. You keep your
+manual selections and can still answer plans by hand, send addressed messages and use
+other [spoken Inbox actions](#act-on-an-inbox-card-by-voice).
 
 Open the plan form in the foreground dashboard. Say “Steve, first one B, second one A”.
 The badges count decisions in display order, including a final approval question when present.
@@ -3678,8 +4571,6 @@ draft. With the plan still pending, a named choice or submit while the form is c
 you to reopen it. The draft stays as it was, even if a Report reply box has focus.
 The daemon must receive the dashboard’s submission before the five-second submit ID expires.
 If it arrives too late, the plan stays pending.
-Turn off **Plan forms by voice** in Settings > Voice to
-use addressed speech for messages while filling plans by hand. It starts on.
 
 ### Act on an inbox card by voice
 
@@ -3810,12 +4701,12 @@ ten short lines in Mission Control's own voice, never the one said last: “You'
 “Focused on Steve.”, “Switched to Steve.”, “Now on Steve.”, “Over to Steve.”, “Here's Steve.”,
 “Opened Steve's conversation.”, “Ready for Steve.”, “Talking with Steve now.”, “Go ahead with
 Steve.” A focus prepared in the background says “Ready for Steve. Switch to Mission Control to
-type.” The line needs **Speak replies aloud**, a listener that plays speech, no mute, no held talk
+type.” The line needs **Speak replies aloud**, a listener that plays speech, no held talk
 key and no call; a focus at a push-to-talk release speaks after the release. It pauses capture
 while it plays, as every spoken line does.
 
 **Settings.** **Bring Mission Control forward** (`voice.focusBringsForward`, off) in **Names &
-routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies**.
+routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies > Names & captions**.
 
 **The macOS listener.** Its first-word roster correction never replaces the verb, alone or as part of
 a longer name, so “focus Steve” is never rewritten into an address. The same holds for “switch” or
@@ -3838,7 +4729,7 @@ never replayed to a reconnecting window.
 
 ### Live transcript
 
-With the Voice preview enabled, Settings > Voice lets you show the live transcript as a wrapping corner card or a bottom-center capsule. The card starts at the bottom right and can move to the bottom left. The overlay starts enabled and displays up to 20 recognized words. Set **Maximum transcript words** to any whole number from 1 to 100.
+With Voice enabled, Settings > Voice lets you show the live transcript as a bottom-center floating capsule or a wrapping corner card. When using the corner card, you can place it at the bottom right or bottom left. Set **Maximum transcript words** to any whole number from 1 to 100. See [Voice configuration](#voice-configuration) for the shipped defaults.
 
 Both styles appear when the listener recognizes words and hide five seconds after the last new word. New words extend that time or reopen a hidden overlay. The microphone can keep listening while the overlay is hidden. Screen readers still announce microphone readiness, audio detection, and transcription. Muting voice or losing capture hides it immediately. Partial words are for display only. Addressing uses the completed phrase.
 
@@ -3846,8 +4737,19 @@ The transcript never covers a corner toast. Where the two share the bottom of th
 bottom-right card always, the capsule and the bottom-left card in narrower windows), the
 transcript rises above the toast's cards and returns to its place when they close. In a window
 too short for both, the toast stack also gives up height and scrolls, so every countdown,
-Cancel and Send now stays reachable. The floating pill and the tray popover are separate
-desktop windows above the dashboard and do not move the transcript.
+Cancel and Send now stays reachable. When the Attention Inbox or a Review modal is open, the
+transcript stays visible above the modal backdrop in the bottom viewport gutter while the
+modal reserves matching bottom clearance so Submit, Send answer, Dismiss, and footer controls
+stay uncovered. If a short window cannot stack the transcript above overlapping confirmation
+cards without shrinking the confirmation scroll area below a reachable control row, the
+transcript moves beside the confirmation stack in that bottom gutter (compacting confirmation
+cards in narrow windows when needed), and the dialog reserves bottom clearance for both
+surfaces so Inbox actions, confirmation Cancel and Send now buttons, and transcript text stay
+clear and reachable by pointer and keyboard. If confirmation cards remain pending after live
+transcription ends (or appear while no transcript is active), the dialog keeps reserving bottom
+clearance and caps the confirmation stack within that gutter until the cards close. The floating
+pill and the tray popover are separate desktop windows above the dashboard and do not move the
+transcript.
 
 #### First-preview hold (preview)
 
@@ -3856,8 +4758,8 @@ every open phrase every 800 ms for the live transcript, and the speech model ten
 near-silent snapshot with a filler such as “Okay.”, “Yeah.” or “Mm-hmm.”. The final decode of the
 same phrase is usually empty, so nothing is routed, but the filler flashes on screen.
 
-The **Voice first-preview hold** preview flag (`voice-first-preview-hold`, in Settings > Feature
-flags, off by default) holds back a phrase's first live words until that phrase holds 300 ms of
+The **Voice first-preview hold** flag (`voice-first-preview-hold`, on by default, under Settings >
+Feature flags > Advanced) holds back a phrase's first live words until that phrase holds 300 ms of
 audio the voice activity detector marked voiced. From then on its words update on every pass as
 before. The count belongs to one phrase: a new phrase, after an end-of-speech pause, an input
 interruption or a live delay edit that closes the open one, starts again from zero.
@@ -3911,9 +4813,51 @@ and went with other apps' input, which the desktop samples every 500 ms.
 
 Every hold that ends without a message now says so in Recently heard, with the reason:
 
-- **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, recipient
-  or speech-model change) or a reply held the speaker. The indicator switches to **Not listening**
-  while the key is down.
+- **The daemon authorized no capture.** The hold's grant was revoked mid-hold (an input, capture
+  length, mode or speech-model change, or a spoken name passing to another agent) or a reply held the
+  speaker. Losing microphone permission revokes it too, but discards the words; that exception
+  follows below. The indicator switches to **Not listening** with “Voice capture
+  changed during this hold. Release, then press and hold again.” while the key is down: after release a
+  dedicated hold waits for the key, so the next attempt starts with a new press. Words the listener
+  already heard are kept: the Recently heard row and its notice show them under “Not sent: voice
+  capture changed during this hold. Say “send that to” and a name to resend it.”, and “send that to
+  Luna” sends them. When a spoken reply took the speaker it reads “Not sent: a spoken reply started
+  during this hold. Say “send that to” and a name to resend it.” A hold that kept nothing still ends
+  “Say it again.” (`VOICE_HOLD_KEPT_TEXT` and `VOICE_HOLD_BLOCK_TEXT` in `src/shared/voice.ts`). There are
+  two exceptions. Losing microphone permission: the listener stops processing audio at once,
+  discards the hold, including a released one still being transcribed, and exits. The hold's row
+  says the microphone was not available, without words. And a mute or Voice turned off, which is
+  the operator asking to stop listening rather than a change they did not make: the listener
+  discards the open hold and any withdrawn one still decoding, and the daemon keeps no words from a
+  post that arrives anyway, even after an unmute. A mode change the operator did not ask for, such
+  as a call ending during a call auto-mute hold, keeps the words like any other change.
+- **Agents starting or finishing never end a hold.** A hold keeps its grant while tasks start,
+  finish or move to a new session elsewhere, before and after key-up, because the message is routed
+  against the roster it finds when it is delivered. The names a held listener primes with change at
+  key-up. Only a name that now reaches an agent it did not reach when the hold began withdraws the
+  grant (`changed=roster-rebound`), so words meant for one agent never follow its name to another. A
+  name that first appears during the hold is bound from then on, and a shared name losing one of its
+  entries (a finished task leaving while the running one stays) keeps the hold. A name binds to the
+  agents the router would reach with it, so for a shared name its running entries: the running entry
+  switching from one agent to another withdraws the hold even though the same entries remain. Each
+  roster step is also compared with the one just before it, so a shared name that narrows to one
+  agent and then switches to the other withdraws a hold spoken while only the first answered. The
+  binding holds for as long as a Direct push-to-talk grant is served, because the listener can be
+  recording a hold before the shell's key-down reaches the daemon; a name that left the roster is
+  unbound once it has been gone longer than any hold could still post (the hold limit plus the
+  dictation wait), even when its return under a new owner is the first change the daemon sees. A name
+  that comes back under its own owner ends that absence, so a later absence is timed afresh. A new
+  name that sounds like a bound one (Steven beside Steve) is a rebound too when it reaches a different
+  agent: the router prefers an exact name, so it could take an address that reached the bound agent by
+  sound. Steve's own task renamed Steven keeps the hold, since both spellings reach that one agent. So
+  is an exact name leaving while a name that sounds like it stays (Steve's task removed while Steven
+  runs): "Steve, ..." would now reach Steven by sound, so the hold is withdrawn and the words wait in
+  Recently heard for a resend. None of this applies in a
+  connected Push-to-talk conversation: its holds go to the conversation, which binds a spoken switch to
+  the roster at onset and says “I couldn’t switch.” when the call sign moved. Before
+  this, any roster change withdrew a hold's grant, and the listener discarded the words already
+  said: 14 of 16 such losses on one Mac between December 11 and 16, 2026 fell within 2.5 seconds of
+  a session starting, a task completing or a workflow ending.
 - **The listener could not take the press.** A direct hold opens on the hold pipe edge, so a press
   the desktop could not write to that pipe (no listener process, or its pipe closed) is never
   captured, whatever the directive says. The desktop logs it and marks that press
@@ -3922,14 +4866,15 @@ Every hold that ends without a message now says so in Recently heard, with the r
   “Not sent: the voice listener was not ready during this hold. Say it again.” after the same grace. At key-up the daemon waits `VOICE_HOLD_NOT_SENT_GRACE_MS` (1.5 seconds,
   longer while the listener still reports open dictation) for the listener's own outcome. If none
   names that press, it records one **Not sent** row, for example “Not sent: voice capture changed
-  during this hold, so it was not heard. Say it again.”
+  during this hold. Say it again.” The listener's own report of such a hold uses the same sentence.
 - **The microphone heard nothing.** A released hold of 500 ms or longer with no speech onset and no
   phrase is reported as `no-speech`: “Not sent: no speech was heard during this hold. Say it again.”
   A shorter tap is logged only.
 - **No dictation field could be confirmed.** A direct hold the daemon refuses because the dashboard
   could not confirm where to type it (two windows each report a focused field, or a window does not
   answer the focus probe within 3 seconds) keeps its words in a row that reads “Not sent: Mission
-  Control could not confirm which field to type this into. Say it again.” A poster other than the
+  Control could not confirm which field to type this into. Say “send that to” and a name to
+  resend it.” A poster other than the
   native listener may retry the same utterance and gets the `x-voice-focus-unconfirmed` header alone.
 
 Dictation into a focused dashboard field is typed into that field and is not a Recently heard row.
@@ -3950,7 +4895,11 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   counted. While any is open, no spoken line of any purpose is handed
   to the listener. It keeps its place and starts once the count reaches zero. The wait is bounded
   by the hold limit plus 30 seconds (`VOICE_DICTATION_HANDOFF_GRACE_MS`), so a listener that stops
-  reporting cannot silence replies. In Push-to-talk a line also waits while a message counts down in its
+  reporting cannot silence replies. A line handed over while a hold is still open anyway (once that
+  wait has expired, or by an older daemon) needs the speaker, so the microphone closes: a hold that
+  heard speech ends there and posts its words (`event=hold-ended reason=speech-to-play`), and the
+  daemon keeps them in a **Not sent** row that reads “Not sent: a spoken reply started during this
+  hold. Say “send that to” and a name to resend it.” A hold that heard nothing is reported as before. In Push-to-talk a line also waits while a message counts down in its
   cancel window: playback closes the microphone, so a spoken Cancel could not be heard, and handing
   it over would retire the hold's grant so the countdown could not prove Cancel was not said.
 - **Pressing the key interrupts a reply.** A press while a line holds the speaker stops that line
@@ -3962,7 +4911,9 @@ A message spoken with push-to-talk is never silently lost to a spoken reply. Thr
   treated as heard while speaking, even when clock skew dates its first frame a moment before the end.
 - **What cannot be sent says why.** A hold the listener discards, or a push-to-talk message the
   daemon declines (including one heard while a reply played), shows a **Not sent** notice and a Recently heard row with the rule `not-sent`
-  (“not sent”) and the reason. A declined message keeps its words. A released hold keeps decoding
+  (“not sent”) and the reason. A declined message keeps its words, so a refusal the daemon decides
+  ends “Say “send that to” and a name to resend it.” (`refusedHoldDetail` in
+  `src/server/voice/routes.ts`); a hold that kept nothing ends “Say it again.” A released hold keeps decoding
   and posting through a grant change or a reply, because its audio is already captured. A hold
   past the hold limit gets the capture-limit notice, as Always-on speech past the capture limit
   does.
@@ -3972,12 +4923,15 @@ can be traced afterwards from the log alone. None carries transcript text:
 
 | Line | Written by |
 |---|---|
-| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `hold-ended` (`reason=directive-change`: a withdrawn grant or replaced revision ended a direct or daemon-directed hold that heard speech, and its words are posted; `reason=speech-to-play` or `playback-busy`: a spoken reply took the speaker, likewise), `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
 | `Voice push-to-talk press not forwarded pressUs=… mode=… microphone=…` | The desktop, when a dedicated Push-to-talk press is not sent to the listener's pipe. |
 | `Voice push-to-talk press not delivered to the listener pressUs=… listener=…` | The desktop, when it forwarded a press but no running listener could read it. |
-| `[voice] push-to-talk hold has no capture reason=… pressUs=…` | The daemon, when a dedicated hold that is down loses capture, or never had it, with the `pushToTalkBlocked` reason. |
+| `[voice] push-to-talk grant withdrawn changed=… heldPressUs=… grant=… next=… revision=…` (or `replaced`) | The daemon, when a Direct push-to-talk grant it served stops covering the listener. `changed` lists what moved, comma-separated: `session`, `conversation`, `microphone`, `speaker`, `input`, `capture-length`, `mode:<mode>`, `roster-rebound`, `listener`, or `other`. `heldPressUs` is the press down at the time, or `none`; `next` is the grant that follows, or `none`, and `revision` the directive that carries it. |
+| `[voice] push-to-talk hold revision replaced changed=… heldPressUs=… grant=… next=none revision=…` (or `withdrawn`) | The daemon, when the revision a daemon-directed hold was captured under is replaced (the new directive still captures) or withdrawn while the same key is down. `grant` is the old revision and `revision` the new one; `changed` uses the list above, plus `custom-words`. |
+| `[voice] push-to-talk released hold withdrawn changed=… revision=… next=…` | The daemon, when a directive change takes the delivery right from a released hold that may still post (not after a mute or with Voice off). `revision` is the hold's, `next` the directive that withdrew it; `changed` uses the list above. Its post is then refused into a **Not sent** row with its words. |
+| `[voice] push-to-talk hold has no capture reason=… pressUs=… changed=…` | The daemon, when a dedicated hold that is down loses capture, or never had it, with the `pushToTalkBlocked` reason. For `reason=grant` it adds the withdrawal's `changed`, `grant`, `next` and `nextRevision`, or `changed=none` when no served grant of this press was withdrawn (the press came before the grant was served). A key-down the daemon hears only after it withdrew the grant the listener was already recording under names that withdrawal: the grant whose served interval covered the press, even when later grants were served and replaced before the report arrived. |
 | `[voice] push-to-talk hold not sent reason=… holdMs=… pressUs=…` | The daemon, when it records the **Not sent** row for such a hold. |
-| `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. |
+| `[voice] listener dropped dictation reason=… released=… holdMs=… phrases=… revision=…` | The daemon, for each discarded hold the listener reports. For `reason=directive-change` it adds what withdrew that hold's grant, as above, or `changed=none`. |
 | `[voice] declined a push-to-talk utterance stage=… local=… revision=…` | The daemon, when it refuses a push-to-talk message. `stage` is `classify`, `after-focus`, `while-speaking` or `focus-unconfirmed`. |
 | `[voice] speech handoff waited for dictation purpose=… waitedMs=… dictationOpen=… draining=…` | The daemon, when a spoken line was handed over after waiting for dictation, or with dictation still open once the wait expired (`waitExpired=true`). |
 | `[voice] talk key interrupted a spoken reply pressUs=…` | The daemon, when a press stopped a reply. |

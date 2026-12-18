@@ -1,9 +1,10 @@
 import { reloadFeatureFlags } from "../feature-flags/index.ts";
 import { reloadShaping } from "../shaping/index.ts";
 import { reloadVoiceConfig } from "../voice/config.ts";
-import { syncWindowBackground } from "../ui-config.ts";
+import { reloadUiConfig } from "../ui-config.ts";
 import { randomBytes } from "node:crypto";
-import type { CostConfig, SkillsConfig } from "@shared/protocol.ts";
+import type { CostConfig } from "@shared/protocol.ts";
+import type { SkillsConfig } from "@shared/skills-config.ts";
 import {
   dailySettingsBackupId,
   preRestoreSettingsBackupId,
@@ -340,8 +341,9 @@ export class SettingsBackupService {
       attempt("Settings status reconciliation failed", () => publishSettingsStatus(registry));
     }
     attempt("Skills reconciliation failed", this.runtime.reconcileSkills ?? (() => reconcileSkills()));
-    // A restored skin decides the desktop window's next launch colour, as a picked one does.
-    attempt("Window background reconciliation failed", () => syncWindowBackground());
+    // A restored skin decides the desktop window's next launch colour, and restored inbox settings
+    // update daemon figures immediately.
+    attempt("UI config reconciliation failed", () => reloadUiConfig());
     attempt(
       "Cost reconciliation failed",
       () => (this.runtime.reconcileCost ?? reconcileCostTelemetry)(getCostConfig()),

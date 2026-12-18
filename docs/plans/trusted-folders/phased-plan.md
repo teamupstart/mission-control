@@ -42,7 +42,9 @@ From review `53af0559-4dc1-4ba6-afb8-a69dd6be6358` and Jordan's in-session answe
 - The settings-search test needs every control's anchor rendered by a panel
   (`test/settings-search.test.ts:207-235`), so the search control lands with the UI (phase 3).
 - **Decision recorded:** the plan's broad-folder rule is enforced when an entry is saved. An entry
-  stores the resolved path, so it cannot widen later; "ignored when read" is met by construction.
+  the folder routes write stores the resolved path, so it cannot widen later. The existing
+  allowlist writers store entries as given and gain only the save-time refusal; a broad folder
+  entry saved before it is flagged `unsafe` in the folder view rather than ignored when read.
 - **Decision recorded:** `trust.folders` is protected like the allowlist keys: findable, refused to
   sessions for reads and writes.
 - **Decision recorded:** a fresh install marks the existing-install offer as done in its own

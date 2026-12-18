@@ -5,7 +5,7 @@
 
 import { RESIDENT_NEEDS_YOU_PAUSE_REASON, RESIDENT_OPERATOR_PAUSE_REASON, type ResidentRunSummary } from "../residents.ts";
 import type { EnsembleSummary, TaskEnsembleLink } from "../ensemble.ts";
-import type { ReviewItem, Session, SessionControlRequestView, Task } from "../types.ts";
+import type { ReviewItem, Session, SessionContextNotice, SessionControlRequestView, Task } from "../types.ts";
 import {
   pipelineCommissionAttention,
   pipelineCommissionAttentionEntries,
@@ -190,6 +190,20 @@ export type AttentionItem =
       context: string | null;
     }
   | {
+      /**
+       * A session whose last turn the provider refused as larger than its model's context window
+       * (`Session.contextNotice`, `turn_overflow`). One row per session, replaced by each refused
+       * turn and gone once a turn fits, carrying Mission Control's plain explanation rather than
+       * the provider's bare "Prompt is too long". Claims its session from the backstop, so a
+       * resident whose loop paused for it is not drawn again under Waiting on you.
+       */
+      kind: "session_context";
+      id: string;
+      session: Session;
+      notice: SessionContextNotice;
+      context: string | null;
+    }
+  | {
       kind: "parked_finalization";
       id: string;
       runId: string;
@@ -199,7 +213,7 @@ export type AttentionItem =
   | {
       /**
        * A dispatch that did not start: one open launch-failure group (`openLaunchFailureGroups`),
-       * under the `inbox-launch-failures` preview. Claims no session and is never in `total`: the
+       * under the `inbox-launch-failures` flag. Claims no session and is never in `total`: the
        * top bar already counts it as `did not start`, and an answer is not what it is owed.
        */
       kind: "launch_failure";
@@ -260,6 +274,7 @@ export const INBOX_SECTION_ORDER = [
   "pipeline_halt",
   "session_blocked",
   "session_stuck",
+  "session_context",
   "parked_finalization",
   "launch_failure",
   "voice_replies",
@@ -292,6 +307,8 @@ export const INBOX_CATEGORY_OF_KIND = {
   agent_reports: "reports",
   session_reviews: null,
   launch_failure: null,
+  // A session that cannot take another turn until someone changes what it sends: never hidden.
+  session_context: null,
 } as const satisfies Record<AttentionItem["kind"], InboxCategory | null>;
 
 /**
@@ -369,13 +386,9 @@ export function ensembleRunContext(
 export interface AttentionInput {
   residentRuns?: readonly ResidentRunSummary[];
   sessions: readonly Session[];
-  /**
-   * Pending reviews NARROWED to live sessions (App's `answerableReviews`).
-   *
-   * Deliberately the narrow list: a row is a thing you can act on, and a review whose agent
-   * is gone has nothing to answer. Passing the whole pending list would put rows in the inbox
-   * that resolve into a void.
-   */
+  /** Live session lookup for reviews when the caller keeps system residents out of fleet rows. */
+  reviewSessions?: readonly Session[];
+  /** Reviews from the daemon. Only pending reviews with a live, non-settling session are listed. */
   reviews: readonly ReviewItem[];
   ensembles: readonly EnsembleSummary[];
   /**
@@ -427,7 +440,7 @@ export interface AttentionInput {
    */
   stalls?: readonly Stall[];
   /**
-   * The `inbox-launch-failures` preview: one Did not start row per open launch-failure group in
+   * The `inbox-launch-failures` flag: one Did not start row per open launch-failure group in
    * `tasks`. Absent, the fold has no such rows and is the fold every other caller already gets.
    */
   launchFailures?: boolean;
@@ -443,7 +456,7 @@ export interface AttentionInput {
    */
   categories?: InboxCategories;
   /**
-   * The `inbox-title-bar` preview's rules. On, a Stuck row set aside by a snooze or a dismissal
+   * The `inbox-title-bar` flag's rules. On, a Stuck row set aside by a snooze or a dismissal
    * still claims its session, whatever its tone, so the Waiting on you backstop never redraws it,
    * and `snoozes` apply. Off (absent), a dismissed Stuck row on an amber session lapses to the
    * backstop as it always did, and no snooze hides anything.
@@ -523,6 +536,9 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       return [];
     case "session_stuck":
       return [stallDismissalKey(item.session.id, item.stall)];
+    case "session_context":
+      // Each refused turn is a new occurrence, so a dismissed row comes back on the next one.
+      return [{ itemId: item.id, occurrence: occurrenceOf(String(item.notice.at), item.notice.message) }];
   }
 }
 
@@ -549,7 +565,7 @@ export function stallDismissalKey(
 export const FOREVER_OCCURRENCE = "forever";
 
 /**
- * The key a Stuck row's Dismiss writes under the `inbox-title-bar` preview: this session and
+ * The key a Stuck row's Dismiss writes under the `inbox-title-bar` flag: this session and
  * this rule, for good. One row per session and rule, so dismissing a second rule never
  * overwrites the first (`attention_dismissals.item_id` is unique).
  */
@@ -576,7 +592,7 @@ export function isReportDismissed(report: Pick<ReportItem, "rootId">, dismissed:
 }
 
 /**
- * Whether a stall is dismissed: under the `inbox-title-bar` preview (`rules`), for its rule on its
+ * Whether a stall is dismissed: under the `inbox-title-bar` flag (`rules`), for its rule on its
  * session (`stallRuleDismissalKey`); and always by the legacy `stuck:<sessionId>` row at its kind
  * and fingerprint, so a dismissal stored before the preview keeps working. Without the preview a
  * rule row is not read, so turning the flag off restores today's kind-plus-fingerprint rule. Pre-upgrade reason hashes are read only for stalls that arrived without
@@ -608,7 +624,7 @@ export function legacyStallDismissalUpgrade(stall: ObservedStall, stored: Readon
 }
 
 /** A question's own dismissal key, separate from its session's row so each is dismissed alone. */
-function reviewDismissalId(reviewId: string): string {
+export function reviewDismissalId(reviewId: string): string {
   return `review:${reviewId}`;
 }
 
@@ -620,9 +636,21 @@ const QUESTION_OCCURRENCE = "";
  * asked for that reminder, so a question they had hidden from the inbox shows again when it
  * returns - and again on each later return, which is a new reminder each time.
  */
-function questionOccurrence(review: ReviewItem): string {
+export function questionOccurrence(review: Pick<ReviewItem, "snooze">): string {
   const reminded = review.snooze?.remindedAt;
   return reminded == null ? QUESTION_OCCURRENCE : occurrenceOf("reminder", String(reminded));
+}
+
+/**
+ * Whether a pending question is currently dismissed at its active occurrence. Shared by the Inbox
+ * fold, the daemon's session counts, and the session page so every surface agrees on which
+ * questions still require operator attention and which are reopened by a later reminder.
+ */
+export function isReviewDismissed(
+  review: Pick<ReviewItem, "id" | "snooze">,
+  dismissed: ReadonlyMap<string, string> | null | undefined,
+): boolean {
+  return !!dismissed && dismissed.get(reviewDismissalId(review.id)) === questionOccurrence(review);
 }
 
 /**
@@ -687,6 +715,10 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   const items: AttentionItem[] = [];
   const dismissed = input.dismissed ?? NOTHING_DISMISSED;
   const sessionById = new Map(input.sessions.map((s) => [s.id, s]));
+  const reviewSessions = input.reviewSessions ?? input.sessions;
+  const reviewSessionById = reviewSessions === input.sessions
+    ? sessionById
+    : new Map(reviewSessions.map((session) => [session.id, session]));
   const summaryByRun = new Map(input.ensembles.map((e) => [e.id, e]));
   /** Sessions that already own a row, so the section (6) backstop cannot double-count them. */
   const represented = new Set<string>();
@@ -723,9 +755,10 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // section (6) redraw it as "Waiting on you" - the dismissed row popping back under a new name.
   const bySession = new Map<string, ReviewItem[]>();
   for (const review of input.reviews) {
-    const session = sessionById.get(review.sessionId);
+    if (review.status !== "pending") continue;
+    const session = reviewSessionById.get(review.sessionId);
     if (!session || isSettling(session)) continue;
-    if (dismissed.get(reviewDismissalId(review.id)) === questionOccurrence(review)) {
+    if (isReviewDismissed(review, dismissed)) {
       represented.add(session.id);
       continue;
     }
@@ -736,9 +769,9 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   // Sessions that have stopped on their questions lead, then oldest question first. A row of
   // message-mode questions whose agent is still working past them waits below
   // every stopped one: it is owed an answer, but nothing has stopped for it yet.
-  const pausedResidents = pausedResidentSessionIds(input.residentRuns, input.sessions);
+  const pausedResidents = pausedResidentSessionIds(input.residentRuns, reviewSessions);
   const groups = [...bySession.entries()].map(([sessionId, reviews]) => {
-    const session = sessionById.get(sessionId)!;
+    const session = reviewSessionById.get(sessionId)!;
     const residentPaused = pausedResidents.has(sessionId);
     return {
       session,
@@ -889,6 +922,24 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     items.push(item);
   }
 
+  // (7b) Sessions whose last turn did not fit their model's context window. Before the backstop,
+  // which would otherwise draw a resident paused for it as "Waiting on you" with no explanation.
+  // Newest refusal first; ties break on the session id. From every live session, system residents
+  // included: a refused Copilot turn has a row too, which opens its console.
+  for (const session of reviewSessions
+    .filter((s) => s.contextNotice?.kind === "turn_overflow" && !isSettling(s))
+    .sort((a, b) => b.contextNotice!.at - a.contextNotice!.at || (a.id < b.id ? -1 : 1))) {
+    const item: AttentionItem = {
+      kind: "session_context",
+      id: `context:${session.id}`,
+      session,
+      notice: session.contextNotice!,
+      context: contextFor(session),
+    };
+    represented.add(session.id);
+    if (!isDismissed(item, dismissed)) items.push(item);
+  }
+
   // (6) The backstop: sessions the fleet paints amber that nothing above accounts for. See
   // the `session_blocked` doc for the two populations this catches. Ordered by name then id
   // like the dialogs, because a lifecycle state carries no "waiting since" to sort on.
@@ -1030,10 +1081,10 @@ const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
  * over "nothing dismissed" would bring back rows the operator hid. Session control requests and reports have their
  * own resolution actions and stay available while dismissals load.
  *
- * `rules` is the `inbox-title-bar` preview's: its `categories` leave out a category that is off,
+ * `rules` is the `inbox-title-bar` flag's: its `categories` leave out a category that is off,
  * as the full fold does, and with `inboxRules` a report can be dismissed by its root, so reports
  * are held back with every other dismissible row. Without `rules` the result is unchanged.
- * `launchFailureTasks`, under the `inbox-launch-failures` preview, keeps the Did not start rows:
+ * `launchFailureTasks`, under the `inbox-launch-failures` flag, keeps the Did not start rows:
  * their dismissal is the failure's own, so nothing about them is unknown. `voiceReplies` keeps the
  * Replies rows for the same reason: Mark read is their only way out, so no dismissal can hide one.
  */

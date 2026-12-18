@@ -1,6 +1,7 @@
 import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
+import { CONTEXT_NOTICE_LABELS } from "@shared/context-fit.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
-import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComposerFocusReport } from "../lib/composer-focus.ts";
 import { ComposerPauseButton, ComposerPausedBand } from "./PauseControls.tsx";
 import { usePauseConsoleControls } from "../lib/pause-controls.ts";
@@ -94,6 +95,7 @@ import { duration, promptPath } from "../lib/format.ts";
 import { ForemanEpisodeCard } from "./ForemanEpisodeCard.tsx";
 import { ReceivedMessage, ReviewAnswerCard, UnavailableReviewCard, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
 import { AskedQuestionCard, ClosedQuestionCard } from "./AskedQuestion.tsx";
+import { AttentionDismissalsContext } from "../lib/async-questions.ts";
 import { SnoozedReviewCard } from "./ReviewSnooze.tsx";
 import { useRichText } from "../lib/rich-text.ts";
 import { updateUiConfig, useUiConfig } from "../lib/uiConfig.ts";
@@ -485,9 +487,12 @@ export function TranscriptPanel({
   // Hydrated from the history map rather than starting empty, so re-opening a session
   // you had scrolled back through shows that scroll-back immediately instead of blanking
   // to the stream's tail and making you find your place again.
-  const [messages, setMessages] = useState<TranscriptMessage[]>(() =>
+  const [durableMessages, setMessages] = useState<TranscriptMessage[]>(() =>
     flattenHistory(readHistory(sessionId)),
   );
+  const [live, setLive] = useState<{ sessionId: string; turn: TranscriptMessage } | null>(null);
+  const messages = useMemo(() => live?.sessionId === sessionId && !durableMessages.some((m) => m.id === live.turn.id)
+    ? [...durableMessages, live.turn] : durableMessages, [durableMessages, live, sessionId]);
   // Only a session with a checkout and a handler that can open one has any use for the
   // listing; without both, a path in the prose stays the text the agent typed. Keyed on the
   // newest message once the session is between turns, so a file written while you watch
@@ -671,8 +676,11 @@ export function TranscriptPanel({
       const final = parseWrittenReply(message.text);
       if (final?.receipt === message.verifiedReplyReceipt) return { ...message, text: final.answer };
     }
-    if (message.verifiedRequestId && !message.presentation) {
-      return { ...message, text: withoutRequestLine(message.text, message.verifiedRequestId) };
+    // A confirmed delivery, or one still awaiting its record: either way the line is Mission
+    // Control's own, so the operator never sees it, not even for the first draw.
+    const requestId = message.verifiedRequestId ?? message.pendingRequestId;
+    if (requestId && !message.presentation) {
+      return { ...message, text: withoutRequestLine(message.text, requestId) };
     }
     return message;
   }), [messages, voiceEnabled]);
@@ -688,6 +696,7 @@ export function TranscriptPanel({
    * search. Both MUST walk the same list: hits are addressed by row id and offset,
    * so a search over a differently-folded list would highlight the wrong span.
    */
+  const dismissed = useContext(AttentionDismissalsContext);
   const rows = mergeConversation(
     transcriptRows(visible),
     episodes,
@@ -695,6 +704,7 @@ export function TranscriptPanel({
     session.pendingTurns,
     reviewHistory,
     reportControls ? reports : [],
+    dismissed,
   );
   // Report rows exist only when the controls do (above), so the entries below are always drawn
   // with real callbacks: a missing one is a wiring error to surface, never a card that does nothing.
@@ -1041,6 +1051,10 @@ export function TranscriptPanel({
           msg = JSON.parse(ev.data) as TranscriptStreamMsg;
         } catch {
           return;
+        }
+        if (msg.type === "unavailable") setLive(null);
+        else if (msg.live !== undefined || msg.type === "init" || msg.type === "resume") {
+          setLive(msg.live ? { sessionId, turn: msg.live } : null);
         }
         if (msg.type === "init") {
           // The start-over path: a first connect, or a resume the server refused because
@@ -1732,6 +1746,18 @@ export function TranscriptPanel({
           the rail shows and wherever the log is scrolled. Draws nothing without agents. */}
       {/* Only under Nested sub-cards: Chip and popover lists the agents on the rail's Agents tab. */}
       {!agentsChip && <BackgroundAgentsTray session={session} launches={launches} onJumpToLaunch={jumpToLaunch} />}
+      {session.permissionModeNotice && (
+        <p className="compose-notice" role="status">{session.permissionModeNotice}</p>
+      )}
+      {/* The provider refused the last turn as too long: its plain explanation, on every such
+          turn, beside the box the next message goes into. The conversation itself shows only
+          the harness's own words, which after the first refusal are a bare "Prompt is too long". */}
+      {session.contextNotice?.kind === "turn_overflow" && (
+        <p className="compose-notice compose-notice-context" role="alert">
+          <span className="compose-notice-kind">{CONTEXT_NOTICE_LABELS.turn_overflow}</span>
+          <span>{session.contextNotice.message}</span>
+        </p>
+      )}
 
       {/*
         An engine-driven session gets a SENTENCE where the box would be, not a disabled box.

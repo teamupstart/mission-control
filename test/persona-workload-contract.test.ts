@@ -5,6 +5,11 @@ import { randomUUID, createHash } from "node:crypto";
 import { readFile, appendFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  INSPECTOR_UNIT_CAPABILITY,
+  InspectorUnitProviderResultSchema,
+  InspectorWorkloadProviderResultSchema,
+  PersonaWorkloadProviderResultSchema,
+  repositoryResultContract,
   PersonaWorkloadRequestSchema,
   PERSONA_WORKLOAD_PROMPT_CHARS,
   PersonaWorkloadEventSchema,
@@ -24,11 +29,13 @@ import {
   isSupportedProviderBuild,
   REPOSITORY_PROVIDERS,
   repositoryWorkerResult,
+  repositoryOutputSchema,
   runCodexRepositoryWorkload,
   REPOSITORY_TOOL_NAMES,
   type RepositoryProvider,
   type RepositoryProviderLaunch,
 } from "../src/server/workflows/persona-workload/providers.ts";
+import { providerJsonSchema } from "../src/server/llm/json-schema.ts";
 import { WORKFLOW_COMMAND_TIMEOUT_MAX_MS } from "../src/shared/workflow.ts";
 import { tempDirAsync } from "./temp-root.mjs";
 
@@ -133,6 +140,38 @@ const pass = {
   approvalDetails: { reason: "Checked", evidence: [] },
   confidence: 1,
 };
+test("one result contract per request governs the provider schema, worker verdict and expected kind", () => {
+  const persona = request();
+  const inspector = PersonaWorkloadRequestSchema.parse({
+    ...persona, persona: undefined, accounting: { ...persona.accounting, purpose: "inspector_review" },
+  });
+  const unitId = "1".repeat(64);
+  const unit = PersonaWorkloadRequestSchema.parse({ ...inspector,
+    inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: "3".repeat(64), unitId, generation: 1, role: "single" },
+  });
+  const cases = [
+    [persona, PersonaWorkloadProviderResultSchema, "persona_verdict", pass],
+    [inspector, InspectorWorkloadProviderResultSchema, "inspector_verdict", { summary: "Reviewed", findings: [], resolved: [] }],
+    [unit, InspectorUnitProviderResultSchema, "inspector_unit_v1", {
+      version: 1, unitId, summary: "Reviewed", saturated: false,
+      items: [{ id: "2".repeat(64), evidence: randomUUID(), assessment: "Checked", confirmed: [] }],
+      findings: [], resolved: [], interactions: [], gaps: [],
+    }],
+  ] as const;
+  for (const [req, schema, expected, verdict] of cases) {
+    const contract = repositoryResultContract(req);
+    assert.equal(contract.kind, expected);
+    assert.deepEqual(repositoryOutputSchema(req), providerJsonSchema(schema));
+    // Check the discriminator before the adapter unwraps the bare verdict for the worker.
+    for (const [, , kind] of cases)
+      assert.equal(contract.providerSchema.safeParse({ result: { kind, verdict } }).success, kind === expected);
+    const worker = repositoryWorkerResult(req, { verdict, usage: {} });
+    assert.equal(worker.status, "completed");
+    assert.deepEqual(worker.result, { kind: expected, verdict });
+    assert.equal(repositoryWorkerResult(req, { verdict: undefined, usage: {} }).status, "failed");
+  }
+});
+
 function executor(
   provider: RepositoryProvider,
   overrides: Partial<LocalPersonaWorkloadExecutorOptions> = {},
@@ -415,7 +454,7 @@ test("Codex capability config disables native action tools and registers only re
 async function capabilityFixture(
   t: TestContext,
   provider: "codex" | "claude",
-  capabilities: { version: string; inventoryError?: string; holdInventory?: boolean; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean },
+  capabilities: { version: string; inventoryError?: string; holdInventory?: boolean; servers?: { name: string; enabled: boolean }[]; tools?: string[]; omitStructuredOutput?: boolean; reply?: unknown },
 ) {
   const cwd = await tempDirAsync("repository-provider-");
   t.after(() => rm(cwd, { recursive: true, force: true }));
@@ -439,6 +478,44 @@ async function capabilityFixture(
 }
 
 for (const provider of ["codex", "claude"] as const) {
+  test(`${provider} SDK sends the Inspector unit schema and accepts only a unit reply on the fake CLI`, async (t) => {
+    const unitId = "1".repeat(64);
+    const verdict = {
+      version: 1, unitId, summary: "Reviewed", saturated: false,
+      items: [{ id: "2".repeat(64), evidence: randomUUID(), assessment: "Consistent", confirmed: [] }],
+      findings: [], resolved: [], interactions: [], gaps: [],
+    };
+    for (const result of [
+      { kind: "inspector_unit_v1", verdict },
+      { kind: "inspector_verdict", verdict: { summary: "Legacy pass", findings: [], resolved: [] } },
+    ]) {
+      const fixture = await capabilityFixture(t, provider, {
+        version: provider === "codex" ? "codex-cli 0.166.0" : "2.1.319 (Claude Code)",
+        tools: [...REPOSITORY_TOOL_NAMES, "StructuredOutput"],
+        servers: [{ name: "repository", enabled: true }],
+        reply: { result },
+      });
+      const base = fixture.launch.request;
+      fixture.launch.request = PersonaWorkloadRequestSchema.parse({
+        ...base, persona: undefined, accounting: { ...base.accounting, purpose: "inspector_review" },
+        inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: "3".repeat(64), unitId, generation: 1, role: "content" },
+      });
+      const output = await fixture.run();
+      const schema = JSON.parse(await readFile(join(fixture.launch.cwd, "outbound-schema.json"), "utf8"));
+      assert.deepEqual(schema, providerJsonSchema(InspectorUnitProviderResultSchema));
+      const worker = repositoryWorkerResult(fixture.launch.request, output);
+      if (result.kind === "inspector_unit_v1") {
+        assert.deepEqual(output.verdict, verdict);
+        assert.equal(worker.status, "completed");
+        assert.deepEqual(worker.result, result);
+      } else {
+        assert.equal(output.verdict, undefined);
+        assert.equal(worker.status, "failed");
+        assert.equal(worker.code, "invalid_verdict");
+      }
+    }
+  });
+
   test(`${provider} rejects an unverified CLI build before starting a review session`, async (t) => {
     const fixture = await capabilityFixture(t, provider, { version: "unverified fixture build" });
     await assert.rejects(fixture.run, { reason: "unverified_build" });

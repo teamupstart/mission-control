@@ -9,7 +9,15 @@ import { createHash } from "node:crypto";
 import test from "node:test";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const oracle = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
+const {
+  "POST /voice/listener/endpoint": pauseCheck,
+  "POST /voice/listener/form-activity": formActivity,
+  "POST /voice/listener/form-coverage": formCoverage,
+  "POST /api/voice/forms": formExchange,
+  "PUT /api/voice/conversation": conversation,
+  "GET /api/tours/voice-practice/preferences": practicePreferences,
+  ...oracle
+} = JSON.parse(readFileSync(join(root, "test/fixtures/route-surface.json"), "utf8")) as Record<string, string>;
 
 test("guard 2: the route oracle's Focus and terminal entries are the ones `main` recorded", () => {
   // Copied from `main`'s oracle before headless mode. Changing one is a Focus change and must
@@ -30,10 +38,27 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
 test("guard 2: the regenerated oracle adds /dispatch entries and changes no other entry", () => {
   const isDispatch = (key: string) => key.split(" ")[1]?.startsWith("/dispatch/") === true;
   const dispatch = Object.keys(oracle).filter(isDispatch);
-  // 15, plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
-  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent.
-  assert.equal(dispatch.length, 19);
+  // 17 (with `GET /dispatch/sessions` and its live form `GET /dispatch/sessions/stream`), plus editable intent's GET and POST /dispatch/tasks/:taskId/intent, its
+  // POST /dispatch/tasks/:taskId/intent-stop-asking and POST /dispatch/tasks/:taskId/adopt-intent, and
+  // `GET /dispatch/catalog/:name` for `mctl get`, and `GET /dispatch/residents/profile-defaults` and
+  // `POST /dispatch/residents/profiles` for `mctl resident create`,
+  // `GET /dispatch/open-targets` and `GET /dispatch/open-acks/:nonce` for `mctl open`, and `POST /dispatch/run` and `GET /dispatch/runs/:taskId` for `mctl run`,
+  // and `GET /dispatch/runs/:taskId/events` for `mctl run --watch`.
+  // The two routes of `mctl complete` and `mctl kill` (`GET /dispatch/sessions/:id/end-plan` and
+  // `POST /dispatch/sessions/:id/end`).
+  // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
+  // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
+  // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
+  assert.equal(dispatch.length, 39);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
+  // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
+  const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
+  assert.equal(pauseCheck, voiceDisabled, "POST /voice/listener/endpoint");
+  assert.equal(formActivity, voiceDisabled, "POST /voice/listener/form-activity");
+  assert.equal(formCoverage, voiceDisabled, "POST /voice/listener/form-coverage");
+  assert.equal(formExchange, voiceDisabled, "POST /api/voice/forms");
+  assert.equal(conversation, voiceDisabled, "PUT /api/voice/conversation");
+  assert.equal(practicePreferences, '200 {"listeningMode":"always-on","playback":true}', "Voice-off practice exposes only the two saved choices");
   // The entries outside /dispatch include the 418 `main` records, plus the four flag-gated routes
   // of task shaping (the three /api/shaping routes, refreshed when one last changed, and
   // `GET /api/tasks/:id/shaping`), the three flag-gated session control request routes
@@ -156,6 +181,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config's default body lists `voice-practice` in `announcedTours`.
   // Gemini on Antigravity Phase 1 lists `agy-cli` and `agy-auth` in POST /api/setup/install's
   // schema error (no new route).
+  // Gemini Antigravity MCP trust appends `agy-mcp-trust` to POST /api/setup/install's and
+  // POST /api/setup/service's schema errors (no new route; gated by `gemini-integration`).
   // The listener's open-dictation and discarded-hold reports add POST /voice/listener/dictation and
   // POST /voice/listener/dropped, which answer 404 with Voice off.
   // Editable intent adds GET and PUT /api/sessions/:id/intent and PUT
@@ -197,11 +224,61 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/task-sources/config's default body gains `repositories: []`, what each source's blank
   // Repository field resolves to, for the editor's hint (no new route).
   // Antigravity retires the Gemini MCP trust service from POST /api/setup/service.
+  // Pull Request writing adds the operator settings pair and the signed writing and staging tools.
   // The listener's POST /voice/listener/inbox-rewrite answers 404 with Voice off.
+  // GET /api/ui/config adds operatorName and the one-time upgrade marker namePromptSeen.
+  // PUT /api/ui/name-prompt accepts an answer only while onboarding is pending.
+  // POST /api/whats-new/:id/ack refuses unknown cards.
+  // Trusted folders adds GET, POST and DELETE /api/trust/folders, which answer 404 with
+  // `trusted-folders` off.
+  // The Dispatch trust card adds GET and POST /api/trust/repositories, which answer 404 with
+  // `trusted-folders` off.
+  // The Trust pane's grant changes add POST /api/trust/grants, which answers 404 with
+  // `trusted-folders` off.
+  // Trust's Mark seen adds POST /api/trust/folders/arrivals/seen, which answers 404 with
+  // `trusted-folders` off.
+  // The Trusted folders Setup offer adds GET and POST /api/trust/folders/offer, which answer 404
+  // with `trusted-folders` off.
+  // The background service adds GET /api/service, whose body is host-dependent (fields only), and the
+  // POST /api/service/{install,restart,uninstall} routes, which refuse a non-loopback request with 403.
+  // Automatic worktree cleanup adds GET /api/worktrees/automatic-cleanup/held, which answers 404
+  // with `automatic-worktree-cleanup` off, and POST /api/worktrees/automatic-cleanup/{run,held/:id/restore},
+  // which refuse a request that is not a trusted loopback JSON request with 403.
+  // Backlog delete source closure adds GET /api/tasks/:id/source-close,
+  // POST /api/tasks/:id/delete-with-source-close, and DELETE /api/tasks/:id/source-close, which
+  // answer 404 with `backlog-delete-close-source` off.
+  // POST /api/whats-new/:id/ack refuses unknown cards; POST /api/whats-new/ack validates batch ids.
+  // The voice shell's holders-only message adds POST /voice/shell-holders, which answers 404 with Voice off.
+  // The repository clone preview adds GET and PUT /api/repos/clone/config, POST /api/repos/clone/resolve,
+  // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
+  // with `repository-clone` off.
+  // Independent voice surface placement adds PUT /api/voice/placements, which answers 404 while
+  // `voice` or `voice-surface-placement` is off.
+  // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 595);
+  // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
+  // Deferred workflow criterion adds four routes and a flag entry (404 with its opt-in preview off).
+  assert.equal(others.length, 633);
+  // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
+  // answers 404 with headless mode off.
+  // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
+  // dialog's confirm button, which answers 404 for an unknown session.
+  // The automation spend validator now lists voice:form-fill among its accepted roles.
+  // `copilot` and `achievements` are on by default, so their routes answer in the default build
+  // instead of 404 (no route added or removed).
+  // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
+  // override. The default-on spoken replies flag exposes the two speaker routes and /mcp/spoken-reply.
+  // `trusted-folders` is on by default too, so the trust routes answer in the default build
+  // instead of 404, beside the two offer routes it adds.
+  // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
+  // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
+  // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
+  // Factory registration adds its default fields to GET /api/harnesses/config and the explicit
+  // null advisor to GET /api/harnesses/advisor.
+  // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
+  // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "aa261b9201b108aecd62f1adec0ef2055fcb06ea9bda1efcd81c192e94d45e82");
+    "2d25d160183ab8a97fe1f52f91bd4b4f644f50a6e4b1d0a376faae2e50afa401");
 });
 
 function sourceFiles(dir: string): string[] {

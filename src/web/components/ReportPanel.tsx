@@ -1,9 +1,13 @@
 import { SessionTransfers } from "./SessionTransfers.tsx";
+import { SessionlessFailedTasks } from "./SessionlessFailedTasks.tsx";
+import { SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { hasOpenAsks } from "../lib/async-questions.ts";
 import type { SessionTransferPage } from "@shared/session-transfer.ts";
 import { featureAction } from "../lib/experience.ts";
 import { useMemo, useState } from "react";
 import type { BacklogPlan, Session, Task, TaskSummary } from "@shared/types.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHoldsCleanupResources } from "@shared/task-repos.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import { taskRequeueRefusal } from "@shared/task.ts";
@@ -43,6 +47,7 @@ import {
   ScheduleSwitch,
 } from "./session-bits.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
+import { BacklogDeleteModal } from "./BacklogDeleteModal.tsx";
 import { RepositoryName } from "./RepositoryName.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { DeleteButton } from "./DeleteButton.tsx";
@@ -57,6 +62,8 @@ function BacklogReportRow({
   scheduleNameById,
   notice,
   onManageTrust,
+  onDeleteTask,
+  onRecoverSourceClose,
 }: {
   task: Task;
   tasks: Task[];
@@ -69,6 +76,8 @@ function BacklogReportRow({
   scheduleNameById?: ReadonlyMap<string, string>;
   notice: BacklogTaskNoticeView | null;
   onManageTrust?: () => void;
+  onDeleteTask: () => void;
+  onRecoverSourceClose?: () => void;
 }): React.JSX.Element {
   const [toggleBusy, setToggleBusy] = useState(false);
   const [toggleError, setToggleError] = useState<string | null>(null);
@@ -172,6 +181,7 @@ function BacklogReportRow({
           notice={notice}
           className="report-line report-line-sub report-task-notice"
           onManageTrust={onManageTrust}
+          onRecoverSourceClose={onRecoverSourceClose}
         />
         {blockers.length > 0 && (
           <span className="report-line report-line-sub">
@@ -208,7 +218,7 @@ function BacklogReportRow({
         <DeleteButton
           className="btn btn-danger-ghost"
           tooltip="Delete this task from the backlog"
-          onClick={() => void api.deleteTask(task.id)}
+          onClick={onDeleteTask}
         >
           Delete
         </DeleteButton>
@@ -262,6 +272,8 @@ export function ReportPanel({
   onManageTrust?: () => void;
 }): React.JSX.Element {
   const { bindings } = useKeybindings();
+  const closeSourceOnDelete = useFeatureFlag(BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID);
+  const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
   const [marking, setMarking] = useState<string | null>(null);
   const [outcome, setOutcome] = useState("");
   const [cancelError, setCancelError] = useState<string | null>(null);
@@ -271,6 +283,9 @@ export function ReportPanel({
   // and Reschedule side by side, and arming one must not arm the other.
   const [confirmReschedule, setConfirmReschedule] = useState<string | null>(null);
   const [rescheduleError, setRescheduleError] = useState<{ id: string; text: string } | null>(null);
+  const failedTaskHistoryEnabled = useFeatureFlag(SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID);
+  const [failedTaskHistoryOpen, setFailedTaskHistoryOpen] = useState(false);
+  const showFailedTasks = failedTaskHistoryEnabled && failedTaskHistoryOpen;
 
   // Escape is handled by the Overlay this panel renders into, NOT by App - App
   // suppresses the app's global session keys while any overlay is up, so the overlay layer
@@ -299,6 +314,7 @@ export function ReportPanel({
   );
   const recent = useMemo(() => finishedTasks(tasks).slice(0, RECENT_TASKS_CAP), [tasks]);
   const taskById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const deletingTask = deletingTaskId ? taskById.get(deletingTaskId) ?? null : null;
   // Built once for the whole Backlog section rather than per row, the way the board
   // column does it - the dependency walk is linear off this shared index.
   const backlogDepIndex = useMemo(() => backlogIndex(tasks, backlogPlan), [tasks, backlogPlan]);
@@ -442,6 +458,7 @@ export function ReportPanel({
   }
 
   return (
+    <>
     <Overlay
       id={OVERLAY_IDS.sitrep}
       onClose={onClose}
@@ -627,12 +644,33 @@ export function ReportPanel({
                     onManageTrust();
                   }
                 : undefined}
+              onDeleteTask={() => {
+                if ((closeSourceOnDelete || Boolean(task.sourceClose)) && task.source) setDeletingTaskId(task.id);
+                else void api.deleteTask(task.id);
+              }}
+              onRecoverSourceClose={
+                (closeSourceOnDelete || Boolean(task.sourceClose)) && task.source
+                  ? () => setDeletingTaskId(task.id)
+                  : undefined
+              }
             />
           ))}
         </Section>
 
-        <Section title="Recent outcomes" tone="neutral" count={recent.length} empty="No finished tasks yet.">
-          {recent.map((t) => (
+        <Section
+          title="Recent outcomes"
+          tone="neutral"
+          count={showFailedTasks ? undefined : recent.length}
+          empty="No finished tasks yet."
+          action={failedTaskHistoryEnabled && (
+            <Tooltip label="Browse failed tasks without an attached session">
+              <button className="btn" aria-pressed={showFailedTasks} onClick={() => setFailedTaskHistoryOpen((open) => !open)}>
+                Failed tasks without a session
+              </button>
+            </Tooltip>
+          )}
+        >
+          {showFailedTasks ? <SessionlessFailedTasks /> : recent.map((t) => (
             <div className="report-row" key={t.id}>
               <div className="report-row-main">
                 <span className="report-name">{t.title}</span>
@@ -762,6 +800,14 @@ export function ReportPanel({
         </Section>
       </div>
     </Overlay>
+    {deletingTask && (
+      <BacklogDeleteModal
+        task={deletingTask}
+        onDeleted={() => setDeletingTaskId(null)}
+        onClose={() => setDeletingTaskId(null)}
+      />
+    )}
+    </>
   );
 }
 
@@ -788,7 +834,7 @@ function Section({
 }: {
   title: string;
   tone: string;
-  count: number;
+  count?: number;
   empty: string;
   className?: string;
   /** A control for the whole section, pinned to the heading's trailing edge. */
@@ -801,7 +847,7 @@ function Section({
           the heading's accessible name. */}
       <div className="report-section-head">
         <h3 className={`report-section-title tone-${tone}`}>
-          {title} <span className="report-count">{count}</span>
+          {title}{count !== undefined && <> <span className="report-count">{count}</span></>}
         </h3>
         {action}
       </div>

@@ -12,6 +12,10 @@ test.use({ daemonEnv: fixtureSupervisorEnv });
 
 test("Voice settings records a chord, explains refusal, and follows call and key reports", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
+  // A sample plays during a detected call below. Spoken inbox announcements is on by default, and its
+  // Hold spoken replies during calls would keep that sample silent, so this test switches it off.
+  const announcementsOff = await page.request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id: "voice-spoken-replies", enabled: false } });
+  expect(announcementsOff.ok()).toBe(true);
   const listener = await beSpeaker(daemon, { holdPlayback: true });
   try {
     await page.goto(daemon.baseURL + "/#/settings/voice");
@@ -178,8 +182,13 @@ test("Voice settings records a chord, explains refusal, and follows call and key
       capabilities: { hotkey: { available: true }, "call-detection": { available: false, reason: "Call detection requires macOS 14.2 or later." } } });
     await expect(mode).toContainText("Listening");
     await expect(row.getByRole("alert")).toContainText("No hotkey is in force.");
-    await expect(controls.getByRole("checkbox")).toBeDisabled();
     await expect(controls).toContainText("Call detection requires macOS 14.2 or later.");
+    await expect(autoMute).toBeChecked();
+    await expect(autoMute).toBeEnabled();
+    await autoMute.press("Space");
+    await expect(autoMute).not.toBeChecked();
+    await expect(autoMute).toBeDisabled();
+    await expect.poll(async () => (await saved()).autoMuteDuringCalls).toBe(false);
 
     await recordReplacement("Control+j", "ctrl+j");
     await expect(row.getByRole("status")).toHaveText("Waiting for the desktop to confirm ⌃J.");

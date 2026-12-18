@@ -1,24 +1,12 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
-import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, VOICE_SURFACE_PLACEMENT_RELEASED } from "./voice.ts";
+import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-/**
- * The one owner of the modv2 launcher's id: the first menu a fresh Claude Code session shows,
- * and the `start_dispatch` tool, in the modv2 plugin. The daemon offers the menu, and tells the
- * plugin it may register the tool, only while it is on. See `docs/headless-mode.md`.
- */
-export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
-/**
- * The one owner of the modv2 keyboard shortcuts' id: the `ctrl+x` chords that open the pane, the
- * launcher, and a numbered session or resident, in the modv2 plugin. The daemon reports it in the
- * registration answer (`keyboardShortcuts`). See `docs/headless-mode.md`.
- */
-export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
@@ -35,6 +23,8 @@ export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
  * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
  */
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
+export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 
 /**
@@ -45,57 +35,83 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const DEFERRED_CRITERION_FLAG_ID = "deferred-workflow-criterion" as const;
+export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 
 /**
- * The one owner of the resident model fallback preview's id. While it is on, a resident profile
+ * The one owner of the resident model fallback flag's id, on by default. While it is on, a resident profile
  * may name a second harness, model and effort that a run moves to when its primary is unavailable
  * at launch or out of usage mid-run, and returns from at a later wake. Off, a stored fallback is
  * ignored at launch and at turn end, and the editor hides it. See
- * `docs/residents.md#model-fallback-preview`.
+ * `docs/residents.md#model-fallback`.
  */
 export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;
 
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 /**
- * The one owner of the editable intent preview's id: a session's Intent tab, its edit and read
+ * The one owner of the Editable intent flag's id: a session's Intent tab, its edit and read
  * routes, `mctl`'s intent door and the intent notice. The change log records either way. See
- * `docs/sessions.md#the-intent-tab-preview`.
+ * `docs/sessions.md#the-intent-tab`.
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
-export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
-export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 /**
- * The one owner of the Lease-owned slot state preview's id. While it is on, a native pool slot
- * keeps only its prepared layer between leases, every other top-level ignored entry is deleted
- * when a lease returns, every lease starts with the main checkout's Git-ignored env files,
- * and it takes precedence over `pooled-ignored-sweep` for native slots.
- * See `docs/worktrees-and-checks.md#lease-owned-slot-state-preview`.
+ * The one owner of the workflow session recovery flag's id (default-on): the daemon's hidden note,
+ * the `recoveryChoices` on `get_workflow_run` and the withdrawal of a stale question all gate on it.
+ * See `docs/workflows.md#recovery-from-a-session`.
  */
-export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
-
+export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
+export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 /**
- * The one owner of the Leftover checkouts preview's id: Settings > Worktrees lists, and
+ * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
- * See `docs/worktrees-and-checks.md#leftover-checkouts-preview`.
+ * See `docs/worktrees-and-checks.md#leftover-checkouts`.
  */
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
+
 /**
- * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
- * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
- * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
+ * The one owner of the Automatic worktree cleanup preview's id: the background sweep over
+ * finished task checkouts, idle pool leases, check residue and leftovers, its holding area, its
+ * Settings > Worktrees status and its settings. Off, task worktree retention behaves as it always
+ * has and nothing else is swept. See
+ * `docs/worktrees-and-checks.md#automatic-worktree-cleanup-preview`.
+ */
+export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+
+/**
+ * The one owner of the Background service preview's id: Settings > Setup may register the daemon and Foreman
+ * as login-started LaunchAgents. Opt-in. It gates only new installs from Settings; status, restart and
+ * removal never depend on it. See `docs/background-service.md`.
+ */
+export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
+
+/**
+ * The one owner of the title-bar Inbox flag's id. Default-on: an install that never chose gets
+ * the Inbox mark and Settings > Inbox, and only a stored off turns it off. See
+ * `docs/attention-and-alerts.md#inbox-categories`.
  */
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 
 /**
- * The one owner of the inbox's Did not start preview: one inbox row per open launch failure,
- * saying why it did not start and what Mission Control will do next. See
- * `docs/attention-and-alerts.md#did-not-start-preview`.
+ * The one owner of the inbox's Did not start flag (default-on): one inbox row per open launch
+ * failure, saying why it did not start and what Mission Control will do next. See
+ * `docs/attention-and-alerts.md#did-not-start`.
  */
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+/**
+ * The one owner of the Focused Inbox preview's id. Gates Inbox volume controls, the Inbox
+ * settings link, written detail previews for individual Replies and Reports, and matching Report
+ * style guidance for newly started MCP children. See `docs/attention-and-alerts.md`.
+ */
+export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
+/**
+ * Preview flag for direct multiline free-form answers on every request_input and plan decision,
+ * plus the stacked free-text-only request_input composer.
+ */
+export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
@@ -137,7 +153,51 @@ export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
  */
 export const COPILOT_FLAG_ID = "copilot" as const;
 
+/**
+ * The one owner of the Trusted folders flag's id, default-on. While it is on, `/api/trust/folders`
+ * can trust and stop trusting a whole folder: one validated entry in the Foreman, Workflows and
+ * GitHub Inspector allowlists. A fresh install trusts the default indexed directories that exist,
+ * and an upgraded one is offered them once in Setup. Off, the routes answer 404 and nothing is
+ * seeded; a folder entry already stored is still honoured by the unchanged matcher. See
+ * `docs/configuration.md#trusted-folders`.
+ */
+export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
+
+/**
+ * The one owner of the repository clone preview's id. While it is on, the daemon's clone routes
+ * (`/api/repos/clone*`, `/api/repos/clones*`) can clone a GitHub repository by `owner/name`
+ * through the operator's `gh` into the clone folder, index it and, when the operator chose it,
+ * trust it. Off, every one of them answers 404. See `docs/configuration.md#clone-repositories-from-github-preview`.
+ */
+export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
+
+export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
+
+/**
+ * The one owner of the backlog-delete source-close preview flag's id. While it is on,
+ * deleting a backlog task linked to a task source offers an optional choice to close or
+ * resolve the upstream item with an optional reason. Off, backlog deletion stays local-only
+ * and the close-on-delete endpoints answer 404. See
+ * `docs/dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task`.
+ */
+export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
+
+/**
+ * The one owner of the Display settings hub preview's id. While on, Settings > Display opens
+ * on the six-card overview hub and drills into focused sub-panels with a sibling tablist. Off,
+ * Display keeps the stacked single-page layout with all saved preferences unchanged.
+ */
+export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
+    label: "Workflow judge repair limits",
+    description: "Set a repair-round limit per judge and choose whether to skip that judge or pause the workflow when it reaches the limit.",
+    stage: "default-on",
+    sessionSetting: "Only the operator can change whether per-judge repair limits are enabled.",
+    keywords: ["workflow", "persona", "judge", "repair", "rounds"],
+  },
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
@@ -150,7 +210,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_TITLE_BAR_FLAG_ID,
     label: "Inbox in the title bar",
     description: "Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "badge", "title bar", "questions"],
   },
@@ -158,7 +218,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_FILE_PREVIEWS_FLAG_ID,
     label: "Inbox file previews",
     description: "Open linked checkout files over the inbox so you can return to your unfinished answer.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["mockups", "plans", "questions", "links"],
   },
@@ -166,25 +226,57 @@ export const FEATURE_FLAGS = [
     id: INBOX_LAUNCH_FAILURES_FLAG_ID,
     label: "Did not start in the inbox",
     description: "List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: FOCUSED_INBOX_FLAG_ID,
+    label: "Focused Inbox",
+    description: "Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Focused Inbox because it changes Report writing guidance for future sessions.",
+    keywords: ["inbox", "focused", "written detail", "concise", "detailed", "preview", "reports", "replies", "quiet", "noise"],
+  },
+  {
+    id: INBOX_DIRECT_ANSWERS_FLAG_ID,
+    label: "Direct decision answers",
+    description: "Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "decisions", "plan", "request input", "free-form", "other", "textarea"],
   },
   {
     id: ENSEMBLE_LIVE_REVIEW_FLAG_ID,
     label: "Live review for ensemble winners",
     description: "Start a Live workflow on the winning session after you confirm the winner in Ensemble.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable Live workflow handoffs to winning sessions.",
     keywords: ["dispatch", "ensemble", "workflow", "winner", "foreman"],
+  },
+  {
+    id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,
+    label: "Failed task history in Sitrep",
+    description: "Find and delete failed tasks without a session from Recent outcomes.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["sitrep", "failed tasks", "history", "cleanup"],
   },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,
     label: "Workflow decision recording",
     description: "Record a decision directly on a live workflow run from the desktop app.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: WORKFLOW_SESSION_RECOVERY_FLAG_ID,
+    label: "Workflow recovery from sessions",
+    description: "When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows.",
+    stage: "default-on",
+    sessionSetting: "The session may only run a move you chose, on its own runs unless Control other sessions is enabled for it.",
+    keywords: ["workflow", "recovery", "blocked", "grant rounds", "adopt clean head", "session", "request input"],
   },
   {
     id: "storage-ledger",
@@ -206,8 +298,8 @@ export const FEATURE_FLAGS = [
     id: EDITABLE_INTENT_FLAG_ID,
     label: "Editable intent",
     description: "Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings.",
-    stage: "preview",
-    sessionSetting: "Only the operator can turn on editing the intent sessions are judged against.",
+    stage: "default-on",
+    sessionSetting: "Only the operator can change whether sessions' intent can be edited.",
     keywords: ["intent", "goal", "objective", "history", "foreman"],
   },
   {
@@ -222,7 +314,7 @@ export const FEATURE_FLAGS = [
     id: "managed-session-completion",
     label: "Managed session completion",
     description: "Keep managed conversations recoverable until you explicitly complete them.",
-    stage: "preview", optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
   },
@@ -246,14 +338,6 @@ export const FEATURE_FLAGS = [
     keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
   },
   {
-    id: POOLED_SWEEP_FLAG_ID,
-    label: "Sweep ignored worktree files",
-    description: "Preserve dependency roots and move other ignored files into pool evidence on return and before checks.",
-    stage: "default-on",
-    sessionSetting: "Moves files from pool slots unattended.",
-    keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
-  },
-  {
     id: DEFERRED_CRITERION_FLAG_ID,
     label: "Deferred workflow criterion",
     description: "Move post-deployment alert verification to a named follow-up with a downstream proof gate.",
@@ -263,29 +347,46 @@ export const FEATURE_FLAGS = [
     keywords: ["workflow", "deployment", "evidence", "follow-up"],
   },
   {
-    id: LEASE_OWNED_SLOT_STATE_FLAG_ID,
-    label: "Lease-owned slot state",
-    description: "Pool slots keep only their prepared dependency layer between leases; other ignored files are deleted when a lease returns.",
+    id: BACKGROUND_SERVICE_FLAG_ID,
+    label: "Background service",
+    description: "Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed.",
     stage: "preview",
-    sessionSetting: "Deletes ignored files a lease leaves in pool slots.",
-    keywords: ["worktrees", "pool", "slot", "dependencies", "layer", "ignored", "cleanup"],
+    optIn: true,
+    sessionSetting: "Only the operator can enable installing the background service from Settings.",
+    keywords: ["service", "launchd", "launchagent", "background", "login", "daemon", "foreman", "headless"],
   },
   {
     id: LEFTOVER_CHECKOUTS_FLAG_ID,
     label: "Leftover checkouts",
     description: "Review and remove worktree folders, orphaned checkouts and dead Git registrations nothing cleans up.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Lets the operator remove ownerless worktree leftovers after a preview.",
     keywords: ["worktrees", "leftover", "orphaned", "cleanup", "prune", "storage"],
+  },
+  {
+    id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+    label: "Automatic worktree cleanup",
+    description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.",
+    stage: "preview",
+    sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
+    keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",
     description: "Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.",
-    stage: "preview",
-    optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can enable recovery of an exhausted GitHub Inspector allowance.",
     keywords: ["github", "inspector", "review", "allowance", "recovery"],
+  },
+  {
+    id: PULL_REQUEST_WRITING_FLAG_ID,
+    label: "Pull request writing instructions",
+    description: "Use personal pull request writing instructions and preserve the draft reviewed by a workflow.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable personal pull request writing instructions.",
+    keywords: ["skills", "github", "markdown", "pull request"],
   },
   {
     id: LOCAL_INSPECTOR_FLAG_ID,
@@ -295,6 +396,15 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Controls whether the workflow can review the submitted checkout before publication.",
     keywords: ["workflow", "inspector", "review", "repository"],
+  },
+  {
+    id: INSPECTOR_RECOVERY_FLAG_ID,
+    label: "Automatic Local Inspector recovery",
+    description: "Review large changes in timed steps and retry missing evidence automatically. Requires Local Inspector. Extra provider calls may increase cost.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can authorize additional paid Local Inspector calls.",
+    keywords: ["workflow", "inspector", "review", "large", "recovery", "cost"],
   },
   {
     id: BUG_FIX_INSPECTOR_FLAG_ID,
@@ -308,7 +418,7 @@ export const FEATURE_FLAGS = [
     id: PERSONA_REPOSITORY_ACCESS_FLAG_ID,
     label: "Persona repository access",
     description: "Give selected workflow reviewers read-only access to the submitted checkout.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Grants workflow reviewers access to a repository.",
     keywords: ["workflows", "review", "repository", "persona"],
   },
@@ -316,7 +426,7 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_CARD_NAMES_FLAG_ID,
     label: "Resident names on cards",
     description: "Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["residents", "reference name", "call sign", "board card", "display"],
   },
@@ -324,7 +434,7 @@ export const FEATURE_FLAGS = [
     id: "workflow-persona-model-fallback",
     label: "Workflow Persona model fallback",
     description: "Continue a Persona review on Codex when Claude reaches its account usage limit.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["workflows", "persona", "quota", "codex"],
   },
@@ -332,9 +442,18 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_MODEL_FALLBACK_FLAG_ID,
     label: "Resident model fallback",
     description: "Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["residents", "fallback", "usage limit", "harness", "model", "codex", "exhausted"],
+  },
+  {
+    id: RESIDENT_LOOP_SETTINGS_FLAG_ID,
+    label: "Resident loop settings",
+    description: "Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can give residents access to live schedule edits.",
+    keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
   },
   {
     id: HEADLESS_MODE_FLAG_ID,
@@ -343,24 +462,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
-  },
-  {
-    id: MODV2_LAUNCHER_FLAG_ID,
-    label: "Claude Code launcher",
-    description:
-      "Shows a menu of Mission Control tasks when a Claude Code session starts, and lets Claude start one you ask for after you confirm it. Needs Headless mode and the mission-controller plugin.",
-    stage: "preview",
-    sessionSetting: "Changes how terminal sessions dispatch work.",
-    keywords: ["launcher", "menu", "terminal", "claude code", "dispatch", "plugin"],
-  },
-  {
-    id: MODV2_KEYS_FLAG_ID,
-    label: "Claude Code keyboard shortcuts",
-    description:
-      "Adds ctrl+x shortcuts to Claude Code that open the inbox pane, the launcher, and a running session or resident by its number. Needs Headless mode and the mission-controller plugin.",
-    stage: "preview",
-    sessionSetting: "Changes how terminal sessions open Mission Control work.",
-    keywords: ["keyboard", "shortcuts", "keybindings", "terminal", "claude code", "plugin", "sessions", "residents"],
   },
   {
     id: "task-shaping",
@@ -382,11 +483,10 @@ export const FEATURE_FLAGS = [
     id: VOICE_FLAG,
     label: "Voice addressing",
     description:
-      "Talk to agents by name, with speech recognized on this machine. Settings > Voice shows whether " +
-      "voice is listening and why not, and who can be addressed: residents by name or reference name, " +
-      "and sessions given a call sign under Dispatch > Advanced.",
-    stage: "preview",
-    sessionSetting: "Controls availability of workstation microphone capture.",
+      "Talk to agents by name, with speech recognized on this machine. Explicitly switching Voice on also " +
+      "allows a decision provider or signed-in Codex to receive unclear sentences as text with candidate names or card choices.",
+    stage: "default-on",
+    sessionSetting: "Controls workstation microphone capture and consent to send ambiguous speech to routing models.",
     keywords: ["voice", "speech", "microphone", "listen", "hands-free", "dictation", "call sign", "reference name", "mute"],
   },
   {
@@ -404,7 +504,7 @@ export const FEATURE_FLAGS = [
       "In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, " +
       "so room noise and typing stop flashing words like \"Okay\" or \"Mm-hmm\". What is sent, and to whom, is unchanged. " +
       "Applies to the macOS listener.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "transcript", "preview", "live words", "phantom", "filler", "noise", "always-on"],
   },
@@ -416,10 +516,25 @@ export const FEATURE_FLAGS = [
       "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
       "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
       "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
       "first five words", "phantom", "push-to-talk", "who is this for"],
+  },
+  {
+    id: VOICE_FORM_FILL_FLAG,
+    label: "Voice form fill",
+    description:
+      "Requires Voice addressing. Say “Dispatch”, “Inbox” or “Settings” outside an editor. You can also open visible pages by voice. On pauses, model providers can receive " +
+      "your speech, task description, labels, kind, repository choices, selected model and effort, selected questions, " +
+      "options, draft answers and visible setting names. " +
+      "Navigation never sends setting values or submits a form. Voice recognizes the opening keyword and complete " +
+      "standalone send commands locally. If you pause before finishing a send command, a provider may receive the partial speech. " +
+      "Inferred sends show a two-second countdown you can stop.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can consent to sharing draft fields and speech with model providers.",
+    keywords: ["voice", "dispatch", "inbox", "form", "fill", "dictation", "draft", "settings"],
   },
   {
     id: VOICE_CARD_FILL_FLAG,
@@ -428,7 +543,7 @@ export const FEATURE_FLAGS = [
       "With a question or plan card focused in the inbox, say your answer without a call sign: \"first one A, second one B\", " +
       "\"option two\", \"pick B\" or \"Postgres\" fills that card, and \"submit\" sends a focused plan. A stray leading word such as \"Yeah.\" is skipped. " +
       "Starting with a call sign still sends a message to that agent.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "card", "question", "plan", "form", "answer", "fill", "call sign", "without a name", "reply", "inbox"],
   },
@@ -439,7 +554,7 @@ export const FEATURE_FLAGS = [
       "Teach voice the words it mishears. In Settings > Voice > Names & routing, add a word and what voice wrote instead, " +
       "such as \"MySQL: my sequel\", and voice writes the word in dictation, routed messages and the live preview. " +
       "Only whole words you list are replaced, never sound-alikes. The list stays on this machine.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "custom words", "vocabulary", "misheard", "spelling", "replace", "dictation", "jargon", "names", "boost"],
   },
@@ -448,9 +563,27 @@ export const FEATURE_FLAGS = [
     label: "Spoken inbox announcements",
     description:
       "Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: VOICE_CONVERSATION_FLAG,
+    label: "Push-to-talk conversations",
+    description: "Say “talk to Sidekick” or “Sidekick, let’s talk” using the agent’s call sign, or use Conversation on a session. On release, ordinary speech goes straight to the connected session, even with a text field focused. Requires Push-to-talk, Voice addressing, Spoken inbox announcements and playback. Answer questions in the inbox.",
+    stage: "preview",
+    sessionSetting: "Controls whether the operator can route microphone input directly to one running session.",
+    keywords: ["voice", "conversation", "push-to-talk", "spoken", "talk to", "let's talk", "microphone"],
+  },
+  {
+    id: VOICE_SURFACE_PLACEMENT_FLAG,
+    label: "Independent voice surface placement",
+    description: "Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.",
+    stage: "preview",
+    optIn: true,
+    released: VOICE_SURFACE_PLACEMENT_RELEASED,
+    sessionSetting: "Only the operator can enable the independent voice surface placement preview.",
+    keywords: ["voice", "placement", "countdown", "picker", "errors", "toast", "pill", "corner"],
   },
   {
     id: VOICE_INBOX_REPLIES_FLAG,
@@ -460,9 +593,17 @@ export const FEATURE_FLAGS = [
       "so \"My reply is in your inbox\" leads somewhere. Each Reply can be played, marked read and muted per agent, " +
       "answered with a reply or followed up with a new task as a report is, " +
       "and its stored text is deleted after the retention you choose. Requires Spoken inbox announcements.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Controls whether written replies to voice requests are stored and filed in the inbox on this workstation.",
     keywords: ["voice", "replies", "inbox", "retention", "spoken", "reply", "written reply", "mark read", "play", "follow-up"],
+  },
+  {
+    id: VOICE_SPEAKER_OVERLAY_FLAG,
+    label: "Speaker overlay",
+    description: "Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements.",
+    stage: "default-on",
+    sessionSetting: "Enabling the overlay can display spoken replies on screen when captions are selected.",
+    keywords: ["voice", "spoken replies", "call sign", "live captions"],
   },
   {
     id: VOICE_ANSWER_LENGTH_FLAG,
@@ -471,7 +612,7 @@ export const FEATURE_FLAGS = [
       "Choose how long a spoken answer may be: Brief, Detailed (up to five sentences) or Extended (about eight to ten). " +
       "Say \"in detail\" to hear a longer answer to one message. Agents write the answer for listening, it plays sentence by sentence, " +
       "and pressing the talk key stops it. Requires Spoken inbox announcements.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["voice", "spoken", "answer", "length", "brief", "detailed", "extended", "in detail", "longer", "sentences", "barge-in"],
   },
@@ -479,7 +620,7 @@ export const FEATURE_FLAGS = [
     id: ACHIEVEMENTS_FLAG_ID,
     label: "Achievements",
     description: "Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["achievements", "levels", "goals", "progress"],
   },
@@ -495,7 +636,7 @@ export const FEATURE_FLAGS = [
     id: COPILOT_FLAG_ID,
     label: "Copilot",
     description: "Mission Control's built-in guide: ask how to do something and get an answer that cites the docs.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Copilot cannot switch itself off.",
     keywords: ["copilot", "guide", "help", "docs", "how do i", "assistant"],
   },
@@ -511,9 +652,42 @@ export const FEATURE_FLAGS = [
     id: SETUP_TOURS_FLAG_ID,
     label: "Guided tours in Setup",
     description: "Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["setup", "tours", "walkthroughs", "gallery", "help"],
+  },
+  {
+    id: TRUSTED_FOLDERS_FLAG_ID,
+    label: "Trusted folders",
+    description: "Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges.",
+    stage: "default-on",
+    sessionSetting: "Only the operator can turn on trusted folders, which grant repository trust.",
+    keywords: ["trust", "folder", "code", "workspace", "allowlist"],
+  },
+  {
+    id: REPOSITORY_CLONE_FLAG_ID,
+    label: "Clone repositories from GitHub",
+    description: "Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on cloning, which writes into folders that may be trusted.",
+    keywords: ["clone", "github", "repository", "first run"],
+  },
+  {
+    id: BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID,
+    label: "Close source item when deleting backlog tasks",
+    description:
+      "When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable closing external source items when deleting backlog tasks.",
+    keywords: ["backlog", "delete", "task source", "github", "jira", "close", "resolve", "writeback"],
+  },
+  {
+    id: DISPLAY_SETTINGS_HUB_FLAG_ID,
+    label: "Display settings hub",
+    description: "Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 
@@ -546,4 +720,9 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "orphaned-worktree-reclaim",
   "native-lease-auto-return",
   "terminal-task-quarantine-cleanup",
+  "modv2-launcher",
+  "modv2-keys",
+  "lease-owned-slot-state",
+  "pooled-ignored-sweep",
+  "task-proposal-card",
 ] as const;

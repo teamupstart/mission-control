@@ -1,8 +1,8 @@
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
-import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../../mod/client.ts";
+import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postRetro, postSend, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
-import { createInboxController, type InboxController, type JumpOutcome } from "./inbox-controller.ts";
+import { createInboxController, type InboxController, type JumpOutcome, type RetroCommandOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
 import { composerKey, inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
 import { readBoundChords } from "./shortcuts.ts";
@@ -48,6 +48,8 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
     answer: (request) => postAnswer(fetcher, { ...request, sessionId, cwd }),
     residentAction: (runId, action) => postResidentAction(fetcher, runId, action, { sessionId, cwd }),
+    retro: (taskId) => postRetro(fetcher, taskId),
+    fix: (request) => postWorkflowFix(fetcher, { ...request, sessionId, cwd }),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
@@ -60,6 +62,11 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
 export async function refreshInboxChords($: EngineInterface): Promise<void> {
   const chords = await readBoundChords($);
   controller?.setChords(chords);
+}
+
+/** Reads the inbox list now, as after a pane action; nothing when the pane is not polling. */
+export function refreshInbox(): void {
+  controller?.refresh();
 }
 
 export function stopInbox(): void {
@@ -95,7 +102,7 @@ async function seat($: EngineInterface, following: boolean): Promise<void> {
 
 /** Gives the keyboard to the docked pane, which a pane open already is not retitled or moved by. Following keeps its full seat. */
 export async function focusInbox($: EngineInterface): Promise<void> {
-  const following = controller?.following() ?? false;
+  const following = (controller?.following() || controller?.picking()) ?? false;
   const opened = await $.ui.open({
     id: INBOX_PANE_ID,
     title: PANE_TITLE,
@@ -155,12 +162,27 @@ export async function inboxJump(target: { kind: "session" | "resident"; slot: nu
   return target.kind === "step" ? ctl.step(target.delta) : ctl.slot(target.kind, target.slot);
 }
 
+/**
+ * `/mission-retro`: runs the retro for the followed worker, or opens the picker full width with Esc
+ * as its way out. The pane must already be shown (`register.ts` shows it first).
+ */
+export async function inboxRetro($: EngineInterface): Promise<RetroCommandOutcome | null> {
+  const ctl = controller;
+  if (!ctl) return null;
+  const outcome = await ctl.retroCommand();
+  if (outcome.kind === "picker") {
+    const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, placement: "full", closeOnEscape: true, focus: true });
+    if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+  }
+  return outcome;
+}
+
 /** Shows or hides the shortcut sheet; whether it now shows, or null with no inbox in this session. */
 export function toggleInboxSheet(): boolean | null {
   return controller?.toggleSheet() ?? null;
 }
 
-/** Tells the pane the `modv2-keys` flag as a registration just answered it. */
+/** Tells the pane the Headless mode flag as a registration just answered it. */
 export function setInboxShortcuts(on: boolean): void {
   controller?.setShortcuts(on);
 }
@@ -189,6 +211,17 @@ export async function syncInbox($: EngineInterface, show: boolean): Promise<void
   }
 }
 
+/**
+ * Runs a task's retro from a button or the picker. A pick from the full-width picker returns to the
+ * docked list, so the dock width and Esc are the list's again and Esc does not close the pane.
+ */
+export function pickRetro($: EngineInterface, ctl: Pick<InboxController, "picking" | "runRetro">, target: { taskId: string; title: string }): Promise<void> {
+  const wasPicking = ctl.picking();
+  const started = ctl.runRetro(target);
+  if (wasPicking) seat($, false).catch(logFailure($, "returning from the retro picker"));
+  return started;
+}
+
 function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
   return {
     selectTab: (tab) => ctl.selectTab(tab),
@@ -209,6 +242,25 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     setChangesDraft: (plan, text) => ctl.setChangesDraft(plan, text),
     requestChanges: (plan, text) => ctl.requestChanges(plan, text),
     residentAction: (run, action) => ctl.residentAction(run, action),
+    formChoose: (form, decisionId, option) => ctl.formChoose(form, decisionId, option),
+    formRewrite: (form, decisionId, text) => ctl.formRewrite(form, decisionId, text),
+    formWriting: (form, open) => ctl.formWriting(form, open),
+    setFormDraft: (form, decisionId, text) => ctl.setFormDraft(form, decisionId, text),
+    formStep: (form, delta) => ctl.formStep(form, delta),
+    formSubmit: (form) => ctl.formSubmit(form),
+    formDismiss: (form) => ctl.formDismiss(form),
+    fixCount: (fix, delta) => ctl.fixCount(fix, delta),
+    fixAsk: (fix) => ctl.fixAsk(fix),
+    fixCancel: () => ctl.fixCancel(),
+    setFixPhrase: (text) => ctl.setFixPhrase(text),
+    fixRun: (fix, phrase) => ctl.fixRun(fix, phrase),
+    dismissNotice: () => ctl.dismissNotice(),
+    runRetro: (target) => pickRetro($, ctl, target),
+    dismissRetro: (taskId) => ctl.dismissRetro(taskId),
+    closeRetroPicker: () => {
+      ctl.closeRetroPicker();
+      seat($, false).catch(logFailure($, "closing the retro picker"));
+    },
     toggleSheet: () => void ctl.toggleSheet(),
     toggleLaunch: (taskId) => ctl.toggleLaunch(taskId),
     toggleLaunchSection: (taskId, sectionId) => ctl.toggleLaunchSection(taskId, sectionId),
@@ -235,7 +287,8 @@ export function renderInbox($: EngineInterface, ui: InboxElements, bodyColumns: 
  * (`"back"`, answered without `next`); any other close stands (`"closed"`), and the poll stops.
  */
 export function closeInbox($: EngineInterface, by: "plugin" | "person" | "unload"): "back" | "closed" {
-  if (by === "person" && controller?.following()) {
+  // Esc in the retro picker cancels it, starting nothing, and returns to the docked list.
+  if (by === "person" && (controller?.following() || controller?.picking())) {
     controller.back();
     seat($, false).catch(logFailure($, "going back to the list"));
     return "back";

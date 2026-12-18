@@ -443,6 +443,16 @@ test("a session that needs a human is stopped, not finished", () => {
   assert.equal(decide({ session: mkSession({ state: "awaiting_input" }) }).kind, "skip");
 });
 
+test("a session holding on a plan form the operator snoozed is not wrapped up, though its bucket reads idle", () => {
+  // A snoozed plan form is in neither count, so the session is idle and not needs-you; its plan
+  // is still unapproved, so no shipping instruction may be typed into it.
+  const held = decide({ session: mkSession({ snoozedPlanForms: 1 }), bucket: "idle" as ReportBucket });
+  assert.equal(held.kind, "skip");
+  assert.equal(held.kind === "skip" ? held.why : "", "the session is holding on a plan you snoozed");
+  // Control: the same session with nothing snoozed is a candidate.
+  assert.equal(decide({ session: mkSession({ snoozedPlanForms: 0 }), bucket: "idle" as ReportBucket }).kind, "check");
+});
+
 test("a session with no hooks has no completion signal to trust", () => {
   assert.equal(decide({ session: mkSession({ hooksSeen: false }) }).kind, "skip");
 });

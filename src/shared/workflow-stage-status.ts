@@ -28,7 +28,7 @@ import type {
   StagePipeline,
   StageSessionActionNames,
 } from "./workflow-stages.ts";
-import { projectStages, stageMembers, stageName } from "./workflow-stages.ts";
+import { checkLabel, projectStages, stageMembers, stageName } from "./workflow-stages.ts";
 
 /**
  * What each stage of a workflow run's current round is doing, as one status per member and one
@@ -58,7 +58,15 @@ import { projectStages, stageMembers, stageName } from "./workflow-stages.ts";
  * stage with an execution this round never gave it.
  */
 
-export const PIPELINE_STATUS_TONES = ["running", "waiting", "passed", "failed", "stopped"] as const;
+/**
+ * `skipped` is a sixth tone that only `workflowStageProgress` produces: a stage or member that
+ * resolved without running here, carried from an earlier round (`carried_pass`) or advanced
+ * without being earned (`degraded`). `PipelineStatus` itself never carries it, so the dashboard's
+ * chips and ladders keep reading `stopped`/`waiting` plus `skipKind`/`degraded` exactly as before;
+ * the tone exists so a surface that has only a tone, the home-dispatch inbox, can tell "did not
+ * run" from "has not run yet" (`waiting`) and "was cancelled where it stood" (`stopped`).
+ */
+export const PIPELINE_STATUS_TONES = ["running", "waiting", "passed", "failed", "stopped", "skipped"] as const;
 export type PipelineStatusTone = (typeof PIPELINE_STATUS_TONES)[number];
 
 export interface PipelineStatus {
@@ -67,7 +75,7 @@ export interface PipelineStatus {
   /** Why this status was skipped or otherwise needs more context. */
   tooltip?: string;
   /** Machine-readable reason for a deliberate skip; labels remain presentation only. */
-  skipKind?: "carried_pass" | "unconfigured_check" | "unavailable_check" | "budget_check";
+  skipKind?: "carried_pass" | "unconfigured_check" | "unavailable_check" | "budget_check" | "judge_repair_limit";
   /**
    * This advanced the pipeline without being earned - a check that was skipped or could not
    * run, rather than one that ran and succeeded.
@@ -77,6 +85,8 @@ export interface PipelineStatus {
    * stage fold can say "Passed, 2 not run" without pattern-matching on label text.
    */
   degraded?: boolean;
+  /** A pass that carries a warning (unverified CodeRabbit findings). Drawn amber; counted as a pass. */
+  warned?: boolean;
 }
 
 /**
@@ -138,6 +148,14 @@ export function latestAttemptsFor(
   return newest;
 }
 
+const JUDGE_REPAIR_SKIPPED = "judge_repair_skipped";
+
+export function judgeRepairSkipped(attempt: WorkflowNodeAttempt): boolean {
+  const { output } = attempt;
+  return attempt.state === "completed" && output !== null && typeof output === "object"
+    && !Array.isArray(output) && typeof output.judgeRepairSkip === "number";
+}
+
 /** Whether a prior attempt is a pass this round is entitled to carry forward. */
 export function priorAttemptPassed(
   kind: "persona" | "check" | "session_action",
@@ -146,7 +164,7 @@ export function priorAttemptPassed(
   if (!attempt) return false;
   if (kind === "check") return checkOutcomeOf(attempt)?.status === "passed";
   if (kind === "session_action") return sessionActionProgress(attempt)?.complete === true;
-  return verdictOf(attempt)?.verdict === "pass";
+  return !judgeRepairSkipped(attempt) && verdictOf(attempt)?.verdict === "pass";
 }
 
 /**
@@ -348,7 +366,10 @@ export function nodeStatusesForSubmission(
 ): Record<string, string> {
   const statuses: Record<string, string> = {};
   for (const [nodeId, attempt] of latestAttemptsFor(detail, submissionId)) {
-    statuses[nodeId] = verdictOf(attempt)?.verdict ?? attempt.state;
+    statuses[nodeId] = judgeRepairSkipped(attempt) ? JUDGE_REPAIR_SKIPPED : verdictOf(attempt)?.verdict ?? attempt.state;
+  }
+  for (const [nodeId, { attempt }] of inheritedAttempts(detail, detail.submissions.find(({ id }) => id === submissionId) ?? null)) {
+    if (!(nodeId in statuses) && judgeRepairSkipped(attempt)) statuses[nodeId] = JUDGE_REPAIR_SKIPPED;
   }
   // The action that authorized this segment, carried across from the parent - see
   // `continuationSourceAttempt` for why a strictly scoped map is not enough here.
@@ -447,9 +468,13 @@ export function submissionRoundLabel(
 }
 
 const REVIEWER_STATUSES: Record<
-  WorkflowNodeAttemptState | PersonaVerdict["verdict"],
+  WorkflowNodeAttemptState | PersonaVerdict["verdict"] | typeof JUDGE_REPAIR_SKIPPED,
   PipelineStatus
 > = {
+  [JUDGE_REPAIR_SKIPPED]: {
+    tone: "stopped", label: "Skipped", tooltip: "This judge reached its repair limit.",
+    skipKind: "judge_repair_limit", degraded: true,
+  },
   pass: { tone: "passed", label: "Passed" },
   fail: { tone: "failed", label: "Changes requested" },
   queued: { tone: "waiting", label: "Queued" },
@@ -544,12 +569,26 @@ const CHECK_OUTCOME_STATUSES: Record<WorkflowCheckStatus, PipelineStatus | null>
  * the attempt state, because a check that never ran still finishes as a passing attempt and
  * the attempt state alone cannot tell that apart from a command that ran green.
  */
+/** Whether a recorded check outcome passed carrying unverified CodeRabbit findings. */
+export function hasUnverifiedWarning(outcome: Pick<WorkflowCheckOutcome, "status" | "review"> | null | undefined): boolean {
+  return outcome?.status === "passed" && (outcome.review?.unverified ?? 0) > 0;
+}
+
 export function checkStatus(
   raw: string | undefined,
   outcome: WorkflowCheckStatus | null = null,
+  /**
+   * The check passed, but CodeRabbit could not verify some of its findings. Still a pass: the
+   * stage fold counts it as one. The label says what the green alone would not.
+   */
+  unverifiedWarning = false,
 ): PipelineStatus {
   const degraded = outcome ? CHECK_OUTCOME_STATUSES[outcome] : null;
   if (degraded) return degraded;
+  if (unverifiedWarning && outcome === "passed") {
+    return { tone: "passed", label: "Passed with warning", warned: true,
+      tooltip: "Passed on its verified findings. CodeRabbit could not verify some findings; open the run details to read them." };
+  }
   if (!raw) return { tone: "waiting", label: "Not started" };
   return CHECK_STATUSES[raw as keyof typeof CHECK_STATUSES]
     ?? { tone: "waiting", label: raw.replaceAll("_", " ") };
@@ -596,9 +635,11 @@ export function stageStatus(
     const skipped = members.filter((status) =>
       status.skipKind === "unconfigured_check").length;
     const allSkipped = skipped === members.length;
+    const judgeSkipped = members.some((status) => status.skipKind === "judge_repair_limit");
     const tooltip = allSkipped
       ? "Skipped because this machine configures nothing for the Commands in this stage."
-      : "One or more Commands in this stage did not run. Hover each one for its reason.";
+      : judgeSkipped ? "A judge reached its repair limit. Hover each member for its result."
+        : "One or more Commands in this stage did not run. Hover each one for its reason.";
     return notRun === members.length
       ? {
           tone: "waiting",
@@ -850,7 +891,7 @@ export function stageMemberStatus(
 ): PipelineStatus {
   if (carried) return carriedStatus(carried.roundLabel);
   if (member.kind === "session_action") return sessionActionStatus(raw, actionState?.wait ?? null);
-  if (member.kind === "check") return checkStatus(raw, outcome?.status ?? null);
+  if (member.kind === "check") return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome));
   return reviewerStatus(raw);
 }
 
@@ -920,9 +961,19 @@ export function walkWorkflowStages(detail: WorkflowRunDetail): StageWalk | null 
   return { ...walk, stages };
 }
 
+/** What a stage member is: a Persona reviewer, a check (Command) or a session action. */
+export type WorkflowStageMemberKind = "reviewer" | "check" | "action";
+
+/** One reviewer, check or session action of a stage, as one tone. */
+export interface WorkflowStageProgressMember {
+  name: string;
+  kind: WorkflowStageMemberKind;
+  tone: PipelineStatusTone;
+}
+
 /** A run's stages as one tone each, and which of them the run is on. */
 export interface WorkflowStageProgress {
-  stages: Array<{ name: string; tone: PipelineStatusTone }>;
+  stages: Array<{ name: string; tone: PipelineStatusTone; members: WorkflowStageProgressMember[] }>;
   /**
    * The stage the run is on: the first that failed or is running, else the first still waiting
    * to run, else null once every stage has resolved. A stage carried from an earlier round, or
@@ -944,10 +995,31 @@ function stageHasWorkLeft(stage: StageWalkStage): boolean {
     !(status.tone === "passed" || status.degraded || status.skipKind === "carried_pass" || raw === "cancelled"));
 }
 
+/** A status as one tone: resolved without running (carried or degraded) reads `skipped`. */
+function progressTone(status: PipelineStatus): PipelineStatusTone {
+  return status.skipKind === "carried_pass" || status.degraded ? "skipped" : status.tone;
+}
+
+const MEMBER_KINDS: Record<StageWalkMember["member"]["kind"], WorkflowStageMemberKind> = {
+  persona: "reviewer",
+  check: "check",
+  session_action: "action",
+};
+
+function memberName(walk: StageWalk, { member }: StageWalkMember): string {
+  if (member.kind === "check") return checkLabel(member.slot);
+  if (member.kind === "session_action") {
+    return walk.actionNames.find((action) => action.id === member.sessionActionId)?.name
+      ?? "Missing session action";
+  }
+  return walk.personaNames.find((persona) => persona.id === member.personaId)?.name ?? "Missing persona";
+}
+
 /** The latest round's stages for a surface with room for one segment per stage. */
 export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageProgress | null {
-  const stages = walkWorkflowStages(detail)?.stages;
-  if (!stages) return null;
+  const walk = walkWorkflowStages(detail);
+  const stages = walk?.stages;
+  if (!walk || !stages) return null;
   const active = stages.find((stage) => stage.status.tone === "failed" || stage.status.tone === "running");
   // A run that can no longer move has no stage still to run, whatever its stages read.
   const next = workflowRunIsOpen(detail.run.status)
@@ -956,7 +1028,16 @@ export function workflowStageProgress(detail: WorkflowRunDetail): WorkflowStageP
       && stageHasWorkLeft(stage))
     : undefined;
   return {
-    stages: stages.map((stage) => ({ name: stage.name, tone: stage.status.tone })),
+    stages: stages.map((stage) => ({
+      name: stage.name,
+      tone: progressTone(stage.status),
+      members: stage.members.map((member) => ({
+        name: memberName(walk, member),
+        kind: MEMBER_KINDS[member.member.kind],
+        // A cancelled attempt can no longer run, so it is `stopped`, not a `waiting` one that will.
+        tone: member.raw === "cancelled" ? "stopped" : progressTone(member.status),
+      })),
+    })),
     current: (active ?? next)?.index ?? null,
   };
 }

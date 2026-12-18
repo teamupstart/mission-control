@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { CONVERSATION_TEXT_MAX_LENGTH, SessionControlActionSchema, type SessionControlAction } from "../src/shared/protocol.ts";
 import type { Session, SessionGoal, SessionQueue } from "../src/shared/types.ts";
 import type { SessionRequestAnswer } from "../src/server/harness/types.ts";
+import type { AnnouncementJob } from "../src/server/voice/speech.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
@@ -15,6 +16,8 @@ import { seedGoal } from "./helpers/goal-seed.ts";
 
 const home = tempDir("mission-session-control-");
 process.env.MISSION_HOME = home;
+// The request-line cases below have a session voice able to speak (`operatorRequestsMarked`).
+await (await import("./helpers/spoken-answers.ts")).assumeSpokenAnswersPossible();
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
@@ -1445,6 +1448,363 @@ test("authenticated spoken replies reject premature, unrelated and non-work star
   const resumed = await post({ ...f.agentHeaders, "x-mission-scout-credential": renewed });
   assert.equal(resumed.status, 200);
   assert.equal((await resumed.json()).receipt, receipt, "fresh authentication keeps the same conversation receipt");
+});
+
+test("starting a conversation cancels an armed spoken send and prevents submission past its deadline", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  for (const id of ["voice", "voice-spoken-replies", "voice-conversation"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const { cancelWindow, listeningMode } = getVoiceConfig();
+  t.after(() => setVoiceConfig({ cancelWindow, listeningMode }));
+  setVoiceConfig({ listeningMode: "push-to-talk", cancelWindow: { enabled: true, seconds: 30 } });
+  const f = fixture();
+  const router = f.registry.voiceRouter!;
+  const call = voiceStateStore.conversation!;
+  t.after(() => { call.retire(); router.reset(); });
+  const submit = t.mock.method(f.pending, "submitSpoken");
+  const cards: import("../src/shared/voice-routing.ts").VoiceCard[] = [];
+  t.after(f.registry.subscribe(event => { if (event.type === "voice_card") cards.push(event.card); }));
+
+  // Supply a ready listener while keeping the dashboard route, coordinator and router wired by buildApp.
+  const state = voiceStateStore.state();
+  const roster: typeof state.roster = [{ key: "task:finch", name: "Finch", kind: "session", taskId: "finch",
+    sessionId: f.target.id, role: "", colorId: null, agent: "claude", state: "running" }];
+  t.mock.method(voiceStateStore, "state", () => ({ ...state, mode: "waiting-for-key", roster, conversation: call.projection(null) }));
+  t.mock.method(voiceStateStore, "conversationListener", () => "fixture");
+  t.mock.method(voiceStateStore, "replyPlayUnavailable", () => null);
+  t.mock.method(voiceStateStore.speech, "open", () => null);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const id = "armed-before-conversation";
+  assert.ok(await router.accept({ id, text: "Finch, check the build", capturedAt: Date.now(), backend: "fluidaudio", words: [] },
+    { heldBeforeRelease: true }, { mode: "waiting-for-key", roster, backend: "fluidaudio" }));
+  const armed = cards.at(-1)!;
+  assert.equal(armed.id, id);
+  assert.equal(armed.state, "pending");
+  assert.equal(armed.deadline, Date.now() + 30_000);
+  assert.equal(armed.parts[0]?.target?.sessionId, f.target.id);
+
+  const response = await f.request("/api/voice/conversation", {
+    action: "start", generation: call.epoch, sessionId: f.caller.id,
+  }, f.headers, "PUT");
+  assert.equal(response.status, 200);
+  assert.equal(call.current?.sessionId, f.caller.id);
+  assert.deepEqual(cards.map(card => [card.id, card.state, card.deadline]), [[id, "pending", armed.deadline], [id, "cancelled", null]]);
+  t.mock.timers.tick(30_001);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(submit.mock.callCount(), 0);
+  assert.equal(cards.at(-1)?.state, "cancelled");
+  assert.equal(router.heard.list().find(entry => entry.id === id)?.outcome, "cancelled");
+});
+
+async function authenticatedConversation(t: import("node:test").TestContext, refuse?: (job: AnnouncementJob) => boolean) {
+  const { conversationRequest } = await import("./helpers/conversation-request.ts");
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { scanWrittenReplies } = await import("../src/server/voice/direct-answer-records.ts");
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { anchorOperatorRequest, retireDeliveredPendingTurnKey } = await import("../src/server/db.ts");
+  const { injectionFingerprint } = await import("../src/server/injections.ts");
+  const { withRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  for (const id of ["voice", "voice-spoken-replies", "voice-conversation"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const f = fixture();
+  const sessionId = f.caller.id;
+  const path = join(home, `conversation-${randomUUID()}.jsonl`);
+  writeFileSync(path, "");
+  f.registry.applyDriverEvent(sessionId, { kind: "bound", agentSessionId: f.caller.agentSessionId!, transcriptPath: path, modelId: null, pid: null });
+  const credential = sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(sessionId)}`);
+  const auth = { ...f.agentHeaders, "x-mission-scout-credential": readFileSync(credential, "utf8").trim() };
+  const requestId = randomUUID();
+  const text = "Did CI pass?";
+  const lines: string[] = [];
+  let lastJob: AnnouncementJob | undefined;
+  t.mock.method(voiceStateStore.speech, "open", (_purpose: string, words: string, _card: null, job?: AnnouncementJob) => {
+    if (job && refuse?.(job)) return null;
+    lastJob = job;
+    lines.push(job?.render() ?? words);
+    return { id: randomUUID() };
+  });
+  const call = conversationRequest(t, f.registry, sessionId, requestId, text,
+    (_, queued) => { queued(requestId); return "sent"; }, () => voiceStateStore.speech);
+  // Staging and final verification must work even when the prompt has no guidance to render.
+  t.mock.method(call, "guidance", () => null);
+  const previous = voiceStateStore.conversation;
+  voiceStateStore.conversation = call;
+  t.after(() => { voiceStateStore.conversation = previous; });
+  const before = lines.length;
+  const prompt = withRequestLine(text, requestId, null);
+  const queued = createPendingTurn({ noteKey: sessionId, id: requestId, text, spokenWords: text, now: Date.now(),
+    operatorTarget: { sessionId, answerPolicy: "conversation" } });
+  const turn = claimNextPendingTurn(sessionId, Date.now(), queued, words => words)!;
+  const transcript = sessionMessages(f.registry.getSession(sessionId)!)!;
+  const snapshot = transcript.read.snapshot!(path)!;
+  anchorOperatorRequest(requestId, turn.revision, snapshot.fileId!, snapshot.size, injectionFingerprint(prompt));
+  retireDeliveredPendingTurnKey(requestId, turn.revision, Date.now(), null, sessionId, f.registry.operatorReplyIdentity(sessionId)!);
+  const userId = randomUUID();
+  const append = (record: object) => appendFileSync(path, JSON.stringify(record) + "\n");
+  append({ type: "user", uuid: userId, parentUuid: null, message: { role: "user", content: prompt } });
+
+  const propose = (writtenAnswer?: string) => f.request("/mcp/spoken-reply", {
+    requestId, kind: "information", final: true, takeaway: "CI passed.", writtenAnswer,
+  }, auth);
+  const finish = (written: string) => {
+    const recordId = randomUUID();
+    append({ type: "assistant", uuid: recordId, parentUuid: userId, message: {
+      role: "assistant", stop_reason: "end_turn", content: written,
+    } });
+    const finals: string[] = [];
+    const scan = () => scanWrittenReplies(f.registry, (owner, id, evidence, final) => {
+      assert.deepEqual([owner, id, evidence, final.recordId], [sessionId, requestId, "exact-prose", recordId]);
+      finals.push(final.text);
+      admitWrittenAnswer(f.registry, owner, id, evidence, final, undefined, () => call);
+    });
+    scan();
+    scan();
+    assert.deepEqual(finals, [written]);
+    assert.equal(call.hasGrant(sessionId, requestId), false);
+  };
+  const postWork = (fields: object) => f.request("/mcp/spoken-reply", {
+    requestId, kind: "work", final: false, ...fields,
+  }, auth);
+  const beginCycle = () => {
+    f.registry.applyDriverEvent(sessionId, { kind: "state", state: "working", activity: null });
+    call.delivered(sessionId, requestId, f.registry.getSession(sessionId)!.workCycle!.generation);
+  };
+  const startWork = async () => {
+    beginCycle();
+    assert.equal((await postWork({})).status, 200);
+  };
+  return { requestId, propose, finish, playback: () => lines.slice(before), postWork, beginCycle, startWork, append, userId,
+    latestJob: () => lastJob, call, session: () => f.registry.getSession(sessionId)! };
+}
+
+for (const path of ["start", "milestone", "final staging", "final playback"]) {
+  test(`an unconfirmed SDK read without a delivery notification blocks ${path}`, async t => {
+    const { call, session, requestId, beginCycle, postWork, playback, propose } = await authenticatedConversation(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    beginCycle();
+    const written = "All checks passed.\n\n<spoken>CI passed.</spoken>";
+    if (path === "milestone") assert.equal((await postWork({})).status, 200);
+    if (path === "final playback") assert.equal((await propose(written)).status, 200);
+    const before = playback();
+    call.awaitRead(session().id, requestId, () => "unconfirmed");
+    if (path === "final playback") {
+      let filed = 0;
+      call.final(session().id, requestId, call.current!.identity, written, {
+        cue: "", file() { filed++; }, wait() {}, tail: () => null, handedOff() {}, settled() {},
+      });
+      assert.equal(filed, 1);
+    } else {
+      const response = path === "start" ? await postWork({}) : path === "milestone" ?
+        await postWork({ update: { event: "progress", milestone: "compiled", spoken: "<spoken>CI passed.</spoken>" } }) :
+        await propose(written);
+      assert.equal(response.status, 409);
+    }
+    assert.deepEqual(playback(), before);
+  });
+}
+
+test("an authenticated work-start receipt speaks before the state timer and the timer cannot repeat it", async t => {
+  const { beginCycle, postWork, playback, latestJob, call } = await authenticatedConversation(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  beginCycle();
+  assert.deepEqual(playback(), []);
+  const receipt = await postWork({});
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(await receipt.json(), { instruction: "work-started", receipt: null });
+  assert.deepEqual(playback(), ["I’m on it."]);
+  const start = latestJob()!;
+  assert.equal(start.conversation, call.epoch);
+  assert.equal(start.checkHandoff?.(), true);
+  start.handedOff?.();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(playback(), ["I’m on it."]);
+});
+
+test("a refused authenticated work start reaches handoff once when the state timer fires", async t => {
+  let available = false;
+  const offers: string[] = [];
+  const { startWork, playback, latestJob, call, session, requestId } = await authenticatedConversation(t, job => {
+    if (job.render() !== "I’m on it.") return false;
+    offers.push(job.eventKey);
+    return !available;
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const epoch = call.epoch;
+  await startWork();
+  const generation = session().workCycle!.generation;
+  assert.equal(offers.length, 1);
+  assert.deepEqual(playback(), []);
+
+  available = true;
+  t.mock.timers.tick(1199);
+  assert.deepEqual(playback(), []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(playback(), ["I’m on it."]);
+  const start = latestJob()!;
+  assert.equal(start.conversation, epoch);
+  assert.deepEqual(call.replyEligibility(session().id, requestId), { status: "eligible", generation });
+  assert.equal(session().workCycle?.generation, generation);
+  assert.ok(session().workCycle?.active);
+  assert.equal(start.checkHandoff?.(), true);
+  start.handedOff?.();
+  t.mock.timers.tick(2000);
+  assert.deepEqual(offers, [start.eventKey, start.eventKey]);
+  assert.deepEqual(playback(), ["I’m on it."]);
+});
+
+for (const cue of ["work start", "milestone"]) {
+  test(`a queued ${cue} loses native attribution at handoff while the same call and work cycle stay active`, async t => {
+    const { startWork, postWork, append, userId, latestJob, call, session, requestId } = await authenticatedConversation(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    await startWork();
+    const generation = session().workCycle!.generation;
+    if (cue === "milestone") {
+      const update = { event: "progress", milestone: "compiled", spoken: "<spoken>The compiler checks passed.</spoken>" };
+      assert.equal((await postWork({ update })).status, 200);
+    }
+    const job = latestJob()!;
+    assert.equal(job.render(), cue === "milestone" ? "The compiler checks passed." : "I’m on it.");
+    assert.equal(job.checkHandoff?.(), true);
+
+    append({ type: "user", uuid: randomUUID(), parentUuid: userId, message: { role: "user", content: "Check the logs too." } });
+    assert.equal(call.epoch, job.conversation);
+    assert.deepEqual(call.replyEligibility(session().id, requestId), { status: "eligible", generation });
+    assert.equal(session().workCycle?.generation, generation);
+    assert.ok(session().workCycle?.active);
+    assert.ok(job.valid(), "the conversation and work cycle still permit playback");
+    assert.equal(job.checkHandoff?.(), false, "the newer native input superseded the queued request");
+    if (cue === "work start") {
+      t.mock.timers.tick(1199);
+      assert.equal(latestJob(), job);
+      t.mock.timers.tick(1);
+      const stateStart = latestJob()!;
+      assert.notEqual(stateStart.eventKey, job.eventKey);
+      assert.equal(stateStart.render(), "I’m on it.");
+      assert.equal(stateStart.conversation, call.epoch);
+      assert.equal(session().workCycle?.generation, generation);
+      assert.deepEqual([job, stateStart].map(start => start.checkHandoff?.()), [false, true]);
+      stateStart.handedOff?.();
+      t.mock.timers.tick(2000);
+      assert.equal(latestJob(), stateStart);
+      assert.equal(job.checkHandoff?.(), false);
+    }
+  });
+}
+
+test("authenticated work update rejects mixed final fields (400), retries attribution (425), speaks once (200) and refuses duplicates (409)", async t => {
+  const { postWork, startWork, append, userId, playback } = await authenticatedConversation(t);
+  await startWork();
+  const before = playback();
+  const update = { event: "progress", milestone: "build", spoken: "<spoken>The build passed.</spoken>" };
+  const mixed = await postWork({ update, writtenAnswer: "The full answer." });
+  assert.equal(mixed.status, 400);
+  assert.deepEqual(await mixed.json(), { error: "A work update must stand alone with final false." });
+  assert.deepEqual(playback(), before);
+  // More than one scan page. The first check cannot yet rule out a later input.
+  let parentUuid = userId;
+  for (let i = 0; i < 80; i++) {
+    const uuid = randomUUID();
+    append({ type: "assistant", uuid, parentUuid, message: { role: "assistant", content: "x".repeat(8192) } });
+    parentUuid = uuid;
+  }
+  const pending = await postWork({ update });
+  assert.equal(pending.status, 425);
+  assert.deepEqual(await pending.json(), { error: "Checking the active request." });
+  assert.deepEqual(playback(), before);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const accepted = await postWork({ update });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { instruction: "work-update", receipt: null });
+  assert.deepEqual(playback(), [...before, "The build passed."]);
+  t.mock.timers.tick(180_000);
+  assert.equal((await postWork({ update })).status, 409);
+  assert.deepEqual(playback(), [...before, "The build passed."]);
+  const next = { ...update, milestone: "tests", spoken: "<spoken>The tests passed.</spoken>" };
+  assert.equal((await postWork({ update: next })).status, 200);
+  assert.deepEqual(playback(), [...before, "The build passed.", "The tests passed."]);
+});
+
+test("authenticated conversation staging rejects a missing writtenAnswer without staging or playback and accepts the exact prose on retry", async t => {
+  const { openDb } = await import("../src/server/db.ts");
+  const { requestId, propose, finish, playback } = await authenticatedConversation(t);
+  const delivery = () => openDb().prepare(`SELECT staged_at, proposed_final_hash, receipt, reply_kind, final_record_id
+    FROM operator_request_deliveries WHERE request_id = ?`).get(requestId)!;
+  const missing = await propose();
+  assert.equal(missing.status, 409);
+  assert.deepEqual(await missing.json(), {
+    error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write.",
+  });
+  assert.deepEqual({ ...delivery() }, {
+    staged_at: null, proposed_final_hash: null, receipt: null, reply_kind: null, final_record_id: null,
+  });
+  assert.deepEqual(playback(), []);
+
+  const written = "All four checks passed on the branch.\n\n<spoken>CI passed.</spoken>";
+  const retry = await propose(written);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { instruction: "exact-prose", receipt: null });
+  const staged = delivery();
+  assert.ok(staged.staged_at && staged.proposed_final_hash);
+  assert.equal(staged.final_record_id, null);
+  assert.deepEqual(playback(), []);
+  finish(written);
+  assert.deepEqual(playback(), ["CI passed."]);
+});
+
+test("authenticated conversation staging asks once for a correction, keeps the second invalid final intact and offers only one failure cue", async t => {
+  const { propose, finish, playback } = await authenticatedConversation(t);
+  const body = "All four checks passed. The deployment log is attached to the build.";
+  const first = await propose(body + "\n\n<spoken>CI passed</spoken>");
+  assert.equal(first.status, 409);
+  assert.match((await first.json()).error, /Supply a spoken summary once/);
+  const written = body + "\n\n<spoken>CI passed. Lint passed. Tests passed. Build passed.</spoken>";
+  const second = await propose(written);
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), { instruction: "exact-prose", receipt: null });
+  assert.deepEqual(playback(), []);
+  finish(written);
+  assert.deepEqual(playback(), ["I couldn’t get a spoken answer."]);
+});
+
+test("a delivered conversation work start is acknowledged silently even with work-start audio enabled", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { openDb, retireDeliveredPendingTurnKey } = await import("../src/server/db.ts");
+  for (const id of ["voice", "voice-spoken-replies"] as const) {
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id, enabled: false }));
+  }
+  const before = getVoiceConfig().spokenReplies;
+  t.after(() => setVoiceConfig({ spokenReplies: before }));
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  t.mock.method(voiceStateStore, "speakerUnavailable", () => null);
+  const open = t.mock.method(voiceStateStore.speech, "open", () => null);
+  const f = fixture();
+  const sessionId = f.caller.id;
+  const start = async (answerPolicy: "conversation" | "explicit") => {
+    const requestId = randomUUID();
+    const queued = createPendingTurn({ noteKey: sessionId, id: requestId, text: "Fix CI", spokenWords: "Fix CI",
+      now: Date.now(), operatorTarget: { sessionId, answerPolicy } });
+    const turn = claimNextPendingTurn(sessionId, Date.now(), queued, words => words)!;
+    retireDeliveredPendingTurnKey(requestId, turn.revision, Date.now(), null, sessionId, f.registry.operatorReplyIdentity(sessionId));
+    const response = await f.request("/mcp/spoken-reply", { requestId, kind: "work", final: false });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { instruction: "work-started", receipt: null });
+    assert.ok(openDb().prepare("SELECT work_started_at FROM operator_request_deliveries WHERE request_id = ?")
+      .get(requestId)?.work_started_at);
+  };
+  await start("conversation");
+  assert.equal(open.mock.callCount(), 0);
+  await start("explicit");
+  assert.equal(open.mock.callCount(), 1, "the same speaker can announce an ordinary work start");
 });
 
 test("a late first authenticated work start checks the bound transcript before any listener handoff", async t => {

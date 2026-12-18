@@ -1,4 +1,4 @@
-import { DIRECT_ANSWER_FALLBACK, longAnswerLevel, spokenAnswerLine } from "@shared/voice-direct-answers.ts";
+import { type SpokenWorkUpdate, DIRECT_ANSWER_FALLBACK, longAnswerLevel, spokenAnswerLine } from "@shared/voice-direct-answers.ts";
 import type { HeldLineKind } from "@shared/voice-call-holds.ts";
 import { VOICE_FLAG, type VoiceConfig } from "@shared/voice.ts";
 import { ANNOUNCEMENT_FRESH_MS, announcementKey, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -7,15 +7,17 @@ import type { Registry } from "../registry.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import type { ReplyFiling } from "../voice-replies.ts";
 import { resolveSpeaker } from "./announcements.ts";
+import type { VoiceConversationCoordinator } from "./conversation.ts";
+import { extractConversationBlock } from "./conversation-answer.ts";
 import { getVoiceConfig } from "./config.ts";
 import { answerLengthEnabled, spokenFinalEligibility } from "./direct-answer-policy.ts";
-import { recordWorkStart, takeWrittenAnswer, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
+import { liveWorkRequest, recordWorkStart, takeWrittenAnswer, verifiedAnswerDelivery, workStartCurrent, workStartHandoffReady, type WrittenFinal, type WrittenFinalEvidence } from "./direct-answer-records.ts";
 import type { AnnouncementJob } from "./speech.ts";
 import { speakerStore } from "./speakers.ts";
 import { voiceStateStore } from "./state.ts";
 
-/** What the final-slot line adds: its longer budget, and for the Replies owner words after the line and its outcome. */
-type FinalHooks = Pick<AnnouncementJob, "budget" | "tail" | "handedOff" | "settled">;
+/** What the final-slot line adds: its longer budget, and for the Replies owner words after the line, held proof and its outcome. */
+type FinalHooks = Pick<AnnouncementJob, "budget" | "tail" | "handedOff" | "settled" | "heldProof" | "onHeld">;
 
 /** Queue one start or final line. True when the speech manager admitted it. */
 function enqueue(registry: Registry, sessionId: string, requestId: string,
@@ -26,7 +28,7 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
   const valid = (alreadyDelivered = false) => {
     const config = getVoiceConfig();
     return featureEnabled(VOICE_FLAG) && featureEnabled(VOICE_SPOKEN_REPLIES_FLAG)
-      && config.speech.playback && !config.muted && currentLine(config.spokenReplies) !== null
+      && config.speech.playback && currentLine(config.spokenReplies) !== null
       && (!row.resident_run_id || registry.listResidentRuns().some(run => run.id === row.resident_run_id))
       && registry.operatorReplyIdentity(sessionId) === row.caller_identity
       && (event !== "start" || workStartCurrent(requestId, alreadyDelivered))
@@ -49,12 +51,47 @@ function enqueue(registry: Registry, sessionId: string, requestId: string,
 }
 
 export function admitWorkStart(registry: Registry, sessionId: string, identity: string, requestId: string): boolean | "pending" {
+  const call = voiceStateStore.conversation;
+  const eligibility = call?.replyEligibility(sessionId, requestId);
+  if (eligibility?.status === "pending") return "pending";
+  if (eligibility?.status === "unconfirmed") return false;
   const session = registry.getSession(sessionId);
   const receipt = session && recordWorkStart(session, identity, requestId);
   if (receipt === "pending") return "pending";
-  if (receipt && receipt !== "duplicate") enqueue(registry, sessionId, requestId, receipt, Date.now(), "start", "update",
+  const cycle = session?.workCycle;
+  if (receipt && receipt !== "duplicate" && cycle?.active && call?.current?.sessionId === sessionId &&
+    (!receipt.conversation || (eligibility?.status === "eligible" && eligibility.generation === cycle.generation))) {
+    call.work.start(cycle.generation, () => {
+      if (receipt.conversation) {
+        const liveGrant = call.replyEligibility(sessionId, requestId);
+        if (liveGrant?.status === "pending") return "pending";
+        if (liveGrant?.status !== "eligible" || liveGrant.generation !== cycle.generation) return false;
+      }
+      const live = registry.getSession(sessionId);
+      return !!live && workStartHandoffReady(live, identity, requestId);
+    });
+  } else if (receipt && receipt !== "duplicate" && !receipt.conversation) enqueue(registry, sessionId, requestId, receipt, Date.now(), "start", "update",
     settings => settings.workStarted ? "I’m on it." : null);
   return !!receipt;
+}
+
+/** Shared by every authenticated harness. Only a live call can consume a milestone. */
+export function admitWorkUpdate(registry: Registry, sessionId: string, identity: string, requestId: string,
+  update: SpokenWorkUpdate) {
+  const call = voiceStateStore.conversation;
+  const target = call?.current;
+  if (!call || !target || target.sessionId !== sessionId || target.identity !== identity) return false;
+  const cycle = registry.getSession(sessionId)?.workCycle;
+  const ready = () => {
+    const eligibility = call.replyEligibility(sessionId, requestId);
+    if (eligibility?.status === "pending") return "pending";
+    if (eligibility?.status === "unconfirmed" || !cycle?.active) return false;
+    const session = registry.getSession(sessionId);
+    return call.current === target && !!session && session.workCycle?.generation === cycle.generation &&
+      liveWorkRequest(session, identity, requestId, eligibility?.status === "eligible" && eligibility.generation === cycle.generation);
+  };
+  const result = ready();
+  return result === true && cycle ? call.work.progress(cycle.generation, update, ready) : result;
 }
 
 /** How the Replies owner learns of a confirmed final. Absent, nothing is filed and lines are unchanged. */
@@ -63,8 +100,15 @@ export interface WrittenAnswerReplies {
    * `queuedLine` is the takeaway line Phase 1 kept for the request, the one the final line speaks;
    * `queuedAnswer` the longer spoken answer kept beside it (`voice-answer-length`), or null.
    */
-  confirm(sessionId: string, requestId: string, final: WrittenFinal, evidence: WrittenFinalEvidence, queuedLine: string,
-    queuedAnswer?: string | null): ReplyFiling | null;
+  confirm(
+    sessionId: string,
+    requestId: string,
+    final: WrittenFinal,
+    evidence: WrittenFinalEvidence,
+    queuedLine: string,
+    queuedAnswer?: string | null,
+    options?: { conversation?: boolean; coverageText?: string },
+  ): ReplyFiling | null;
 }
 
 /**
@@ -77,10 +121,27 @@ export interface WrittenAnswerReplies {
  * carry the whole reply is followed by "More is in your inbox.". With it off every line is unchanged.
  */
 export function admitWrittenAnswer(registry: Registry, sessionId: string, requestId: string, evidence: WrittenFinalEvidence,
-  final: WrittenFinal, replies?: WrittenAnswerReplies): void {
+  final: WrittenFinal, replies?: WrittenAnswerReplies, conversation?: () => Pick<VoiceConversationCoordinator, "final"> | undefined): void {
   const row = verifiedAnswerDelivery(sessionId, requestId);
   const { line, spokenAnswer } = takeWrittenAnswer(requestId);
   if (!row) return;
+  // A conversation grant never falls through to ordinary playback, including after restart.
+  if (row.answer_policy === "conversation") {
+    const call = conversation?.();
+    const verified = row.staged_at !== null && Date.now() - row.staged_at < ANNOUNCEMENT_FRESH_MS &&
+      evidence !== "turn-only" && evidence !== "unstaged-single-input";
+    // Covers attests only the words actually offered for playback. Parse the validated <spoken>
+    // transport block once for both written coverage and conversation playback.
+    const parsed = verified && call ? extractConversationBlock(final.text) : null;
+    const summary = parsed?.line ?? null;
+    const coverageText = parsed?.strippedText ?? final.text;
+    const filing = replies?.confirm(sessionId, requestId, final, evidence, summary ?? "", null, {
+      conversation: true,
+      coverageText,
+    }) ?? null;
+    if (!call) return filing?.file("not-admitted");
+    return call.final(sessionId, requestId, row.caller_identity, verified ? final.text : null, filing, row.staged_at ?? undefined, summary);
+  }
   const filing = replies?.confirm(sessionId, requestId, final, evidence, line, spokenAnswer) ?? null;
   let admitted = false;
   // An ordinary single-input final settles the written reply and supersedes a queued start.
@@ -138,12 +199,14 @@ export function admitWrittenAnswer(registry: Registry, sessionId: string, reques
           // The handoff check renders the line just before this, so `rendered` names what was said.
           handedOff: () => filing.handedOff(rendered),
           settled: outcome => filing.settled(outcome),
+          heldProof: renderedLine => filing.heldProof?.(rendered, renderedLine) ?? null,
+          onHeld: (heldLineId, hasProof) => filing.held?.(heldLineId, hasProof),
         }),
       });
   }
-  // Not queued (not eligible, playback off, muted, a call, a missing voice, a stale line) or
+  // Not queued (not eligible, playback off, speaker muted, a call, a missing voice, a stale line) or
   // refused at admission: nothing will be heard, so the reply files now.
-  if (!admitted) filing?.file();
+  if (!admitted) filing?.file(evidence === "unstaged-single-input" ? "unstaged" : "not-admitted");
   // Withdrawing the active start promotes the next job immediately. Queue the interactive final first.
   if (row.work_started_at !== null) {
     const speaker = resolveSpeaker(registry, speakerStore, { sessionId });

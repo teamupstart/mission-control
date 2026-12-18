@@ -9,7 +9,9 @@ import { SETUP_FAMILY_IDS } from "../src/shared/setup-catalog.ts";
 import { StorageSettingsPanelView } from "../src/web/components/StorageSettingsPanel.tsx";
 import { STORAGE_TABS } from "../src/web/lib/storage-view.ts";
 import { VoiceSettingsPanel } from "../src/web/components/VoiceSettingsPanel.tsx";
-import { VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
+import { DisplaySettingsPanel } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { DISPLAY_SETTINGS_SECTIONS } from "../src/web/components/DisplaySettingsPanel.tsx";
+import { NAMES_AND_ROUTING_SECTIONS, SPOKEN_REPLIES_SECTIONS, VOICE_SETTINGS_TABS } from "../src/web/lib/voice-settings-tabs.ts";
 import type { VoiceConfigState } from "../src/web/useVoiceConfig.ts";
 import {
   IDLE_ACTIONS,
@@ -27,6 +29,7 @@ import {
   visibleSettingsCategories,
   type SettingsCategoryId,
 } from "../src/web/lib/settings-registry.ts";
+import { ALL_SETTINGS_CONTROLS } from "../src/shared/settings-controls.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { SHAPING_CONFIG_DEFAULTS } from "../src/shared/shaping.ts";
 import { daemonShapingView } from "../src/server/shaping/revisions.ts";
@@ -136,9 +139,9 @@ const VOICE_STATE = {
   clock: { observe: () => {} },
 } as unknown as VoiceConfigState;
 
-function renderCategory(category: SettingsCategoryId): string {
+function renderCategory(category: SettingsCategoryId, flags = FLAGS_ON): string {
   return renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(SettingsPageFixture, {
+    createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(SettingsPageFixture, {
       category,
       shapingSettings: SHAPING,
       onNavigate: () => {},
@@ -192,16 +195,33 @@ function renderedAnchors(): Set<string> {
     }));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
-  // Voice shows one tab at a time too, selected during render by a deep link. Its previews are
-  // on, as the page's are, so a preview's group (Custom words) is rendered with its tab.
-  for (const tab of VOICE_SETTINGS_TABS) {
+  // A jump to Names & routing or Spoken replies alone shows only its first section. Visit each
+  // nested section too, with previews on so the panel renders its flag-gated controls.
+  for (const destination of [...VOICE_SETTINGS_TABS, ...NAMES_AND_ROUTING_SECTIONS, ...SPOKEN_REPLIES_SECTIONS]) {
     const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(VoiceSettingsPanel, {
       state: VOICE_STATE,
       voice: null,
       onNavigate: () => {},
-      jumpAnchor: tab.anchors[0],
+      jumpAnchor: destination.anchors[0],
       jumpRequestId: 1,
     })));
+    for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
+  }
+  // Display opens on its overview card hub and renders one sub-panel at a time. A deep link
+  // opens the owning sub-panel during render, so visit every Display sub-panel here too.
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const html = renderToStaticMarkup(
+      createElement(
+        FeatureFlagsContext.Provider,
+        { value: FLAGS_ON },
+        createElement(DisplaySettingsPanel, {
+          layout: "console",
+          onLayoutChange: () => {},
+          jumpAnchor: section.anchors[0],
+          jumpRequestId: 1,
+        }),
+      ),
+    );
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
   return anchors;
@@ -227,12 +247,60 @@ test("no two controls share an id", () => {
   }
 });
 
+// Controls the daemon declares one phase before the dashboard draws their row. The clone service
+// (phase 2 of first-dispatch-without-repositories) owns `repository-clone-folder`; the first-run
+// card (phase 3) draws it in Setup > Repositories, removes its `withheld` field and this entry.
+const ANCHORS_NOT_DRAWN_YET = ["setup/repositories-clone-folder"];
+
+test("a control whose row is not drawn yet is declared but never offered by search, flag on or off", () => {
+  for (const anchor of ANCHORS_NOT_DRAWN_YET) {
+    const declared = ALL_SETTINGS_CONTROLS.find((control) => control.anchor === anchor);
+    assert.ok(declared?.withheld, `${anchor} is declared, with its setting contract, and withheld`);
+    assert.ok(!SETTINGS_CONTROLS.some((control) => control.anchor === anchor), `${anchor} is not offered with every preview on`);
+    assert.ok(!settingsControls(FLAGS_OFF).some((control) => control.anchor === anchor), `${anchor} is not offered with previews off`);
+    assert.ok(!renderedAnchors().has(anchor), `${anchor} is withheld because no panel renders it yet; delete the entry once one does`);
+  }
+});
+
 test("every control's anchor is one the page actually renders", () => {
   const anchors = renderedAnchors();
   for (const c of SETTINGS_CONTROLS) {
     assert.ok(
       anchors.has(c.anchor),
       `control "${c.id}" points at "${c.anchor}", which no panel renders - a jump to nothing`,
+    );
+  }
+});
+
+test("every Display control anchor is rendered both with the Display hub flag off and on", () => {
+  const stackedHtml = renderCategory("display", FLAGS_OFF);
+  const stackedAnchors = new Set(Array.from(stackedHtml.matchAll(/data-anchor="([^"]+)"/g), (m) => m[1]!));
+  const hubAnchors = new Set<string>();
+  for (const section of DISPLAY_SETTINGS_SECTIONS) {
+    const html = renderToStaticMarkup(
+      createElement(
+        FeatureFlagsContext.Provider,
+        { value: FLAGS_ON },
+        createElement(DisplaySettingsPanel, {
+          layout: "console",
+          onLayoutChange: () => {},
+          jumpAnchor: section.anchors[0],
+          jumpRequestId: 1,
+        }),
+      ),
+    );
+    for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) hubAnchors.add(m[1]!);
+  }
+  const displayControls = SETTINGS_CONTROLS.filter((c) => c.category === "display");
+  assert.ok(displayControls.length > 0);
+  for (const c of displayControls) {
+    assert.ok(
+      stackedAnchors.has(c.anchor),
+      `control "${c.id}" anchor "${c.anchor}" missing when display-settings-hub is off`,
+    );
+    assert.ok(
+      hubAnchors.has(c.anchor),
+      `control "${c.id}" anchor "${c.anchor}" missing when display-settings-hub is on`,
     );
   }
 });
@@ -277,7 +345,15 @@ test("the Conversation rendering picker is indexed under Display, anchored at th
   // Anchored at a control the DISPLAY panel renders, specifically. The sweep above proves
   // every anchor is rendered by some category; this proves the jump lands on the page the
   // row promises, which is the failure a union over all categories cannot see.
-  assert.match(renderCategory("display"), /data-anchor="display\/conversation-view"/);
+  const displayHtml = renderToStaticMarkup(
+    createElement(DisplaySettingsPanel, {
+      layout: "console",
+      onLayoutChange: () => {},
+      jumpAnchor: "display/conversation-view",
+      jumpRequestId: 1,
+    }),
+  );
+  assert.match(displayHtml, /data-anchor="display\/conversation-view"/);
 });
 
 test("the Conversation rendering picker jumps, because a picker has nothing to flip", () => {
@@ -341,7 +417,15 @@ test("the Skin picker is indexed under Display, jumps, and answers to theme, dar
   assert.equal(control.category, "display");
   assert.equal(control.anchor, "display/skin");
   assert.equal(control.kind, "jump", "a picker has nothing to flip from a search row");
-  assert.match(renderCategory("display"), /data-anchor="display\/skin"/);
+  const displayHtml = renderToStaticMarkup(
+    createElement(DisplaySettingsPanel, {
+      layout: "console",
+      onLayoutChange: () => {},
+      jumpAnchor: "display/skin",
+      jumpRequestId: 1,
+    }),
+  );
+  assert.match(displayHtml, /data-anchor="display\/skin"/);
   const searchable = [control.label, control.description, ...control.keywords].join(" ").toLowerCase();
   for (const term of ["skin", "theme", "dark", "light", "colour", "color", "appearance"]) {
     assert.ok(searchable.includes(term), `"${term}" does not reach the Skin picker`);
@@ -516,7 +600,9 @@ test("daemon-backed toggles get no binding until their config has loaded", () =>
 
 test("Guided tours is a Setup jump only while the gallery is available", () => {
   const tours = (flags: typeof FLAGS_ON) => settingsControls(flags).find(control => control.id === "setup-tours");
-  assert.equal(tours(FLAGS_OFF), undefined);
+  // On by default: an untouched install finds it, and only a stored off removes it.
+  assert.equal(tours(FLAGS_OFF)?.anchor, "setup/tours");
+  assert.equal(tours({ enableAll: false, overrides: { "setup-tours": false } }), undefined);
   assert.equal(tours(FLAGS_ON)?.anchor, "setup/tours");
   assert.equal(tours(FLAGS_ON)?.kind, "jump");
 });

@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Registry } from "../src/server/registry.ts";
+import type { WorkflowGateReader } from "../src/server/shipping/merge.ts";
 import type { WorkflowLocalReviewMatch } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -63,7 +64,7 @@ if (args[0] === "api" && args[1] === "user") {
   state.sweeps += 1;
   save(state);
   process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: {
-    state: "OPEN", headRefOid: state.headSha, headRefName: "feature", isDraft: false,
+    state: "OPEN", headRefOid: state.headSha, headRefName: "feature", headRepository: { nameWithOwner: "mission/control" }, isDraft: false,
     title: "Locally reviewed", body: "", createdAt: "2020-01-01T00:00:00Z",
     mergeable: "MERGEABLE", reviewDecision: null, baseRefName: "main", baseRefOid: "base-1",
     mergeCommit: null, mergedAt: null, repository: { defaultBranchRef: { name: "main" } },
@@ -144,12 +145,12 @@ const localReview = async (prKey: string, head: { headSha: string; baseRefName: 
   return null;
 };
 
-async function runOneSweep(): Promise<void> {
+async function runOneSweep(workflowGate?: WorkflowGateReader): Promise<void> {
   let stop = () => {};
   const finished = new Promise<void>((resolve) => {
     stopAtSweepEnd = () => { stop(); stopAtSweepEnd = null; resolve(); };
   });
-  stop = startInspector(registryStub(), { localReview });
+  stop = startInspector(registryStub(), { localReview, workflowGate });
   await finished;
 }
 
@@ -220,7 +221,10 @@ test("a Live matched head gets no review, reply or post, is recorded local, and 
   assert.equal(row.reviewPosture, "local");
   assert.equal(row.localReviewHeadSha, "head-1");
   assert.equal(row.headSha, "head-1");
-  assert.equal(row.observedHeadSha, "head-1", "the pull request was still observed");
+  assert.partialDeepStrictEqual(row, {
+    source: "hook", observedState: "OPEN", observedHeadSha: "head-1", observedHeadRepository: "mission/control",
+    headRefName: "feature", baseRefName: "main", observedDefaultBranch: "main", title: "Locally reviewed",
+  }, "the pull request was still observed");
   assert.equal(row.round, 0, "no GitHub round was counted");
 
   // A second sweep keeps observing and still asks GitHub for nothing.
@@ -414,6 +418,38 @@ test("a later commit with the same tree merges only after the worker has recorde
   await runOneSweep();
   assert.deepEqual(github().merges, ["head-2"]);
   assert.equal(modelCalls(), 0);
+});
+
+test("Shipping awaits a cold workflow veto, blocks a rejected read and merges after recovery", async () => {
+  live();
+  yolo();
+  const key = adopt(916);
+  const requested: string[] = [];
+  writeGithubState();
+  matching = new Set(["head-1"]);
+  await runOneSweep();
+  assert.equal(getInspectorPr(key)?.reviewPosture, "local");
+  await runOneSweep(async prKey => {
+    requested.push(prKey);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    return "pending" as const;
+  });
+  assert.deepEqual(requested, [key]);
+  assert.deepEqual(github().merges, []);
+  assert.equal(getInspectorPr(key)?.mergeBlock, "workflow-gate-pending");
+  await runOneSweep(async prKey => {
+    requested.push(prKey);
+    throw new Error("workflow reader exited");
+  });
+  assert.deepEqual(requested, [key, key]);
+  assert.deepEqual(github().merges, [], "a rejected gate read cannot authorize a merge");
+  assert.equal(getInspectorPr(key)?.mergeBlock, "workflow-gate-pending");
+  await runOneSweep(async prKey => {
+    requested.push(prKey);
+    return "none" as const;
+  });
+  assert.deepEqual(requested, [key, key, key]);
+  assert.deepEqual(github().merges, ["head-1"]);
 });
 
 test("a recorded local head the manager no longer matches is held, then reviewed on GitHub", async () => {

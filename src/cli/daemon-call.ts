@@ -29,6 +29,11 @@ export interface DaemonCall<F extends DaemonFetch> {
   /** Sent as JSON when present. */
   body?: unknown;
   timeoutMs: number;
+  /**
+   * Replaces the timeout as the call's abort signal, for a caller that owns the call's whole life
+   * (a stream that stays open far longer than any timeout). `timeoutMs` is then unused.
+   */
+  signal?: AbortSignal;
   /** A token already read, for a caller that must tell "no token" apart from "token refused". */
   token?: string;
 }
@@ -58,7 +63,7 @@ export async function daemonCall<F extends DaemonFetch>(call: DaemonCall<F>): Pr
     method: call.method ?? "GET",
     headers: { "x-harness-token": token, "x-harness-surface": "cli", ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body }),
-    signal: AbortSignal.timeout(call.timeoutMs),
+    signal: call.signal ?? AbortSignal.timeout(call.timeoutMs),
     redirect: "error",
   };
   return (await call.fetch(`${daemonBaseUrl(call.env)}${call.path}`, init)) as Awaited<ReturnType<F>>;

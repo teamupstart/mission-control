@@ -845,23 +845,31 @@ test("the Antigravity sign-in row names a signed-out account, a missing install,
 test("the Antigravity CLI rows are neither probed nor listed while gemini-integration is off", async () => {
   let enabled = false;
   let searches = 0;
+  let geminiTrustChecks = 0;
   const fixture = deps({
     flagEnabled: (id) => enabled && id === "gemini-integration",
+    mcpTrust: (agent) => {
+      if (agent === "gemini") geminiTrustChecks++;
+      return { state: "satisfied", evidence: "fixture MCP trust" };
+    },
     executableDiagnostic: async (id) => {
       if (id !== "agy") return null;
       searches++;
       return { path: "/tools/agy", source: "operator override" };
     },
   });
-  const rows = async () => (await setupChecksView(fixture)).rows.filter((row) => row.label.startsWith("Antigravity"));
+  const rows = async () => (await setupChecksView(fixture)).rows.filter((row) => row.rowId.source === "dependency" && row.rowId.id.startsWith("agy-"));
   assert.deepEqual(await rows(), []);
   assert.equal(searches, 0);
+  assert.equal(geminiTrustChecks, 0);
   enabled = true;
   assert.deepEqual((await rows()).map((row) => [row.label, row.family, row.status.state]), [
     ["Antigravity CLI", "agents", "satisfied"],
     ["Antigravity CLI sign-in", "agents", "satisfied"],
+    ["Gemini (Antigravity) Mission Control MCP trust", "extensions", "satisfied"],
   ]);
   assert.equal(searches, 2);
+  assert.equal(geminiTrustChecks, 1);
 });
 
 test("Factory Droid Setup probes only run under explicit preview", async () => {
@@ -985,4 +993,30 @@ test("a reading uses the flags as they were when it started, even if one switche
   }));
   assert.equal(on.rows.some((row) => row.family === "voice"), true);
   assert.equal(on.flagsKey, setupReadingFlags((id) => id === "voice"));
+});
+
+test("an untouched install reads no enterprise package catalog and shows no recommendations; switched on, the bundled one appears", async () => {
+  const { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag } = await import("../src/shared/feature-flags.ts");
+  const reads: string[] = [];
+  const environment = {
+    homeDir: "/home/operator",
+    readText: async (path: string) => {
+      reads.push(path);
+      return { ok: false as const, missing: true as const, reason: "missing" };
+    },
+    subdirectories: async () => [],
+    isExecutable: async () => true,
+  };
+  // Enterprise package recommendations stays a preview: with no choice stored it is off.
+  const untouched = await setupChecksView(deps({ environment, flagEnabled: (id) => resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS) }));
+  assert.ok(untouched.rows.every((row) => !row.recommendations), "no row carries recommendations");
+  assert.equal(untouched.packageCatalogError, undefined);
+  assert.ok(!reads.some((path) => path.endsWith("enterprise-packages.json")), "the catalog is not read");
+
+  const chosen = await setupChecksView(deps({
+    environment,
+    flagEnabled: (id) => resolveFeatureFlag(id, { enableAll: false, overrides: { "enterprise-packages": true } }),
+  }));
+  assert.ok(reads.some((path) => path.endsWith("enterprise-packages.json")), "switched on, the deployment's catalog is looked for");
+  assert.ok(chosen.rows.some((row) => row.recommendations?.length), "and the bundled catalog's recommendation is listed");
 });

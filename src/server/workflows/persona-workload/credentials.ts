@@ -44,8 +44,9 @@ export function expiringLoginRepair(provider: Provider): string {
     : "The Codex login has expired or expires before this review's deadline, so the review did not start. Open Codex so it refreshes the login, or run codex login, then retry.";
 }
 
-/** The provider refused both the copy this review started with and a fresh copy read after it. */
-export function credentialRejectedTwiceRepair(provider: Provider): string {
+/** Daemon-authored sign-in instructions, safe to show without the provider diagnostic. */
+export function credentialRefusalRepair(provider: Provider, credentials?: ReviewCredentials): string {
+  if (!credentials?.refusedAfterRetry) return credentialRepair(provider);
   return `${providerName[provider]} also rejected a fresh copy of its credential, read after the first copy was rejected. ${credentialRepair(provider)}`;
 }
 

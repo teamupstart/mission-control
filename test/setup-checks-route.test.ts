@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag } from "../src/shared/feature-flags.ts";
 import { after, test } from "node:test";
 import { rmSync } from "node:fs";
 import { availableSetupDependencyIds } from "../src/shared/conductor-integration.ts";
@@ -7,9 +8,9 @@ import { tempDir } from "./temp-root.mjs";
 
 // Setup reports every dependency the build offers; ai-conductor is withheld while its
 // integration is hidden (`shared/conductor-integration.ts`), and any family or dependency behind
-// a preview flag (Voice, Gemini CLI) while that flag is off, which it is in this fixture's fresh database.
+// a feature flag follows the shipped defaults in this fixture's fresh database.
 const SETUP_DEPENDENCY_IDS = availableSetupDependencyIds()
-  .filter((id) => setupDependencyFlagOn(id, () => false));
+  .filter((id) => setupDependencyFlagOn(id, flag => resolveFeatureFlag(flag, FEATURE_FLAGS_DEFAULTS)));
 
 const home = tempDir("mission-setup-route-");
 process.env.MISSION_HOME = home;

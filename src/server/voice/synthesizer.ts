@@ -97,16 +97,16 @@ export class NeuralSynthesizer implements VoiceSynthesizer {
     else void this.request({ type: "warm" }).catch(() => { /* An actual request can start a fresh helper. */ });
   }
 
-  async synthesize(text: string, voice: VoiceSpeechVoice, signal?: AbortSignal): Promise<Audio> {
+  async synthesize(text: string, voice: VoiceSpeechVoice, { signal, speed = 1 }: { signal?: AbortSignal; speed?: number } = {}): Promise<Audio> {
     signal?.throwIfAborted();
     if (voice.engine !== "neural" || !this.directory()) throw new Error("No verified neural voice");
-    const key = JSON.stringify([text, voice.id]);
+    const key = JSON.stringify([text, voice.id, speed]);
     let audio = this.cache.get(key);
     if (audio) {
       this.cache.delete(key);
       if (this.helper) this.keepAlive();
     } else {
-      const reply = await this.request({ type: "synthesize", text, voice: voice.id }, signal);
+      const reply = await this.request({ type: "synthesize", text, voice: voice.id, speed }, signal);
       if (!("wav" in reply) || !(reply.wav instanceof Uint8Array) || !Number.isFinite(reply.durationMs) || reply.durationMs <= 0) {
         throw new Error("Invalid synthesis response");
       }

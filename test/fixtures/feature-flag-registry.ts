@@ -2,7 +2,9 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
-export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
+export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
+export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
@@ -11,25 +13,33 @@ export const DEFERRED_CRITERION_FLAG_ID = "deferred-workflow-criterion" as const
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
+export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
+export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; a build that substitutes the registry keeps the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
-export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const RESIDENT_LOOP_SETTINGS_FLAG_ID = "resident-loop-settings" as const;
 export const RESIDENT_MODEL_FALLBACK_FLAG_ID = "resident-model-fallback" as const;
 export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 export const OUTCOME_LEDGER_FLAG_ID = "outcome-ledger" as const;
 export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
 export const SESSION_SCOPED_SKILLS_FLAG_ID = "session-scoped-skills" as const;
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
+export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
+export const BACKGROUND_SERVICE_FLAG_ID = "background-service" as const;
+export const PULL_REQUEST_WRITING_FLAG_ID = "pull-request-writing" as const;
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
-export const LEASE_OWNED_SLOT_STATE_FLAG_ID = "lease-owned-slot-state" as const;
 export const COPILOT_FLAG_ID = "copilot" as const;
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 export const SETUP_TOURS_FLAG_ID = "setup-tours" as const;
+export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
+export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
+export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
+export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

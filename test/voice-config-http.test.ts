@@ -45,7 +45,7 @@ const hello = (body: Record<string, unknown> = {}, auth: string | null = token) 
 }, auth === null ? {} : { "x-harness-token": auth, "x-voice-listener-id": listenerId });
 const report = (body: Record<string, unknown>, auth: string | null = token) =>
   json("/voice/shell-report", "POST", body, auth === null ? {} : { "x-harness-token": auth });
-const setFlag = (id: "voice" | "voice-prefix-recovery", enabled: boolean) =>
+const setFlag = (id: import("../src/shared/feature-flags.ts").FeatureFlagId, enabled: boolean) =>
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
 
 beforeEach(() => {
@@ -62,11 +62,16 @@ test("config snapshots advance across a cancel-window edit at the same provider 
     return await result.json() as { config: { cancelWindow: { seconds: number } }; providerRevision: string; snapshotOrder: number };
   };
   const before = await snapshot();
+  assert.equal((await json("/api/voice/config", "PUT", { cancelWindow: { seconds: 0.5 } })).status, 200);
+  const half = await snapshot();
+  assert.equal(half.config.cancelWindow.seconds, 0.5);
+  assert.equal(before.providerRevision, half.providerRevision);
+  assert.ok(before.snapshotOrder < half.snapshotOrder);
   assert.equal((await json("/api/voice/config", "PUT", { cancelWindow: { seconds: 8 } })).status, 200);
   const after = await snapshot();
   assert.equal(after.config.cancelWindow.seconds, 8);
   assert.equal(before.providerRevision, after.providerRevision);
-  assert.ok(before.snapshotOrder < after.snapshotOrder);
+  assert.ok(half.snapshotOrder < after.snapshotOrder);
 });
 
 test("with the flag off every route answers 404, writes nothing, and the snapshot has no voice", async () => {
@@ -110,6 +115,22 @@ test("GET returns every contract A field with its default", async () => {
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { config: VOICE_CONFIG_DEFAULTS });
 });
+
+for (const disabled of ["voice-speaker-overlay", "voice-spoken-replies"] as const) {
+  test(`speaker overlay settings reject false and true writes with only ${disabled} disabled`, async t => {
+    for (const id of ["voice-speaker-overlay", "voice-spoken-replies"] as const) {
+      setFlag(id, id !== disabled);
+      t.after(() => setFlag(id, false));
+    }
+    for (const spokenReplies of [{ speakerOverlay: false }, { liveCaptions: true }]) {
+      const response = await json("/api/voice/config", "PUT", { spokenReplies });
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { error: "This feature is disabled.", feature: disabled });
+      assert.equal(getAppConfig(APP_CONFIG_ENTRIES.voice), undefined, "no settings row was written");
+      assert.deepEqual(await (await json("/api/voice/config")).json(), { config: VOICE_CONFIG_DEFAULTS });
+    }
+  });
+}
 
 test("capture duration defaults to five minutes and accepts only bounded presets", async () => {
   const duration = async () => (await (await json("/api/voice/config")).json()).config.captureSeconds;
@@ -250,12 +271,36 @@ test("Speak replies aloud off survives a daemon restart and a later voice choice
   // The daemon's own startup path: the config is reloaded from storage and the state store starts over.
   reloadVoiceConfig();
   voiceStateStore.reset();
-  assert.deepEqual(await saved(), { voice: null, playback: false });
+  assert.deepEqual(await saved(), { voice: null, playback: false, speedIncrease: 25 });
   assert.equal(voiceStateStore.state().capabilities["speech-output"]?.code, "speech_playback_off");
 
   const voice = { engine: "system", id: "fixture" };
   assert.equal((await json("/api/voice/config", "PUT", { speech: { voice } })).status, 200);
-  assert.deepEqual(await saved(), { voice, playback: false }, "choosing a voice keeps spoken replies off");
+  assert.deepEqual(await saved(), { voice, playback: false, speedIncrease: 25 }, "choosing a voice keeps spoken replies off");
+});
+
+test("speech speed defaults to 25 for older settings and persists the valid range", async () => {
+  const voice = { engine: "system", id: "fixture" } as const;
+  setAppConfig(APP_CONFIG_ENTRIES.voice, { speech: { voice, playback: false } });
+  reloadVoiceConfig();
+  const saved = async () => (await (await json("/api/voice/config")).json()).config.speech;
+  const changeSpeed = (speedIncrease: number) => json("/api/voice/config", "PUT", { speech: { speedIncrease } });
+  assert.deepEqual(await saved(), { voice, playback: false, speedIncrease: 25 });
+
+  assert.equal((await changeSpeed(100)).status, 200);
+  for (const invalid of [-1, 25.5, 101]) assert.equal((await changeSpeed(invalid)).status, 400);
+  assert.deepEqual(await saved(), { voice, playback: false, speedIncrease: 100 });
+
+  assert.equal((await changeSpeed(0)).status, 200);
+  const reopened = new DatabaseSync(join(home, "harness.db"), { readOnly: true });
+  try {
+    const row = reopened.prepare("SELECT value FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.voice.key);
+    assert.equal(VoiceConfigSchema.parse(JSON.parse(String(row?.value))).speech.speedIncrease, 0);
+  } finally { reopened.close(); }
+  reloadVoiceConfig();
+  assert.deepEqual(await saved(), { voice, playback: false, speedIncrease: 0 });
+  assert.equal((await json("/api/voice/config", "PUT", { speech: { playback: true } })).status, 200);
+  assert.deepEqual(await saved(), { voice, playback: true, speedIncrease: 0 });
 });
 
 test("the schema upgrade replaces only the stored legacy default and preserves later explicit selections", t => {
@@ -274,6 +319,31 @@ test("the schema upgrade replaces only the stored legacy default and preserves l
   save.run('{"hotkey":"ctrl+alt+m"}');
   upgradeDatabaseToCurrentSchema(db);
   assert.equal(read(), '{"hotkey":"ctrl+alt+m"}', "selecting the old chord after upgrading survives restart");
+});
+
+test("the schema upgrade keeps every stored reply scope, a voice-and-cued chosen before it included; only an unset scope reads as voice", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  const save = db.prepare("INSERT OR REPLACE INTO app_config(key, value) VALUES ('voice', ?)");
+  const read = () => String(db.prepare("SELECT value FROM app_config WHERE key = 'voice'").get()!.value);
+  // A deliberate selection and a default an earlier save wrote look the same, so each stored value
+  // is the operator's and survives the upgrade byte for byte.
+  const stored = [
+    '{"muted":true,"spokenReplies":{"reports":false,"replyScope":"voice-and-cued","replyRetentionDays":3}}',
+    '{"spokenReplies":{"replyScope":"all"}}',
+    '{"spokenReplies":{"replyScope":"voice"}}',
+    '{"spokenReplies":{"reports":true}}',
+  ];
+  for (const value of stored) {
+    save.run(value);
+    // From before the voice-config rewrite (schema 63), so every voice-row migration runs over it.
+    db.exec("PRAGMA user_version = 62");
+    upgradeDatabaseToCurrentSchema(db);
+    assert.equal(read(), value, value);
+  }
+  const scope = (value: string) => VoiceConfigSchema.parse(JSON.parse(value)).spokenReplies.replyScope;
+  assert.deepEqual(stored.map(scope), ["voice-and-cued", "all", "voice", "voice"], "chosen scopes kept; the unset one is the new default");
 });
 
 const readProviderRevision = async () => {
@@ -682,15 +752,25 @@ test("PUT applies a patch, merges the cancel window per key, and persists it", a
   assert.deepEqual((await (await json("/api/voice/config")).json() as { config: unknown }).config, config);
 });
 
-test("PUT accepts the cancel window's limits, 1 and 30 seconds, and persists each", async () => {
-  for (const seconds of [1, 30]) {
-    const response = await json("/api/voice/config", "PUT", { cancelWindow: { seconds } });
+test("PUT accepts the cancel window's limits, 0.5, 1, 1.5 and 30 seconds, persists across reload, and keeps saved duration when Off", async () => {
+  for (const seconds of [0.5, 1, 1.5, 30]) {
+    const response = await json("/api/voice/config", "PUT", { cancelWindow: { enabled: true, seconds } });
     assert.equal(response.status, 200, `${seconds} seconds`);
     const { config } = await response.json() as { config: typeof VOICE_CONFIG_DEFAULTS };
     assert.deepEqual(config.cancelWindow, { enabled: true, seconds });
     assert.deepEqual((getAppConfig(APP_CONFIG_ENTRIES.voice) as typeof VOICE_CONFIG_DEFAULTS).cancelWindow, { enabled: true, seconds });
+    const reopened = new DatabaseSync(join(home, "harness.db"), { readOnly: true });
+    try {
+      const row = reopened.prepare("SELECT value FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.voice.key);
+      assert.deepEqual(VoiceConfigSchema.parse(JSON.parse(String(row?.value))).cancelWindow, { enabled: true, seconds });
+    } finally { reopened.close(); }
+    reloadVoiceConfig();
     assert.deepEqual((await (await json("/api/voice/config")).json() as { config: typeof VOICE_CONFIG_DEFAULTS }).config.cancelWindow, { enabled: true, seconds });
   }
+  assert.equal((await json("/api/voice/config", "PUT", { cancelWindow: { seconds: 0.5 } })).status, 200);
+  assert.equal((await json("/api/voice/config", "PUT", { cancelWindow: { enabled: false } })).status, 200);
+  reloadVoiceConfig();
+  assert.deepEqual((await (await json("/api/voice/config")).json() as { config: typeof VOICE_CONFIG_DEFAULTS }).config.cancelWindow, { enabled: false, seconds: 0.5 });
 });
 
 test("a stored voice config this build cannot read reads as the defaults and is left as stored", async () => {
@@ -712,6 +792,29 @@ test("a stored voice config this build cannot read reads as the defaults and is 
   assert.ok(warned.some((args) => String(args[0]).includes("[voice] stored config does not parse")), "the fallback is logged");
   const stored = openDb().prepare("SELECT value FROM app_config WHERE key = ?").get(APP_CONFIG_ENTRIES.voice.key) as { value: string };
   assert.equal(stored.value, unreadable, "a read never rewrites the stored value");
+});
+
+test("PUT /api/ui/config refuses prompt acknowledgements but saving a name settles onboarding", async t => {
+  const entry = APP_CONFIG_ENTRIES.ui;
+  const previous = getAppConfig(entry);
+  t.after(() => {
+    if (previous === undefined) deleteAppConfig(entry);
+    else setAppConfig(entry, previous);
+  });
+  setAppConfig(entry, { namePromptSeen: false, richText: true });
+  const read = async () => (await (await json("/api/ui/config")).json()).config;
+  const pending = await read();
+  assert.equal(pending.namePromptSeen, false);
+  for (const body of [{ namePromptSeen: true }, { richText: false, namePromptSeen: true }, { ...pending, namePromptSeen: true }]) {
+    assert.equal((await json("/api/ui/config", "PUT", body)).status, 400);
+    assert.deepEqual(await read(), pending);
+  }
+  const saved = await json("/api/ui/config", "PUT", { operatorName: "Sam" });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await read(), { ...pending, operatorName: "Sam", namePromptSeen: true });
+  assert.equal((await json("/api/ui/config", "PUT", { namePromptSeen: false })).status, 400);
+  assert.equal((await json("/api/ui/name-prompt", "PUT", { operatorName: "Stale" })).status, 200);
+  assert.equal((await read()).operatorName, "Sam");
 });
 
 test("PUT /api/ui/config saves ui.voice and reads it back; an unknown placement is refused and changes nothing", async () => {
@@ -754,7 +857,19 @@ test("with the flag off GET /api/ui/config has no voice field and a ui.voice wri
 });
 
 test("PUT refuses an empty patch, an unknown field and an out-of-range value, writing nothing", async () => {
-  for (const body of [{}, { loudness: 11 }, { cancelWindow: { seconds: 0 } }, { cancelWindow: { seconds: 31 } }, { whenUnsure: "guess" }, { decisionProvider: "acme" }]) {
+  for (const body of [
+    {},
+    { loudness: 11 },
+    { cancelWindow: { seconds: 0 } },
+    { cancelWindow: { seconds: -0.5 } },
+    { cancelWindow: { seconds: 0.25 } },
+    { cancelWindow: { seconds: 0.4 } },
+    { cancelWindow: { seconds: 1.2 } },
+    { cancelWindow: { seconds: 30.5 } },
+    { cancelWindow: { seconds: 31 } },
+    { whenUnsure: "guess" },
+    { decisionProvider: "acme" },
+  ]) {
     const response = await json("/api/voice/config", "PUT", body);
     assert.equal(response.status, 400, JSON.stringify(body));
   }

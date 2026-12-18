@@ -70,16 +70,16 @@ test("the speaker voices are the Supertonic 3 catalog, and a resident revision w
 });
 
 test("the inbox switches start on, private announcements off, and older configs parse with those defaults", () => {
-  assert.deepEqual(VOICE_CONFIG_DEFAULTS.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
+  assert.deepEqual(VOICE_CONFIG_DEFAULTS.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
   assert.deepEqual(VoiceConfigSchema.parse({ speech: { playback: true } }).spokenReplies, VOICE_CONFIG_DEFAULTS.spokenReplies);
   const patched = applyVoiceConfigPatch(VOICE_CONFIG_DEFAULTS, { spokenReplies: { reports: false } });
-  assert.deepEqual(patched.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
+  assert.deepEqual(patched.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
 });
 
 test("spoken reply patches validate the same fields as saved settings and leave omitted fields alone", () => {
   const settings = {
     workStarted: true, completionAcknowledgment: true, directAnswers: false, scope: "explicit", intent: "invitations",
-    inboxQuestions: false, reports: false, privateAnnouncements: true, sayCallSign: true, holdDuringCalls: false,
+    inboxQuestions: false, reports: false, privateAnnouncements: true, sayCallSign: true, speakerOverlay: false, liveCaptions: true, holdDuringCalls: false,
     replyFiling: "always", replyScope: "all", replyRetentionDays: 3, answerLength: "extended",
   } satisfies VoiceConfig["spokenReplies"];
   const saved = VoiceConfigSchema.parse({ spokenReplies: settings });
@@ -105,7 +105,7 @@ test("saying the call sign starts off, and a config stored before it existed rea
   const older = { workStarted: true, completionAcknowledgment: true, directAnswers: false, scope: "explicit", intent: "invitations",
     inboxQuestions: false, reports: false, privateAnnouncements: true } as const;
   const read = VoiceConfigSchema.parse({ spokenReplies: older });
-  assert.deepEqual(read.spokenReplies, { ...older, sayCallSign: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice-and-cued", replyRetentionDays: 7, answerLength: "brief" });
+  assert.deepEqual(read.spokenReplies, { ...older, sayCallSign: false, speakerOverlay: true, liveCaptions: false, holdDuringCalls: true, replyFiling: "unspoken", replyScope: "voice", replyRetentionDays: 7, answerLength: "brief" });
   assert.equal(applyVoiceConfigPatch(read, { spokenReplies: { sayCallSign: true } }).spokenReplies.sayCallSign, true);
 });
 
@@ -220,7 +220,8 @@ test("adoption reconciles an already opened successor with the muted source", ()
 
 // ---- the announcer ----
 
-function fixture(overrides: { flags?: string[]; config?: Partial<VoiceConfig> } = {}) {
+function fixture(overrides: { flags?: string[]; config?: Partial<VoiceConfig>;
+  conversationQuestion?: import("../src/server/voice/announcements.ts").AnnouncerDeps["conversationQuestion"] } = {}) {
   const flags = new Set(overrides.flags ?? ["voice", VOICE_SPOKEN_REPLIES_FLAG]);
   let config: VoiceConfig = { ...VOICE_CONFIG_DEFAULTS, ...overrides.config };
   let now = 1_000;
@@ -233,6 +234,7 @@ function fixture(overrides: { flags?: string[]; config?: Partial<VoiceConfig> } 
   const opened: AnnouncementJob[] = [];
   const speakers = new SpeakerStore({ random: () => 2 });
   const announcer = new InboxAnnouncer({
+    conversationQuestion: overrides.conversationQuestion,
     registry: {
       getSession: id => sessions.get(id) as never,
       getTask: id => tasks.get(id),
@@ -286,6 +288,113 @@ test("with the preview, Voice or playback off nothing is announced and nothing i
     assert.equal(f.opened.length, 0);
   }
   assert.equal((openDb().prepare("SELECT COUNT(*) AS n FROM voice_announcements").get() as { n: number }).n, 0);
+});
+
+test("a generic input handoff covers its late inbox filing and replacement but leaves a distinct question audible", async t => {
+  const { ConversationWork } = await import("../src/server/voice/conversation-work.ts");
+  const { mkSession } = await import("./helpers/session-fixture.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const session = mkSession({ id: "s-1", state: "awaiting_input", stateConfirmed: true });
+  const heard: string[] = [];
+  const work = new ConversationWork({ session: () => session, now: Date.now, refresh() {},
+    speak(cue) {
+      assert.ok(cue.valid());
+      assert.ok(announcementClaims.admit(cue.key));
+      assert.ok(announcementClaims.handOff(cue.key));
+      cue.handedOff?.();
+      heard.push(cue.line);
+      return true;
+    } });
+  t.after(() => work.detach());
+  const f = fixture({ conversationQuestion: (...args) => work.question(...args) });
+  work.attach("episode", session);
+  t.mock.timers.tick(250);
+  assert.deepEqual(heard, ["I need your input. Check the session."]);
+  session.pendingReviews = 1;
+  work.changed(session);
+  const late = f.review("late", { snoozable: true });
+  f.announcer.questionFiled(late, []);
+  assert.ok(announcementClaims.handedOff("question:late"));
+  f.reviews.set(late.id, { ...late, status: "superseded" });
+  f.announcer.questionFiled(f.review("replacement", { snoozable: true }), [late]);
+  assert.ok(announcementClaims.handedOff("question:replacement"));
+  assert.deepEqual(heard, ["I need your input. Check the session."]);
+  f.announcer.questionFiled(f.review("separate", { snoozable: true }), []);
+  assert.deepEqual(heard, ["I need your input. Check the session.", "I have a question. Answer it in your inbox."]);
+  assert.equal(f.opened.length, 0);
+});
+
+for (const outcome of ["available", "still refused", "resolved", "replaced", "hangup", "inbox category off"]) {
+  test(`a refused conversation decision without an inbox fallback retries only while current: ${outcome}`, async t => {
+    const { ConversationWork } = await import("../src/server/voice/conversation-work.ts");
+    const { mkSession } = await import("./helpers/session-fixture.ts");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const session = mkSession({ id: "s-1", pendingReviews: 1 });
+    const offers: string[] = [];
+    const admitted: import("../src/server/voice/conversation-work.ts").WorkCue[] = [];
+    const work = new ConversationWork({ session: () => session, now: Date.now, refresh() {},
+      speak(cue) {
+        offers.push(cue.key);
+        if (offers.length === 1 || outcome === "still refused" || !announcementClaims.admit(cue.key)) return false;
+        admitted.push(cue);
+        return true;
+      } });
+    work.attach("episode", session);
+    t.after(() => work.detach());
+    const f = fixture({ conversationQuestion: (...args) => work.question(...args) });
+    const off = outcome === "inbox category off";
+    if (off) f.setConfig({ spokenReplies: { ...VOICE_CONFIG_DEFAULTS.spokenReplies, inboxQuestions: false } });
+    const review = f.review("approval", { kind: off ? "plan-decisions" : "plan" });
+    f.announcer.questionFiled(review, []);
+    t.mock.timers.tick(249);
+    assert.deepEqual(offers, ["question:approval"]);
+    if (outcome === "resolved") f.reviews.set(review.id, { ...review, status: "answered" });
+    if (outcome === "replaced") {
+      f.reviews.set(review.id, { ...review, status: "superseded" });
+      f.announcer.questionFiled(f.review("replacement", { kind: "plan" }), [review]);
+    }
+    if (outcome === "hangup") work.detach();
+    t.mock.timers.tick(1);
+    const retry = outcome === "available" || off || outcome === "still refused";
+    assert.equal(offers.filter(key => key === "question:approval").length, retry ? 2 : 1);
+    const heard = outcome === "replaced" ? ["question:replacement"] : outcome === "available" || off ? ["question:approval"] : [];
+    assert.deepEqual(admitted.map(cue => cue.key), heard);
+    for (const cue of admitted) {
+      assert.equal(cue.line, "I need a decision. Check your inbox.");
+      assert.ok(cue.valid());
+      assert.ok(announcementClaims.handOff(cue.key));
+      assert.equal(announcementClaims.handOff(cue.key), false);
+    }
+    t.mock.timers.tick(30_000);
+    assert.equal(offers.length, retry || outcome === "replaced" ? 2 : 1);
+    assert.equal(f.opened.length, 0);
+  });
+}
+
+test("a refused conversation question falls through to one eligible inbox handoff", async t => {
+  const { ConversationWork } = await import("../src/server/voice/conversation-work.ts");
+  const { mkSession } = await import("./helpers/session-fixture.ts");
+  const session = mkSession({ id: "s-1", pendingReviews: 1 });
+  const refused: string[] = [];
+  const work = new ConversationWork({ session: () => session, now: Date.now, refresh() {},
+    speak: cue => { refused.push(cue.key); return false; } });
+  work.attach("episode", session);
+  t.after(() => work.detach());
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture({ conversationQuestion: (...args) => work.question(...args) });
+  const review = f.review("refused", { snoozable: true });
+  f.announcer.questionFiled(review, []);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(refused, ["question:refused"]);
+  assert.equal(f.opened.length, 1);
+  const job = f.opened[0]!;
+  assert.equal(job.eventKey, refused[0]);
+  assert.ok(job.valid());
+  assert.equal(announcementClaims.handOff(job.eventKey), true);
+  job.handedOff?.();
+  f.announcer.questionFiled(review, []);
+  assert.equal(f.opened.length, 1);
+  assert.equal(announcementClaims.handOff(job.eventKey), false);
 });
 
 test("a question is announced once in its session's voice and drops when resolved or stale", () => {

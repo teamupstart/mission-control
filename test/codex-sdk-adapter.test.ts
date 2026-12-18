@@ -1,5 +1,6 @@
 import { ResumeDeferred } from "../src/server/harness/restore-deferred.ts";
 import { operatorInputGuidance } from "../src/server/ask-channel-prompt.ts";
+import { MISSION_MCP_ALLOWED_CALLS_ENV } from "../src/shared/mission-mcp-calls.ts";
 import { withRequestLine, parseRequestLine, withoutRequestLine } from "../src/shared/voice-direct-answers.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -25,6 +26,8 @@ import type { SdkEvent, LaunchedSdkSession } from "../src/server/harness/types.t
 import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
 import { tempDir } from "./temp-root.mjs";
+import { deferred } from "./helpers/deferred.ts";
+import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
 
 // What is at stake: this adapter is the only thing standing between `codex app-server` and
 // every surface in the app, and three of its decisions are the difference between an
@@ -813,6 +816,143 @@ test("a command approval becomes an answerable request, and its rows map to deci
   assert.ok(events.some((e) => e.kind === "request_resolved" && e.requestId === request.request.id));
   await handle.stop();
   await drained;
+});
+
+test("Codex SDK rejects a stale PR edit before approval and sends the normal approval for a current digest", async t => {
+  const edit = prEditHookFixture(t);
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { await handle.stop(); await drained; });
+  const askForEdit = (id: number, command: string) => server.push({
+    id, method: "item/commandExecution/requestApproval",
+    params: {
+      threadId: THREAD.id, turnId: "turn-1", itemId: `pr-edit-${id}`, cwd: "/work/repo",
+      command: `/bin/zsh -lc "${command}"`,
+      commandActions: [{ type: "unknown", command }],
+    },
+  });
+
+  askForEdit(101, edit.staleCommand);
+  await settle();
+  assert.deepEqual(server.responseTo(101), {
+    jsonrpc: "2.0", id: 101, error: { code: -32000, message: edit.reason },
+  });
+  assert.equal(events.some(event => event.kind === "request"), false);
+
+  askForEdit(102, edit.currentCommand);
+  await settle();
+  assert.equal(server.responseTo(102), undefined, "the current edit should wait for ordinary approval");
+  const request = events.find(event => event.kind === "request")?.request;
+  assert.equal(request?.kind, "approval");
+  assert.match(request.prompt, /gh pr edit/);
+  await handle.answer(request.id, { kind: "option", number: 1, label: "Yes" });
+  assert.deepEqual(server.responseTo(102), { jsonrpc: "2.0", id: 102, result: { decision: "accept" } });
+  edit.assertRequests("codex", THREAD.id, "/work/repo");
+});
+
+test("Codex SDK discards a PR edit approval already resolved by the server", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  const edit = prEditHookFixture(t, () => {
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  const id = 203;
+  server.push({
+    id, method: "item/commandExecution/requestApproval",
+    params: { threadId: THREAD.id, turnId: "turn-1", itemId: "pr-edit-auto-review",
+      cwd: "/work/repo", command: edit.currentCommand },
+  });
+  await checking.promise;
+  server.push({ method: "serverRequest/resolved", params: { threadId: THREAD.id, requestId: id } });
+  await settle();
+  allowEdit.resolve();
+  await settle();
+  assert.equal(server.responseTo(id), undefined);
+  assert.equal(events.some(event => event.kind === "request"), false);
+});
+
+test("Codex SDK cancels a pending PR edit check when its thread is retired", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  const edit = prEditHookFixture(t, () => {
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  let started = 0;
+  const server = new FakeServer(defaultReplies({
+    "thread/start": () => threadResponse(++started === 1 ? THREAD : SECOND_THREAD),
+  }));
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  const id = 103;
+  const command = edit.currentCommand;
+  server.push({
+    id, method: "item/commandExecution/requestApproval",
+    params: {
+      threadId: THREAD.id, turnId: "turn-1", itemId: "pr-edit-pending", cwd: "/work/repo",
+      command: `/bin/zsh -lc "${command}"`, commandActions: [{ type: "unknown", command }],
+    },
+  });
+  await checking.promise;
+  assert.ok(handle.clearContext);
+  await handle.clearContext();
+  assert.equal(server.calls("thread/start").length, 2);
+  assert.equal(server.responseTo(id), undefined);
+
+  allowEdit.resolve();
+  await settle();
+  assert.deepEqual(server.responseTo(id), { jsonrpc: "2.0", id, result: { decision: "cancel" } });
+  assert.equal(events.some(event => event.kind === "request"), false);
+});
+
+test("Codex SDK cancels pending and late PR edits from a replaced turn on the same thread", { timeout: 5_000 }, async t => {
+  const checking = deferred();
+  const allowEdit = deferred();
+  let daemonChecks = 0;
+  const edit = prEditHookFixture(t, () => {
+    daemonChecks++;
+    checking.resolve();
+    return allowEdit.promise;
+  });
+  const server = new FakeServer(defaultReplies());
+  const { handle, events, drained } = await launch(server);
+  t.after(async () => { allowEdit.resolve(); await handle.stop(); await drained; });
+  assert.equal(server.calls("turn/start").length, 1);
+  const pending = 104;
+  const late = 105;
+  const command = edit.currentCommand;
+  const askForOldTurn = (id: number) => server.push({
+    id, method: "item/commandExecution/requestApproval",
+    params: {
+      threadId: THREAD.id, turnId: "turn-1", itemId: `pr-edit-original-turn-${id}`, cwd: "/work/repo",
+      command: `/bin/zsh -lc "${command}"`, commandActions: [{ type: "unknown", command }],
+    },
+  });
+  askForOldTurn(pending);
+  await checking.promise;
+  await handle.interrupt();
+  assert.deepEqual(server.calls("turn/interrupt").map(call => call.params), [{ threadId: THREAD.id, turnId: "turn-1" }]);
+  server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-1", status: "interrupted" } });
+  await settle();
+  assert.ok(events.some(event => event.kind === "turn_done"));
+  assert.equal(await handle.send({ text: "Start the replacement turn" }), "started");
+  assert.equal(server.calls("turn/start").length, 2);
+  assert.equal(server.calls("thread/start").length, 1);
+  assert.equal(server.responseTo(pending), undefined);
+
+  askForOldTurn(late);
+  await settle();
+  assert.deepEqual(server.responseTo(late), { jsonrpc: "2.0", id: late, result: { decision: "cancel" } });
+  assert.equal(daemonChecks, 1, "a stale request arriving after replacement must be cancelled before calling the daemon");
+
+  allowEdit.resolve();
+  await settle();
+  assert.deepEqual(server.responseTo(pending), { jsonrpc: "2.0", id: pending, result: { decision: "cancel" } });
+  assert.equal(events.some(event => event.kind === "request"), false);
 });
 
 test("an answer naming the wrong label for its row is refused", async () => {
@@ -2340,7 +2480,34 @@ test("an image rides as a local path, and the text follows it", () => {
   ]);
 });
 
-test("a turn Codex failed at capacity reports the failure on turn_done; other endings do not", async () => {
+test("every turn Codex fails as larger than the context window ends with a plain context_overflow, on turn/completed or on its error frame alone", async () => {
+  const server = new FakeServer(defaultReplies());
+  const { events } = await launch(server);
+  await settle();
+  const ranOut = "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.";
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "turn-1" } });
+  server.notify("turn/completed", {
+    threadId: THREAD.id,
+    turn: { id: "turn-1", status: "failed", error: { message: ranOut, codexErrorInfo: "contextWindowExceeded", additionalDetails: null } },
+  });
+  // The second refusal arrives as an error frame on a turn that then closes without its own error.
+  server.notify("turn/started", { threadId: THREAD.id, turn: { id: "turn-2" } });
+  server.notify("error", {
+    threadId: THREAD.id, turnId: "turn-2", willRetry: false,
+    error: { message: ranOut, codexErrorInfo: "contextWindowExceeded", additionalDetails: null },
+  });
+  server.notify("turn/completed", { threadId: THREAD.id, turn: { id: "turn-2", status: "failed", error: null } });
+  await settle();
+  const done = events.filter((e) => e.kind === "turn_done");
+  assert.equal(done.length, 2);
+  for (const event of done) {
+    assert.ok(event.kind === "turn_done" && event.failure?.kind === "context_overflow", JSON.stringify(event));
+    assert.match(event.failure.message, /^This turn stopped: it is larger than .*context window\. Compact the conversation or start a new one\./);
+    assert.doesNotMatch(event.failure.message, /ran out of room/);
+  }
+});
+
+test("a turn Codex failed at capacity reports the failure on turn_done; another failure ends it as failed, never capacity", async () => {
   const server = new FakeServer(defaultReplies());
   const { handle, events, drained } = await launch(server);
   await settle();
@@ -2417,9 +2584,11 @@ test("a turn Codex failed at capacity reports the failure on turn_done; other en
       { kind: "capacity", message: capacity },
       null,
       { kind: "capacity", message: capacity },
-      null,
-      null,
-      null,
+      // Failed for another reason: unsuccessful, so a turn notice and an overflow pause stand,
+      // but nothing a capacity retry answers.
+      { kind: "failed", message: "Your access token could not be refreshed." },
+      { kind: "failed", message: "Bad request." },
+      { kind: "failed", message: "Codex ended the turn with an error." },
       { kind: "capacity", message: "Selected model is at capacity." },
       { kind: "capacity", message: capacity },
     ],
@@ -2874,6 +3043,126 @@ function sandboxReplies(overrides: Record<string, unknown> = {}) {
   return defaultReplies({ "config/read": sandboxedConfig(), "thread/start": readOnly, "thread/resume": readOnly, ...overrides });
 }
 
+test("a system sandbox requires effective per-tool approvals and refuses disabled Mission tools", async () => {
+  const { requireCodexInputTools } = await import("../src/server/harness/codex/input-config.ts");
+  const systemTools = ["create_task", "request_input", "spoken_reply"];
+  const tools = Object.fromEntries(systemTools.map(name => [name, { approval_mode: "approve" }]));
+  const check = (server: object) => requireCodexInputTools(
+    { config: { mcp_servers: { "mission-control": server } } }, "mission-control", { systemTools },
+  );
+  check({ tools, enabled_tools: systemTools });
+  assert.throws(() => check({ default_tools_approval_mode: "approve" }), /create_task, request_input, spoken_reply/);
+  assert.throws(() => check({ tools, disabled_tools: ["create_task"] }), /disables create_task/);
+  assert.throws(() => check({ tools: { ...tools, spoken_reply: { approval_mode: "prompt" } } }), /per-tool approvals for spoken_reply/);
+});
+
+const restrictedCalls = ["create_task", "request_input", "spoken_reply"];
+for (const [problem, refusal, approvals = restrictedCalls] of [
+  ["a nonempty connector snapshot", /requires a Mission-only MCP snapshot/],
+  ["an empty approval list", /approvals must be restricted to its Mission Control tools/, []],
+  ["an approval outside the restricted calls", /approvals must be restricted to its Mission Control tools/, [...restrictedCalls, "request_plan_decisions"]],
+  ["a missing effective approval", /did not apply Copilot's per-tool approvals for create_task/],
+] as const) {
+  test(`the Codex adapter refuses ${problem} before opening a system thread`, async t => {
+    const previous = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = tempDir("codex-operator-");
+    t.after(() => {
+      if (previous === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previous;
+    });
+    const missing = problem === "a missing effective approval";
+    const tools = Object.fromEntries(restrictedCalls.filter(tool => !missing || tool !== "create_task")
+      .map(tool => [tool, { approval_mode: "approve" }]));
+    const config = { ...sandboxedConfig().config, mcp_servers: { "mission-control": { tools } } };
+    const server = new FakeServer(sandboxReplies({ "config/read": { config, origins: {} } }));
+    await assert.rejects(launch(server, {
+      systemSandbox: true,
+      residentMcp: {
+        nativeSources: "pinned", privateDir: tempDir("codex-restricted-"),
+        names: problem === "a nonempty connector snapshot" ? ["external"] : [],
+        preview: () => [], forStart: () => [], prepareStart: () => assert.fail("unexpected native launch"),
+      },
+      mcp: {
+        serverName: "mission-control", command: process.execPath, args: ["mcp.mjs"],
+        env: { [MISSION_MCP_ALLOWED_CALLS_ENV]: restrictedCalls.join(",") },
+      },
+      preapprovedMissionTools: approvals,
+    }), refusal);
+    assert.equal(server.calls("config/read").length, missing ? 1 : 0);
+    assert.equal(server.calls("thread/start").length, 0);
+    assert.equal(server.calls("thread/resume").length, 0);
+  });
+}
+
+test("Copilot resume applies and verifies exactly its Mission tool approvals before reopening the existing thread", async t => {
+  const { COPILOT_MISSION_MCP_TOOLS, copilotRequirementTools } = await import("../src/server/mission-mcp.ts");
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = tempDir("codex-operator-");
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+  });
+  const privateDir = tempDir("codex-resume-");
+  const approvals = copilotRequirementTools();
+  const options = {
+    systemSandbox: true as const, resume: THREAD.id, prompt: "",
+    residentMcp: {
+      nativeSources: "pinned" as const, privateDir, names: [],
+      preview: () => [], forStart: () => [], prepareStart: () => assert.fail("unexpected native launch"),
+    },
+    mcp: {
+      serverName: "mission-control", command: process.execPath, args: ["mcp.mjs"],
+      env: { [MISSION_MCP_ALLOWED_CALLS_ENV]: COPILOT_MISSION_MCP_TOOLS.join(",") },
+    },
+    preapprovedMissionTools: approvals,
+  };
+  const serverWithApprovals = (effective: readonly string[]) => {
+    const tools = Object.fromEntries(effective.map(tool => [tool, { approval_mode: "approve" }]));
+    const mcp_servers = { "mission-control": { required: true, tools } };
+    return new FakeServer(sandboxReplies({
+      "config/read": {
+        config: { ...sandboxedConfig().config, mcp_servers }, origins: {},
+        layers: [
+          { name: { type: "user", file: join(privateDir, "codex-home/config.toml") }, config: {} },
+          { name: { type: "sessionFlags" }, config: { mcp_servers } },
+        ],
+      },
+    }));
+  };
+
+  // A sandbox or snapshot read alone must not let a missing tool approval through.
+  const incomplete = serverWithApprovals(approvals.filter(tool => tool !== "create_task"));
+  await assert.rejects(launch(incomplete, options), /per-tool approvals for create_task/);
+  assert.equal(incomplete.calls("thread/resume").length, 0);
+  assert.equal(incomplete.calls("thread/start").length, 0);
+
+  const server = serverWithApprovals(approvals);
+  const connections: string[][] = [];
+  const { handle, events, drained } = await launch(server, options, connections);
+  await handle.stop();
+  await drained;
+  assert.equal(connections.length, 1);
+  const args = connections[0]!;
+  assert.deepEqual(args.flatMap((arg, i) => arg.includes("approval_mode") ? [args[i - 1], arg] : []),
+    approvals.flatMap(tool => ["-c", `mcp_servers.mission-control.tools.${tool}.approval_mode="approve"`]));
+  const reads = server.calls("config/read");
+  const resumes = server.calls("thread/resume");
+  assert.equal(resumes.length, 1);
+  assert.ok(reads.length > 0 && server.sent.indexOf(reads.at(-1)!) < server.sent.indexOf(resumes[0]!));
+  assert.equal((resumes[0]!.params as { threadId: string }).threadId, THREAD.id);
+  assert.equal(server.calls("thread/start").length, 0);
+  assert.deepEqual(events.filter(event => event.kind === "bound").map(event => event.agentSessionId), [THREAD.id]);
+});
+
+test("a system sandbox refuses a weaker approval policy at launch and resume", async () => {
+  for (const resume of [null, THREAD.id]) {
+    const thread = { ...threadWithSandbox({ type: "readOnly", networkAccess: false }), approvalPolicy: "on-request" };
+    const server = new FakeServer(sandboxReplies({ "thread/start": thread, "thread/resume": thread }));
+    await assert.rejects(launch(server, { systemSandbox: true, resume }), /approval policy at never/);
+    assert.equal(server.calls("turn/start").length, 0);
+  }
+});
+
 test("a system sandbox launch opens a read-only thread with approvals never, and every turn re-asserts them", async () => {
   const server = new FakeServer(sandboxReplies());
   // A permission mode alongside it is ignored: the system resident's posture is fixed.
@@ -2991,46 +3280,6 @@ test("an ordinary Codex session is not stopped by a tool that reaches outside a 
   assert.equal(events.some((e) => e.kind === "exited"), false);
   await handle.stop();
   await drained;
-});
-
-test("resident handoff checks the applied Codex sandbox, writable roots and approval reviewer before turn one", async () => {
-  const expected = {
-    ...threadResponse(THREAD), approvalsReviewer: "auto_review",
-    sandbox: { type: "workspaceWrite", networkAccess: false, writableRoots: ["/work/other", "/state"] },
-  };
-  const opts = { residentWorkspace: true, permissionMode: "approveForMe", extraDirs: ["/work/other"], residentStateDir: "/state" } as const;
-  const options = { ...opts, extraDirs: [...opts.extraDirs] };
-  for (const change of [
-    { approvalPolicy: "never" }, { approvalsReviewer: "user" },
-    { sandbox: { type: "dangerFullAccess" } },
-    { sandbox: { ...expected.sandbox, networkAccess: true } },
-    { sandbox: { ...expected.sandbox, writableRoots: ["/state"] } },
-    { sandbox: { ...expected.sandbox, writableRoots: ["/work/other", "/state", "/outside"] } },
-  ]) {
-    const server = new FakeServer(defaultReplies({ "thread/start": { ...expected, ...change } }));
-    await assert.rejects(() => launch(server, options), /Codex could not confirm/);
-    assert.equal(server.calls("turn/start").length, 0);
-  }
-  const server = new FakeServer(defaultReplies({ "thread/start": expected }));
-  const { handle, drained } = await launch(server, options);
-  assert.equal(handle.residentWorkspaceApplied, true);
-  assert.equal(server.calls("turn/start").length, 1);
-  await handle.stop();
-  await drained;
-});
-
-test("resident primary keeps Codex direct network access and only attests a compatible native policy", async () => {
-  for (const networkAccess of [true, false]) {
-    const server = new FakeServer(defaultReplies({ "thread/start": {
-      ...threadResponse(THREAD), approvalsReviewer: "auto_review",
-      sandbox: { type: "workspaceWrite", networkAccess, writableRoots: [] },
-    } }));
-    const { handle, drained } = await launch(server, { residentWorkspace: "observe", permissionMode: "approveForMe" });
-    assert.equal(handle.residentWorkspaceApplied, !networkAccess);
-    assert.equal(server.calls("turn/start").length, 1);
-    await handle.stop();
-    await drained;
-  }
 });
 
 test("scoped opening binds Codex without starting its first turn", async () => {

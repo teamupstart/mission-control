@@ -146,9 +146,9 @@ test("every one-off says how to unlock it and what happened, in project prose", 
   ]);
 });
 
-test("the Achievements flag is an ordinary read-write preview", () => {
+test("the Achievements flag is an ordinary read-write flag, on by default", () => {
   const flag = FEATURE_FLAGS.find((candidate) => candidate.id === ACHIEVEMENTS_FLAG_ID);
-  assert.equal(flag?.stage, "preview");
+  assert.equal(flag?.stage, "default-on");
   assert.equal(flag?.label, "Achievements");
   assert.equal(flag?.sessionSetting, "read-write");
   assert.equal("optIn" in flag!, false);

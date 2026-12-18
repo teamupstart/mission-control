@@ -38,7 +38,7 @@ test("Slop Filter ships read-only with all six evidence-bound categories", async
   const fields = dashboard.locator("section.persona-fields");
   await expect(fields.getByLabel("Name")).toHaveValue(SLOP_FILTER);
   await expect(fields.getByLabel("Name")).toHaveAttribute("readonly", "");
-  await expect(dashboard.getByRole("button", { name: "Save" })).toHaveCount(0);
+  await expect(dashboard.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   await expect(dashboard.getByRole("button", { name: "Duplicate to edit" })).toBeVisible();
 
   const guidance = dashboard.getByRole("region", { name: "Persona guidance" });

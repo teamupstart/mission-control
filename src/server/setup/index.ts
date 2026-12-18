@@ -1,4 +1,5 @@
 import { MACOS_TERMINAL_ID } from "@shared/terminal.ts";
+import { GH_MINIMUM_VERSION, ghVersionAtLeast } from "@shared/gh-version.ts";
 import { mcpTrustStatus } from "./mcp-trust.ts";
 import { codeRabbitAuthReading, codeRabbitVersionReading, CODERABBIT_MANAGED_ENV, type CodeRabbitVersionReading } from "../workflows/coderabbit.ts";
 import { shellCommand } from "../terminal/shell.ts";
@@ -51,7 +52,7 @@ import { PIPELINE_PROVIDERS } from "../pipelines/providers.ts";
 import { conductorIntegrationEnabled } from "../pipelines/availability.ts";
 import { availableSetupDependencyIds } from "@shared/conductor-integration.ts";
 import { readCatalog } from "../skills/catalog.ts";
-import { getSkillsConfig, installedSkillsDirs } from "../skills/config.ts";
+import { getSkillsDeliveryConfig, installedSkillsDirs } from "../skills/config.ts";
 import { desiredSkillIds, skillDrift } from "../skills/reconcile.ts";
 import { binUnsupportedReason, resolveBin } from "../terminal/bin.ts";
 import { cmuxControlProbe } from "../terminal/cmux.ts";
@@ -102,6 +103,7 @@ const AGENT_EXECUTABLE: Record<AgentType, ExecutableId> = {
   codex: "codex",
   pi: "pi",
   gemini: "agy",
+  factory: "droid",
 };
 
 async function present(bin: string, deps: SetupDeps, id?: ExecutableId): Promise<SetupStatus> {
@@ -132,22 +134,6 @@ async function terminalStatus(id: TerminalBackendId, deps: SetupDeps): Promise<S
   }
   const path = await deps.installedBackend(id);
   return path ? { state: "satisfied", evidence: path } : { state: "missing" };
-}
-
-/** Mission Control depends on GitHub CLI behavior only present from this release onward. */
-const GH_MINIMUM_VERSION = "2.100.0";
-
-/** Parse only stable `gh version X.Y.Z` output and compare numeric components. */
-function ghVersionAtLeast(versionOutput: string, minimum: string): boolean | null {
-  const match = /^gh version (\d+)\.(\d+)\.(\d+)(?:\s|$)/m.exec(versionOutput);
-  if (!match) return null;
-  const installed = match.slice(1, 4).map(Number);
-  const required = minimum.split(".").map(Number);
-  for (let index = 0; index < required.length; index++) {
-    if (installed[index]! > required[index]!) return true;
-    if (installed[index]! < required[index]!) return false;
-  }
-  return true;
 }
 
 async function ghCliStatus(deps: SetupDeps): Promise<SetupStatus> {
@@ -597,6 +583,7 @@ async function codeRabbitAuthStatus(deps: SetupDeps): Promise<SetupStatus | Setu
 export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "claude-mcp-trust": async (deps) => deps.mcpTrust?.("claude") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "codex-mcp-trust": async (deps) => deps.mcpTrust?.("codex") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
+  "agy-mcp-trust": async (deps) => deps.mcpTrust?.("gemini") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "coderabbit-cli": codeRabbitStatus,
   "claude-cli": (deps) => agentStatus("claude-cli", deps),
   "codex-cli": (deps) => agentStatus("codex-cli", deps),
@@ -762,7 +749,7 @@ export function defaultSetupDeps(): SetupDeps {
     },
     installedPlugins: () => installedPluginsRead(claudePluginsDir(environment.homeDir)),
     skills: (): SetupSkillsRead => {
-      const config = getSkillsConfig();
+      const config = getSkillsDeliveryConfig();
       const catalog = readCatalog();
       // The folders the config fills. One the session-scoped-skills cleanup retired holds none
       // of our links on purpose, so it is neither listed nor checked for drift.

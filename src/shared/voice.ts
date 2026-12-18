@@ -7,7 +7,10 @@
 // field means or which mode a set of facts produces. A phase that needs a new capability id adds it to
 // `VOICE_CAPABILITY_IDS` below.
 
-import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
+import {
+  SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, SpeechSpeedIncreaseSchema,
+  VOICE_SPEECH_SPEED_INCREASE, type VoiceSpeechState,
+} from "./voice-speech.ts";
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
 import type { HeardCaptureMode } from "./voice-heard-log.ts";
@@ -15,8 +18,26 @@ import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 import { StoredVoiceCustomWordsSchema, VoiceCustomWordListSchema, VoiceListenerVocabularySchema } from "./voice-custom-words.ts";
+import { VOICE_RESEND_RULES } from "./voice-resend.ts";
+import type { VoiceCard } from "./voice-routing.ts";
 
-/** The preview flag for voice addressing. */
+/** The preview flag for conversations. */
+export const VOICE_CONVERSATION_FLAG = "voice-conversation" as const;
+export const ConversationMutationSchema = z.object({
+  generation: z.uuid(),
+  sessionId: z.string().min(1).max(512),
+  action: z.enum(["start", "end"]),
+}).strict();
+export type ConversationMutation = z.infer<typeof ConversationMutationSchema>;
+
+export interface VoiceConversation {
+  generation: string;
+  mode: "push-to-talk" | "always-on";
+  status: "idle" | "connected";
+  target: { sessionId: string; name: string } | null;
+  unavailable: string | null;
+}
+
 export const VOICE_FLAG = "voice" as const;
 
 export const VOICE_LOCAL_HOLDS_FLAG = "voice-local-holds" as const;
@@ -42,6 +63,18 @@ export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
  * as "reply, ..." does. Speech that starts with a call sign is unchanged.
  */
 export const VOICE_CARD_FILL_FLAG = "voice-card-fill" as const;
+
+/** Explicit permission to fill registered forms while Voice is on. */
+export const VOICE_FORM_FILL_FLAG = "voice-form-fill" as const;
+
+/** The preview flag for independent voice surface placement across screen zones. */
+export const VOICE_SURFACE_PLACEMENT_FLAG = "voice-surface-placement" as const;
+
+/**
+ * Pre-release operator gate kept false through Phases 1 and 2 so operators cannot enable
+ * independent surface placements until Phase 3 ships runtime multi-surface routing.
+ */
+export const VOICE_SURFACE_PLACEMENT_RELEASED = false;
 
 /**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
@@ -72,8 +105,16 @@ const CaptureSecondsSchema = z.literal(VOICE_CAPTURE_SECONDS);
 export const VOICE_END_OF_SPEECH_MS = [500, 800, 1000, 1500, 2000, 3000, 5000] as const;
 const EndOfSpeechMsSchema = z.literal(VOICE_END_OF_SPEECH_MS);
 
-/** The bounds on the cancel window's length, in whole seconds. */
-export const VOICE_CANCEL_WINDOW_SECONDS = { min: 1, max: 30 } as const;
+/** The bounds on the cancel window's length, in seconds (half-second steps). */
+export const VOICE_CANCEL_WINDOW_SECONDS = { min: 0.5, max: 30, step: 0.5 } as const;
+
+/** The preset cancel window lengths Settings > Voice offers, in seconds. */
+export const VOICE_CANCEL_WINDOW_CHOICES = [0.5, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30] as const;
+
+const CancelWindowSecondsSchema = z.number()
+  .min(VOICE_CANCEL_WINDOW_SECONDS.min)
+  .max(VOICE_CANCEL_WINDOW_SECONDS.max)
+  .multipleOf(VOICE_CANCEL_WINDOW_SECONDS.step);
 
 /** The input devices every machine offers before a listener lists its own. */
 export const VOICE_INPUT_DEVICE_BUILT_IN = "built-in" as const;
@@ -93,7 +134,7 @@ const ChordSchema = z.string().trim().min(1).max(VOICE_LIMITS.chordChars);
 
 const CancelWindowSchema = z.object({
   enabled: z.boolean().default(true),
-  seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max).default(4),
+  seconds: CancelWindowSecondsSchema.default(4),
 }).prefault({});
 
 /** Which operator messages may receive a spoken answer. */
@@ -112,8 +153,8 @@ export const REPLY_FILING_MODES = ["unspoken", "always"] as const;
 export type ReplyFilingMode = (typeof REPLY_FILING_MODES)[number];
 
 /**
- * Which requests can file a Reply: those delivered by voice; those plus typed requests whose start
- * or final line was spoken; or every delivered operator request with a confirmed final.
+ * Which requests can file a Reply: those delivered by voice (the default); those plus typed requests
+ * whose start or final line was spoken; or every delivered operator request with a confirmed final.
  */
 export const REPLY_SCOPES = ["voice", "voice-and-cued", "all"] as const;
 export type ReplyScope = (typeof REPLY_SCOPES)[number];
@@ -139,6 +180,8 @@ const spokenReplyFields = {
   privateAnnouncements: z.boolean(),
   /** Start every line a session or resident speaks with its call sign (`withCallSign`). */
   sayCallSign: z.boolean(),
+  speakerOverlay: z.boolean(),
+  liveCaptions: z.boolean(),
   /**
    * While a call is detected, keep every line a session or resident would speak in the held list
    * (`src/server/voice/call-holds.ts`) to play after the call, instead of dropping it. Nothing is
@@ -161,9 +204,11 @@ const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
   reports: spokenReplyFields.reports.default(true),
   privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
   sayCallSign: spokenReplyFields.sayCallSign.default(false),
+  speakerOverlay: spokenReplyFields.speakerOverlay.default(true),
+  liveCaptions: spokenReplyFields.liveCaptions.default(false),
   holdDuringCalls: spokenReplyFields.holdDuringCalls.default(true),
   replyFiling: spokenReplyFields.replyFiling.default("unspoken"),
-  replyScope: spokenReplyFields.replyScope.default("voice-and-cued"),
+  replyScope: spokenReplyFields.replyScope.default("voice"),
   replyRetentionDays: spokenReplyFields.replyRetentionDays.default(REPLY_RETENTION_DAYS.default),
   answerLength: spokenReplyFields.answerLength.default("brief"),
 }).prefault({});
@@ -176,6 +221,30 @@ export const TranscriptSampleSchema = z.discriminatedUnion("phase", [
   z.object({ phase: z.literal("words"), onset: z.int().nonnegative(), text: z.string().trim().min(1).max(4096), final: z.literal(true).optional() }),
 ]);
 export type TranscriptSample = z.infer<typeof TranscriptSampleSchema>;
+
+// A header keeps the hello body compatible with daemons that validate it strictly.
+export const VOICE_FORM_CAPTURE_HEADER = "x-voice-form-capture";
+export const VOICE_FORM_CAPTURE_VERSION = "1";
+export const VOICE_FORM_ONSET_HEADER = "x-voice-form-onset-us";
+const FormHostUs = z.int().nonnegative();
+const FormCaptureFields = {
+  stream: z.uuid(), onsetUs: FormHostUs, atUs: FormHostUs, sequence: z.int().positive(),
+};
+export const VoiceFormActivitySchema = z.discriminatedUnion("phase", [
+  z.strictObject({ ...FormCaptureFields, phase: z.enum(["start", "pause", "invalidated"]) }),
+  z.strictObject({ ...FormCaptureFields, phase: z.literal("words"), text: z.string().trim().min(1).max(16_384) }),
+]);
+export type VoiceFormActivity = z.infer<typeof VoiceFormActivitySchema>;
+const VoiceFormCheckSchema = z.strictObject({
+  id: z.uuid(), revision: z.string().min(1), openedUs: FormHostUs, deadlineUs: FormHostUs,
+});
+export type VoiceFormCheck = z.infer<typeof VoiceFormCheckSchema>;
+export const VOICE_FORM_COVERAGE_ACK_TIMEOUT_MS = 5000;
+export const VoiceFormCoverageSchema = z.strictObject({
+  ...VoiceFormCheckSchema.shape, stream: z.uuid(),
+  coverage: z.strictObject({ fromUs: FormHostUs, throughUs: FormHostUs }).nullable(),
+});
+export type VoiceFormCoverage = z.infer<typeof VoiceFormCoverageSchema>;
 export const TRANSCRIPT_WORD_LIMIT = 100;
 const TranscriptWords = z.int().min(1).max(TRANSCRIPT_WORD_LIMIT);
 export function transcriptTail(text: string, limit = TRANSCRIPT_WORD_LIMIT): string {
@@ -200,8 +269,8 @@ export const VoiceConfigSchema = z.object({
   hotkey: ChordSchema.nullable().default("cmd+ctrl+alt+v"),
   autoMuteDuringCalls: z.boolean().default(true),
   showTranscript: z.boolean().default(true),
-  transcriptWords: TranscriptWords.default(20),
-  transcriptStyle: TranscriptStyle.default("card"),
+  transcriptWords: TranscriptWords.default(50),
+  transcriptStyle: TranscriptStyle.default("capsule"),
   transcriptCorner: TranscriptCorner.default("bottom-right"),
   /** How long a routed message waits for "cancel" before it is delivered. */
   cancelWindow: CancelWindowSchema,
@@ -213,6 +282,7 @@ export const VoiceConfigSchema = z.object({
     voice: SpeechVoiceSchema.nullable().default(null),
     /** Whether a listener that can play speech may speak samples and questions aloud. */
     playback: z.boolean().default(true),
+    speedIncrease: SpeechSpeedIncreaseSchema.default(VOICE_SPEECH_SPEED_INCREASE.default),
   }).prefault({}),
   /**
    * What sessions and residents may announce aloud while the `voice-spoken-replies` preview is on.
@@ -267,9 +337,11 @@ export const VoiceConfigPatchSchema = z.object({
   separatorWord: SeparatorWordSchema,
   cancelWindow: z.object({
     enabled: z.boolean(),
-    seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max),
+    seconds: CancelWindowSecondsSchema,
   }).partial().strict(),
-  speech: z.object({ voice: SpeechVoiceSchema.nullable(), playback: z.boolean() }).partial().strict(),
+  speech: z.object({
+    voice: SpeechVoiceSchema.nullable(), playback: z.boolean(), speedIncrease: SpeechSpeedIncreaseSchema,
+  }).partial().strict(),
   spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
@@ -320,6 +392,141 @@ export const VoiceMuteRequestSchema = z.union([
 export const VOICE_CONFIRMATION_PLACEMENTS = ["pill", "toast", "popover"] as const;
 export type VoiceConfirmationPlacement = (typeof VOICE_CONFIRMATION_PLACEMENTS)[number];
 
+/** Independent on-screen placement groups behind the `voice-surface-placement` preview. */
+export const VOICE_SURFACE_CATEGORIES = ["countdown", "notices", "picker"] as const;
+export type VoiceSurfaceCategory = (typeof VOICE_SURFACE_CATEGORIES)[number];
+
+/** Canonical Settings control id for each independent voice surface placement category. */
+export function voicePlacementControlId(category: VoiceSurfaceCategory): `voice-placement-${VoiceSurfaceCategory}` {
+  return `voice-placement-${category}`;
+}
+
+/** All six screen/shell positions each voice surface group may choose. */
+export const VOICE_SURFACE_PLACEMENTS = [
+  "top-left",
+  "top-center",
+  "top-right",
+  "bottom-left",
+  "bottom-right",
+  "tray-popover",
+] as const;
+export type VoiceSurfacePlacement = (typeof VOICE_SURFACE_PLACEMENTS)[number];
+
+/** Strict write enum: invalid placement values fail validation with HTTP 400. */
+export const VoiceSurfacePlacementSchema = z.enum(VOICE_SURFACE_PLACEMENTS);
+
+/** Strict partial write patch: rejects empty objects, unknown keys, and invalid values with HTTP 400. */
+export const VoiceSurfacePlacementsPatchSchema = z.object({
+  countdown: VoiceSurfacePlacementSchema.optional(),
+  notices: VoiceSurfacePlacementSchema.optional(),
+  picker: VoiceSurfacePlacementSchema.optional(),
+}).strict().refine((patch) => Object.keys(patch).length > 0, {
+  message: "At least one surface placement is required.",
+});
+export type VoiceSurfacePlacementsPatch = z.infer<typeof VoiceSurfacePlacementsPatchSchema>;
+
+const StoredVoiceSurfacePlacementSchema = VoiceSurfacePlacementSchema.default("top-center").catch("top-center");
+
+/** Lenient persisted-read schema: unknown future stored values degrade safely to top-center on downgrade. */
+export const VoiceSurfacePlacementsSchema = z.object({
+  countdown: StoredVoiceSurfacePlacementSchema,
+  notices: StoredVoiceSurfacePlacementSchema,
+  picker: StoredVoiceSurfacePlacementSchema,
+});
+export type VoiceSurfacePlacements = z.infer<typeof VoiceSurfacePlacementsSchema>;
+
+const StrictVoiceSurfacePlacementsSchema = z.object({
+  countdown: VoiceSurfacePlacementSchema,
+  notices: VoiceSurfacePlacementSchema,
+  picker: VoiceSurfacePlacementSchema,
+}).strict();
+
+export function legacyPlacementToSurface(placement: VoiceConfirmationPlacement): VoiceSurfacePlacement {
+  switch (placement) {
+    case "pill": return "top-center";
+    case "toast": return "bottom-right";
+    case "popover": return "tray-popover";
+  }
+}
+
+export function surfaceToLegacyPlacement(placement: VoiceSurfacePlacement): VoiceConfirmationPlacement {
+  switch (placement) {
+    case "top-center": return "pill";
+    case "tray-popover": return "popover";
+    case "top-left":
+    case "top-right":
+    case "bottom-left":
+    case "bottom-right":
+      return "toast";
+  }
+}
+
+/** Build a uniform 3-surface placement map from a legacy confirmation placement. */
+export function uniformVoicePlacements(confirmation: VoiceConfirmationPlacement): VoiceSurfacePlacements {
+  const uniform = legacyPlacementToSurface(confirmation);
+  return { countdown: uniform, notices: uniform, picker: uniform };
+}
+
+/** Resolve all three surface placements, deriving uniform values from legacy `confirmation` when absent. */
+export function resolvedVoicePlacements(voice: Pick<VoiceUiConfig, "confirmation" | "placements">): VoiceSurfacePlacements {
+  if (voice.placements) return { ...voice.placements };
+  return uniformVoicePlacements(voice.confirmation);
+}
+
+const VOICE_NOTICE_CANCELLED_REASONS: ReadonlySet<string> = new Set([
+  "not-sent",
+  "capture-limit",
+  "focus-notice",
+  "question-notice",
+  "form-not-open",
+  "form-incomplete",
+  ...VOICE_RESEND_RULES,
+]);
+
+/** Classify a voice card into one of the three independent surface placement groups. */
+export function voiceCardSurfaceCategory(
+  card: Pick<VoiceCard, "state" | "reason" | "parts" | "candidates">,
+): VoiceSurfaceCategory {
+  if (
+    card.state === "unsure"
+    || card.state === "resolving"
+    || card.state === "held"
+    || card.parts.some((part) => part.outcome === "held")
+  ) {
+    return "picker";
+  }
+  if (
+    card.state === "failed"
+    || card.state === "not-running"
+    || (card.state === "cancelled" && (
+      VOICE_NOTICE_CANCELLED_REASONS.has(card.reason)
+      || (card.reason === "unaddressed-hold" && card.candidates.length === 0)
+    ))
+  ) {
+    return "notices";
+  }
+  return "countdown";
+}
+
+export type VoiceInWindowZone = "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-right";
+export type EffectiveVoicePlacement =
+  | { kind: "floating"; surface: "pill" | "popover" }
+  | { kind: "in-window"; zone: VoiceInWindowZone };
+
+/** Resolve a saved surface placement into its floating surface or in-window zone for the active shell. */
+export function resolveEffectivePlacement(
+  placement: VoiceSurfacePlacement,
+  desktopFloating: boolean,
+): EffectiveVoicePlacement {
+  if (placement === "top-center") {
+    return desktopFloating ? { kind: "floating", surface: "pill" } : { kind: "in-window", zone: "top-center" };
+  }
+  if (placement === "tray-popover") {
+    return desktopFloating ? { kind: "floating", surface: "popover" } : { kind: "in-window", zone: "top-right" };
+  }
+  return { kind: "in-window", zone: placement };
+}
+
 /** The in-window indicators Phase 7 draws, each mounted while its id is listed. */
 export const VOICE_INDICATOR_IDS = ["status-line", "topbar", "floating", "edge", "composer"] as const;
 export type VoiceIndicatorId = (typeof VOICE_INDICATOR_IDS)[number];
@@ -331,12 +538,16 @@ export const VoiceIndicatorSelectionSchema = z.object({
   enabled: z.boolean(),
 }).strict();
 
-/** The bound on `ui.voice.indicators`, far above the five ids that exist. */
-export const VOICE_INDICATORS_MAX = 32;
+/**
+ * The bound on `ui.voice.indicators`, far above the five ids that exist. Raised from 32 to 34
+ * for schema 154 so migrating any valid pre-154 list enables `status-line` and `edge` without
+ * discarding any unrelated stored indicator id.
+ */
+export const VOICE_INDICATORS_MAX = 34;
 
 export const VOICE_UI_DEFAULTS = Object.freeze({
-  confirmation: "pill" as VoiceConfirmationPlacement,
-  indicators: Object.freeze(["status-line"]) as readonly string[],
+  confirmation: "toast" as VoiceConfirmationPlacement,
+  indicators: Object.freeze(["status-line", "edge"]) as readonly string[],
 });
 
 /**
@@ -350,6 +561,7 @@ export const VoiceUiConfigSchema = z.object({
     .default(VOICE_UI_DEFAULTS.confirmation)
     .catch(VOICE_UI_DEFAULTS.confirmation),
   indicators: z.array(z.string().min(1).max(64)).max(VOICE_INDICATORS_MAX).default([...VOICE_UI_DEFAULTS.indicators]),
+  placements: VoiceSurfacePlacementsSchema.optional().catch(undefined),
 }).prefault({});
 export type VoiceUiConfig = z.infer<typeof VoiceUiConfigSchema>;
 
@@ -357,6 +569,8 @@ export type VoiceUiConfig = z.infer<typeof VoiceUiConfigSchema>;
 export const VoiceUiConfigPatchSchema = z.object({
   confirmation: z.enum(VOICE_CONFIRMATION_PLACEMENTS),
   indicators: z.array(z.string().min(1).max(64)).max(VOICE_INDICATORS_MAX),
+  placements: StrictVoiceSurfacePlacementsSchema.optional(),
+  expectedVersion: VoiceRevisionSchema.optional(),
 }).strict();
 
 // ---- contract B: the state ----
@@ -391,10 +605,15 @@ export function voiceCaptures(mode: VoiceMode): boolean {
   return mode === "listening" || mode === "push-to-talk";
 }
 
+/** Older snapshots omit the listener's permission. Only an explicit report can block speech here. */
+export function listenerMicrophoneBlocked(state: Pick<VoiceState, "listenerMicrophone"> | null): boolean {
+  return state?.listenerMicrophone !== undefined && state.listenerMicrophone !== "granted";
+}
+
 /**
  * Whether the shortcut may open the listener's microphone over the private pipe. Only dedicated
  * Push-to-talk publishes a policy, and a hold there captures during a call, as a daemon-directed
- * hold does: call auto-mute applies to Always-on alone (Settings disables its row in Push-to-talk).
+ * hold does: call auto-mute applies to Always-on, even when the preference was set in Push-to-talk.
  */
 export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">): boolean {
   return !!state.localHoldPolicy && (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
@@ -409,11 +628,43 @@ export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPoli
 export const VOICE_HOLD_BLOCKS = ["grant", "speaker", "listener", "microphone"] as const;
 export type VoiceHoldBlock = (typeof VOICE_HOLD_BLOCKS)[number];
 
-/** What the indicator says during such a hold (`now`), and what Recently heard says after it (`notSent`). */
+/** How to send words Recently heard kept from a hold that was not sent: the spoken resend command. */
+export const VOICE_RESEND_INSTRUCTION = "Say “send that to” and a name to resend it.";
+
+/** How to try again when nothing of a hold was kept. */
+export const VOICE_SAY_IT_AGAIN = "Say it again.";
+
+/**
+ * Why a hold a change ended was not sent, one sentence per cause: `speaker` a spoken reply taking the
+ * speaker while the key was down, `grant` any other change while it was down, and `released` a change
+ * after key-up, before the words could be delivered. Each notice is its stem and one instruction, so
+ * the same event reads the same way whether or not its words were kept.
+ */
+export const VOICE_HOLD_NOT_SENT_STEM = {
+  grant: "Not sent: voice capture changed during this hold.",
+  speaker: "Not sent: a spoken reply started during this hold.",
+  released: "Not sent: voice capture changed before this message could be delivered.",
+} as const;
+
+/**
+ * What Recently heard says for such a hold when the listener posted the words it had heard: they are
+ * kept, so the notice points to the resend command, not to saying them again.
+ */
+export const VOICE_HOLD_KEPT_TEXT = {
+  grant: `${VOICE_HOLD_NOT_SENT_STEM.grant} ${VOICE_RESEND_INSTRUCTION}`,
+  speaker: `${VOICE_HOLD_NOT_SENT_STEM.speaker} ${VOICE_RESEND_INSTRUCTION}`,
+  released: `${VOICE_HOLD_NOT_SENT_STEM.released} ${VOICE_RESEND_INSTRUCTION}`,
+} as const;
+
+/**
+ * What the indicator says during such a hold (`now`), and what Recently heard says after it when
+ * nothing of the hold was kept (`notSent`). The indicator says how to try again: a dedicated hold waits
+ * for the key after release, so it says to press and hold again.
+ */
 export const VOICE_HOLD_BLOCK_TEXT: Record<VoiceHoldBlock, { now: string; notSent: string }> = {
   grant: {
-    now: "Voice capture changed during this hold. Release and press again.",
-    notSent: "Not sent: voice capture changed during this hold, so it was not heard. Say it again.",
+    now: "Voice capture changed during this hold. Release, then press and hold again.",
+    notSent: `${VOICE_HOLD_NOT_SENT_STEM.grant} ${VOICE_SAY_IT_AGAIN}`,
   },
   speaker: {
     now: "Waiting for the spoken reply to stop.",
@@ -461,7 +712,24 @@ export function voiceCardsShowCallSigns(state: Pick<VoiceState, "mode" | "pushTo
 
 export const VoiceHoldLimitMsSchema = z.int32().positive();
 
+// Consecutive parts can share one capture grant. Each physical start still identifies the audible part.
+export const ConversationPlaybackSchema = z.strictObject({
+  generation: z.uuid(), grant: z.uuid(), part: z.int().positive(), startedUs: z.int().positive(),
+});
+export const ConversationFinishSchema = ConversationPlaybackSchema.extend({ finishedUs: z.int().positive() });
+export type ConversationFinish = z.infer<typeof ConversationFinishSchema>;
+export const ConversationInterruptionSchema = ConversationPlaybackSchema.extend({
+  onsetUs: z.int().positive(), stoppedUs: z.int().positive(),
+});
+export type ConversationPlayback = z.infer<typeof ConversationPlaybackSchema>;
+export type ConversationInterruption = z.infer<typeof ConversationInterruptionSchema>;
+
 export const VoiceListenerDirectiveSchema = z.object({
+  conversation: z.strictObject({
+    generation: z.uuid(), overlap: z.strictObject({ job: z.string().min(1), part: z.int().positive(), grant: z.uuid() }).optional(),
+    // Only unconfirmed samples from this ordinary grant may cross the speaker pause.
+    leadIn: z.strictObject({ job: z.string().min(1), from: z.uuid() }).optional(),
+  }).optional(),
   localHold: z.object({ session: z.uuid(), grant: z.uuid(), holdLimitMs: VoiceHoldLimitMsSchema.optional() }).optional(),
   speak: SpeakDirectiveSchema.nullable().default(null),
   capture: z.boolean(),
@@ -487,6 +755,7 @@ export const VoiceListenerDirectiveSchema = z.object({
   vocabulary: VoiceListenerVocabularySchema.optional(),
   pauseMs: z.number().nullable().optional(),
   captureRevision: z.string().min(1).optional(),
+  formCapture: z.strictObject({ stream: z.uuid(), check: VoiceFormCheckSchema.optional() }).optional(),
   revision: z.string().min(1),
 });
 export type VoiceListenerDirective = z.infer<typeof VoiceListenerDirectiveSchema>;
@@ -581,11 +850,21 @@ export interface VoiceHotkeyError {
   trialId?: string;
 }
 
+/** Only a settings change can release a wait that should resume for the same part. */
+export interface VoicePlaybackWaitResponse {
+  state: VoiceState;
+  waitReason: "settings" | "playback" | "timeout" | "cancelled";
+}
+
 /**
  * The one published voice state. The daemon computes it; the dashboard, the shell and a listener
  * follow it.
  */
 export interface VoiceState {
+  /** One daemon-wide call, absent with the preview off. Never carries prompts or answers. */
+  conversation?: VoiceConversation;
+  /** Refresh speaker summaries after a mute change in any window. */
+  speakerMuteRevision?: string;
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
   holdLimitMs?: number;
@@ -617,6 +896,8 @@ export interface VoiceState {
   modeVersion?: VoiceRevision;
   /** Every reason that holds, in `VOICE_UNAVAILABLE_REASONS` order. Empty unless `unavailable`. */
   reasons: VoiceUnavailableReason[];
+  /** Capture requires a grant from the listener itself, even if the shell has permission. */
+  listenerMicrophone?: VoiceMicrophonePermission;
   /** From the latest shell report, plus the daemon's own reading of `listener`. */
   capabilities: VoiceCapabilities;
   /** The persisted shortcut, observed in the same snapshot as the shell's registration. */
@@ -738,11 +1019,16 @@ export function canonicalVoiceState(state: VoiceState): string {
     const entry = state.capabilities[id];
     if (entry) capabilities[id] = { available: entry.available, reason: entry.reason, code: entry.code };
   }
-  const { voice, reason, catalog, model, job, lastAudition } = state.speech;
+  const { voice, reason, catalog, model, job, lastAudition, overlay } = state.speech;
+  // Progress is sampled for new subscribers. Ticking alone must not rebroadcast voice state.
+  const caption = overlay?.current?.caption;
   const entries = (voices: typeof catalog.system) => voices.map(v => [v.id, v.name, v.detail]);
   return JSON.stringify([
     state.mode,
     state.transcript,
+    state.speech.overlaySettingsRevision,
+    overlay && [overlay.playbackRevision, overlay.captions, overlay.current?.name, overlay.stoppedAt, overlay.stoppedPart,
+      caption && { ...caption, elapsedMs: undefined }],
     state.modeVersion?.source,
     state.modeVersion?.revision,
     state.muted ?? false,
@@ -752,6 +1038,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.pushToTalkBlocked,
     state.planFormsByVoice ?? true,
     state.reasons,
+    state.listenerMicrophone,
     capabilities,
     state.configuredHotkey,
     state.pendingHotkey,
@@ -766,6 +1053,9 @@ export function canonicalVoiceState(state: VoiceState): string {
     voice && [voice.engine, voice.id], reason, job && [job.id, job.purpose, job.state, job.cardId],
     entries(catalog.neural), entries(catalog.system), canonicalVoiceModel(model), lastAudition && [lastAudition.id, lastAudition.state],
     state.callHold ?? null,
+    state.speakerMuteRevision,
+    state.conversation && [state.conversation.generation, state.conversation.mode, state.conversation.status,
+      state.conversation.target?.sessionId, state.conversation.target?.name, state.conversation.unavailable],
   ]);
 }
 
@@ -805,7 +1095,8 @@ export const VOICE_LISTENER_PROTOCOL_MAJOR = 4;
 // FluidAudio listener reports 4.3 when it has the local hold pipe, so that minor stays its own.
 // 4.4 adds the directive's custom `vocabulary`, sent only to a hello that sets `boostsVocabulary`
 // because the FluidAudio listener's minor already names its hold pipe.
-export const VOICE_LISTENER_PROTOCOL_VERSION = `${VOICE_LISTENER_PROTOCOL_MAJOR}.4`;
+// 4.5 negotiates local interruption separately from the hold pipe.
+export const VOICE_LISTENER_PROTOCOL_VERSION = `${VOICE_LISTENER_PROTOCOL_MAJOR}.5`;
 export const VOICE_RECORDING_ID_HEADER = "x-voice-recording-id";
 export const VOICE_LISTENER_ID_HEADER = "x-voice-listener-id";
 /** A capture-only listener's process and the byte it must lock before opening the microphone. */
@@ -820,6 +1111,11 @@ export const VOICE_SPEECH_START_HEADER = "x-voice-speech-start-host-us";
 export const VOICE_FOCUS_UNCONFIRMED_HEADER = "x-voice-focus-unconfirmed";
 export const VOICE_HELD_REVISION_HEADER = "x-voice-held-revision";
 export const VOICE_DRAINING_REVISIONS_HEADER = "x-voice-draining-revisions";
+/**
+ * Directive response header, `1` while the operator has muted or turned Voice off: the listener
+ * discards every released capture not in `x-voice-draining-revisions`, direct holds included.
+ */
+export const VOICE_STOP_LISTENING_HEADER = "x-voice-stop-listening";
 /** Directive request header: how many captures still hold dictation the daemon has not received. */
 export const VOICE_DICTATION_OPEN_HEADER = "x-voice-dictation-open";
 /** Directive request header: the sequence of that observation, so an older one never replaces a newer. */
@@ -859,6 +1155,8 @@ export const VoiceListenerHelloSchema = z.object({
   reconcilesDirectOnsets: z.literal(true).optional(),
   /** The listener favors the directive's custom `vocabulary` while it decodes (protocol 4.4). */
   boostsVocabulary: z.literal(true).optional(),
+  /** Only near-end-v1 qualifies. A route change invalidates the call, even on the same listener. */
+  interruption: z.strictObject({ method: z.string().max(48), inputDevice: z.string().max(256), route: z.uuid() }).optional(),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS),
 });
 export type VoiceListenerHello = z.infer<typeof VoiceListenerHelloSchema>;
@@ -875,6 +1173,35 @@ const VoiceCapabilityReportSchema = z.object({
   reason: z.string().max(VOICE_LIMITS.reasonChars).nullable().default(null),
 });
 
+/** The most apps a call line names, and the longest name kept. */
+export const VOICE_CALL_APPS_MAX = 8;
+export const VOICE_CALL_APP_CHARS = 100;
+
+/**
+ * Microphone holder names as a log line may carry them: bundle identifiers or process names only.
+ * Anything outside letters, digits, underscore, dot, hyphen and space becomes `?`, so a name can
+ * never carry a line break, a delimiter or a field of its own. The shell applies it before it
+ * reports, and the daemon applies it again where the report arrives.
+ */
+export function micAppNames(names: readonly string[]): string[] {
+  // Distinct names: two processes of one app are one holder, and the set is what a change is read from.
+  return [...new Set(names.slice(0, VOICE_CALL_APPS_MAX)
+    .map(name => name.replace(/[^\w.\- ]/gu, "?").slice(0, VOICE_CALL_APP_CHARS).trim())
+    .filter(name => name.length > 0))];
+}
+
+/**
+ * `POST /voice/shell-holders`: only who holds the microphone while a call lasts, sampled at
+ * `reportedAtHostUs` on the shell's clock. It is not a shell report: the daemon never reads it for the
+ * call, the microphone permission or the key, so it cannot renew or lengthen anything. The daemon's call
+ * and hold log lines read it when it is newer than the latest report.
+ */
+export const VoiceShellHoldersSchema = z.object({
+  callApps: z.array(z.string().max(VOICE_CALL_APP_CHARS)).max(VOICE_CALL_APPS_MAX).transform(micAppNames),
+  reportedAtHostUs: z.number().int().nonnegative(),
+}).strict();
+export type VoiceShellHolders = z.infer<typeof VoiceShellHoldersSchema>;
+
 /**
  * `POST /voice/shell-report`. Capability ids this build does not know are dropped rather than
  * refused, so a newer shell's report still lands on an older daemon.
@@ -884,6 +1211,11 @@ export const VoiceShellReportSchema = z.object({
   capabilities: boundedRecord(z.string().min(1).max(64), VoiceCapabilityReportSchema, 32).default({}),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS).nullable().default(null),
   callActive: z.boolean().default(false),
+  /**
+   * Names (bundle identifiers or process names, never titles or audio) of the apps that have the
+   * microphone while `callActive`, at most eight. Only the daemon log reads them.
+   */
+  callApps: z.array(z.string().max(VOICE_CALL_APP_CHARS)).max(VOICE_CALL_APPS_MAX).transform(micAppNames).optional().catch(undefined),
   pushToTalk: z.boolean().default(false),
   /** Legacy Unix fields are accepted for compatibility. They cannot authorize release. */
   pushToTalkPressedAt: z.number().int().nonnegative().optional().catch(undefined),

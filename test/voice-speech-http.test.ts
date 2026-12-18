@@ -2209,7 +2209,7 @@ for (const mode of ["push-to-talk", "always-on"] as const) {
     const heard = (await readHeard()).find(entry => entry.id === utterance.id);
     if (mode === "push-to-talk") {
       const notice = cards.find(card => card.reason === "not-sent");
-      assert.equal(notice?.detail, "Not sent: this was heard while a spoken reply played. Say it again.");
+      assert.equal(notice?.detail, "Not sent: this was heard while a spoken reply played. Say “send that to” and a name to resend it.");
       assert.deepEqual(notice?.parts.map(part => part.text), ["Steve check the build"]);
       assert.equal(heard?.rule, "not-sent");
       assert.match(warnings.find(line => line.includes("stage=while-speaking")) ?? "",
@@ -2223,6 +2223,34 @@ for (const mode of ["push-to-talk", "always-on"] as const) {
     assert.equal((await p.event(id, "ended")).status, 200);
   });
 }
+
+// Speech that overlapped a reply and began before the operator muted keeps no words, even when its
+// upload arrives after the unmute: the while-speaking path records nothing, as a declined hold does.
+test("speech heard while a reply played that began before a mute keeps no words after the unmute", async t => {
+  t.mock.method(console, "warn", () => {});
+  const p = player();
+  await p.announce(); await p.hello();
+  const configured = await app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ listeningMode: "always-on" }) });
+  assert.equal(configured.status, 200);
+  const id = await audition();
+  assert.equal((await p.pickup()).speak?.id, id);
+  assert.equal((await p.event(id, "started")).status, 200);
+  cards.length = 0;
+  // Spoken while the reply plays, then the operator mutes.
+  const utterance = { ...capture("Steve check the build"), capturedAt: Date.now() };
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await post("/api/voice/mute", { muted: true })).status, 200);
+  assert.equal((await post("/api/voice/mute", { muted: false })).status, 200);
+  try {
+    const response = await p.request(utterancePath(crypto.randomUUID()), utterance);
+    assert.deepEqual(await response.json(), { accepted: false });
+    assert.deepEqual((await readHeard()).filter(entry => entry.id === utterance.id), [], "no words are kept");
+    assert.deepEqual(cards.filter(card => card.reason === "not-sent"), []);
+  } finally {
+    await p.event(id, "ended");
+  }
+});
 
 test("a push-to-talk hold refused after the focus wait gets one Not sent notice with its words, even when retried", async t => {
   const warnings: string[] = [];
@@ -2344,7 +2372,7 @@ for (const playing of [false, true]) {
   });
 }
 
-test("a late start or a stop before pickup waits for the holder; muting permits only an audition", async t => {
+test("a late start or a stop before pickup waits for the holder; muting stops Ask aloud while permitting an audition", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   t.mock.method(performance, "now", Date.now);
   const p = player();

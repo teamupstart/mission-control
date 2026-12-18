@@ -121,7 +121,7 @@ test("the filed plan answer restates the plan and each decision, cut at a line, 
   assert.match(dismissed, /nothing was selected and nothing was approved\. Do not proceed as if it were/);
 });
 
-test("a plan form never offers Remind me later or a meanwhile line", () => {
+test("a plan form is never marked snoozable and carries no meanwhile line: its Remind me later reads its wait mode", () => {
   const ask = { env: {}, kind: "plan-decisions", title: "Plan", body: "Plan", decisions: [{ id: "q", question: "Q?", options: [{ id: "a", label: "A" }] }] };
   assert.equal(CreateReviewSchema.safeParse({ ...ask, asyncCapable: true }).success, true);
   assert.equal(CreateReviewSchema.safeParse({ ...ask, snoozable: true }).success, false);

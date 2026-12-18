@@ -1,19 +1,23 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { conversationLine } from "./conversation-answer.ts";
 import { VOICE_SPEECH_STOP_UNCONFIRMED, type VoiceCapability } from "@shared/voice.ts";
 import {
   VOICE_SPEECH_CONFIRM_LIMIT_MS, VOICE_SPEECH_END_MARGIN_MS, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS,
-  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS, type SpeakDirective, type VoiceSpeechJob, type VoiceSpeechState,
-  type VoiceSpeechVoice,
+  VOICE_SPEECH_START_LIMIT_MS, VOICE_SPEECH_SYSTEM_LIMIT_MS, type SpeakDirective, type SpeakerOverlayState, type VoiceSpeechJob, type VoiceSpeechState,
+  captionTiming, captionWordOffsets, SPEAKER_HOLD_MS, SPEAKER_FADE_MS, type SpeechPartId, type VoiceSpeechVoice,
 } from "@shared/voice-speech.ts";
 import { verifySupervisorReport, type SupervisorReportState } from "./supervisor-auth.ts";
+import { pcmCaptionStarts } from "./speech-caption-timing.ts";
 import { announcementName, SpeechHolds, SUPERVISOR_DIRECTORY, type Hold } from "./speech-holds.ts";
 import type { AnnouncementClaims } from "./announcement-claims.ts";
 import { boundedSpokenAnswer, boundedSpokenLine, spokenSentenceList, withCallSign } from "@shared/voice-announcements.ts";
 import type { LongAnswerLevel } from "@shared/voice-direct-answers.ts";
 import type { HeldLineKind } from "@shared/voice-call-holds.ts";
+import type { HeldLineProof } from "./call-holds.ts";
 
 export interface VoiceSynthesizer {
-  synthesize(text: string, voice: VoiceSpeechVoice, signal?: AbortSignal): Promise<{ wav: Uint8Array<ArrayBuffer>; durationMs: number }>;
+  synthesize(text: string, voice: VoiceSpeechVoice, options?: { signal?: AbortSignal; speed?: number }):
+    Promise<{ wav: Uint8Array<ArrayBuffer>; durationMs: number }>;
   warm(): void;
   stop(): void;
 }
@@ -21,9 +25,22 @@ const unavailable: VoiceSynthesizer = {
   async synthesize() { throw new Error("No speech model is ready."); }, warm() {}, stop() {},
 };
 
+/**
+ * Why the manager ended a line, for the `cause=` field of the playback log. A closed set so a typo or a
+ * new cause cannot reach the log unlisted: `docs/voice.md` names each of them, and a test keeps the two equal.
+ */
+export const SPEECH_STOP_CAUSES = [
+  "call", "call-auto-mute", "call-hold", "card-closed", "claim-refused", "conversation-ended", "handoff-not-ready",
+  "invalid-before-handoff", "invalid-before-start", "listener-changed", "muted", "next-part-failed", "no-longer-valid",
+  "no-target", "over-budget", "playback-off", "push-to-talk", "talk-key", "text-changed", "voice-off", "withdrawn",
+  "yielded-to-next-line",
+] as const;
+export type SpeechStopCause = (typeof SPEECH_STOP_CAUSES)[number];
+
 interface SpeechDeps {
+  conversation?(): string | undefined;
   directory: string;
-  /** Monotonic milliseconds for deadlines and retention. Listener timestamps use wallNow. */
+  /** Monotonic milliseconds for deadlines, retention and caption pacing. */
   now(): number;
   wallNow?(): number;
   setTimer?(fn: () => void, ms: number): unknown;
@@ -35,6 +52,7 @@ interface SpeechDeps {
   target(purpose: VoiceSpeechJob["purpose"], voice?: VoiceSpeechVoice): { instance: string; voice: VoiceSpeechVoice; parts?: boolean } | null;
   changed(): void;
   synthesizer?: VoiceSynthesizer;
+  speechSpeed?(): number;
   /** The at-most-once owner for announcements. Without it no announcement is admitted. */
   claims?: Pick<AnnouncementClaims, "admit" | "handOff">;
   /**
@@ -42,6 +60,8 @@ interface SpeechDeps {
    * A waiting announcement keeps its place and starts at `resume()`, if it is still valid.
    */
   holdAnnouncements?(): boolean;
+  /** Whether the shell reports a call now. Only the playback log reads it. */
+  callDetected?(): boolean;
   /**
    * Dictation the listener has not posted yet: whether any is open (an open hold, or a released one
    * still decoding or posting), how many captures hold it, and the released holds the daemon still
@@ -84,6 +104,8 @@ export interface AnnouncementJob {
    * reads the speaker's call sign from it, so no producer adds or forgets the name itself.
    */
   speaker: string;
+  conversation?: string;
+  playbackStarted?(id: string, atUs?: number): void;
   /** The speaker's display name, for the held list when the roster knows no call sign for it. */
   speakerName?: string;
   /**
@@ -122,6 +144,10 @@ export interface AnnouncementJob {
   checkHandoff?(): boolean | "pending";
   /** Told once the handoff is recorded, so the producer can freeze what was said. */
   handedOff?(): void;
+  /** Optional server-only proof attached when a call diverts or holds this rendered line. */
+  heldProof?(rendered: { text: string; level: LongAnswerLevel | null }): HeldLineProof | null;
+  /** Called immediately after the call-hold queue takes this line, with its held id and whether proof persisted. */
+  onHeld?(heldLineId: string, hasProof: boolean): void;
   /**
    * Told exactly once per admitted announcement how it ended, when the manager lets go of it:
    * - `finished`: the listener reported the line ended and no stop was requested. Nothing else
@@ -139,11 +165,20 @@ export interface AnnouncementJob {
    * `open` returning null means the job was never admitted and this is never called; the
    * producer treats that refusal as `dropped` itself. Must not throw; an error is ignored.
    */
-  settled?(outcome: AnnouncementOutcome): void;
+  settled?(outcome: AnnouncementOutcome, atUs?: number): void;
 }
 
 /** How an admitted announcement ended. See `AnnouncementJob.settled`. */
 export type AnnouncementOutcome = "finished" | "stopped" | "failed" | "timed-out" | "dropped";
+
+/** Playback and call holds must validate the same words, before any call sign or inbox cue.
+ * Render first because the producer selects the budget while choosing its spoken version. */
+export function renderAnnouncement(announcement: AnnouncementJob, parts: boolean) {
+  const rendered = announcement.render();
+  const level = parts ? announcement.budget?.() ?? null : null;
+  const text = level ? boundedSpokenAnswer(rendered, level) : boundedSpokenLine(rendered);
+  return text === null ? null : { text, level };
+}
 
 /**
  * The line an announcement speaks: the producer's rendered line within its budget (the shared one,
@@ -152,14 +187,14 @@ export type AnnouncementOutcome = "finished" | "stopped" | "failed" | "timed-out
  * the tail are added, so neither counts against the speaker's own words.
  */
 function spokenLine(announcement: AnnouncementJob, callSign: string | null, parts = false): string | null {
-  // Rendered first: the producer decides which version, and so which budget, as it renders.
-  const rendered = announcement.render();
-  const level = parts ? announcement.budget?.() ?? null : null;
-  const line = level ? boundedSpokenAnswer(rendered, level) : boundedSpokenLine(rendered);
+  if (announcement.conversation) return conversationLine(announcement.render());
+  const line = renderAnnouncement(announcement, parts);
   if (line === null) return null;
   const tail = announcement.tail?.()?.trim();
-  return withCallSign(line, callSign) + (tail ? " " + tail : "");
+  return withCallSign(line.text, callSign) + (tail ? " " + tail : "");
 }
+
+type PlaybackEnd = (pending: boolean) => { endedUs: number; recoveredStartUs?: number } | undefined;
 
 interface HandoffClock {
   wall: number;
@@ -170,11 +205,22 @@ interface HandoffClock {
 interface Playback {
   job: VoiceSpeechJob;
   handoff?: HandoffClock;
+  /** Monotonic time of the listener's started event for the current audio part. */
+  speakingSince?: number;
+  pcmStartsMs?: number[];
+  wordStartsMs?: number[];
+  timingReceipt?: TimingReceipt;
   playBy?: number;
+  /** A confirmed ordinary turn delayed the first microphone pause acknowledgment. */
+  waitingForPause?: boolean;
+  /** A failed hold release moves the job to stopping, hiding its prior start state. */
+  retryEnd?: { pendingStart: boolean };
   hold?: Hold;
   wav?: Uint8Array<ArrayBuffer>;
   timer?: unknown;
   synthesis?: AbortController;
+  /** The neural speed picked at first synthesis, used for every part of this job. */
+  speed?: number;
   unanswered?: boolean;
   confirmBy?: number;
   onStop?: "failed" | "stopped" | "timed-out" | "finished";
@@ -197,6 +243,12 @@ interface Playback {
   dictationWaitFrom?: number;
   /** A call already offered this announcement to the held list (`holdAnnouncementsForCall`). */
   callHeld?: boolean;
+  /** Why the manager ended it, for the playback log line. The first cause wins. */
+  cause?: SpeechStopCause;
+  /** Monotonic time the listener first reported the current part started, for the playback log line. */
+  startedAt?: number;
+  /** The interval a recovered start and the end receipt record between them (ms), or null when they do not order. */
+  recoveredMs?: number | null;
   /** The listener plays parts: a line under a longer budget is split into them. */
   partsAllowed?: boolean;
   /** A multi-part job's parts, one sentence each, in order. Absent on a single-part job. */
@@ -229,12 +281,58 @@ function playbackInterval(start: HandoffClock, ended: number, monotonic: number)
   return { from: start.recovered ? -Infinity : from, until, monotonic, ambiguous };
 }
 
+function speechPartId(item: Playback): SpeechPartId {
+  return { jobId: item.job.id, part: item.part ?? 1 };
+}
+
+function partText(item: Playback) {
+  return item.parts ? item.parts[item.part! - 1]! : item.job.text;
+}
+
+const spokenKey = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+
+type WordTiming = { text: string; startMs: number };
+type TimingReceipt = { digest: string; match: { matchedWords: number; complete: boolean; reference?: string[] } };
+
+// An upload can be accepted before its acknowledgement is lost. Identify
+// the entire report, including any unmatched tail, without keeping ASR text.
+function timingDigest(words: WordTiming[]) {
+  return createHash("sha256").update(JSON.stringify(words.map(({ text, startMs }) => [text, startMs]))).digest("hex");
+}
+
+function matchingStarts(text: string, durationMs: number, words: WordTiming[]) {
+  const offsets = captionWordOffsets(text);
+  const reference = offsets.map((offset, i) => spokenKey(text.slice(offset, offsets[i + 1])));
+  const starts: number[] = [];
+  for (const [i, expected] of reference.entries()) {
+    const word = words[i];
+    if (!word || word.startMs >= durationMs || word.startMs < (starts.at(-1) ?? 0) ||
+        spokenKey(word.text) !== expected) break;
+    starts.push(word.startMs);
+  }
+  const complete = starts.length === reference.length;
+  return { starts, match: { matchedWords: starts.length, complete, ...(!complete && { reference }) } };
+}
+
+function extendsPrefix(previous: number[], next: number[]) {
+  return next.length > previous.length && previous.every((start, index) => start === next[index]);
+}
+
+function captionCutoff(elapsedMs: number, starts?: number[], pcmStartsMs?: number[]) {
+  const timing = captionTiming(starts, pcmStartsMs);
+  return timing.times.length ? { spokenWords: timing.countAt(elapsedMs), matchedWords: timing.matched } : {};
+}
+
 export class VoiceSpeechManager {
   readonly announced = new Set<string>();
   lastAudition: VoiceSpeechState["lastAudition"] = null;
   private readonly ledger: SpeechHolds;
   private readonly jobs = new Map<string, Playback>();
-  private readonly history: ReturnType<typeof playbackInterval>[] = [];
+  private playbackRevision = 0;
+  private lastStop?: Required<Pick<SpeakerOverlayState, "stoppedAt" | "stoppedPart">>;
+  private lateAlignment?: { holder: string; text: string; starts: number[]; timingReceipt?: TimingReceipt;
+    pcmStartsMs?: number[]; durationMs: number; elapsedMs: number; timer: unknown };
+  private readonly history: (ReturnType<typeof playbackInterval> & { job: string })[] = [];
   private discardedThrough = -Infinity;
   private awaitingRestartGrant: boolean;
   private unknown = false;
@@ -264,12 +362,51 @@ export class VoiceSpeechManager {
     // A directory that becomes readable may identify additional players after jobs were queued.
     return this.items().find(item => item.hold)?.job ?? this.jobs.values().next().value?.job ?? null;
   }
+
+  /** Bound a dashboard wait by the listener's deadline, even for call-sign-only playback. */
+  playbackRemainingMs(jobId: string) {
+    const deadline = this.jobs.get(jobId)?.playBy;
+    return deadline === undefined ? 0 : Math.max(0, deadline - this.deps.now());
+  }
+
+  /** Project the actual synthesis input, never a re-render or a queued part. */
+  speakerOverlay(captions: boolean, nameOf: (line: AnnouncementJob) => string): SpeakerOverlayState {
+    const job = this.live;
+    const item = job && this.jobs.get(job.id);
+    if (job?.state !== "speaking" || !item?.announcement || item.awaitingNext || item.speakingSince === undefined) {
+      const stop = this.lastStop;
+      if (stop && !captions) {
+        const { jobId, part, completed } = stop.stoppedPart;
+        return { playbackRevision: this.playbackRevision, captions, current: null, stoppedAt: stop.stoppedAt,
+          stoppedPart: { jobId, part, completed } };
+      }
+      return { playbackRevision: this.playbackRevision, captions, current: null, ...stop };
+    }
+    const name = item.callSign ?? nameOf(item.announcement);
+    const id = speechPartId(item);
+    // Analyse once, only for a captioned part with missing listener timings.
+    if (captions && item.wav && !item.pcmStartsMs) {
+      const count = captionWordOffsets(partText(item)).length;
+      item.pcmStartsMs = count > (item.wordStartsMs?.length ?? 0) ? pcmCaptionStarts(item.wav, count) : [];
+    }
+    const caption = captions && job.durationMs !== null ? {
+      ...id,
+      text: partText(item),
+      ...(item.pcmStartsMs && item.pcmStartsMs.length > (item.wordStartsMs?.length ?? 0) && { pcmStartsMs: item.pcmStartsMs }),
+      ...(item.wordStartsMs && { wordStartsMs: item.wordStartsMs }),
+      startedAt: item.speakingSince,
+      elapsedMs: Math.max(0, Math.floor(this.deps.now() - item.speakingSince)),
+      durationMs: job.durationMs,
+    } : undefined;
+    return { playbackRevision: this.playbackRevision, captions, current: { ...id, name, ...(caption && { caption }) } };
+  }
+
   /** Disable new playback and timers while the holder finishes the stop handshake. */
   setEnabled(enabled: boolean) {
     if (enabled === this.enabled) return;
     this.enabled = enabled;
     if (!enabled) {
-      this.stopAll();
+      this.stopAll(undefined, "voice-off");
       for (const item of this.items()) this.clear(item);
       this.synth.stop();
     } else if (this.held) {
@@ -278,8 +415,8 @@ export class VoiceSpeechManager {
   }
 
   get directiveKey() { return this.items().filter(i => i.hold).map(i => i.job.id + i.job.state + (i.part ?? "")).join(","); }
-  stopAll(purpose?: VoiceSpeechJob["purpose"]) {
-    for (const { job } of this.items().reverse()) if (!purpose || job.purpose === purpose) this.stop(job.id);
+  stopAll(purpose?: VoiceSpeechJob["purpose"], cause?: SpeechStopCause) {
+    for (const { job } of this.items().reverse()) if (!purpose || job.purpose === purpose) this.stop(job.id, "stopped", cause);
   }
   get held() { return this.items().some(i => i.hold); }
   /**
@@ -289,7 +426,7 @@ export class VoiceSpeechManager {
    */
   interruptForPress(): boolean {
     const holding = this.items().filter(item => item.hold);
-    for (const { job } of holding) this.stop(job.id);
+    for (const { job } of holding) this.stop(job.id, "stopped", "talk-key");
     return holding.length > 0;
   }
   launchExited(instance: string) {
@@ -327,16 +464,17 @@ export class VoiceSpeechManager {
     this.discardedThrough = Math.max(this.discardedThrough, at - 1);
     this.awaitingRestartGrant = false;
   }
-  captureConflict(time: number, grantTime?: number): "while-speaking" | "stale" | null {
+  captureConflict(time: number, grantTime?: number, interruptedJob?: string, pendingJob?: string): "while-speaking" | "stale" | null {
     const monotonic = this.deps.now();
     const wall = (this.deps.wallNow ?? Date.now)();
     this.pruneHistory(monotonic);
-    if (this.items().some(i => i.handoff && time >= playbackInterval(i.handoff, wall, monotonic).from)) return "while-speaking";
+    if (this.items().some(i => i.handoff && !(i.job.id === pendingJob && i.waitingForPause && !i.delivered && i.job.state === "ready") &&
+        time >= playbackInterval(i.handoff, wall, monotonic).from)) return "while-speaking";
     // At millisecond precision the first captured frame and the playback confirmation
     // can share a timestamp. Only a valid capture grant issued at that boundary counts.
     // A capture granted after a line ended opened its microphone after that line stopped, so none of
     // its audio is the line, even when clock skew dates its first frame a moment earlier.
-    if (this.history.some(h => (h.ambiguous || grantTime === undefined || grantTime < h.until) && time >= h.from &&
+    if (this.history.some(h => h.job !== interruptedJob && (h.ambiguous || grantTime === undefined || grantTime < h.until) && time >= h.from &&
       (time < h.until || (time === h.until && (h.ambiguous || grantTime !== time))))) return "while-speaking";
     return this.awaitingRestartGrant || time <= this.discardedThrough ? "stale" : null;
   }
@@ -424,16 +562,97 @@ export class VoiceSpeechManager {
       ...(item.parts && { part: item.part!, last: item.part === item.parts.length }) };
   }
 
+  retryingEnd(id: string) { return !!this.jobs.get(id)?.retryEnd; }
+
+  conversationPart(id: string, instance: string | undefined, generation: string, terminal?: "finished" | "stopped"): number | undefined {
+    const item = this.jobs.get(id);
+    if (!instance || !item?.hold || item.job.holder !== instance || item.announcement?.conversation !== generation) return;
+    // Only the matching terminal receipt may retry. Never reopen fetch, start or part advance.
+    if (item.job.state === "stopping") {
+      if (!terminal || !item.retryEnd || terminal !== item.onStop) return;
+    } else if (item.job.state !== "ready" && item.job.state !== "speaking") return;
+    // While synthesis catches up, keep the tap on the last part under the same hold.
+    return item.part ?? 1;
+  }
+
+  // The hold stays durable and no audio can be fetched until the owner actually
+  // pauses. Time spent finishing its turn is not time spent starting the player.
+  waitForTurn(id: string) {
+    const item = this.jobs.get(id);
+    if (!item || item.job.state !== "ready" || item.delivered || !item.announcement?.conversation) return;
+    item.waitingForPause = true;
+    this.clear(item);
+    delete item.playBy;
+  }
+
+  capturePaused(id: string) {
+    const item = this.jobs.get(id);
+    if (!item?.waitingForPause) return;
+    delete item.waitingForPause;
+    if (item.job.state === "ready") this.armPlayback(item, VOICE_SPEECH_START_LIMIT_MS);
+  }
+
+  requestTimings(id: string) {
+    const item = this.jobs.get(id);
+    if (!item?.announcement || !item.wav) return false;
+    item.wordStartsMs ??= [];
+    return true;
+  }
+
+  /** Only retain timings for a matching prefix of the original synthesis input.
+   * Recognizer output never replaces the speaker's words. */
+  playbackTimings(id: string, instance: string | undefined, part: number, words: WordTiming[]) {
+    const late = this.lateAlignment;
+    const stop = this.lastStop;
+    if (late && stop && stop.stoppedPart.jobId === id && stop.stoppedPart.part === part) {
+      if (instance !== late.holder || this.deps.now() >= stop.stoppedAt + SPEAKER_HOLD_MS + SPEAKER_FADE_MS) return false;
+      const digest = timingDigest(words);
+      if (late.timingReceipt?.digest === digest) return late.timingReceipt.match;
+      const { starts, match } = matchingStarts(late.text, late.durationMs, words);
+      // As during playback, a first miss requests the synthesis reference.
+      // Acknowledge it without replacing the caption frozen at interruption.
+      if (late.timingReceipt && !extendsPrefix(late.starts, starts)) return false;
+      late.timingReceipt = { digest, match };
+      if (!starts.length) return match;
+      late.starts = starts;
+      const cutoff = captionCutoff(late.elapsedMs, starts, late.pcmStartsMs);
+      this.lastStop = { ...stop, stoppedPart: { ...stop.stoppedPart, ...cutoff } };
+      this.deps.changed();
+      return match;
+    }
+    const item = this.jobs.get(id);
+    if (!instance || item?.job.holder !== instance || !item.wordStartsMs ||
+        part !== (item.part ?? 1) || item.awaitingNext || item.job.durationMs === null ||
+        (item.playBy !== undefined && this.deps.now() >= item.playBy) ||
+        (item.job.state !== "ready" && item.job.state !== "speaking")) return false;
+    const digest = timingDigest(words);
+    if (item.timingReceipt?.digest === digest) return item.timingReceipt.match;
+    const { starts, match } = matchingStarts(partText(item), item.job.durationMs, words);
+    if (item.timingReceipt && !extendsPrefix(item.wordStartsMs, starts)) return false;
+    item.timingReceipt = { digest, match };
+    if (!starts.length) return match;
+    item.wordStartsMs = starts;
+    if (item.job.state === "speaking") this.deps.changed();
+    return match;
+  }
+
+  // Fetch and playback start are separate listener requests. The call can end between them.
+  private stopIfConversationExpired(item: Playback): boolean {
+    if (!item.announcement?.conversation || item.announcement.valid()) return false;
+    this.stop(item.job.id, "stopped", "conversation-ended");
+    return true;
+  }
+
   /** The current part's audio. A multi-part job serves only the part its directive names now. */
   audio(id: string, instance?: string, part?: number) {
     const item = this.jobs.get(id);
     if (!instance || item?.job.holder !== instance) return;
     this.checkPlaybackDeadline(item);
-    if (item.job.state === "stopping") return;
+    if (item.job.state === "stopping" || this.stopIfConversationExpired(item)) return;
     if (part !== undefined && part !== (item.part ?? 1)) return;
     if (item.wav && !item.delivered) {
       const ready = item.announcement?.checkHandoff?.();
-      if (ready === false) this.stop(id);
+      if (ready === false) this.stop(id, "stopped", "handoff-not-ready");
       if (ready === false || ready === "pending") return;
       item.delivered = true;
     }
@@ -460,6 +679,8 @@ export class VoiceSpeechManager {
     // The one logical claim, before anything is evicted for it: an event already claimed is never
     // heard again, and a refused repeat must not cost a valid waiting notice its place.
     if (announcement && purpose === "announcement" && !this.deps.claims?.admit(announcement.eventKey)) return null;
+    // Claim even a suppressed notice so a duplicate after hangup cannot replay it.
+    if (this.deps.conversation?.() !== announcement?.conversation) return null;
     // A call holds it: the held list owns the claimed line from here, and nothing plays it now. An
     // operator's Play of a stored Reply is never held: it is refused while the call lasts.
     if (announcement && purpose === "announcement" && this.deps.divert?.(announcement)) return null;
@@ -477,6 +698,8 @@ export class VoiceSpeechManager {
     // long answer holds: the answer ends after the part playing now, then this line plays.
     if (!announcement) for (const item of this.items()) if (item.parts && item.hold) this.endAfterPart(item);
     this.jobs.set(job.id, { job, announcement });
+    // Routing questions, samples and focus lines take no claim and leave no row: say that one opened.
+    if (!announcement) console.warn(`[voice] speech opened purpose=${purpose} textChars=${text.length} call=${this.deps.callDetected?.() ? "yes" : "no"} job=${job.id}`);
     this.order();
     if (job === this.live) void this.prepare(this.jobs.get(job.id)!);
     return job;
@@ -510,7 +733,7 @@ export class VoiceSpeechManager {
       if (!announcement.valid(item.delivered) || stale) {
         // Once handed off, the listener may be playing it: that is a stop, not a drop.
         if (!item.hold) item.dropped = true;
-        this.stop(item.job.id);
+        this.stop(item.job.id, "stopped", stale && announcement.valid(item.delivered) ? "text-changed" : "no-longer-valid");
       }
     }
   }
@@ -528,9 +751,9 @@ export class VoiceSpeechManager {
       if (!announcement || item.callHeld || !this.jobs.has(item.job.id) || item.job.state === "stopping") continue;
       item.callHeld = true;
       // A Reply's Play is the operator's own replay of a stored line: stopped, never held again.
-      if (!announcement.heldLineId && item.job.purpose === "announcement") hold(announcement, !!item.delivered);
+      if (!announcement.conversation && !announcement.heldLineId && item.job.purpose === "announcement") hold(announcement, !!item.delivered);
       if (!item.hold) item.dropped = true;
-      this.stop(item.job.id);
+      this.stop(item.job.id, "stopped", "call-hold");
     }
   }
 
@@ -545,7 +768,7 @@ export class VoiceSpeechManager {
     if (!item || item.delivered || item.job.state === "speaking") return false;
     if (item.job.state !== "stopping") {
       item.dropped = true;
-      this.stop(item.job.id);
+      this.stop(item.job.id, "stopped", "withdrawn");
     }
     return true;
   }
@@ -568,18 +791,22 @@ export class VoiceSpeechManager {
     item.started = true;
     const announcement = item.announcement;
     announcement?.refreshPolicy?.();
-    if (announcement && !announcement.valid()) return this.finish(item, "stopped");
+    if (announcement && !announcement.valid()) { item.cause ??= "invalid-before-start"; return this.finish(item, "stopped"); }
     if ((announcement && this.deps.holdAnnouncements?.()) || this.awaitDictation(item)) {
       // Not started: it keeps its claim and its place, and `resume` tries again on release.
       item.started = false;
       return;
     }
     const target = this.deps.target(job.purpose, announcement?.voice);
-    if (!target || (announcement && !announcement.valid())) return this.finish(item, announcement ? "stopped" : "failed");
+    if (!target || (announcement && !announcement.valid())) {
+      item.cause ??= target ? "invalid-before-start" : "no-target";
+      return this.finish(item, announcement ? "stopped" : "failed");
+    }
     job.voice = target.voice;
     item.partsAllowed = !!announcement && !!target.parts && target.voice.engine === "neural";
     const deadline = this.deps.now() + VOICE_SPEECH_PREPARE_LIMIT_MS;
     if (target.voice.engine === "neural") {
+      const speed = item.speed ??= this.deps.speechSpeed?.() ?? 1;
       this.deps.changed();
       if (!this.jobs.has(job.id)) return;
       const expire = () => this.finish(item, "failed");
@@ -590,14 +817,14 @@ export class VoiceSpeechManager {
           // The call sign is this one choke point's too, so every producer's line carries it.
           item.callSign = this.callSign(announcement);
           const line = spokenLine(announcement, item.callSign, item.partsAllowed);
-          if (line === null) return this.finish(item, "stopped");
+          if (line === null) { item.cause ??= "over-budget"; return this.finish(item, "stopped"); }
           job.text = line;
           this.splitParts(item, announcement);
         }
         item.synthesis = new AbortController();
         try {
           // A multi-part job synthesizes its first part now, within the preparation deadline.
-          const audio = await this.synth.synthesize(item.parts?.[0] ?? job.text, target.voice, item.synthesis.signal);
+          const audio = await this.synth.synthesize(item.parts?.[0] ?? job.text, target.voice, { signal: item.synthesis.signal, speed });
           if (!this.jobs.has(job.id)) return;
           if (this.deps.now() >= deadline) return expire();
           delete item.synthesis;
@@ -634,10 +861,16 @@ export class VoiceSpeechManager {
     }
     const current = this.deps.target(job.purpose, announcement?.voice);
     if (!current || !this.announced.has(current.instance) || current.voice.engine !== job.voice?.engine ||
-        current.voice.id !== job.voice.id) return this.finish(item, "failed");
+        current.voice.id !== job.voice.id) {
+      item.cause ??= current ? "listener-changed" : "no-target";
+      return this.finish(item, "failed");
+    }
     if (announcement) {
       announcement.refreshPolicy?.();
-      if (!announcement.valid() || spokenLine(announcement, item.callSign ?? null, item.partsAllowed) !== job.text) return this.finish(item, "stopped");
+      if (!announcement.valid() || spokenLine(announcement, item.callSign ?? null, item.partsAllowed) !== job.text) {
+        item.cause ??= "invalid-before-handoff";
+        return this.finish(item, "stopped");
+      }
       const ready = announcement.checkHandoff?.();
       if (ready === "pending") {
         // Continue at the next page without synthesizing again or extending the preparation deadline.
@@ -645,6 +878,7 @@ export class VoiceSpeechManager {
         return;
       }
       if (ready === false || (job.purpose === "announcement" && !this.deps.claims?.handOff(announcement.eventKey))) {
+        item.cause ??= ready === false ? "handoff-not-ready" : "claim-refused";
         return this.finish(item, "stopped");
       }
       announcement.handedOff?.();
@@ -666,6 +900,7 @@ export class VoiceSpeechManager {
     }
     item.handoff = this.handoffClock(false);
     job.state = "ready";
+    this.logSpeech("handed", item);
     this.armPlayback(item, VOICE_SPEECH_START_LIMIT_MS);
     // The next part synthesizes while this one is fetched and played.
     this.synthesizeNext(item);
@@ -702,12 +937,12 @@ export class VoiceSpeechManager {
       controller.abort();
       item.next = { failed: true };
       // The answer ends after the last good part.
-      if (item.awaitingNext) this.stop(job.id);
+      if (item.awaitingNext) this.stop(job.id, "stopped", "next-part-failed");
     };
     const timer = this.deps.setTimer ? this.deps.setTimer(failed, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS)
       : setTimeout(failed, VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS).unref();
     item.next = { controller, timer };
-    this.synth.synthesize(parts[index]!, job.voice, controller.signal).then(audio => {
+    this.synth.synthesize(parts[index]!, job.voice, { signal: controller.signal, speed: item.speed }).then(audio => {
       const pending = item.next;
       if (!pending || !("controller" in pending) || pending.controller !== controller || !this.jobs.has(job.id)) return;
       this.clearTimer(timer);
@@ -724,10 +959,17 @@ export class VoiceSpeechManager {
     const next = item.next;
     if (!next || !("audio" in next) || !item.parts || item.part === undefined || item.job.state === "stopping") return;
     item.part += 1;
+    delete item.pcmStartsMs;
+    delete item.wordStartsMs;
+    delete item.timingReceipt;
     item.job.part = item.part;
     item.wav = next.audio.wav;
     item.job.durationMs = next.audio.durationMs;
     item.job.state = "ready";
+    // Each part is its own handoff and start: the part before it started and was heard, and says nothing of this one.
+    delete item.startedAt;
+    delete item.recoveredMs;
+    this.logSpeech("handed", item);
     delete item.next;
     item.awaitingNext = false;
     this.armPlayback(item, VOICE_SPEECH_START_LIMIT_MS);
@@ -737,7 +979,7 @@ export class VoiceSpeechManager {
 
   /** End a long answer once the part playing now ends: at once when it is between parts. */
   private endAfterPart(item: Playback) {
-    if (item.awaitingNext) this.stop(item.job.id);
+    if (item.awaitingNext) this.stop(item.job.id, "stopped", "yielded-to-next-line");
     else item.endAfterPart = true;
   }
 
@@ -755,10 +997,41 @@ export class VoiceSpeechManager {
     item.awaitingNext = false;
   }
 
-  stop(id = this.live?.id, outcome: "stopped" | "timed-out" = "stopped") {
+  private clearAlignment() {
+    if (this.lateAlignment) this.clearTimer(this.lateAlignment.timer);
+    this.lateAlignment = undefined;
+  }
+
+  // Consume each listener start once. Neither a stop acknowledgement nor
+  // waiting for the next synthesis can move the original fade deadline.
+  private endSpeakerPart(item: Playback, completed: boolean) {
+    if (!item.announcement || item.speakingSince === undefined) return;
+    this.playbackRevision++;
+    const stoppedAt = this.deps.now();
+    const elapsedMs = stoppedAt - item.speakingSince;
+    const stoppedPart: NonNullable<SpeakerOverlayState["stoppedPart"]> = { ...speechPartId(item), completed };
+    if (!completed) {
+      Object.assign(stoppedPart, captionCutoff(elapsedMs, item.wordStartsMs, item.pcmStartsMs));
+      if (item.wordStartsMs && item.job.holder && item.job.durationMs !== null) {
+        // The job can be released immediately. Keep only the matching input
+        // for this fade, never the WAV or the job's callbacks.
+        const expire = () => { this.lateAlignment = undefined; };
+        const ms = SPEAKER_HOLD_MS + SPEAKER_FADE_MS;
+        const timer = this.deps.setTimer ? this.deps.setTimer(expire, ms) : setTimeout(expire, ms).unref();
+        this.lateAlignment = { holder: item.job.holder, text: partText(item), starts: item.wordStartsMs,
+          pcmStartsMs: item.pcmStartsMs, timingReceipt: item.timingReceipt, durationMs: item.job.durationMs, elapsedMs, timer };
+      }
+    }
+    this.lastStop = { stoppedAt, stoppedPart };
+    delete item.speakingSince;
+  }
+
+  stop(id = this.live?.id, outcome: "stopped" | "timed-out" = "stopped", cause?: SpeechStopCause) {
     const item = id && this.jobs.get(id);
     if (!item || item.job.state === "stopping") return;
+    if (cause) item.cause ??= cause;
     if (!item.hold) return this.finish(item, outcome);
+    this.endSpeakerPart(item, false);
     // The remaining parts of a long answer are never played: stop synthesizing them now.
     this.abandonNext(item);
     item.job.state = "stopping";
@@ -768,30 +1041,84 @@ export class VoiceSpeechManager {
   }
 
   stopCard(id: string) {
-    for (const { job } of this.items()) if (job.cardId === id) this.stop(job.id);
+    for (const { job } of this.items()) if (job.cardId === id) this.stop(job.id, "stopped", "card-closed");
   }
 
   event(id: string, instance: string | undefined, type: "started" | "ended" | "part-ended", outcome: "finished" | "stopped" | "failed" = "finished",
-    capturePausePending = false, part?: number) {
+    capturePausePending = false, part?: number, physical?: {
+      partEnded?: (pending: boolean) => number | undefined;
+      started?: () => number | undefined;
+      stopped?: PlaybackEnd;
+      finished?: PlaybackEnd;
+    }) {
     const item = this.jobs.get(id);
     if (!instance || item?.job.holder !== instance) return "not_holder";
     this.checkPlaybackDeadline(item);
     if (type === "ended") {
       // Finished means every part played: a multi-part job that ends early was not fully spoken.
       const early = outcome === "finished" && !!item.parts && item.part! < item.parts.length;
-      return this.finish(item, item.onStop ?? (early ? "stopped" : outcome)) ? "accepted" : "hold_unavailable";
+      if (outcome === "finished" && part !== undefined && part !== (item.part ?? 1)) return "wrong_part";
+      // A physical finish must be final. A legacy listener can acknowledge
+      // an early stop with just the current part number.
+      if (early && physical?.finished) return "wrong_part";
+      const terminal = item.onStop ?? (early ? "stopped" : outcome);
+      const end = terminal === "finished" ? physical?.finished : terminal === "stopped" ? physical?.stopped : undefined;
+      const pending = item.retryEnd?.pendingStart ??
+        (!!end && item.job.state === "ready" && !capturePausePending && !!item.announcement?.valid());
+      const released = this.finish(item, terminal, () => {
+        const receipt = end?.(pending);
+        if (receipt?.recoveredStartUs !== undefined) {
+          // The listener did start the line; its start never reached the daemon, only this receipt did.
+          this.markStarted(item, receipt.recoveredStartUs);
+          // The daemon's clock says nothing about how long it played: only the receipt's two times do.
+          const interval = (receipt.endedUs - receipt.recoveredStartUs) / 1000;
+          item.recoveredMs = interval >= 0 ? interval : null;
+          item.announcement?.playbackStarted?.(id, receipt.recoveredStartUs);
+        }
+        return receipt?.endedUs;
+      });
+      if (!released && end) item.retryEnd = { pendingStart: pending };
+      return released ? "accepted" : "hold_unavailable";
     }
     if (item.job.state === "stopping") return "stopping";
-    if (type === "part-ended") return this.partEnded(item, part);
+    if (type === "part-ended") {
+      if (capturePausePending && item.announcement?.conversation) return "capture_active";
+      return this.partEnded(item, part, physical?.partEnded);
+    }
+    // A retry acknowledges the original start, even if the admission window has since closed.
+    if (item.job.state === "speaking") return "accepted";
+    if (this.stopIfConversationExpired(item)) return "stopping";
     if (capturePausePending) return "capture_active";
     if (item.announcement?.checkHandoff && item.wav && !item.delivered) return "audio_unfetched";
-    item.delivered = true;
     if (item.job.state === "ready") {
-      item.job.state = "speaking";
+      const startedUs = physical?.started?.();
+      // A cancelled start may reach us once the next part is ready.
+      if (physical?.started && startedUs === undefined) return "wrong_part";
+      item.delivered = true;
+      this.recordStart(item, startedUs);
       this.armPlayback(item, item.job.durationMs === null ? VOICE_SPEECH_SYSTEM_LIMIT_MS : item.job.durationMs + VOICE_SPEECH_END_MARGIN_MS);
       this.deps.changed();
     }
     return "accepted";
+  }
+
+  /** The listener's first start for the part playing now, whether it arrived as a start or in the end receipt that recovered it. */
+  private markStarted(item: Playback, recoveredStartUs?: number) {
+    if (item.startedAt !== undefined) return;
+    item.startedAt = this.deps.now();
+    this.logSpeech("started", item, recoveredStartUs);
+  }
+
+  private recordStart(item: Playback, startedUs?: number) {
+    item.job.state = "speaking";
+    this.markStarted(item);
+    if (item.announcement) {
+      this.playbackRevision++;
+      this.clearAlignment();
+      this.lastStop = undefined;
+      item.speakingSince = this.deps.now();
+      item.announcement.playbackStarted?.(item.job.id, startedUs);
+    }
   }
 
   /**
@@ -799,20 +1126,31 @@ export class VoiceSpeechManager {
    * ready, and the answer ends here (outcome `stopped`) if it failed or ran late, or if another
    * line is waiting for the speaker.
    */
-  private partEnded(item: Playback, part: number | undefined) {
-    if (!item.parts || part === undefined || part !== item.part || part >= item.parts.length || item.job.state !== "speaking") return "wrong_part";
+  private partEnded(item: Playback, part: number | undefined, carryCapture?: (pending: boolean) => number | undefined) {
+    if (item.awaitingNext || !item.parts || part === undefined || part !== item.part || part >= item.parts.length) return "wrong_part";
+    const pending = item.job.state === "ready";
+    if (pending && (!carryCapture || !item.announcement?.valid())) return "wrong_part";
+    if (!pending && item.job.state !== "speaking") return "wrong_part";
+    const startedUs = carryCapture?.(pending);
+    if (carryCapture && startedUs === undefined) return "wrong_part";
+    if (pending) this.recordStart(item, startedUs);
+    this.endSpeakerPart(item, true);
     this.clear(item);
     delete item.playBy;
     if (item.endAfterPart || (item.next && "failed" in item.next)) {
-      this.stop(item.job.id);
+      this.stop(item.job.id, "stopped", item.endAfterPart ? "yielded-to-next-line" : "next-part-failed");
       return "accepted";
     }
     if (item.next && "audio" in item.next) this.advance(item);
-    else item.awaitingNext = true;
+    else {
+      item.awaitingNext = true;
+      this.deps.changed();
+    }
     return "accepted";
   }
 
-  private finish(item: Playback, state: "stopped" | "timed-out" | "failed" | "finished") {
+  private finish(item: Playback, state: "stopped" | "timed-out" | "failed" | "finished", terminalTime?: () => number | undefined) {
+    this.endSpeakerPart(item, state === "finished");
     if (item.confirmBy !== undefined && this.deps.now() >= item.confirmBy) this.missedConfirmation(item);
     const wasFirst = item.job === this.live;
     if (item.hold && !this.releaseHold(item.hold)) {
@@ -835,21 +1173,69 @@ export class VoiceSpeechManager {
       const monotonic = this.deps.now();
       const ended = (this.deps.wallNow ?? Date.now)();
       this.pruneHistory(monotonic);
-      this.history.push(playbackInterval(item.handoff, ended, monotonic));
+      this.history.push({ ...playbackInterval(item.handoff, ended, monotonic), job: item.job.id });
       if (!this.held) this.unknown = false;
     }
     if (item.job.purpose === "audition") this.lastAudition = { id: item.job.id, state };
-    this.settle(item, item.dropped ? "dropped" : state);
+    const terminalAt = terminalTime?.();
+    // After the terminal receipt, which can carry a start the daemon was never told of, so `heard` is right.
+    this.logPlayback(item, state);
+    this.settle(item, item.dropped ? "dropped" : state, terminalAt);
     this.deps.changed();
     const next = this.jobs.values().next().value;
     if (wasFirst && this.enabled && !this.held && next?.job.state === "preparing" && !next.started) void this.prepare(next);
     return true;
   }
 
-  private settle(item: Playback, outcome: AnnouncementOutcome) {
+  /**
+   * One line when a line is handed to the listener (`handed`) and one when the listener first reports it
+   * started (`started`), each written at that moment, so a daemon that exits in between, or before the line
+   * ends, still leaves the evidence of how far it got. Both share `job` with the open and outcome lines. They
+   * record what the daemon did and what the listener reported, never which words were audible. Counts and
+   * identifiers only.
+   */
+  private logSpeech(event: "handed" | "started", item: Playback, recoveredStartUs?: number) {
+    const { job, announcement } = item;
+    // A recovered start is logged when the end receipt arrives, which can be after the call cleared, so `call`
+    // there says what the daemon saw at the receipt, not at the start. The receipt's own start time is kept.
+    const call = this.deps.callDetected?.() ? "yes" : "no";
+    const callField = recoveredStartUs === undefined ? `call=${call}` : `recovered=yes startUs=${recoveredStartUs} callAtReceipt=${call}`;
+    const fields = [
+      `purpose=${job.purpose}`, `part=${item.part ?? 1}/${item.parts?.length ?? 1}`, `voice=${job.voice?.id ?? "-"}`,
+      `durationMs=${job.durationMs === null ? "-" : Math.round(job.durationMs)}`,
+      `textChars=${job.text.length}`, `nameChars=${item.callSign?.length ?? 0}`,
+      ...(announcement ? [`kind=${announcement.kind ?? "-"}`, `speaker=${announcement.speaker}`] : []),
+      callField, `job=${job.id}`,
+    ];
+    console.warn(`[voice] speech ${event} ${fields.join(" ")}`);
+  }
+
+  /**
+   * One line per line that ends, so a name cut off after its first word shows as `heard=yes` with
+   * a `sinceStartMs` short of `durationMs` and a `cause`. `sinceStartMs` is daemon time from the listener's
+   * first started report to this line being finalized, not audio time (see docs/voice.md). Only counts and identifiers: never the words, the name or a title.
+   */
+  private logPlayback(item: Playback, state: string) {
+    const { job, announcement } = item;
+    const at = this.deps.now();
+    const fields = [
+      `purpose=${job.purpose}`, `outcome=${item.dropped ? "dropped" : state}`, `cause=${item.cause ?? "-"}`,
+      `handedOff=${item.handoff ? "yes" : "no"}`, `heard=${item.startedAt === undefined ? "no" : "yes"}`,
+      `sinceStartMs=${item.recoveredMs !== undefined ? item.recoveredMs === null ? "-" : Math.round(item.recoveredMs)
+        : item.startedAt === undefined ? 0 : Math.max(0, Math.round(at - item.startedAt))}`,
+      `durationMs=${job.durationMs === null ? "-" : Math.round(job.durationMs)}`,
+      `textChars=${job.text.length}`, `nameChars=${item.callSign?.length ?? 0}`,
+      `part=${item.part ?? 1}/${item.parts?.length ?? 1}`, `voice=${job.voice?.id ?? "-"}`,
+      ...(announcement ? [`kind=${announcement.kind ?? "-"}`, `speaker=${announcement.speaker}`] : []),
+      `call=${this.deps.callDetected?.() ? "yes" : "no"}`, `job=${job.id}`,
+    ];
+    console.warn(`[voice] speech playback ${fields.join(" ")}`);
+  }
+
+  private settle(item: Playback, outcome: AnnouncementOutcome, atUs?: number) {
     if (!item.announcement?.settled || item.settled) return;
     item.settled = true;
-    try { item.announcement.settled(outcome); } catch { /* A producer's bookkeeping cannot break playback. */ }
+    try { item.announcement.settled(outcome, atUs); } catch { /* A producer's bookkeeping cannot break playback. */ }
   }
 
   private confirm(item: Playback) {
@@ -883,6 +1269,7 @@ export class VoiceSpeechManager {
     delete item.timer;
   }
   dispose() {
+    this.clearAlignment();
     for (const item of this.items()) {
       this.clear(item);
       item.synthesis?.abort();

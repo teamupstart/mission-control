@@ -24,7 +24,7 @@ const { AGENT_TYPES } = await import("../src/shared/types.ts");
 const { HARNESS_CAPABILITIES, capabilitiesFor } = await import(
   "../src/shared/harness-capabilities.ts"
 );
-const { HARNESSES, sdkFor, foremanAutomationAuthorized } = await import(
+const { HARNESSES, sdkFor, foremanAutomationAuthorized, foremanCompleteSupported } = await import(
   "../src/server/harness/index.ts"
 );
 type AgentType = import("../src/shared/types.ts").AgentType;
@@ -43,7 +43,7 @@ test("every harness declares its runtimes, and one without a terminal has a driv
       assert.notEqual(HARNESSES[agent].sdk, null, `${agent} declares no terminal and has no driver`);
     }
   }
-  assert.deepEqual(AGENT_TYPES.filter((agent) => !capabilitiesFor(agent).runtimes.includes("terminal")), ["gemini"]);
+  assert.deepEqual(AGENT_TYPES.filter((agent) => !capabilitiesFor(agent).runtimes.includes("terminal")), ["gemini", "factory"]);
 });
 
 test("declaring the sdk runtime and having a driver are the same fact", () => {
@@ -152,6 +152,31 @@ test("Foreman may only automate an embedded session its driver can unblock", () 
   assert.equal(sdkFor("pi")!.answersRequests, true, "pi surfaces structured extension questions");
   assert.equal(foremanAutomationAuthorized(sdkSession("pi")), true);
   assert.equal(foremanAutomationAuthorized(sdkSession("claude")), true);
+  assert.equal(foremanAutomationAuthorized(sdkSession("gemini")), true);
+});
+
+test("Foreman Complete boundary support follows the runtime, not hooks alone", () => {
+  for (const agent of AGENT_TYPES) {
+    const harness = HARNESSES[agent];
+    const hasQueue = harness.workQueue !== null;
+    assert.equal(
+      foremanCompleteSupported(agent, "sdk"),
+      hasQueue
+        && (!harness.workQueue?.runtimes || harness.workQueue.runtimes.includes("sdk"))
+        && harness.sdk?.answersRequests === true,
+      `${agent}: sdk Foreman Complete support must follow workQueue and sdk.answersRequests`,
+    );
+    assert.equal(
+      foremanCompleteSupported(agent, "terminal"),
+      hasQueue
+        && (!harness.workQueue?.runtimes || harness.workQueue.runtimes.includes("terminal"))
+        && harness.hooks !== null,
+      `${agent}: terminal Foreman Complete support must follow workQueue and hooks`,
+    );
+  }
+  assert.equal(HARNESSES.gemini.hooks, null, "Gemini (Antigravity) runs without shell-out hooks");
+  assert.equal(foremanCompleteSupported("gemini", "sdk"), true);
+  assert.equal(foremanCompleteSupported("gemini", "terminal"), false);
 });
 
 test("the capability record cannot have a hole in it", () => {

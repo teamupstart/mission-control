@@ -64,7 +64,7 @@ const TIER_SHORT: Record<"off" | "shadow" | "on", string> = {
 
 // Unlike Foreman's own model calls, a backlog launch runs the task's chosen harness.
 // Keep one field per harness: a Claude id cannot be a meaningful Codex default.
-const BACKLOG_TASK_MODEL_SPECS: Record<(typeof AGENT_TYPES)[number], ModelChoiceSpec> = {
+const BACKLOG_TASK_MODEL_SPECS: Partial<Record<(typeof AGENT_TYPES)[number], ModelChoiceSpec>> = {
   claude: {
     label: "Claude backlog tasks",
     envVar: "",
@@ -688,7 +688,7 @@ export function ForemanSettingsPanel({
                   key={agent}
                   anchor={`foreman/backlog-model-${agent}`}
                   id={`foreman-backlog-task-model-${agent}`}
-                  spec={BACKLOG_TASK_MODEL_SPECS[agent]}
+                  spec={BACKLOG_TASK_MODEL_SPECS[agent]!}
                   value={config?.backlogDefaultModel?.[agent] ?? ""}
                   resolved={undefined}
                   runner={agent}

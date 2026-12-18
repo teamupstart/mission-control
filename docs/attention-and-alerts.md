@@ -1,6 +1,7 @@
 # Attention inbox (one place to drain what needs you)
 
-The topbar's **to answer** count opens the **attention inbox**: one ordered queue holding
+The title bar's [Inbox mark](#inbox-in-the-title-bar) (or, with **Inbox in the title bar** switched
+off, the topbar's **to answer** count) opens the **attention inbox**: one ordered queue holding
 everything that is waiting on a person, so nothing depends on catching a toast or noticing a
 card. Its sections are fixed and never interleave, because they are different kinds of
 obligation:
@@ -10,12 +11,13 @@ obligation:
 2. **Questions from agents** - every pending [review](sessions.md#review-channel-mcp), grouped by the
    session that raised it and **answered right here**: the same card the per-session review
    modal draws, diff/plan/question and option menus included.
-   **Settings > Feature flags > Inbox file previews** controls how checkout links open in
-   inbox questions, plans and decision forms, including links to mock-ups.
-   With previews **off**, clicking a link closes the inbox and opens the file in the session's
-   **Files** tab. The question stays pending. With previews **on**, the file opens in a
+   **Inbox file previews** (`inbox-file-previews`, on by default, under **Settings > Feature flags >
+   Advanced**) controls how checkout links open in inbox questions, plans and decision forms,
+   including links to mock-ups. With previews **on**, the file opens in a
    full-window preview over the inbox. **Back to inbox** or **Escape** returns you to the link
-   with your answer and scroll position intact. Web links open separately in either case.
+   with your answer and scroll position intact. With previews switched **off**, clicking a link
+   closes the inbox and opens the file in the session's **Files** tab, and the question stays
+   pending. Web links open separately in either case.
    A member of an ensemble carries
    its run context on the header line - *Best of N "Fix the parser" - candidate 3 of 5* - so
    whoever answers can tell they are steering one competitor of a comparison.
@@ -39,11 +41,20 @@ obligation:
    already accounts for. It deep-links to the session detail, because the answer goes to the agent.
 8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
    the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
-9. **Stuck finalizations** - a promotion that stopped on an error.
-10. **Did not start** - a dispatch that did not start, with the `inbox-launch-failures` preview on.
-   See [Did not start (preview)](#did-not-start-preview). These rows are counted by the top bar's
+9. **Did not fit** - a session whose latest refusal, a turn the model's provider refused because the
+   request was larger than the model's context window, has not yet been followed by a turn that
+   ended cleanly. A turn that failed for another reason in between does not end it. The row carries Mission Control's own explanation:
+   how large the request was, what part of it is large (the conversation, or which MCP servers'
+   tool definitions) and what to change. Every refused turn replaces it, so it never falls back to
+   the provider's bare "Prompt is too long". A turn that ends cleanly removes it; one that fails for
+   another reason, such as capacity or any other provider error, leaves it. It belongs to no
+   [category](#inbox-categories), because the session cannot take another turn until someone
+   changes what it sends. See [When a launch would not fit](residents.md#when-a-launch-would-not-fit).
+10. **Stuck finalizations** - a promotion that stopped on an error.
+11. **Did not start** - a dispatch that did not start, while the `inbox-launch-failures` flag is on (the default).
+   See [Did not start](#did-not-start). These rows are counted by the top bar's
    **did not start**, never in **to answer**.
-11. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+12. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -78,17 +89,18 @@ A plan form filed with [File plan decisions](sessions.md#filed-plan-decisions) i
 question its agent works past. Its session is amber, reading **to review**, and the form counts in
 **to answer** from the moment it is filed, even while the agent is still finishing its turn. Its
 card reads **Waiting on your decisions**, its row is listed with the stopped sessions, and the
-"needs review" alert fires once, at filing. It offers no **Remind me later**. A merged pull
-request closes it unanswered with the reason `merged`.
+"needs review" alert fires once, at filing. It offers **Remind me later** (see
+[Remind me later on a filed plan](sessions.md#remind-me-later-on-a-filed-plan)).
+A merged pull request closes it unanswered with the reason `merged`.
 
 A plan the agent [revised](sessions.md#revising-a-filed-plan) replaces its earlier card rather
 than joining it: the inbox holds one card, tagged **Revision 2** (then 3, and so on), and
 **Earlier version** beside the tag shows the form it replaced, read-only.
 
-With the `editable-intent` preview on, Mission Control lists intent cards among the session's
-questions and counts them in **to answer**. A card can appear when your message may replace
+With `editable-intent` on (the default), Mission Control lists intent cards among the session's
+questions and counts active cards in the Inbox. A card can appear when your message may replace
 a judged session's intent, when the session proposes a change, or when Foreman finds that the
-work and the intent no longer match. See [Intent cards](sessions.md#intent-cards-preview) for
+work and the intent no longer match. See [Intent cards](sessions.md#intent-cards) for
 how to review and answer each kind of proposal.
 
 The session keeps working, but the card pauses prompted completion, workflow resumption and
@@ -137,12 +149,19 @@ a column by `blockedDrawingOf`, the same rule the Board uses to draw the Blocked
 
 ### Answering questions by voice
 
-With voice enabled, the foot of an open report or Stuck row lists the phrases for its
-available controls. Plan forms show ordinal badges and option letters. Voice selections
-stay in the draft until Submit, and an unanswered decision is marked when a spoken submit
-is refused. See [answering questions](voice.md#answer-a-question-by-voice),
-[filling plan forms](voice.md#fill-a-plan-form-by-voice), and
-[spoken inbox actions](voice.md#act-on-an-inbox-card-by-voice).
+With the [Voice form fill preview](voice.md#filling-an-inbox-answer), say “Inbox” outside
+an editor and give your answer.
+
+Look below the actions on a question or plan card for voice hints. See
+[Answer a question by voice](voice.md#answer-a-question-by-voice) for spoken prefixes and
+checkbox examples. If plan hints are missing, see
+[Fill a plan form by voice](voice.md#fill-a-plan-form-by-voice) for the **Plan forms by voice** setting.
+
+On plan forms, voice selections stay in the draft until
+Submit, and an unanswered decision is marked when a spoken submit is refused.
+
+With Voice enabled, the footer of an open report or Stuck row lists the
+[spoken actions](voice.md#act-on-an-inbox-card-by-voice) available for its controls.
 
 ### Agent reports
 
@@ -156,8 +175,10 @@ nothing waits on it.
   row names the session it came from beside the agent's call sign, with the report's title below
   (see [Session names in the inbox](#session-names-in-the-inbox)); clicking the title in the open
   report shows the body, the link and **Mark read**, and clicking it again closes it.
-- The top bar shows a separate, neutral **to read** figure, which opens the inbox. It never counts
-  toward **need you** or **to answer**, and a report never turns a session amber.
+- Unread reports have their own neutral figure, which opens the inbox: the
+  [Inbox mark](#inbox-in-the-title-bar)'s neutral badge and the **To read** tab, or the top bar's
+  **to read** figure with **Inbox in the title bar** switched off. It never counts toward
+  **need you** or **to answer**, and a report never turns a session amber.
 - A report with an attached document offers **Open report**, which shows the copy stored when it
   was posted, and **Publish as scout**, which saves that document to the scout archive only when
   you press it and then reads **Published** with **Open archive**. See
@@ -280,7 +301,7 @@ click-only.
 
 ### Replies (preview)
 
-With the **Voice replies in the inbox** preview (`voice-inbox-replies`) on, the written reply to a
+With the **Voice replies in the inbox** flag (`voice-inbox-replies`, on by default) on, the written reply to a
 voice request that was not fully spoken is filed under **Replies**, directly before **Reports**.
 Like reports, Replies are something to read: one row per agent, agents in the order of their
 oldest Reply, each counted in the neutral **to read** figure and never in **need you**. In the
@@ -290,7 +311,7 @@ replies**. Like a report, its row and header name the session the Reply came fro
 sign, and its reply box is docked at the foot of the pane with **Mark read** as the primary button
 until something is typed. Mark read, a sent reply or a dispatched follow-up task is how a Reply leaves; it has no
 Dismiss. A Replies mute hides that agent's Replies without marking them read, and a report mute
-never hides a Reply. Under the inbox categories preview they are their own **Replies** category.
+never hides a Reply. Under the inbox categories they are their own **Replies** category.
 Replies raise no notification. See [Replies in the inbox](voice.md#replies-in-the-inbox-preview)
 for when a reply files, Play, and how long its text is kept.
 
@@ -326,7 +347,7 @@ behind them; both act only for the operator and answer 404 while the preview is 
 ### Stuck rows
 
 Every session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in the
-**Stuck** section, right after **Waiting on you** and before **Stuck finalizations**, unless Idle
+**Stuck** section, right after **Waiting on you** and before **Did not fit**, unless Idle
 draws it. The rules and their thresholds are
 unchanged; the inbox reads the same list the `stuck` alert does, polled from the daemon every few
 seconds. With stall detection off in the alerts settings there are no Stuck rows.
@@ -406,6 +427,13 @@ what the agent was told to do meanwhile and **Answer now**, which brings it back
 questions are not owed yet, so they are not in the **to answer** count. The topbar shows them as
 a separate **snoozed** figure, which also opens the inbox, so they can be reached when nothing
 else is waiting.
+
+A filed plan form you [snoozed](sessions.md#remind-me-later-on-a-filed-plan) is listed there too, as a
+**Snoozed plan**, and counted in the same **snoozed** figure and on the Inbox mark. Its
+**Meanwhile** line always reads "do only read-only preparation and hold everything that depends on
+the plan". Its session leaves amber and **Needs you** while it is snoozed, but is still held: no
+automatic sender types into it, and it is not listed as Stuck for being idle. Its agent hears the
+snooze once, as a message saying the plan is not approved.
 
 ### Unified split inbox
 
@@ -509,10 +537,15 @@ shortcut for its reply.
 
 Most rows have a **Dismiss** button. Session control requests stay visible until answered or withdrawn,
 and reports have **Mark read**. **Dismiss** takes the row out of the inbox and out of the
-**to answer** count without resolving anything: no answer is sent, the agent keeps waiting, a
-halted pipeline stays halted, and the session keeps its colour on the board. Use it for something
-you have read and cannot or will not act on from here, such as a Pipeline lifecycle problem the
-provider has to clear.
+**to answer** count without resolving anything: no answer is sent, the agent keeps waiting, and a
+halted pipeline stays halted. For an agent question, dismissing it in the inbox also clears that
+question's actionable attention indicator and count on its session card and session page without
+answering, approving, restarting any workflow, or hiding a separate blocked workflow or independent
+open question. The dismissed pending question stays quietly recorded in that session's conversation
+with a **Reopen** button so you can still answer it or set a reminder later from the dashboard. For
+other rows (such as a hook-blocked session or a halted pipeline), the session
+keeps its colour on the board. Use it for something you have read and cannot or will not act on
+from here, such as a Pipeline lifecycle problem the provider has to clear.
 
 The daemon keeps the dismissal, so the row stays gone after a reload, in every open window and
 across a restart. After a reload the inbox and its **to answer** count wait until the dashboard
@@ -528,12 +561,15 @@ back only when it reports something new, and what counts as new depends on the r
 | Pipeline halts | the halt's class or reason changes |
 | Waiting on you | the session's state, or what it says it is waiting on, changes |
 | Stuck | a different rule fires, what it found changes (another open task, a different number of open queue items, a new round or status of the parked run, a different number of unpushed commits), or the session moved and then stalled again, or Foreman escalated again, even with the same words; minutes passing do not count |
+| Did not fit | the provider refuses another turn as too long |
 | Stuck finalizations | the finalization stops on a different error |
 
 A question's own **Dismiss**, on its card, is a different button: it resolves the question and
-tells the agent it was dismissed. The row's **Dismiss** only hides the questions, however many
-the row holds. A row of more than 5,000 questions goes to the daemon in several requests; if one
-is refused, only its questions come back, with the reason, and **Dismiss** sends them again.
+tells the agent it was dismissed. The row's **Dismiss** hides the questions from the inbox and
+clears their actionable attention indicator on the session card and session page without sending an
+answer, approving anything, or unblocking a workflow. A row of more than 5,000 questions goes to
+the daemon in several requests; if one is refused, only its questions come back, with the reason,
+and **Dismiss** sends them again.
 A dismissed row leaves **to answer** while the session it names may still be blocked, so after
 a dismissal **need you** can read higher than **to answer**, which without one it never does.
 The two count different things - **need you** counts sessions, **to answer** counts each thing the
@@ -551,23 +587,25 @@ refused, and the newer dismissal stands. If the row is still showing in that win
 appears beneath it ("another window dismissed this since this one last looked"); if the newer
 dismissal already hides the row there, there is nothing left to show and no message appears.
 
-### Inbox categories (preview)
+### Inbox categories
 
-With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, you choose what reaches the
+With the `inbox-title-bar` [flag](feature-flags.md#shipped-flags) on, you choose what reaches the
 inbox, and a Stuck row or a report can be set aside without waiting for it to report something new.
-With the flag off, everything in this section is inert and the inbox behaves as described above.
-It is an ordinary preview: **Enable all feature flags**, which **Alpha updates** switches on,
-turns it on unless you switched it off yourself. With Enable all off it stays off until you turn it
-on in **Settings > Feature flags**.
+The flag is on by default: an install that never chose has it, whatever **Enable all feature
+flags** and **Alpha updates** say, and only switching **Inbox in the title bar** off under
+**Settings > Feature flags > Advanced** turns it off. With the flag off, everything in this section
+is inert and the inbox behaves as described above.
 
 **Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
 ensemble decisions, pipelines, stuck sessions, waiting on you, and reports. Every one is on until
 you turn it off. A category that is off leaves the list, the tabs and the
-[Inbox mark](#inbox-in-the-title-bar-preview)'s figures, and nothing is
+[Inbox mark](#inbox-in-the-title-bar)'s figures, and nothing is
 answered, resolved or marked read, so turning it on again shows the same rows. Questions from
 agents belong to no category and always show. The Reports category replaces the alert popover's
 **Agent reports are listed in the inbox** switch: the first time the daemon sees the flag on, it
 copies that switch into the Reports category, once, and the popover then links to Settings > Inbox.
+On an install that never chose, that first time is the first daemon start after the upgrade that
+made the flag default-on, so an operator who had turned reports out of the inbox keeps them out.
 The setting is stored per machine, under the published key `inbox.categories.<category>`.
 
 A row in a category that is off still accounts for its session, so the session is not drawn again
@@ -590,25 +628,73 @@ and Stalled shows the session without applying the snooze.
 
 **Dismiss on a Stuck row** sets aside that rule for that session for good: a later stall under the
 same rule, whatever it found, stays hidden. Each rule is dismissed on its own, so dismissing a second
-rule on the same session keeps the first one hidden too. A dismissal stored before the preview still
+rule on the same session keeps the first one hidden too. A dismissal stored before the flag was on still
 matches as described in the table above. The session's snooze and its rule dismissals are deleted
 when the session is evicted.
 
 **Dismiss on a report** takes that report out of the inbox for good, together with every later
 version that replaces it. The report is not marked read, and its conversation entry is unchanged.
 
-**Tray and dock.** Under the preview, the desktop tray title and the macOS dock badge show the
+**Tray and dock.** While the flag is on, the desktop tray title and the macOS dock badge show the
 badge figure, the number of asks the Inbox counts, computed by the daemon even with no dashboard
-window open. See [Inbox figure in the tray and the dock](desktop-and-packaging.md#inbox-figure-in-the-tray-and-the-dock-preview).
+window open. See [Inbox figure in the tray and the dock](desktop-and-packaging.md#inbox-figure-in-the-tray-and-the-dock).
 
-**Mutes silence notifications only.** Under the preview, muting an agent in Settings > Reports, or
+**Mutes silence notifications only.** While the flag is on, muting an agent in Settings > Reports, or
 from its report card, stops its notifications. Its reports stay listed in the inbox, on its **To read**
 tab and in the Inbox mark's neutral unread-reports badge; use the Reports category or a report's
-**Dismiss** to take them out.
+**Dismiss** to take them out. With the flag off, a mute also hides the agent's reports from the
+inbox. So on the first open after the upgrade that made the flag default-on, the unread reports of
+agents you had muted are listed again; dismiss them, or turn the Reports category off.
 
-### Did not start (preview)
+### Focused Inbox (preview)
 
-With the `inbox-launch-failures` [preview](feature-flags.md#shipped-flags) on, every open
+Turn on **Focused Inbox** (`focused-inbox`) in **Settings > Feature flags** to manage Inbox volume
+and written detail from one place while keeping ordinary conversation answers and spoken answer
+length independent.
+
+- **Quick access and return.** The Inbox header shows an **Inbox settings** button in both the
+  title-bar and legacy Inbox layouts. Clicking it opens **Settings > Inbox** and offers **Return
+  to Inbox** to restore your prior page, Inbox filter tab, selected entry, scroll position, focus,
+  and unfinished drafts.
+- **Volume and effective rules first.** **Settings > Inbox** summarizes what appears right now,
+  distinguishes hiding a category (which leaves storage and filing running without marking items
+  read) from Report mute (notifications and announcements only when `inbox-title-bar` is on; also
+  hides reports when off), Reply mute (hides that speaker's Replies while filing continues), and
+  spoken source mute (controls speech independently). Blocked Voice prerequisites are shown
+  without turning them on; Reports and written detail continue to work without Voice.
+- **Written detail (`ui.inbox.writtenDetail`).** Stored per machine as **Concise** (default) or
+  **Detailed**. Applies immediately to safe deterministic previews for individual Replies and
+  Reports: Concise targets two short sentences and Detailed targets five sentences. When an item
+  fits within the active preview budget (with no code blocks, tables, or images), the card renders
+  its original Markdown directly inline. When content exceeds those limits or contains formatted
+  blocks, the collapsed preview shows the lead, adds a **Caveats** section when omitted caveats are
+  present, adds a **References** section when eligible HTTP(S) links or file paths are present
+  (omitting either section when empty), and labels the overflow behind **Show full text** /
+  **Show preview** for that reading only. Originals are never rewritten and expanding or collapsing
+  never marks an item read.
+- **Future Report guidance.** Written detail also supplies matching writing-style guidance for
+  future Reports while preserving your custom posting instructions; see
+  [Agent reports](sessions.md#agent-reports) for the precedence, budget, and startup timing
+  contract.
+- **Verified speech, delivery reasons, and held replay.** While `focused-inbox` is on, filed
+  Replies carry an opaque conversation continuity key (never exposing raw process IDs or working
+  directories) and display a safe filing reason (such as held during a call, interrupted playback,
+  or written details not spoken) when one was recorded; Replies filed before this metadata existed
+  receive no retroactive backfill and show no reason label. Eligible Replies remain visible
+  alongside bound Reports. For held spoken answers and how later playback interacts with written
+  Replies, see [Replies in the inbox](voice.md#replies-in-the-inbox-preview) (under **Held playback
+  and duplicate clearing**). If a Reply leaves the inbox while you are typing a response, your draft
+  is kept in a **Saved reply drafts** band without silently retargeting another item. Content-free
+  **Reply delivery failures** notices surface storage save failures in the inbox; see
+  [Replies in the inbox](voice.md#replies-in-the-inbox-preview) for retry, restart, and
+  conversation-link behavior.
+- **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
+  `ui.inbox.writtenDetail` session read and operator-only write rules, and
+  [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.
+
+### Did not start
+
+With the `inbox-launch-failures` [flag](feature-flags.md#shipped-flags) on (the default), every open
 [launch failure](dispatch-and-backlog.md#when-a-dispatch-does-not-start) is also a row in the
 **Did not start** section, after **Stuck finalizations**. Attempts of the same work that failed
 for the same reason share one row, as they share one tile. Each row names the task, its kind and
@@ -630,18 +716,18 @@ is not used. Inbox categories do not filter these rows, and they are listed even
 dismissals are still loading.
 
 A row is never counted in **to answer** or the Inbox mark, because **did not start** already
-counts it, and it is listed under the inbox's **All** tab only, never **To answer**. The inbox header adds **N did not start** instead. With the preview on, clicking
+counts it, and it is listed under the inbox's **All** tab only, never **To answer**. The inbox header adds **N did not start** instead. With the flag on, clicking
 **did not start** in the top bar opens the inbox on the newest failure's row instead of the board.
-With the preview off, the inbox and **did not start** are unchanged.
+With the flag switched off, the inbox has no Did not start section and **did not start** opens the board.
 `e2e/specs/inbox-launch-failures.spec.ts` covers a real failed dispatch reaching the row and
 Dismiss clearing the row and the top bar figure.
 
-### Inbox in the title bar (preview)
+### Inbox in the title bar
 
-With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, the title bar ends in an
+With the `inbox-title-bar` [flag](feature-flags.md#shipped-flags) on (the default), the title bar ends in an
 **Inbox mark**: a round button with an inbox tray inside a ring. It replaces the **to answer**,
-**snoozed**, **to read** and **inbox unavailable** segments. With the flag off, the title bar is
-unchanged.
+**snoozed**, **to read** and **inbox unavailable** segments. With the flag switched off, the title
+bar shows those segments instead.
 
 - **The ring** shows what you owe, clockwise from 12 o'clock. The amber arc is the asks where the
   agent has stopped. The blue arc is the questions an agent is still working past. With nothing to
@@ -668,7 +754,7 @@ puts a session in Needs you.
 The Board's **Needs you** header draws one dot per ask its sessions hold, amber for blocking and
 blue for still working, up to eight, then `+n`. Screen readers hear the total as "N asks".
 
-**Opening the Inbox.** Click the mark or press <kbd>i</kbd>. Press <kbd>i</kbd> again to close it.
+**Opening the Inbox.** Click the mark, click **need you**, or press <kbd>i</kbd>. Press <kbd>i</kbd> again to close it.
 The key does nothing while you type in a text field or while another dialog is open. Every other
 way into an ask opens the Inbox on that ask:
 
@@ -680,7 +766,7 @@ way into an ask opens the Inbox on that ask:
   **N questions open**) and the Residents drawer's ask row open on that session's first pending
   item.
 
-Without the preview, these routes open the session's review queue. A Board card's ask flags open
+With the flag switched off, these routes open the session's review queue. A Board card's ask flags open
 it too; before, they were labels only.
 
 An Inbox opened while it is held lists no question yet. Once it can be read, it selects the item
@@ -703,7 +789,14 @@ clicking its name, or drop it right from the panel, and **Mark
 done** a running task with its outcome (e.g. "opened PR #123") to close the loop. A cancelled
 or failed row in recent outcomes offers **Reschedule**, which puts the task
 [back in the backlog](dispatch-and-backlog.md#send-a-dispatched-task-back-to-the-backlog) at
-its old position after a confirming click. **Copy as
+its old position after a confirming click. Enable **Failed task history in Sitrep** under
+**Settings > Feature flags**, then select **Failed tasks without a session** under
+**Recent outcomes** to find failed records even after they leave the recent window.
+**Delete** asks for confirmation and removes the record through the usual cleanup and
+archive checks. If cleanup is refused, the row shows the reason and remains available.
+Turning the preview off returns Sitrep to recent outcomes. An already confirmed deletion
+can finish through the same cleanup path.
+**Copy as
 markdown** yields a paste-able digest (also at `GET /api/report.md`; JSON at `GET
 /api/report`).
 

@@ -63,15 +63,24 @@ export class AppServerError extends Error {
   }
 }
 
+export class AppServerRequestTimeoutError extends Error {
+  constructor(peer: string, method: string) {
+    super(`${peer} did not respond to ${method} before the deadline`);
+    this.name = "AppServerRequestTimeoutError";
+  }
+}
+
 interface Waiter {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   method: string;
+  timer?: NodeJS.Timeout;
 }
 
 export class AppServerClient {
   private nextId = 1;
   private readonly waiting = new Map<number, Waiter>();
+  private readonly lateResults = new Map<number, (result: unknown) => void>();
   private closed = false;
 
   /**
@@ -103,21 +112,47 @@ export class AppServerClient {
   /**
    * Call one method and resolve with its result.
    *
-   * Rejects on a JSON-RPC error and on the connection ending underneath it. Never resolves
-   * on a timeout, because there is no honest timeout to pick: `turn/start` returns as soon
-   * as the turn is accepted, but a `thread/start` that is waiting on an MCP server's
-   * startup can take as long as that server does. A hung server ends this the way it ends
-   * everything else - the frames stop, and every waiter is rejected together.
+   * Rejects on a JSON-RPC error or connection closure. A caller may set a deadline for an
+   * individual operation. The transport stays open after a timeout.
+   * By default a request waits for its reply however long the peer takes.
+   * Use onResult to apply a reply in receive order with notifications. If it throws, the
+   * request rejects.
+   * onLateResult observes a successful reply after a timeout without settling the request
+   * again. Supply it only for writes that could still take effect after the deadline.
    */
-  request<R>(method: string, params: unknown): Promise<R> {
+  request<R>(method: string, params: unknown, options?: {
+    timeoutMs?: number;
+    onResult?: (result: R) => void;
+    onLateResult?: (result: R) => void;
+  }): Promise<R> {
     if (this.closed) return Promise.reject(new Error(`the ${method} connection has closed`));
     const id = this.nextId++;
+    const onLateResult = options?.onLateResult;
     return new Promise<R>((resolve, reject) => {
-      this.waiting.set(id, { resolve: resolve as (value: unknown) => void, reject, method });
+      const timer = options?.timeoutMs === undefined ? undefined : setTimeout(() => {
+        this.waiting.delete(id);
+        if (onLateResult) this.lateResults.set(id, result => onLateResult(result as R));
+        reject(new AppServerRequestTimeoutError(this.peer, method));
+      }, options.timeoutMs);
+      this.waiting.set(id, {
+        resolve: value => {
+          try {
+            const result = value as R;
+            options?.onResult?.(result);
+            resolve(result);
+          } catch (err) {
+            reject(err);
+          }
+        },
+        reject,
+        method,
+        timer,
+      });
       try {
         this.transport.send({ jsonrpc: "2.0", id, method, params });
       } catch (err) {
         this.waiting.delete(id);
+        clearTimeout(timer);
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     });
@@ -164,7 +199,9 @@ export class AppServerClient {
       this.closed = true;
       const waiters = [...this.waiting.entries()];
       this.waiting.clear();
+      this.lateResults.clear();
       for (const [, waiter] of waiters) {
+        clearTimeout(waiter.timer);
         waiter.reject(
           failure ?? new Error(`the ${this.peer} connection ended during ${waiter.method}`),
         );
@@ -186,8 +223,14 @@ export class AppServerClient {
     }
     if (typeof msg.id !== "number") return;
     const waiter = this.waiting.get(msg.id);
-    if (!waiter) return;
+    if (!waiter) {
+      const onLateResult = this.lateResults.get(msg.id);
+      this.lateResults.delete(msg.id);
+      if (!msg.error) onLateResult?.(msg.result);
+      return;
+    }
     this.waiting.delete(msg.id);
+    clearTimeout(waiter.timer);
     if (msg.error) {
       const err = msg.error as Record<string, unknown>;
       waiter.reject(

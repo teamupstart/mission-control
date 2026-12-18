@@ -1,3 +1,6 @@
+import {
+  PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema, StagePullRequestDraftSchema,
+} from "@shared/pull-request-writing.ts";
 import { finalReceiptLine, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
 import { resolve } from "node:path";
 import {
@@ -73,6 +76,7 @@ import {
   readSessionScoutSubmissionCredential,
 } from "@shared/harness-runtime.mjs";
 import { TASK_REFERENCE_RULE } from "@shared/task-references.ts";
+import { EXTERNAL_LINK_RULE, WRITTEN_EXTERNAL_LINK_RULE } from "@shared/inbox-link-guidance.ts";
 import { taskShapingRead, type TaskShapingRead } from "@shared/shaping.ts";
 import { DECISION_CONTEXT_MAX_CHARS, DECISION_CONTEXT_RULE } from "@shared/decision-asks.ts";
 import { REPORT_GUIDANCE, REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, postReportGuidance } from "@shared/reports.ts";
@@ -97,6 +101,7 @@ import {
   ListWorkflowRunsSchema,
   ReadWorkflowCommandOutputMcpSchema,
   WorkflowMcpActionSchema,
+  workflowRunTooLargeResult,
 } from "@shared/workflow-mcp.ts";
 
 // This runs as a stdio MCP server in one of two provenance modes. An SDK launch carries
@@ -201,6 +206,8 @@ async function postReview(input: {
   /** This child can hand back a receipt instead of long-polling. `request_input` and `request_plan_decisions` say so. */
   asyncCapable?: boolean;
   meanwhile?: string;
+  question?: string;
+  bodyIsContext?: boolean;
   /** The filed plan form this one revises (`request_plan_decisions`). */
   revises?: string;
 }): Promise<CreatedReview> {
@@ -217,6 +224,8 @@ async function postReview(input: {
     ...(input.workflowDecisionEligible !== undefined ? { workflowDecisionEligible: input.workflowDecisionEligible } : {}),
     ...(input.asyncCapable ? { asyncCapable: true, convertible: true } : {}),
     ...(input.meanwhile ? { meanwhile: input.meanwhile } : {}),
+    ...(input.question ? { question: input.question } : {}),
+    ...(input.bodyIsContext ? { bodyIsContext: true } : {}),
     ...(input.revises ? { revises: input.revises } : {}),
   });
   if (res.status === 409) {
@@ -377,11 +386,11 @@ async function responseResult(res: Response): Promise<{ status: number; body: un
 }
 
 // Server-level instructions reach every session this server is registered with, dispatched or
-// started by hand, on harnesses that read them. The task tools below repeat the same rule in
-// their own descriptions because tool descriptions reach every harness.
+// started by hand, on harnesses that read them. The task and Inbox tools below repeat the
+// relevant rules in their own descriptions because tool descriptions reach every harness.
 const server = new McpServer(
   { name: "mission-control", version: "0.1.0" },
-  { instructions: TASK_REFERENCE_RULE },
+  { instructions: `${TASK_REFERENCE_RULE}\n\n${EXTERNAL_LINK_RULE}` },
 );
 
 // Run every tool handler inside its call's tag, so `http` names the tool on each request it makes.
@@ -413,7 +422,7 @@ server.registerTool("list_workflow_runs", {
 const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
 
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
@@ -423,10 +432,7 @@ server.registerTool("get_workflow_run", {
     // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
     if (text.length <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES
       && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES) return result;
-    return textResult(JSON.stringify({
-      code: "workflow_run_detail_too_large",
-      error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
-    }), true);
+    return textResult(workflowRunTooLargeResult(text), true);
   } catch (error) {
     return textResult(String(error), true);
   }
@@ -563,10 +569,11 @@ server.registerTool(
       "operator decides. Only the operator's own click on Accept in the Mission Control desktop app grants it: no " +
       "tool, answer, Foreman or other session can. Ask only when your task needs to read or steer other sessions, " +
       "and say which ones and why. Returns granted, declined, or why it ended without a decision. If this session " +
-      "already holds the grant, it returns at once. If declined, do not ask again unless the operator tells you to.",
+      "already holds the grant, it returns at once. If declined, do not ask again unless the operator tells you to. " +
+      EXTERNAL_LINK_RULE,
     inputSchema: {
       reason: z.string().trim().min(1).max(SESSION_CONTROL_REQUEST_REASON_MAX)
-        .describe("Why this session needs to control other sessions: which sessions, and what you will do. Shown to the operator verbatim."),
+        .describe(`Why this session needs to control other sessions: which sessions, and what you will do. Shown to the operator in the inbox. ${WRITTEN_EXTERNAL_LINK_RULE}`),
     },
   },
   async ({ reason }, extra) => {
@@ -613,16 +620,21 @@ server.registerTool(
       "gate either way: on a receipt, do only read-only preparation, make no edits, commits, " +
       "pushes or other outward action, do not file it again or poll, then say what is waiting " +
       "and end your turn. The answer arrives later as a message in this conversation, restating " +
-      "the plan and each decision. A dismissal is not approval. The human " +
+      "the plan and each decision. A dismissal is not approval. The human may also choose " +
+      "Remind me later on a filed plan: it stays NOT approved, and a message (marked " +
+      "[mission-control:remind-later]) says so, when they will be asked again, and to keep " +
+      "holding. The answer still arrives later as a message; do not file it again or poll. " +
+      "The human " +
       "may move any decision to chat instead of choosing; the result then names it and says " +
       "how to discuss it, and you must not decide or re-ask it. When scope changes after you " +
       "filed a plan, file the revised plan with revises set to the earlier form's review id: " +
       "the operator then sees one card tagged as the revision. Use this " +
       "instead of asking open-ended questions whenever the plan's open choices can be " +
-      "expressed as options.",
+      "expressed as options. " +
+      EXTERNAL_LINK_RULE,
     inputSchema: {
       title: z.string().describe("Short title for the plan"),
-      plan: z.string().describe("The plan as GitHub-flavored markdown, shown above the decisions"),
+      plan: z.string().describe(`The plan as GitHub-flavored markdown, shown above the decisions. ${WRITTEN_EXTERNAL_LINK_RULE}`),
       managedPlan: PlanReviewInputSchema.optional().describe("Bind final-bundle approval to this exact saved plan and revision. The daemon appends an explicit approval decision; use again after any revision change."),
       decisions: z
         .array(
@@ -650,7 +662,7 @@ server.registerTool(
             allowOther: z
               .boolean()
               .optional()
-              .describe("Adds a free-text 'Other' field for an answer outside the options"),
+              .describe("Adds a free-text 'Other' field for an answer outside the options (always enabled when the Direct decision answers preview is on)"),
           }),
         )
         .max(PLAN_DECISION_LIMITS.decisions)
@@ -1262,7 +1274,8 @@ server.registerTool(
       "question, or different options, never withdraws an earlier one. " +
       "Pass `options` whenever the answer is a choice between discrete alternatives. Omit " +
       "`options` only for open-ended asks. " +
-      DECISION_CONTEXT_RULE,
+      DECISION_CONTEXT_RULE + " " +
+      EXTERNAL_LINK_RULE,
     inputSchema: {
       question: z.string().describe("The decision or question itself, in one or two sentences"),
       context: z
@@ -1271,7 +1284,7 @@ server.registerTool(
         .optional()
         .describe(
           "What the human needs to answer without your context: what is being decided, why it " +
-            "came up, what you found, and the tradeoffs. Shown beneath the question. Write context as markdown.",
+            `came up, what you found, and the tradeoffs. Shown beneath the question. Write context as markdown. ${WRITTEN_EXTERNAL_LINK_RULE}`,
         ),
       options: z
         .array(
@@ -1327,7 +1340,12 @@ server.registerTool(
       // `asyncCapable`: the daemon decides how this ask waits. Told `message`, the question is
       // filed and the receipt is the whole result - nothing long-polls, so nothing can time out.
       const created = await postReview({
-        kind: ask.kind, title: ask.title, body: ask.body, decisions: ask.decisions,
+        kind: ask.kind,
+        title: ask.title,
+        ...(ask.question ? { question: ask.question } : {}),
+        ...(ask.bodyIsContext ? { bodyIsContext: true } : {}),
+        body: ask.body,
+        decisions: ask.decisions,
         snoozable: true, workflowDecisionEligible: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
       });
       if (created.wait === "message") return textResult(created.receipt);
@@ -1386,9 +1404,10 @@ async function readPostReportGuidance(): Promise<string> {
   try {
     const res = await http("/mcp/reports/guidance", "GET", undefined, false, AbortSignal.timeout(1_500));
     if (!res.ok) return REPORT_GUIDANCE;
-    const body = (await res.json()) as { guidance?: unknown };
+    const body = (await res.json()) as { guidance?: unknown; style?: unknown };
     const guidance = typeof body.guidance === "string" ? body.guidance.slice(0, REPORT_GUIDANCE_LIMIT) : null;
-    return postReportGuidance(guidance);
+    const style = typeof body.style === "string" ? body.style.slice(0, REPORT_GUIDANCE_LIMIT) : null;
+    return postReportGuidance(guidance, style);
   } catch {
     return REPORT_GUIDANCE;
   }
@@ -1399,8 +1418,10 @@ server.registerTool(
   "spoken_reply",
   {
     title: "Identify the final reply to a delivered operator message",
-    description: "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one.",
-    inputSchema: SpokenReplyInputSchema.shape,
+    description:
+      "Before writing a final reply to a Mission Control request, supply its request ID, classification and optional short spoken takeaway, and a spokenAnswer when the request asks for one. Set covers to true only when your spoken version carries every result, exception, remaining action and verification detail the operator needs. Supply the exact writtenAnswer when requested. Write the full final normally. Append a receipt only if this tool asks for one. " +
+      EXTERNAL_LINK_RULE,
+    inputSchema: SpokenReplyInputSchema,
   },
   async (input, call) => {
     const deadline = AbortSignal.timeout(16_000);
@@ -1416,6 +1437,7 @@ server.registerTool(
     const decision = SpokenReplyOutcomeSchema.safeParse(body);
     if (!decision.success) return textResult("Unrecognized spoken reply instruction.", true);
     switch (decision.data.instruction) {
+      case "work-update": return textResult("Continue the current work. This update does not replace the final reply.");
       case "work-started": return textResult("Continue the task and report its final reply as usual.");
       case "ordinary": return textResult("Write your full final answer as usual.");
       case "exact-prose": {
@@ -1442,12 +1464,13 @@ server.registerTool(
       POST_REPORT_GUIDANCE + " " +
       "Returns at once with the report's id; do not wait for a reply. To correct or update a report " +
       "you posted earlier, pass its id as `replaces`: the new report takes the earlier one's place " +
-      "in the inbox. Reports posted without `replaces` stack.",
+      "in the inbox. Reports posted without `replaces` stack. " +
+      EXTERNAL_LINK_RULE,
     inputSchema: {
       title: z.string().trim().min(1).max(REPORT_LIMITS.title)
         .describe("One line: what the operator reads as the heading, e.g. 'Build failure diagnosed'"),
       body: z.string().trim().min(1).max(REPORT_LIMITS.body)
-        .describe("Markdown: what you found or did, and what the operator should do with it"),
+        .describe(`Markdown: what you found or did, and what the operator should do with it. ${WRITTEN_EXTERNAL_LINK_RULE}`),
       file: z.string().trim().min(1).max(REPORT_LIMITS.path).optional()
         .describe("A checkout-relative .html or .md document to attach. Mission Control keeps a copy, with the files it links to in its own directory."),
       url: z.string().trim().url().max(REPORT_LIMITS.url)
@@ -2342,17 +2365,45 @@ async function managedPlanCall(operation: string, input: unknown) {
   } catch (error) { return textResult(`Managed plan ${operation} failed: ${String(error)}`, true); }
 }
 server.registerTool("get_pull_request_policy", {
-  description: "Read the current machine-wide PR creation policy from Settings > Skills. Call immediately before creating each PR, including workflow PR phases. When alwaysDraftPr is true, create the PR as a draft by adding -F draft=true to the pull-request skill's REST create, and leave promotion to the human. An unavailable policy is not permission to create a ready PR.",
-  inputSchema: {}, annotations: { readOnlyHint: true },
-}, async () => {
+  description: "Read the current machine-wide PR creation policy from Settings > Skills. Call immediately before creating each PR and pass the repoSlot named in a workflow publication handoff. When alwaysDraftPr is true, create the PR as a draft by adding -F draft=true to the pull-request skill's REST create, and leave promotion to the human. An unavailable policy is not permission to create a ready PR.",
+  inputSchema: { writingVersion: z.literal(PULL_REQUEST_WRITING_VERSION).optional(), repoSlot: PullRequestRepoSlotSchema.optional() },
+  annotations: { readOnlyHint: true },
+}, async ({ writingVersion, repoSlot }) => {
   try {
-    const response = await http("/api/skills/pull-request-policy", "GET");
+    const query = new URLSearchParams();
+    if (writingVersion !== undefined) query.set("writingVersion", String(writingVersion));
+    if (repoSlot !== undefined) query.set("repoSlot", repoSlot);
+    const response = await http(`/api/skills/pull-request-policy${query.size ? `?${query}` : ""}`, "GET");
     if (!response.ok) return textResult(`Could not read pull request policy (${response.status}): ${await response.text()}`, true);
     // No default here: an old daemon or malformed response is not an opt-out.
     const policy = z.object({ alwaysDraftPr: z.boolean() }).parse(await response.json());
     return textResult(JSON.stringify(policy));
   } catch (error) {
     return textResult(`Could not read pull request policy: ${String(error)}`, true);
+  }
+});
+server.registerTool("get_pull_request_writing", {
+  description: "Read version 1 pull request writing instructions. Use draft before writing, or publish for a reviewed workflow handoff. Before editing an existing PR for a workflow, include its pullRequestUrl on the publish read so the daemon can verify its repository, branch and head.",
+  inputSchema: PullRequestWritingReadSchema.shape,
+  annotations: { readOnlyHint: false },
+}, async (input) => {
+  try {
+    const response = await http("/mcp/pull-request-writing", "POST", input, true);
+    if (!response.ok) return textResult(`Could not read pull request writing (${response.status}): ${await response.text()}`, true);
+    return textResult(JSON.stringify(PullRequestWritingReadResultSchema.parse(await response.json())));
+  } catch (error) {
+    return textResult(`Could not read pull request writing. Refresh Mission Control's tools and skill if the version is unavailable. ${String(error)}`, true);
+  }
+});
+server.registerTool("stage_pull_request_draft", {
+  description: "Stage the exact title, body and optional planned comment for your workflow's repository review. Use the digest from get_pull_request_writing. Pass optional contestations to dispute unsupported PR draft preflight findings with specific rationale and evidence references. This does not publish the pull request.",
+  inputSchema: StagePullRequestDraftSchema.shape,
+}, async (input) => {
+  try {
+    const response = await http("/mcp/pull-request-draft", "POST", input, true);
+    return textResult(await response.text(), !response.ok);
+  } catch (error) {
+    return textResult(`Could not stage pull request draft: ${String(error)}`, true);
   }
 });
 server.registerTool("schedule_next_iteration", {
@@ -2460,6 +2511,8 @@ server.registerTool(
       images: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars)
           .describe("Stable caller id used to make an identical registration idempotent."),
+        replacesClientItemId: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.clientItemIdChars).optional()
+          .describe("For capture repair at a new path, the failed screenshot's original clientItemId."),
         path: z.string().min(1).max(WORKFLOW_IMAGE_LIMITS.relativePathChars)
           .describe("Path relative to the issued repository checkout."),
         caption: z.string().trim().min(1).max(WORKFLOW_IMAGE_LIMITS.captionChars)
@@ -2483,6 +2536,8 @@ server.registerTool(
       artifacts: z.array(z.object({
         clientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars)
           .describe("Stable caller id used to make an identical registration idempotent."),
+        replacesClientItemId: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.clientItemIdChars).optional()
+          .describe("For capture repair at a new path, the failed text artifact's original clientItemId."),
         path: z.string().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.relativePathChars)
           .describe("Path to a UTF-8 text or log file, relative to the issued repository checkout."),
         caption: z.string().trim().min(1).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.captionChars)

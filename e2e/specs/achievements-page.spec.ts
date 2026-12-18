@@ -6,6 +6,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { startOnHistory } from "../fixtures/achievements.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
@@ -87,10 +88,9 @@ async function setFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
   expect(config.overrides.achievements).toBe(enabled);
 }
 
-/** Seed, turn the preview on, and land on the fleet with the glyph drawn. */
+/** Start the tracker on seeded unlocks (`startOnHistory`), and land on the fleet with the glyph drawn. */
 async function enable(page: Page, daemon: DaemonHandle): Promise<void> {
-  seedUnlocks(daemon);
-  await setFlag(daemon, true);
+  await startOnHistory(daemon, () => seedUnlocks(daemon));
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(glyph(page)).toBeVisible();
 }
@@ -184,8 +184,7 @@ function seedOrchestrator(daemon: DaemonHandle): void {
 }
 
 test("at level 4 the track's sixth station is Maestro, Beyond Yegge 8, and its next stop says how", async ({ dashboard: page, daemon }) => {
-  seedOrchestrator(daemon);
-  await setFlag(daemon, true);
+  await startOnHistory(daemon, () => seedOrchestrator(daemon));
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto(`${daemon.baseURL}/#/achievements`);
   const main = achievementsPage(page);
@@ -273,8 +272,7 @@ function seedEnsembles(daemon: DaemonHandle, tourOnly = false): void {
 }
 
 test("an ensemble a guided tour ran counts toward neither Ensemble conductor nor Ensembles run", async ({ dashboard: page, daemon }) => {
-  seedEnsembles(daemon);
-  await setFlag(daemon, true);
+  await startOnHistory(daemon, () => seedEnsembles(daemon));
   await page.goto(`${daemon.baseURL}/#/achievements`);
   const main = achievementsPage(page);
   await expect(main).toBeVisible();
@@ -287,8 +285,7 @@ test("an ensemble a guided tour ran counts toward neither Ensemble conductor nor
 });
 
 test("an ensemble only a guided tour ran earns neither Ensemble conductor nor an Ensembles run tier", async ({ dashboard: page, daemon }) => {
-  seedEnsembles(daemon, true);
-  await setFlag(daemon, true);
+  await startOnHistory(daemon, () => seedEnsembles(daemon, true));
   await page.goto(`${daemon.baseURL}/#/achievements`);
   const main = achievementsPage(page);
   await expect(main).toBeVisible();
@@ -346,15 +343,24 @@ test("hiding the glyph in Display > Title bar leaves the page a palette search a
   await expect(achievementsPage(page)).toBeVisible();
 });
 
-test("Settings > Achievements shows the preview note, the chime row and Hear it", async ({ dashboard: page, daemon }) => {
-  await enable(page, daemon);
+test("on by default, Settings > Achievements shows its Show achievements switch, the chime row and Hear it", async ({ dashboard: page, daemon }) => {
+  // The fixture daemon starts with Achievements switched off; the switch is drawn by the stage.
+  await setFlag(daemon, true);
   await page.goto(`${daemon.baseURL}/#/settings/achievements`);
   await expect(page.getByRole("tab", { name: /Achievements/ })).toHaveAttribute("aria-selected", "true");
   const panel = page.getByRole("region", { name: "Achievements" });
-  await expect(panel).toContainText("Achievement data stays on this machine and is never sent through telemetry.");
-  // During the preview the flag is the switch, so a note points at it instead.
-  await expect(panel).toContainText("Achievements is a preview.");
-  await expect(panel.getByRole("checkbox", { name: "Show achievements" })).toHaveCount(0);
+  await expect(panel).toContainText("Achievement data is kept on this machine and is never sent through telemetry.");
+  // Copilot reads progress into its turns, so the panel no longer claims agents are never told.
+  await expect(panel).not.toContainText("Agents are never told about achievements");
+  // On by default, the panel draws its own off switch rather than the preview's note.
+  await expect(panel).not.toContainText("Achievements is a preview.");
+  const show = panel.getByRole("checkbox", { name: "Show achievements" });
+  await expect(show).toBeChecked();
+  await show.uncheck();
+  await expect(glyph(page)).toHaveCount(0);
+  await expect.poll(async () => (await api<{ config: { achievementsEnabled: boolean } }>(daemon, "/api/ui/config")).config.achievementsEnabled).toBe(false);
+  await show.check();
+  await expect(glyph(page)).toBeVisible();
   const chime = panel.getByRole("checkbox", { name: "Play a chime when you unlock something" });
   await expect(chime).toBeChecked();
   await expect(panel.getByRole("button", { name: "Hear it" })).toBeVisible();
@@ -366,10 +372,6 @@ test("Settings > Achievements shows the preview note, the chime row and Hear it"
   // Where to find them: the link opens the page.
   await panel.getByRole("link", { name: "Open your track" }).click();
   await expect(page).toHaveURL(/#\/achievements$/);
-  // The Feature flags link lands on the flag's row.
-  await page.goto(`${daemon.baseURL}/#/settings/achievements`);
-  await page.getByRole("region", { name: "Achievements" }).getByRole("button", { name: "Feature flags" }).click();
-  await expect(page).toHaveURL(/#\/settings\/feature-flags/);
 });
 
 test("the page, its Settings category and its palette row record no experience event", async ({ dashboard: page, daemon }) => {
@@ -423,7 +425,9 @@ test("turned off in Settings, the page shows its off state and the glyph and pal
   await page.keyboard.press("Escape");
 });
 
-test("with the flag off there is no glyph, route, Settings category or palette row", async ({ dashboard: page, daemon }) => {
+test("with the flag switched off there is no glyph, route, Settings category or palette row", async ({ dashboard: page, daemon }) => {
+  // Achievements are on by default; this is an explicit off (the fixture daemon's seed is one too).
+  await setFlag(daemon, false);
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
   await expect(glyph(page)).toHaveCount(0);

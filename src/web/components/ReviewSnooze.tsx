@@ -4,8 +4,10 @@ import type { ReviewItem, Session } from "@shared/types.ts";
 import {
   DEFAULT_REVIEW_SNOOZE_DELAY,
   KEEP_DOING_WHAT_IT_SAID,
+  PLAN_SNOOZE_MEANWHILE,
   REVIEW_SNOOZE_DELAYS,
   provisionalOptions,
+  snoozesPlan,
   reviewSnoozeDelay,
   snoozeMeanwhileLabel,
   snoozeMeanwhileSince,
@@ -17,11 +19,13 @@ import { api } from "../lib/api.ts";
 import { untilTime } from "../lib/format.ts";
 import { reminderClock } from "../lib/review-snooze.ts";
 import { useNow } from "../useNow.ts";
-import { QUESTION_ACTION_COPY, type QuestionWait } from "../lib/async-questions.ts";
+import { PLAN_FORM_SNOOZE_COPY, QUESTION_ACTION_COPY, type QuestionWait } from "../lib/async-questions.ts";
 import { AgentDot } from "./session-bits.tsx";
 import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { ReviewDeliveryNote, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { ReviewTitleText } from "./InlineLinks.tsx";
+import { plainLinkText } from "@shared/inbox-links.ts";
 import { useAgentName } from "../lib/agent-names.ts";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxHead } from "./InboxHead.tsx";
@@ -44,21 +48,30 @@ export function ClockGlyph(): React.JSX.Element {
  * The footer button that opens the sheet, beside Dismiss on the question's card. `wait`: how the
  * agent waits right now. A message-mode question never held a call, so a snooze
  * releases no one: its words say whether the agent is still working or has stopped on it.
+ * `plan`: the card is a filed plan form, whose words say it stays unapproved.
  */
 export function RemindLaterButton({
   disabled,
   onClick,
   wait = "call",
+  plan = false,
 }: {
   disabled: boolean;
   onClick: () => void;
   wait?: QuestionWait;
+  plan?: boolean;
 }): React.JSX.Element {
   return (
-    <Tooltip label={QUESTION_ACTION_COPY[wait].remindLater}>
-      <button type="button" className="btn btn-later" disabled={disabled} onClick={onClick}>
+    <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.remindLater : QUESTION_ACTION_COPY[wait].remindLater}>
+      <button
+        type="button"
+        className="btn btn-later"
+        aria-label="Remind me later"
+        disabled={disabled}
+        onClick={onClick}
+      >
         <ClockGlyph />
-        Remind me later…
+        Remind
       </button>
     </Tooltip>
   );
@@ -83,6 +96,10 @@ function meanwhileFromChoice(choice: MeanwhileChoice): ReviewSnoozeMeanwhile {
  * The second question is asked once because the agent is told once. A question that already
  * came back has an agent already following an instruction, so the sheet says which instead of
  * offering a choice it could not deliver.
+ *
+ * A filed plan form offers no choice at all: a plan is never acted on before it is approved, so
+ * its agent holds (`PLAN_SNOOZE_MEANWHILE`). The sheet says so on the line a returned question uses
+ * for its earlier choice, and sends `hold`; the agent is told the plan is not approved.
  */
 export function SnoozeSheet({
   review,
@@ -97,7 +114,8 @@ export function SnoozeSheet({
 }): React.JSX.Element {
   const now = useNow(true);
   const [delay, setDelay] = useState<ReviewSnoozeDelayId>(DEFAULT_REVIEW_SNOOZE_DELAY);
-  const [choice, setChoice] = useState<MeanwhileChoice>("judgment");
+  const plan = snoozesPlan(review);
+  const [choice, setChoice] = useState<MeanwhileChoice>(plan ? "hold" : "judgment");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const options = provisionalOptions(review);
@@ -146,7 +164,12 @@ export function SnoozeSheet({
           ))}
         </div>
       </fieldset>
-      {earlier ? (
+      {plan ? (
+        <p className="snooze-sheet-note">
+          Meanwhile, the agent should {lowerFirst(PLAN_SNOOZE_MEANWHILE)}. It is told so, and that
+          nothing is approved.
+        </p>
+      ) : earlier ? (
         <p className="snooze-sheet-note">
           The agent keeps doing what you chose last time: {lowerFirst(snoozeMeanwhileLabel(review, earlier))}.
         </p>
@@ -194,7 +217,7 @@ export function SnoozeSheet({
             Back
           </button>
         </Tooltip>
-        <Tooltip label={QUESTION_ACTION_COPY[wait].snooze}>
+        <Tooltip label={plan ? PLAN_FORM_SNOOZE_COPY.snooze : QUESTION_ACTION_COPY[wait].snooze}>
           <button type="button" className="btn btn-snooze" data-dialog-default disabled={busy} onClick={() => void submit()}>
             <ClockGlyph />
             {/* "at 3:30 PM" for today; "tomorrow 2:30 PM" or "Mon 12:30 AM" stand on their own. */}
@@ -287,9 +310,9 @@ function useWake(reviewId: string): { busy: boolean; err: string | null; wake: (
   };
 }
 
-function AnswerNowButton({ busy, onClick }: { busy: boolean; onClick: () => void }): React.JSX.Element {
+function AnswerNowButton({ busy, onClick, plan = false }: { busy: boolean; onClick: () => void; plan?: boolean }): React.JSX.Element {
   return (
-    <Tooltip label="Bring this question back now, ahead of its reminder">
+    <Tooltip label={`Bring this ${plan ? "plan" : "question"} back now, ahead of its reminder`}>
       <button type="button" className="btn" disabled={busy} onClick={onClick}>
         Answer now
       </button>
@@ -302,14 +325,14 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
   const { busy, err, wake } = useWake(review.id);
   const subject = useSessionSubject(session);
   return (
-    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${review.title}`}>
+    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${plainLinkText(review.title)}`}>
       <InboxHead
         subject={subject}
         lead={<AgentDot agent={session.agent} />}
-        facts={["Snoozed question", review.snooze && <SnoozeWhen key="when" until={review.snooze.until} />]}
-        actions={<AnswerNowButton busy={busy} onClick={wake} />}
+        facts={[snoozesPlan(review) ? "Snoozed plan" : "Snoozed question", review.snooze && <SnoozeWhen key="when" until={review.snooze.until} />]}
+        actions={<AnswerNowButton busy={busy} onClick={wake} plan={snoozesPlan(review)} />}
       />
-      <p className="inbox-line inbox-snoozed-question">{review.title}</p>
+      <p className="inbox-line inbox-snoozed-question"><ReviewTitleText review={review} preferOriginalQuestion /></p>
       {review.snooze && (
         <p className="inbox-line">Meanwhile: {lowerFirst(snoozeMeanwhileLabel(review, review.snooze))}</p>
       )}
@@ -320,7 +343,7 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
 
 /**
  * A Stuck row set aside with Remind me later, on the inbox's Snoozed tab, under the
- * `inbox-title-bar` preview: who, under which rule, when it comes back, and **Show now**. Show now
+ * `inbox-title-bar` flag: who, under which rule, when it comes back, and **Show now**. Show now
  * clears the snooze through the daemon's sweep path, so the row returns the way an expired one
  * does: the change event, then the refetch.
  */
@@ -391,22 +414,22 @@ export function SnoozedReviewCard({
     <div
       className="review-snoozed"
       role="note"
-      aria-label={`Snoozed: ${review.title}`}
+      aria-label={`Snoozed: ${plainLinkText(review.title)}`}
       data-turn-id={delivery?.state === "delivered" ? delivery.turnId : undefined}
     >
       <div className="review-answer-head">
         <span className="review-answer-who review-snoozed-who">Snoozed</span>
-        <span className="review-answer-title">{review.title}</span>
+        <span className="review-answer-title"><ReviewTitleText review={review} preferOriginalQuestion /></span>
         <ConversationTimestamp at={snooze?.at ?? review.createdAt} className="turn-time" />
       </div>
       <div className="review-snoozed-foot">
         <ClockGlyph />
-        <span>
+        <span className="review-snoozed-line">
           {snooze && parked ? <SnoozeWhen until={snooze.until} /> : "Snoozed"}
           {snooze && <> · meanwhile: {lowerFirst(snoozeMeanwhileLabel(review, snooze))}</>}
         </span>
         <span className="inbox-spacer" />
-        {parked && <AnswerNowButton busy={busy} onClick={wake} />}
+        {parked && <AnswerNowButton busy={busy} onClick={wake} plan={snoozesPlan(review)} />}
       </div>
       {delivery && <ReviewDeliveryNote delivery={delivery} />}
       {err && <p className="review-err">{err}</p>}

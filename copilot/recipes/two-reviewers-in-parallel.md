@@ -4,6 +4,6 @@
 2. In an evaluation stage, pick a Persona, then add a second one.
 3. Publish the workflow.
 
-Both reviewers read the same submission, and the stage moves on only when every member passes.
+See [how an evaluation stage advances](../../docs/workflows.md#evaluation-stage-advancement).
 
 Source: docs/workflows.md#workflow-drafts-and-published-versions

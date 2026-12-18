@@ -1,9 +1,10 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import type { ReplyTarget } from "@shared/reports.ts";
 import { spokenNameLabel } from "@shared/voice-names.ts";
-import { NO_SPOKEN_VERSION, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
+import { NO_SPOKEN_VERSION, REPLY_DELIVERY_REASON_LABELS, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { relativeTime } from "../lib/format.ts";
 import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
+import { rememberReplyDraftSource } from "../lib/reportDrafts.ts";
 import { useReportAuthorIdentity } from "../lib/sessionReports.ts";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
@@ -11,7 +12,7 @@ import { InboxActionButton } from "./AgentName.tsx";
 import { InboxAnswer } from "./InboxAnswer.tsx";
 import { InboxHead } from "./InboxHead.tsx";
 import { InboxVoiceFoot } from "./InboxVoiceFoot.tsx";
-import { PlanView } from "./PlanView.tsx";
+import { InboxWrittenPreview } from "./InboxWrittenPreview.tsx";
 
 /** Where a Reply card keeps what the operator is typing (`lib/reportDrafts.ts`), apart from every report's. */
 export function replyDraftKey(reply: Pick<VoiceReplyItem, "id">): string {
@@ -69,6 +70,10 @@ export function ReplyCard({ reply, controls }: { reply: VoiceReplyItem; controls
   // A task keeps its call sign across sessions, as on the report card.
   const speaker = useContext(VoiceRosterContext).find(r => r.key === reply.author.key || (r.taskId && r.taskId === reply.taskId) || r.sessionId === reply.sessionId);
   const title = replyTitle(reply.text);
+  const deliveryReason = reply.deliveryReason ? REPLY_DELIVERY_REASON_LABELS[reply.deliveryReason] : null;
+  useEffect(() => {
+    rememberReplyDraftSource({ replyId: reply.id, sessionId: reply.sessionId, authorName: name, title });
+  }, [reply.id, reply.sessionId, name, title]);
   const job = controls.playing(reply);
   const [error, setError] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(reply.playable ? null : NO_SPOKEN_VERSION);
@@ -122,10 +127,10 @@ export function ReplyCard({ reply, controls }: { reply: VoiceReplyItem; controls
   return (
     <article data-voice-kind={voice ? "reply" : undefined} data-voice-id={reply.id} data-voice-session={reply.sessionId}
       data-voice-key={speaker?.key} className="agent-report-card is-open voice-reply-card" aria-label={`Reply: ${title}, from ${inboxSubjectText(subject)}`}>
-      {/* The list row shows the first line as the title; the pane shows the whole reply under its session's name. */}
+      {/* The list row shows the first line as the title; the pane renders under its session's name. */}
       <InboxHead subject={subject} lead={<span className="inbox-glyph" aria-hidden>↩</span>} facts={[relativeTime(reply.filedAt), "Reply"]} />
       <div className="agent-report-body">
-        <PlanView markdown={reply.text} />
+        <InboxWrittenPreview key={reply.id} id={`reply-${reply.id}`} markdown={reply.text} author={author} reason={deliveryReason} />
         {reply.truncated && <p className="inbox-line dim">This reply is longer than the inbox keeps. The rest is in the conversation.</p>}
         <InboxAnswer
           noun="reply"

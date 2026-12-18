@@ -1627,7 +1627,9 @@ async function interruptReportRepair(t: TestContext, id: string) {
   mkdirSync(join(repo, "docs/reports/result"), { recursive: true });
   writeFileSync(join(repo, path), "<!doctype html><title>Original</title>");
   const repair = h.manager.resubmit(runId, { requestId: "repair", resubmitUnchanged: true });
-  await waitFor(() => calls === 3, "repair did not reach reconciliation");
+  // A real git capture, then two reconciliation calls that fail as transport and are retried,
+  // before the third: 2 to 6 s on a quiet machine, so the default 5 s budget flaked under load.
+  await waitFor(() => calls === 3, "repair did not reach reconciliation", 30_000);
   const checkpoint = h.store.latestSubmission(runId)!;
   const frozen = WorkflowContextSnapshotSchema.parse(checkpoint.context).evidence;
   const report = frozen.artifacts!.find(item => item.displayName === path);
@@ -1840,9 +1842,12 @@ test("sequential A and B preflight repairs retain A's winner through real frozen
 
 async function captureFailureHarness(t: TestContext, id: string, options: Parameters<typeof harness>[3] & {
   failure?: "changed" | "missing" | "invalid_utf8";
+  withCommand?: boolean;
+  withSibling?: boolean;
+  sharedPath?: "failed" | "other";
   coverage?: WorkflowEvidenceCoverageClaim[];
 } = {}) {
-  const { failure = "changed", coverage, ...workflowOptions } = options;
+  const { failure = "changed", coverage, withCommand, withSibling, sharedPath, ...workflowOptions } = options;
   const h = await harness(t, id, undefined, { evidenceReadinessPolicy: "off", ...workflowOptions });
   mkdirSync(join(repositoryRoot, ".evidence"), { recursive: true });
   const dir = mkdtempSync(join(repositoryRoot, ".evidence", "capture-test-"));
@@ -1852,9 +1857,10 @@ async function captureFailureHarness(t: TestContext, id: string, options: Parame
   writeFileSync(imagePath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
   await h.manager.stageAgentEvidence(id, { images: [{ kind: "agent", clientItemId: "retained-image",
     path: relative(repositoryRoot, imagePath), caption: "Valid proof frozen before text capture failed", repositoryScope: "all" }] });
-  const register = async (clientItemId: string, claims?: WorkflowEvidenceCoverageClaim[]) => {
+  const register = async (clientItemId: string, claims?: WorkflowEvidenceCoverageClaim[], source = path,
+    replacesClientItemId?: string) => {
     const staged = await h.manager.stageAgentEvidence(id, {
-      images: [], artifacts: [{ kind: "text", clientItemId, path: relative(repositoryRoot, path),
+      images: [], artifacts: [{ kind: "text", clientItemId, replacesClientItemId, path: relative(repositoryRoot, source),
         caption: "Handoff proof", repositoryScope: "all" }],
       coverage: claims,
     });
@@ -1862,19 +1868,30 @@ async function captureFailureHarness(t: TestContext, id: string, options: Parame
   };
   writeFileSync(path, "Original handoff\n");
   await register("original-handoff", coverage);
+  const stageCommand = () => h.manager.stageAgentEvidence(id, {
+    images: [], commandOutputs: [{ kind: "command", command: "verify", output: "real check",
+      exitCode: 0, caption: "Execution proof", repositoryScope: "all", clientItemId: "other-check" }],
+  });
+  if (withCommand) await stageCommand();
+  const other = join(dir, "other.md");
+  if (withSibling || sharedPath === "other") {
+    writeFileSync(other, "Other proof\n");
+    await register("other-first", undefined, other);
+    if (sharedPath === "other") await register("other-second", undefined, other);
+  }
   switch (failure) {
     case "missing": rmSync(path); break;
     case "invalid_utf8": writeFileSync(path, Buffer.from([0xff, 0xfe])); break;
     case "changed":
       writeFileSync(path, "Corrected handoff with focused rollback evidence\n");
-      await register("corrected-handoff");
+      if (sharedPath === "failed") await register("corrected-handoff");
       break;
   }
   const result = await h.manager.submit(h.binding.id, { requestId: "capture-failure" });
   assert.equal(result.ok, false);
   const run = h.store.activeRunForBinding(h.binding.id)!;
   assert.equal(run.currentPhase, options.uncertainDelivery ? "delivery_uncertain" : "image_evidence_capture");
-  return { ...h, run, path, register };
+  return { ...h, run, path, other, register, stageCommand };
 }
 
 for (const failure of ["missing", "invalid_utf8"] as const) {
@@ -1899,6 +1916,8 @@ for (const failure of ["missing", "invalid_utf8"] as const) {
     assert.match(packet, failure === "missing" ? /path does not exist/ : /must be valid UTF-8/);
     assert.match(packet, /Regenerate missing or invalid proof/);
     assert.match(packet, /NEW item id/);
+    assert.match(packet, /each unfrozen item id separately, even when several ids share a path/);
+    assert.match(packet, /set replacesClientItemId to the failed item's original clientItemId/);
 
     writeFileSync(h.path, "Regenerated valid handoff proof\n");
     await h.register("replacement-handoff");
@@ -2427,12 +2446,13 @@ test("restart resumes an atomically reserved capture child without spending a se
   assert.equal(h.injected.length, 1);
 });
 
-test("restaging the already-correct registration repairs capture without changing its bytes or generation", async (t) => {
+test("restaging the restored original repairs capture without changing its registered bytes or generation", async (t) => {
   const id = "capture-restage-identical";
   const h = await captureFailureHarness(t, id);
   await waitFor(() => h.store.listDeliveries(h.run.id).some((d) => d.state === "delivered"), "no delivery");
   const parent = h.store.latestSubmission(h.run.id)!;
-  await h.register("corrected-handoff");
+  writeFileSync(h.path, "Original handoff\n");
+  await h.register("original-handoff");
   assert.equal(h.store.workflowEvidenceGeneration(h.binding.noteKey, repositoryRoot), parent.stagedImageGeneration);
   h.registry.getSession(id)!.state = "idle";
   await h.manager.sweepResumptions(Date.now() + 60_000);
@@ -2440,7 +2460,7 @@ test("restaging the already-correct registration repairs capture without changin
   const child = h.store.latestSubmission(h.run.id)!;
   assert.equal(child.round, parent.round);
   assert.equal(h.store.listSubmissionTextArtifacts(child.id).length, 1);
-  assert.equal(h.store.listReservedWorkflowEvidence(child.id).some((v) => v.clientItemId === "original-handoff"), false);
+  assert.equal(h.store.listReservedWorkflowEvidence(child.id).some((v) => v.clientItemId === "original-handoff"), true);
 });
 
 test("registration rejects unknown ids atomically and freezes an authoritative repair id", async (t) => {
@@ -2737,4 +2757,613 @@ test("an earlier deferral with changed criterion text cannot hold an exhausted s
   } });
   assert.equal(h.store.continueExhaustedEvidenceReadiness(h.runId, h.submissionId, Date.now()), true);
   assert.equal(h.store.deferredCriterion(h.runId)?.criterion.text, criterion.text);
+});
+
+for (const first of ["replacement", "corrected-handoff"]) {
+  test(`shared failed path needs separate proof for both ids across restart, staging ${first} first`, async t => {
+    const id = "capture-shared-" + first;
+    const h = await captureFailureHarness(t, id, { sharedPath: "failed" });
+    await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+    const parent = h.store.latestSubmission(h.run.id)!;
+    const reservations = h.store.listReservedWorkflowEvidence(parent.id);
+    assert.equal(h.store.evidencePreparationFailure(parent.id)?.itemClientId, "original-handoff");
+    assert.equal(h.store.listSubmissionTextArtifacts(parent.id).length, 0);
+    await h.register(first);
+    h.registry.getSession(id)!.state = "idle";
+    await h.manager.sweepResumptions(Date.now() + 60_000);
+    await h.manager.stop();
+    h.manager.start();
+    await h.manager.sweepResumptions(Date.now() + 120_000);
+    assert.equal(h.store.listSubmissions(h.run.id).length, 1, "one staged item cannot stand for two registrations");
+    assert.equal(h.injected.length, 1);
+    await h.register(first === "replacement" ? "corrected-handoff" : "replacement");
+    await h.manager.sweepResumptions(Date.now() + 180_000);
+    await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "complete proof did not reach review");
+    await h.manager.sweepResumptions(Date.now() + 240_000);
+    assert.equal(h.store.listSubmissions(h.run.id).length, 2);
+    assert.deepEqual(h.store.listReservedWorkflowEvidence(parent.id), reservations);
+    const child = h.store.latestSubmission(h.run.id)!;
+    assert.equal(child.round, parent.round);
+    assert.equal(child.segment, parent.segment + 1);
+    assert.deepEqual(h.store.listReservedWorkflowEvidence(child.id).map(row => row.clientItemId).sort(),
+      ["corrected-handoff", "replacement", "retained-image"]);
+    assert.equal(h.store.listSubmissionTextArtifacts(child.id).length, 2);
+    assert.equal(h.store.listAttempts(child.id).filter(a => a.persona).length, 1);
+  });
+}
+
+test("one new registration cannot replace two unfrozen siblings on another shared path", async t => {
+  const id = "capture-shared-siblings";
+  const h = await captureFailureHarness(t, id, { sharedPath: "other" });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  const parent = h.store.latestSubmission(h.run.id)!;
+  assert.equal(h.store.listSubmissionTextArtifacts(parent.id).length, 0);
+  await h.register("replacement");
+  await h.register("other-new", undefined, h.other);
+  h.registry.getSession(id)!.state = "idle";
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1, "the other file still needs a second registration");
+  await h.register("other-new-2", undefined, h.other);
+  await h.manager.sweepResumptions(Date.now() + 120_000);
+  await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "complete proof did not reach review");
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.deepEqual(h.store.listReservedWorkflowEvidence(child.id).map(row => row.clientItemId).sort(),
+    ["other-new", "other-new-2", "replacement", "retained-image"]);
+  assert.equal(h.store.listSubmissionTextArtifacts(child.id).length, 3);
+});
+
+test("a valid link to a reserved sibling stays blocked until the failed item gets its own new-path replacement", async t => {
+  const id = "capture-link-target";
+  const h = await captureFailureHarness(t, id, { failure: "missing", withSibling: true });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  const parent = h.store.latestSubmission(h.run.id)!;
+  assert.equal(h.store.evidencePreparationFailure(parent.id)?.itemClientId, "original-handoff");
+  const reservations = h.store.listReservedWorkflowEvidence(parent.id);
+  assert.deepEqual(reservations.filter(row => row.evidenceKind === "text").map(row => row.clientItemId).sort(),
+    ["original-handoff", "other-first"]);
+  await h.register("other-first", undefined, h.other);
+  const siblingCopy = join(h.path, "..", "other-copy.md");
+  writeFileSync(siblingCopy, "New sibling proof\n");
+  await h.register("other-copy", undefined, siblingCopy, "other-first");
+  h.registry.getSession(id)!.state = "idle";
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.store.getRun(h.run.id)?.status, "blocked");
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  assert.equal(h.store.listAttempts(parent.id).length, 0);
+  const restored = join(h.path, "..", "restored.md");
+  writeFileSync(restored, "Restored handoff\n");
+  await h.register("restored", undefined, restored, "original-handoff");
+  await h.manager.sweepResumptions(Date.now() + 120_000);
+  await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "linked repair did not reach review");
+  await h.manager.sweepResumptions(Date.now() + 180_000);
+  assert.equal(h.store.listSubmissions(h.run.id).length, 2);
+  assert.deepEqual(h.store.listReservedWorkflowEvidence(parent.id), reservations);
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.equal(child.round, parent.round);
+  assert.equal(child.segment, parent.segment + 1);
+  assert.equal(h.store.listAttempts(child.id).filter(attempt => attempt.persona).length, 1);
+  assert.deepEqual(h.store.listReservedWorkflowEvidence(child.id).map(row => row.clientItemId).sort(),
+    ["other-copy", "other-first", "restored", "retained-image"]);
+});
+
+test("removing and reusing the failed client id cannot redirect a linked replacement or start review after restart", async t => {
+  const id = "capture-reused-link-target";
+  const h = await captureFailureHarness(t, id, { failure: "missing" });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  const parent = h.store.latestSubmission(h.run.id)!;
+  const target = h.store.listReservedWorkflowEvidence(parent.id).find(item => item.clientItemId === "original-handoff")!;
+  assert.equal(h.store.evidencePreparationFailure(parent.id)?.itemClientId, target.clientItemId);
+  const replacement = join(h.path, "..", "replacement.md");
+  writeFileSync(replacement, "Replacement proof\n");
+  await h.register("replacement", undefined, replacement, target.clientItemId);
+  const linkedTarget = () => openDb().prepare(`SELECT replaces_staging_id FROM workflow_evidence_staging
+    WHERE note_key = ? AND client_item_id = 'replacement'`).get(h.binding.noteKey)?.replaces_staging_id;
+  assert.equal(linkedTarget(), target.id);
+
+  // Restage the exact original to make it removable, then reuse the public
+  // name for another valid file of the same kind and scope.
+  writeFileSync(h.path, "Original handoff\n");
+  await h.register(target.clientItemId);
+  h.store.removeWorkflowEvidence(h.binding.noteKey, target.clientItemId);
+  writeFileSync(h.other, "Different handoff\n");
+  await h.register(target.clientItemId, undefined, h.other);
+  const staged = h.store.listWorkflowEvidence(h.binding.noteKey);
+  const reused = staged.artifacts.find(item => item.clientItemId === target.clientItemId)!;
+  assert.notEqual(reused.id, target.id);
+  assert.equal(reused.repositoryScope, target.repositoryScope);
+  assert.equal(linkedTarget(), target.id);
+  await h.manager.stop();
+  h.manager.start();
+  await waitFor(() => !h.manager["retentionRunning"], "restart reconciliation did not settle");
+  h.registry.getSession(id)!.state = "idle";
+  for (const elapsed of [60_000, 120_000]) {
+    await h.manager.sweepResumptions(Date.now() + elapsed);
+    assert.equal(h.store.getRun(h.run.id)?.status, "blocked");
+    assert.deepEqual(h.store.listSubmissions(h.run.id), [parent]);
+    assert.equal(h.store.listAttempts(parent.id).length, 0);
+    assert.equal(h.store.listEvents(h.run.id).some(event => event.kind === "evidence_capture_repair_reserved"), false);
+    assert.deepEqual(h.store.listWorkflowEvidence(h.binding.noteKey), staged);
+  }
+});
+
+test("two explicit replacements for one failed registration block until one is withdrawn", async t => {
+  const id = "capture-ambiguous-replacements";
+  const h = await captureFailureHarness(t, id, { failure: "missing" });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  const parent = h.store.latestSubmission(h.run.id)!;
+  for (const name of ["first", "second"]) {
+    const path = join(h.path, "..", name + ".txt");
+    writeFileSync(path, name);
+    await h.register(name, undefined, path, "original-handoff");
+  }
+  h.registry.getSession(id)!.state = "idle";
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.store.getRun(h.run.id)?.status, "blocked");
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  assert.equal(h.store.listAttempts(parent.id).length, 0);
+  h.store.removeWorkflowEvidence(h.binding.noteKey, "second");
+  await h.manager.sweepResumptions(Date.now() + 120_000);
+  await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "single replacement did not advance");
+  assert.equal(h.store.listSubmissions(h.run.id).length, 2);
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.equal(child.round, parent.round);
+  assert.deepEqual(h.store.listSubmissionTextArtifacts(child.id).map(item => item.content), ["first"]);
+});
+
+test("a new-path candidate cannot also cover a sibling on that path", async t => {
+  const id = "capture-distinct-new-path";
+  const h = await captureFailureHarness(t, id, { sharedPath: "other" });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  await h.register("other-first", undefined, h.other);
+  await h.register("other-new", undefined, h.other, "original-handoff");
+  h.registry.getSession(id)!.state = "idle";
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  await h.register("other-second", undefined, h.other);
+  await h.manager.sweepResumptions(Date.now() + 120_000);
+  await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "distinct new-path proof was missed");
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.deepEqual(h.store.listReservedWorkflowEvidence(child.id).map(row => row.clientItemId).sort(),
+    ["other-first", "other-new", "other-second", "retained-image"]);
+});
+
+for (const change of ["removed", "rewritten", "restaged"]) {
+  test(`a frozen sibling survives a ${change} tray row and reaches same-round review with its original bytes`, async t => {
+    const { readSubmissionImageBody } = await import("../src/server/workflows/images.ts");
+    const id = "capture-frozen-" + change;
+    const h = await captureFailureHarness(t, id, { failure: "missing" });
+    await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+    const parent = h.store.latestSubmission(h.run.id)!;
+    const [original] = h.store.listSubmissionImages(parent.id);
+    assert.ok(original);
+    const identities = h.store.submissionFrozenEvidenceIdentities(parent.id);
+    assert.deepEqual(identities, [{ clientItemId: "retained-image", evidenceId: original.id, repositoryScope: "all" }]);
+    const source = join(h.path, "..", "retained.png");
+    const bytes = readFileSync(source);
+    const stage = (path: string) => h.manager.stageAgentEvidence(id, { images: [{
+      kind: "agent", clientItemId: "retained-image", path: relative(repositoryRoot, path),
+      caption: original.caption, repositoryScope: "all",
+    }] });
+    await stage(source);
+    const next = Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==", "base64");
+    if (change === "removed") {
+      h.store.removeWorkflowEvidence(h.binding.noteKey, "retained-image");
+    } else if (change === "rewritten") {
+      const gif = join(h.path, "..", "later.gif");
+      writeFileSync(gif, next);
+      await stage(gif);
+    }
+    writeFileSync(source, "original source no longer available");
+    writeFileSync(h.path, "Repaired handoff\n");
+    await h.register("replacement");
+    h.registry.getSession(id)!.state = "idle";
+    await h.manager.sweepResumptions(Date.now() + 60_000);
+    assert.equal(h.store.listSubmissions(h.run.id).length, 2);
+    await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "frozen proof did not reach review");
+    const child = h.store.latestSubmission(h.run.id)!;
+    assert.equal(child.parentSubmissionId, parent.id);
+    assert.equal(child.round, parent.round);
+    assert.equal(child.segment, parent.segment + 1);
+    assert.equal(h.store.listAttempts(child.id).filter(attempt => attempt.persona).length, 1);
+    assert.deepEqual(h.store.listSubmissionTextArtifacts(child.id).map(a => a.content), ["Repaired handoff\n"]);
+    const images = h.store.listSubmissionImages(child.id);
+    const carried = images.find(image => image.inheritedFrom?.submissionId === parent.id);
+    assert.equal(carried?.sha256, original.sha256);
+    assert.deepEqual(readSubmissionImageBody(h.store, h.run.id, carried!.id).data, bytes);
+    assert.deepEqual(h.store.listSubmissionImages(parent.id), [original]);
+    assert.deepEqual(h.store.submissionFrozenEvidenceIdentities(parent.id), identities);
+    assert.deepEqual(readSubmissionImageBody(h.store, h.run.id, original.id).data, bytes);
+    const current = h.store.submissionFrozenEvidenceIdentities(child.id).filter(item => item.clientItemId === "retained-image");
+    assert.equal(current.length, 1);
+    assert.equal(current[0]!.evidenceId, change === "rewritten" ? images.find(image => !image.inheritedFrom)!.id : carried!.id);
+    if (change === "rewritten") {
+      const fresh = images.find(image => !image.inheritedFrom)!;
+      assert.deepEqual(readSubmissionImageBody(h.store, h.run.id, fresh.id).data, next);
+    }
+  });
+
+  if (change === "restaged") continue;
+  test(`a restaged sibling ${change} from the tray cannot silently satisfy its parent reservation`, async t => {
+    const id = "capture-restaged-" + change;
+    const h = await captureFailureHarness(t, id, { sharedPath: "failed" });
+    await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+    await h.register("corrected-handoff");
+    if (change === "removed") {
+      h.store.removeWorkflowEvidence(h.binding.noteKey, "corrected-handoff");
+    } else {
+      writeFileSync(h.other, "Unrelated file\n");
+      await h.register("corrected-handoff", undefined, h.other);
+    }
+    await h.register("replacement");
+    h.registry.getSession(id)!.state = "idle";
+    await h.manager.sweepResumptions(Date.now() + 60_000);
+    assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  });
+}
+
+test("repair refuses an unavailable frozen body when its restaged source also changed", async t => {
+  const { resolveEvidenceStoragePath } = await import("../src/server/workflows/images.ts");
+  const id = "capture-missing-frozen-body";
+  const h = await captureFailureHarness(t, id, { failure: "missing" });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  const parent = h.store.latestSubmission(h.run.id)!;
+  const [original] = h.store.submissionImageStorageRecords(parent.id);
+  const path = join(h.path, "..", "retained.png");
+  await h.manager.stageAgentEvidence(id, { images: [{
+    kind: "agent", clientItemId: "retained-image", path: relative(repositoryRoot, path),
+    caption: original!.caption, repositoryScope: "all",
+  }] });
+  const body = resolveEvidenceStoragePath(original!.storageRelativePath);
+  renameSync(body, body + ".held");
+  t.after(() => renameSync(body + ".held", body));
+  writeFileSync(path, "no longer an image");
+  writeFileSync(h.path, "Repaired handoff\n");
+  await h.register("replacement");
+  h.registry.getSession(id)!.state = "idle";
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.equal(child.parentSubmissionId, parent.id);
+  assert.equal(h.store.evidencePreparationFailure(child.id)?.itemClientId, "retained-image");
+  assert.equal(h.store.listAttempts(child.id).length, 0);
+  assert.deepEqual(h.store.listSubmissionImages(child.id), []);
+});
+
+test("a session must preserve unfrozen command proof when repairing a failed file", async t => {
+  const id = "capture-preserve-command";
+  const h = await captureFailureHarness(t, id, { failure: "missing", withCommand: true });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  h.registry.getSession(id)!.state = "idle";
+  writeFileSync(h.path, "Restored proof\n");
+  await h.register("replacement");
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  await h.stageCommand();
+  await h.manager.sweepResumptions(Date.now() + 120_000);
+  await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "complete proof did not reach review");
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.equal(h.store.listSubmissionTextArtifacts(child.id).length, 2);
+  assert.equal(h.store.listSubmissionImages(child.id).length, 1);
+});
+
+test("a restaged screenshot and unrelated text stay blocked until an explicitly linked new-path replacement arrives", async t => {
+  const id = "repair-requires-replacement";
+  const h = await captureFailureHarness(t, id, { failure: "missing" });
+  await waitFor(() => h.store.listDeliveries(h.run.id).some(d => d.state === "delivered"), "missing packet");
+  const original = h.store.latestSubmission(h.run.id)!;
+  await h.manager.stageAgentEvidence(id, { images: [{ kind: "agent", clientItemId: "retained-image",
+    path: relative(repositoryRoot, join(h.path, "..", "retained.png")),
+    caption: "Valid proof frozen before text capture failed", repositoryScope: "all" }] });
+  h.registry.getSession(id)!.state = "idle";
+  await h.manager.stop();
+  h.manager.start();
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  assert.equal(h.injected.length, 1);
+  writeFileSync(h.other, "Unrelated log\n");
+  await h.register("unrelated", undefined, h.other);
+  await h.manager.sweepResumptions(Date.now() + 120_000);
+  assert.equal(h.store.listSubmissions(h.run.id).length, 1);
+  assert.equal(h.store.listAttempts(original.id).length, 0);
+  const restored = join(h.path, "..", "restored.md");
+  writeFileSync(restored, "Restored proof\n");
+  for (const invalid of ["unknown-id", "retained-image", "unrelated"]) {
+    await assert.rejects(h.register("restored-proof", undefined, restored, invalid),
+      { code: "invalid_evidence_replacement" });
+  }
+  await assert.rejects(h.register("original-handoff", undefined, restored, "original-handoff"),
+    { code: "invalid_evidence_replacement" });
+  await assert.rejects(h.manager.stageAgentEvidence(id, {
+    images: [], artifacts: [{ kind: "text", clientItemId: "restored-proof", replacesClientItemId: "original-handoff",
+      path: relative(repositoryRoot, restored), caption: "Handoff proof", repositoryScope: "repo-01" }],
+  }), { code: "invalid_evidence_replacement" });
+  await h.register("restored-proof", undefined, restored, "original-handoff");
+  await h.manager.stop();
+  h.manager.start();
+  await h.manager.sweepResumptions(Date.now() + 150_000);
+  await waitFor(() => h.store.getRun(h.run.id)?.status === "completed", "review did not finish");
+  await h.manager.sweepResumptions(Date.now() + 180_000);
+  assert.deepEqual(h.store.getSubmission(original.id), original);
+  assert.equal(h.store.listSubmissions(h.run.id).length, 2);
+  const child = h.store.latestSubmission(h.run.id)!;
+  assert.equal(child.round, original.round);
+  assert.deepEqual(h.store.listSubmissionTextArtifacts(child.id).map(row => row.content).sort(),
+    ["Restored proof\n", "Unrelated log\n"]);
+  assert.equal(h.injected.length, 1);
+  assert.equal(h.store.listAttempts(child.id).filter(a => a.persona).length, 1);
+});
+
+test("a tracked edit after sealing offers an explicit retry of the same reservation after restart", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { recoveryChoicesFor } = await import("../src/shared/workflow-recovery-moves.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: false }));
+  const id = "changed-after-sealing";
+  const root = realpathSync(mkdtempSync(join(home, "sealed-checkout-")));
+  seedGitRepo(root, { files: { "tracked.txt": "base" } });
+  const h = await harness(t, id, undefined, {
+    cwd: root, repositoryAccess: "read", deliveryMode: "preview", readContextRaw: readWorkflowContextRaw,
+    evidenceReadinessPolicy: "off",
+  });
+  await h.manager.stageAgentEvidence(id, {
+    images: [], commandOutputs: [{ kind: "command", command: "verify", output: "verified",
+      exitCode: 0, caption: "Registered proof", repositoryScope: "all", clientItemId: "check" }],
+  });
+  const service = h.manager.repositoryArtifacts;
+  const validate = service.stillCurrent.bind(service);
+  const check = t.mock.method(service, "stillCurrent", async (...args: Parameters<typeof validate>) => {
+    writeFileSync(join(root, "tracked.txt"), "stable edit after sealing");
+    return validate(...args);
+  }, { times: 1 });
+  const submitted = await h.manager.submit(h.binding.id, { requestId: id });
+  assert.equal(submitted.ok, false);
+  assert.equal(check.mock.callCount(), 1);
+  const run = h.store.activeRunForBinding(h.binding.id)!;
+  const original = h.store.latestSubmission(run.id)!;
+  const proof = h.store.listReservedWorkflowEvidence(original.id);
+  assert.equal(proof.length, 1);
+  const found = h.manager.run(run.id);
+  assert.ok(found.kind === "found");
+  const offer = recoveryChoicesFor(found.detail);
+  assert.match(offer?.ask?.context ?? "", /Attempt 1 changed input: sealed checkout boundary/);
+  assert.match(offer?.ask?.context ?? "", /Attempt 2 changed input: sealed checkout boundary/);
+  const retry = offer!.choices[0]!;
+  assert.ok(retry.mode === "session" && retry.request.action === "resubmit");
+  assert.equal(retry.request.parameters.captureSubmissionId, original.id);
+  await h.manager.stop();
+  h.manager.start();
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.store.listAttempts(original.id).length, 0);
+  const resumed = await h.manager.resubmit(run.id, retry.request.parameters);
+  assert.ok(resumed.ok, JSON.stringify(resumed));
+  assert.equal(resumed.value.submission.id, original.id);
+  assert.equal(h.store.listSubmissions(run.id).length, 1);
+  assert.deepEqual(h.store.listReservedWorkflowEvidence(original.id), proof);
+});
+
+for (const code of ["ENOSPC", "artifact_storage_space", "EIO"] as const) {
+  const outcome = code === "EIO" ? "blocks reserved retry after a snapshot-write failure"
+    : "keeps the low-space remedy and the original reservation";
+  test(`${code} during a worktree directory change ${outcome}`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { recoveryChoicesFor } = await import("../src/shared/workflow-recovery-moves.ts");
+    applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: true });
+    t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: false }));
+    const id = "space-and-move-" + code;
+    const root = realpathSync(mkdtempSync(join(home, "space-during-seal-")));
+    seedGitRepo(root);
+    const h = await harness(t, id, undefined, {
+      cwd: root, repositoryAccess: "read", deliveryMode: "preview", readContextRaw: readWorkflowContextRaw,
+      evidenceReadinessPolicy: "off",
+    });
+    await h.manager.stageAgentEvidence(id, {
+      images: [], commandOutputs: [{ kind: "command", command: "verify", output: "verified",
+        exitCode: 0, caption: "Registered proof", repositoryScope: "all", clientItemId: "check" }],
+    });
+    const service = h.manager.repositoryArtifacts;
+    t.after(() => service.settled());
+    const storage = service["storage"];
+    const write = storage.write.bind(storage);
+    let failures = 0;
+    const fault = t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+      if (args[1] !== join(args[0], "artifact", "manifest.tmp")) return write(...args);
+      writeFileSync(join(root, `concurrent-${++failures}.txt`), "concurrent write");
+      throw Object.assign(new Error("private storage path " + args[1]), { code });
+    });
+    assert.equal((await h.manager.submit(h.binding.id, { requestId: id })).ok, false);
+    fault.mock.restore();
+    const run = h.store.activeRunForBinding(h.binding.id)!;
+    const failure = workflowCaptureFailure({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+    assert.equal(failure?.code, code === "EIO" ? "repository_capture_unavailable" : code);
+    assert.equal(failures, 1, "a storage failure must stop the automatic capture loop");
+    assert.match(failure.error, /worktree directory change time/);
+    assert.doesNotMatch(failure.error, /private storage path|manifest\.tmp|Wait for checkout writes/);
+    const original = h.store.latestSubmission(run.id)!;
+    const proof = h.store.listReservedWorkflowEvidence(original.id);
+    assert.equal(proof.length, 1);
+    const found = h.manager.run(run.id);
+    assert.ok(found.kind === "found");
+    const offer = recoveryChoicesFor(found.detail);
+    if (code === "EIO") {
+      assert.match(failure.error, /snapshot write failed/i);
+      assert.doesNotMatch(failure.error, /Free space/);
+      assert.equal(found.detail.summary.recovery?.resubmit?.captureSubmissionId, undefined);
+      assert.ok(offer);
+      assert.equal(offer.choices.some(choice => choice.id === "retry-repository-capture"), false);
+      const retry = await h.manager.resubmit(run.id, { requestId: "io-retry", captureSubmissionId: original.id });
+      assert.ok(!retry.ok && retry.reason === "conflict");
+      assert.match(retry.message, /no longer eligible for repository capture retry/);
+      assert.deepEqual(h.store.listSubmissions(run.id), [original]);
+      assert.deepEqual(h.store.listReservedWorkflowEvidence(original.id), proof);
+      assert.equal(h.store.listAttempts(original.id).length, 0);
+      return;
+    }
+    assert.match(failure.error, /Free space on the Mission Control data volume/);
+    assert.match(offer?.ask?.context ?? "", /Free space on the Mission Control data volume/);
+    const retry = offer!.choices[0]!;
+    assert.ok(retry.mode === "session" && retry.request.action === "resubmit");
+    assert.equal(retry.request.parameters.captureSubmissionId, original.id);
+    const resumed = await h.manager.resubmit(run.id, retry.request.parameters);
+    assert.ok(resumed.ok, JSON.stringify(resumed));
+    assert.equal(resumed.value.submission.id, original.id);
+    assert.equal(h.store.listSubmissions(run.id).length, 1);
+    assert.deepEqual(h.store.listReservedWorkflowEvidence(original.id), proof);
+  });
+}
+
+test("mixed transcript and repository capture rejections stay generic and refuse reserved retry", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { recoveryChoicesFor } = await import("../src/shared/workflow-recovery-moves.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: false }));
+  const id = "mixed-capture-failures";
+  const root = realpathSync(mkdtempSync(join(home, "mixed-checkout-")));
+  seedGitRepo(root, { files: { "tracked.txt": "base" } });
+  let attempts = 0;
+  const h = await harness(t, id, undefined, {
+    cwd: root, repositoryAccess: "read", deliveryMode: "preview", readContextRaw: readWorkflowContextRaw,
+    evidenceReadinessPolicy: "off",
+    boundaryChanged: async () => {
+      if (++attempts === 1) return "transcript prefix contents";
+      // The second seal succeeds, then real final validation sees the edit.
+      writeFileSync(join(root, "tracked.txt"), "changed after sealing");
+      return false;
+    },
+  });
+  t.after(() => h.manager.repositoryArtifacts.settled());
+  await h.manager.stageAgentEvidence(id, {
+    images: [], commandOutputs: [{ kind: "command", command: "verify", output: "verified",
+      exitCode: 0, caption: "Registered proof", repositoryScope: "all", clientItemId: "check" }],
+  });
+  assert.equal((await h.manager.submit(h.binding.id, { requestId: id })).ok, false);
+  assert.equal(attempts, 2);
+  const run = h.store.activeRunForBinding(h.binding.id)!;
+  const failure = workflowCaptureFailure({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+  assert.equal(failure?.code, "repository_capture_unavailable");
+  assert.match(failure.error, /Attempt 1 changed input: transcript prefix contents/);
+  assert.match(failure.error, /Attempt 2 changed input: sealed checkout boundary during repository capture/);
+  const original = h.store.latestSubmission(run.id)!;
+  const proof = h.store.listReservedWorkflowEvidence(original.id);
+  assert.equal(proof.length, 1);
+  const found = h.manager.run(run.id);
+  assert.ok(found.kind === "found");
+  assert.equal(found.detail.summary.recovery?.resubmit?.captureSubmissionId, undefined);
+  const offer = recoveryChoicesFor(found.detail);
+  assert.ok(offer);
+  assert.equal(offer.choices.some(choice => choice.id === "retry-repository-capture"), false);
+  const retry = await h.manager.resubmit(run.id, { requestId: "mixed-retry", captureSubmissionId: original.id });
+  assert.ok(!retry.ok && retry.reason === "conflict");
+  assert.match(retry.message, /no longer eligible for repository capture retry/);
+  assert.equal(attempts, 2);
+  assert.deepEqual(h.store.listSubmissions(run.id), [original]);
+  assert.deepEqual(h.store.listReservedWorkflowEvidence(original.id), proof);
+});
+
+test("repeated repository changes stop after two attempts, reject new evidence and reuse only the original reservation on explicit retry after restart", async t => {
+  const { saveImageUpload } = await import("../src/server/uploads.ts");
+  const { ResubmitWorkflowSchema } = await import("../src/shared/protocol.ts");
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { RepositoryCaptureChanged } = await import("../src/server/workflows/repository-artifact/format.ts");
+  const { recoveryChoicesFor } = await import("../src/shared/workflow-recovery-moves.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: false }));
+  const id = "changed-repository";
+  const root = realpathSync(mkdtempSync(join(home, "changing-checkout-")));
+  seedGitRepo(root);
+  writeFileSync(join(root, "submitted.txt"), "captured");
+  const h = await harness(t, id, undefined, {
+    cwd: root, repositoryAccess: "read", deliveryMode: "preview", readContextRaw: readWorkflowContextRaw,
+    evidenceReadinessPolicy: "off",
+  });
+  await h.manager.stageAgentEvidence(id, {
+    images: [], commandOutputs: [{ kind: "command", command: "verify", output: "verified",
+      exitCode: 0, caption: "Registered proof", repositoryScope: "all", clientItemId: "check" }],
+  });
+  const sample = t.mock.method(h.manager.repositoryArtifacts, "sampleBoundary", async () => {
+    throw new RepositoryCaptureChanged("checkout metadata (index)");
+  });
+  const submitted = await h.manager.submit(h.binding.id, { requestId: id });
+  assert.equal(submitted.ok, false);
+  assert.equal(sample.mock.callCount(), 2);
+  const run = h.store.activeRunForBinding(h.binding.id)!;
+  const original = h.store.latestSubmission(run.id)!;
+  const proof = h.store.listReservedWorkflowEvidence(original.id);
+  assert.equal(proof.length, 1);
+  const found = h.manager.run(run.id);
+  assert.ok(found.kind === "found");
+  const offer = recoveryChoicesFor(found.detail);
+  assert.match(offer?.ask?.context ?? "", /Attempt 2 changed input: checkout metadata \(index\)/);
+  assert.deepEqual(offer?.ask?.options.map(o => o.label), ["Retry repository capture", "Leave blocked"]);
+  const retry = offer!.choices[0]!;
+  assert.ok(retry.mode === "session" && retry.request.action === "resubmit");
+  assert.equal(retry.request.parameters.captureSubmissionId, original.id);
+  await h.manager.stop();
+  h.manager.start();
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  await h.manager.resubmit(run.id, { requestId: id });
+  for (const invalid of [{ captureSubmissionId: "stale" }, { captureSubmissionId: original.id, resubmitUnchanged: true }]) {
+    assert.equal((await h.manager.resubmit(run.id, { requestId: id, ...invalid })).ok, false);
+  }
+  // A valid upload belongs to a fresh submission. Even a current retry cannot
+  // mix it into reserved proof or consume evidence waiting for the next round.
+  await h.manager.stageAgentEvidence(id, {
+    images: [], commandOutputs: [{ kind: "command", command: "verify-next", output: "later",
+      exitCode: 0, caption: "Next round", repositoryScope: "all", clientItemId: "next" }],
+  });
+  const staged = h.store.listWorkflowEvidence(h.binding.noteKey);
+  assert.deepEqual(staged.artifacts.map(item => item.clientItemId), ["next"]);
+  const { uploadId } = saveImageUpload(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"), "new.png");
+  const packet = ResubmitWorkflowSchema.parse({
+    ...retry.request.parameters,
+    evidence: [{ kind: "upload", uploadId, clientItemId: "new-upload", caption: "New proof", repositoryScope: "repo-01" }],
+  });
+  const refused = await h.manager.resubmit(run.id, packet);
+  assert.ok(!refused.ok && refused.reason === "conflict");
+  assert.match(refused.message, /no longer eligible for repository capture retry/);
+  assert.deepEqual(h.store.listWorkflowEvidence(h.binding.noteKey), staged);
+  assert.deepEqual(h.store.listReservedWorkflowEvidence(original.id), proof);
+  assert.deepEqual(h.store.listSubmissions(run.id), [original]);
+  assert.equal(h.store.listEvents(run.id).some(event => event.kind === "capture_resumed"), false);
+  assert.equal(sample.mock.callCount(), 2);
+  assert.equal(h.store.listAttempts(original.id).length, 0);
+  sample.mock.restore();
+  const resumed = await h.manager.resubmit(run.id, retry.request.parameters);
+  assert.ok(resumed.ok, JSON.stringify(resumed));
+  assert.equal(resumed.value.submission.id, original.id);
+  assert.equal(h.store.listSubmissions(run.id).length, 1);
+  assert.equal(h.store.listEvents(run.id).filter(event => event.kind === "capture_resumed").length, 1);
+  assert.deepEqual(h.store.listWorkflowEvidence(h.binding.noteKey), staged);
+  assert.deepEqual(h.store.listReservedWorkflowEvidence(original.id), proof);
+  assert.equal(h.store.listSubmissionTextArtifacts(original.id)[0]?.content, "Command: verify\nExit code: 0\nOutput:\nverified");
+});
+
+test("an agent image failure cannot automatically drop an unfrozen operator upload", async t => {
+  const { saveImageUpload } = await import("../src/server/uploads.ts");
+  const { recoveryChoicesFor } = await import("../src/shared/workflow-recovery-moves.ts");
+  const id = "capture-mixed-upload";
+  const h = await harness(t, id, undefined, { evidenceReadinessPolicy: "off" });
+  mkdirSync(join(repositoryRoot, ".evidence"), { recursive: true });
+  const dir = mkdtempSync(join(repositoryRoot, ".evidence", "mixed-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "source.png");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  writeFileSync(path, png);
+  await h.manager.stageAgentEvidence(id, { images: [{ kind: "agent", clientItemId: "agent-proof",
+    path: relative(repositoryRoot, path), caption: "Agent proof", repositoryScope: "all" }] });
+  writeFileSync(path, "invalid image");
+  const { uploadId } = saveImageUpload(png, "operator.png");
+  const result = await h.manager.submit(h.binding.id, { requestId: id, evidence: [
+    { kind: "upload", uploadId, clientItemId: "operator-proof", caption: "Operator proof", repositoryScope: "repo-01" },
+  ] });
+  assert.equal(result.ok, false);
+  const run = h.store.activeRunForBinding(h.binding.id)!;
+  assert.equal(run.currentPhase, "image_evidence_capture");
+  const original = h.store.latestSubmission(run.id)!;
+  assert.equal(h.store.evidencePreparationFailure(original.id)?.itemClientId, "agent-proof");
+  assert.equal(h.store.listReservedWorkflowEvidence(original.id).length, 2);
+  assert.equal(h.store.listSubmissionImages(original.id).length, 0);
+  await h.manager.sweepResumptions(Date.now() + 60_000);
+  assert.equal(h.injected.length, 0);
+  const found = h.manager.run(run.id);
+  assert.ok(found.kind === "found");
+  assert.equal(recoveryChoicesFor(found.detail)?.ask, null);
 });

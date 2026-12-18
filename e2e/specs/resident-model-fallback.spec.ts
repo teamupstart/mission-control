@@ -5,13 +5,15 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { argvValue, recordsIn } from "../fixtures/records.ts";
 import { APP_CONFIG_ENTRIES } from "../../src/shared/app-config-entries.ts";
 import { RESIDENT_CARD_NAMES_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagId, type FeatureFlagsConfig } from "../../src/shared/feature-flags.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { Task } from "../../src/shared/types.ts";
 
-// Resident model fallback (`resident-model-fallback`, docs/residents.md#model-fallback-preview).
+// Resident model fallback (`resident-model-fallback`, docs/residents.md#model-fallback).
 // A Claude resident whose turn ends at its usage limit moves to its Codex fallback: a new run on
 // the same revision, the fallback chip on its surfaces, and the message the exhausted turn never
 // answered sent again to the new conversation. Both agents are the e2e fakes; no tokens are spent.
@@ -22,7 +24,7 @@ const SIDEKICK_ID = "builtin:sidekick";
 const CHIP = "On fallback: GPT-5.6 Terra, Claude Code usage limit";
 const USAGE_LIMIT_TURN = "E2E_CLAUDE_USAGE_LIMIT";
 const SIDEKICK_PREVIEW_SETTINGS = {
-  mcp: { nativeSources: "pinned" },
+  mcp: { nativeSources: "all" },
   execution: { fallback: { agent: "codex", model: "gpt-6.1-terra", effort: "xhigh" } },
 };
 
@@ -70,10 +72,7 @@ async function openResident(page: Page, name = NAME): Promise<void> {
   await open.click();
 }
 
-// Model a native Claude workspace sandbox compatible with the Codex fallback.
-test.use({ daemonEnv: { MC_E2E_RESIDENT_WORKSPACE: "1" } });
-
-test("startup publishes the pinned Terra Sidekick when the fallback preview was already enabled", async ({ daemon }) => {
+test("startup keeps native sources for Terra Sidekick when the fallback preview was already enabled", async ({ daemon }) => {
   const before = (await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)!;
   expect(before.settings.mcp.nativeSources).toBe("all");
 
@@ -89,46 +88,63 @@ test("startup publishes the pinned Terra Sidekick when the fallback preview was 
   // This first read is from the new Registry and precedes any live flag changes.
   const firstPublished = await residentProfiles(daemon);
   expect(firstPublished.find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
-    revision: before.revision + 1,
+    revision: before.revision,
     settings: SIDEKICK_PREVIEW_SETTINGS,
   });
 });
 
-test("a failed Sidekick preview reconciliation keeps the catalog and retries on the next flag change", async ({ daemon, dashboard: page }) => {
-  const before = await residentProfiles(daemon);
-  const sidekick = before.find(({ id }) => id === SIDEKICK_ID)!;
+test("a failed startup reconciliation retries on a flag change and publishes native defaults without restarting", async ({ daemon, dashboard: page }) => {
+  const before = (await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)!;
+  // Discard the dashboard's snapshot before seeding the older release's revision.
+  await page.goto("about:blank");
+  await daemon.shutdown();
+  withDaemonDb(daemon, db => db.exec(`
+    UPDATE resident_profile_revisions SET settings_json = json_set(settings_json, '$.mcp.nativeSources', 'pinned')
+      WHERE profile_id IN ('builtin:sidekick', 'builtin:agent-shepherd', 'builtin:copilot');
+    CREATE TRIGGER refuse_native_upgrade BEFORE INSERT ON resident_profile_revisions
+      WHEN NEW.profile_id = 'builtin:sidekick'
+      BEGIN SELECT RAISE(ABORT, 'fixture rejected the native upgrade'); END;
+  `));
+  await daemon.restart();
+  await expect.poll(() => daemon.readLog()).toContain("fixture rejected the native upgrade");
+  expect((await residentProfiles(daemon)).find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
+    revision: before.revision, settings: { mcp: { nativeSources: "pinned" } },
+  });
   await page.goto(`${daemon.baseURL}/#/residents/${encodeURIComponent(SIDEKICK_ID)}`);
   const profile = page.getByRole("region", { name: "Resident profile Sidekick" });
   const sources = profile.getByRole("region", { name: "MCP servers" });
-  const allNative = sources.getByRole("radio", { name: "All native sources (not pinned)" });
-  await expect(allNative).toBeChecked();
-
-  withDaemonDb(daemon, (db) => db.exec(`
-    CREATE TRIGGER refuse_sidekick_preview_revision
-    BEFORE INSERT ON resident_profile_revisions
-    WHEN NEW.profile_id = 'builtin:sidekick'
-    BEGIN SELECT RAISE(ABORT, 'fixture rejected the Sidekick preview revision'); END
-  `));
-  try {
-    const { config } = await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
-    expect(config.overrides[RESIDENT_MODEL_FALLBACK_FLAG_ID]).toBe(true);
-    await expect.poll(() => daemon.readLog()).toContain("fixture rejected the Sidekick preview revision");
-    expect(await residentProfiles(daemon)).toEqual(before);
-    await expect(allNative).toBeChecked();
-  } finally {
-    withDaemonDb(daemon, (db) => db.exec("DROP TRIGGER refuse_sidekick_preview_revision"));
-  }
-
-  // A different flag delivers another notification with the original preview value still on.
-  const { config } = await setFlag(daemon, RESIDENT_CARD_NAMES_FLAG_ID, true);
-  expect(config.overrides[RESIDENT_MODEL_FALLBACK_FLAG_ID]).toBe(true);
+  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
+  withDaemonDb(daemon, db => db.exec("DROP TRIGGER refuse_native_upgrade"));
+  await setFlag(daemon, RESIDENT_CARD_NAMES_FLAG_ID, true);
   const recovered = await residentProfiles(daemon);
   expect(recovered.find(({ id }) => id === SIDEKICK_ID)).toMatchObject({
-    revision: sidekick.revision + 1,
-    settings: SIDEKICK_PREVIEW_SETTINGS,
+    revision: before.revision + 1, settings: SIDEKICK_PREVIEW_SETTINGS,
   });
-  expect(recovered.filter(({ id }) => id !== SIDEKICK_ID)).toEqual(before.filter(({ id }) => id !== SIDEKICK_ID));
-  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
+  const modes = withDaemonDb(daemon, db => db.prepare(`
+    SELECT json_extract(r.settings_json, '$.mcp.nativeSources') AS mode
+    FROM resident_profiles p JOIN resident_profile_revisions r ON r.profile_id = p.id AND r.revision = p.revision
+    WHERE p.id IN ('builtin:sidekick', 'builtin:agent-shepherd', 'builtin:copilot')
+  `).all());
+  expect(modes.map(row => row.mode)).toEqual(["all", "all", "all"]);
+  await expect(sources.getByRole("radio", { name: "All native sources (not pinned)" })).toBeChecked();
+  await sources.scrollIntoViewIfNeeded();
+  await capture(page, "native-recovery");
+});
+
+test("the fallback preview keeps Agent Shepherd native without revising built-ins", async ({ daemon, dashboard: page }) => {
+  const before = await residentProfiles(daemon);
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Aagent-shepherd`);
+  const profile = page.getByRole("region", { name: "Resident profile Agent Shepherd" });
+  const sources = profile.getByRole("region", { name: "MCP servers" });
+  const allNative = sources.getByRole("radio", { name: "All native sources (not pinned)" });
+  await expect(allNative).toBeChecked();
+  for (const enabled of [true, false]) {
+    await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, enabled);
+    await expect(profile.getByText("Advanced: model fallback", { exact: true })).toHaveCount(enabled ? 1 : 0);
+    await expect(allNative).toBeChecked();
+    expect(await residentProfiles(daemon)).toEqual(before);
+    if (enabled) await capture(sources, "shepherd-native-sources-preview-on");
+  }
 });
 
 test("a Claude resident with a weekly limit reported only in the assistant error continues on Codex and answers the message", async ({ daemon, dashboard: page }) => {
@@ -147,6 +163,8 @@ test("a Claude resident with a weekly limit reported only in the assistant error
   const execution = editor.getByRole("region", { name: "Harness, model and effort", exact: true });
   const advanced = execution.locator("summary").filter({ hasText: "Advanced: model fallback" });
   await expect(advanced).toContainText("· Off");
+  // The fallback is default-on, so its row no longer carries a "preview" chip.
+  await expect(advanced).not.toContainText("preview");
   await expect(execution.getByRole("checkbox", { name: "Use a fallback" })).toBeHidden();
   await advanced.click();
   await execution.getByRole("checkbox", { name: "Use a fallback" }).check();
@@ -208,6 +226,56 @@ test("a Claude resident with a weekly limit reported only in the assistant error
     .toBe("done");
 });
 
+test.describe("all native MCP sources", () => {
+  test.use({ daemonEnv: { MC_E2E_CODEX_OAUTH_MCP: "1" } });
+
+  test("an exhausted Claude resident continues on Codex and posts an informational Inbox report", async ({ daemon, dashboard: page }) => {
+    const name = "Native Sources Resident";
+    await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+    seedCodexContextWindow(daemon, "gpt-5.6-terra");
+    const configPath = join(daemon.home, ".codex/config.toml");
+    writeFileSync(configPath, '[mcp_servers.glean]\nurl = "https://glean.example.test/mcp"\n');
+    const { id } = await api<ResidentProfile>(daemon, "/api/residents/profiles", { settings: {
+      identity: { name },
+      persona: { personaId: "builtin:code-risk-reviewer" },
+      execution: { agent: "claude", fallback: { agent: "codex", model: "gpt-5.6-terra" } },
+      mcp: { nativeSources: "all" },
+    } });
+    await api(daemon, `/api/residents/profiles/${id}/launch`, { repoRoot: daemon.repo, requestId: "native-fallback-e2e" });
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    await openResident(page, name);
+    const detail = page.locator(".console-detail");
+    const reply = detail.getByPlaceholder(/^Reply to this session/);
+    await reply.fill(USAGE_LIMIT_TURN);
+    await reply.press("Enter");
+
+    await expect.poll(() => runs(daemon).map(run => [run.execution_slot, run.ended_at !== null]), { timeout: 30_000 })
+      .toEqual([["primary", true], ["fallback", false]]);
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    await openResident(page, name);
+    await expect(detail.locator(".turn").getByText(`Mock reply to: ${USAGE_LIMIT_TURN}`)).toBeVisible();
+    const claude = recordsIn<{ argv: string[] }>(join(daemon.recordDir, "claude"))
+      .find(record => argvValue(record.argv, "--mcp-config")?.includes("mission-control"));
+    expect(claude).toBeDefined();
+    expect(claude?.argv).not.toContain("--strict-mcp-config");
+    expect(recordsIn(join(daemon.recordDir, "codex"))).toContainEqual({
+      file: configPath, names: ["glean", "mission-control"],
+    });
+
+    // The request already received its answer before the operator opens the notice.
+    await page.locator("button.pulse-seg", { hasText: "to read" }).click();
+    const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+    await expectContentClearsBorder(inbox);
+    const notice = inbox.getByRole("article", { name: `Report: ${name} switched to Codex` });
+    await expect(notice).toContainText("native sandbox, permissions and all native MCP sources. Command rules, connectors, tools, logins and access may differ from Claude Code.");
+    await expect(notice.getByRole("button", { name: "Mark read" })).toBeVisible();
+    await expect(notice.getByRole("button", { name: /approve|reply/i })).toHaveCount(0);
+    await capture(inbox, "native-mcp-inbox-notice");
+    await notice.getByRole("button", { name: "Mark read" }).click();
+    await expect(notice).toHaveCount(0);
+  });
+});
+
 test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usage", async ({ daemon, dashboard: page }) => {
   seedCodexContextWindow(daemon, "gpt-6.1-terra");
   await page.setViewportSize({ width: 1500, height: 1000 });
@@ -219,8 +287,8 @@ test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usa
   await capture(sources, "sidekick-native-sources-preview-off");
 
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: true }, "PUT");
-  await expect(sources.getByRole("radio", { name: "Pinned at launch" })).toBeChecked();
-  await capture(sources, "sidekick-pinned-sources-preview-on");
+  await expect(allNative).toBeChecked();
+  await capture(sources, "sidekick-native-sources-preview-on");
   const execution = profile.getByRole("region", { name: "Harness, model and effort", exact: true });
   const advanced = execution.locator("summary").filter({ hasText: "Advanced: model fallback" });
   await expect(advanced).toContainText("· Codex · GPT-6.1 Terra");
@@ -233,7 +301,7 @@ test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usa
   await page.mouse.move(0, 0);
   await capture(execution, "sidekick-fallback-default");
 
-  await api(daemon, "/api/residents/profiles/builtin%3Asidekick/launch", { repoRoot: daemon.repo, requestId: "sidekick-fallback-e2e" });
+  await api(daemon, "/api/residents/profiles/builtin%3Asidekick/launch", { repoRoot: null, requestId: "sidekick-fallback-e2e" });
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await openResident(page, "Sidekick");
   const reply = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
@@ -255,8 +323,119 @@ test("the shipped Sidekick answers on GPT-6.1 Terra after Claude runs out of usa
     .toMatchObject({ agent: "codex", model: "gpt-6.1-terra", effort: "xhigh" });
   await page.mouse.move(0, 0);
   await capture(band, "sidekick-fallback-run");
+  await capture(page, "sidekick-fallback-answered");
 
   await page.goto(`${daemon.baseURL}/#/residents/builtin%3Asidekick`);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-model-fallback", enabled: false }, "PUT");
   await expect(allNative).toBeChecked();
+});
+
+async function exhaustSidekick(daemon: DaemonHandle, page: Page) {
+  await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  await api(daemon, "/api/residents/profiles/builtin%3Asidekick/launch", { repoRoot: null, requestId: "blocked-sidekick" });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await openResident(page, "Sidekick");
+  const reply = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
+  await expect(reply).toBeEnabled({ timeout: 30_000 });
+  await reply.fill(USAGE_LIMIT_TURN);
+  await reply.press("Enter");
+  return { reply, band: page.getByRole("group", { name: "Resident Sidekick" }) };
+}
+
+test("Sidekick shows the replacement startup failure on the surviving primary", async ({ daemon, dashboard: page }) => {
+  // Without Terra in the native catalog, Codex refuses startup before its first turn.
+  seedCodexContextWindow(daemon, "another-model");
+  const { band } = await exhaustSidekick(daemon, page);
+  await expect(band).toContainText("The replacement could not start. Check the failed launch and daemon log before retrying.");
+  expect(withDaemonDb(daemon, db => db.prepare(
+    "SELECT execution_slot, launch_state, json_extract(returned_message, '$.message') AS held FROM resident_runs ORDER BY created_at",
+  ).all())).toEqual([
+    { execution_slot: "primary", launch_state: "launched", held: USAGE_LIMIT_TURN },
+    { execution_slot: "fallback", launch_state: "failed", held: null },
+  ]);
+  await capture(band, "sidekick-startup-failed");
+});
+
+test.describe("blocked fallback without auto mode on dispatch", () => {
+  test("Sidekick keeps the blocked warning during a capacity retry until Claude answers", async ({ daemon, dashboard: page }) => {
+    await api(daemon, "/api/harnesses/config", { autoModeOnDispatch: false }, "PUT");
+    const { reply, band } = await exhaustSidekick(daemon, page);
+    await expect(band).toContainText("Fallback blocked");
+    await reply.fill("E2E_CLAUDE_AT_CAPACITY");
+    await reply.press("Enter");
+    const detail = page.locator(".console-detail");
+    const retrying = detail.getByText(/^Model at capacity - retrying/);
+    await expect(retrying).toBeVisible();
+    // Read the settled warning from a fresh snapshot while the continuation is pending.
+    await page.reload();
+    await openResident(page, "Sidekick");
+    await expect(retrying).toBeVisible();
+    await expect(band).toContainText("Fallback blocked", { timeout: 5_000 });
+    await capture(detail, "sidekick-blocked-during-capacity");
+
+    await expect(detail.locator(".turn").getByText(/^Mock reply to: Your previous turn stopped because the model provider reported it was at capacity/))
+      .toBeVisible({ timeout: 40_000 });
+    await expect(band).toBeVisible();
+    await expect(band).not.toContainText("Fallback blocked");
+  });
+
+  test("Sidekick explains a blocked fallback and keeps the unanswered request on Claude", async ({ daemon, dashboard: page }) => {
+    await api(daemon, "/api/harnesses/config", { autoModeOnDispatch: false }, "PUT");
+    const { band } = await exhaustSidekick(daemon, page);
+    await expect(band).toContainText("Fallback blocked", { timeout: 30_000 });
+    await expect(band).toContainText("Enable auto mode on dispatch and restore auto before moving.");
+    expect(daemon.readLog()).toContain("Enable auto mode on dispatch and restore auto before moving.");
+    expect(runs(daemon)).toMatchObject([{ execution_slot: "primary", ended_at: null }]);
+    expect(withDaemonDb(daemon, db => db.prepare(
+      "SELECT json_extract(returned_message, '$.message') AS held FROM resident_runs WHERE ended_at IS NULL",
+    ).get())).toMatchObject({ held: USAGE_LIMIT_TURN });
+    await page.reload();
+    await page.getByRole("button", { name: "Residents - 1 live", exact: true }).click();
+    const dock = page.getByRole("dialog", { name: "Residents", exact: true });
+    await expect(dock.getByText("Fallback blocked", { exact: true })).toBeVisible();
+    await dock.getByRole("button", { name: "Open Sidekick", exact: true }).click();
+    await expect(band).toContainText("Fallback blocked");
+    await capture(band, "sidekick-fallback-blocked");
+
+    await page.goto(`${daemon.baseURL}/#/settings/display`);
+    await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: "Board", exact: true }).check();
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    const tile = page.locator("main.board .tile").filter({
+      has: page.getByRole("button", { name: "Open Sidekick", exact: true }),
+    });
+    await expect(tile.getByRole("status").filter({ hasText: /^Fallback blocked$/ })).toBeVisible();
+    await capture(page, "sidekick-fallback-blocked-board");
+
+    await page.goto(`${daemon.baseURL}/#/settings/display`);
+    await page.getByRole("radiogroup", { name: "Where residents live" }).getByRole("radio", { name: "Drawer" }).check();
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    await page.getByRole("button", { name: "Open the Residents drawer - 1 live", exact: true }).click();
+    await page.mouse.move(0, 0);
+    const drawer = page.getByRole("complementary", { name: "Residents", exact: true });
+    const card = drawer.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^Sidekick, / }) });
+    await expect(card.getByRole("status").filter({ hasText: /^Fallback blocked$/ })).toBeVisible();
+    await capture(drawer, "sidekick-fallback-blocked-drawer");
+  });
+});
+
+test("Agent Shepherd hands off a repo-less weekly limit to Terra and answers exactly once", async ({ daemon, dashboard: page }) => {
+  seedCodexContextWindow(daemon, "gpt-6.1-terra");
+  await setFlag(daemon, RESIDENT_MODEL_FALLBACK_FLAG_ID, true);
+  await api(daemon, "/api/residents/profiles/builtin%3Aagent-shepherd/launch", { repoRoot: null, requestId: "shepherd-fallback" });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await openResident(page, "Agent Shepherd");
+  const reply = page.locator(".console-detail").getByPlaceholder(/^Reply to this session/);
+  await expect(reply).toBeEnabled({ timeout: 30_000 });
+  await reply.fill(USAGE_LIMIT_TURN);
+  await reply.press("Enter");
+  await expect.poll(() => runs(daemon).map(run => [run.execution_slot, run.ended_at !== null]), { timeout: 60_000 })
+    .toEqual([["primary", true], ["fallback", false]]);
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await openResident(page, "Agent Shepherd");
+  const band = page.getByRole("group", { name: "Resident Agent Shepherd" });
+  await expect(band).toContainText("On fallback: GPT-6.1 Terra, Claude Code usage limit");
+  await expect(page.locator(".console-detail .turn").getByText(`Mock reply to: ${USAGE_LIMIT_TURN}`, { exact: true }))
+    .toHaveCount(1, { timeout: 60_000 });
+  await page.mouse.move(0, 0);
+  await capture(page, "shepherd-fallback-answered");
 });

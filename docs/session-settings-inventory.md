@@ -36,6 +36,7 @@ follow the dashboard's feature and build gates.
 | `headless-idle-band` | 2 | Read/write | UI config `idleBandHidden`; `mission_settings` key `ui.idleBandHidden` |
 | `keyboard-*` | 2 | Read/write | One UI config `keybindings` chord per `ACTIONS` entry. Reset one chord uses the same owner. |
 | `setup-tours` | 3 | Actions | Browse and start guided tours in the current dashboard. The tab has no saved value. |
+| `operator-name` | 3 | Protected | `ui.operatorName` is personal text included in conversation-mode guidance. See [Your name in the README](../README.md#your-name) for editing instructions. The prompt acknowledgement is operational state. |
 | `setup-checks` | 3 | Status and actions | Setup gathers executable and integration readiness. Recheck, install, repair and onboarding change machine state on operator intent. |
 | `multiplexer-terminal` | 2 | Read/write | `terminals.multiplexerTerminal` per multiplexer that uses an external terminal app, with platform-specific choices |
 | `external-sessions` | 2 | Read/write | Terminals config `externalSessions` |
@@ -43,7 +44,7 @@ follow the dashboard's feature and build gates.
 | `auto-mode` | 3 | Protected | Harness config `autoModeOnDispatch` changes the default approval mode |
 | `harness-*` | 2 | Read/write | One per `AGENT_TYPES`. Harness config `defaultModel`, `defaultEffort`, `sessionRuntime`, `terminalBackend` per agent. Provider/model availability and setup link are read-only. |
 | `feature-flags-enable-all` | 3 | Protected | Feature flag master and clear-disabled-overrides intents can re-enable protected features |
-| `feature-flag-*` | 3 | Read/write or protected | Each flag declares its session policy at its registry entry. Ordinary flags use individual intents. Flags that grant authority or affect workstation capture require the operator. |
+| `feature-flag-*` | 3 | Read/write or protected | Each flag declares its session policy at its registry entry. Ordinary flags use individual intents. Flags that grant authority or affect workstation capture require the operator. The [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) flag is protected. |
 | `task-kind-workflow-defaults` | 3 | Read/write | One effective after-work workflow per launchable task kind. Choose the built-in default, None, or an active published workflow. Execution still requires the existing grants. |
 | `task-shaping-shapers` | 3 | Protected configuration | Shaping owner. Order, enablement, choices, name, kind, endpoint or command, arguments and credential references determine what executes on dispatch. |
 | `task-shaping-import` | 3 | Operational | Shaping owner imports executable manifests and dry-runs registered shapers on operator intent |
@@ -52,6 +53,9 @@ follow the dashboard's feature and build gates.
 | `voice-mode` | 3 | Status and actions | Voice runtime readiness, mute and push-to-talk. Capture and setup have operator/device authority. |
 | `voice-roster` | 3 | Status | Voice address roster derived from residents and session call signs |
 | `voice-confirmation` | 3 | Read/write | `ui.voice.confirmation` uses the same placement owner as the dashboard. |
+| `voice-placement-countdown` | 3 | Read/write | `ui.voice.placements.countdown` reads and writes the saved placement preference for send countdowns and receipts when `voice` and `voice-surface-placement` are both enabled. |
+| `voice-placement-notices` | 3 | Read/write | `ui.voice.placements.notices` reads and writes the saved placement preference for errors and small notices when `voice` and `voice-surface-placement` are both enabled. |
+| `voice-placement-picker` | 3 | Read/write | `ui.voice.placements.picker` reads and writes the saved placement preference for recipient pickers and larger cards when `voice` and `voice-surface-placement` are both enabled. |
 | `voice-indicators` | 3 | Read/write | `ui.voice.indicators` exposes one selection intent per registered indicator. |
 | `voice-heard` | 3 | Protected status | Voice's heard text, in memory and in the heard log, may be private |
 | `voice-input-device` | 3 | Read/write | `voice.inputDevice` selects the built-in, system or currently reported input device. |
@@ -63,17 +67,20 @@ follow the dashboard's feature and build gates.
 | `voice-separator` | 3 | Read/write | `voice.separatorWord` sets the standalone word that splits an Always-on capture into separate messages. |
 | `voice-cancel-window` | 3 | Read/write | `voice.cancelWindow.enabled` and `voice.cancelWindow.seconds` update delivery timing. |
 | `voice-when-unsure` | 3 | Read/write | `voice.whenUnsure` selects routing behavior when confidence is low. |
-| `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. All `voice.spokenReplies.*` settings are available only while the `voice-spoken-replies` preview flag is on. `voice.spokenReplies.directAnswers` enables final answers, `voice.spokenReplies.scope` selects explicit requests or addressed speech, and `voice.spokenReplies.intent` selects questions or invitations. `voice.spokenReplies.inboxQuestions` and `voice.spokenReplies.reports` choose which inbox items are announced. `voice.spokenReplies.privateAnnouncements` can be turned on. Turning it off requires the operator because titles can then be heard nearby. `voice.spokenReplies.sayCallSign` starts every spoken line with the speaker's call sign and can be turned on or off, since it names the speaker and never an item's contents. `voice.spokenReplies.holdDuringCalls` keeps the lines a call silences to play after it. A session can turn it off. Turning it on requires the operator, because held lines are the one place spoken words are stored. Sample playback and the model download are operator actions. `voice.spokenReplies.replyFiling`, `voice.spokenReplies.replyScope` and `voice.spokenReplies.replyRetentionDays` are available only while the `voice-inbox-replies` flag is also on. A session can find and read them; only the operator can change them, because they decide what operator reply text is stored and how long it is kept. `voice.spokenReplies.answerLength` (`brief`, `detailed` or `extended`) is available only while the `voice-answer-length` flag is also on, and a session can read and change it: it stores nothing and only shapes how much of an answer is spoken. |
+| `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. All `voice.spokenReplies.*` settings are available only while the `voice-spoken-replies` flag is on (the default). `voice.spokenReplies.directAnswers` enables final answers, `voice.spokenReplies.scope` selects explicit requests or addressed speech, and `voice.spokenReplies.intent` selects questions or invitations. `voice.spokenReplies.inboxQuestions` and `voice.spokenReplies.reports` choose which inbox items are announced. `voice.spokenReplies.privateAnnouncements` can be turned on. Turning it off requires the operator because titles can then be heard nearby. `voice.spokenReplies.sayCallSign` starts every spoken line with the speaker's call sign and can be turned on or off, since it names the speaker and never an item's contents. `voice.spokenReplies.holdDuringCalls` keeps the lines a call silences to play after it. A session can turn it off. Turning it on requires the operator, because held lines are the one place spoken words are stored. With `voice-speaker-overlay` also on, sessions can read and turn off `voice.spokenReplies.speakerOverlay` and `voice.spokenReplies.liveCaptions`. Only the operator can turn either on under Settings > Voice > Spoken replies > Names & captions because either can expose speech on screen. Sample playback and the model download are operator actions. `voice.spokenReplies.replyFiling`, `voice.spokenReplies.replyScope` and `voice.spokenReplies.replyRetentionDays` are available only while the `voice-inbox-replies` flag is also on. A session can find and read them; only the operator can change them, because they decide what operator reply text is stored and how long it is kept. `voice.spokenReplies.answerLength` (`brief`, `detailed` or `extended`) is available only while the `voice-answer-length` flag is also on, and a session can read and change it: it stores nothing and only shapes how much of an answer is spoken. |
 | `voice-focus-bring-forward` | 3 | Read/write | `voice.focusBringsForward` lets a voice focus ("focus Steve", "switch to Steve", "swap to Steve") bring Mission Control forward over another app. Off by default: the conversation is prepared behind it and a notice says to switch. |
 | `voice-focus-spoken` | 3 | Read/write | `voice.focusSpoken` speaks one short line after a voice focus, in Mission Control's voice, while Speak replies aloud is on. On by default. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
+| `voice-speech-speed` | 3 | Read/write | `voice.speech.speedIncrease` adjusts [Speech speed](voice.md#speech-speed) for Mission Control voices. |
 | `voice-heard-log` | 3 | Read/write and action | `voice.heardLog` keeps the text of what voice heard for seven days. A session can turn it off. Turning it on requires the operator because it keeps ambient speech. Clear log is an operator action in Settings > Voice. |
 | `voice-custom-words` | 3 | Read/write | `voice.customWords` is a versioned replacement of the whole custom word list: each entry's `word`, up to five `heardAs` forms and a `boost` of `gentle`, `normal` or `strong`. Available while the `voice` and `voice-custom-words` flags are on. A write states the voice config revision it replaces. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
 | `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays`, `worktrees.recoveryDiffRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
+| `worktree-automatic-cleanup` | 3 | Read/write and read-only status | `worktrees.automaticCleanup.mode` (`on`, `dry-run` or `off`), `worktrees.automaticCleanup.holdDays` (1-30) and `worktrees.automaticCleanup.pauseRetention`, whether Dry run and Off also pause task worktree retention. `worktrees.automaticCleanup.summary` is read-only: the last sweep and the last 24 hours, path-free. Run now and Restore are operator actions in Settings > Worktrees. Available while the `automatic-worktree-cleanup` flag is on. |
 | `native-worktree-pools` | 3 | Status and actions | Worktree manager leases, adopted directories and pool operations. Cache preferences are under Storage |
 | `repository-index-directories` | 3 | Read/write | `repoIndex.directories` is a versioned replacement through the index owner. A launch environment override takes precedence. |
 | `repository-index-add` | 3 | Read/write | Add, remove or restore roots with a versioned edit of `repoIndex.directories`. Rescanning is an action. |
+| `repository-clone-folder` | 3 | Protected | `repoClone.directory` is where clones from GitHub land. It decides which folder an operator clone may be trusted into, so only the operator changes it: through `PUT /api/repos/clone/config` today, and in Settings > Setup > Repositories once a later phase draws that row; Settings search leaves the control out until then. |
 | `repository-index-rescan` | 3 | Operational | Refresh the repository scan without mutating preferences |
 | `skills-enabled` | 3 | Read/write | `skills.enabled` reconciles the shipped skill links through the skill owner. |
 | `skills-global-install` | 3 | Protected | `skills.globalInstall` is offered while the `session-scoped-skills` flag is on, as it is by default. It writes the skill set into every harness's global skills folder, which reaches sessions Mission Control didn't start, so only the operator changes it in Settings > Skills. |
@@ -81,10 +88,12 @@ follow the dashboard's feature and build gates.
 | `skills-plan-html` | 2 | Read/write | Skills config `commitPlanHtml` |
 | `skills-catalog` | 3 | Read/write | One boolean per shipped catalog entry using the link reconciler. The stored default supplies legacy inheritance. Reload is an action. |
 | `skills-always-draft-pr` | 2 | Read/write | Skills config `alwaysDraftPr` |
+| `skills-pull-request-writing` | 2 | Protected | `skills.pullRequestSkillMarkdown` is offered while the `pull-request-writing` flag is on. Only the operator edits it in Settings > Skills so an author session cannot change the writing requirements for its own review. |
 | `standing-instructions-default` | 3 | Protected | Standing-instructions owner, operator-authored instructions injected into launches |
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
+| `inbox-written-detail` | 3 | Protected | UI config `ui.inbox.writtenDetail` (`concise` or `detailed`), offered while the `focused-inbox` preview is on. Sessions can find and read it; only the operator can change it in Settings > Inbox because it changes Report writing guidance for future sessions. |
 | `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
 | `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
 | `inbox-ensembleGates` | 2 | Read/write | UI config `inbox.categories.ensembleGates`, offered while the `inbox-title-bar` flag is on |
@@ -114,7 +123,7 @@ follow the dashboard's feature and build gates.
 | `foreman-skip-review-artifact-wrapup` | 2 | Protected | Clearing `skipReviewArtifactWrapup` expands the tasks eligible for automatic shipping. |
 | `foreman-ship-recovery-minutes` | 2 | Read/write | Foreman config `shipRecoveryMinutes` |
 | `foreman-episodes` | 3 | Status | Foreman decision history |
-| `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` preview. Revert goes through the session's intent edit route |
+| `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` flag. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |
@@ -144,6 +153,7 @@ follow the dashboard's feature and build gates.
 | `stacked-pull-requests` | 2 | Read/write | Shipping `stacking` and `maxStackDepth` |
 | `session-settings-access` | 1 | Protected | Installation consent `sessionSettings.access`, off until enabled in the desktop app's Settings > Trust. |
 | `trust-grants` | 3 | Protected | Foreman, Workflow, Inspector and Shipping `repoAllowlist` grants and effective Check execution. UI `trustStaged` is local matrix staging. |
+| `trusted-folders` | 3 | Protected | `trust.folders` (Trusted folders, offered while the `trusted-folders` flag is on) names the folder entries in the Foreman, Workflow and Inspector lists, and trusting a folder outside the index adds it to Repository Index `directories`. It is refused for reads and writes because a folder grant covers every repository that lands in it, including ones an agent clones. |
 
 ## Controls without individual search entries
 
@@ -169,6 +179,7 @@ follow the dashboard's feature and build gates.
 | Trust and workflow matrix | 3 | Protected and operational | Staging rows, batch grants and Check arming are operator controls. |
 | Topbar and app preferences | 3 | Read/write and operational | Away stall detection and its three thresholds use Away config. Away presence, Keep Awake, pause, focus and priority are live machine actions. Expanded Board columns and view overrides belong to the window that created them. A session supplies no dashboard window identity. |
 | Library and resident configuration | 3 | Protected and operational | Resident skill paths choose instructions loaded into future sessions. MCP commands, env values, profiles, permissions and Library definitions have dedicated authority and lifecycle flows. |
+| Resident loop schedule | 3 | Read/write for the owning resident, read-only otherwise | With `resident-loop-settings` enabled, `residents.<profile-id>.loopSchedule` exposes active hours and default wake cadence. Profile revisions version the replacement. Built-in self-edits save schedule-only overrides on their shipped defaults. |
 
 ## Implementation decisions
 

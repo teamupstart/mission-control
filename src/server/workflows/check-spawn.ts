@@ -11,6 +11,7 @@ import {
   type CheckGroupEmptiness,
   type CheckGroupTeardownOptions,
 } from "./check-group.ts";
+import { applyBackgroundQos } from "../platform/background-qos.ts";
 import { processLifetime } from "../platform/process-lifetime.ts";
 import { processStartIdentity } from "./check-identity.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
@@ -330,13 +331,14 @@ export async function spawnCheckProcess(request: CheckSpawnRequest): Promise<Che
     request.attemptId,
     ...request.command,
   ];
+  const launch = applyBackgroundQos(runtime.command, argv);
 
   let child: ChildProcess;
   try {
     // Its own process group, which is what makes a single signal reach the descendants a
     // build spawns - and what makes the emptiness proof a question about a group rather
     // than about one process.
-    child = spawn(runtime.command, argv, {
+    child = spawn(launch.command, launch.args, {
       ...processLifetime.treeRootOptions,
       cwd: request.cwd,
       env: { ...request.env, ...runtime.env },

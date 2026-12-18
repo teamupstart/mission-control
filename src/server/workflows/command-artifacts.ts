@@ -1,19 +1,20 @@
-import { LocalInspectorFindingSchema } from "@shared/inspector-review.ts";
+import { codeRabbitSessionOutput, codeRabbitStdoutMayCarryUnverified, codeRabbitVerifiedFindingsEnd } from "./coderabbit-session-output.ts";
+import { LocalInspectorFindingSchema, type LocalInspectorFinding } from "@shared/inspector-review.ts";
+import { canonicalJson } from "@shared/shaping.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
-  existsSync,
   ftruncateSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   readSync,
-  readdirSync,
   renameSync,
   rmSync,
   writeSync,
 } from "node:fs";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { constants as fsConstants } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -24,9 +25,12 @@ import {
 } from "@shared/workflow.ts";
 import { STATE_DIR } from "../config.ts";
 import { openDb } from "../db.ts";
+import { retainedCommandSql } from "./lookup-queries.ts";
+import { cleanupEntries, removeCleanupEntry } from "./cleanup-directory.ts";
 
 export const WORKFLOW_COMMAND_OUTPUT_DIR = join(STATE_DIR, "workflow-command-output");
 
+type FindingsOwner = { runId: string; submissionId: string; attemptId: string };
 type StreamKind = "stdout" | "stderr";
 
 interface WorkflowCommandArtifactIo {
@@ -303,7 +307,7 @@ export class WorkflowCommandArtifactService {
       // A later capture publishes explicit unavailable descriptors. Storage must not stop startup.
     }
     this.recoverInterrupted();
-    this.reconcile();
+    void this.reconcile().catch(() => { /* The next maintenance sweep retries cleanup. */ });
   }
 
   beginCapture(input: { runId: string; submissionId: string; attemptId: string; semanticBytes?: number }): WorkflowCommandOutputCapture {
@@ -446,7 +450,7 @@ export class WorkflowCommandArtifactService {
     return rows.map(descriptor);
   }
 
-  readLocalInspectorFindings(runId: string, attemptId: string, artifactId: string) {
+  readLocalInspectorFindings(runId: string, attemptId: string, artifactId: string, expectedDigest?: string) {
     let cursor: string | null = null;
     const chunks: string[] = [];
     do {
@@ -454,10 +458,28 @@ export class WorkflowCommandArtifactService {
       chunks.push(page.text);
       cursor = page.nextCursor;
     } while (cursor);
-    return LocalInspectorFindingSchema.array().parse(JSON.parse(chunks.join("")));
+    const text = chunks.join("");
+    if (expectedDigest !== undefined && createHash("sha256").update(text).digest("hex") !== expectedDigest)
+      throw new Error("Retained Inspector findings digest mismatch");
+    return LocalInspectorFindingSchema.array().parse(JSON.parse(text));
   }
 
-  retainFindings(input: { runId: string; submissionId: string; attemptId: string }, body: Buffer): WorkflowCommandArtifactDescriptor {
+  retainLocalInspectorFindings(input: FindingsOwner, findings: readonly LocalInspectorFinding[]) {
+    return this.retainFindings(input, Buffer.from(JSON.stringify(findings, null, 2)));
+  }
+
+  /** Replay can reuse an existing body. Verify its own bytes and the decision it represents. */
+  retainVerifiedInspectorFindings(input: FindingsOwner, findings: readonly LocalInspectorFinding[]) {
+    const artifact = this.retainLocalInspectorFindings(input, findings);
+    const { id, sha256 } = artifact;
+    if (artifact.kind !== "findings" || artifact.availability !== "retained" || artifact.captureState !== "complete" || !sha256)
+      throw new Error("Inspector findings were not fully retained");
+    const stored = this.readLocalInspectorFindings(input.runId, input.attemptId, id, sha256);
+    if (canonicalJson(stored) !== canonicalJson(findings)) throw new Error("Retained Inspector findings differ from the review");
+    return { ...artifact, sha256 };
+  }
+
+  retainFindings(input: FindingsOwner, body: Buffer): WorkflowCommandArtifactDescriptor {
     this.reserve(input.runId, input.attemptId, body.length);
     return this.publishFindings(input, body, true);
   }
@@ -528,10 +550,53 @@ export class WorkflowCommandArtifactService {
     ).all(attemptId) as unknown as ArtifactRow[]).map(descriptor);
   }
 
+  /**
+   * Whether this attempt's retained output may carry findings CodeRabbit could not verify, which a
+   * session must not read. Deliberately NOT keyed on the parsed count alone: a record the parser
+   * rejected (a bad line range, say) is in the raw stream but in no count, and the attempt that
+   * rejected it is the one an operator most needs to inspect and a session least needs to read.
+   */
+  private mayCarryUnverified(row: ArtifactRow, readBody: () => Buffer): boolean {
+    if (this.attemptReportsUnverified(row)) return true;
+    if (row.kind !== "stdout" || !row.storage_key) return false;
+    // Only a CodeRabbit review has this record type. The raw stream is the authority on what it holds.
+    if (!this.isCodeRabbitStream(row)) return false;
+    // Fail closed, parsing JSON the way the parser does (see the helper), over the SAME opened file the bytes
+    // are served from: a stream that cannot be read at all is not shown to a session either.
+    try { return codeRabbitStdoutMayCarryUnverified(readBody().toString("utf8")); } catch { return true; }
+  }
+
+  /**
+   * The part of that decision the attempt's own record already settles, from the database alone: the
+   * recorded review counted unverified findings. Decided before any retained file is touched.
+   */
+  private attemptReportsUnverified(row: ArtifactRow): boolean {
+    const attempt = this.db.prepare("SELECT output_json FROM workflow_node_attempts WHERE id = ?")
+      .get(row.attempt_id) as { output_json: string | null } | undefined;
+    if (!attempt?.output_json) return false;
+    try {
+      const output = JSON.parse(attempt.output_json) as { review?: { unverified?: unknown } } | null;
+      return typeof output?.review?.unverified === "number" && output.review.unverified > 0;
+    } catch { return false; /* fall through to the stream itself */ }
+  }
+
+  /** Whether a retained stream belongs to a CodeRabbit review, the only one with records to project. */
+  private isCodeRabbitStream(row: ArtifactRow): boolean {
+    const attempt = this.db.prepare("SELECT check_run_slot FROM workflow_node_attempts WHERE id = ?").get(row.attempt_id) as { check_run_slot: string | null } | undefined;
+    return attempt?.check_run_slot === "coderabbit";
+  }
+
+  /**
+   * Runs once a session's view of a retained body has been checked and before any byte is served. Does
+   * nothing; it exists so a test can change the open file at exactly that point and prove that what is
+   * served is what was checked.
+   */
+  protected afterSessionBodyChecked(): void {}
+
   read(input: {
     runId: string; attemptId: string; artifactId: string;
     cursor?: string | null; limit?: number;
-  }): WorkflowCommandOutputPage {
+  }, audience: "operator" | "session" = "operator"): WorkflowCommandOutputPage {
     const row = this.db.prepare(
       `SELECT * FROM workflow_command_artifacts
         WHERE id = ? AND run_id = ? AND attempt_id = ?`,
@@ -545,29 +610,83 @@ export class WorkflowCommandArtifactService {
         "command_output_unavailable", row.unavailable_reason ?? "Retained Command output is unavailable", 409,
       );
     }
-    const cursor = decodeCursor(input.cursor);
-    if (!cursor) throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is invalid", 400);
-    if (input.cursor && (cursor.id !== row.id || cursor.sha256 !== row.sha256)) {
-      throw new CommandArtifactReadError("command_output_cursor", "Command output cursor names another artifact", 400);
+    // CodeRabbit's stderr is the vendor's own prose, which nothing here can vouch for: operator-only for a
+    // session. Decided from the row alone, before the retained file is touched, so a missing, unreadable or
+    // replaced body can neither change the answer nor make the daemon open anything on a session's behalf.
+    if (audience === "session" && row.kind === "stderr" && this.isCodeRabbitStream(row)) {
+      throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
     }
-    const position = cursor.position;
-    if (position > row.retained_bytes) {
-      throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is past the retained body", 400);
+    // The same for stdout the attempt's own record already marks as carrying unverified findings. When the
+    // record is inconclusive the stream itself is inspected below, over the one safely opened file.
+    if (audience === "session" && row.kind === "stdout" && this.attemptReportsUnverified(row)) {
+      throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
     }
-    const limit = Math.max(WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMin, Math.min(
-      Number.isSafeInteger(input.limit) ? input.limit! : WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax,
-      WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax,
-    ));
     const path = this.bodyPath(row.storage_key);
     let fd: number | null = null;
     try {
+      // ONE safe open serves every byte of this read: the session's safety check, the findings cut, the
+      // projection and the paging all come from this descriptor, never from a second look at the path. A
+      // link to another file is refused before anything is inspected, and the bytes that were checked are
+      // the bytes that are served.
       if (lstatSync(path).isSymbolicLink()) throw new Error("symbolic link");
       fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
-      const data = Buffer.alloc(Math.min(limit, row.retained_bytes - position));
-      const bytes = readSync(fd, data, 0, data.length, position);
-      const available = data.subarray(0, bytes);
+      const openedFd = fd;
+      let whole: Buffer | null = null;
+      const wholeBody = (): Buffer => (whole ??= readFileSync(openedFd));
+      // What a session may see: the raw stream interleaves unverified rows with the verified ones, so
+      // it is not served at all, and the findings stream ends where the unverified rows begin. The
+      // operator's dashboard route reads everything. Messages say only that the output is the operator's.
+      let end = row.retained_bytes;
+      let servedBody: Buffer | null = null;
+      if (audience === "session") {
+        if (row.kind === "stdout" && this.mayCarryUnverified(row, wholeBody)) {
+          throw new CommandArtifactReadError("command_output_operator_only", "This retained output is available to the operator only", 409);
+        }
+        // CodeRabbit's stdout and findings streams are served from ONE buffer: the one the checks above ran on,
+        // read once from the open file. The findings cut, the stdout projection and every page come from it,
+        // never from a second read: a write to the open file between the check and the page would otherwise
+        // put unchecked bytes inside the range that was verified. Other slots' streams are not CodeRabbit's.
+        const checked = (row.kind === "stdout" || row.kind === "findings") && this.isCodeRabbitStream(row) ? wholeBody() : null;
+        this.afterSessionBodyChecked();
+        if (checked && row.kind === "findings") {
+          // Cut at the first row that is not a verified finding (a body of verified rows only is returned whole).
+          end = codeRabbitVerifiedFindingsEnd(checked);
+          servedBody = checked;
+        }
+        if (checked && row.kind === "stdout") {
+          // Still raw vendor output for a stream that passed the guard: unknown events, extra fields,
+          // messages, banners. A session reads the approved-field projection, paged over the projected text
+          // (the cursor counts projected bytes). The operator's retained copy is untouched.
+          const projected = codeRabbitSessionOutput(checked.toString("utf8"));
+          servedBody = Buffer.from(projected ? projected + "\n" : "");
+          end = servedBody.length;
+        }
+      }
+      const cursor = decodeCursor(input.cursor);
+      if (!cursor) throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is invalid", 400);
+      if (input.cursor && (cursor.id !== row.id || cursor.sha256 !== row.sha256)) {
+        throw new CommandArtifactReadError("command_output_cursor", "Command output cursor names another artifact", 400);
+      }
+      const position = cursor.position;
+      if (position > end) {
+        throw new CommandArtifactReadError("command_output_cursor", "Command output cursor is past the retained body", 400);
+      }
+      const limit = Math.max(WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMin, Math.min(
+        Number.isSafeInteger(input.limit) ? input.limit! : WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax,
+        WORKFLOW_COMMAND_OUTPUT_LIMITS.readBytesMax,
+      ));
+      let available: Buffer;
+      let bytes: number;
+      if (servedBody) {
+        available = servedBody.subarray(position, position + Math.min(limit, end - position));
+        bytes = available.length;
+      } else {
+        const data = Buffer.alloc(Math.min(limit, end - position));
+        bytes = readSync(fd, data, 0, data.length, position);
+        available = data.subarray(0, bytes);
+      }
       const safeLength = safeUtf8Length(available);
-      if (safeLength < bytes && position + bytes === row.retained_bytes) {
+      if (safeLength < bytes && position + bytes === end) {
         throw new CommandArtifactReadError(
           "command_output_encoding",
           "Retained Command output ends with incomplete UTF-8",
@@ -576,7 +695,7 @@ export class WorkflowCommandArtifactService {
       }
       const slice = available.subarray(0, safeLength);
       const nextPosition = position + slice.length;
-      if (nextPosition === position && position < row.retained_bytes) {
+      if (nextPosition === position && position < end) {
         throw new CommandArtifactReadError(
           bytes === 0 ? "command_output_unavailable" : "command_output_encoding",
           bytes === 0
@@ -597,9 +716,9 @@ export class WorkflowCommandArtifactService {
       }
       const sanitized = sanitize(text, cursor.sanitizerState);
       return {
-        artifact: descriptor(row),
+        artifact: end === row.retained_bytes ? descriptor(row) : { ...descriptor(row), retainedBytes: end, observedBytes: end },
         text: sanitized.text,
-        nextCursor: nextPosition < row.retained_bytes
+        nextCursor: nextPosition < end
           ? encodeCursor(row.id, row.sha256, nextPosition, sanitized.state)
           : null,
       };
@@ -644,38 +763,22 @@ export class WorkflowCommandArtifactService {
     ).run(now);
   }
 
-  reconcile(): void {
-    const referenced = new Set((this.db.prepare(
-      `SELECT storage_key FROM workflow_command_artifacts
-        WHERE availability = 'retained' AND storage_key IS NOT NULL`,
-    ).all() as Array<{ storage_key: string }>).map((row) => row.storage_key));
-    const retained = join(this.root, "retained");
-    if (existsSync(retained)) {
-      let names: string[] = [];
-      try { names = readdirSync(retained); } catch {
-        // An obstructed startup path is reported unavailable by the next capture.
-      }
-      for (const name of names) {
-        if (!referenced.has(name)) {
-          try { rmSync(join(retained, name), { force: true }); } catch {
-            // Cleanup is retried later; an orphan must not keep the daemon from supervising Commands.
-          }
+  async reconcile(): Promise<void> {
+    // A capture has a unique key. Check it after seeing the file so a
+    // concurrent publication is protected without loading the whole ledger.
+    const referenced = this.db.prepare(retainedCommandSql);
+    for (const name of ["retained", ".tmp"]) {
+      const root = join(this.root, name);
+      let checked = 0;
+      for await (const entry of cleanupEntries(root)) {
+        if (checked === 64) {
+          await yieldToEventLoop();
+          checked = 0;
         }
-      }
-    }
-    const temp = join(this.root, ".tmp");
-    if (existsSync(temp)) {
-      let names: string[] = [];
-      try { names = readdirSync(temp); } catch {
-        // An obstructed startup path is reported unavailable by the next capture.
-      }
-      for (const name of names) {
-        const path = join(temp, name);
-        if (!this.activeTempPaths.has(path)) {
-          try { rmSync(path, { force: true }); } catch {
-            // Cleanup is retried later; an orphan must not keep the daemon from supervising Commands.
-          }
-        }
+        checked++;
+        const path = join(root, entry.name);
+        if (name === "retained" ? referenced.get(entry.name) : this.activeTempPaths.has(path)) continue;
+        await removeCleanupEntry(path);
       }
     }
   }

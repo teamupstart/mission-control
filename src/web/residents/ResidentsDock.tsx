@@ -205,7 +205,7 @@ export function ResidentsDock(props: ResidentsDockProps): React.JSX.Element {
                           </button>
                         </Tooltip>
                       </div>
-                      <ResidentFallbackChip fallback={run.fallback} />
+                      <ResidentFallbackChip fallback={run.fallback} problem={run.fallbackProblem} />
                       <ResidentLoopStatusLine loop={run} session={session} tags />
                       <div className="residents-pop-card-foot">
                         <ResidentLoopControls mark={mark} sessionId={session?.id ?? null} onTalk={() => {

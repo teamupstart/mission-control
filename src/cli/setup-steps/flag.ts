@@ -1,5 +1,4 @@
 import { daemonCall } from "../daemon-call.ts";
-import { MODV2_KEYS_FLAG_ID, MODV2_LAUNCHER_FLAG_ID } from "../../shared/feature-flag-registry.ts";
 import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagsConfig } from "../../shared/feature-flags.ts";
 import { checkDaemon, checkFlag, fetchHealth } from "./checks.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
@@ -10,9 +9,8 @@ export const owner = "P14" as const;
 export const implemented = true;
 
 /**
- * Turns on the preview flags the v2 mod needs: `headless-mode`, the launcher (`modv2-launcher`), so a
- * new Claude Code session opens on the launcher menu, and the keyboard shortcuts (`modv2-keys`).
- * `--off` turns them all off.
+ * Turns on the one preview flag every headless feature rides on, `headless-mode`: the launcher menu a
+ * new Claude Code session opens on, the keyboard shortcuts and the pane. `--off` turns it off.
  */
 export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   const deps = resolveDeps(options.deps);
@@ -29,26 +27,15 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
       messages.push(`the headless-mode preview flag is ${wanted ? "on" : "off"}`);
       if (deps.runCache) delete deps.runCache.reading;
     }
-    const config = await readFlags(deps);
-    if (resolveFeatureFlag(MODV2_LAUNCHER_FLAG_ID, config) !== wanted) await setFlag(deps, MODV2_LAUNCHER_FLAG_ID, wanted);
-    messages.push(`the Claude Code launcher is ${wanted ? "on" : "off"}`);
-    if (resolveFeatureFlag(MODV2_KEYS_FLAG_ID, config) !== wanted) await setFlag(deps, MODV2_KEYS_FLAG_ID, wanted);
-    messages.push(`the Claude Code keyboard shortcuts are ${wanted ? "on" : "off"}`);
     return { id, status: "ok", message: messages.join("; "), ...(wanted && current.status === "ok" ? { checks: [current] } : {}) };
   } catch (error) {
-    return { id, status: "failed", message: `could not change the preview flags (headless-mode, the launcher and the keyboard shortcuts): ${error instanceof Error ? error.message : String(error)}` };
+    return { id, status: "failed", message: `could not change the headless-mode preview flag: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
 
 /** The daemon's own state directory decides which token and port apply, as every setup step reads them. */
 const call = (deps: SetupDeps, method: "GET" | "PUT", body?: unknown) =>
   daemonCall({ env: { ...deps.env, MISSION_HOME: deps.stateDir }, fetch: deps.fetch, path: "/api/feature-flags", method, body, timeoutMs: 5000 });
-
-async function readFlags(deps: SetupDeps): Promise<FeatureFlagsConfig> {
-  const response = await call(deps, "GET");
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return parseConfig(await response.json());
-}
 
 async function setFlag(deps: SetupDeps, flagId: string, enabled: boolean): Promise<void> {
   const response = await call(deps, "PUT", { kind: "flag", id: flagId, enabled });

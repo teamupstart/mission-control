@@ -45,9 +45,12 @@ function edgeTo(taskId: string): TaskDependency {
   };
 }
 
+// The task names this session as its owner, as a dispatched task's session does. A task matched
+// only by cwd is a display hint, and with `managed-session-completion` on (the default) neither
+// dialog acts on it.
 function sessionWithTask(over: Partial<Session> = {}): Session {
   return mkSession({
-    task: { id: "root", title: "Phase 1: foundations", kind: "ship", status: "running" },
+    task: { id: "root", title: "Phase 1: foundations", kind: "ship", status: "running", boundToSession: true },
     ...over,
   } as Partial<Session>);
 }

@@ -12,6 +12,7 @@ import {
   buildRecoveryItem, cleanAtBase, digestTree, proveReplay, readSourceState, RecoveryHold, recoveryFingerprint, replayedEntries, replayRecoveryItem,
   requirePublishedSubmodules, requireReproducibleBytes, treeOf, verifyPublishedBase, verifyReplay, type ReplayExpectation, type ReplayRecord,
 } from "./git.ts";
+import { sameOrInsideAny } from "../util/path-identity.ts";
 import { sameRecoveryEvidence } from "./evidence-identity.ts";
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadGrantOk } from "./read-access.ts";
 import { nativePlanFiles } from "../plans/native.ts";
@@ -862,18 +863,9 @@ export class RecoveryDiffWorker {
   /** True when `destination` (already symlink-resolved) is in a checkout, pool or recovery storage. */
   private insideManagedPath(destination: string, original: string): boolean {
     const owned = this.db().prepare("SELECT path FROM managed_episode_checkouts").all().map(row => String(row.path));
-    const managed = [original, this.root, WORKTREES_DIR, WORKTREE_POOLS_DIR, CHECK_WORKTREES_DIR, ...owned];
-    if (managed.flatMap(path => { try { return [path, realpathSync(path)]; } catch { return [path]; } })
-      .some(path => destination === path || destination.startsWith(path + "/"))) return true;
-    // By identity too: on a case-insensitive volume a differently capitalized spelling names the
-    // same directory, and realpath keeps the spelling it was given.
-    const statId = (path: string) => { try { const s = statSync(path); return `${s.dev}:${s.ino}`; } catch { return null; } };
-    const ids = new Set(managed.map(statId).filter(id => id !== null));
-    for (let at = destination; ; at = dirname(at)) {
-      const id = statId(at);
-      if (id && ids.has(id)) return true;
-      if (dirname(at) === at) return false;
-    }
+    // By spelling and by identity: on a case-insensitive volume a differently capitalized
+    // spelling names the same directory, and realpath keeps the spelling it was given.
+    return sameOrInsideAny(destination, [original, this.root, WORKTREES_DIR, WORKTREE_POOLS_DIR, CHECK_WORKTREES_DIR, ...owned]);
   }
 
   private fenced(row: RestoreRow, capture: CaptureRow): void {

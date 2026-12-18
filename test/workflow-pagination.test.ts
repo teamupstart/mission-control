@@ -302,3 +302,94 @@ test("run detail statement count is constant as submission history grows", () =>
   // constant as immutable submission history grows, which the equality above is what proves.
   assert.ok(many.statements.count <= 20, `detail used ${many.statements.count} statements`);
 });
+
+test("a failed workflow query rejects only its own request and the reader serves queued and later reads", async t => {
+  const { WorkflowReader } = await import("../src/server/workflows/reader.ts");
+  const { workflowErrorCode } = await import("../src/server/workflows/log.ts");
+  const reader = new WorkflowReader(store);
+  t.after(() => reader.close());
+  seedCatalog();
+  seedRun("visible", 1);
+  const input = { limit: 5, cursor: null };
+  // Force a SQLite LIMIT error inside the read transaction while two
+  // different requests are already queued on the same thread.
+  const failed = reader.read({ kind: "page", input: { ...input, limit: 0.5 } });
+  const page = reader.read({ kind: "page", input });
+  const audit = reader.read({ kind: "audit", limit: 5 });
+  const [, result, aggregate] = await Promise.all([
+    assert.rejects(failed, (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /datatype mismatch/);
+      assert.equal((error as Error & { code?: unknown }).code, "ERR_SQLITE_ERROR");
+      assert.equal(typeof (error as Error & { errcode?: unknown }).errcode, "number");
+      assert.equal(workflowErrorCode(error), "ERR_SQLITE_ERROR");
+      return true;
+    }),
+    page,
+    audit,
+  ]);
+  assert.deepEqual(result, store.listRunSummaryPage(input));
+  assert.equal(aggregate.attempts, 0);
+  seedRun("after", 2);
+  assert.deepEqual(await reader.read({ kind: "page", input }), store.listRunSummaryPage(input));
+});
+
+test("unexpected worker exit rejects both pending reads and the next page uses a replacement", async t => {
+  const { WorkflowReader } = await import("../src/server/workflows/reader.ts");
+  const reader = new WorkflowReader(store);
+  t.after(() => reader.close());
+  seedCatalog();
+  seedRun("visible", 1);
+  const input = { limit: 5, cursor: null };
+  const page = reader.read({ kind: "page", input });
+  const audit = reader.read({ kind: "audit", limit: 5 });
+  const worker = reader["worker"]!;
+  const rejected = Promise.all([
+    assert.rejects(page, /Workflow reader exited \(code \d+\)/),
+    assert.rejects(audit, /Workflow reader exited \(code \d+\)/),
+  ]);
+  await worker.terminate();
+  await rejected;
+  assert.deepEqual(await reader.read({ kind: "page", input }), store.listRunSummaryPage(input));
+  assert.notEqual(reader["worker"], worker);
+});
+
+test("worker pages and retention candidates match the store while timers and the WAL writer keep running", async t => {
+  const { WorkflowReader } = await import("../src/server/workflows/reader.ts");
+  const reader = new WorkflowReader(store);
+  t.after(() => reader.close());
+  seedCatalog();
+  for (let i = 0; i < 120; i++) {
+    seedRun("run-" + i, i);
+    insertSubmission({ id: "sub-" + i, runId: "run-" + i, round: 1, contextJson: "{}", evidenceJson: "{}" });
+  }
+  const input = { limit: 50, cursor: null, owner: { sessionId: "session-1", noteKey: "note-key" } };
+  const page = store.listRunSummaryPage(input);
+  const sweep = store.retentionRequest({ mode: "legacy", maxCompletedRuns: 50, rawEvidenceBefore: 90,
+    completedRunsBefore: 110, now: 125 });
+  const candidates = store.retentionCandidates(sweep);
+  assert.equal(candidates.deletionCandidates.length, 70);
+  assert.equal(candidates.compactionCandidates.length, 91);
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 1);
+  t.after(() => clearInterval(timer));
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    seedRun("uncommitted", 130);
+    const [actual, selected] = await Promise.all([
+      reader.read({ kind: "page", input }),
+      reader.read({ kind: "retention", input: sweep }),
+    ]);
+    assert.deepEqual(actual, page, "only the last committed snapshot should be visible");
+    assert.deepEqual(selected, structuredClone(candidates));
+    assert.ok(ticks > 0, "the event loop must get control before the worker returns");
+    assert.ok(db.isTransaction);
+  } finally {
+    db.exec("COMMIT");
+  }
+  const refreshed = await reader.read({ kind: "page", input });
+  assert.equal(refreshed.items[0]?.id, "uncommitted");
+  assert.deepEqual(refreshed, store.listRunSummaryPage(input));
+  const next = { ...input, cursor: decodeWorkflowRunCursor(refreshed.nextCursor!) };
+  assert.deepEqual(await reader.read({ kind: "page", input: next }), store.listRunSummaryPage(next));
+});

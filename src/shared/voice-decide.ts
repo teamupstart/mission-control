@@ -23,9 +23,8 @@ export const VOICE_KEY_PROVIDER_LABEL: Record<VoiceKeyProvider, string> = {
 };
 
 /**
- * The variable in the daemon's environment that holds each provider's key. Read as spelled,
- * not through the `MISSION_` chain: these are the names the providers' own tools use, which is
- * what lets one variable switch the decision model on for a whole organization.
+ * The variables the providers' own tools use. After opt-in, routing reads these names
+ * directly from the daemon's environment without a `MISSION_` prefix.
  */
 export const VOICE_KEY_ENV: Record<VoiceKeyProvider, string> = {
   openai: "OPENAI_API_KEY",
@@ -49,14 +48,12 @@ export function voiceKeySource(provider: VoiceKeyProvider, keys: VoiceKeyAvailab
 }
 
 /**
- * The provider the model step asks first, or null for none.
+ * After explicit Voice opt-in, the provider the model step asks first, or null for none.
  *
  * - `off`: none, whatever keys exist. A person's opt-out.
  * - `openai` or `jev`: that provider, when it has a key. Another provider's key is never used.
  * - null, automatic: the first of four sources that exists, in this fixed order: a saved OpenAI
- *   Decisions key, a saved Jev key, `OPENAI_API_KEY`, `TYPESAFE_API_KEY`. So a key in the
- *   environment alone switches the decision model on (the operator's decision of 2026-11-23),
- *   a saved key beats any environment key, and within each source OpenAI Decisions comes first.
+ *   Decisions key, a saved Jev key, `OPENAI_API_KEY`, `TYPESAFE_API_KEY`.
  */
 export function effectiveDecisionProvider(
   config: { decisionProvider: VoiceDecisionProvider | null },
@@ -75,8 +72,10 @@ export function effectiveDecisionProvider(
  * Never a key, or any part of one.
  */
 export interface VoiceDecisionKeyReport {
-  /** The provider the model step asks first, or null when routing goes straight to the job. */
+  /** The key provider in use, if any. */
   provider: VoiceKeyProvider | null;
+  /** Both key providers and the routing job are unavailable until explicit Voice opt-in. */
+  routingOptInRequired?: true;
   keys: Record<VoiceKeyProvider, { source: VoiceKeySource }>;
   /** Sources describe keys usable for routing even when saved credentials cannot be inspected. */
   savedKeysUnavailable?: true;
@@ -85,9 +84,11 @@ export interface VoiceDecisionKeyReport {
 export function voiceDecisionKeyReport(
   config: { decisionProvider: VoiceDecisionProvider | null },
   keys: VoiceKeyAvailability,
+  routingAllowed: boolean,
 ): VoiceDecisionKeyReport {
   return {
-    provider: effectiveDecisionProvider(config, keys),
+    provider: routingAllowed ? effectiveDecisionProvider(config, keys) : null,
+    ...(!routingAllowed && { routingOptInRequired: true }),
     keys: {
       openai: { source: voiceKeySource("openai", keys) },
       jev: { source: voiceKeySource("jev", keys) },
@@ -133,7 +134,14 @@ export type VoiceSplitChoice = (typeof VOICE_SPLIT_CHOICES)[number];
  *   (`mention`). The target `first` is fixed and is not a choice.
  * - `option`: a loosely worded answer to a card; which of its options it chooses (Phase 13).
  */
+export const VOICE_ENDPOINT_CHOICES = ["complete", "continue"] as const;
+export const VoiceEndpointSchema = z.strictObject({
+  generation: z.uuid(), onsetUs: z.int().positive(), lastVoiceUs: z.int().positive(),
+  text: z.string().trim().min(1).max(240),
+});
+
 export type VoiceQuestion =
+  | { kind: "endpoint"; text: string }
   | { kind: "who"; text: string; candidates: readonly VoiceChoice[] }
   | { kind: "split"; text: string; first: VoiceChoice; second: VoiceChoice; nameOffset?: number }
   | { kind: "option"; text: string; prompt: string; options: readonly VoiceChoice[] };
@@ -141,6 +149,7 @@ export type VoiceQuestion =
 /** The ids a question may be answered with. Anything else is not an answer. */
 export function voiceQuestionChoices(question: VoiceQuestion): readonly string[] {
   switch (question.kind) {
+    case "endpoint": return VOICE_ENDPOINT_CHOICES;
     case "who": return question.candidates.map((candidate) => candidate.id);
     case "split": return VOICE_SPLIT_CHOICES;
     case "option": return question.options.map((option) => option.id);

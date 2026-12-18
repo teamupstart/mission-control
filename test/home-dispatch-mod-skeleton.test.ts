@@ -1,11 +1,13 @@
 // Headless mode phase 2: the mod skeleton. Flows and pane tabs are stubs behind `ModHost`, the
 // `$.state` contract mirrors the shared schemas, and `build:mod` produces an installable folder.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import ts from "typescript";
 import type {
   MissionControlInbox,
   MissionControlModState,
@@ -98,10 +100,73 @@ test("the v1 plugin name has one owner: the shared module and the mod's own cons
   assert.equal(MOD_NAME, MOD_PLUGIN_NAMES.v1);
 });
 
+test("the packaged launch context follows changes to the shared section type", async () => {
+  const { renderPluginState } = await import("../scripts/build-modv2.ts");
+  const dir = tempDir("mission-modv2-types-");
+  const contract = join(dir, "modv2/types/index.d.ts");
+  const shared = join(dir, "shared/home-dispatch.ts");
+  mkdirSync(join(dir, "modv2/types"), { recursive: true });
+  mkdirSync(join(dir, "shared"));
+  writeFileSync(contract, readFileSync(join(root, "src/modv2/types/index.d.ts")));
+  // Change only the imported type, as a developer would during a watch build.
+  writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "first" };');
+  assert.match(renderPluginState(contract), /state: "first"/);
+  writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "second"; count: number | null };');
+  const updated = renderPluginState(contract);
+  assert.match(updated, /state: "second"; count: number \| null/);
+  assert.doesNotMatch(updated, /"first"/);
+  writeFileSync(shared, "export {};");
+  assert.throws(() => renderPluginState(contract), /Cannot inline plugin state type/);
+});
+
+test("watch mode restages the plugin declaration when only the shared launch type changes", async t => {
+  const dir = tempDir("mission-modv2-watch-");
+  for (const file of [
+    "package.json", "scripts/build-modv2.ts", "scripts/mod-calls.mjs",
+    "src/mod/constants.ts", "src/mod/allowed-calls.json", "src/shared/mod-plugins.ts",
+    "src/modv2/.claude-plugin/plugin.json", "src/modv2/types/index.d.ts",
+  ]) cpSync(join(root, file), join(dir, file));
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+  // Keep the shared file out of esbuild's dependency graph so only the declaration watcher sees it.
+  const hooks = join(dir, "src/modv2/hooks");
+  mkdirSync(hooks);
+  for (const hook of ["register", "pulse-dot", "working-glyph"]) writeFileSync(join(hooks, hook + ".ts"), "export {};");
+  const shared = join(dir, "src/shared/home-dispatch.ts");
+  const staged = join(dir, "dist/modv2/mission-controller/types/index.d.ts");
+  writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "initial" };');
+
+  const watcher = spawn(process.execPath, ["--import", "tsx", "scripts/build-modv2.ts", "--watch"], {
+    cwd: dir, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000,
+  });
+  const closed = once(watcher, "close");
+  let log = "";
+  watcher.stdout.on("data", chunk => { log += chunk; });
+  watcher.stderr.on("data", chunk => { log += chunk; });
+  try {
+    await t.waitFor(() => {
+      assert.match(log, /watching src\/modv2/);
+      assert.match(log, /bundle verified/);
+    }, { timeout: 15_000 });
+    assert.match(readFileSync(staged, "utf8"), /state: "initial"/);
+    writeFileSync(shared, 'export type HomeDispatchLaunchContextSection = { state: "updated"; extra: boolean };');
+    await t.waitFor(() => {
+      const updated = readFileSync(staged, "utf8");
+      assert.match(updated, /state: "updated"; extra: boolean/, log);
+      assert.doesNotMatch(updated, /"initial"/);
+    }, { timeout: 10_000 });
+    assert.equal(watcher.exitCode, null, log);
+    assert.equal(watcher.signalCode, null, log);
+  } finally {
+    watcher.kill();
+    await closed;
+  }
+});
+
 test("the v2 mod builds on its own, under the size Claude Code will load, and is the only mod in the shipped marketplace", async () => {
   const { MODV2_BUNDLE_MAX_BYTES, buildModV2 } = await import("../scripts/build-modv2.ts");
   assert.ok(MODV2_BUNDLE_MAX_BYTES < 1024 * 1024, "the guard leaves room under the engine's cap");
   const out = tempDir("mission-modv2-build-");
+  let standaloneTypes: string;
   try {
     const pluginDir = join(out, "mission-controller");
     // The build itself refuses a bundle over the guard; this states it rather than relying on that.
@@ -111,11 +176,18 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
     assert.equal(manifest.name, "mission-controller");
     assert.equal(manifest.version, pkg.version);
     assert.equal(manifest.modApi, MOD_API);
-    assert.ok(existsSync(join(pluginDir, manifest.types)));
+    // Claude reads this file in isolation. Even an inline import type breaks plugin validation.
+    const contract = ts.preProcessFile(readFileSync(join(pluginDir, manifest.types), "utf8"));
+    assert.deepEqual([
+      ...contract.importedFiles, ...contract.referencedFiles,
+      ...contract.typeReferenceDirectives, ...contract.libReferenceDirectives,
+    ], [], "the packaged plugin state contract must be self-contained");
     assert.ok(statSync(join(pluginDir, "hooks", "register.js")).size <= MODV2_BUNDLE_MAX_BYTES);
     assert.equal((JSON.parse(readFileSync(join(pluginDir, "hooks", "mod-calls.json"), "utf8")) as { checked: boolean }).checked, true);
     assert.ok(existsSync(join(pluginDir, "hooks", "pulse-dot.js")));
     assert.ok(existsSync(join(pluginDir, "hooks", "working-glyph.js")));
+    standaloneTypes = readFileSync(join(pluginDir, manifest.types), "utf8");
+    assert.deepEqual(contract.ambientExternalModules, ["claude-code"]);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
@@ -126,6 +198,7 @@ test("the v2 mod builds on its own, under the size Claude Code will load, and is
     const market = JSON.parse(readFileSync(join(shipped, ".claude-plugin", "marketplace.json"), "utf8")) as { plugins: { name: string }[] };
     assert.deepEqual(market.plugins.map((p) => p.name), ["mission-controller"]);
     assert.equal(existsSync(join(shipped, "mission-controller")), true);
+    assert.equal(readFileSync(join(shipped, "mission-controller", "types", "index.d.ts"), "utf8"), standaloneTypes);
     assert.equal(existsSync(join(shipped, "mission-control")), false, "v1 is not built into the marketplace");
   } finally {
     rmSync(shipped, { recursive: true, force: true });
@@ -229,7 +302,7 @@ test("build:mod builds the retired v1 bundle, unlisted, only when its tests ask 
     const v2 = read("mission-controller/.claude-plugin/plugin.json") as { name: string; version: string; modApi: number };
     assert.equal(v2.name, "mission-controller");
     assert.equal(v2.version, read("mission-control/.claude-plugin/plugin.json").version);
-    assert.equal(v2.modApi, 1);
+    assert.equal(v2.modApi, MOD_API);
     assert.equal((read("mission-controller/hooks/mod-calls.json") as { checked: boolean }).checked, true);
   } finally {
     rmSync(out, { recursive: true, force: true });

@@ -224,14 +224,17 @@ export type AcpToolCallContent =
 
 /**
  * agy's marker on a call its `auto` mode reviewed (spike answer 6). Advertised in `initialize`
- * and documented in agy's changelog as attached when auto review escalates a call; agy 1.5.28
- * never sent it in the probe, so every reader tolerates its absence.
+ * and observed in agy 1.5.30 on a pending tool update and on the permission request itself.
  */
 export interface AcpAutoReview {
   decision?: string;
   approved?: boolean;
   reason?: string;
+  mode?: string;
+  trigger?: { type?: string; detail?: string };
 }
+
+type AcpToolMeta = { antigravity?: { autoReview?: AcpAutoReview | boolean | null } | null };
 
 export interface AcpToolCall {
   toolCallId: string;
@@ -245,7 +248,7 @@ export interface AcpToolCall {
   /** The tool's arguments. For `call_mcp_tool`: `{ ServerName, ToolName, Arguments }`. */
   args?: Record<string, unknown> | null;
   rawInput?: unknown;
-  _meta?: { antigravity?: { autoReview?: AcpAutoReview | boolean | null } | null } | null;
+  _meta?: AcpToolMeta | null;
 }
 
 export type AcpSessionUpdate =
@@ -278,6 +281,7 @@ export interface AcpRequestPermissionParams {
   sessionId: string;
   options: AcpPermissionOption[];
   toolCall: AcpToolCall;
+  _meta?: AcpToolMeta | null;
 }
 
 /**

@@ -1,0 +1,54 @@
+import {
+  ACHIEVEMENTS_FLAG_ID,
+  COPILOT_FLAG_ID,
+  INBOX_TITLE_BAR_FLAG_ID,
+} from "@shared/feature-flag-registry.ts";
+import { VOICE_FLAG } from "@shared/voice.ts";
+import type { WhatsNewCard } from "@shared/whats-new.ts";
+
+// One entry per approved announcement, in display order. Never change or reuse an id.
+export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
+  {
+    id: "copilot-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: COPILOT_FLAG_ID,
+    title: "Ask Copilot how to do anything",
+    body: "Copilot, Mission Control's built-in guide, now runs for everyone. Open its tab at the bottom of the page or press Shift+C, and it answers with links to the docs. To switch it off, use Copilot under Settings > Feature flags > Advanced.",
+  },
+  {
+    id: "achievements-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: ACHIEVEMENTS_FLAG_ID,
+    title: "Track your achievements",
+    body: "Achievements and your Mission Control level are now on, counted on this machine from what you have already done and never sent through telemetry. Open the ✦ in the title bar to see your track, or hide them in Settings > Achievements.",
+    action: { label: "Open Achievements settings", target: "settings/achievements" },
+  },
+  {
+    id: "inbox-title-bar-default-on",
+    introducedIn: "2.6.0",
+    featureFlag: INBOX_TITLE_BAR_FLAG_ID,
+    title: "One Inbox in the title bar",
+    body: "The to answer, snoozed and to read counts are now one Inbox mark at the end of the title bar: click it or press i to open the Inbox. A mute now silences an agent's notifications only, so reports from agents you muted are listed again: dismiss them or choose what reaches the Inbox in Settings > Inbox, or switch Inbox in the title bar off under Settings > Feature flags > Advanced.",
+    illustration: "review",
+    action: { label: "Open Inbox settings", target: "settings/inbox" },
+  },
+  {
+    id: "voice-on-by-default",
+    introducedIn: "2.6.0",
+    featureFlag: VOICE_FLAG,
+    title: "Talk to your agents by name",
+    body: "Voice addressing is on by default on Mac. If you already downloaded the speech model and allowed microphone access, listening may resume after this update. Mute the microphone or turn off Voice addressing in Feature flags to stop listening.",
+    illustration: "voice",
+    action: { label: "Set up voice", target: "settings/setup" },
+  },
+];
+
+/** Append-only. Never reuse an id: installations that saw an earlier release still store it in whatsNewSeen. */
+export const RETIRED_WHATS_NEW_CARD_IDS = [
+  "voice-conversation-lets-talk",
+  "workflow-judge-repair-limits-preview",
+  "setup-tours-default-on",
+  "voice-inbox-forms-preview",
+  "trusted-folders-new-arrivals-preview",
+  "setup-skill-every-package",
+] as const;

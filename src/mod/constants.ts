@@ -5,9 +5,10 @@ export const MOD_NAME = MOD_PLUGIN_NAMES.v1;
 
 /**
  * `modApi` in `plugin.json` (spec 7.10a). It changes whenever a daemon route or registration
- * field the mod reads changes in a way an older mod cannot use. Version 8's routes are 1.
+ * field the mod reads changes in a way an older mod cannot use. Version 8's routes are 1; 2 adds the `skipped` stage tone, which a mod built for 1
+ * cannot draw.
  */
-export const MOD_API = 1;
+export const MOD_API = 2;
 
 /** The pane's id for `$.ui.open` and the `ui.render` matcher (spec 7.10). */
 export const PANE_REQUEST_ID = "mission";
@@ -34,10 +35,6 @@ export const MOD_VERSION: string = typeof __MOD_VERSION__ === "string" ? __MOD_V
 
 /** The command the mod registers (spec 7.11). */
 export const DISPATCH_COMMAND = "mission-dispatch";
-
-/** The tool the mod registers (spec 7.20). Claude Code names a plugin's tool `mcp__{plugin}__{tool}`. */
-export const DISPATCH_TOOL = "start_dispatch";
-export const DISPATCH_TOOL_ID = `mcp__${MOD_NAME}__${DISPATCH_TOOL}`;
 
 /**
  * Whether the launcher (the Start dialog offered as a session opens, spec 7.4) may run. It is on

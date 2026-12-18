@@ -4,13 +4,13 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SkillsPanel } from "../src/web/components/SkillsPanel.tsx";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
 import type { SkillsState } from "../src/web/useSkills.ts";
 import type { SkillRow, SkillsView } from "../src/shared/types.ts";
 import { AGENT_IDENTITY, agentList } from "../src/shared/agent.ts";
 import { AGENT_TYPES } from "../src/shared/types.ts";
-import { capabilitiesFor, skillsAgents } from "../src/shared/harness-capabilities.ts";
+import { capabilitiesFor, skillsAgents, visibleAgentTypes } from "../src/shared/harness-capabilities.ts";
 
 /**
  * Who the panel is entitled to name, read off the `skills` capability - the same source
@@ -22,7 +22,7 @@ import { capabilitiesFor, skillsAgents } from "../src/shared/harness-capabilitie
  * not a restatement of the render.
  */
 const SKILLED = AGENT_TYPES.filter((a) => capabilitiesFor(a).skills);
-const UNSKILLED = AGENT_TYPES.filter((a) => !capabilitiesFor(a).skills);
+const UNSKILLED = visibleAgentTypes(true).filter((a) => !capabilitiesFor(a).skills);
 /** Who a change has to be TYPED at - a strict subset of SKILLED. See `skillsAgents`. */
 const RELOADED = skillsAgents();
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -53,16 +53,17 @@ function mkView(over: Partial<SkillsView> = {}): SkillsView {
   return { alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], enabled: true, globalInstall: false, delivery: null, skills: [mkRow()], pending: 0, problems: [], ...over };
 }
 
-function render(over: Partial<SkillsState> = {}, geminiEnabled = false): string {
+function render(over: Partial<SkillsState> = {}, geminiEnabled = false, writingEnabled = false): string {
   const state: SkillsState = {
     view: mkView(),
     update: async () => {},
     error: null,
     ...over,
   };
-  const flags = geminiEnabled
-    ? { ...FEATURE_FLAGS_DEFAULTS, overrides: { [GEMINI_INTEGRATION_FLAG_ID]: true } }
-    : FEATURE_FLAGS_DEFAULTS;
+  const flags = { ...FEATURE_FLAGS_DEFAULTS, overrides: {
+    [GEMINI_INTEGRATION_FLAG_ID]: geminiEnabled,
+    [PULL_REQUEST_WRITING_FLAG_ID]: writingEnabled,
+  } };
   return renderToStaticMarkup(
     createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(SkillsPanel, { state })),
   );
@@ -189,4 +190,11 @@ test("the panel renders before the first poll lands", () => {
   const html = render({ view: null });
   assert.match(html, /Skills/);
   assert.doesNotMatch(html, /pick this up/);
+});
+
+test("the opt-in writing editor sits beside the Pull Request settings outside the master switch", () => {
+  const state = { view: mkView({ enabled: false, skills: [mkRow({ id: "pull-request", name: "pull-request" })] }) };
+  assert.doesNotMatch(render(state), /data-anchor="skills\/pull-request-writing"/);
+  assert.match(render(state, false, true),
+    /data-anchor="skills\/pull-request" disabled[\s\S]*<\/fieldset><div[^>]+data-anchor="skills\/always-draft-pr"[\s\S]*<details[^>]+data-anchor="skills\/pull-request-writing"/);
 });

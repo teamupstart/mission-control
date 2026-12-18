@@ -17,7 +17,8 @@
 //   types/index.d.ts            the `$.state` contract
 //
 // `claude-code` stays external: the engine provides it at run time.
-import { build, context, type BuildOptions, type Metafile } from "esbuild";
+import { build, context, type BuildOptions, type Metafile, type Plugin } from "esbuild";
+import ts from "typescript";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -44,6 +45,36 @@ export const MODV2_BUNDLE_MAX_BYTES = 900 * 1024;
 export const DEV_PLUGIN_DIR = join(root, "dist/modv2", MODV2_PLUGIN_NAME);
 
 const SOURCE_FILE = /\.tsx?$/;
+const stateContract = join(source, "types/index.d.ts");
+
+/** Claude validates the manifest's types file on its own. Expand the imported object shapes
+ * with the same strict nullability as the hooks, without copying the schema into the plugin. */
+export function renderPluginState(path: string): string {
+  const program = ts.createProgram([path], {
+    strict: true, types: [], lib: ["lib.es2023.d.ts"], target: ts.ScriptTarget.ES2023,
+    module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+  });
+  const file = program.getSourceFile(path);
+  if (!file) throw new Error(`Missing plugin state contract: ${path}`);
+  const checker = program.getTypeChecker();
+  const result = ts.transform(file, [context => {
+    const expand = (node: ts.Node): ts.Node => {
+      if (!ts.isImportTypeNode(node)) return ts.visitEachChild(node, expand, context);
+      const shape = checker.typeToTypeNode(checker.getTypeAtLocation(node), undefined,
+        ts.NodeBuilderFlags.InTypeAlias | ts.NodeBuilderFlags.NoTruncation);
+      if (!shape || !ts.isTypeLiteralNode(shape)) {
+        throw new Error(`Cannot inline plugin state type ${node.getText(file)}`);
+      }
+      return shape;
+    };
+    return sourceFile => ts.visitEachChild(sourceFile, expand, context);
+  }]);
+  try {
+    return ts.createPrinter().printFile(result.transformed[0]!);
+  } finally {
+    result.dispose();
+  }
+}
 
 /** Writes the manifest, the `$.state` contract and `hooks.json`: everything in the plugin that is not a bundle. */
 async function stagePlugin(pluginDir: string, version: string): Promise<void> {
@@ -53,7 +84,7 @@ async function stagePlugin(pluginDir: string, version: string): Promise<void> {
   await mkdir(join(pluginDir, "types"), { recursive: true });
   // The app's version and mod API, as v1's manifest carries them, so setup and doctor read both alike.
   await writeFile(join(pluginDir, ".claude-plugin/plugin.json"), `${JSON.stringify({ ...manifest, name: MODV2_PLUGIN_NAME, version, modApi: MOD_API }, null, 2)}\n`);
-  await cp(join(source, "types/index.d.ts"), join(pluginDir, "types/index.d.ts"));
+  await writeFile(join(pluginDir, "types/index.d.ts"), renderPluginState(stateContract));
   await writeFile(join(pluginDir, "hooks/hooks.json"), `${JSON.stringify({ modules: ["./register.js"] }, null, 2)}\n`);
 }
 
@@ -86,6 +117,19 @@ async function publishBundle(buildDir: string, pluginDir: string): Promise<void>
   await cp(join(buildDir, "hooks"), join(pluginDir, "hooks"), { recursive: true });
 }
 
+/**
+ * Zod re-exports every locale (`export * as locales`), and a bundle that keeps the `z` namespace keeps
+ * all of them: about 290 KB for translations of messages the mod never prints. English is wired in by
+ * `locales/en.js` directly, so the namespace is the only thing this empties.
+ */
+const dropZodLocales: Plugin = {
+  name: "drop-zod-locales",
+  setup(b) {
+    b.onResolve({ filter: /locales\/index\.js$/ }, (args) => (args.importer.includes(`${sep}node_modules${sep}zod${sep}`) ? { path: "zod-locales", namespace: "drop-zod-locales" } : null));
+    b.onLoad({ filter: /.*/, namespace: "drop-zod-locales" }, () => ({ contents: "export {};", loader: "js" }));
+  },
+};
+
 /** Builds the v2 plugin into `pluginDir`, replacing it; with `watch`, keeps rebuilding and re-verifying it on every save. */
 export async function buildModV2(pluginDir: string, { watch = false }: { watch?: boolean } = {}): Promise<void> {
   const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { version: string };
@@ -117,12 +161,13 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
     minifyWhitespace: true,
     minifySyntax: true,
     logLevel: "info",
+    plugins: [dropZodLocales],
   };
 
   if (watch) {
     // Every rebuild is judged as the standalone build is. A refusal is reported and the plugin keeps the
     // last bundle that passed, with the verdict that matches it.
-    options.plugins = [{
+    options.plugins = [dropZodLocales, {
       name: "verify-modv2",
       setup(b) {
         b.onEnd(async (result) => {
@@ -142,7 +187,9 @@ export async function buildModV2(pluginDir: string, { watch = false }: { watch?:
     // The manifest, the state contract and package.json's version are staged, not bundled, so a change
     // to one restages them.
     const restage = (): void => void stagePlugin(pluginDir, pkg.version).catch((error: unknown) => console.error(`[dev:modv2] restaging failed: ${String(error)}`));
-    for (const input of [join(source, ".claude-plugin/plugin.json"), join(source, "types/index.d.ts")]) watchFile(input, { interval: 500 }, restage);
+    for (const input of [join(source, ".claude-plugin/plugin.json"), stateContract, join(root, "src/shared/home-dispatch.ts")]) {
+      watchFile(input, { interval: 500 }, restage);
+    }
     console.log(`[dev:modv2] watching src/modv2; load it with: claude --plugin-dir ${pluginDir}`);
     return;
   }

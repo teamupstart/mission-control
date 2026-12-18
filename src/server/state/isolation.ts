@@ -229,6 +229,17 @@ function isInside(child: string, parent: string): boolean {
 let isolatedOverride: string | undefined;
 let isolatedStateFile: string | undefined;
 
+export class TestStateIsolationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TestStateIsolationError";
+  }
+}
+
+export function isTestStateIsolationError(error: unknown): error is TestStateIsolationError {
+  return error instanceof TestStateIsolationError;
+}
+
 /**
  * Refuse state writes outside a disposable test home. Call immediately before opening
  * a state file, passing the actual destination, even when it was resolved at module load.
@@ -246,7 +257,7 @@ export function assertTestStateIsolation(stateFile: string): void {
     " ui-config-store.test.ts for the pattern - or run this file the way AGENTS.md documents," +
     " which preloads test/setup-state.mjs and gives the worker a disposable one.";
   const refusal = (why: string): Error =>
-    new Error(`refusing to open ${stateFile} under the test runner: ${why}.${fix}`);
+    new TestStateIsolationError(`refusing to open ${stateFile} under the test runner: ${why}.${fix}`);
 
   if (!override) {
     throw refusal("no state-dir override is set, so this is the machine's real state dir");

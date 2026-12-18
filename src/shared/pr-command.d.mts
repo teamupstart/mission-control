@@ -7,6 +7,22 @@ export const PR_CREATE_RE: RegExp;
  *  it a field off a JSON payload, and a non-string is never a match. */
 export function opensPullRequest(command: unknown): boolean;
 
+/** A literal base, null for an unresolved explicit argument, or undefined when no base was specified. */
+export function pullRequestCommandBase(command: string): string | null | undefined;
+
+/** Whether a shell tool runs the native CLI edit, with its optional writing digest. */
+export interface PullRequestEditTarget {
+  repository: string;
+  number: number;
+}
+
+export interface PullRequestEdit {
+  writingDigest: string | null;
+  checkout?: string | null;
+  targetPullRequest?: PullRequestEditTarget;
+}
+export function pullRequestEdit(command: unknown): PullRequestEdit | undefined;
+
 /** The shell line that sets `$repo` to the checkout's origin as `owner/name`. */
 export const originRepositoryShell: string;
 

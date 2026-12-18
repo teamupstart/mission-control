@@ -125,6 +125,10 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
     detail: asJson({ maxRepairRounds: 5, parkedPhase: "pr_handoff" }),
     kind: "round_limit",
   },
+  judge_repair_limit: {
+    detail: asJson({ nodeId: "review", persona: "Review judge", maxRounds: 7 }),
+    kind: "judge_repair_limit",
+  },
   inspector_round_limit: {
     detail: asJson({ maxRepairRounds: 5 }),
     kind: "round_limit",
@@ -213,6 +217,22 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
   preflight_refinement_exhausted: {
     detail: asJson({ submissionId: "s1", round: 1, refinements: 2 }),
     kind: "opaque",
+  },
+  pull_request_draft_preflight: {
+    detail: asJson({ submissionId: "s1", round: 1, attempts: 1, limit: 3, summary: "Add migration note.", findings: [], repoSlot: "repo-01" }),
+    kind: "opaque",
+  },
+  pull_request_draft_preflight_exhausted: {
+    detail: asJson({ submissionId: "s1", round: 1, attempts: 3, limit: 3, summary: "Add migration note.", findings: [], repoSlot: "repo-01" }),
+    kind: "opaque",
+  },
+  pull_request_draft_capture: {
+    detail: asJson({
+      error: "Prepare and stage the pull request draft for repo-01 before review using get_pull_request_writing and stage_pull_request_draft.",
+      code: "pull_request_draft_missing",
+      repoSlot: "repo-01",
+    }),
+    kind: "capture_failure",
   },
   unchanged_evidence: {
     detail: asJson({ evidenceFingerprint: "fp", unchangedRefusals: 1 }),
@@ -699,9 +719,9 @@ function seedRun(id: string, status: string, phase: string, gateState: unknown):
   ).run(id, status, phase, `trigger-${id}`, gateState === null ? null : JSON.stringify(gateState));
 }
 
-test("repeated round-limit refusals preserve only a known low-space capture remedy", () => {
+test("repeated round-limit refusals preserve only known retryable capture remedies", () => {
   clearWorkflowTables(db);
-  for (const code of ["artifact_storage_space", "ENOSPC", "repository_capture_unavailable"]) {
+  for (const code of ["artifact_storage_space", "ENOSPC", "repository_capture_changed", "repository_capture_unavailable"]) {
     seedRun(code, "blocked", "capture_error", { code, error: "capture failed" });
     const first = store.blockForRoundLimit(store.getRun(code)!, 10);
     const second = store.blockForRoundLimit(first, 20);
@@ -1166,7 +1186,7 @@ test("every blocked-capable phase has a clause that beats the fallback", () => {
   // from the registry cannot quietly shrink what this test walks.
   const blockedCapable = WORKFLOW_RUN_PHASES
     .filter((phase) => WORKFLOW_RUN_PHASE_STATUSES[phase].includes("blocked"));
-  assert.equal(blockedCapable.length, 31);
+  assert.equal(blockedCapable.length, 34);
 
   // One-directional, and deliberately so. The map also serves the triage column's PARKED rows,
   // which are `waiting_for_session`, so it legitimately holds keys that are not blocked-capable.

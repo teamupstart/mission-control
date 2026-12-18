@@ -162,6 +162,20 @@ test("picking a GitHub row hands owner/name to the clone row, and picking one al
   await expect(dialog.getByRole("group", { name: "Clone from GitHub" })).toHaveCount(0);
 });
 
+test("editing the field after a GitHub pick makes the same owner/name a search again", async ({ dashboard, daemon }) => {
+  await start(dashboard, daemon);
+  const { field } = await openPicker(dashboard);
+  await github(dashboard).getByRole("option", { name: /ada\/widgets/ }).click();
+  await expect(field).toHaveValue("ada/widgets");
+  expect(calls(daemon)).toEqual(["recent"]);
+
+  // The user clears the field and types the same name: it is a question again, so it is searched.
+  await field.fill("");
+  await field.fill("ada/widgets");
+  await expect.poll(() => calls(daemon)).toEqual(["recent", "search widgets in:name fork:true user:ada"]);
+  await expect(github(dashboard).getByRole("option", { name: /ada\/widgets/ })).toBeVisible();
+});
+
 test("the arrow keys run one highlight across both groups, skip the labels and the status row, and Enter hands the pick to the clone row", async ({ dashboard, daemon }) => {
   await dashboard.setViewportSize({ width: 1280, height: 1300 });
   // GitHub holds more than it returned, so the group ends with a "keep typing to narrow" status row.

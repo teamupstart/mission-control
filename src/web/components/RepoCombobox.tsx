@@ -460,8 +460,14 @@ export function RepoCombobox({
   }
 
   function chooseSelectable(item: SelectableRow): void {
-    if (item.kind === "local") choose(item.repo);
+    if (item.kind === "local") chooseLocal(item.repo);
     else chooseRow(item.row);
+  }
+
+  /** A checkout from the list: whatever GitHub row was picked before no longer describes the field. */
+  function chooseLocal(repo: string): void {
+    pickedRef.current = null;
+    choose(repo);
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>): void {
@@ -502,7 +508,7 @@ export function RepoCombobox({
           onMouseDown={(e) => {
             // Pick before the input's blur fires, so the click registers.
             e.preventDefault();
-            choose(repo);
+            chooseLocal(repo);
           }}
         >
           <span className="combobox-option-name">{name}</span>
@@ -553,6 +559,8 @@ export function RepoCombobox({
         disabled={disabled}
         value={value}
         onChange={(e) => {
+          // Typing makes the field the user's again: a GitHub row picked before is no longer its answer.
+          pickedRef.current = null;
           onChange(e.target.value);
           setOpen(true);
         }}

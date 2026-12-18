@@ -16,6 +16,10 @@
 - **One source of truth.** A command calls the daemon route the dashboard's rules sit behind, and keeps no copy of defaults or eligibility.
 - **The attention inbox is not answered here.** No command answers, approves or withdraws an inbox item. A command shows that something needs you, and you answer it in Mission Control.
 
+## mctl setup
+
+`mctl setup` is documented with the rest of Claude-session control in [headless mode](headless-mode.md). Its `trust` step trusts the repository you ran it from for workflows. It also handles Live delivery by whether you have ever set it: the first setup on an install turns it on and says `turned Live delivery on (first setup)`; after that, from the dashboard, `mctl trust`, `mission_settings` or that first setup, setup leaves it alone and only reports it, for example `Live delivery is off, as you set it`. See [Workflow trust](headless-mode.md#workflow-trust).
+
 ## mctl ls
 
 ```

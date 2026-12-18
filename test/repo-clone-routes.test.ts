@@ -348,6 +348,16 @@ test("a start carries an optional request id: the job lists it, a repeat answers
   const listed = ((await json(await request("/api/repos/clones", "GET"))).jobs as RepoCloneJob[]).find((job) => job.id === first.job.id)!;
   assert.deepEqual(listed.requestIds, [id, "req-routes-0002"]);
 
+  // A retry is answered with the job the daemon still holds, even if the folder it named no longer passes the rules
+  // (here the retry names the home directory, which a new request never could): the retry asks for nothing new.
+  const retry = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: home, requestId: id });
+  assert.equal(retry.status, 200);
+  const retried = (await json(retry)) as { job: RepoCloneJob; joined: boolean };
+  assert.equal(retried.job.id, first.job.id);
+  assert.equal(retried.joined, true);
+  // A new request id with that folder is still judged, and refused.
+  assert.equal((await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: home, requestId: "req-routes-fresh1" })).status, 400);
+
   for (const bad of ["short", "has spaces in it", "x".repeat(101), 12345678]) {
     assert.equal((await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: bad })).status, 400, String(bad));
   }

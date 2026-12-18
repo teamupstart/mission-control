@@ -227,7 +227,7 @@ test("mctl setup in a terminal with nothing indexed offers a first clone and run
     assert.equal(result.code, 0, result.out + result.err);
     assert.equal(asked[0], "No repository is indexed. Clone one now? Enter owner/name, or press Enter to skip: ");
     assert.match(asked[1]!, /^Trust .*\/code\/widgets for Workflows\?/);
-    assert.deepEqual(requested(r, "POST", "/api/repos/clone").map((q) => { const { requestId, ...rest } = q.body as { requestId?: string }; assert.match(String(requestId), /^[A-Za-z0-9._-]{8,100}$/); return rest; }), [{ repository: "acme/widgets", trust: "none" }]);
+    assert.deepEqual(requested(r, "POST", "/api/repos/clone").map((q) => { const { requestId, ...rest } = q.body as { requestId?: string }; assert.match(String(requestId), /^[A-Za-z0-9._-]{8,100}$/); return rest; }), [{ repository: "acme/widgets", directory: join(r.home, "code"), trust: "none" }]);
     assert.match(result.out, /ok {4}repositories: cloned acme\/widgets to .*\/code\/widgets/);
     assert.equal(requested(r, "POST", "/api/workflows/trust").length, 0, "answering n grants nothing");
     // The step sits right after trust.

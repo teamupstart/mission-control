@@ -118,6 +118,11 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
     // Before anything else: an agent or a CLI never grants trust, whatever else the request says.
     if (who === "agent" && trust !== "none") return fail(c, 403, NOT_OPERATOR_TRUST);
 
+    // A retry of a start the daemon still holds the job for is answered with that job, before the folder is chosen or
+    // judged again: the folder may have stopped passing the rules since, and the retry asks for nothing new.
+    const retained = requestId ? jobs.retainedJob(requestId) : null;
+    if (retained) return c.json({ job: retained, joined: true } satisfies RepoCloneStarted, 200);
+
     const reference = parseGitHubRepositoryReference(repository);
     if (!reference) {
       return fail(c, 400, {

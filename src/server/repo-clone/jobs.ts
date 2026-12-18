@@ -281,6 +281,12 @@ export class RepoCloneJobs {
     return { found: true, cancelled: entry.job.state === "cancelled", job: structuredClone(entry.job) };
   }
 
+  /** The active or kept finished job a start request with this id made or joined, as a copy. */
+  retainedJob(requestId: string): RepoCloneJob | null {
+    const found = this.byRequestId(requestId);
+    return found ? structuredClone(found) : null;
+  }
+
   /** The active or kept finished job a start request with this id made or joined. */
   private byRequestId(requestId: string): RepoCloneJob | undefined {
     const running = [...this.active.values()].map((entry) => entry.job).find((job) => job.requestIds.includes(requestId));

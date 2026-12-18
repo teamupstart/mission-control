@@ -51,6 +51,8 @@ interface Script {
   listLagsAfterCancel?: boolean;
   /** Cancelling by request id answers this job (as when it appeared, or finished, after the last look at the list). */
   cancelByRequestReturns?: Partial<RepoCloneJob>;
+  /** The start answer is a success whose body never arrives (the connection drops after the headers). */
+  startBodyUnreadable?: boolean;
   /** The daemon has not yet processed the start request when it is cancelled by request id (it accepts it only after the delay). */
   startHeldBeforeAccept?: boolean;
   destination?: string;
@@ -113,6 +115,7 @@ function fakeDaemon(script: Script) {
       }
       accepted = true;
       if (script.startAnswerLost) throw new Error("The operation was aborted due to timeout");
+      if (script.startBodyUnreadable) return { ok: true, status: 202, json: async () => { throw new SyntaxError("Unexpected end of JSON input"); } };
       return answer(script.joined ? 200 : 202, { job: ours({ state: "queued" }), joined: script.joined === true });
     }
     if (path === "/api/repos/clones") {
@@ -153,7 +156,7 @@ function fakeDaemon(script: Script) {
       if (script.cancelFindsJob) return answer(200, { job: job({ destination: script.destination ?? DESTINATION, endedAt: 2, ...script.cancelFindsJob }), cancelled: false });
       if (script.cancelRefusedWith) return answer(script.cancelRefusedWith, { error: "the daemon could not cancel that clone" });
       if (script.cancelSettles !== false) cancelled = true;
-      return answer(200, { job: job({ state: cancelled ? "cancelled" : "cloning" }), cancelled });
+      return answer(200, { job: job({ state: cancelled && !script.listLagsAfterCancel ? "cancelled" : "cloning" }), cancelled });
     }
     if (path === "/api/workflows/trust") {
       allowlist.push((body as { repo: string }).repo);
@@ -206,7 +209,7 @@ test("clones with no trust, prints what it will do, and never saves the clone fo
   assert.match(r.out(), /Clone folder: \/home\/dev\/code \(suggested\)\. Change it with --into or in Settings > Setup > Repositories > Clone folder\.\n/);
   assert.match(r.out(), /Cloned acme\/widgets to \/home\/dev\/code\/widgets and added it to the index\.\n/);
   // Start asks for no trust whatever the person does next (DP1), and no call ever writes the setting.
-  assert.deepEqual(startBodies(daemon), [{ repository: "acme/widgets", trust: "none" }]);
+  assert.deepEqual(startBodies(daemon), [{ repository: "acme/widgets", directory: FOLDER, trust: "none" }], "the folder the CLI reported is the folder it asks for");
   assert.equal(daemon.calls.some((c) => c.method === "PUT"), false);
   assert.equal(daemon.trustCalls().length, 0);
   // Every call carries the CLI's identity, which is what makes the daemon apply the caller rule.
@@ -238,7 +241,7 @@ test("a GitHub URL, however it is written, names the repository it points at in 
     const daemon = fakeDaemon({ polls: DONE });
     assert.equal(await runCli(["clone", reference], rig(daemon).io), 0, reference);
     assert.deepEqual(daemon.calls.find((c) => c.path === "/api/repos/clone/resolve")!.body, { repository: "octo/gadgets" }, reference);
-    assert.deepEqual(startBodies(daemon), [{ repository: "octo/gadgets", trust: "none" }], reference);
+    assert.deepEqual(startBodies(daemon), [{ repository: "octo/gadgets", directory: FOLDER, trust: "none" }], reference);
   }
 });
 
@@ -456,6 +459,137 @@ test("two presses before the start answer, when the clone had already finished, 
   const r = rig(refusing, { fetch: refusingFetch as NonNullable<CliIo["fetch"]>, onInterrupt: (handler) => { fire = handler; return () => undefined; } });
   assert.equal(await runCli(["clone", "acme/widgets", "--trust"], r.io), 1);
   assert.match(r.err(), /could not trust \/home\/dev\/code\/widgets for Workflows/);
+});
+
+test("a start whose success body never arrives is recovered by its request id, not crashed on", async () => {
+  const daemon = fakeDaemon({ polls: [{ state: "cloning", percent: 40 }, ...DONE], startBodyUnreadable: true });
+  const r = rig(daemon);
+  assert.equal(await runCli(["clone", "acme/widgets"], r.io), 0, r.err());
+  assert.match(r.out(), /The daemon did not answer the start request, but the clone of acme\/widgets is running; following it\./);
+  assert.match(r.out(), /Cloned acme\/widgets to \/home\/dev\/code\/widgets/);
+  assert.equal(starts(daemon).length, 1, "the start is never sent a second time");
+});
+
+test("a poll that was already on its way when the cancel settled the job does not undo it", async () => {
+  const daemon = fakeDaemon({ polls: [{ state: "cloning", percent: 30 }] });
+  let fire: () => void = () => undefined;
+  let polled = 0;
+  let released: () => void = () => undefined;
+  const cancelAnswered = new Promise<void>((done) => { released = done; });
+  const wrapped = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/repos/clones") {
+      polled += 1;
+      if (polled === 1) {
+        // The daemon answers "cloning", then the person presses Ctrl-C and the cancel settles the job, and only then does that answer arrive.
+        const stale = await daemon.fetch(url, init);
+        fire();
+        await cancelAnswered;
+        return stale;
+      }
+      throw new Error("socket closed");
+    }
+    const response = await daemon.fetch(url, init);
+    if (/\/clones\/[^/]+\/cancel$/.test(path)) setTimeout(released, 20);
+    return response;
+  };
+  const r = rig(daemon, { fetch: wrapped as NonNullable<CliIo["fetch"]>, onInterrupt: (handler) => { fire = handler; return () => undefined; } });
+  assert.equal(await runCli(["clone", "acme/widgets"], r.io), 130, r.err());
+  assert.match(r.err(), /cancelled; the partial clone was removed/);
+  assert.doesNotMatch(r.err(), /lost contact/, "a poll that failed after the cancel settled is not a lost daemon");
+});
+
+test("a second press stops a poll that is still waiting on the daemon, and opens no trust prompt", async () => {
+  const daemon = fakeDaemon({ polls: [{ state: "cloning", percent: 30 }], cancelSettles: false });
+  let fire: () => void = () => undefined;
+  let polled = 0;
+  const hung = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {}) => {
+    if (new URL(url).pathname === "/api/repos/clones" && ++polled === 2) {
+      fire();
+      fire();
+      // The daemon never answers this poll: only the second press ends it.
+      await new Promise<never>((_, reject) => {
+        if (init.signal?.aborted) reject(new Error("aborted"));
+        else init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    }
+    return daemon.fetch(url, init);
+  };
+  const asked: string[] = [];
+  const r = rig(daemon, { fetch: hung as NonNullable<CliIo["fetch"]>, onInterrupt: (handler) => { fire = handler; return () => undefined; }, stdinIsTty: true, ask: async (question) => { asked.push(question); return "y"; } });
+  assert.equal(await runCli(["clone", "acme/widgets"], r.io), 1, r.err());
+  assert.match(r.err(), /stopped waiting/);
+  assert.deepEqual(asked, []);
+
+  // A poll that does answer "done" after the second press does not open the prompt either, and does not read as success.
+  let again: () => void = () => undefined;
+  let count = 0;
+  const late = fakeDaemon({ polls: [{ state: "cloning", percent: 30 }, ...DONE], cancelSettles: false });
+  const lateFetch = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => {
+    if (new URL(url).pathname === "/api/repos/clones" && ++count === 2) {
+      again();
+      again();
+      return late.fetch(url, init);
+    }
+    return late.fetch(url, init);
+  };
+  const asked2: string[] = [];
+  const l = rig(late, { fetch: lateFetch as NonNullable<CliIo["fetch"]>, onInterrupt: (handler) => { again = handler; return () => undefined; }, stdinIsTty: true, ask: async (question) => { asked2.push(question); return "y"; } });
+  assert.equal(await runCli(["clone", "acme/widgets"], l.io), 1, l.err());
+  assert.deepEqual(asked2, [], "no prompt after the person stopped waiting");
+  assert.equal(late.trustCalls().length, 0);
+});
+
+test("two presses while the lost-start lookups are outstanding cancel by the request id instead of waiting them out", async () => {
+  const daemon = fakeDaemon({ polls: DONE, startAnswerLost: true });
+  let fire: () => void = () => undefined;
+  const hung = async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal } = {}) => {
+    if (new URL(url).pathname === "/api/repos/clones") {
+      fire();
+      fire();
+      await new Promise<never>((_, reject) => {
+        if (init.signal?.aborted) reject(new Error("aborted"));
+        else init.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    }
+    return daemon.fetch(url, init);
+  };
+  const r = rig(daemon, { fetch: hung as NonNullable<CliIo["fetch"]>, onInterrupt: (handler) => { fire = handler; return () => undefined; } });
+  assert.equal(await runCli(["clone", "acme/widgets"], r.io), 130, r.err());
+  assert.equal(requestCancels(daemon).length, 1);
+  assert.match(r.err(), /stopped waiting; cancelled the clone that had started/);
+});
+
+test("two presses before the start answer, when the clone had already finished, still show the agent configuration it carries", async () => {
+  let fire: () => void = () => undefined;
+  const daemon = fakeDaemon({
+    polls: [{ state: "cloning", percent: 10 }], onStart: () => { fire(); fire(); }, startAnswerDelayMs: 100,
+    cancelFindsJob: {
+      state: "done", percent: 100,
+      agentConfig: [{ kind: "claude-settings", label: ".claude/settings.json", path: `${DESTINATION}/.claude/settings.json`, definesHooks: true, symlink: false }],
+    },
+  });
+  const r = rig(daemon, { onInterrupt: (handler) => { fire = handler; return () => undefined; } });
+  assert.equal(await runCli(["clone", "acme/widgets"], r.io), 0, r.err());
+  assert.match(r.out(), /This repository carries configuration that an agent started in it will load:\n  \/home\/dev\/code\/widgets\/\.claude\/settings\.json \(defines hooks, which run shell commands\)/);
+
+  // --json stays one object: no notice is printed.
+  let again: () => void = () => undefined;
+  const quiet = fakeDaemon({
+    polls: [{ state: "cloning", percent: 10 }], onStart: () => { again(); again(); }, startAnswerDelayMs: 100,
+    cancelFindsJob: { state: "done", percent: 100, agentConfig: [{ kind: "agents-md", label: "AGENTS.md", path: `${DESTINATION}/AGENTS.md`, definesHooks: false, symlink: false }] },
+  });
+  const q = rig(quiet, { onInterrupt: (handler) => { again = handler; return () => undefined; } });
+  assert.equal(await runCli(["clone", "acme/widgets", "--json"], q.io), 0);
+  assert.doesNotMatch(q.out(), /carries configuration/);
+});
+
+test("--json prints a result when the request was cancelled before the daemon started a clone", async () => {
+  let fire: () => void = () => undefined;
+  const daemon = fakeDaemon({ polls: [{ state: "cloning" }], onStart: () => { fire(); fire(); }, startAnswerDelayMs: 100, startHeldBeforeAccept: true });
+  const r = rig(daemon, { onInterrupt: (handler) => { fire = handler; return () => undefined; } });
+  assert.equal(await runCli(["clone", "acme/widgets", "--json"], r.io), 130);
+  assert.deepEqual(JSON.parse(r.out()), { cancelled: { beforeStart: true } });
 });
 
 /** A daemon that lists several clones of the same repository: this request's (carrying its id), another client's, and an earlier finished run. */
@@ -870,7 +1004,7 @@ test("the fifth failed poll in a row gives up at once and says the clone may sti
   assert.doesNotMatch(r.out(), /Cloned acme\/widgets/);
 });
 
-test("help lists clone, and tab completion offers its flags", async () => {
+test("help lists clone and its flags", async () => {
   const r = rig(fakeDaemon({ polls: DONE }));
   assert.equal(await runCli(["--help"], r.io), 0);
   assert.match(r.out(), /^  clone\s+Clone a GitHub repository through Mission Control$/m);

@@ -124,7 +124,7 @@ test("--trust grants Workflows for the checkout only, through the call mctl trus
   assert.deepEqual(getInspectorConfig().repoAllowlist, [], "so is GitHub Inspector");
   const startBody = cloneCalls.find((c) => c.path === "/api/repos/clone")!.body as { requestId?: string };
   assert.match(String(startBody.requestId), /^[A-Za-z0-9._-]{8,100}$/, "the start carries this run's own request id");
-  assert.deepEqual({ ...startBody, requestId: undefined }, { repository: "ada/other", trust: "none", requestId: undefined });
+  assert.deepEqual({ ...startBody, requestId: undefined }, { repository: "ada/other", directory: clones, trust: "none", requestId: undefined });
   assert.match(r.out(), /trusted .*\/code\/other for Workflows/);
 });
 

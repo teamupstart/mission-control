@@ -90,8 +90,14 @@ async function call(rt: CloneRuntime, method: "GET" | "POST", path: string, body
     throw new CloneCallError(error instanceof DaemonAnswerError ? message : `${message} (is the Mission Control daemon running?)`, "unreachable");
   }
   let payload: unknown = null;
-  try { payload = await response.json(); } catch { /* an answer with no JSON body is judged by its status */ }
-  if (response.ok) return payload;
+  let unreadable = false;
+  try { payload = await response.json(); } catch { unreadable = true; }
+  // A success whose body never arrived (the connection dropped after the headers) is an answer that was lost, so the
+  // callers' recovery by request id applies. An error status with no body is still judged by its status below.
+  if (response.ok) {
+    if (unreadable) throw new CloneCallError("the daemon's answer could not be read (is the Mission Control daemon running?)", "unreachable");
+    return payload;
+  }
   if (response.status === 404) {
     if (isRecord(payload) && payload.feature === REPOSITORY_CLONE_FLAG_ID) throw new CloneCallError(CLONE_FLAG_OFF_MESSAGE, "flag-off");
     if (!isRecord(payload) || typeof payload.code !== "string") throw new CloneCallError(UNSUPPORTED_MESSAGE, "unsupported");
@@ -177,15 +183,19 @@ class Interrupts {
   presses = 0;
   /** Settles on the second press: the person has stopped waiting. */
   readonly second: Promise<void>;
+  /** Aborts on the second press, so a call that is waiting on the daemon stops too. */
+  readonly stop: AbortSignal;
+  private readonly stopper = new AbortController();
   private listener: ((press: number) => void) | null = null;
   private release: (() => void) | undefined;
   private onSecond: () => void = () => undefined;
 
   constructor(rt: CloneRuntime) {
     this.second = new Promise<void>((done) => { this.onSecond = done; });
+    this.stop = this.stopper.signal;
     this.release = rt.onInterrupt?.(() => {
       this.presses += 1;
-      if (this.presses > 1) this.onSecond();
+      if (this.presses > 1) { this.onSecond(); this.stopper.abort(); }
       this.listener?.(this.presses);
     });
   }
@@ -270,24 +280,28 @@ async function follow(rt: CloneRuntime, first: RepoCloneJob, label: string, quie
     draw(job);
     interrupts.attach(onPress);
     let failures = 0;
+    /** Only a cancel the daemon accepted is cleaning up. A refused, failed or unanswered one is not, so the clone may still be running and leave a checkout. */
+    const stoppedWaiting = () => cancelProgress.state === "accepted"
+      ? "stopped waiting; the daemon finishes cleaning up on its own"
+      : `stopped waiting, but the daemon did not confirm the cancel request, so the clone may still be running and leave a checkout at ${job.destination}`;
     while (!terminal(job)) {
       await Promise.race([rt.sleep(POLL_MS), gaveUp]);
-      if (interrupts.presses > 1) {
-        // Only a cancel the daemon accepted is cleaning up. A refused, failed or unanswered one is not,
-        // so the clone may still be running and leave a checkout.
-        abandoned = cancelProgress.state === "accepted"
-          ? "stopped waiting; the daemon finishes cleaning up on its own"
-          : `stopped waiting, but the daemon did not confirm the cancel request, so the clone may still be running and leave a checkout at ${job.destination}`;
-        break;
-      }
+      if (interrupts.presses > 1) { abandoned = stoppedWaiting(); break; }
       try {
-        const answer = (await call(rt, "GET", "/api/repos/clones")) as { jobs?: RepoCloneJob[] };
+        // A second press aborts this call, so stopping the wait is not held up by a daemon that is slow to answer.
+        const answer = (await call(rt, "GET", "/api/repos/clones", undefined, interrupts.stop)) as { jobs?: RepoCloneJob[] };
+        // The cancel reply settled the job while this poll was on its way: the poll is older than that, so it does not count.
+        if (terminal(job)) break;
+        // And a press made while it was on its way is honoured before its result can change the outcome.
+        if (interrupts.presses > 1) { abandoned = stoppedWaiting(); break; }
         const current = answer.jobs?.find((candidate) => candidate.id === job.id);
         if (!current) throw new CloneCallError("the daemon no longer lists this clone", "refused");
         failures = 0;
         job = current;
         draw(job);
       } catch (error) {
+        if (terminal(job)) break;
+        if (interrupts.presses > 1) { abandoned = stoppedWaiting(); break; }
         failures += 1;
         if (failures >= LOST_CONTACT_AFTER) {
           abandoned = `lost contact with the daemon (${error instanceof Error ? error.message : String(error)}); the clone may still be running`;
@@ -310,10 +324,10 @@ const LOOKUP_ATTEMPTS = 4;
  * this request's exactly when it says so: no guess from the repository, the folder or the time. The
  * request may still be on its way to the daemon, so the list is read a few times.
  */
-async function findStartedJob(rt: CloneRuntime, requestId: string): Promise<RepoCloneJob | null> {
-  for (let attempt = 0; attempt < LOOKUP_ATTEMPTS; attempt += 1) {
+async function findStartedJob(rt: CloneRuntime, requestId: string, stop: AbortSignal): Promise<RepoCloneJob | null> {
+  for (let attempt = 0; attempt < LOOKUP_ATTEMPTS && !stop.aborted; attempt += 1) {
     try {
-      const jobs = ((await call(rt, "GET", "/api/repos/clones")) as { jobs?: RepoCloneJob[] }).jobs ?? [];
+      const jobs = ((await call(rt, "GET", "/api/repos/clones", undefined, stop)) as { jobs?: RepoCloneJob[] }).jobs ?? [];
       const found = jobs.find((job) => Array.isArray(job.requestIds) && job.requestIds.includes(requestId));
       if (found) return found;
     } catch {
@@ -367,6 +381,16 @@ async function applyTrust(rt: CloneRuntime, request: CloneRequest, path: string,
   if (!wanted) return [];
   const result = await grantTrust(rt, path);
   return [result.ok ? result.message : `FAILED: ${result.message}`];
+}
+
+/** Lists the agent configuration a finished clone carries, so the person knows what the first agent started in it will load. */
+function agentConfigNotice(rt: CloneRuntime, job: RepoCloneJob, json: boolean): void {
+  if (json || job.agentConfig.length === 0) return;
+  rt.stdout("This repository carries configuration that an agent started in it will load:\n");
+  for (const entry of job.agentConfig) {
+    const notes = [entry.symlink ? "a symlink, not followed" : null, entry.definesHooks ? "defines hooks, which run shell commands" : null].filter((note) => note !== null);
+    rt.stdout(`  ${entry.path}${notes.length > 0 ? ` (${notes.join("; ")})` : ""}\n`);
+  }
 }
 
 const isTrustFailure = (lines: readonly string[]): boolean => lines.some((line) => line.startsWith("FAILED: "));
@@ -431,20 +455,23 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
     const requestId = (rt.newRequestId ?? randomUUID)();
     let followed: Followed;
     try {
-      const starting = (call(rt, "POST", "/api/repos/clone", { repository: slug, ...(into ? { directory: into } : {}), trust: "none", requestId }, stopStart.signal) as Promise<{ job: RepoCloneJob; joined: boolean }>)
+      const starting = (call(rt, "POST", "/api/repos/clone", { repository: slug, directory: into ?? folder, trust: "none", requestId }, stopStart.signal) as Promise<{ job: RepoCloneJob; joined: boolean }>)
         .then((value) => ({ value }), (error: unknown) => ({ error }));
       const answered = await Promise.race([starting, interrupts.second.then(() => null)]);
       let started: { job: RepoCloneJob; joined: boolean } | null = null;
-      if (answered === null) {
-        // The person stopped waiting for the start answer. Cancel by the request id: the job it made, if the
-        // daemon has one, is cancelled; if the request has not reached the daemon, the daemon refuses it when it does.
+      /**
+       * The person stopped waiting before the start answer was in hand. Cancel by the request id: the job it made, if the
+       * daemon has one, is cancelled; if the request has not reached the daemon, the daemon refuses it when it does.
+       */
+      const stopWaitingForStart = async (): Promise<CloneOutcome> => {
         stopStart.abort();
         const outcome = await cancelRequest(rt, requestId);
         if (outcome === null) {
           return failed(1, "stopped waiting, and could not reach the daemon to cancel the request; a clone may still start or be running, so check the dashboard");
         }
         if (outcome.job === null) {
-          if (!request.json) rt.stderr("mctl clone: stopped waiting; the daemon had not started a clone for this request, and it will refuse the request if it arrives\n");
+          if (request.json) rt.stdout(`${JSON.stringify({ cancelled: { beforeStart: true } })}\n`);
+          else rt.stderr("mctl clone: stopped waiting; the daemon had not started a clone for this request, and it will refuse the request if it arrives\n");
           return { status: "cancelled", exitCode: 130, message: "cancelled before the clone started" };
         }
         const cancelledJob = outcome.job;
@@ -457,6 +484,7 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
         if (cancelledJob.state === "done") {
           const message = `stopped waiting, but the clone had already finished, so nothing was cancelled: ${slug} is at ${cancelledJob.destination}`;
           if (!request.json) rt.stderr(`mctl clone: ${message}\n`);
+          agentConfigNotice(rt, cancelledJob, request.json);
           // The clone landed, and the request id proves it is this request's, so an explicit --trust is still owed. The prompt is
           // not: the person was leaving, not asking to be questioned.
           const lines = request.trust ? await applyTrust(rt, request, cancelledJob.destination, cancelledJob.trusted, false) : [];
@@ -476,14 +504,17 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
         }
         if (!request.json) rt.stderr("mctl clone: stopped waiting; cancelled the clone that had started and removed the partial clone\n");
         return { status: "cancelled", exitCode: 130, message: "cancelled the clone that had started" };
-      }
+      };
+      if (answered === null) return await stopWaitingForStart();
       if ("error" in answered) {
         // The answer was lost (a timeout, a dropped connection). The job this request made, if the daemon has one, is
         // found by its request id and followed: it is provably this request's, so its outcome and trust are handled as usual.
         const lost = answered.error;
         let cancelUnconfirmed = false;
         if (lost instanceof CloneCallError && lost.kind === "unreachable") {
-          const found = await findStartedJob(rt, requestId);
+          const found = await findStartedJob(rt, requestId, interrupts.stop);
+          // A second press during the lookups ends them: the request is cancelled by its id, as when it came before the answer.
+          if (interrupts.presses > 1) return await stopWaitingForStart();
           if (found) started = { job: found, joined: false };
           else {
             // Not in the list: make sure it never starts behind this failure. The daemon answers with the job this
@@ -528,14 +559,9 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
     if (job.state !== "done") return failedJob(rt, job.error ?? { code: "unknown", message: `the clone ended ${job.state}` });
 
     say(`Cloned ${slug} to ${job.destination} and added it to the index.\n`);
-    if (job.agentConfig.length > 0 && !request.json) {
-      rt.stdout("This repository carries configuration that an agent started in it will load:\n");
-      for (const entry of job.agentConfig) {
-        const notes = [entry.symlink ? "a symlink, not followed" : null, entry.definesHooks ? "defines hooks, which run shell commands" : null].filter((note) => note !== null);
-        rt.stdout(`  ${entry.path}${notes.length > 0 ? ` (${notes.join("; ")})` : ""}\n`);
-      }
-    }
-    const lines = await applyTrust(rt, request, job.destination, job.trusted, canAsk);
+    agentConfigNotice(rt, job, request.json);
+    // After a second press the person has stopped waiting: no prompt opens, whatever a late poll found.
+    const lines = await applyTrust(rt, request, job.destination, job.trusted, canAsk && interrupts.presses < 2);
     if (isTrustFailure(lines)) {
       const message = `cloned ${slug} to ${job.destination}, but ${trustText(lines)}`;
       rt.stderr(`mctl clone: ${message}\n`);

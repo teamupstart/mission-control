@@ -99,7 +99,7 @@ test("with none indexed and a terminal, it offers a clone and runs the clone flo
   assert.match(result.message, /cloned acme\/widgets to \/home\/dev\/code\/widgets/);
   assert.equal(p.asked[0], "No repository is indexed. Clone one now? Enter owner/name, or press Enter to skip: ");
   assert.match(p.asked[1]!, /^Trust \/home\/dev\/code\/widgets for Workflows\?/);
-  assert.deepEqual(daemon.cloneStarts().map((c) => { const { requestId, ...rest } = c.body as { requestId?: string }; assert.match(String(requestId), /^[A-Za-z0-9._-]{8,100}$/); return rest; }), [{ repository: "acme/widgets", trust: "none" }]);
+  assert.deepEqual(daemon.cloneStarts().map((c) => { const { requestId, ...rest } = c.body as { requestId?: string }; assert.match(String(requestId), /^[A-Za-z0-9._-]{8,100}$/); return rest; }), [{ repository: "acme/widgets", directory: FOLDER, trust: "none" }]);
   assert.match(p.out.join(""), /Cloned acme\/widgets to \/home\/dev\/code\/widgets/);
 });
 

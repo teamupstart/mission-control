@@ -18,7 +18,8 @@ export function recordTrail(page: Page, match: (path: string) => boolean): Trail
     let kind = "";
     try {
       const sent = body() as { kind?: unknown } | null;
-      if (typeof sent?.kind === "string") kind = " kind=" + sent.kind;
+      // Only a short token is kept, so a body that is not a form kind cannot reach the log.
+      if (typeof sent?.kind === "string" && /^[a-z][a-z-]{0,39}$/.test(sent.kind)) kind = " kind=" + sent.kind;
     } catch { /* a body that is not JSON has no kind */ }
     return `${method} ${pathname}${kind}`;
   };
@@ -38,20 +39,33 @@ export function recordTrail(page: Page, match: (path: string) => boolean): Trail
   return trail;
 }
 
+const READ_LIMIT_MS = 5_000;
+
+/** Reads page state for a failure report without letting a closed or busy page hold up teardown. */
+export async function readWithin<T>(read: () => Promise<T>): Promise<T | { unreadable: string }> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("timed out")), READ_LIMIT_MS); }),
+    ]);
+  } catch (error) { return { unreadable: (error as Error).message.slice(0, 80) }; } finally { clearTimeout(timer); }
+}
+
 export async function attachTrail(testInfo: TestInfo, name: string, trail: Trail, extra: () => Promise<unknown>) {
   if (testInfo.status === testInfo.expectedStatus) return;
-  let state: unknown;
-  try { state = await extra(); } catch (error) { state = { unreadable: (error as Error).name }; }
-  const body = JSON.stringify({ state, traffic: trail.lines }, null, 2);
-  await testInfo.attach(name, { body, contentType: "application/json" });
-  console.log(`FAILURE TRAIL ${name} (${testInfo.title})\n${body}`);
+  try {
+    const body = JSON.stringify({ state: await readWithin(extra), traffic: trail.lines }, null, 2);
+    await testInfo.attach(name, { body, contentType: "application/json" });
+    console.log(`FAILURE TRAIL ${name} (${testInfo.title})\n${body}`);
+  } catch { /* the original failure is the report */ }
 }
 
 /** Rethrows a failed check with a small state summary added, so the original assertion stays. */
 export async function withState<T>(check: () => Promise<T>, state: () => unknown): Promise<T> {
   try { return await check(); } catch (error) {
     const failure = error as Error;
-    failure.message += "\nState at failure: " + JSON.stringify(state());
+    try { failure.message += "\nState at failure: " + JSON.stringify(state()); } catch { /* keep the original message */ }
     throw failure;
   }
 }

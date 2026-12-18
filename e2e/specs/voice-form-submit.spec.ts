@@ -35,7 +35,7 @@ test.afterEach(async ({ dashboard: page }, testInfo) => {
     return {
       dialogOpen: !!dialog,
       stop: stop ? { disabled: stop.disabled, top: box!.top, bottom: box!.bottom, viewportHeight: innerHeight } : null,
-      statusRoles: [...(dialog?.querySelectorAll('[role="status"]') ?? [])].map(el => el.getAttribute("aria-label")),
+      statusRoles: [...(dialog?.querySelectorAll('[role="status"]') ?? [])].map(el => el.getAttribute("aria-label")?.slice(0, 60)),
       focused: document.hasFocus(),
     };
   }));

@@ -6,6 +6,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
 import { settled } from "../fixtures/settle.ts";
+import { readWithin } from "../fixtures/failure-trail.ts";
 import { sampleTileStability, readTileStability } from "../fixtures/tile-stability.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
@@ -99,9 +100,11 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
 // the tile's box, so the failure shows whether it moved, what animated and whether the stream was down.
 test.afterEach(async ({ dashboard }, testInfo) => {
   if (testInfo.status === testInfo.expectedStatus) return;
-  const frames = await readTileStability(dashboard).catch((error: Error) => ({ unreadable: error.name }));
-  await testInfo.attach("tile-stability", { body: JSON.stringify(frames, null, 2), contentType: "application/json" });
-  console.log("TILE STABILITY " + JSON.stringify(frames));
+  try {
+    const frames = await readWithin(() => readTileStability(dashboard));
+    await testInfo.attach("tile-stability", { body: JSON.stringify(frames, null, 2), contentType: "application/json" });
+    console.log("TILE STABILITY " + JSON.stringify(frames));
+  } catch { /* the original failure is the report */ }
 });
 
 /**

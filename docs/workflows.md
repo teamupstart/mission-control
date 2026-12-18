@@ -3524,6 +3524,55 @@ asked for, and stating that the only two acceptable answers are to make the chan
 it should not be made. That happens at most **twice**. A third consecutive unchanged completion
 blocks the run for you to resolve, and any round that captures a real change resets the count.
 
+### When a bound workflow has not started
+
+A Foreman Complete binding gets its run from Foreman's completion claim, and some finished
+sessions never get that claim. The diff may hold only plan or review files, so Foreman retires
+the completion. A chat's completion may be retired before its binding counted as its Workflow.
+The session may have gone quiet, or the latest instruction may still be unresolved. Your own
+"do not open a PR" instruction may be holding it, Foreman may have held the work with gaps that
+are still open, or Foreman may simply not have judged it within a quiet window.
+
+With the `foreman-workflow-auto-submit` preview on, the daemon notices each of these. A session
+bound to an active Foreman Complete binding is listed when all of these are true:
+
+- it is idle, its last work cycle finished, and no run started after it finished;
+- no run is open on the binding, and the session is not paused, blocked or awaiting a process;
+- nothing is queued for it, and no pull request its task owns is open.
+
+It then gets one **Stuck** row in the attention inbox, after the same quiet window that
+**Idle with work open** uses. The row names the workflow and version and says why it did not
+start, in plain words. Its controls:
+
+| Cause | Control |
+| --- | --- |
+| The latest instruction is unresolved | **Accept intent and start workflow**: accepts the objective the row quotes as the session's intent, then starts the workflow on it. The run's Intent tab shows that objective |
+| Every other cause | **Submit now**: starts the bound version on the session's current objective |
+
+The binding's chip in the session header shows the same sentence and turns stalled, and the
+`stuck` desktop alert fires once for each intent episode, however often the row clears and
+returns within it. A refused start (an open run, an open intent card, a binding no longer
+active, or a version that changed) is recorded and shown on the row, and the row stays so you
+can try again. The row says when no Foreman worker is running.
+
+Both controls are the operator's alone. Each request names the binding, version, intent episode
+and work generation the row was drawn for. The daemon recomputes the row from live state and
+refuses a stale request. One compare-and-set on the conversation's queue row decides the single
+winner of two clicks, or of a click and Foreman's own claim. A start on a generation Foreman had
+not judged records `operator_submitted` as that generation's completion decision, so Foreman
+then skips it. A start on a generation Foreman already retired or held keeps that decision and
+adds `operator_submitted` to `foreman.log` with `previous=` naming the earlier one. The
+decision records the request: a start the workflow refuses adds `refused=` with the reason to
+that line, starts no run, and keeps the row with **Submit now**. A start Mission Control was
+stopped in the middle of returns the same way on the next launch. The run
+reserves the session's registered [workflow evidence](#evidence-preflight) exactly as a Foreman
+claim does, and the request id is fixed by the episode and generation, so a repeated click
+answers with the run it already started.
+
+In this release nothing starts the workflow automatically: the row is a notice. Automatic
+submission, with a countdown you can hold, is a later preview phase. The plan is in
+[the unstarted-workflow safety net](plans/foreman-unstarted-workflow-safety-net/plan.md).
+
 ### GitHub Inspector final gate
 
 A GitHub Inspector completion policy adds a final stage after a successful End. End stays successful,

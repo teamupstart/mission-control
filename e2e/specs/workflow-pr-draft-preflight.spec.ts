@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 const EVIDENCE = artifactsDir("workflow-pr-draft-preflight");
@@ -36,6 +37,7 @@ async function api<T>(
 
 async function enablePullRequestWritingPreview(page: Page, daemon: DaemonHandle): Promise<void> {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await openFeatureFlagsAdvanced(page);
   const toggle = page.getByRole("button", { name: /^Pull request writing instructions:/ });
   await expect(toggle).toBeVisible({ timeout: 20_000 });
   if ((await toggle.getAttribute("aria-pressed")) !== "true") {

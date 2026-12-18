@@ -7,6 +7,7 @@ import { recordsIn } from "../fixtures/records.ts";
 import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 
 /**
  * The `gemini-integration` preview flag, and a Gemini dispatch once it is on.
@@ -34,12 +35,12 @@ async function shoot(window: Page, name: string): Promise<void> {
 }
 const geminiFlagToggle = (window: Page) => window.getByRole("button", { name: new RegExp(`^${FLAG}:`) });
 
-test("the Gemini flag defaults off, propagates live across windows, and gates Harnesses, Setup, and task creation", async ({
+test("the Gemini flag defaults on under Advanced, propagates live across windows, and gates Harnesses, Setup, and task creation", async ({
   dashboard: page,
   context,
   daemon,
 }) => {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await openFeatureFlagsAdvanced(page, daemon.baseURL);
   const peer = await context.newPage();
   await peer.goto(`${daemon.baseURL}/#/settings/harnesses`);
   let peerNavigations = 0;
@@ -47,30 +48,9 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
     if (frame === peer.mainFrame()) peerNavigations++;
   });
 
-  // 1. Default off: toggle is off, Harnesses omits Gemini, Setup omits agy, task creation returns 400.
+  // 1. Default on: toggle is on under Advanced, Harnesses shows Gemini, Setup exposes agy, task creation succeeds.
   await expect(page.getByText(FLAG, { exact: true })).toBeVisible();
-  await expect(geminiFlagToggle(page)).toHaveAttribute("aria-pressed", "false");
-  await expect(peer.locator('[data-anchor="harnesses/gemini"]')).toHaveCount(0);
-  await expect(peer.getByText(/Gemini/)).toHaveCount(0);
-
-  const setupOff = (await (await fetch(`${daemon.baseURL}/api/setup/checks`)).json()) as {
-    rows: Array<{ rowId: { source: string; id: string } }>;
-  };
-  for (const id of ["agy-cli", "agy-auth", "gemini-cli"]) {
-    expect(setupOff.rows.some((row) => row.rowId.source === "dependency" && row.rowId.id === id), id).toBe(false);
-  }
-
-  const createTask = (title: string) =>
-    fetch(`${daemon.baseURL}/api/tasks`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ title, intent: "Summarize README.md", repoRoot: daemon.repo, agent: "gemini", backlog: true, workflowId: null }),
-    });
-  expect((await createTask("Flagged off Gemini task")).status).toBe(400);
-
-  // 2. Toggle on in Window A -> Window B reveals the Gemini (Antigravity) card live, without reload.
-  await geminiFlagToggle(page).click();
-  await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
+  await expect(geminiFlagToggle(page)).toHaveAttribute("aria-pressed", "true");
 
   const geminiCard = peer.locator('[data-anchor="harnesses/gemini"]');
   await expect(geminiCard).toBeVisible();
@@ -116,11 +96,10 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   await expect(autoRow).toContainText(
     "For Codex, embedded dispatches apply that posture through the driver; terminal dispatches use the harness's own launch treatment instead.",
   );
-  expect(peerNavigations, "Harnesses updated live without navigating").toBe(0);
   await autoRow.scrollIntoViewIfNeeded();
   await shoot(peer, "harnesses-auto-mode");
 
-  // 3. Setup exposes the Antigravity CLI row, satisfied by fake-agy.
+  // 2. Setup exposes the Antigravity CLI row, satisfied by fake-agy.
   await peer.goto(`${daemon.baseURL}/#/settings/setup`);
   await openSetupFamily(peer, "agents");
   const agyRow = setupRow(peer, "dependency-agy-cli");
@@ -128,26 +107,48 @@ test("the Gemini flag defaults off, propagates live across windows, and gates Ha
   await expect(agyRow.getByText("Antigravity CLI", { exact: true })).toBeVisible();
   await expect(agyRow.getByRole("img", { name: "Ready" })).toBeVisible();
 
-  // The account reading is visible even before dispatch, then retired live with the preview.
+  const createTask = (title: string) =>
+    fetch(`${daemon.baseURL}/api/tasks`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title, intent: "Summarize README.md", repoRoot: daemon.repo, agent: "gemini", backlog: true, workflowId: null }),
+    });
+  expect((await createTask("Default-on Gemini task")).status).toBe(200);
+
+  // The account reading is visible even before dispatch, then retired live when switched off.
   const spend = page.getByRole("button", { name: /^Spend -/ });
   await spend.click();
   const weekly = page.getByRole("dialog", { name: "Spend today" }).getByText(/Gemini Models · weekly/);
   await expect(weekly).toBeVisible();
   await page.keyboard.press("Escape");
-  // 4. Toggle back off -> Gemini disappears from Harnesses and task creation is refused again.
+
+  // 3. Toggle off in Window A -> Window B hides Gemini from Harnesses live without reload, Setup omits agy, task creation returns 400.
+  await peer.goto(`${daemon.baseURL}/#/settings/harnesses`);
+  await expect(geminiCard).toBeVisible();
+  peerNavigations = 0;
   await geminiFlagToggle(page).click();
   await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: off`);
   await expect(spend).toHaveCount(0);
-  await peer.goto(`${daemon.baseURL}/#/settings/harnesses`);
   await expect(peer.locator('[data-anchor="harnesses/gemini"]')).toHaveCount(0);
-  expect((await createTask("Flagged off again")).status).toBe(400);
+  await expect(peer.getByText(/Gemini/)).toHaveCount(0);
+  expect(peerNavigations, "Harnesses updated live without navigating").toBe(0);
+
+  const setupOff = (await (await fetch(`${daemon.baseURL}/api/setup/checks`)).json()) as {
+    rows: Array<{ rowId: { source: string; id: string } }>;
+  };
+  for (const id of ["agy-cli", "agy-auth", "gemini-cli"]) {
+    expect(setupOff.rows.some((row) => row.rowId.source === "dependency" && row.rowId.id === id), id).toBe(false);
+  }
+  expect((await createTask("Flagged off Gemini task")).status).toBe(400);
+
+  // 4. Toggle back on -> Window B reveals Gemini live without reload.
+  await geminiFlagToggle(page).click();
+  await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
+  await expect(geminiCard).toBeVisible();
+  expect(peerNavigations, "Harnesses updated live without navigating").toBe(0);
 });
 
 test("Gemini Dispatch with Default effort launches Neon at saved xhigh and Carbon at its own medium", async ({ dashboard: page, daemon }) => {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await geminiFlagToggle(page).click();
-  await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
-
   // A legacy effort-suffixed Gemini default normalizes to its base model while keeping the
   // explicit effort separate, so Dispatch shows "Default - Gemini 4 Neon" beside "Default - xhigh".
   const saved = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, {
@@ -209,10 +210,6 @@ test("a Gemini dispatch runs on agy acp even with a terminal runtime saved, and 
   dashboard: page,
   daemon,
 }) => {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await geminiFlagToggle(page).click();
-  await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
-
   // A `terminal` runtime saved for Gemini (as an older build could) is resolved to the SDK
   // runtime at launch: agy acp is the only engine a Gemini session has.
   const saved = await page.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { sessionRuntime: { gemini: "terminal" } } });
@@ -274,10 +271,6 @@ test("a Gemini dispatch with a >4 KiB composed prompt hides injected instruction
   dashboard: page,
   daemon,
 }) => {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await geminiFlagToggle(page).click();
-  await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
-
   // Long enough that, together with the ship task contract and execution authorization sections,
   // agy's compact `transcript.jsonl` middle-truncates step 0 with `<truncated N bytes>`, matching
   // the real-world failure mode.

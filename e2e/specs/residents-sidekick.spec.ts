@@ -64,8 +64,10 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
 
   await builtinRow.click();
   const shipped = page.getByRole("region", { name: `Resident profile ${BUILTIN}` });
-  await expect(shipped).toContainText("Built-in · revision 1. Updated with Mission Control.");
-  await expect(shipped).toContainText(`${BUILTIN} ships with Mission Control and is read-only.`);
+  await expect(shipped).toContainText("Built-in · revision 1.");
+  await expect(shipped).toContainText(
+    "This editor is read-only. A running resident can update its own active hours and wake cadence through mission_settings. Duplicate this profile to edit a copy.",
+  );
   await expect(shipped.getByRole("button", { name: "Save" })).toHaveCount(0);
   await expect(shipped.getByRole("button", { name: "Archive" })).toHaveCount(0);
   await expect(shipped.getByLabel("Name", { exact: true })).toBeDisabled();

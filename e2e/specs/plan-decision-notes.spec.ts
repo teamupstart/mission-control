@@ -132,14 +132,14 @@ test("a note typed beside a plan decision reaches the agent and stays in the con
   const id = await ask(daemon, PLAN);
   const form = await openReview(dashboard);
 
-  // Every decision offers the box, including ones that never asked for "Other".
-  const storeNote = form.getByRole("textbox", { name: "Note to the agent: Where should the cache live?" });
-  const evictNote = form.getByRole("textbox", { name: "Note to the agent: How should entries be evicted?" });
+  // Every decision offers the unified direct-answer / context box, including ones with allowOther unset.
+  const storeNote = form.getByRole("textbox", { name: "Your answer: Where should the cache live?" });
+  const evictNote = form.getByRole("textbox", { name: "Your answer: How should entries be evicted?" });
   await expect(storeNote).toBeVisible();
   await expect(evictNote).toBeVisible();
   await expect(form.getByPlaceholder("Other answer, or add context…")).toHaveCount(0);
 
-  // A note alone does not answer a decision: Submit waits for a selection on each.
+  // Answering only the first decision still leaves Submit disabled until every decision is answered.
   await storeNote.fill("cap it at 200 turns\nand drop it when the session exits");
   await expect(form.getByRole("button", { name: "Submit" })).toBeDisabled();
 
@@ -204,7 +204,7 @@ test("a note typed beside checkbox choices reaches the agent with every selectio
   await form.getByRole("checkbox", { name: /Pi/ }).check();
   await form.getByRole("checkbox", { name: /Claude/ }).check();
   await form
-    .getByRole("textbox", { name: "Note to the agent: Which harnesses get the cache first?" })
+    .getByRole("textbox", { name: "Optional context: Which harnesses get the cache first?" })
     .fill("leave Codex until its parser is fixed");
   await evidence(form, "checkbox-decision-with-note-box");
   await form.getByRole("button", { name: "Submit" }).click();

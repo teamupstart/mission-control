@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -81,6 +82,7 @@ test("the worktree ships off, and switching it on puts the leaf on the card", as
   await expect(tile.locator(".tile-worktree")).toHaveCount(0);
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Board cards");
   const worktree = dashboard.getByRole("checkbox", { name: "Worktree", exact: true });
   await expect(worktree).not.toBeChecked();
   await worktree.check();

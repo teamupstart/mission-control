@@ -50,7 +50,6 @@ test("a resident and the dashboard edit the same live loop schedule", async ({ d
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-loop-settings", enabled: true }, "PUT");
   const name = "Office Hours Fixture";
   const profile = await api(daemon, "/api/residents/profiles", {
     settings: {
@@ -143,7 +142,6 @@ test("a built-in resident saves its own schedule and keeps its live session", as
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "resident-loop-settings", enabled: true }, "PUT");
   const id = "builtin:agent-shepherd";
   const key = `residents.${id}.loopSchedule`;
   await api(daemon, `/api/residents/profiles/${encodeURIComponent(id)}/launch`, {

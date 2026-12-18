@@ -5298,6 +5298,22 @@ export function WorkflowRuns({
     if (!selectedSummary) return;
     refreshInPlace(selectedSummary.id);
   }, [selectedSummary]);
+  /**
+   * The guard above leaves a bump that arrives during the FIRST read to that read, but the
+   * daemon may have answered it before the change: a grant made while the run was opening
+   * committed the pre-grant detail and nothing read it again. Once a detail commits, read once
+   * more if the live summary is newer than the one it carries. Once per summary, so a detail
+   * that somehow stays behind cannot loop.
+   */
+  const caughtUpTo = useRef<number | null>(null);
+  const catchUpSummary = useEffectEvent(() => {
+    if (!detail || selectedSummary?.id !== detail.run.id) return;
+    const live = selectedSummary.updatedAt;
+    if (live <= detail.summary.updatedAt || caughtUpTo.current === live) return;
+    caughtUpTo.current = live;
+    void load();
+  });
+  useEffect(() => { catchUpSummary(); }, [detail]);
   const actionController = useRunActions(selected ?? "", () => load());
 
   const mutate = async (path: string, body: object): Promise<boolean> => {

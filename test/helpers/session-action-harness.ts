@@ -50,8 +50,13 @@ export const { LocalArtifactChangedError } = await import("../../src/server/git/
 export const { getWorkflowPolicy, setWorkflowPolicy } = await import("../../src/server/workflows/config.ts");
 export const { getForemanConfig } = await import("../../src/server/foreman/config.ts");
 export const { ForemanConfigSchema, PersonaVerdictSchema, WorkflowContextSnapshotSchema, WorkflowInspectorGateStateSchema } = await import("../../src/shared/protocol.ts");
+const { applyFeatureFlagIntent } = await import("../../src/server/feature-flags/index.ts");
+const { PULL_REQUEST_WRITING_FLAG_ID } = await import("../../src/shared/feature-flag-registry.ts");
 
 setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+// Keep PR-draft preflight off here; downstream action runtime tests focus on delivery/publication
+// and PR-draft preflight itself is covered in workflow-pull-request-writing.test.ts.
+applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 
 export const FULL_COMMIT = /^[0-9a-f]{40}$/;
 
@@ -193,6 +198,12 @@ export interface HarnessOptions {
   evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
   reconcileContext?: WorkflowManagerOptions["reconcileContext"];
   assessPullRequestDraft?: WorkflowManagerOptions["assessPullRequestDraft"];
+  /**
+   * Run Preflight through the configured job runner (`runJobStructured`) instead of an
+   * injected assessor, so the manager's own ledger observer records each call. The caller
+   * stubs the runner; nothing reaches a real provider.
+   */
+  preflightThroughJobRunner?: boolean;
   verdict?: () => "pass" | "fail";
   /**
    * Wire both actions off Session directly rather than in a chain, so they become ready in
@@ -420,7 +431,9 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     },
     boundaryChanged: async () => false,
     reconcileContext: options.reconcileContext,
-    assessPullRequestDraft: options.assessPullRequestDraft ?? (async () => ({
+    // A fixture assessor's transient failure is retried at once rather than after the real wait.
+    preflightTransientRetryDelayMs: 0,
+    assessPullRequestDraft: options.preflightThroughJobRunner ? undefined : options.assessPullRequestDraft ?? (async () => ({
       kind: "ok", value: { verdict: "pass", summary: "The draft follows the selected instructions." },
     })),
     compactContext: async (raw) => options.evidenceReadinessPolicy === "criterion_mapped_v1"

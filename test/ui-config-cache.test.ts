@@ -54,10 +54,10 @@ test("nothing stored anywhere reads as the shipped defaults", () => {
   // Board. Retiring Cards moved this to Console by accident; see `UI_CONFIG_DEFAULTS`.
   assert.equal(config.layout, "board");
   assert.equal(config.conversationView, "terminal");
-  // Condensed, which is deliberately NOT the no-op default - see `UI_CONFIG_DEFAULTS`.
-  // Pinned here because this one line decides the Line's band height for every profile
-  // that has never touched the control.
+  // The Line ships Disabled, with condensed as the default density if re-enabled.
   assert.equal(config.lineDensity, "condensed");
+  assert.equal(config.lineHidden, true);
+  assert.equal(config.lineHiddenDefaultApplied, true);
   // Today's look: a skin is opt-in.
   assert.equal(config.skin, "default");
   // A task's kind is marked on both surfaces out of the box, in the styles the operator
@@ -118,8 +118,9 @@ test("a written cache round-trips", () => {
     blockedFrameCollapsed: true,
     conversationView: "chat",
     lineDensity: "expanded",
-    // Off its default, so it cannot round-trip by falling back.
-    lineHidden: true,
+    // Off its default (Disabled), so it cannot round-trip by falling back.
+    lineHidden: false,
+    lineHiddenDefaultApplied: true,
     idleBandHidden: true,
     // Not Default, so it cannot round-trip by falling back to the default.
     skin: "daylight",
@@ -201,7 +202,8 @@ test("a written cache round-trips", () => {
   assert.equal(config.blockedFrameCollapsed, true);
   assert.equal(config.conversationView, "chat");
   assert.equal(config.lineDensity, "expanded");
-  assert.equal(config.lineHidden, true);
+  assert.equal(config.lineHidden, false);
+  assert.equal(config.lineHiddenDefaultApplied, true);
   assert.equal(config.idleBandHidden, true);
   assert.equal(config.skin, "daylight");
   assert.equal(config.taskKindHeader, "off");
@@ -318,20 +320,46 @@ test("a density this build does not ship reads as the shipped one", () => {
   }
 });
 
-test("a cached Disabled Line survives a cold paint, and only a real true switches it off", () => {
-  // Dropping it here would draw the strip on the first frame and remove it the moment the
-  // daemon answered, stepping the whole fleet up by a band on every load.
-  store.set("mission-control.ui", JSON.stringify({ lineHidden: true, lineDensity: "expanded" }));
+test("the Line ships Disabled in a cold cache, migrates pre-upgrade caches once, and preserves re-enabling", () => {
+  // Empty cache reads as the shipped default: Disabled.
+  store.clear();
+  assert.equal(readCache().lineHidden, true);
+  assert.equal(readCache().lineHiddenDefaultApplied, true);
+
+  // Pre-upgrade cache (no marker) with the Line enabled is migrated to Disabled for first paint,
+  // while keeping its stored lineDensity.
+  store.set("mission-control.ui", JSON.stringify({ lineHidden: false, lineDensity: "expanded" }));
+  const migrated = readCache();
+  assert.equal(migrated.lineHidden, true);
+  assert.equal(migrated.lineDensity, "expanded", "switching off keeps the density to return to");
+  assert.equal(migrated.lineHiddenDefaultApplied, true);
+
+  // Post-upgrade cache (marker present) with the Line re-enabled survives a cold paint.
+  store.set("mission-control.ui", JSON.stringify({
+    lineHidden: false,
+    lineDensity: "expanded",
+    lineHiddenDefaultApplied: true,
+  }));
+  assert.equal(readCache().lineHidden, false);
+  assert.equal(readCache().lineDensity, "expanded");
+
+  // Post-upgrade cache with Disabled keeps the density to return to.
+  store.set("mission-control.ui", JSON.stringify({
+    lineHidden: true,
+    lineDensity: "expanded",
+    lineHiddenDefaultApplied: true,
+  }));
   assert.equal(readCache().lineHidden, true);
   assert.equal(readCache().lineDensity, "expanded", "switching off keeps the density to return to");
+
   // A cache from the build that stored Disabled as a density still reads as switched off.
   store.set("mission-control.ui", JSON.stringify({ lineDensity: "hidden" }));
   assert.equal(readCache().lineHidden, true);
   assert.equal(readCache().lineDensity, "condensed");
-  store.set("mission-control.ui", JSON.stringify({ lineHidden: "yes" }));
-  assert.equal(readCache().lineHidden, false);
-  store.clear();
-  assert.equal(readCache().lineHidden, false);
+
+  // Malformed values fall back to the shipped default (Disabled).
+  store.set("mission-control.ui", JSON.stringify({ lineHidden: "yes", lineHiddenDefaultApplied: true }));
+  assert.equal(readCache().lineHidden, true);
 });
 
 test("a skin this build does not ship reads as Default, and a cached one paints first", () => {

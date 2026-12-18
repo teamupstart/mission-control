@@ -522,6 +522,7 @@ test("an agy that does not advertise the system-prompt append gets the caller's 
   const prompt = server.calls("session/prompt")[0]!.params as { prompt: Array<{ text: string }> };
   assert.equal(prompt.prompt[0]!.text, "Always run the linter.\n\nfix the flaky test");
   assert.equal(handle.standingInstructionsMechanism, "prompt-prefix");
+  assert.equal(handle.acceptedPromptText, "Always run the linter.\n\nfix the flaky test");
 
   // On a resume the block alone is sent, since nothing else would carry it.
   let resumed!: FakeAcp;
@@ -552,6 +553,7 @@ test("an MCP-enabled agy without system-prompt append gets operatorInputGuidance
   assert.ok(parsedFirst, "request line remains intact at the end of turn one");
   assert.equal(parsedFirst.requestId, reqId);
   assert.equal(parsedFirst.words, `Always run the linter.\n\nfix the flaky test\n\n${guidance}`);
+  assert.equal(firstRun.handle.acceptedPromptText, firstPrompt);
   await firstRun.handle.stop();
 
   // Without standing instructions (baseTurnOne comes directly from opts.prompt).
@@ -569,6 +571,7 @@ test("an MCP-enabled agy without system-prompt append gets operatorInputGuidance
   assert.ok(parsedSecond, "request line remains intact without standing instructions");
   assert.equal(parsedSecond.requestId, reqId);
   assert.equal(parsedSecond.words, `fix the flaky test\n\n${guidance}`);
+  assert.equal(secondRun.handle.acceptedPromptText, secondPrompt);
   await secondRun.handle.stop();
 });
 

@@ -1314,6 +1314,15 @@ export const ReportReplySchema = z.object({
 });
 
 /**
+ * `POST /api/voice/replies/:id/reply`: extends `ReportReplySchema` with an optional deliberate
+ * handoff confirmation (`confirmTargetSessionId`) required under `focused-inbox` when the Reply's
+ * originating conversation changed or a resident was relaunched in a replacement session.
+ */
+export const VoiceReplyAnswerSchema = ReportReplySchema.extend({
+  confirmTargetSessionId: z.string().trim().min(1).max(200).optional(),
+}).strict();
+
+/**
  * `POST /api/reports/:id/follow-up`: the operator's words for the new task. Optional, because a
  * retry dispatches the task the first call created and reads no words.
  */
@@ -1950,6 +1959,7 @@ export const ATTENTION_SNOOZE_RULES = [
   "silent-working",
   "unfinished-work",
   "workflow-parked",
+  "workflow-unstarted",
 ] as const satisfies readonly StallKind[];
 /** A stall rule a Stuck snooze can name. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
@@ -4842,6 +4852,29 @@ export function seedHiddenDisplayItems(raw: unknown): unknown {
 }
 
 /**
+ * Disable the Line once for existing profiles upgrading from builds where it shipped enabled.
+ *
+ * Takes and returns the RAW stored record so absence of `lineHiddenDefaultApplied: true`
+ * identifies a pre-upgrade record before schema defaults run. Returns the input unchanged
+ * once the marker is set, so callers persist on identity and a user who re-enables the Line
+ * afterwards keeps that choice. Preserves `lineDensity` so switching the Line back on
+ * restores their previous density cleanly.
+ *
+ * Shared between `server/ui-config.ts` (durable store) and `web/lib/uiCache.ts` (first-paint
+ * cache) so an upgrading browser never flashes the strip before hydration lands.
+ */
+export function seedLineHiddenDefault(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const stored = raw as Record<string, unknown>;
+  if (stored.lineHiddenDefaultApplied === true) return raw;
+  return {
+    ...stored,
+    lineHidden: true,
+    lineHiddenDefaultApplied: true,
+  };
+}
+
+/**
  * Tours the startup tour picker features once to a profile that existed before they shipped.
  *
  * Append-only, oldest first: every id is a web `TourId`, and `src/web/tour/announcements.ts`
@@ -4894,8 +4927,15 @@ export const UI_CONFIG_DEFAULTS = {
    * which is a hover or a click away. That trade was put to the operator and taken.
    */
   lineDensity: "condensed",
-  /** The Line is drawn. `true` is Display > Top bar > The Line > Disabled. */
-  lineHidden: false,
+  /** The Line ships Disabled. `false` shows it (Display > Top bar > The Line > Condensed / Expanded). */
+  lineHidden: true,
+  /**
+   * One-time upgrade marker recording that the Line-disabled default has been applied.
+   * Fresh profiles are born with this `true`; existing records missing it have `lineHidden`
+   * switched to `true` once on first read (preserving `lineDensity`) so re-enabling the Line
+   * afterwards persists.
+   */
+  lineHiddenDefaultApplied: true,
   /**
    * Headless mode's band above the Claude Code prompt shows `Mission Control  3 running · 4/20 slots`
    * while nothing needs the person. `true` hides that idle row for someone who already puts the count
@@ -5088,13 +5128,15 @@ export const UiConfigSchema = z.object({
    */
   lineDensity: LineDensitySchema.default(UI_CONFIG_DEFAULTS.lineDensity),
   /**
-   * Whether the operator switched the Line off. A separate key rather than a third density,
-   * so that a daemon from before it - a downgrade, or a worktree build sharing this state
-   * dir - strips it and draws the strip instead of failing to parse this whole record (see
-   * `LINE_DENSITIES`). `lineDensity` keeps the density to come back to when it is switched
-   * on again.
+   * Whether the Line strip is hidden. Defaults to `true` (Disabled) for all profiles; a separate
+   * key rather than a third density, so that a daemon from before it - a downgrade, or a worktree
+   * build sharing this state dir - strips it and draws the strip instead of failing to parse this
+   * whole record (see `LINE_DENSITIES`). `lineDensity` keeps the density to come back to when it
+   * is switched on again.
    */
   lineHidden: z.boolean().default(UI_CONFIG_DEFAULTS.lineHidden),
+  /** See `UI_CONFIG_DEFAULTS.lineHiddenDefaultApplied`. A migration marker, never an operator choice. */
+  lineHiddenDefaultApplied: z.boolean().default(UI_CONFIG_DEFAULTS.lineHiddenDefaultApplied),
   /** Hides headless mode's idle band row; see `UI_CONFIG_DEFAULTS.idleBandHidden`. */
   idleBandHidden: z.boolean().default(UI_CONFIG_DEFAULTS.idleBandHidden),
   /**
@@ -5415,7 +5457,7 @@ export const UiConfigPatchSchema = z.preprocess(
     }
     return bridgeLineDensityPatch(raw);
   },
-  partialPatch(UiConfigSchema.omit({ namePromptSeen: true, whatsNewSeen: true })).extend({
+  partialPatch(UiConfigSchema.omit({ namePromptSeen: true, whatsNewSeen: true, lineHiddenDefaultApplied: true })).extend({
     // Strict, unlike the stored field's `.catch`: a `.partial()` of that would quietly turn
     // `{ skin: "nope" }` into a successful write of Default.
     skin: SkinIdSchema.optional(),
@@ -6139,6 +6181,7 @@ export type SpendReportBody = z.infer<typeof SpendReportSchema>;
  */
 export const ForemanHeartbeatSchema = z.object({
   workerId: z.string().min(1),
+  liveWork: z.object({ kind: z.enum(["acquire", "release"]), id: z.uuid() }).optional(),
 });
 export type ForemanHeartbeat = z.infer<typeof ForemanHeartbeatSchema>;
 
@@ -6183,7 +6226,12 @@ export interface ForemanLeaseResult {
   expiresAt: number;
   /** The worker that currently holds the lease (yours or someone else's). */
   holder: string;
+  /** Present once the daemon can own timed Foreman work. */
+  liveRun?: "unbounded" | "live" | "draining";
 }
+
+/** Relative duration of a timed work grant, measured by the daemon before sending it. */
+export const FOREMAN_LIVE_REMAINING_MS_HEADER = "x-mission-foreman-live-remaining-ms";
 
 /** Cap on an item's intent: it gets typed into a pane, so it can't be unbounded. */
 export const INTENT_MAX = 8000;
@@ -6381,12 +6429,17 @@ export const SetWorkItemStateSchema = z
       .max(500)
       .optional(),
     sendAttempts: z.number().int().min(0).optional(),
+    /** The daemon-issued sending stamp to match when a drain refusal left a resend unstarted. */
+    refundDrainedResendAt: z.number().int().min(0).optional(),
     verifyFailures: z.number().int().min(0).optional(),
     escalationReason: z.string().nullable().optional(),
     lastVerdict: z.string().nullable().optional(),
     proposedPayload: z.string().nullable().optional(),
   })
-  .refine((o) => Object.keys(o).length > 0, { message: "empty item update" });
+  .refine((o) => Object.keys(o).length > 0, { message: "empty item update" })
+  .refine((o) => o.refundDrainedResendAt === undefined || Object.keys(o).length === 1, {
+    message: "a drain refund cannot be combined with another item update",
+  });
 export type SetWorkItemState = z.infer<typeof SetWorkItemStateSchema>;
 
 /**
@@ -6545,11 +6598,19 @@ export const PromptedCompletionDispositionSchema = z.object({
     .max(PROMPTED_DECISION_GAPS_MAX)
     .optional()
     .default([]),
+  /**
+   * A review-artifact retire on a session whose Foreman Complete binding is still waiting to
+   * start (`PromptedCompletionDecision.bindingPending`). Only `retired` may carry it.
+   */
+  bindingPending: z.literal(true).optional(),
 }).refine(
   // Only a verifier verdict produces gaps. A `retired` or `empty` consumption carrying
   // "blocking gaps" would hand Phase 2 feedback no model ever wrote.
   (decision) => decision.outcome === "held" || decision.gaps.length === 0,
   { message: "Only a held prompted completion may carry blocking gaps" },
+).refine(
+  (decision) => decision.bindingPending === undefined || decision.outcome === "retired",
+  { message: "Only a retired prompted completion may say its binding is pending" },
 );
 export type PromptedCompletionDisposition = z.infer<typeof PromptedCompletionDispositionSchema>;
 

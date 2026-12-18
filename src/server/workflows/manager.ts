@@ -213,6 +213,7 @@ import { getHarnessesConfig } from "../harnesses.ts";
 import { foremanCompleteSupported, sdkFor, sessionMessages } from "../harness/index.ts";
 import type { JobExecution } from "../llm/jobs.ts";
 import type { StructuredAttemptObserver } from "../llm/structured.ts";
+import { contextCallFailureCode, preflightFailureCause } from "./context-call-failure.ts";
 import {
   DEFAULT_REVIEW_CONCURRENCY,
   createReviewScheduler,
@@ -570,6 +571,8 @@ export interface WorkflowManagerOptions {
   compactContext?: typeof compactWorkflowContext;
   classifyCriterionFulfillment?: NonNullable<Parameters<typeof classifyWorkflowCriterionFulfillment>[1]>["execute"];
   assessPullRequestDraft?: NonNullable<Parameters<typeof assessWorkflowPullRequestDraft>[3]>["execute"];
+  /** Test seam: the wait before Preflight's one retry of a transient provider failure. */
+  preflightTransientRetryDelayMs?: number;
   queueManager?: QueueManager;
   inject?: typeof injectPrompt;
   /** The authorship sink's older name, still honoured. See `confirmInjection`. */
@@ -4925,7 +4928,8 @@ export class WorkflowManager {
         && inspectorPosture(getInspectorConfig(), s.cwd, s.repoRoot) === "live"
         && this.registry.getQueue(sessionId)?.promptedDecision?.outcome === "workflow_claimed"
         && !!goal?.relationship && goal.relationship !== "unclear" && !goal.pendingPrompts.length
-        && !automaticWrapupBlock({ taskKind: task.kind, workflowId: task.workflowId, objective: goal.objective,
+        && !automaticWrapupBlock({ taskKind: task.kind, workflowId: task.workflowId,
+          automaticBinding: owner?.triggerMode === "foreman_complete", objective: goal.objective,
           skipScoutWrapup: false, skipReviewArtifactWrapup: false })
         && goal.objectiveVersion === source.objectiveVersion && goal.promptRevision === source.promptRevision
         && goal.resolvedPromptRevision === source.promptRevision && !!episode?.promptedAt
@@ -11636,10 +11640,10 @@ export class WorkflowManager {
                 minTs: Math.floor(at / 1000) * 1000,
               };
             }
-          } else if (result.delivery === "queued") {
-            // A queued packet has not been accepted by agy yet: persist NO durable attribution
-            // until turnLifecycle observes acceptance/completion, so a pre-dispatch restart or
-            // pre-accept rejection never misclassifies a later identical operator turn.
+          } else if (result.delivery === "queued" || result.delivery === "steered") {
+            // A queued or steered packet has not been written to the transcript yet: persist NO
+            // durable attribution until turnLifecycle observes acceptance/completion, so a pre-dispatch
+            // restart or pre-consume abort never misclassifies a later identical operator turn.
             if (!submitState.lifecycleArmed) submitState.closed = true;
           } else {
             submitState.closed = true;
@@ -12307,8 +12311,12 @@ export class WorkflowManager {
             id,
             result.parsed ? "succeeded" : "failed",
             result.raw ? Buffer.byteLength(result.raw) : 0,
-            result.error ? `${purpose}_infrastructure` : result.parsed ? null : `${purpose}_parse`,
+            result.error
+              ? contextCallFailureCode(purpose, result.providerFailure)
+              : result.parsed ? null : `${purpose}_parse`,
             Date.now(),
+            // The runner's own bounded error, so the daemon log says why a 0-byte call failed.
+            result.error ?? undefined,
           );
         },
       });
@@ -12636,8 +12644,10 @@ export class WorkflowManager {
         const owningTaskStartedAt = owningTaskId
           ? (owningTask?.dispatchedAt ?? this.registry.workEpisodeForTask(owningTaskId)?.boundAt ?? null)
           : null;
-        draftAssessment = await this.schedule(() => assessWorkflowPullRequestDraft(context, draft, captured.raw.evidenceMetadata, {
+        const preflight = await this.schedule(() => assessWorkflowPullRequestDraft(context, draft, captured.raw.evidenceMetadata, {
           execute: this.options.assessPullRequestDraft,
+          ...(this.options.preflightTransientRetryDelayMs !== undefined
+            ? { transientRetryDelayMs: this.options.preflightTransientRetryDelayMs } : {}),
           observer: observerFor("pull_request_draft_preflight"),
           onExecution: (execution) => contextExecutions.set("pull_request_draft_preflight", execution),
           task: {
@@ -12652,7 +12662,13 @@ export class WorkflowManager {
         if (!this.captureIsActive(run.id, submission.id)) throw new Error("The submission stopped during pull request draft Preflight.");
         const afterDraftAssessment = recheckLiveCapture();
         if (afterDraftAssessment) return afterDraftAssessment;
-        if (!draftAssessment) throw new PullRequestDraftPreflightUnavailable();
+        if (!preflight.ok) {
+          throw new PullRequestDraftPreflightUnavailable(preflightFailureCause(
+            preflight.failure,
+            contextExecutions.get("pull_request_draft_preflight") ?? null,
+          ));
+        }
+        draftAssessment = preflight.assessment;
         if (draftAssessment.discardedUnsupportedFindings?.length) {
           this.store.appendEvent(run.id, "pull_request_draft_preflight_unsupported_discarded", {
             submissionId: submission.id,

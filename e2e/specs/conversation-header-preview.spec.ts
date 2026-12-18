@@ -4,6 +4,7 @@ import type { Locator } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 
 /**
  * Settings > Display > Conversation header shows what its controls change.
@@ -33,13 +34,10 @@ async function shot(target: Locator, name: string): Promise<void> {
 test("the conversation header preview redraws with each style and band cell", async ({ page, daemon }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Conversation");
 
-  const panel = page.locator('[data-anchor="display/board-card"]');
-  const picker = panel.getByRole("radiogroup", { name: "Conversation header: Task type" });
-  // `has` is queried INSIDE each customizer, so it is rooted at the page, not the panel.
-  const customizer = panel
-    .locator(".board-card-customizer")
-    .filter({ has: page.getByRole("radiogroup", { name: "Conversation header: Task type" }) });
+  const customizer = page.locator('[data-anchor="display/conversation-header"]');
+  const picker = customizer.getByRole("radiogroup", { name: "Conversation header: Task type" });
   const preview = customizer.locator(".conversation-header-preview");
   await picker.scrollIntoViewIfNeeded();
   await expect(preview).toBeVisible();
@@ -111,14 +109,11 @@ test("too narrow to sit beside the checklist, the preview moves under the group'
   // side, wide enough that Settings still draws its rail.
   await page.setViewportSize({ width: 860, height: 1000 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Conversation");
 
-  const panel = page.locator('[data-anchor="display/board-card"]');
-  const heading = panel.getByRole("heading", { name: "Conversation header" });
-  const picker = panel.getByRole("radiogroup", { name: "Conversation header: Task type" });
-  // `has` is queried INSIDE each customizer, so it is rooted at the page, not the panel.
-  const customizer = panel
-    .locator(".board-card-customizer")
-    .filter({ has: page.getByRole("radiogroup", { name: "Conversation header: Task type" }) });
+  const customizer = page.locator('[data-anchor="display/conversation-header"]');
+  const heading = customizer.getByRole("heading", { name: "Conversation header" });
+  const picker = customizer.getByRole("radiogroup", { name: "Conversation header: Task type" });
   const preview = customizer.locator(".board-card-preview");
   await heading.scrollIntoViewIfNeeded();
   await expect(preview).toBeVisible();
@@ -148,14 +143,12 @@ test("the preview moves under the heading at a 640px container and stays beside 
   // what this test is about. Wide enough that the unconstrained panel is well past 641px.
   await page.setViewportSize({ width: 1400, height: 1000 });
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Conversation");
 
-  const panel = page.locator('[data-anchor="display/board-card"]');
-  const container = panel.locator(".board-card-customizers");
-  const heading = panel.getByRole("heading", { name: "Conversation header" });
-  const picker = panel.getByRole("radiogroup", { name: "Conversation header: Task type" });
-  const customizer = panel
-    .locator(".board-card-customizer")
-    .filter({ has: page.getByRole("radiogroup", { name: "Conversation header: Task type" }) });
+  const customizer = page.locator('[data-anchor="display/conversation-header"]');
+  const container = page.locator(".board-card-customizers").filter({ has: customizer });
+  const heading = customizer.getByRole("heading", { name: "Conversation header" });
+  const picker = customizer.getByRole("radiogroup", { name: "Conversation header: Task type" });
   const preview = customizer.locator(".board-card-preview");
 
   const cases = [

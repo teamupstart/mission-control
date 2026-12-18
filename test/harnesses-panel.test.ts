@@ -94,12 +94,12 @@ function render(
   config: Parameters<typeof mkConfig>[0] | null,
   over: Partial<HarnessesState> = {},
   setup: SetupChecksView | null = null,
-  geminiEnabled = false,
+  geminiEnabled = true,
 ): string {
   const state = mkState(config ? mkConfig(config) : null, over);
   const flags = geminiEnabled
-    ? { ...FEATURE_FLAGS_DEFAULTS, overrides: { [GEMINI_INTEGRATION_FLAG_ID]: true } }
-    : FEATURE_FLAGS_DEFAULTS;
+    ? FEATURE_FLAGS_DEFAULTS
+    : { ...FEATURE_FLAGS_DEFAULTS, overrides: { [GEMINI_INTEGRATION_FLAG_ID]: false } };
   return renderToStaticMarkup(
     createElement(FeatureFlagsContext.Provider, { value: flags }, createElement(HarnessesPanel, { state, setup })),
   );
@@ -153,8 +153,8 @@ test("the auto-mode row names exactly the harnesses it reaches", () => {
       new RegExp(`When enabled, every[^<]*${escapeRegExp(AGENT_IDENTITY[a].label)}`, "i"),
     );
   }
-  // With the preview flag off, Gemini is omitted from the auto-mode copy as well.
-  const htmlOff = render({ autoModeOnDispatch: false });
+  // With the flag explicitly off, Gemini is omitted from the auto-mode copy as well.
+  const htmlOff = render({ autoModeOnDispatch: false }, {}, null, false);
   assert.doesNotMatch(htmlOff, /Gemini/);
   // Gemini runs on agy acp only, so its sentence names no terminal dispatches.
   assert.doesNotMatch(html, /For Gemini \(Antigravity\)[^<]*terminal dispatches/);
@@ -211,12 +211,12 @@ test("a rejected edit says so", () => {
 
 // ---- one card per harness ----
 
-test("there is exactly one card per harness, gated by preview flags", () => {
-  // Flag off: preview-gated Gemini is hidden.
-  const htmlOff = render({});
+test("there is exactly one card per harness, gated by feature flags", () => {
+  // Flag explicitly off: Gemini is hidden.
+  const htmlOff = render({}, {}, null, false);
   assert.doesNotMatch(htmlOff, /data-anchor="harnesses\/gemini"/);
 
-  // Flag on: Gemini joins the settings cards, but a Dispatch-only harness does not.
+  // Default on: Gemini joins the settings cards, but a Dispatch-only harness does not.
   const html = render({}, {}, null, true);
   const cards = html.match(/class="harness-card"/g) ?? [];
   assert.equal(cards.length, WITH_GEMINI.length);

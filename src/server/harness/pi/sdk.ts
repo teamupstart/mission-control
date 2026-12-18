@@ -3,10 +3,12 @@ import { injectionFingerprint } from "../../injections.ts";
 import { startPi } from "./sdk-startup.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import type { PiUIBridge } from "./sdk-ui.ts";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import type { SdkSendDisposition, ThinkingLevel } from "@shared/types.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
+import { transcriptSnapshot } from "../../transcript-boundary.ts";
 import { providerOverflowFigures, turnOverflowMessage } from "@shared/context-fit.ts";
 import type {
   SdkEvent,
@@ -102,6 +104,14 @@ export function toolActivity(toolName: string, command: string | null): string {
   return shown ? `${toolName}: ${shown}` : toolName;
 }
 
+/** The operator's line for queued messages an interrupt cleared out of Pi before Pi read them. */
+function droppedMessagesNote(texts: readonly string[]): string {
+  const shown = texts.slice(0, 3).map((text) => `"${text.replace(/\s+/g, " ").trim().slice(0, 80)}"`);
+  const more = texts.length > shown.length ? ` and ${texts.length - shown.length} more` : "";
+  const what = texts.length === 1 ? "A queued message was" : `${texts.length} queued messages were`;
+  return `Interrupted: ${what} not delivered. Send again: ${shown.join(", ")}${more}`;
+}
+
 /** Per-turn usage from the assistant message that ended it, or null when Pi reported none. */
 export function usageFrom(assistant: PiAssistantSummary | null): SdkUsage | null {
   if (!assistant?.usage) return null;
@@ -163,6 +173,43 @@ class PiSdkSession implements SdkSessionHandle {
   /** `agent_settled` count, so a delivery can tell whether ITS run produced a completion. */
   private settled = 0;
   private turnActive = false;
+  /**
+   * The sessions an `interrupt()` is aborting, so only THEIR settle is deferred to the interrupt
+   * that owns each. A clear mid-abort lets a second interrupt abort the replacement while the
+   * first is still waiting, so this cannot be one slot: the first's exit would release the second's.
+   */
+  private readonly abortingSessions = new Set<PiSession>();
+  /** Aborting sessions Pi settled meanwhile, so completing their turn is that interrupt's to do. */
+  private readonly settledWhileAborting = new Set<PiSession>();
+  /** The interrupt in progress on `session`; a second one on it waits rather than racing its queue clear. */
+  private interrupting: { session: PiSession; promise: Promise<void> } | null = null;
+  private activeUserMessageSeen = false;
+  private activeTurnLifecycle: ((delivered: boolean) => void) | null = null;
+  private readonly steeredQueue: Array<{
+    fingerprint: string | null;
+    /** What the sender typed, so an interrupt can tell an operator what it dropped. */
+    text: string;
+    /** Carries a turn lifecycle: a workflow packet, whose loss the workflow already records. */
+    workflow: boolean;
+    onAccepted: () => void;
+    onFinished: (delivered: boolean) => void;
+    decrementCount: () => void;
+  }> = [];
+  private readonly consumedSteered: Array<{
+    onFinished: (delivered: boolean) => void;
+  }> = [];
+  /**
+   * Per-session ledger behind `beforeStart`: how many earlier turns carried the same text, and
+   * where the transcript stood at the first one. It mirrors `dispatchedBySession` in
+   * `../gemini/sdk.ts`, which fills the same fields for the Gemini driver with its own cap (512)
+   * and queue pinning. Keep the two in step, and the manager's reading of them in
+   * `workflows/manager.ts`, until one shared module replaces both.
+   */
+  private static readonly MAX_DISPATCHED_FINGERPRINTS_PER_SESSION = 256;
+  private readonly dispatchedBySession = new Map<
+    string,
+    Map<string, { count: number; firstOffset: number | null; firstFileId: string | null }>
+  >();
   private readonly prTools = new Set<string>();
   private modelId: string | null;
 
@@ -197,6 +244,9 @@ class PiSdkSession implements SdkSessionHandle {
   attach(): void {
     this.unsubscribe = this.session.subscribe((event) => this.onEvent(event));
     this.runtime.onSessionReplaced(async (session) => {
+      const previousSessionId = this.session.sessionId;
+      this.finishActiveLifecycles(true);
+      this.dispatchedBySession.delete(previousSessionId);
       this.ui.invalidate();
       this.ui.resume();
       this.unsubscribe();
@@ -251,9 +301,9 @@ class PiSdkSession implements SdkSessionHandle {
    * this driver does not use it - both join one run, and steering is the one an operator
    * pressing Send on a busy session means.
    */
-  async send(turn: SdkTurn): Promise<SdkSendDisposition> {
+  async send(turn: SdkTurn, assertCanSubmit?: () => void): Promise<SdkSendDisposition> {
     this.requireLive();
-    return (await this.deliver(turn, "steer")) === "steered" ? "steered" : "started";
+    return (await this.deliver(turn, "steer", assertCanSubmit)) === "steered" ? "steered" : "started";
   }
 
   /**
@@ -269,10 +319,10 @@ class PiSdkSession implements SdkSessionHandle {
    *
    * The pre-check is an optimization; the refusal is the guarantee.
    */
-  async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
+  async sendIfIdle(turn: SdkTurn, assertCanSubmit?: () => void): Promise<"started" | null> {
     this.requireLive();
     if (!this.session.idle || this.ui.waiting || this.clearing) return null;
-    return (await this.deliver(turn, null)) === "refused-busy" ? null : "started";
+    return (await this.deliver(turn, null, assertCanSubmit)) === "refused-busy" ? null : "started";
   }
 
   /**
@@ -292,15 +342,102 @@ class PiSdkSession implements SdkSessionHandle {
   private async deliver(
     turn: SdkTurn,
     whenBusy: PiStreamingBehavior | null,
+    assertCanSubmit?: () => void,
   ): Promise<"started" | "steered" | "refused-busy"> {
     const images = turn.images?.length
       ? await Promise.all(turn.images.map((image) => encodeImage(image.path, image.mediaType)))
       : undefined;
+    // Pi reads idle once it has settled, before `abort()` returns. A turn started in that window
+    // would have its queued steers cleared and its state completed by the interrupt, so it waits.
+    // Checked AFTER the encode, which yields long enough for an interrupt to start, and nothing
+    // awaits between here and the prompt call below.
+    if (this.interrupting?.session === this.session) await this.interrupting.promise;
+    // A stop during the encode or the interrupt wait leaves nothing to hand the text to.
+    this.requireLive();
     const session = this.session;
+    const sessionId = session.sessionId;
+    const sessionFile = session.sessionFile;
+    const fingerprint = turn.text ? injectionFingerprint(turn.text) : null;
+    const sessionCounts = this.dispatchedBySession.get(sessionId)
+      ?? new Map<string, { count: number; firstOffset: number | null; firstFileId: string | null }>();
+    if (!this.dispatchedBySession.has(sessionId)) this.dispatchedBySession.set(sessionId, sessionCounts);
+    const existing = fingerprint ? sessionCounts.get(fingerprint) : undefined;
+    let priorSameFingerprint = 0;
+    let priorStartOffset: number | null = null;
+    let priorStartFileId: string | null = null;
+    if (fingerprint) {
+      if (existing) {
+        priorSameFingerprint = existing.count;
+        priorStartOffset = existing.firstOffset;
+        priorStartFileId = existing.firstFileId;
+      } else if (sessionFile) {
+        const snap = transcriptSnapshot(sessionFile);
+        priorStartOffset = snap ? snap.size : (existsSync(sessionFile) ? null : 0);
+        priorStartFileId = snap?.fileId ?? null;
+      }
+    }
+    let counted = false;
+    // The entry THIS dispatch counted: eviction can drop it and a later send of the same text
+    // can start a fresh one, which this dispatch's rollback must not touch.
+    let countedEntry: { count: number; firstOffset: number | null; firstFileId: string | null } | null = null;
+    const decrementCount = (): void => {
+      if (!counted || !fingerprint) return;
+      counted = false;
+      const entry = sessionCounts.get(fingerprint);
+      if (!entry || entry !== countedEntry) return;
+      if (entry.count > 1) entry.count -= 1;
+      else sessionCounts.delete(fingerprint);
+    };
+    if (fingerprint) {
+      if (existing) {
+        existing.count += 1;
+        sessionCounts.delete(fingerprint);
+        sessionCounts.set(fingerprint, existing);
+        countedEntry = existing;
+      } else {
+        countedEntry = { count: 1, firstOffset: priorStartOffset, firstFileId: priorStartFileId };
+        sessionCounts.set(fingerprint, countedEntry);
+      }
+      if (sessionCounts.size > PiSdkSession.MAX_DISPATCHED_FINGERPRINTS_PER_SESSION) {
+        const pinned = new Set<string>([fingerprint]);
+        for (const queuedSteer of this.steeredQueue) {
+          if (queuedSteer.fingerprint) pinned.add(queuedSteer.fingerprint);
+        }
+        for (const key of sessionCounts.keys()) {
+          if (sessionCounts.size <= PiSdkSession.MAX_DISPATCHED_FINGERPRINTS_PER_SESSION) break;
+          if (pinned.has(key)) continue;
+          sessionCounts.delete(key);
+        }
+      }
+      counted = true;
+    }
+    const lifecycle = turn.turnLifecycle;
+    let lifecycleAccepted = false;
+    let lifecycleFinished = false;
+    const notifyAccepted = (): void => {
+      if (lifecycleAccepted || lifecycleFinished) return;
+      lifecycleAccepted = true;
+      if (lifecycle?.onSettled) {
+        this.invokeTurnLifecycle("accepted", sessionId, () => lifecycle.onSettled?.("accepted", true));
+      }
+    };
+    const notifyFinished = (delivered: boolean): void => {
+      if (lifecycleFinished) return;
+      lifecycleFinished = true;
+      if (lifecycle?.onSettled) {
+        this.invokeTurnLifecycle("finished", sessionId, () => lifecycle.onSettled?.("finished", delivered));
+      }
+    };
+    if (lifecycle?.beforeStart) {
+      this.invokeTurnLifecycle("beforeStart", sessionId, () =>
+        lifecycle.beforeStart?.({ priorSameFingerprint, priorStartOffset, priorStartFileId }),
+      );
+    }
     const before = this.settled;
     let steered = false;
     let accepted = false;
     let refusedBusy = false;
+    assertCanSubmit?.();
     await new Promise<void>((resolve, reject) => {
       const running = session
         .prompt(turn.text, {
@@ -310,20 +447,50 @@ class PiSdkSession implements SdkSessionHandle {
           // throwing. Withheld on the `sendIfIdle` path, where that throw is the point.
           ...(whenBusy ? { streamingBehavior: whenBusy } : {}),
           ...(images ? { images } : {}),
-          preflightResult: (ok) => {
+          preflightResult: (ok, outcome) => {
             if (!ok) return;
             accepted = true;
-            steered = session.streaming;
+            // Pi's own word wins: it marks the run active BEFORE it reports `started`, so
+            // `streaming` is already true for an idle start. `handled` and an absent outcome
+            // keep reading `streaming`, which is right for both (nothing started either way).
+            steered = outcome === "started" ? false : outcome === "queued" ? true : session.streaming;
+            if (this.session !== session) {
+              // A clear replaced this conversation while the prompt was still preparing, so the
+              // replacement's turn state is not this send's to change. A steer returns early
+              // below, so it is finished here; the `.then` finishes anything else.
+              if (steered) notifyFinished(true);
+              resolve();
+              return;
+            }
+            if (outcome === "handled") {
+              // An input hook or extension command took it: it is not a transcript turn and no
+              // user record will arrive for it, so it must neither count nor wait to be accepted.
+              decrementCount();
+              notifyFinished(false);
+            }
             if (!steered) {
               this.turnActive = true;
+              this.activeUserMessageSeen = false;
+              this.activeTurnLifecycle = notifyFinished;
               this.activity = null;
               this.publish("working");
+              notifyAccepted();
+            } else if (outcome !== "handled") {
+              this.steeredQueue.push({
+                fingerprint,
+                text: turn.text,
+                workflow: Boolean(lifecycle),
+                onAccepted: notifyAccepted,
+                onFinished: notifyFinished,
+                decrementCount,
+              });
             }
             resolve();
           },
         })
         .then(
           () => {
+            if (steered) return;
             // A prompt that was accepted and STARTED a run has, by the time it resolves,
             // already emitted its `agent_settled`. One that has not is a turn that ran
             // nothing - Pi dispatches a registered extension command and returns - and the
@@ -335,11 +502,17 @@ class PiSdkSession implements SdkSessionHandle {
             // afterwards. `this.settled` is still what it was, so without the identity check
             // an abandoned turn would retire a reservation the REPLACEMENT never made and
             // publish idle over a conversation that never ran it.
-            if (this.session !== session) return;
-            if (accepted && !steered && this.settled === before) this.completeTurn();
+            if (this.session !== session) {
+              notifyFinished(true);
+              return;
+            }
+            if (accepted && this.settled === before) this.completeTurn();
+            else notifyFinished(true);
           },
           (err) => {
             if (!accepted) {
+              decrementCount();
+              notifyFinished(false);
               // A preflight refusal while Pi is STREAMING is the withheld-behaviour refusal
               // above and nothing else: Pi's credential and model checks live in the branch
               // it takes when idle, so a busy session has only one way to say no. Reported as
@@ -353,12 +526,17 @@ class PiSdkSession implements SdkSessionHandle {
               reject(classifyPiFailure(err, this.providerOfRecord()));
               return;
             }
+            if (steered) return;
             // Accepted and then failed: the turn is Pi's now, and its own `agent_settled`
             // has already retired the reservation. Surface it where an operator can see it -
             // unless a clear has since replaced the conversation, in which case this is the
             // abort that clear performed and the note belongs to nobody.
-            if (this.session !== session) return;
+            if (this.session !== session) {
+              notifyFinished(true);
+              return;
+            }
             if (this.turnActive && this.settled === before) this.completeTurn();
+            else notifyFinished(true);
             this.note(piTurnFailure(err, this.providerOfRecord()));
           },
         );
@@ -374,13 +552,47 @@ class PiSdkSession implements SdkSessionHandle {
     // Nothing running is not a failure: Escape into an idle pane is a no-op too, and a
     // caller interrupting a session that just finished must not see an error for being late.
     if (this.stopped) return;
+    // The session reads idle as soon as Pi starts aborting, so a second interrupt would skip the
+    // abort and complete the turn before the first has cleared Pi's queue. It waits instead.
+    const inFlight = this.interrupting;
+    if (inFlight && inFlight.session === this.session) return inFlight.promise;
+    const entry = { session: this.session, promise: this.abortRun() };
+    this.interrupting = entry;
+    try {
+      await entry.promise;
+    } finally {
+      if (this.interrupting === entry) this.interrupting = null;
+    }
+  }
+
+  private async abortRun(): Promise<void> {
     // Cancellation resumes extension code. Refuse chained questions until abort has
     // drained the accepted turn, or that continuation can block abort on a fresh ask.
     this.ui.suspend();
+    // Held across the abort: a clear can replace `this.session` while it is awaited, and the
+    // replacement's turn and steers are not this interrupt's to settle or drop.
+    const aborted = this.session;
+    this.abortingSessions.add(aborted);
     try {
-      if (!this.session.idle) await this.session.abort();
-      this.completeTurn();
+      if (!aborted.idle) {
+        await aborted.abort();
+        // Abort ends the run but Pi KEEPS its queued steers and follow-ups and drains them at
+        // the start of the next run. Drop them, or a packet reported below as never delivered
+        // would still land later with no attribution.
+        aborted.clearQueue();
+      }
+      // A clear that replaced the session already settled the aborted one's lifecycles.
+      if (this.session === aborted) {
+        // Pi's `clearQueue` drops operator messages too, not only workflow packets, and an
+        // operator send carries no lifecycle to say it never arrived. Say what was lost.
+        const lost = this.steeredQueue.filter((entry) => !entry.workflow).map((entry) => entry.text);
+        this.completeTurn(true);
+        if (lost.length > 0) this.note(droppedMessagesNote(lost));
+      }
     } finally {
+      this.abortingSessions.delete(aborted);
+      // `abort()` threw after Pi had settled: no later event will complete the turn.
+      if (this.settledWhileAborting.delete(aborted) && this.session === aborted) this.completeTurn(true);
       this.ui.resume();
     }
   }
@@ -464,6 +676,7 @@ class PiSdkSession implements SdkSessionHandle {
           classifyPiFailure(err, this.providerOfRecord()).message,
       );
     }
+    this.finishActiveLifecycles(true);
     try {
       await this.runtime.dispose();
       this.runtimeClosed = Promise.resolve();
@@ -497,6 +710,21 @@ class PiSdkSession implements SdkSessionHandle {
         // says nothing a card can show. The final is where the turn's usage, its model and
         // its provider error actually live.
         if (event.assistant) this.lastAssistant = event.assistant;
+        if (event.user) {
+          if (!this.activeUserMessageSeen) {
+            this.activeUserMessageSeen = true;
+          } else {
+            const next = this.steeredQueue.shift();
+            if (next) {
+              this.consumedSteered.push(next);
+              // Pi calls `sessionManager.appendMessage` synchronously right after notifying
+              // subscribers of `message_end`, so a microtask observes the flushed user record.
+              queueMicrotask(() => {
+                if (!this.stopped) next.onAccepted();
+              });
+            }
+          }
+        }
         return;
       case "turn_end":
         this.activity = null;
@@ -547,12 +775,49 @@ class PiSdkSession implements SdkSessionHandle {
         return;
       case "agent_settled":
         this.settled += 1;
-        this.completeTurn();
+        // Pi emits this BEFORE `abort()` resolves, while it still holds the queued steers. An
+        // interrupt completes the turn itself once it has cleared them, so the steers are not
+        // reported undelivered while Pi could still deliver them.
+        if (this.abortingSessions.has(this.session)) this.settledWhileAborting.add(this.session);
+        else this.completeTurn(false);
         return;
       case "thinking_level_changed":
         // Read back off the transcript by `piPassiveRead`, which is the one reader of a
         // session's effort. Republishing it here would be a second source for one fact.
         return;
+    }
+  }
+
+  private invokeTurnLifecycle(
+    phase: "beforeStart" | "accepted" | "finished",
+    sessionId: string,
+    fn: () => void,
+  ): void {
+    try {
+      fn();
+    } catch (err) {
+      console.error(
+        `[pi-sdk] turn attribution callback failed (phase=${phase}, session=${sessionId}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  private finishActiveLifecycles(aborted: boolean): void {
+    this.activeUserMessageSeen = false;
+    const active = this.activeTurnLifecycle;
+    this.activeTurnLifecycle = null;
+    active?.(true);
+    const consumed = this.consumedSteered.splice(0);
+    for (const entry of consumed) entry.onFinished(true);
+    const pendingSteered = this.steeredQueue.splice(0);
+    for (const entry of pendingSteered) {
+      if (aborted) {
+        entry.decrementCount();
+        entry.onFinished(false);
+      } else {
+        entry.onFinished(true);
+      }
     }
   }
 
@@ -564,9 +829,10 @@ class PiSdkSession implements SdkSessionHandle {
    * transition while any remain, so an idle emitted first would show a parked card with
    * work still outstanding.
    */
-  private completeTurn(): void {
+  private completeTurn(aborted = false): void {
     if (!this.turnActive || this.stopped || this.clearing) return;
     this.turnActive = false;
+    this.finishActiveLifecycles(aborted);
     this.prTools.clear();
     const failure = this.lastAssistant?.stopReason === "error" || !!this.lastAssistant?.errorMessage;
     if (this.lastAssistant?.modelId) this.modelId = this.lastAssistant.modelId;
@@ -628,6 +894,7 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
   return {
     runsInDaemon: true,
     answersRequests: true,
+    confirmStartedTranscriptTurn: true,
     async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // REFUSED rather than dropped. Both are capabilities Pi does not have and nothing
       // declares it does (`mcp: null`, `multiRepoDispatch: null`), so arriving here means a
@@ -703,7 +970,10 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
           await runtime.session.bindExtensions(ui.context());
           signal.throwIfAborted();
           const first = opts.prompt || opts.standingInstructionsPrompt;
-          if (first) await session.seed(first);
+          if (first) {
+            opts.assertCanStart?.();
+            await session.seed(first);
+          }
         } catch (err) {
           if (!signal.aborted) await session.stop();
           throw err;

@@ -30,7 +30,8 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { ENSEMBLE_LIVE_REVIEW_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { ENSEMBLE_LIVE_REVIEW_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 
 function discovered(over: Partial<DiscoveredSession> = {}): DiscoveredSession {
   return {

@@ -117,3 +117,19 @@ test("the ready toast points a retro worth running at /mission-control-retros, a
   });
   assert.deepEqual([...keys], ["q:waiting"]);
 });
+
+test("a retro's memory review in the Needs you toast points at /mission-control-retros", () => {
+  const row = (taskId: string, retroReview: boolean) => ({
+    taskId, title: taskId, state: "waiting" as const, changedAt: 1,
+    pending: { reviewId: `rv-${taskId}`, kind: "plan-decisions", allowsText: false, dashboardOnly: true, ...(retroReview ? { retroReview: true as const } : {}) } as never,
+  });
+  const was = snapshotOf({ items: [] });
+  const only = noticesBetween(was, { items: [row("Retro one", true)] });
+  assert.deepEqual(only, [{ kind: "needsYou", titles: ["Retro one"], retroReview: 1 }]);
+  assert.equal(noticeText(only[0]!), "Needs you: Retro one · retro review: /mission-control-retros");
+  const mixed = noticesBetween(was, { items: [row("Retro one", true), row("Ask", false)] });
+  assert.equal(noticeText(mixed[0]!), "2 requests need you · 1 of them retro review: /mission-control-retros");
+  const plainAsk = noticesBetween(was, { items: [row("Ask", false)] });
+  assert.equal(plainAsk[0]?.retroReview, undefined);
+  assert.equal(noticeText(plainAsk[0]!), "Needs you: Ask", "any other request is worded as before");
+});

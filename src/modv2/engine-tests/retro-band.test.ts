@@ -41,7 +41,7 @@ function world(on: On, options: { registration?: typeof REGISTRATION | null; env
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test", ...options.env });
-  const seen = { paths: [] as string[], answers: [] as unknown[], retros: [] as unknown[], opened: [] as unknown[], closed: 0, current: { retros: [reviewRetro(), offered()], history: [DONE], others: [] } };
+  const seen = { paths: [] as string[], answers: [] as unknown[], retros: [] as unknown[], opened: [] as unknown[], closed: 0, prompt: "", bandDown: false, retroReply: null as null | Record<string, unknown>, answerReply: null as null | { status: number; body: unknown }, current: { retros: [reviewRetro(), offered()], history: [DONE], others: [] } };
   on("ui.log", () => ({ value: undefined }));
   on("ui.toast", () => ({ value: undefined }));
   on("command.register", (_, e) => ({ value: { command: e.name } }));
@@ -51,7 +51,7 @@ function world(on: On, options: { registration?: typeof REGISTRATION | null; env
   on("ui.panes", () => ({ value: [] }));
   on("ui.open", (_, e) => (seen.opened.push(e), { value: { isPlaced: true } }));
   on("ui.close", () => ((seen.closed += 1), { value: undefined }));
-  on("prompt.read", () => ({ value: { text: "", cursor: 0 } }));
+  on("prompt.read", () => ({ value: { text: seen.prompt, cursor: seen.prompt.length } }));
   on("fs.read", () => ({ value: options.fileText ? options.fileText() : "{}" }));
   on("http.fetch", async (_, e) => {
     const path = e.url.slice(DAEMON.length);
@@ -59,14 +59,15 @@ function world(on: On, options: { registration?: typeof REGISTRATION | null; env
     const ok = (body: unknown) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } });
     if (registration === null) return { value: { status: 404, ok: false, headers: {}, text: JSON.stringify({ error: "This feature is disabled.", feature: "headless-mode" }) } };
     if (path.startsWith("/dispatch/sessions")) return ok(registration);
-    if (path.startsWith("/dispatch/retros")) return ok(seen.current);
+    if (path.startsWith("/dispatch/retros")) return seen.bandDown ? { value: { status: 500, ok: false, headers: {}, text: JSON.stringify({ error: "down" }) } } : ok(seen.current);
     if (path.startsWith("/dispatch/answers")) {
       seen.answers.push(JSON.parse(e.init.body));
+      if (seen.answerReply) return { value: { status: seen.answerReply.status, ok: false, headers: {}, text: JSON.stringify(seen.answerReply.body) } };
       return ok({ reviewId: "rv1", taskId: "retro-t1", sent: "1. Commit this memory | 2. Skip it", at: 3 });
     }
     if (path.endsWith("/retro")) {
       seen.retros.push({ path, body: JSON.parse(e.init.body) });
-      return ok({ ok: true, taskId: "t2", outcome: "sent", message: "sent" });
+      return ok({ taskId: path.split("/")[3], ...(seen.retroReply ?? { ok: true, outcome: "sent", message: "sent" }) });
     }
     if (path.startsWith("/dispatch/inbox")) return ok(options.inbox ?? { items: [], needsYou: [], counts: { waiting: 0, blocked: 0, ready: 0, running: 0, queued: 0, shelved: 0, failed: 0 }, slots: { used: 0, ceiling: 4 }, dashboardOnly: 0 });
     return ok({ residents: [], runs: [], history: [] });
@@ -171,32 +172,80 @@ test("a memory row opens the reader beside the chat, a decision closes it, and S
   await band.unmount();
 });
 
-test("a review revised or answered elsewhere while it was read is refused, with the band saying so and nothing sent", async ($, on) => {
-  const { clock, seen } = world(on);
-  await start($, clock);
-  await $.command.run({ command: "mission-control-retros", args: "" });
-  await clock.settle();
-  const band = await $.ui.mount(BAND);
+/** Reads every memory of the review in the reader and decides it, so Submit is ready. */
+async function decideAll($, band) {
   for (const [i, key] of ["commit", "skip"].entries()) {
     await band.press({ key: `retro-band:memory:t1:${i}` });
     const reader = await $.ui.mount(READER);
     await reader.press({ key: `retro-reader:${key}` });
     await reader.unmount();
   }
+}
+
+test("a review revised while it was read is refused: Submit is ready, the daemon is read again, and nothing is sent", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.command.run({ command: "mission-control-retros", args: "" });
+  await clock.settle();
+  const band = await $.ui.mount(BAND);
+  await decideAll($, band);
+  expect(await text(band, /Submit 2 answers/)).toBeDefined();
   seen.current.retros[0].review.form.revisionHash = "h2";
   await band.press({ key: "retro-band:submit" });
   await clock.settle();
   expect(seen.answers).toEqual([]);
   expect(await text(band, /no longer waiting as you read it/)).toBeDefined();
-
-  seen.current.retros = [offered()];
-  await band.press({ key: "retro-band:submit" });
-  await clock.settle();
-  expect(seen.answers).toEqual([]);
   await band.unmount();
 });
 
-test("Start retro on an offer asks the daemon to start it now, and the pasted guard offers no second start", async ($, on) => {
+test("a review answered elsewhere while it was read is refused with the settled line, and nothing is sent", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.command.run({ command: "mission-control-retros", args: "" });
+  await clock.settle();
+  const band = await $.ui.mount(BAND);
+  await decideAll($, band);
+  expect(await text(band, /Submit 2 answers/)).toBeDefined();
+  // The dashboard answered it: the daemon lists no review for this retro any more.
+  seen.current.retros = [retro("t1", { stage: "committing" }), offered()];
+  await band.press({ key: "retro-band:submit" });
+  await clock.settle();
+  expect(seen.answers).toEqual([]);
+  expect(await text(band, /Already answered elsewhere, or withdrawn: "Auth token refresh"\. Nothing was sent\./)).toBeDefined();
+  await band.unmount();
+});
+
+test("a review that cannot be read again before the answer sends nothing", async ($, on) => {
+  const { clock, seen } = world(on);
+  await start($, clock);
+  await $.command.run({ command: "mission-control-retros", args: "" });
+  await clock.settle();
+  const band = await $.ui.mount(BAND);
+  await decideAll($, band);
+  seen.bandDown = true;
+  await band.press({ key: "retro-band:submit" });
+  await clock.settle();
+  expect(seen.answers).toEqual([]);
+  expect(await text(band, /Could not read the review again, so nothing was sent/)).toBeDefined();
+  await band.unmount();
+});
+
+test("a review the daemon settles between its read and the answer is refused the same way", async ($, on) => {
+  const { clock, seen } = world(on);
+  seen.answerReply = { status: 409, body: { error: "already settled" } };
+  await start($, clock);
+  await $.command.run({ command: "mission-control-retros", args: "" });
+  await clock.settle();
+  const band = await $.ui.mount(BAND);
+  await decideAll($, band);
+  await band.press({ key: "retro-band:submit" });
+  await clock.settle();
+  expect(seen.answers.length).toBe(1);
+  expect(await text(band, /Nothing was sent|already|Already/)).toBeDefined();
+  await band.unmount();
+});
+
+test("Start retro on an offer asks the daemon to start it now", async ($, on) => {
   const { clock, seen } = world(on);
   await start($, clock);
   await $.command.run({ command: "mission-control-retros", args: "" });
@@ -210,6 +259,52 @@ test("Start retro on an offer asks the daemon to start it now, and the pasted gu
   expect(await text(band, /typed into Voice caption alignment's session/)).toBeDefined();
   await band.unmount();
 });
+
+test("a start the daemon refused after pasting the text offers no second start until the person says it was submitted", async ($, on) => {
+  const { clock, seen } = world(on);
+  seen.retroReply = { ok: false, pasted: true, message: "The retro text reached the worker's prompt box but was not submitted." };
+  await start($, clock);
+  await $.command.run({ command: "mission-control-retros", args: "" });
+  await clock.settle();
+  const band = await $.ui.mount(BAND);
+  await band.press({ key: "retro-band:tab:t2" });
+  await band.press({ key: "retro-band:start:t2" });
+  await clock.settle();
+  expect(await text(band, /reached the worker's prompt box/)).toBeDefined();
+  expect(await band.find({ key: "retro-band:start:t2" })).toBeUndefined();
+  expect(await band.find({ key: "retro-band:submitted:t2" })).toBeDefined();
+  expect(seen.retros.length).toBe(1);
+  // Pressing nothing starts nothing: the one start is all the daemon was asked.
+  await band.press({ key: "retro-band:submitted:t2" });
+  await clock.settle();
+  expect(await band.find({ key: "retro-band:start:t2" })).toBeDefined();
+  expect(seen.retros.length).toBe(1);
+  await band.unmount();
+});
+
+test("the same guard holds on + Any task: a pasted task's row starts nothing and says why", async ($, on) => {
+  const { clock, seen } = world(on);
+  seen.current.others = [{ taskId: "t9", title: "Older finished task", worker: "Kite", repoRoot: "/work/mission-control", repoName: "mission-control", inThisRepo: true, changedAt: 1, unavailable: null }];
+  seen.retroReply = { ok: false, pasted: true, message: "The retro text reached the worker's prompt box but was not submitted." };
+  await start($, clock);
+  await $.command.run({ command: "mission-control-retros", args: "" });
+  await clock.settle();
+  const band = await $.ui.mount(BAND);
+  await band.press({ key: "retro-band:tab:+any" });
+  await band.press({ key: "retro-band:any:t9" });
+  await clock.settle();
+  expect(seen.retros).toEqual([{ path: "/dispatch/tasks/t9/retro", body: { startNow: true } }]);
+  expect(await text(band, /cannot be picked: its retro text sits unsent in its prompt box/)).toBeDefined();
+  expect(await band.find({ key: "retro-band:submitted:t9" })).toBeDefined();
+  await band.press({ key: "retro-band:any:t9" });
+  await clock.settle();
+  expect(seen.retros.length).toBe(1);
+  await band.unmount();
+});
+
+// The keys a band borrows from the prompt (arrows and Enter, only while it is empty) and Esc on the focused band
+// reach the mod through `ui.key` hooks, which the kit's `$` cannot raise. Their decisions are the pure
+// `promptLends` and `ringKeyAction` in `retro-band-model.ts`, covered by `test/modv2-retro-band.test.ts`.
 
 test("the banner's Retros button counts reviews waiting plus retros worth running, and shows and hides the band as the command does", async ($, on) => {
   const inbox = {
@@ -262,6 +357,8 @@ test("with $EDITOR set, Open in the editor hands it the memory and the saved tex
   on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_DATA: "/data" } }));
   on("fs.write", (_, e) => ((written = String(e.content ?? e.data ?? e.text ?? "")), { value: { version: 1 } }));
   on("process.run", (_, e) => (runs.push([...e.argv]), { value: { exitCode: 0, stdout: "", stderr: "" } }));
+  const removed: string[] = [];
+  on("fs.remove", (_, e) => (removed.push(e.path), { value: undefined }));
   await start($, clock);
   await $.command.run({ command: "mission-control-retros", args: "" });
   await clock.settle();
@@ -271,7 +368,8 @@ test("with $EDITOR set, Open in the editor hands it the memory and the saved tex
   expect((await reader.find({ key: "retro-reader:editor" }))?.text).toContain("Open in nvim");
   await reader.press({ key: "retro-reader:editor" });
   expect(runs[0][0]).toBe("nvim");
-  expect(runs[0][1]).toBe("/data/retro-memory-memory-one.md");
+  expect(runs[0][1]).toBe("/data/retro-memory-s1-memory-one-1.md");
+  expect(removed).toEqual(["/data/retro-memory-s1-memory-one-1.md"]);
   expect(written).toContain("Not written: everything below is for reading only");
   expect(await text(band, /1 of 2 decided/)).toBeDefined();
   await reader.unmount();

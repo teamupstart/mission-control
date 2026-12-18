@@ -3,6 +3,7 @@ import type { EngineInterface, RenderElement, UiFocusOrigin } from "claude-code"
 import { WORKFLOW_BAND_HISTORY_DEFAULT, type HomeDispatchWorkflowBandView } from "@shared/home-dispatch-workflow-band.ts";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchWorkflowBandRuns, fetchWorkflowBandView, type DaemonResult } from "../../mod/client.ts";
+import { exclusively } from "./band-lock.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { registrationFailedLine } from "./launcher-command.ts";
 import { BAND_COMMAND_USAGE, CLOSED_VIEW, NO_RUNS, allRuns, bandKeyChange, buildBand, parseBandCommand, type Band, type BandChange, type BandKey, type BandRuns } from "./workflow-band-model.ts";
@@ -185,7 +186,11 @@ export function workflowBandAvailable(): boolean {
  * Headless mode is read fresh from a registration, because flags apply live; turned off, it says so
  * plainly and opens nothing.
  */
-export async function toggleWorkflowBand($: EngineInterface, args: string, beforeOpen: () => Promise<void> = async () => undefined): Promise<{ text: string; exitCode?: number }> {
+export function toggleWorkflowBand($: EngineInterface, args: string, beforeOpen: () => Promise<void> = async () => undefined): Promise<{ text: string; exitCode?: number }> {
+  return exclusively(() => toggleWorkflowBandNow($, args, beforeOpen));
+}
+
+async function toggleWorkflowBandNow($: EngineInterface, args: string, beforeOpen: () => Promise<void>): Promise<{ text: string; exitCode?: number }> {
   const command = parseBandCommand(args);
   if (command.kind === "invalid") return { text: BAND_COMMAND_USAGE, exitCode: 2 };
   const current = session;

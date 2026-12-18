@@ -4,9 +4,9 @@ import {
   ANY_TAB,
   GLYPH,
   STEPS,
+  anyBlocked,
   anyTasks,
   clip,
-  counts,
   decidedCount,
   elapsed,
   heldFor,
@@ -97,12 +97,6 @@ export function drawPill(ui: Pick<RetroBandElements, "Text">, key: string, decis
   return ui.Text({ key, backgroundColor: pill.role, color: "inverseText", bold: true, children: ` ${final ? pill.final : pill.now} ` });
 }
 
-/** The words of the banner's nudge, from what the band holds. */
-export function retrosCount(band: HomeDispatchRetroBand): number {
-  const c = counts(band);
-  return c.review + c.offered;
-}
-
 /** The hint line for a stage. */
 export function hintFor(retro: HomeDispatchRetroBandRetro | null, frame: Pick<RetroBandFrame, "isFocused">, startable: boolean): string {
   const close = frame.isFocused ? HINT_CLOSE_FOCUSED : HINT_CLOSE_AT_PROMPT;
@@ -156,11 +150,11 @@ export function drawRetroBand(ui: RetroBandElements, frame: RetroBandFrame, draw
   const id = selectedId(choice, band);
   const tabs = drawTabs(ui, band, id, actions);
   if (!loaded && band.retros.length === 0 && band.history.length === 0 && band.others.length === 0) {
-    const words = problem ?? "Loading retros…";
+    const words = problem === null ? "Loading retros…" : plain(problem);
     return framed([tabs, t("gap:tabs", " "), t("empty", words, problem ? { color: "error" } : { dimColor: true })], hintFor(null, frame, false));
   }
   const body = retro ? drawRetro(ui, inner, frame, drawing, retro, actions) : drawAnyTask(ui, inner, drawing, actions);
-  const note = problem ? [t("problem", `${problem} What is drawn may be out of date.`, { color: "error" })] : [];
+  const note = problem ? [t("problem", `${plain(problem)} What is drawn may be out of date.`, { color: "error" })] : [];
   const startable = retro !== null && retro.stage === "offered" && notes[retro.id]?.sticky !== true;
   return framed([tabs, t("gap:tabs", " "), body, ...note], hintFor(retro, frame, startable));
 }
@@ -256,6 +250,15 @@ function drawRetro(ui: RetroBandElements, inner: number, frame: RetroBandFrame, 
   });
 }
 
+/** The text is in the worker's prompt box and was not submitted: starting again would type it twice, so the text is shown and no Start is offered. */
+function drawPasted(ui: RetroBandElements, id: string, note: StartNote, actions: RetroBandActions): unknown[] {
+  const t = (key: string, children: unknown, props: Record<string, unknown> = {}) => ui.Text({ key: `${KEY}:${key}`, ...props, children });
+  return [
+    t(`pasted:${id}`, `   ${plain(note.text)}`, { color: "error" }),
+    ui.Button({ key: `${KEY}:submitted:${id}`, plain: true, label: "I've submitted it", onPress: () => actions.clearNote(id), children: [t(`submitted:glyph:${id}`, "❯ ", { color: "suggestion" }), t(`submitted:words:${id}`, "I've submitted it", { bold: true })] }),
+  ];
+}
+
 /** A settled result line under a retro: one plain button, so a click closes it and its Dismiss label is the keyboard's way to the same. */
 function drawNote(ui: RetroBandElements, id: string, note: StartNote, actions: RetroBandActions): unknown {
   const k = `${KEY}:note:${id}`;
@@ -271,6 +274,17 @@ function drawNote(ui: RetroBandElements, id: string, note: StartNote, actions: R
   });
 }
 
+/** What Start does, in words, from what the daemon says it will do. */
+function startsHow(startsAs: HomeDispatchRetroBandRetro["startsAs"], worker: string): string {
+  switch (startsAs) {
+    case "session": return `   ${worker} cannot be typed into, so starting opens a new retro session right away.`;
+    case "followUp": return `   ${worker}'s pull request merged, so starting runs the retro as a follow-up task of its own.`;
+    case "backlog": return "   The retro is filed in the backlog and has not started. Starting runs it now.";
+    case "typed":
+    case null: return `   ${worker} is live, so the retro is typed into its session.`;
+  }
+}
+
 const because = (retro: HomeDispatchRetroBandRetro): string => {
   const words = retro.because.map(plain).filter((reason) => reason !== "");
   return words.length > 0 ? words.join(" · ") : "its work is done";
@@ -282,9 +296,7 @@ function stageBody(ui: RetroBandElements, inner: number, frame: RetroBandFrame, 
   switch (retro.stage) {
     case "offered": {
       const note = drawing.notes[retro.id];
-      const how = retro.startsAs === "session"
-        ? `   ${worker} has exited, so starting opens a new retro session right away.`
-        : `   ${worker} is live, so the retro is typed into its session.`;
+      const how = startsHow(retro.startsAs, worker);
       const sticky = note?.sticky === true;
       return ui.Box({
         key: `${KEY}:offer`,
@@ -292,11 +304,7 @@ function stageBody(ui: RetroBandElements, inner: number, frame: RetroBandFrame, 
         children: [
           t("offer:why", [t("offer:glyph", `${GLYPH.offered}  A retro is worth running`, { color: "suggestion" }), t("offer:because", `  ${because(retro)}`, { dimColor: true })]),
           ...(sticky
-            // The retro text is in the worker's prompt box and was not submitted: starting again would type it twice, so the text is shown and no Start is offered.
-            ? [
-              t("offer:pasted", `   ${plain(note.text)}`, { color: "error" }),
-              ui.Button({ key: `${KEY}:submitted:${retro.id}`, plain: true, label: "I've submitted it", onPress: () => actions.clearNote(retro.id), children: [t("submitted:glyph", "❯ ", { color: "suggestion" }), t("submitted:words", "I've submitted it", { bold: true })] }),
-            ]
+            ? drawPasted(ui, retro.id, note, actions)
             : [
               t("offer:how", how, { dimColor: true }),
               t("gap:offer", " "),
@@ -454,7 +462,7 @@ function drawDone(ui: RetroBandElements, inner: number, retro: HomeDispatchRetro
           t("done:landed:glyph", `${GLYPH.done}  `, { color: "success" }),
           t("done:landed:lead", where.lead, { bold: true }),
           ...(where.branch ? [t("done:landed:branch", ` · ${where.branch}`, { dimColor: true })] : []),
-          ...(where.pr ? [t("done:landed:gap", "  "), ui.Link ? ui.Link({ key: `${KEY}:done:landed:pr`, href: where.pr.url, children: `#${where.pr.number}` }) : t("done:landed:pr", where.pr.url)] : []),
+          ...(where.pr ? [t("done:landed:gap", "  "), ui.Link ? ui.Link({ key: `${KEY}:done:landed:pr`, href: plain(where.pr.url), children: `#${where.pr.number}` }) : t("done:landed:pr", plain(where.pr.url))] : []),
         ], { wrap: "truncate" })
         : t("done:nothing", [
           t("done:nothing:glyph", `${GLYPH.none}  No memory changes  ·  `, { dimColor: true }),
@@ -474,7 +482,8 @@ function drawAnyTask(ui: RetroBandElements, inner: number, drawing: RetroBandDra
   const row = (task: HomeDispatchRetroBandTask, i: number) => {
     const lit = i === at;
     const k = `${KEY}:any:${task.taskId}`;
-    const blocked = task.unavailable !== null;
+    const why = anyBlocked(task, drawing.notes);
+    const blocked = why !== null;
     return ui.Button({
       key: k,
       plain: true,
@@ -485,7 +494,7 @@ function drawAnyTask(ui: RetroBandElements, inner: number, drawing: RetroBandDra
         ui.Text({ key: `${k}:title`, bold: lit, dimColor: blocked, children: clip(plain(task.title), nameWidth).padEnd(nameWidth) }),
         ui.Text({ key: `${k}:about`, dimColor: true, children: `  ${plain(task.worker)}${task.repoName ? ` · ${plain(task.repoName)}` : ""}` }),
         // The reason it cannot be picked is said on its row, in words, not only by its dim colour.
-        ...(blocked ? [ui.Text({ key: `${k}:why`, dimColor: true, children: `   cannot be picked: ${plain(task.unavailable!)}` })] : lit ? [ui.Text({ key: `${k}:start`, dimColor: true, children: "   ⏎ start" })] : []),
+        ...(blocked ? [ui.Text({ key: `${k}:why`, dimColor: true, children: `   cannot be picked: ${plain(why)}` })] : lit ? [ui.Text({ key: `${k}:start`, dimColor: true, children: "   ⏎ start" })] : []),
       ],
     });
   };
@@ -501,7 +510,7 @@ function drawAnyTask(ui: RetroBandElements, inner: number, drawing: RetroBandDra
       t("any:gap2", " "),
       ...(shown.length === 0 ? [t("any:none", band.others.length === 0 ? "  No other finished task is recent enough." : "  No finished task matches.", { dimColor: true })] : []),
       ...shown.map(row),
-      ...notes.map(([id, note]) => drawNote(ui, id, note, actions)),
+      ...notes.flatMap(([id, note]) => (note.sticky ? drawPasted(ui, id, note, actions) : [drawNote(ui, id, note, actions)])),
     ],
   });
 }
@@ -511,15 +520,16 @@ function drawAnyTask(ui: RetroBandElements, inner: number, drawing: RetroBandDra
  * or the `+ Any task` row. A key moves the cursor, and Enter on a focused Button presses that Button, so
  * the ring follows the cursor or Enter would press the row it left.
  */
-export function focusKeyFor(choice: RetroBandChoice, band: HomeDispatchRetroBand): string | null {
+export function focusKeyFor(choice: RetroBandChoice, band: HomeDispatchRetroBand, notes: Readonly<Record<string, StartNote>> = {}): string | null {
   const id = selectedId(choice, band);
   const retro = [...band.retros, ...band.history].find((candidate) => candidate.id === id);
   if (!retro) {
     const tasks = anyTasks(band, choice.filter);
     const task = tasks[Math.min(choice.anyAt, Math.max(0, tasks.length - 1))];
+    if (task && notes[task.taskId]?.sticky === true) return `${KEY}:submitted:${task.taskId}`;
     return task ? `${KEY}:any:${task.taskId}` : `${KEY}:filter`;
   }
-  if (retro.stage === "offered") return `${KEY}:start:${retro.id}`;
+  if (retro.stage === "offered") return notes[retro.id]?.sticky === true ? `${KEY}:submitted:${retro.id}` : `${KEY}:start:${retro.id}`;
   if (retro.stage !== "review" || !retro.review) return `${KEY}:tab:${retro.id}`;
   const memories = memoriesOf(retro.review.form, heldFor(choice, retro));
   const at = listAt(choice, retro, memories.length);

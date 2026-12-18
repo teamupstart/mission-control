@@ -6,6 +6,7 @@ import { RETRO_BAND_HISTORY_DEFAULT, type HomeDispatchRetroBand } from "@shared/
 import { fetchRetroBand, postRetro, type DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
 import { plain } from "../../mod/pane/text.ts";
+import { exclusively } from "./band-lock.ts";
 import { sentLine, settledLine } from "./answer-dialog-model.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { answersToSend } from "./inbox-form.ts";
@@ -18,7 +19,9 @@ import {
   NOT_LOOKED_UP,
   RETRO_COMMAND_USAGE,
   RETRO_DAEMON_OLDER,
+  anyBlocked,
   answerKey,
+  canStart,
   decide,
   decidedCount,
   editorFile,
@@ -33,13 +36,16 @@ import {
   memoriesOf,
   parseRetroCommand,
   pickMemory,
+  promptLends,
   pickTab,
   resolveEditor,
   rewrite,
+  ringKeyAction,
   startLine,
   textOf,
   type BandKey,
   type Effect,
+  type PromptKeyLike,
   type RetroBandChoice,
   type StartNote,
 } from "./retro-band-model.ts";
@@ -175,7 +181,7 @@ function problemOf(result: Exclude<DaemonResult<unknown>, { kind: "ok" }>): stri
     case "off": return RETRO_BAND_FLAG_OFF;
     case "down": return "Mission Control is not answering.";
     case "unauthorized": return "Mission Control refused this session's token.";
-    case "error": return result.message ?? `Mission Control answered ${result.status}.`;
+    case "error": return plain(result.message ?? `Mission Control answered ${result.status}.`);
   }
 }
 
@@ -261,7 +267,11 @@ export async function closeRetroBand($: EngineInterface): Promise<void> {
  * Headless mode is read fresh from a registration, because flags apply live; turned off, it says so
  * plainly and opens nothing. `beforeOpen` closes the workflow band, which shares the space above the prompt.
  */
-export async function toggleRetroBand($: EngineInterface, args: string, beforeOpen: () => Promise<void>): Promise<{ text: string; exitCode?: number }> {
+export function toggleRetroBand($: EngineInterface, args: string, beforeOpen: () => Promise<void>): Promise<{ text: string; exitCode?: number }> {
+  return exclusively(() => toggleRetroBandNow($, args, beforeOpen));
+}
+
+async function toggleRetroBandNow($: EngineInterface, args: string, beforeOpen: () => Promise<void>): Promise<{ text: string; exitCode?: number }> {
   const command = parseRetroCommand(args);
   if (command.kind === "invalid") return { text: RETRO_COMMAND_USAGE, exitCode: 2 };
   const current = session;
@@ -280,9 +290,12 @@ export async function toggleRetroBand($: EngineInterface, args: string, beforeOp
 
 /** `/mission-retro`: opens the band (never closes it), so the old command still lands on the retros. */
 export async function openRetroBand($: EngineInterface, beforeOpen: () => Promise<void>): Promise<{ text: string; exitCode?: number }> {
-  if (!session) return { text: RETRO_BAND_UNAVAILABLE, exitCode: 1 };
-  if ((await read($, choiceAtom)).isOpen) return { text: retroBandOpened((await read($, choiceAtom)).history) };
-  return toggleRetroBand($, "", beforeOpen);
+  return exclusively(async () => {
+    if (!session) return { text: RETRO_BAND_UNAVAILABLE, exitCode: 1 };
+    const choice = await read($, choiceAtom);
+    if (choice.isOpen) return { text: retroBandOpened(choice.history) };
+    return toggleRetroBandNow($, "", beforeOpen);
+  });
 }
 
 // ── the editor ─────────────────────────────────────────────────────────────
@@ -302,6 +315,10 @@ async function scratchFolder($: EngineInterface): Promise<string> {
 async function noteOnReader($: EngineInterface, note: string): Promise<void> {
   await update($, readerAtom, (reader) => (reader ? { ...reader, note } : reader));
 }
+
+const safeName = (text: string): string => text.replace(/[^\w.-]/g, "_");
+/** Counts the editor opens of this mod, so a scratch file is never shared by two opens of the same memory. */
+let editorRuns = 0;
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -324,15 +341,18 @@ async function openInEditor($: EngineInterface): Promise<void> {
   const name = editorName(status.command)!;
   let path = "";
   try {
-    path = `${await scratchFolder($)}/retro-memory-${memory.id.replace(/[^\w.-]/g, "_")}.md`;
+    // Named for this session as well, so two sessions rewriting the same memory never share a file.
+    path = `${await scratchFolder($)}/retro-memory-${safeName(session?.sessionId ?? "session")}-${safeName(memory.id)}-${(editorRuns += 1)}.md`;
     await $.fs.write(path, editorFile({ task: retro.title, worker: retro.worker }, memory));
   } catch (error) {
     return noteOnReader($, `Could not write the memory file for ${name}: ${messageOf(error)}`);
   }
+  const removeFile = () => $.fs.remove(path).catch(() => undefined);
   let run;
   try {
     run = await $.process.run([...status.command, path], { terminal: true });
   } catch (error) {
+    await removeFile();
     const reason = messageOf(error);
     // A session with no terminal of its own (a daemon-hosted one, the desktop app) cannot lend it: stop offering the editor.
     if (isTerminalRefusal(reason)) {
@@ -342,8 +362,13 @@ async function openInEditor($: EngineInterface): Promise<void> {
     }
     return noteOnReader($, `Opening ${name} was refused: ${reason}`);
   }
-  if (run.exitCode !== 0) return noteOnReader($, `${name} exited with ${run.exitCode}. The memory is unchanged.`);
+  if (run.exitCode !== 0) {
+    await removeFile();
+    return noteOnReader($, `${name} exited with ${run.exitCode}. The memory is unchanged.`);
+  }
+  // Read once, then the file goes: the scratch folder keeps no copy of a memory the person did not commit.
   const words = editorText(await $.fs.read(path).catch(() => ""));
+  await removeFile();
   if (!words || words === textOf(memory).trim()) return noteOnReader($, `Closed ${name} without changes.`);
   await update($, choiceAtom, (choice) => rewrite(choice, retro, memory.id, words, name));
   $.ui.toast(`Rewritten from ${name}: "${memory.title}"`);
@@ -441,7 +466,11 @@ async function answerReview($: EngineInterface, retroId: string, action: "submit
       return await setNote($, retroId, { tone: "error", text: `Decide every memory first: ${memories.length - decidedCount(memories)} left. Nothing was sent.`, sticky: false });
     }
     // The review is read again now, so one answered elsewhere or revised while it was being read sends nothing.
-    await refreshNow($);
+    // When it cannot be read again, the cached answers are not sent: they may no longer match the review.
+    if (!(await refreshNow($))) {
+      if (session !== current) return;
+      return await setNote($, retroId, { tone: "error", text: "Could not read the review again, so nothing was sent. Try again.", sticky: false });
+    }
     const live = (await read($, dataAtom)).band.retros.find((candidate) => candidate.id === retroId)?.review;
     const title = plain(before.title);
     if (!live || live.reviewId !== read_.reviewId) {
@@ -475,29 +504,31 @@ async function answerReview($: EngineInterface, retroId: string, action: "submit
 }
 
 /** Reads the daemon now and waits for it, so a decision is checked against the review as it stands. */
-async function refreshNow($: EngineInterface): Promise<void> {
+async function refreshNow($: EngineInterface): Promise<boolean> {
   const current = session;
-  if (!current) return;
+  if (!current) return false;
   const { history } = await read($, choiceAtom);
   const listed = await fetchRetroBand(current.fetcher, { repoRoot: null, sessionId: current.sessionId, history });
-  if (session !== current || listed.kind !== "ok") return;
+  if (session !== current || listed.kind !== "ok") return false;
   const now = await $.clock.now();
   await update($, dataAtom, (data) => ({ ...data, band: listed.value, loaded: true, problem: null, now }));
+  return true;
 }
 
 async function runEffect($: EngineInterface, effect: Effect): Promise<void> {
-  const { band } = await read($, dataAtom);
+  const { band, notes } = await read($, dataAtom);
   switch (effect.kind) {
     case "read":
       return openReader($, effect.retroId, effect.memoryId);
     case "start": {
       const retro = band.retros.find((candidate) => candidate.id === effect.retroId);
-      if (retro) await startRetro($, retro.id, retro.title);
+      // A retro whose text sits unsent in the worker's prompt box is never started a second time, by key or by click.
+      if (retro && canStart(retro, notes)) await startRetro($, retro.id, retro.title);
       return;
     }
     case "startAny": {
       const task = band.others.find((candidate) => candidate.taskId === effect.taskId);
-      if (task && task.unavailable === null) await startRetro($, task.taskId, task.title);
+      if (task && anyBlocked(task, notes) === null) await startRetro($, task.taskId, task.title);
       return;
     }
     case "submit":
@@ -522,16 +553,6 @@ function actionsFor($: EngineInterface): RetroBandActions {
 
 // ── keys ───────────────────────────────────────────────────────────────────
 
-/** A key pressed at the prompt, as `ui.key` carries it. */
-interface PromptKey {
-  key: string;
-  ctrl?: true;
-  shift?: true;
-  meta?: true;
-}
-
-const BORROWED: Readonly<Record<string, BandKey>> = { left: "left", right: "right", up: "up", down: "down", return: "return" };
-
 /** Applies a key: the change of choice, then its effect. The change, or null when the key does nothing in the band. */
 async function takeKey($: EngineInterface, key: BandKey): Promise<{ choice: RetroBandChoice } | null> {
   const [choice, data] = await Promise.all([read($, choiceAtom), read($, dataAtom)]);
@@ -548,28 +569,28 @@ async function takeKey($: EngineInterface, key: BandKey): Promise<{ choice: Retr
  * tab, a row, a start, a read); otherwise the key stays the prompt's, so ↑ still recalls history and Enter
  * still submits. Letters and Esc stay the prompt's. True when the band took the key.
  */
-export async function retroBandPromptKey($: EngineInterface, e: PromptKey): Promise<boolean> {
-  const key = BORROWED[e.key];
-  if (!key || e.ctrl || e.meta || e.shift) return false;
+export async function retroBandPromptKey($: EngineInterface, e: PromptKeyLike): Promise<boolean> {
+  // Not a key a band could take at all: no state is read for it.
+  if (promptLends(e, "") === null) return false;
   if (!(await read($, choiceAtom)).isOpen) return false;
-  if ((await $.prompt.read()).text !== "") return false;
-  return (await takeKey($, key)) !== null;
+  const key = promptLends(e, (await $.prompt.read()).text);
+  return key !== null && (await takeKey($, key)) !== null;
 }
 
 /** The band's keys while its ring is on one of its rows. Esc closes it; the arrows move, and the ring follows the cursor. True when the band took the key. */
 export async function retroBandKey($: EngineInterface, e: { key: string; requestId: string }): Promise<boolean> {
   if (!ringOnBand || !(await read($, choiceAtom)).isOpen) return false;
-  if (e.key === "escape") {
+  // Enter on a focused Button presses it already; the band takes only Esc and the arrows here.
+  const action = ringKeyAction(e.key);
+  if (!action) return false;
+  if (action.kind === "close") {
     await setOpen($, false);
     return true;
   }
-  const key = BORROWED[e.key];
-  // Enter on a focused Button presses it already; the band takes only the arrows here.
-  if (!key || key === "return") return false;
-  const taken = await takeKey($, key);
+  const taken = await takeKey($, action.key);
   if (!taken) return false;
   const data = await read($, dataAtom);
-  const target = focusKeyFor(taken.choice, data.band);
+  const target = focusKeyFor(taken.choice, data.band, data.notes);
   if (target) await $.ui.focus({ requestId: e.requestId, key: target }).catch(() => undefined);
   return true;
 }

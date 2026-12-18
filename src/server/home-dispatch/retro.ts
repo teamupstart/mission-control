@@ -27,7 +27,7 @@ import type { HomeDispatchDeps } from "./stub.ts";
  */
 export const retroHandler = (deps: HomeDispatchDeps, app: Hono): Handler => async (c) => {
   const taskId = c.req.param("taskId") ?? "";
-  const parsed = await parseBody(c, RetroRequestSchema);
+  const parsed = await parseBody(c, RetroRequestSchema, { strict: true });
   if (!parsed.ok) return parsed.res;
   const fail = (status: 404 | 409, message: string) =>
     c.json({ ok: false, taskId, message } satisfies HomeDispatchRetroResult, status);

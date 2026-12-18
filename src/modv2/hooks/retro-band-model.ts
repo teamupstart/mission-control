@@ -9,6 +9,7 @@ import {
   type RetroBandStage,
   type RetroMemoryDecision,
 } from "@shared/home-dispatch-retro-band.ts";
+import { RETRO_ADD_OPTION, RETRO_SKIP_OPTION, retroMemoryFile } from "@shared/retro-task.ts";
 import type { HomeDispatchRetroResult } from "@shared/home-dispatch-retro.ts";
 import { plain, plainBlock } from "../../mod/pane/text.ts";
 import type { FormAnswer } from "./inbox-form.ts";
@@ -111,16 +112,6 @@ export function selectedRetro(choice: RetroBandChoice, band: HomeDispatchRetroBa
   return [...band.retros, ...band.history].find((retro) => retro.id === id) ?? null;
 }
 
-/** What the banner's `r Retros N` counts: reviews waiting plus retros worth running. */
-export function counts(band: HomeDispatchRetroBand): { review: number; running: number; offered: number } {
-  const all = band.retros;
-  return {
-    review: all.filter((retro) => retro.stage === "review").length,
-    running: all.filter((retro) => retro.stage === "started" || retro.stage === "drafting" || retro.stage === "committing").length,
-    offered: all.filter((retro) => retro.stage === "offered").length,
-  };
-}
-
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
@@ -133,9 +124,9 @@ export function clip(text: string, columns: number): string {
 
 // ── the memories of a review ───────────────────────────────────────────────
 
-/** The option ids the retro skill's memory review uses: the daemon recognises the review by them. */
-export const ADD_OPTION = "add";
-export const SKIP_OPTION = "skip";
+/** The option ids the retro skill's memory review uses: one definition, shared with the daemon that recognises the review by them. */
+export const ADD_OPTION = RETRO_ADD_OPTION;
+export const SKIP_OPTION = RETRO_SKIP_OPTION;
 
 export interface Memory {
   id: string;
@@ -188,7 +179,7 @@ export function memoriesOf(form: HomeDispatchDecisionForm, held: Readonly<Record
 }
 
 /** The memory file a decision writes: the retro skill names each decision by its memory's slug. */
-export const memoryFileOf = (id: string): string => `.agents/memory/${plain(id)}.md`;
+export const memoryFileOf = (id: string): string => retroMemoryFile(plain(id));
 
 /** The key a review's held decisions are kept under: its id and the version of the form the person read. */
 export const answerKey = (reviewId: string, revisionHash: string): string => `${reviewId}@${revisionHash}`;
@@ -267,6 +258,12 @@ export function canStart(retro: HomeDispatchRetroBandRetro, notes: Readonly<Reco
   return retro.stage === "offered" && notes[retro.id]?.sticky !== true;
 }
 
+/** Why a `+ Any task` row cannot be picked: the daemon's reason, or a retro text already typed into the worker's prompt box and not submitted. */
+export function anyBlocked(task: HomeDispatchRetroBandTask, notes: Readonly<Record<string, StartNote>>): string | null {
+  if (task.unavailable !== null) return task.unavailable;
+  return notes[task.taskId]?.sticky === true ? "its retro text sits unsent in its prompt box" : null;
+}
+
 /**
  * What a key does in the band now, or null when it does nothing, so the prompt keeps it (↑ recalls
  * history, Enter does what it always does). The one place every key's meaning lives.
@@ -304,7 +301,35 @@ export function keyChange(
     return to < 0 || to >= tasks.length ? null : same({ ...choice, anyAt: to });
   }
   const task = tasks[Math.min(choice.anyAt, Math.max(0, tasks.length - 1))];
-  return task && task.unavailable === null ? { choice, effect: { kind: "startAny", taskId: task.taskId } } : null;
+  return task && anyBlocked(task, notes) === null ? { choice, effect: { kind: "startAny", taskId: task.taskId } } : null;
+}
+
+/** The keys a band takes: the arrows, and Enter on its own row. */
+const BAND_KEYS: Readonly<Record<string, BandKey>> = { left: "left", right: "right", up: "up", down: "down", return: "return" };
+
+/** A key pressed at the prompt, as `ui.key` carries it. */
+export interface PromptKeyLike {
+  key: string;
+  ctrl?: true;
+  shift?: true;
+  meta?: true;
+}
+
+/**
+ * The band key the prompt lends for this press, or null when the prompt keeps it: only a plain arrow or Enter,
+ * only while the prompt is empty. Letters, modified keys and Esc are always the prompt's. Whether the band then
+ * has a use for the key is `keyChange`'s answer.
+ */
+export function promptLends(key: PromptKeyLike, promptText: string): BandKey | null {
+  if (key.ctrl || key.meta || key.shift || promptText !== "") return null;
+  return BAND_KEYS[key.key] ?? null;
+}
+
+/** What a key does while the focus ring is on one of the band's rows: Esc closes the band, an arrow moves, Enter is the focused Button's own. */
+export function ringKeyAction(key: string): { kind: "close" } | { kind: "move"; key: BandKey } | null {
+  if (key === "escape") return { kind: "close" };
+  const band = BAND_KEYS[key];
+  return band && band !== "return" ? { kind: "move", key: band } : null;
 }
 
 export function moveTab(choice: RetroBandChoice, band: HomeDispatchRetroBand, by: -1 | 1): RetroBandChoice | null {

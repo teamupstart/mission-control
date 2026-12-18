@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeDispatchRetroBand, HomeDispatchRetroBandRetro, HomeDispatchRetroBandTask } from "../src/shared/home-dispatch-retro-band.ts";
 import { answersToSend } from "../src/modv2/hooks/inbox-form.ts";
-import { HINT_CLOSE_AT_PROMPT, HINT_CLOSE_FOCUSED, drawRetroBand, focusKeyFor, retrosCount, type RetroBandActions, type RetroBandElements } from "../src/modv2/hooks/retro-band-draw.ts";
+import { HINT_CLOSE_AT_PROMPT, HINT_CLOSE_FOCUSED, drawRetroBand, focusKeyFor, type RetroBandActions, type RetroBandElements } from "../src/modv2/hooks/retro-band-draw.ts";
 import {
   ANY_TAB,
   CLOSED_CHOICE,
@@ -105,11 +105,6 @@ test("tabs run by urgency: review, committing, drafting and started, then offere
 test("a selection that is gone falls back to the first tab, and an empty band has only Any task", () => {
   assert.equal(selectedId(open({ selected: "gone" }), band([retro("a")])), "a");
   assert.deepEqual(tabIds(EMPTY_BAND), [ANY_TAB]);
-});
-
-test("the banner counts reviews waiting plus retros worth running", () => {
-  assert.equal(retrosCount(band([review("a"), retro("b", { stage: "offered" }), retro("c", { stage: "drafting" })])), 2);
-  assert.equal(retrosCount(EMPTY_BAND), 0);
 });
 
 test("a key the band has no use for is null, so the prompt keeps it", () => {
@@ -253,8 +248,19 @@ test("an offer says why, says whether the worker is live, and starts on a press"
   assert.match(words(live), /Nova is live, so the retro is typed into its session/);
   (buttons(live).find((b) => b.props.label === "Start retro")!.props.onPress as () => void)();
   assert.deepEqual(calls, ["start:a"]);
-  const exited = draw(band([retro("a", { stage: "offered", startsAs: "session" })]), open());
-  assert.match(words(exited), /Nova has exited, so starting opens a new retro session right away/);
+  const unreachable = draw(band([retro("a", { stage: "offered", startsAs: "session" })]), open());
+  assert.match(words(unreachable), /Nova cannot be typed into, so starting opens a new retro session right away/);
+  assert.equal(/has exited/.test(words(unreachable)), false, "a worker that cannot be typed into is not always one that exited");
+});
+
+test("a merged pull request, and a retro already filed in the backlog, are worded as what they are", () => {
+  const merged = words(draw(band([retro("a", { stage: "offered", startsAs: "followUp" })]), open()));
+  assert.match(merged, /Nova's pull request merged, so starting runs the retro as a follow-up task of its own/);
+  assert.equal(/has exited/.test(merged), false);
+  const parked = draw(band([retro("a", { stage: "offered", startsAs: "backlog", because: ["its retro is filed in the backlog and has not started"] })]), open());
+  assert.match(words(parked), /The retro is filed in the backlog and has not started\. Starting runs it now\./);
+  assert.equal(/Drafting \d|Started \d/.test(words(parked)), false, "nothing is running, so no clock");
+  assert.ok(labels(parked).includes("Start retro"));
 });
 
 test("a retro whose text sits unsent in a prompt box shows it and offers no Start", () => {
@@ -462,4 +468,72 @@ test("a started retro is worded by what the daemon did", () => {
   assert.equal(startLine("Auth", { ...base, outcome: "started", task: { id: "x", title: "Retro: Auth" } }), "A retro session started at once: Retro: Auth.");
   assert.equal(startLine("Auth", { ...base, outcome: "filed" }), "The retro was filed as a task.");
   assert.equal(startLine("Auth", { ...base, message: "plain \u001b[31mwords" }), "plain words");
+});
+
+test("the poll's problem and a pull request link from the daemon are drawn without terminal escapes", () => {
+  const ESC = String.fromCharCode(27);
+  const down = words(draw(band([retro("a")]), open(), { problem: `bad ${ESC}[31mred${ESC}[0m answer` }));
+  assert.equal(down.includes(ESC), false);
+  assert.match(down, /bad .*red.* answer/);
+  const finished = retro("d", { stage: "done", done: { memories: [], landed: { branch: null, pullRequest: { number: 7, url: `https://github.example/o/r/pull/7${ESC}[2J` }, followUp: true }, nothing: null } });
+  const link = walk(draw(band([], [finished]), open({ selected: "d" }))).find((el) => el.type === "Link");
+  assert.ok(link, "the pull request is a link");
+  assert.equal(String(link.props.href).includes(ESC), false);
+});
+
+// ---- the pasted guard reaches `+ Any task` -------------------------------------------------
+
+const PASTED: Record<string, StartNote> = { t1: { tone: "error", text: "The retro text reached the worker's prompt box but was not submitted.", sticky: true } };
+
+test("a task whose retro text sits unsent in its prompt box cannot be started again from + Any task, by key or by row", () => {
+  const b = band([], [], [task("t1"), task("t2")]);
+  assert.deepEqual(keyChange(open({ selected: ANY_TAB }), b, NO_NOTES, "return")?.effect, { kind: "startAny", taskId: "t1" });
+  assert.equal(keyChange(open({ selected: ANY_TAB }), b, PASTED, "return"), null, "Enter does nothing on the pasted row");
+  assert.deepEqual(keyChange(open({ selected: ANY_TAB, anyAt: 1 }), b, PASTED, "return")?.effect, { kind: "startAny", taskId: "t2" }, "another row still starts");
+});
+
+test("the pasted any-task row says why it cannot be picked, shows the text with I've submitted it, and offers no start", () => {
+  const calls: string[] = [];
+  const drawn = draw(band([], [], [task("t1"), task("t2")]), open({ selected: ANY_TAB }), { notes: PASTED, calls });
+  const text = words(drawn);
+  assert.match(text, /cannot be picked: its retro text sits unsent in its prompt box/);
+  assert.match(text, /reached the worker's prompt box/);
+  assert.ok(labels(drawn).includes("I've submitted it"));
+  assert.equal(labels(drawn).filter((l) => l === "Dismiss").length, 0, "the sticky note is not a plain Dismiss note");
+  (buttons(drawn).find((b) => b.props.label === "Start a retro for Finished t1")!.props.onPress as () => void)();
+  assert.deepEqual(calls, [], "pressing the row starts nothing");
+  (buttons(drawn).find((b) => b.props.label === "I've submitted it")!.props.onPress as () => void)();
+  assert.deepEqual(calls, ["clear:t1"]);
+});
+
+test("the ring goes to I've submitted it on a pasted retro, offered or any-task, and to Start otherwise", () => {
+  assert.equal(focusKeyFor(open({ selected: ANY_TAB }), band([], [], [task("t1")]), PASTED), "retro-band:submitted:t1");
+  assert.equal(focusKeyFor(open({ selected: ANY_TAB }), band([], [], [task("t1")])), "retro-band:any:t1");
+  const offered = band([retro("o", { stage: "offered" })]);
+  assert.equal(focusKeyFor(open(), offered, { o: { tone: "error", text: "x", sticky: true } }), "retro-band:submitted:o");
+  assert.equal(focusKeyFor(open(), offered), "retro-band:start:o");
+});
+
+// ---- the keys the band borrows ----------------------------------------------------------
+
+test("the prompt lends only plain arrows and Enter, and only while it is empty", async () => {
+  const { promptLends, ringKeyAction } = await import("../src/modv2/hooks/retro-band-model.ts");
+  for (const key of ["left", "right", "up", "down", "return"]) assert.equal(promptLends({ key }, ""), key);
+  for (const key of ["left", "down", "return"]) assert.equal(promptLends({ key }, "half a sentence"), null, "text in the prompt keeps its keys");
+  for (const key of ["a", "r", "escape", "tab", "backspace"]) assert.equal(promptLends({ key }, ""), null, `${key} is always the prompt's`);
+  assert.equal(promptLends({ key: "down", ctrl: true }, ""), null);
+  assert.equal(promptLends({ key: "return", shift: true }, ""), null, "shift+Enter is a newline");
+  assert.equal(promptLends({ key: "up", meta: true }, ""), null);
+
+  assert.deepEqual(ringKeyAction("escape"), { kind: "close" });
+  assert.deepEqual(ringKeyAction("down"), { kind: "move", key: "down" });
+  assert.equal(ringKeyAction("return"), null, "Enter on a focused Button presses it already");
+  assert.equal(ringKeyAction("x"), null);
+});
+
+test("a lent key does something only when the band is open and has a use for it", () => {
+  const b = band([retro("a")]);
+  assert.equal(keyChange(CLOSED_CHOICE, b, NO_NOTES, "down"), null, "a closed band takes nothing");
+  assert.equal(keyChange(open(), b, NO_NOTES, "return"), null, "Enter on a started retro is the prompt's");
+  assert.equal(keyChange(open(), band([review("a")]), NO_NOTES, "down")?.choice.memoryAt.a, 1, "an arrow moves the list cursor");
 });

@@ -72,8 +72,12 @@ const HomeDispatchRetroBandDoneSchema = z.object({
 });
 export type HomeDispatchRetroBandDone = z.infer<typeof HomeDispatchRetroBandDoneSchema>;
 
-/** What starting a retro will do, so the offer can say it before it is pressed. */
-export const RETRO_BAND_STARTS_AS = ["typed", "session"] as const;
+/**
+ * What starting a retro will do, so the offer can say it before it is pressed: typed into the live
+ * worker; a new retro session, because the worker cannot be typed into; a follow-up task of its own,
+ * because its pull request merged; or the retro task already filed in the backlog, started now.
+ */
+export const RETRO_BAND_STARTS_AS = ["typed", "session", "followUp", "backlog"] as const;
 
 /** One retro with a tab, keyed by the task it is about. */
 export const HomeDispatchRetroBandRetroSchema = z.object({
@@ -90,7 +94,7 @@ export const HomeDispatchRetroBandRetroSchema = z.object({
   stageAt: z.number(),
   /** `offered` only: why the retro is worth running, in plain words. */
   because: z.array(z.string()),
-  /** `offered` only: typed into the live worker, or a new retro session started at once. */
+  /** `offered` only: what Start does. */
   startsAs: z.enum(RETRO_BAND_STARTS_AS).nullable(),
   /** `review` only: the memory review to answer. */
   review: HomeDispatchRetroBandReviewSchema.nullable(),

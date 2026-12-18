@@ -117,8 +117,10 @@ export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">,
     return item && !inRetroBand(id) ? [item] : [];
   });
 
+  // The worker that filed a retro's review is still a live session, so it keeps its row on Running while the
+  // review waits in the band: otherwise it would be listed nowhere.
   const sessions = inbox.items
-    .filter((item) => !needing.has(item.taskId) && !item.resident && isActiveSession(item))
+    .filter((item) => !needing.has(item.taskId) && !item.resident && (isActiveSession(item) || (inRetroBand(item.taskId) && item.runtime !== null)))
     .sort(options.launchOrder ? byLaunch : (a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
 
   const backlog = inbox.items

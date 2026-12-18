@@ -147,6 +147,8 @@ test("a retro's memory review is the retro band's, so Needs you does not list it
   );
   assert.deepEqual(ids(sections.needsYou), ["plain"], "a multi-decision review that is not a retro's still reads here");
   assert.equal(tabCount(sections, "needs-you"), 1);
+  assert.ok(ids(sections.sessions).includes("retro"), "the retro's worker keeps its row on Running");
+  assert.equal(ids(sections.sessions).includes("plain"), false, "a task that needs you is listed once, under Needs you");
   // A finished task a retro is offered for no longer keeps a row on Running: the offer is the band's.
   const offered = groupInbox(inbox([item({ taskId: "done", state: "ready", retro: { reasons: ["steered"], because: ["you steered it"] } })]), []);
   assert.deepEqual(ids(offered.sessions), []);

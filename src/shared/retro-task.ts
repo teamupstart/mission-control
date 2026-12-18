@@ -1,3 +1,4 @@
+import { MEMORY_DIR } from "./memory.ts";
 import type { Task } from "./types.ts";
 
 /**
@@ -23,3 +24,10 @@ export function retroTaskSessionId(task: Pick<Task, "title" | "intent">): string
   const line = task.intent.split("\n").find((candidate) => candidate.startsWith(RETRO_TASK_SESSION_LABEL));
   return line ? /\(([^()\s]+)\)\s*$/.exec(line)?.[1] ?? null : null;
 }
+
+/** The option ids the retro skill gives every memory decision: the daemon recognises the review by them and the band answers with them. */
+export const RETRO_ADD_OPTION = "add";
+export const RETRO_SKIP_OPTION = "skip";
+
+/** The memory file a retro decision writes: the retro skill names each decision by its memory's slug. */
+export const retroMemoryFile = (decisionId: string): string => `${MEMORY_DIR}/${decisionId}.md`;

@@ -7692,13 +7692,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/sessions/:id/retro", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
-    const parsed = await parseBody(c, RetroRequestSchema);
+    // Strict: a garbled body must not quietly become the default retro.
+    const parsed = await parseBody(c, RetroRequestSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     const result = await runRetro(session, {
       tasks,
       sdkSessions,
       promptBlocker: (id) => registry.promptResourceBlockerForSession(id),
-    }, parsed.data);
+    }, { ...parsed.data, overridePauseHold: parsed.data.startNow === true && mayOverridePauseHold(c) });
     // Lesson learned reads the proposal review of a memory retro the operator asked for, so the
     // retro is remembered where it went: the session it was typed into, or the task filed for
     // it. A resident's retro proposes instruction changes, not memories, and is not one.

@@ -1,16 +1,12 @@
 import type { PlanDecision, ReviewItem, Task } from "@shared/types.ts";
-import { looksLikeRetroTask } from "@shared/retro-task.ts";
-import { loadRetroStartTimes, retroFollowupForTask } from "../db.ts";
+import { RETRO_ADD_OPTION, RETRO_SKIP_OPTION, looksLikeRetroTask } from "@shared/retro-task.ts";
+import { loadRetroStarts, loadRetroTaskIds, type RetroStart } from "../db.ts";
 
 // Owner: the retro band. Which review is a retro's memory review. The retro skill files one
 // `request_plan_decisions` form with a decision per memory, each answered `add` or `skip`, so the
 // shape alone cannot tell a retro from any other form: the daemon also knows which sessions a retro was
 // started for, and which tasks are retro tasks. Read by the inbox (to mark the item) and by the retro
 // band (to find the review a retro waits on), so the two cannot disagree.
-
-/** The option ids the retro skill gives every memory decision. */
-export const RETRO_ADD_OPTION = "add";
-export const RETRO_SKIP_OPTION = "skip";
 
 /** Whether a decision offers exactly the retro skill's two options, `add` and `skip`. */
 function isMemoryDecision(decision: PlanDecision): boolean {
@@ -24,9 +20,21 @@ export function hasMemoryReviewShape(review: Pick<ReviewItem, "kind" | "decision
   return review.kind === "plan-decisions" && decisions.length > 0 && decisions.every(isMemoryDecision);
 }
 
-/** Whether a task is a retro task: a post-merge follow-up, or one filed or dispatched for a worker that could not be typed into. */
-export function isRetroTask(task: Pick<Task, "id" | "title" | "intent">): boolean {
-  return looksLikeRetroTask(task) || retroFollowupForTask(task.id) !== null;
+/** What the daemon records about retros, read once per build so judging many tasks or reviews is not a query each. */
+export interface RetroKnown {
+  starts: ReadonlyMap<string, RetroStart>;
+  /** The retro tasks a start linked and the post-merge follow-ups. */
+  taskIds: ReadonlySet<string>;
+}
+
+export const loadRetroKnown = (): RetroKnown => ({ starts: loadRetroStarts(), taskIds: loadRetroTaskIds() });
+
+/**
+ * Whether a task is a retro task: one the records name (a start's link, or a post-merge follow-up), or one
+ * filed before the link existed, told by its title and intent.
+ */
+export function isRetroTask(task: Pick<Task, "id" | "title" | "intent">, known: RetroKnown): boolean {
+  return known.taskIds.has(task.id) || looksLikeRetroTask(task);
 }
 
 /**
@@ -36,10 +44,10 @@ export function isRetroTask(task: Pick<Task, "id" | "title" | "intent">): boolea
 export function isRetroReview(
   review: Pick<ReviewItem, "kind" | "decisions" | "sessionId" | "createdAt">,
   owner: Pick<Task, "id" | "title" | "intent"> | undefined,
-  startedAt?: ReadonlyMap<string, number>,
+  known: RetroKnown,
 ): boolean {
   if (!hasMemoryReviewShape(review)) return false;
-  if (owner && isRetroTask(owner)) return true;
-  const started = (startedAt ?? loadRetroStartTimes()).get(review.sessionId);
+  if (owner && isRetroTask(owner, known)) return true;
+  const started = known.starts.get(review.sessionId)?.startedAt;
   return started !== undefined && review.createdAt >= started;
 }

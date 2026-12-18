@@ -12,23 +12,23 @@ import {
   type RetroMemoryDecision,
 } from "@shared/home-dispatch-retro-band.ts";
 import { memoryTitleOf } from "@shared/decision-form-text.ts";
-import { MEMORY_DIR } from "@shared/memory.ts";
 import { canMessage } from "@shared/pane.ts";
-import { retroTaskSessionId } from "@shared/retro-task.ts";
+import { RETRO_ADD_OPTION, retroMemoryFile, retroTaskSessionId } from "@shared/retro-task.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
-import type { TaskOutcome } from "@shared/outcome-ledger.ts";
+import type { OutcomeReason, TaskOutcome } from "@shared/outcome-ledger.ts";
 import type { PlanDecisionAnswer, ReviewItem, Session, Task } from "@shared/types.ts";
 import {
-  loadRetroStartTimes,
   retroFollowupForSource,
   retroPrPostureForTask,
   taskWorkEpisodeForSession,
 } from "../db.ts";
+import { NO_CHANGE_SETTLEMENT, REPORT_SETTLEMENT } from "../outcome-ledger/classify.ts";
 import { listTaskOutcomes, outcomeLedgerEnabled } from "../outcome-ledger/read.ts";
+import { retroReportForOutcome } from "../outcome-ledger/store.ts";
 import { decisionFormOf, taskOwningSession } from "./approval.ts";
 import { resolveCaller, type ResolvedCaller } from "./caller.ts";
 import { buildInbox, repoIdentityFor, taskRepoRoots, type RepoIdentity } from "./inbox.ts";
-import { RETRO_ADD_OPTION, hasMemoryReviewShape, isRetroTask } from "./retro-review.ts";
+import { hasMemoryReviewShape, isRetroTask, loadRetroKnown, type RetroKnown } from "./retro-review.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // `GET /dispatch/retros`: what the retro band above the Claude Code prompt draws
@@ -44,9 +44,10 @@ import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
  */
 export const COMMIT_GRACE_MS = 15_000;
 /**
- * A retro typed into a worker that then sits idle with no review filed has ended without proposing
- * anything: the retro packet makes a live worker start work within seconds. Read only when the ledger
- * (which would have said so) is off or silent.
+ * A retro typed into a worker that then sits IDLE, with no review filed, for this long has ended without
+ * proposing anything: the retro packet makes a live worker start work within seconds. The clock runs only
+ * while the worker is idle (never while it waits on a permission prompt or a question) and from when it
+ * went quiet, so a worker that is working or waiting on someone is never read as finished.
  */
 export const STALL_MS = 90_000;
 /** The most recent tasks `+ Any task` lists, so the answer stays small. */
@@ -59,6 +60,8 @@ interface Subject {
   task: Task;
   session: Session;
   startedAt: number;
+  /** The retro task linked to this start as it was created; null for a retro typed into the worker, and for a start from before the link. */
+  retroTaskId?: string | null;
 }
 
 /** Who actually runs the retro: the worker itself (typed into), or a retro task of its own. */
@@ -70,32 +73,47 @@ interface Vehicle {
 }
 
 /** The sessions a retro was started for, each with the task it is about. A retro task is never the subject. */
-function subjectsOf(deps: Pick<HomeDispatchDeps, "registry">): Subject[] {
-  const starts = loadRetroStartTimes();
+function subjectsOf(deps: Pick<HomeDispatchDeps, "registry">, known: RetroKnown): Subject[] {
+  const { starts } = known;
+  // The task each session was working when its retro started, found in one pass over the tasks: the newest
+  // one created by then, else (the task was filed after) the newest there is.
+  const owning = new Map<string, Task>();
+  const newest = new Map<string, Task>();
+  const newer = (held: Task | undefined, task: Task): boolean => !held || task.updatedAt > held.updatedAt;
+  for (const task of deps.registry.listTasks()) {
+    const start = task.sessionId ? starts.get(task.sessionId) : undefined;
+    if (!task.sessionId || !start) continue;
+    if (newer(newest.get(task.sessionId), task)) newest.set(task.sessionId, task);
+    if ((task.dispatchedAt ?? task.createdAt) <= start.startedAt && newer(owning.get(task.sessionId), task)) owning.set(task.sessionId, task);
+  }
   const out: Subject[] = [];
-  for (const [sessionId, startedAt] of starts) {
+  for (const [sessionId, start] of starts) {
     const session = deps.registry.getSession(sessionId);
-    if (!session) continue;
-    const task = deps.registry.listTasks()
-      .filter((candidate) => candidate.sessionId === sessionId)
-      .sort((a, b) => b.updatedAt - a.updatedAt)[0];
-    if (task && !isRetroTask(task)) out.push({ task, session, startedAt });
+    const task = owning.get(sessionId) ?? newest.get(sessionId);
+    if (session && task && !isRetroTask(task, known)) out.push({ task, session, startedAt: start.startedAt, retroTaskId: start.retroTaskId });
   }
   return out;
 }
 
+/** How far before its recorded start a retro task of an older start may have been created and still be linked by its intent. */
+const LEGACY_LINK_WINDOW_MS = 5 * 60_000;
+
 /**
- * The retro task started for this worker, when its retro was not typed into it: the post-merge follow-up
- * the daemon linked to the source episode, else a task filed or dispatched for the worker, found by the
- * session its intent names.
+ * The retro task started for this worker, when its retro was not typed into it: the task the start was
+ * linked to as it was created, else the post-merge follow-up the daemon linked to the source episode, else
+ * (a start recorded before the link existed) a task filed or dispatched for the worker, found by the session
+ * its intent names.
  */
 function retroTaskFor(deps: Pick<HomeDispatchDeps, "registry">, subject: Subject): Task | undefined {
+  const direct = subject.retroTaskId ? deps.registry.getTask(subject.retroTaskId) : undefined;
+  if (direct) return direct;
   const binding = taskWorkEpisodeForSession(subject.session.id);
   const relation = binding ? retroFollowupForSource(binding.taskId, binding.episodeId) : null;
   const linked = relation ? deps.registry.getTask(relation.retroTaskId) : undefined;
   if (linked) return linked;
+  if (subject.retroTaskId) return undefined;
   return deps.registry.listTasks()
-    .filter((task) => retroTaskSessionId(task) === subject.session.id && task.createdAt >= subject.startedAt - 1_000)
+    .filter((task) => retroTaskSessionId(task) === subject.session.id && task.createdAt >= subject.startedAt - LEGACY_LINK_WINDOW_MS)
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 }
 
@@ -120,18 +138,44 @@ function decisionOf(answer: PlanDecisionAnswer | undefined): RetroMemoryDecision
   return answer.selected.includes(RETRO_ADD_OPTION) ? "commit" : "skip";
 }
 
-/** The ledger's settled entry for this retro: the newest of the task's rows settled after the retro started. */
-function settledOutcome(taskId: string, startedAt: number): TaskOutcome | undefined {
-  if (!outcomeLedgerEnabled()) return undefined;
-  try {
-    return listTaskOutcomes({ task: taskId, limit: 5 }).outcomes.find((row) => row.outcome !== null && (row.settledAt ?? 0) >= startedAt);
-  } catch {
-    // A ledger that cannot be read leaves the stage to what the review and the worker say.
-    return undefined;
-  }
+/** The ledger reasons a retro itself settles a row with: a retro report's results, or a follow-up that completed with no change. */
+const RETRO_SETTLEMENT_REASONS: ReadonlySet<OutcomeReason> = new Set([
+  ...Object.values(REPORT_SETTLEMENT).map((settlement) => settlement.reason),
+  NO_CHANGE_SETTLEMENT.reason,
+]);
+
+/**
+ * Whether a ledger row was settled BY this retro. A work task's own completion settles its row too (a
+ * clean completion with no lesson to propose, say), and that says nothing of a retro that is still
+ * drafting or waiting on its review: only a retro report or a no-change follow-up does, and a row that
+ * names a different review is another retro's.
+ */
+function settledByRetro(row: TaskOutcome, startedAt: number, review: ReviewItem | undefined): boolean {
+  if (row.outcome === null || (row.settledAt ?? 0) < startedAt) return false;
+  if (!RETRO_SETTLEMENT_REASONS.has(row.reason) && !retroReportForOutcome(row.id)) return false;
+  return row.reviewId === null || review === undefined || row.reviewId === review.id;
 }
 
-const memoryFile = (id: string): string => `${MEMORY_DIR}/${id}.md`;
+/**
+ * The ledger's entry this retro settled. A typed retro reports against the worker's own task; a retro task
+ * reports against its own row, or, as a post-merge follow-up, against its source task's row (which then
+ * names the follow-up as `retroTaskId`).
+ */
+function settledOutcome(subject: Subject, vehicle: Vehicle, review: ReviewItem | undefined): TaskOutcome | undefined {
+  if (!outcomeLedgerEnabled()) return undefined;
+  const rowsOf = (taskId: string): TaskOutcome[] => {
+    try {
+      return listTaskOutcomes({ task: taskId, limit: 5 }).outcomes;
+    } catch {
+      // A ledger that cannot be read leaves the stage to what the review and the worker say.
+      return [];
+    }
+  };
+  const rows = vehicle.isTask
+    ? [...rowsOf(vehicle.task.id), ...rowsOf(subject.task.id).filter((row) => row.retroTaskId === vehicle.task.id)]
+    : rowsOf(subject.task.id);
+  return rows.find((row) => settledByRetro(row, subject.startedAt, review));
+}
 
 /** Each memory of the answered review, with what became of it; the ledger's own paths replace the guessed ones. */
 function memoriesOf(review: ReviewItem | undefined, outcome: TaskOutcome | undefined): HomeDispatchRetroBandMemory[] {
@@ -145,7 +189,7 @@ function memoriesOf(review: ReviewItem | undefined, outcome: TaskOutcome | undef
         id: decision.id,
         title: memoryTitleOf(review.body, decision),
         decision: verdict,
-        file: verdict === "skip" ? null : lessonPath(decision.id) ?? memoryFile(decision.id),
+        file: verdict === "skip" ? null : lessonPath(decision.id) ?? retroMemoryFile(decision.id),
       };
     });
   }
@@ -200,15 +244,35 @@ function vehicleEnded(vehicle: Vehicle): boolean {
   return (vehicle.isTask && isTerminalTask(vehicle.task.status)) || vehicle.session?.state === "exited";
 }
 
+/**
+ * How long a worker has been idle: from the later of the retro's start and its last activity, and only while it
+ * is idle. A worker waiting on a permission prompt or a question is waiting on someone, not finished.
+ */
+function idleForMs(session: Session | undefined, startedAt: number, now: number): number {
+  if (session?.state !== "idle") return 0;
+  return Math.max(0, now - Math.max(startedAt, session.lastActivity ?? 0));
+}
+
 /** Reads where one started retro stands from the signals above, newest evidence first. */
 export function readRetro(deps: Pick<HomeDispatchDeps, "registry">, subject: Subject, now: number): Read {
   const vehicle = vehicleOf(deps, subject);
   const reviews = memoryReviews(deps, vehicle, subject.startedAt);
   const review = reviews.at(-1);
-  const outcome = settledOutcome(subject.task.id, subject.startedAt);
+  // A review still waiting on the person outranks everything the ledger says: the work task's own
+  // completion settles its row long before the retro's review is answered.
+  if (review?.status === "pending") {
+    return { stage: "review", stageAt: review.createdAt, review: answerableReview(deps, review), done: null };
+  }
+  const outcome = settledOutcome(subject, vehicle, review);
+  // With the ledger on, a retro that ended without settling its row never recorded its memories as written,
+  // so an answered "add" is not shown as committed. With the ledger off the answers are all there is to go on.
+  const confirmed = outcome !== undefined || !outcomeLedgerEnabled();
   const done = (stageAt: number): Read => {
-    const memories = memoriesOf(review?.status === "pending" ? undefined : review, outcome);
+    const memories = memoriesOf(review, outcome).map((memory) => (confirmed ? memory : { ...memory, file: null }));
     const wrote = memories.some((memory) => memory.decision !== "skip");
+    if (wrote && !confirmed) {
+      return { stage: "done", stageAt, review: null, done: { memories, landed: null, nothing: "the retro ended before the memories were recorded as written" } };
+    }
     return {
       stage: "done",
       stageAt,
@@ -218,9 +282,6 @@ export function readRetro(deps: Pick<HomeDispatchDeps, "registry">, subject: Sub
   };
 
   if (outcome) return done(outcome.settledAt ?? subject.startedAt);
-  if (review?.status === "pending") {
-    return { stage: "review", stageAt: review.createdAt, review: answerableReview(deps, review), done: null };
-  }
   if (review) {
     const resolvedAt = review.resolvedAt ?? review.createdAt;
     const writes = memoriesOf(review, undefined).some((memory) => memory.decision !== "skip");
@@ -229,12 +290,14 @@ export function readRetro(deps: Pick<HomeDispatchDeps, "registry">, subject: Sub
     return done(resolvedAt);
   }
   if (vehicleEnded(vehicle)) return done(vehicle.task.completedAt ?? subject.startedAt);
+  // Filed in the backlog and not started: nothing is running yet, so there is no stage to time.
+  if (vehicle.isTask && vehicle.task.status === "backlog") return { stage: "offered", stageAt: vehicle.task.createdAt, review: null, done: null };
   if (vehicle.session?.state === "working") return { stage: "drafting", stageAt: subject.startedAt, review: null, done: null };
-  if (!vehicle.isTask && now - subject.startedAt > STALL_MS) return done(subject.startedAt);
+  if (!vehicle.isTask && idleForMs(vehicle.session, subject.startedAt, now) > STALL_MS) return done(subject.startedAt);
   return { stage: "started", stageAt: subject.startedAt, review: null, done: null };
 }
 
-function retroOf(subject: Subject, identity: RepoIdentity, read: Read, offer: { because: string[]; startsAs: "typed" | "session" | null } = { because: [], startsAs: null }): HomeDispatchRetroBandRetro {
+function retroOf(subject: Subject, identity: RepoIdentity, read: Read, offer: { because: string[]; startsAs: HomeDispatchRetroBandRetro["startsAs"] } = { because: [], startsAs: null }): HomeDispatchRetroBandRetro {
   return {
     id: subject.task.id,
     title: subject.task.title,
@@ -256,11 +319,14 @@ function retroOf(subject: Subject, identity: RepoIdentity, read: Read, offer: { 
  * into a task of its own, and a worker that cannot be typed into gets one too; any other live worker is
  * typed into.
  */
-function startsAs(session: Session): "typed" | "session" {
+function startsAs(session: Session): "typed" | "session" | "followUp" {
   const binding = taskWorkEpisodeForSession(session.id);
-  const merged = binding ? retroPrPostureForTask(binding.taskId)?.kind === "merged" : false;
-  return merged || session.state === "exited" || !canMessage(session) ? "session" : "typed";
+  if (binding && retroPrPostureForTask(binding.taskId)?.kind === "merged") return "followUp";
+  return session.state === "exited" || !canMessage(session) ? "session" : "typed";
 }
+
+/** The offer of a retro already filed in the backlog: starting it runs that task now, filing no second. */
+const BACKLOG_OFFER = { because: ["its retro is filed in the backlog and has not started"], startsAs: "backlog" } as const;
 
 const newestFirst = <T extends { inThisRepo: boolean }>(key: (item: T) => number) => (a: T, b: T): number =>
   Number(b.inThisRepo) - Number(a.inThisRepo) || key(b) - key(a);
@@ -277,14 +343,16 @@ export function buildRetroBand(
 ): HomeDispatchRetroBand {
   const { caller } = resolved;
   const identityOf = (task: Task) => repoIdentityFor(caller, { roots: taskRepoRoots(task) });
-  const started = subjectsOf(deps);
+  const known = loadRetroKnown();
+  const started = subjectsOf(deps, known);
   const startedTaskIds = new Set(started.map((subject) => subject.task.id));
 
   const retros: HomeDispatchRetroBandRetro[] = [];
   const finished: HomeDispatchRetroBandRetro[] = [];
   for (const subject of started) {
     const read = readRetro(deps, subject, now);
-    (read.stage === "done" ? finished : retros).push(retroOf(subject, identityOf(subject.task), read));
+    const offer = read.stage === "offered" ? { because: [...BACKLOG_OFFER.because], startsAs: BACKLOG_OFFER.startsAs } : undefined;
+    (read.stage === "done" ? finished : retros).push(retroOf(subject, identityOf(subject.task), read, offer));
   }
 
   const items = buildInbox(deps, resolved, now).items;
@@ -303,7 +371,7 @@ export function buildRetroBand(
     if (item.resident || item.state === "queued" || item.state === "shelved" || item.taskId.startsWith("review:")) continue;
     if (offered.has(item.taskId) || startedTaskIds.has(item.taskId)) continue;
     const task = deps.registry.getTask(item.taskId);
-    if (!task || isRetroTask(task)) continue;
+    if (!task || !isTerminalTask(task.status) || isRetroTask(task, known)) continue;
     const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
     others.push({
       taskId: task.id,

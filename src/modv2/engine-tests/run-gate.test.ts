@@ -19,7 +19,7 @@ const RAN = "ran";
 const TOOL = "mcp__mission-control__run_task";
 const CONFIRM = { prompt: "Fix the flaky retro test.", repo: "/work/mission-control", kind: "bugfix", agent: "codex", model: "gpt-6.2-sol", effort: null, workflowId: null, shelve: false };
 const PREVIEW_TEXT = (confirm = CONFIRM) =>
-  `Mission Control task preview (nothing has been created)\n\nPrompt, verbatim:\n-----\n${confirm.prompt}\n-----\n\nTo start it, after the operator approves, call run_task again with exactly:\n${JSON.stringify(confirm, null, 2)}`;
+  `Mission Control task preview (nothing has been created)\n\nPrompt, verbatim:\n-----\n${confirm.prompt}\n-----\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; their answer there is the approval:\n${JSON.stringify(confirm, null, 2)}`;
 const PREVIEW = { prompt: CONFIRM.prompt, dryRun: true };
 const REAL = { ...CONFIRM };
 const STARTED = "Started: Nova.";

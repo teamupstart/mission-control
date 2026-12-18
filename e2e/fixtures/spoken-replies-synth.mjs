@@ -19,7 +19,23 @@ if (process.argv[1] === fixture) {
       // silence until "check" at ~1,000 ms. The old equal split puts it at 450 ms.
       const recorded = text === "Steve, check the build.";
       const japanese = text === "テストは成功しました" && process.env.MC_E2E_JAPANESE_WAV;
-      const audio = japanese ? readFileSync(japanese) : recorded ? Buffer.from(wav.subarray(0, 44 + 1800 * 32)) : wav;
+      let audio = japanese ? readFileSync(japanese) : recorded ? Buffer.from(wav.subarray(0, 44 + 1800 * 32)) : wav;
+      if (text === "Build passed - deploy next.") {
+        // Three connected words, then a final word with three volume bursts.
+        audio = Buffer.from(wav).fill(0, 44);
+        audio.fill(16, 44 + 200 * 32, 44 + 800 * 32);
+        for (const start of [1200, 1260, 1320]) audio.fill(16, 44 + start * 32, 44 + (start + 40) * 32);
+      } else if (text === "The probe passed." || text === "Nothing is blocked.") {
+        audio = Buffer.from(wav).fill(0, 44);
+        if (text === "The probe passed.") {
+          // The 110 ms pause inside the opening word exceeds the 105 ms word break.
+          for (const start of [200, 350, 495, 1200]) audio.fill(16, 44 + start * 32, 44 + (start + 40) * 32);
+        } else {
+          // In the final part a 105 ms word break precedes two 110 ms gaps inside one word.
+          for (const start of [200, 325]) audio.fill(16, 44 + start * 32, 44 + (start + 20) * 32);
+          for (const start of [1200, 1350, 1500]) audio.fill(16, 44 + start * 32, 44 + (start + 40) * 32);
+        }
+      }
       if (recorded) {
         audio.writeUInt32LE(audio.length - 8, 4);
         audio.writeUInt32LE(audio.length - 44, 40);

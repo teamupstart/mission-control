@@ -1031,9 +1031,13 @@ test("storage ledger restores the measured total and check schedule across resta
   await expect(dashboard.getByText(/^Not measured yet\. The first measurement/)).toBeVisible();
 });
 
-for (const change of ["root-file growth", "growth on a later walk", "shrinkage before du", "replacement of a measured file operand"]) {
+for (const change of ["root-file growth", "growth on a later walk", "shrinkage before du",
+  "shrinkage before du while the daemon writes its database", "replacement of a measured file operand"]) {
   const rootFirst = change === "replacement of a measured file operand";
-  const shrink = change === "shrinkage before du";
+  const shrink = change.startsWith("shrinkage before du");
+  // The daemon writes harness.db in place during every walk (a checkpoint after the walk's own
+  // commit), which changes its ctime but not its size. Do that write deterministically.
+  const databaseWrite = change.endsWith("writes its database");
   const refresh = shrink || change === "growth on a later walk";
   test(`Storage retains its ${refresh ? "newer" : "first"} walked total and age after ${change}`, async ({dashboard, daemon}) => {
     const bin = tempDir("storage-first-walk-growth-");
@@ -1041,6 +1045,7 @@ for (const change of ["root-file growth", "growth on a later walk", "shrinkage b
       "#!/bin/sh", "set -eu", "for root do :; done",
       ...(shrink ? ['if [ -f "${0%/*}/truncate" ]; then : > "$root/growing-file"; fi'] : []),
       '/usr/bin/du "$@"',
+      ...(databaseWrite ? ['if [ -f "${0%/*}/truncate" ]; then touch "$root/harness.db"; fi'] : []),
       ...(rootFirst ? [
         'test "$root" != "$STORAGE_WALK_ROOT"',
         'mv "$STORAGE_WALK_ROOT/operand" "${0%/*}/original"',

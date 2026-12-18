@@ -469,10 +469,14 @@ restoration. Ship keeps the mission's own choice, which starts on None (see
 The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
 other kinds change what the agent is told and what counts as finished.
 
-**bugfix** investigates and repairs a reported issue and produces a reviewable diff. It pauses
-for the operator's chosen fix path via `request_input` before implementing and verifying the
-fix; see [Task completion contract](agent-guides/architecture.md#task-completion-contract) for
-the full sequence and multi-turn handoff boundary. Its default
+**bugfix** performs a deep root-cause investigation and reproduces a reported issue where
+practical before framing options, then produces a reviewable diff. Before proposing approaches
+through `request_input`, it evaluates whether the bug belongs to an unnecessary edge case,
+behavior, or feature that could be removed, simplified, or avoided (including that path with
+tradeoffs when warranted alongside targeted fixes), and pauses for the operator's chosen path
+before implementing and verifying the change; see
+[Task completion contract](agent-guides/architecture.md#task-completion-contract) for the full
+sequence and multi-turn handoff boundary. Its default
 [Bug Fix Review](workflows.md#built-in-workflows) workflow checks root cause, regression proof,
 and code risk before the pull request; explicit workflows and None still win.
 

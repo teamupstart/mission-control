@@ -11,6 +11,13 @@ final class TapFixtureEngine: AVAudioEngine, @unchecked Sendable {
 }
 
 final class ListenerTests: XCTestCase {
+    func testPlaybackAlignmentYieldsToCPUOnlyLookaheadAndCapture() {
+        XCTAssertFalse(PlaybackAlignment.allowed(cpuOnly: true, part: nil, busy: false))
+        XCTAssertFalse(PlaybackAlignment.allowed(cpuOnly: false, part: 1, busy: false))
+        XCTAssertFalse(PlaybackAlignment.allowed(cpuOnly: false, part: nil, busy: true))
+        XCTAssertTrue(PlaybackAlignment.allowed(cpuOnly: false, part: nil, busy: false))
+    }
+
     func testPlaybackRecoveryKeepsAcceptedOnsetsAndRejectsRegressingTail() {
         let accepted = [PlaybackWord(text: "Steve.", startMs: 200)]
         let shifted = PlaybackWord(text: "Steve", startMs: 100)

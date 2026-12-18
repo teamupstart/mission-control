@@ -51,7 +51,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `GET /dispatch/launch-context` for `mctl describe` and `get_launch_context`.
   // `POST /dispatch/run-task` for the operator MCP tool `run_task`.
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
-  assert.equal(dispatch.length, 41);
+  // `GET /dispatch/workflow-runs` and `GET /dispatch/workflow-runs/:id` for the workflow band above the Claude Code prompt.
+  assert.equal(dispatch.length, 43);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -276,8 +277,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // null advisor to GET /api/harnesses/advisor.
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
+  // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "663402dfe1ffb6c4d7df6a36de74ebe2a293d41ccfc4ba37aacdeff8384f0839");
+    "a647123d6d9bb546be7953a0525124ae794d244c3c096dc7f54c040f1f0be175");
 });
 
 function sourceFiles(dir: string): string[] {

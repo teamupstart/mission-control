@@ -246,6 +246,14 @@ test("Paper, Blueprint and Neon Dusk each apply live, persist, and leave the top
   daemon,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  // The Line ships Disabled by default; enable it explicitly here because this spec verifies
+  // that every decorated skin preserves the Line's geometry and typography.
+  const lineOn = await fetch(`${daemon.baseURL}/api/ui/config`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ lineHidden: false }),
+  });
+  expect(lineOn.ok, "the daemon should accept enabling the Line").toBe(true);
   const seeded = await fetch(`${daemon.baseURL}/api/tasks`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -447,7 +455,7 @@ test.describe("Neon Dusk", () => {
     const stored = await fetch(`${daemon.baseURL}/api/ui/config`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ skin: "neon-dusk" }),
+      body: JSON.stringify({ skin: "neon-dusk", lineHidden: false }),
     });
     expect(stored.ok).toBe(true);
     // A parked backlog task: a queue nothing can start, which turns the Line's Backlog stage -

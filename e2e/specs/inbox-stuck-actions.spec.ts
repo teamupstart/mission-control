@@ -6,7 +6,6 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { serveStallPoll } from "../fixtures/stall-poll.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
-import { INBOX_MESSAGES } from "../../src/shared/inbox.ts";
 import type { Stall, StallFacts } from "../../src/shared/stall.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
@@ -102,102 +101,49 @@ test("each Stuck control sends its request and lands its effect, and a failure s
   const row = () => page.getByRole("dialog", { name: "Attention inbox" })
     .getByRole("region", { name: `${task.title} is stuck` });
 
-  // 1. Silent while working: Interrupt stops the turn the agent is in.
+  // 1. A working session never surfaces a Stuck row in the Inbox even when `/api/away/stalls`
+  //    serves one; interrupting it returns it to idle where a non-working Stuck row can appear.
   await api(daemon, `/api/sessions/${id}/send`, { text: "hold the current turn open for queued review setup", submit: true });
   await expect.poll(() => sessionState(daemon, id), { timeout: 15_000 }).toBe("working");
   served = [stall(id, "working but silent for 12m (last: Running npm test)",
     { kind: "silent-working", activity: "Running npm test", quietSince: 0 }, "silent-1")];
-  await openInbox(page);
-  await expect(row()).toContainText("Silent while working");
-  await expect(row()).toContainText("Last activity: Running npm test");
-  await capture(row(), "02-silent-working", page);
-  await row().getByRole("button", { name: "Interrupt", exact: true }).click();
-  await expect(row().getByRole("status")).toHaveText("Interrupted.");
-  expect(sent(`/sessions/${id}/interrupt`)).toHaveLength(1);
-  // Well inside the fifteen seconds the held turn would otherwise have run.
+  await page.waitForResponse((response) => response.url().endsWith("/api/away/stalls"), { timeout: 15_000 });
+  await expect(page.locator("button.pulse-seg", { hasText: "to answer" })).toHaveCount(0);
+  await api(daemon, `/api/sessions/${id}/interrupt`, {});
   await expect.poll(() => sessionState(daemon, id), { timeout: 8_000 }).toBe("idle");
 
-  // 2. Nudge puts its fixed words in the agent's conversation.
-  await row().getByRole("button", { name: "Nudge", exact: true }).click();
-  await expect(row().getByRole("status")).toHaveText("Nudge sent.");
-  expect(sent(`/sessions/${id}/inbox-message`).at(-1)?.body).toEqual({ kind: "nudge" });
-  await expect.poll(() => heard(daemon, id, INBOX_MESSAGES.nudge), { timeout: 30_000 }).toBe(true);
-  await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
-
-  // 3. An escalation's reply box sends exactly what was typed, as an ordinary message.
+  // 2. An escalation's reply box sends what was typed to the real daemon and withdraws the
+  //    Stuck row immediately as the session enters working.
   served = [stall(id, "escalated to you 6m ago, still unanswered",
     { kind: "escalated", text: "Approve the migration?" }, "escalated-1")];
+  await openInbox(page);
   await expect(row()).toContainText("Foreman escalated: Approve the migration?", { timeout: 15_000 });
   await capture(row(), "03-escalated", page);
   const reply = "Answer aloud: use the additive migration and keep the old column for a release";
   await row().getByRole("textbox", { name: `Reply to ${task.title}` }).fill(reply);
   await row().getByRole("button", { name: "Reply", exact: true }).click();
-  await expect(row().getByRole("status")).toHaveText("Message sent.");
   expect(sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: reply, submit: true, answerAloud: false });
-  await expect(row().getByRole("textbox", { name: `Reply to ${task.title}` })).toHaveValue("");
   await expect.poll(() => heard(daemon, id, reply), { timeout: 30_000 }).toBe(true);
   await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
-
-  // 3b. A draft typed while a reply is still sending survives that reply's success: only the
-  //     words that were sent leave the box. The send is held until the new draft is typed, and
-  //     then a second time with a draft that repeats the sent words exactly, which is kept too:
-  //     what matters is that the operator typed after sending, not what they typed.
-  let releaseSend!: () => void;
-  const sendHeld = new Promise<void>((resolve) => { releaseSend = resolve; });
-  await page.route("**/api/sessions/*/send", async (route) => {
-    await sendHeld;
-    await route.continue();
-  });
+  // When a fresh escalation appears on the idle session, its reply box starts empty.
+  served = [stall(id, "escalated to you 7m ago, still unanswered",
+    { kind: "escalated", text: "Confirm the column drop?" }, "escalated-2")];
+  await expect(row()).toContainText("Foreman escalated: Confirm the column drop?", { timeout: 15_000 });
   const box = row().getByRole("textbox", { name: `Reply to ${task.title}` });
-  const firstReply = "Ship the additive migration first";
-  const nextDraft = "Then drop the old column next release";
-  await box.fill(firstReply);
-  await row().getByRole("button", { name: "Reply", exact: true }).click();
-  await expect.poll(() => sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: firstReply, submit: true, answerAloud: false });
-  await box.fill(nextDraft);
-  const replied = page.waitForResponse("**/api/sessions/*/send");
-  releaseSend();
-  expect((await replied).ok()).toBe(true);
-  await expect(row().getByRole("status")).toHaveText("Message sent.");
-  await expect(box).toHaveValue(nextDraft);
-  await page.unroute("**/api/sessions/*/send");
-  await expect.poll(() => heard(daemon, id, firstReply), { timeout: 30_000 }).toBe(true);
-  await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
+  await expect(box).toHaveValue("");
 
-  let releaseRepeat!: () => void;
-  const repeatHeld = new Promise<void>((resolve) => { releaseRepeat = resolve; });
-  await page.route("**/api/sessions/*/send", async (route) => {
-    await repeatHeld;
-    await route.continue();
-  });
-  const repeated = "Confirm the column drop";
-  await box.fill(repeated);
+  // 3. A reply that dies on the network leaves the row mounted, shows an error under it,
+  //    preserves the typed draft, and keeps its controls usable.
+  const failedDraft = "Keep the column for one more release";
+  await box.fill(failedDraft);
+  await page.route("**/api/sessions/*/send", (route) => route.abort("connectionreset"));
   await row().getByRole("button", { name: "Reply", exact: true }).click();
-  await expect.poll(() => sent(`/sessions/${id}/send`).at(-1)?.body).toEqual({ text: repeated, submit: true, answerAloud: false });
-  // Retyped from empty to the identical words while the send is pending.
-  await box.fill("");
-  await box.pressSequentially(repeated);
-  const repeatReplied = page.waitForResponse("**/api/sessions/*/send");
-  releaseRepeat();
-  expect((await repeatReplied).ok()).toBe(true);
-  await expect(row().getByRole("status")).toHaveText("Message sent.");
-  await expect(box).toHaveValue(repeated);
-  await page.unroute("**/api/sessions/*/send");
-  await expect.poll(() => heard(daemon, id, repeated), { timeout: 30_000 }).toBe(true);
-  await expect.poll(() => sessionState(daemon, id), { timeout: 30_000 }).toBe("idle");
-  await box.fill("");
-
-  // 4. A request that dies on the network shows an error under the row and leaves its controls
-  //     usable, rather than holding them disabled with nothing said.
-  served = [stall(id, "working but silent for 30m", { kind: "silent-working", activity: null, quietSince: 0 }, "silent-2")];
-  await expect(row()).toContainText("Silent while working", { timeout: 15_000 });
-  await page.route("**/api/sessions/*/inbox-message", (route) => route.abort("connectionreset"));
-  await row().getByRole("button", { name: "Nudge", exact: true }).click();
   await expect(row().getByRole("alert")).not.toHaveText("");
-  await expect(row().getByRole("button", { name: "Nudge", exact: true })).toBeEnabled();
-  await page.unroute("**/api/sessions/*/inbox-message");
+  await expect(box).toHaveValue(failedDraft);
+  await expect(row().getByRole("button", { name: "Reply", exact: true })).toBeEnabled();
+  await page.unroute("**/api/sessions/*/send");
 
-  // 5. Open session leaves the inbox and focuses that session's detail.
+  // 4. Open session leaves the inbox and focuses that session's detail.
   await row().getByRole("button", { name: "Open session", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Attention inbox" })).toBeHidden();
   await expect(page.locator(".console-detail")).toContainText(session.name);

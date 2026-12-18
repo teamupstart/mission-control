@@ -507,17 +507,23 @@ bindable. To have new tasks use your copy, publish it and choose it in each task
 
 #### Built-in repair settings
 
-Repair settings are editable on every built-in in both Pipeline and Graph. All built-ins
-ship with **15 maximum repair rounds** for new bindings. Saving repair settings applies to
-new bindings of any published version, including bindings Foreman creates. Existing bindings
-keep the settings they copied. Reset follows the defaults shipped by the installed build.
-For workflows you own, edit these fields in the draft and publish the version.
+Repair settings are editable on every built-in in both Pipeline and Graph. **No-Mistakes Review
+(High Rigor)**, **General Review**, and **Bug Fix Review** ship with **15 maximum repair rounds**
+and **5** per judge; **Plan Validation**, **Local Plan Validation**, and **Documentation Review**
+ship with **10 maximum repair rounds** and **3** per judge (all with **Skip this judge and
+continue** selected). Saving repair settings applies to new bindings of any published version,
+including bindings Foreman creates. Existing bindings keep the settings they copied. Reset follows
+the defaults shipped by the installed build. For workflows you own, edit these fields in the draft
+and publish the version.
 
-#### Per-judge repair limits preview
+#### Per-judge repair limits
 
 Set **Maximum repair rounds per judge** and choose what happens when a judge reaches its limit
-in Workflow settings. All built-ins ship with **7** per judge and **Skip this judge and continue**
-selected. See [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) for the flag controls.
+in Workflow settings. New workflow drafts default to **15** overall repair rounds, **5** per judge,
+and **Skip this judge and continue**. Built-in workflows ship with **15 / 5** for code reviews
+(**No-Mistakes Review (High Rigor)**, **General Review**, **Bug Fix Review**) and **10 / 3** for
+plan and documentation reviews (**Plan Validation**, **Local Plan Validation**, **Documentation
+Review**). Per-judge repair limits are always active by default.
 Each Persona node gets its own allowance after its first review. Repeated attempts and
 evidence captures within one round count once. Commands and GitHub Inspector use their
 own budgets. Once the workflow uses its full repair allowance, a request for another
@@ -529,8 +535,7 @@ repair is refused and the run moves to a blocked state.
   **Skip judge and continue** or **Cancel run**.
 
 See [judge policy capture and inheritance](workflow-system.md#judge-policy-inheritance) for
-how bindings get their policy. Turning off the feature prevents new judge-limit decisions.
-A run that has already skipped a judge or paused for a decision keeps that state.
+how bindings get their policy.
 Built-in repair overrides are installation settings
 in the daemon database. They are saved through `PUT /api/workflows/:id/round-limit` and are
 outside the settings backup.
@@ -589,7 +594,7 @@ a seeding step that could half-run. It is compiled into the build beside the Per
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
 draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,
 and Pipeline generates the connections. On the ordinary repair path, a failure returns the submission
-to Session. [Per-judge repair limits](#per-judge-repair-limits-preview) govern what happens when a
+to Session. [Per-judge repair limits](#per-judge-repair-limits) govern what happens when a
 judge reaches its allowance. The last stage's pass reaches End.
 
 There are two kinds of stage, and the difference is what they do to the run:
@@ -599,7 +604,7 @@ There are two kinds of stage, and the difference is what they do to the run:
 - An **evaluation** stage holds one or more Persona reviewers and deterministic Checks. They
   all read the same submission. A stage with two or more members uses an all-pass Join that
   waits for a passing result from each member. A judge skipped under
-  [per-judge repair limits](#per-judge-repair-limits-preview) supplies its own passing result.
+  [per-judge repair limits](#per-judge-repair-limits) supplies its own passing result.
   The Join still waits for passing results from the other members.
 - A **[session action](#session-actions)** stage holds exactly one action and no members. It
   does not judge the work - it *sends* an instruction to the bound session, waits for that

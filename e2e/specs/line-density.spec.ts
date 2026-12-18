@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 /**
  * Folding the Line, end to end: a caret -> a PUT -> the band -> the conversation below it.
@@ -78,7 +79,7 @@ async function bandHeight(page: Page): Promise<number> {
     .evaluate((el) => el.getBoundingClientRect().height);
 }
 
-test("the Line ships condensed, folds open, and remembers which way it was left", async ({
+test("the Line ships Disabled on a fresh profile; enabling it draws condensed, folds open, and remembers which way it was left", async ({
   page,
   daemon,
 }) => {
@@ -91,13 +92,29 @@ test("the Line ships condensed, folds open, and remembers which way it was left"
   await expect(page.getByRole("button", { name: "Dispatch" })).toBeVisible();
 
   const line = page.getByRole("navigation", { name: "The Line" });
+  // ---- the shipped default is Disabled ----
+  await expect(line).toHaveCount(0);
+  const initial = await (await fetch(`${daemon.baseURL}/api/ui/config`)).json();
+  expect(initial.config.lineHidden).toBe(true);
+  expect(initial.config.lineDensity).toBe("condensed");
+  observed("an untouched profile opened with the Line Disabled (lineHidden: true, lineDensity: \"condensed\")");
+
+  // Enabling the Line without specifying density draws the default condensed strip.
+  const enabled = await fetch(`${daemon.baseURL}/api/ui/config`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ lineHidden: false }),
+  });
+  expect(enabled.ok).toBe(true);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Dispatch" })).toBeVisible();
   await expect(line).toBeVisible();
 
-  // ---- the shipped default is condensed ----
+  // ---- when enabled, the default density is condensed ----
 
   await expect(line).toHaveClass(/is-condensed/);
   const condensedBand = await bandHeight(page);
-  observed(`an untouched profile opened condensed: the band used ${condensedBand}px`);
+  observed(`enabling the Line opened condensed: the band used ${condensedBand}px`);
   await shoot(page, "condensed");
 
   // Every stage is still there, still named, and still says what its number counts. This is
@@ -165,6 +182,12 @@ test("Shift+L folds the Line from the fleet, and not from inside the composer", 
   daemon,
 }) => {
   await page.setViewportSize(VIEWPORT);
+  const enabled = await fetch(`${daemon.baseURL}/api/ui/config`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ lineHidden: false }),
+  });
+  expect(enabled.ok).toBe(true);
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.evaluate(() => window.localStorage.clear());
   await page.reload();
@@ -200,6 +223,12 @@ test("the condensed row holds its band as the window narrows, and keeps the care
   // line - and it would do it at the window sizes nobody develops at. The expanded strip
   // gets this for free (its stages are `flex: 1 1 0` cards that shrink), so it is only the
   // folded row that has to be checked.
+  const enabled = await fetch(`${daemon.baseURL}/api/ui/config`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ lineHidden: false }),
+  });
+  expect(enabled.ok).toBe(true);
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.evaluate(() => window.localStorage.clear());
   await page.reload();
@@ -258,10 +287,12 @@ test("the Settings picker sets the density, and the strip and the daemon both fo
 
   const expanded = picker.getByRole("radio", { name: /^Expanded/ });
   const condensed = picker.getByRole("radio", { name: /^Condensed/ });
+  const disabled = picker.getByRole("radio", { name: /^Disabled/ });
   // The shipped default, read on the surface an operator would read it on.
-  await expect(condensed).toBeChecked();
+  await expect(disabled).toBeChecked();
+  await expect(condensed).not.toBeChecked();
   await expect(expanded).not.toBeChecked();
-  observed("Settings > Display > Top bar > The Line opened with Condensed checked, the shipped default");
+  observed("Settings > Display > Top bar > The Line opened with Disabled checked, the shipped default");
 
   // ---- the thumbnails are icons, not full-width pictures ----
   //
@@ -364,16 +395,25 @@ test("Disabled removes the strip, survives a reload and Shift+L, and the preview
   const preview = page.locator(".line-preview-stage");
   await expect(page.getByText("The pipeline strip under the top bar on the fleet")).toBeVisible();
 
-  // ---- the preview draws the real strip at the shipped default ----
+  // ---- the preview starts Disabled at the shipped default ----
+  const disabled = picker.getByRole("radio", { name: /^Disabled/ });
+  await expect(disabled).toBeChecked();
+  await expect(preview.locator("nav.line")).toHaveCount(0);
+  await expect(preview).toContainText("Nothing is drawn here. The fleet starts directly under the top bar.");
+  observed("the Line preview started empty at the shipped Disabled default");
+  await shootPreview(page, "settings-preview-disabled-default");
+  await shootPlacement(page, "settings-topbar-section");
+
+  // ---- Condensed: the real strip with six condensed stages ----
+  await picker.getByRole("radio", { name: /^Condensed/ }).check();
   await expect(preview.locator("nav.line")).toHaveClass(/is-condensed/);
   await expect(preview.locator(".line-stage")).toHaveCount(6);
   await expect(preview.locator(".ls-name")).toHaveText([
     "Intake", "Backlog", "Working", "Review", "Decide", "Shipped",
   ]);
   await expect(preview.locator(".ls-sub")).toHaveCount(0);
-  observed("the Line preview drew six condensed stages with their names and counts");
+  observed("choosing Condensed drew six condensed stages in the preview with their names and counts");
   await shootPreview(page, "settings-preview-condensed");
-  await shootPlacement(page, "settings-topbar-section");
 
   // ---- Expanded: the same strip, with its sentences ----
   await picker.getByRole("radio", { name: /^Expanded/ }).check();
@@ -384,7 +424,6 @@ test("Disabled removes the strip, survives a reload and Shift+L, and the preview
   await shootPreview(page, "settings-preview-expanded");
 
   // ---- Disabled: no strip, and the preview says so ----
-  const disabled = picker.getByRole("radio", { name: /^Disabled/ });
   await disabled.check();
   await expect(disabled).toBeChecked();
   await expect(preview.locator("nav.line")).toHaveCount(0);
@@ -493,4 +532,98 @@ test("the See work tour borrows a condensed Line over Disabled, and leaves Disab
   await expect(line).toHaveCount(0);
   expect(await stored()).toBe(true);
   observed("exiting the tour removed the Line again, and lineHidden still read true");
+});
+
+test("an upgraded profile with the Line enabled is reset to Disabled once, preserves lineDensity, and persists re-enabling", async ({
+  page,
+  daemon,
+}) => {
+  // Seed a pre-upgrade app_config.ui row with the Line explicitly enabled at Expanded density
+  // and no `lineHiddenDefaultApplied` marker.
+  withDaemonDb(daemon, (db) => {
+    db.prepare(
+      `INSERT INTO app_config (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+    ).run("ui", JSON.stringify({
+      layout: "board",
+      lineHidden: false,
+      lineDensity: "expanded",
+      showToursOnStartup: false,
+      namePromptSeen: true,
+      announcedTours: ["residents", "voice-practice"],
+    }));
+  });
+
+  await page.setViewportSize(VIEWPORT);
+  // Seed a pre-upgrade browser cache too so first paint exercises the shared migration.
+  await page.goto(`${daemon.baseURL}/api/health`);
+  await page.evaluate(() => {
+    window.localStorage.setItem(
+      "mission-control.ui",
+      JSON.stringify({ lineHidden: false, lineDensity: "expanded" }),
+    );
+  });
+
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await expect(page.getByRole("button", { name: "Dispatch" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "The Line" })).toHaveCount(0);
+
+  const readConfig = async (): Promise<{
+    lineHidden: boolean;
+    lineDensity: string;
+    lineHiddenDefaultApplied: boolean;
+  }> => {
+    const { config } = await (await fetch(`${daemon.baseURL}/api/ui/config`)).json();
+    return {
+      lineHidden: config.lineHidden,
+      lineDensity: config.lineDensity,
+      lineHiddenDefaultApplied: config.lineHiddenDefaultApplied,
+    };
+  };
+
+  expect(await readConfig()).toEqual({
+    lineHidden: true,
+    lineDensity: "expanded",
+    lineHiddenDefaultApplied: true,
+  });
+  observed("upgraded profile with lineHidden false was switched to Disabled once while preserving lineDensity \"expanded\"");
+
+  // Settings reflects Disabled after the one-time upgrade reset.
+  await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
+  const picker = page.getByRole("radiogroup", { name: "Line density" });
+  await expect(picker.getByRole("radio", { name: /^Disabled/ })).toBeChecked();
+  await shootPreview(page, "upgrade-reset-disabled");
+
+  // Re-enabling without rewriting density restores the preserved Expanded density cleanly.
+  const reenable = await fetch(`${daemon.baseURL}/api/ui/config`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ lineHidden: false }),
+  });
+  expect(reenable.ok).toBe(true);
+
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Dispatch" })).toBeVisible();
+  const line = page.getByRole("navigation", { name: "The Line" });
+  await expect(line).toBeVisible();
+  await expect(line).not.toHaveClass(/is-condensed/);
+  await expect(line.locator(".ls-sub")).toHaveCount(6);
+  observed("re-enabling after the one-time reset restored the preserved Expanded density");
+  await shoot(page, "upgrade-reenabled-expanded");
+
+  // Reloading and restarting the daemon keeps the Line enabled; the reset never runs again.
+  await daemon.shutdown();
+  await daemon.restart();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Dispatch" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "The Line" })).not.toHaveClass(/is-condensed/);
+  expect(await readConfig()).toEqual({
+    lineHidden: false,
+    lineDensity: "expanded",
+    lineHiddenDefaultApplied: true,
+  });
+  observed("re-enabled Line persisted across reload and daemon restart without being reset again");
 });

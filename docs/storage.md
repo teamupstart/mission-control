@@ -220,7 +220,11 @@ root allocation falls between the opening and closing sums, Settings saves the
 walked total and its measurement time even with an existing ledger. A plain
 walk can also refresh the total after a root file shrinks if the walked root
 remainder matches the closing allocation and unchanged-size files show no
-evidence of a temporary alias. Unit sizes keep their last verified values.
+evidence of a temporary alias. The daemon writes `harness.db` and its WAL files
+in place throughout every walk and never renames or links them, so their change
+times are not taken as such evidence, in either traversal, and the walked
+remainder may include them at any size between their opening and closing
+allocations. Unit sizes keep their last verified values.
 When explicit operands omit a newly visible directory on the same filesystem,
 history records a failed check and Settings keeps its saved figures. The daemon
 compares inode identity and change times across the walk for top-level

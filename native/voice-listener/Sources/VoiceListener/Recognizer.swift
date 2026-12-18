@@ -66,6 +66,7 @@ struct Recognizer {
 
     let asr: AsrManager
     let ctc: CtcModels?
+    let cpuOnly: Bool
     let permitsInboxRewrite: InboxRewriteCheck?
 
     init(directory: URL, permitsInboxRewrite: InboxRewriteCheck? = nil) async throws {
@@ -81,6 +82,7 @@ struct Recognizer {
         let confined = ProcessInfo.processInfo.environment["MISSION_VOICE_LISTENER_INSTANCE"] != nil
         let config = AsrModels.defaultConfiguration()
         if confined { config.computeUnits = .cpuOnly }
+        cpuOnly = config.computeUnits == .cpuOnly
         let models = try AsrModels.loadLocal(from: directory.appending(path: "parakeet-tdt-0.6b-v2-coreml"),
                                              version: .v2, configuration: config)
         try await asr.loadModels(models)

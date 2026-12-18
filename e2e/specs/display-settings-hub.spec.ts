@@ -126,8 +126,8 @@ test("Display opens on a six-card overview hub, updates previews, and saves summ
   await expect(pauseCard).toContainText("Console: 2 active");
   await expect(pauseCard).toHaveAccessibleDescription(/Card: Run chip.*Console: 2 active/);
   await expect(topbarCard).toContainText("All items shown");
-  await expect(topbarCard).toContainText("Line: Condensed");
-  await expect(topbarCard).toHaveAccessibleDescription(/All items shown.*Line: Condensed/);
+  await expect(topbarCard).toContainText("Line: Disabled");
+  await expect(topbarCard).toHaveAccessibleDescription(/All items shown.*Line: Disabled/);
 
   await shoot(page, "01-display-hub-desktop");
 
@@ -318,9 +318,14 @@ test("Display opens on a six-card overview hub, updates previews, and saves summ
   await topbarPanel.getByRole("radiogroup", { name: "Top bar: Recurring missions" }).getByRole("radio", { name: "Minimized", exact: true }).check();
   await expect(topbarPreview.locator(".missions-btn")).toHaveClass(/tb-compact/);
 
-  // Line preview visibly changes between Condensed, Expanded, and Disabled.
+  // Line preview starts Disabled (the shipped default) and visibly changes between Disabled, Condensed, and Expanded.
   const lineStage = topbarPanel.locator(".line-preview-stage");
   const lineGroup = topbarPanel.getByRole("radiogroup", { name: "Line density" });
+  await expect(lineGroup.getByRole("radio", { name: /^Disabled/ })).toBeChecked();
+  await expect(lineStage.locator(".line")).toHaveCount(0);
+  await expect(lineStage.locator(".line-preview-off")).toBeVisible();
+
+  await lineGroup.getByRole("radio", { name: /^Condensed/ }).check();
   await expect(lineStage.locator(".line")).toHaveClass(/is-condensed/);
   await expect(lineStage.locator(".ls-sub")).toHaveCount(0);
 

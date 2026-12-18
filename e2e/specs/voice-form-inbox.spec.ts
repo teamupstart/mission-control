@@ -103,6 +103,14 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
     { id: "db", question: "Which storage?", allowOther: true, options: [{ id: "cloud", label: "Cloud" }] },
     { id: "tools", question: "Which tools?", multiSelect: true, options: ["Build", "Test", "Ship"].map(label => ({ id: label, label })) },
   ] });
+  // This test covers the legacy two-field (Other + Note) layout when inbox-direct-answers is off;
+  // the next test covers the default-on unified textarea.
+  const flagOff = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled: false }),
+  });
+  expect(flagOff.ok, await flagOff.text()).toBe(true);
   const { dialog, say, posts, status } = await start(page, daemon);
   await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
   await expectContentClearsBorder(dialog);
@@ -136,12 +144,6 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
 });
 
 test("a manual edit to the unified textarea wins over a delayed voice update to the same field", async ({ dashboard: page, daemon }) => {
-  const flagRes = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled: true }),
-  });
-  expect(flagRes.ok, await flagRes.text()).toBe(true);
   const session = await runningAgent(page, daemon, "Luna");
   const id = await ask(daemon, session, "Storage plan", { kind: "plan-decisions", decisions: [
     { id: "db", question: "Which storage?", allowOther: true, options: [{ id: "cloud", label: "Cloud" }] },

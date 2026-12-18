@@ -34,7 +34,7 @@ path - each bills through whatever its own CLI is logged in as. It is entirely
 independent of which harness a card runs, which is the point - you can review a Codex session with
 Claude, or run the cheap jobs on the account that has quota left.
 
-A third provider, **Gemini**, is offered while the `gemini-integration` [preview flag](feature-flags.md)
+A third provider, **Gemini**, is offered while the default-on `gemini-integration` [feature flag](feature-flags.md)
 is on. Its app-owned calls have two transports, chosen under **Gemini transport** on this page or with
 [`MISSION_GEMINI_TRANSPORT`](configuration.md): `headless` (the default) runs the prompt through the
 Antigravity CLI (`agy`) on the operator's own Google sign-in, as a one-shot `agy acp --disable-telemetry`

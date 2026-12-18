@@ -75,7 +75,7 @@ Messages are still delivered and inbox items are still filed while muted. For el
 [Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview).
 
 Pi is not offered: residents run on Claude Code, Codex and, while the `gemini-integration`
-[preview feature flag](feature-flags.md) is on, Gemini (Antigravity). A profile can only be saved for a
+[feature flag](feature-flags.md) (on by default) is on, Gemini (Antigravity). A profile can only be saved for a
 harness with an Agent SDK driver, and a Gemini profile cannot be saved or launched while the flag
 is off.
 
@@ -170,8 +170,8 @@ resident already running keeps the revision it launched with. Use **Restart on n
 pick up the update. In the desktop app, that Restart click authorizes session control for the
 new run when the new profile revision has **Control other sessions** on.
 
-The daemon refuses full profile edits and archives of a built-in. The
-[Resident loop settings preview](#resident-loop-settings-preview) lets a built-in resident save
+The daemon refuses full profile edits and archives of a built-in.
+[Resident loop settings](#resident-loop-settings) (on by default) lets a built-in resident save
 its own active hours and wake cadence as overrides on its shipped defaults.
 New profiles and renames cannot take a built-in's name. A profile you authored under that name
 before it shipped keeps the name and everything in it. Both stay listed: yours under **Yours**,
@@ -212,8 +212,8 @@ change some of its settings:
 **Save** stores only the fields you changed, as overrides on the settings it ships with, and each
 changed field is marked **Overridden** on its card. An upgrade updates every field you have not
 changed, so a new default model reaches it unless you chose one. Setting a field back to its
-shipped value removes that override. **Reset to defaults** removes them all. With the
-[Resident loop settings preview](#resident-loop-settings-preview) on, schedule-only saves apply
+shipped value removes that override. **Reset to defaults** removes them all. With
+[Resident loop settings](#resident-loop-settings) on, schedule-only saves apply
 to Copilot's running session. Other saves that change the profile restart Copilot when it is next idle.
 
 **View state** reads its durable notes like any resident's. Its run is always live while the flag
@@ -895,7 +895,7 @@ you, or a compaction - Run now queues the iteration instead of refusing. The sta
 first; the queued iteration then runs once, on the next idle moment, without waiting for the
 cadence. The request is durable across reloads and daemon restarts. Pausing drops it, and Run
 now on a paused, busy resident resumes the loop and queues.
-With the [Resident loop settings preview](#resident-loop-settings-preview) on, edits to active
+With [Resident loop settings](#resident-loop-settings) on, edits to active
 hours and the default wake cadence apply to the running resident's next scheduled wake. Launch
 settings, such as instructions and permissions, take effect on the next launch.
 To apply those settings now, **Restart on new profile** ends the old run, so its session stops waking,
@@ -952,16 +952,16 @@ On a daylight-saving night that skips the chosen start time, the window opens wh
 jumps past it, never before: a 02:30 start on a spring-forward night opens at 03:00. A start
 time the clocks repeat in autumn opens at its first occurrence.
 
-With the [Resident loop settings preview](#resident-loop-settings-preview) off, a running resident
+With [Resident loop settings](#resident-loop-settings) off, a running resident
 adopts edited hours on **Restart on new profile**. A draft whose active hours cannot be saved, such as one with no
 day chosen, keeps the card on screen with the reason under the editor, and **Save** stays disabled
 until a day is chosen or active hours are turned off, so the problem stays reachable and the draft
 can still be fixed and saved.
 
-#### Resident loop settings preview
+#### Resident loop settings
 
-Turn on **Resident loop settings** in **Settings > Feature flags** and grant session settings
-access in the desktop app's **Settings > Trust**. In `mission_settings`, use `find` with the
+**Resident loop settings** (`resident-loop-settings`) is on by default (turn it off under **Settings > Feature flags > Advanced**). Grant session settings
+access in the desktop app's **Settings > Trust** to let sessions read and edit schedules. In `mission_settings`, use `find` with the
 profile name. The label names the profile, and the key `residents.<profile-id>.loopSchedule`
 survives renames. Registered sessions can read each available profile. A live resident can write
 its own schedule, including on a built-in profile. The tool follows the existing convention that
@@ -986,10 +986,10 @@ Built-in profiles get a new revision when their effective settings change. Activ
 default cadence apply to running residents when saved. The scheduler recalculates the default
 wake from the same turn completion. Explicit pacing and compaction retry deadlines keep their
 timing, subject to the current active hours. The loop's on-call switch, guardrails, launch
-instructions and permissions keep their launch behavior. Disabling the preview stops new live
+instructions and permissions keep their launch behavior. Turning the flag off stops new live
 edits and keeps schedules already applied to a running resident.
 
-To apply a schedule saved while the preview was off, re-enable the preview and set the saved
+To apply a schedule saved while the flag was off, re-enable it and set the saved
 schedule through `mission_settings`. On a built-in profile, reapplying unchanged settings can
 catch up a running resident at the existing profile revision.
 

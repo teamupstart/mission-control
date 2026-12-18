@@ -124,9 +124,8 @@ test("a review answer survives closing the modal and reloading the page", async 
   let modal = await openReview(dashboard);
   await expectContentClearsBorder(modal);
   await modal.getByRole("radio", { name: /On disk beside the transcript/ }).check();
-  await modal.getByPlaceholder("Other answer, or add context…").fill("or a sidecar sqlite file");
   await modal
-    .getByRole("textbox", { name: "Note to the agent: Where should the cache live?" })
+    .getByRole("textbox", { name: "Optional context: Where should the cache live?" })
     .fill("cap it at 200 turns");
   await modal.getByPlaceholder("Your answer…").fill("three retries, then give up");
 
@@ -136,9 +135,8 @@ test("a review answer survives closing the modal and reloading the page", async 
 
   modal = await openReview(dashboard);
   await expect(modal.getByRole("radio", { name: /On disk beside the transcript/ })).toBeChecked();
-  await expect(modal.getByPlaceholder("Other answer, or add context…")).toHaveValue("or a sidecar sqlite file");
   await expect(
-    modal.getByRole("textbox", { name: "Note to the agent: Where should the cache live?" }),
+    modal.getByRole("textbox", { name: "Optional context: Where should the cache live?" }),
   ).toHaveValue("cap it at 200 turns");
   await expect(modal.getByPlaceholder("Your answer…")).toHaveValue("three retries, then give up");
 
@@ -149,9 +147,8 @@ test("a review answer survives closing the modal and reloading the page", async 
 
   modal = await openReview(dashboard);
   await expect(modal.getByRole("radio", { name: /On disk beside the transcript/ })).toBeChecked();
-  await expect(modal.getByPlaceholder("Other answer, or add context…")).toHaveValue("or a sidecar sqlite file");
   await expect(
-    modal.getByRole("textbox", { name: "Note to the agent: Where should the cache live?" }),
+    modal.getByRole("textbox", { name: "Optional context: Where should the cache live?" }),
   ).toHaveValue("cap it at 200 turns");
   await expect(modal.getByPlaceholder("Your answer…")).toHaveValue("three retries, then give up");
   await evidence(modal, "restored-after-reload");
@@ -168,7 +165,7 @@ test("a review answer survives closing the modal and reloading the page", async 
   const plan = await agentResult(daemon, planId);
   expect(plan.status).toBe("answered");
   expect(plan.selections).toEqual([
-    { decisionId: "store", selected: ["disk"], other: "or a sidecar sqlite file", note: "cap it at 200 turns" },
+    { decisionId: "store", selected: ["disk"], other: null, note: "cap it at 200 turns" },
   ]);
 
   // Delivered drafts are forgotten: nothing is left parked for the next page load.
@@ -176,20 +173,10 @@ test("a review answer survives closing the modal and reloading the page", async 
   expect(stored).toBeNull();
 });
 
-async function enableDirectAnswers(daemon: DaemonHandle): Promise<void> {
-  const res = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled: true }),
-  });
-  expect(res.ok, await res.text()).toBe(true);
-}
-
 test("a legacy parked draft with both Other and Note keeps the selection and both text values on reopen and submit", async ({
   dashboard,
   daemon,
 }) => {
-  await enableDirectAnswers(daemon);
   await dispatch(dashboard, daemon);
   const planId = await ask(daemon, PLAN);
 

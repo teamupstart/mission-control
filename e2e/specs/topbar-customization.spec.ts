@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -116,6 +117,7 @@ test("the top bar hides and minimizes what Display says, previews it, and keeps 
   await expectDrawn(foremanWord, true, "Foreman draws its word by default");
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Top bar & Line");
   const panel = dashboard.locator('[data-anchor="display/topbar"]');
   await panel.scrollIntoViewIfNeeded();
   await expect(panel.getByRole("heading", { name: "Top bar" })).toBeVisible();
@@ -204,6 +206,7 @@ test("the top bar hides and minimizes what Display says, previews it, and keeps 
 
   // Reset all puts the shipped bar back.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Top bar & Line");
   await panel.getByRole("button", { name: "Reset all" }).click();
   await expect(panel.getByRole("checkbox", { name: "Search", exact: true })).toBeChecked();
   await expect(
@@ -237,6 +240,7 @@ test("hiding Search drops the term it held, so nothing filters the fleet unseen"
   // too - so the term is demonstrably still held when the operator reaches the panel.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
   await expect(search).toHaveValue("no-such-session");
+  await openDisplaySection(dashboard, "Top bar & Line");
 
   const panel = dashboard.locator('[data-anchor="display/topbar"]');
   const box = panel.getByRole("checkbox", { name: "Search", exact: true });

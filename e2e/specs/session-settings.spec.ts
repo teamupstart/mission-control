@@ -8,6 +8,7 @@ import { SESSION_SETTINGS_ACCESS } from "../../src/shared/session-settings-metad
 import { api, connect, dispatch } from "../fixtures/session-control.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { openRepositorySetup } from "../fixtures/setup-panel.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { enableVoice } from "../fixtures/voice.ts";
@@ -19,6 +20,7 @@ const ACCESS_LABEL = "Allow sessions to access Mission Control settings";
 async function openDisplay(page: Page) {
   await page.getByRole("button", { name: /^Settings\b/ }).click();
   await page.getByRole("tab", { name: "Display", exact: true }).click();
+  await openDisplaySection(page, "Theme & layout");
   return page.getByRole("radiogroup", { name: "Skin" });
 }
 
@@ -331,6 +333,7 @@ test("the first dashboard snapshot recovers a preference missed during connectio
     await page.goto(`${daemon.baseURL}/#/settings/display`, { waitUntil: "domcontentloaded" });
     await streamRequested;
     expect(await (await hydration).json()).toMatchObject({ config: { richText: false } });
+    await openDisplaySection(page, "Conversation");
     const format = page.getByRole("checkbox", { name: /Format messages/i });
     await expect(format).not.toBeChecked();
     expect(await callSettings(client, { operation: "set", key: "ui.richText", value: true }))

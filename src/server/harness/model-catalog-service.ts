@@ -1,4 +1,5 @@
-import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { harnessAvailable } from "@shared/harness-capabilities.ts";
+import { factoryDispatchReleaseVerified } from "./factory-release.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import type { LlmRunnerId } from "@shared/llm.ts";
@@ -232,10 +233,7 @@ let daemonCatalogs: HarnessModelCatalogService | undefined;
 export function configureDaemonModelCatalogs(onCodexDefaultChange: () => void): HarnessModelCatalogService {
   daemonCatalogs = new HarnessModelCatalogService({
     onCodexDefaultChange,
-    discoveryEnabled: (agent) => {
-      const flag = capabilitiesFor(agent).previewFlag;
-      return flag === null || featureEnabled(flag);
-    },
+    discoveryEnabled: (agent) => harnessAvailable(agent, featureEnabled, factoryDispatchReleaseVerified()),
   });
   return daemonCatalogs;
 }

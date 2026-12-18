@@ -11,6 +11,8 @@ import { upsertSdkSession } from "../src/server/sdk/store.ts";
 import * as store from "../src/server/residents/store.ts";
 import { residentGuardrail, RESIDENT_DAY_MS } from "../src/server/residents/loop-store.ts";
 import { residentSpendProblem } from "../src/server/residents/spend.ts";
+import { usageFrom as geminiUsageFrom } from "../src/server/harness/gemini/sdk.ts";
+import { estimateGeminiCostUsd } from "../src/shared/gemini-pricing.ts";
 
 process.env.MISSION_USAGE_POLL_MS = "10";
 const { startUsagePoller } = await import("../src/server/usage.ts");
@@ -103,5 +105,132 @@ test("all published Claude spend models accept caps without substituting estimat
     assert.deepEqual(claudeRunner.price({ modelId: model, reportedCostUsd: 0.37, input: 1000, output: 1000, cacheRead: 1000, cacheWrite: 1000, reasoningOutput: 0 }), {
       costUsd: 0.37, basis: "reported", pricingVersion: "",
     });
+  }
+});
+
+test("Gemini resident spend-cap accounting enforces exact api-equivalent spend across turns and compaction", () => {
+  const registry = new Registry();
+  const model = "gemini-4-hydrogen-xhigh";
+  const at = Date.now();
+  const runId = "gemini-hydrogen-api";
+  const sessionId = `sdk:${runId}`;
+  const firstConv = "agy-conv-before-compact";
+  const secondConv = "agy-conv-after-compact";
+
+  const settings = ResidentProfileRevisionSchema.parse({
+    identity: { name: "Agent Shepherd" },
+    persona: { personaId: "p" },
+    execution: { agent: "gemini", model },
+    loop: { spendCapUsd: 1.0 },
+  });
+  assert.equal(residentSpendProblem(settings), null);
+  store.createResidentProfile({ id: runId, settings, at });
+  store.reserveResidentRun({
+    id: runId, profileId: runId, profileRevision: 1, taskId: runId, launchRequestId: runId,
+    launchInput: residentLaunchInput("/repo", ""), repoSpelling: "/repo",
+    persona: { personaId: "p", name: "Shepherd", guidanceMarkdown: "" }, runInstructions: "", at,
+  });
+  store.markResidentRunLaunched(runId, null, at);
+  registry.upsertTask(mkTask({ id: runId, kind: "resident", agent: "gemini", model, sessionId }));
+  upsertSdkSession({
+    id: sessionId, agent: "gemini", agentSessionId: firstConv, cwd: "/repo", taskId: runId,
+    model, effort: null, permissionMode: null, status: "running", turnInProgress: false,
+  });
+  registry.registerSdkSession({ id: sessionId, agent: "gemini", agentSessionId: firstConv, cwd: "/repo", name: "Shepherd" });
+  registry.applyDriverEvent(sessionId, { kind: "bound", agentSessionId: firstConv, transcriptPath: null, modelId: model, pid: null });
+
+  // Turn 1: heavy cached reads (2M cached) + 200k uncached input + 20k output.
+  // Hydrogen rate: 200k*$1.50/M ($0.30) + 2M*$0.075/M ($0.15) + 20k*$7.50/M ($0.15) = $0.60.
+  const turn1Response = {
+    stopReason: "end_turn" as const,
+    usage: { inputTokens: 200_000, cachedReadTokens: 2_000_000, cachedWriteTokens: 0, outputTokens: 20_000, thoughtTokens: 15_000, totalTokens: 2_220_000 },
+  };
+  const turn1Usage = geminiUsageFrom(turn1Response, model, `${firstConv}:step-3`, "api");
+  assert.ok(turn1Usage);
+  const expectedTurn1 = estimateGeminiCostUsd(model, { input: 200_000, cacheRead: 2_000_000, output: 20_000 })!;
+  assert.ok(Math.abs(turn1Usage.costUsd! - 0.6) < 1e-12);
+  assert.equal(turn1Usage.costUsd, expectedTurn1);
+
+  registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: turn1Usage });
+  // Re-emitting the same turn id must never double-count.
+  registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: turn1Usage });
+
+  const run = store.getResidentRun(runId)!.run;
+  const afterTurn1 = sessionSpendSince([sessionId, firstConv], 0, [sessionId]);
+  assert.equal(afterTurn1.entries.length, 1);
+  assert.ok(Math.abs(afterTurn1.costUsd! - 0.6) < 1e-12);
+  assert.equal(residentGuardrail(run, afterTurn1.entries[0]!.at + 1000), null, "below $1.00 cap");
+
+  // Compaction moves the session to a new native conversation id; spend continues to accumulate.
+  upsertSdkSession({
+    id: sessionId, agent: "gemini", agentSessionId: secondConv, cwd: "/repo", taskId: runId,
+    model, effort: null, permissionMode: null, status: "running", turnInProgress: false,
+  });
+  registry.applyDriverEvent(sessionId, { kind: "bound", agentSessionId: secondConv, transcriptPath: null, modelId: model, pid: null });
+
+  // Turn 2: 200k input + 20k output = $0.30 + $0.15 = $0.45 -> total $1.05 >= $1.00 cap.
+  const turn2Usage = geminiUsageFrom(
+    { stopReason: "end_turn", usage: { inputTokens: 200_000, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 20_000, thoughtTokens: 5_000, totalTokens: 220_000 } },
+    model,
+    `${secondConv}:step-5`,
+    "api",
+  );
+  registry.applyDriverEvent(sessionId, { kind: "turn_done", usage: turn2Usage });
+
+  const afterTurn2 = sessionSpendSince([sessionId, secondConv], 0, [sessionId]);
+  assert.equal(afterTurn2.entries.length, 2);
+  assert.ok(Math.abs(afterTurn2.costUsd! - 1.05) < 1e-12);
+  const latestAt = afterTurn2.entries[1]!.at;
+  assert.match(residentGuardrail(run, latestAt + 1000)!, /Spend guardrail reached\. Resume after/);
+  // Once turn 1 ages out of the 24-hour window, $0.45 remains and the resident can resume.
+  assert.equal(residentGuardrail(run, afterTurn2.entries[0]!.at + RESIDENT_DAY_MS), null);
+});
+
+test("Google OAuth quota-only Gemini resident does not trip spend-unmeasurable guardrail, while unknown billing fails closed", () => {
+  const registry = new Registry();
+  const model = "gemini-4-hydrogen-xhigh";
+  const at = Date.now();
+  for (const billing of ["quota-only", "unknown"] as const) {
+    const runId = `gemini-hydrogen-${billing}`;
+    const sessionId = `sdk:${runId}`;
+    const nativeId = `agy-${billing}-conv`;
+    const settings = ResidentProfileRevisionSchema.parse({
+      identity: { name: runId },
+      persona: { personaId: "p" },
+      execution: { agent: "gemini", model },
+      loop: { spendCapUsd: 40 },
+    });
+    store.createResidentProfile({ id: runId, settings, at });
+    store.reserveResidentRun({
+      id: runId, profileId: runId, profileRevision: 1, taskId: runId, launchRequestId: runId,
+      launchInput: residentLaunchInput("/repo", ""), repoSpelling: "/repo",
+      persona: { personaId: "p", name: "Shepherd", guidanceMarkdown: "" }, runInstructions: "", at,
+    });
+    store.markResidentRunLaunched(runId, null, at);
+    registry.upsertTask(mkTask({ id: runId, kind: "resident", agent: "gemini", model, sessionId }));
+    upsertSdkSession({
+      id: sessionId, agent: "gemini", agentSessionId: nativeId, cwd: "/repo", taskId: runId,
+      model, effort: null, permissionMode: null, status: "running", turnInProgress: false,
+    });
+    registry.registerSdkSession({ id: sessionId, agent: "gemini", agentSessionId: nativeId, cwd: "/repo", name: runId });
+    registry.applyDriverEvent(sessionId, { kind: "bound", agentSessionId: nativeId, transcriptPath: null, modelId: model, pid: null });
+
+    const usage = geminiUsageFrom(
+      { stopReason: "end_turn", usage: { inputTokens: 15_000, cachedReadTokens: 200_000, cachedWriteTokens: 0, outputTokens: 2_000, thoughtTokens: 1_000, totalTokens: 217_000 } },
+      model,
+      `${nativeId}:step-3`,
+      billing,
+    );
+    registry.applyDriverEvent(sessionId, { kind: "turn_done", usage });
+
+    const run = store.getResidentRun(runId)!.run;
+    const spend = sessionSpendSince([sessionId, nativeId], 0, [sessionId]);
+    if (billing === "quota-only") {
+      assert.equal(spend.costUsd, 0);
+      assert.equal(residentGuardrail(run, at + 1000), null, "quota-only turns spend plan quota, not unpriced API dollars");
+    } else {
+      assert.equal(spend.costUsd, null);
+      assert.match(residentGuardrail(run, at + 1000)!, /Spend cannot be measured/);
+    }
   }
 });

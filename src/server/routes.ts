@@ -26,7 +26,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -72,6 +72,7 @@ import { registerHibernationRoutes } from "./hibernation/routes.ts";
 import { getAvailableResidentProfile as stateProfile, liveSystemResidentRunId } from "./residents/store.ts";
 import { isSystemResident } from "@shared/residents.ts";
 import { InvalidTaskCursorError, readTaskPage, taskReadSnapshot } from "./mcp-task-reads.ts";
+import { SessionlessFailedTaskCursorSchema } from "@shared/sessionless-failed-tasks.ts";
 import {
   CreateResidentMcpServerSchema,
   DeleteResidentMcpServerSchema,
@@ -93,7 +94,7 @@ import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@s
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
-import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, isStoredIntentCard, setStackAwaitReplacement } from "./db.ts";
+import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, isStoredIntentCard, sessionlessFailedTaskPage, setStackAwaitReplacement } from "./db.ts";
 import { recheckStackParent, stackParentDiffers, stackPromptCandidate, readStackStanding } from "./stacking/delivery.ts";
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
@@ -513,6 +514,7 @@ import {
 } from "./injections.ts";
 import { runRetro } from "./retro.ts";
 import { harnessFor, sessionMessages, transcriptFor } from "./harness/index.ts";
+import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
 import { prepareTerminalResume, recheckManagedResumes, resumeConversation, type PreparedResume } from "./harness/resume.ts";
 import { resumeContext } from "./resume-context.ts";
 import { TerminalLaunchError } from "./terminal/launch-error.ts";
@@ -521,8 +523,10 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { activePaneDialog, hasBlocker, isAwaiting, sessionWorkspaceRoot } from "@shared/session.ts";
 import { isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import {
+  capabilitiesFor,
   harnessOffersRuntime,
   interruptUnsupportedWhy,
+  plainInteractiveDispatch,
   workQueueBlockedReason,
 } from "@shared/harness-capabilities.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS, type AgentType } from "@shared/types.ts";
@@ -3221,8 +3225,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowTrustChangeSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     try {
-      const { policy, liveChanged, repoChanged } = changeRepositoryTrust(parsed.data);
-      return c.json({ liveEnabled: policy.liveEnabled, repoAllowlist: policy.repoAllowlist, autoTrustRepos: policy.autoTrustRepos, liveChanged, repoChanged });
+      const { policy, liveChanged, repoChanged, liveFirstSet } = changeRepositoryTrust(parsed.data);
+      return c.json({ liveEnabled: policy.liveEnabled, repoAllowlist: policy.repoAllowlist, autoTrustRepos: policy.autoTrustRepos, liveChanged, repoChanged, liveFirstSet });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }
@@ -5001,6 +5005,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Every task read applies the one shaping reader rule: a record left by an earlier launch
   // describes another session and is not returned.
   app.get("/api/tasks", (c) => c.json(tasks.list().map(taskShapingForReads)));
+  app.get("/api/tasks/sessionless-failures", requireFeature(SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID), (c) => {
+    const query = c.req.query();
+    if (Object.keys(query).length === 0) return c.json(sessionlessFailedTaskPage(null));
+    const cursor = SessionlessFailedTaskCursorSchema.safeParse(query);
+    if (!cursor.success) return c.json({ error: "Invalid failed task cursor" }, 400);
+    return c.json(sessionlessFailedTaskPage(cursor.data));
+  });
   app.get("/api/tasks/:id/plan-dependencies", (c) => {
     const task = tasks.get(c.req.param("id"));
     return task ? c.json(taskPlanDependencyRequirements(task)) : c.json({ error: "no such task" }, 404);
@@ -10977,6 +10988,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    */
   async function checkDispatch(
     data: TypeOf<typeof DispatchSchema>,
+    operatorRequest = true,
   ): Promise<CheckedDispatch | DispatchRefusal> {
     const prepared = await prepareTaskRepositories({
       primary: data.repoRoot,
@@ -10995,6 +11007,17 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       throw error;
     }
     const { workflowId, grillFirst } = creationPolicy;
+    if (capabilitiesFor(agent).interactiveDispatchOnly) {
+      if (data.runtime !== undefined && data.runtime !== "sdk") {
+        return { ok: false, status: 400, body: { error: "Factory Droid only supports the Agent SDK runtime." } };
+      }
+      const refused = dispatchHarnessUnavailable(agent, operatorRequest && plainInteractiveDispatch({
+        kind: data.kind, repoRoot, extraCount: extraRepoRoots.length,
+        requiresLaunchOptions: Boolean(data.backlog || data.dependencies.length || data.planInputs.length ||
+          data.personaId || workflowId || grillFirst || featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+      }));
+      if (refused) return { ok: false, status: 400, body: { error: refused } };
+    }
     // Resolved HERE rather than left to `TaskManager.create`, because the checks below
     // - the multi-repo capability, the Workflow dispatch block, and the plan-skill block -
     // are all questions about the harness this task will actually get, and an omitted agent
@@ -11040,7 +11063,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (alongside && !data.backlog) {
       throw new Error("createTaskFromDispatch: a write alongside the task row needs a backlog task, so nothing launches before it commits");
     }
-    const checked = await checkDispatch(data);
+    const checked = await checkDispatch(data, operatorRequest);
     if (!checked.ok) return checked;
     if (authorizeWrite && !authorizeWrite()) {
       return { ok: false, status: 409, body: inactiveVoiceSubmission };

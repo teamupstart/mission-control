@@ -2283,7 +2283,12 @@ export class Registry extends EventEmitter {
       const sessions = new Set(this.pendingReviews().filter(isIntentProposalReview).map(review => review.sessionId));
       for (const id of sessions) this.refreshPendingCount(id);
     }
-    if (!voiceWasOn && resolveFeatureFlag(VOICE_FLAG, config)) this.emitVoiceIndicators(storedVoiceUi().indicators);
+    if (
+      resolveFeatureFlag(VOICE_FLAG, config)
+      && (!voiceWasOn || placementsWereActive !== placementsAreActive)
+    ) {
+      this.emitVoiceIndicators(storedVoiceUi().indicators);
+    }
     if (shapingWasOn === false && resolveFeatureFlag("task-shaping", config)) this.republishShaping();
   }
 

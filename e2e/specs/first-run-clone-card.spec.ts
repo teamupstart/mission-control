@@ -1238,6 +1238,9 @@ test.describe("on an install with repositories", () => {
     // Signed out, so the row has a remedy to show; and the preview explicitly off.
     script(daemon, { signedOut: true });
     await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: false }, "PUT");
+    // The page was loaded, and Setup's rows first read, before gh was scripted signed out: a hash
+    // change alone would keep that answer, so read the install again, as the other specs here do.
+    await dashboard.reload();
     await dashboard.goto(`${daemon.baseURL}/#/settings/setup`);
     await openSetupFamily(dashboard, "repositories");
     await expect(dashboard.locator('[data-anchor="setup/repositories-clone-folder"]')).toHaveCount(0);

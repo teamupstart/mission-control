@@ -43,6 +43,7 @@ const launcherChoices = { kind: "ship", kindLabel: "ship", afterWorkApplies: tru
 
 /** [schema name, a payload it accepts, a payload it refuses]. */
 const launchTask = { id: "t1", title: "Task", callSign: "Nova", kind: "ship", status: "done", repoName: null };
+const shapingRecord = { state: "ok", at: 1, entries: 0, bytes: 0, durationMs: 0, truncated: false, limit: null };
 const launchSection = {
   id: "task-skill", label: "Task skill", token: "bugfix skill", state: "absent", detail: "none", bytes: null, text: null, format: "markdown", note: null,
 };
@@ -107,8 +108,17 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchTaskLaunchContextQuerySchema", { task: "Quasar", cwd: "/w" }, { task: "" }],
   ["HomeDispatchLaunchContextTaskSchema", launchTask, { ...launchTask, id: "" }],
   ["HomeDispatchTaskLaunchContextSchema",
-    { task: launchTask, liveSession: false, notice: null, launch: { sessionId: "s1", bytes: 0, sections: [] } },
-    { task: launchTask, liveSession: false, notice: null }],
+    { task: launchTask, liveSession: false, notice: null, parts: ["standing"], launch: { sessionId: "s1", bytes: 0, sections: [] } },
+    { task: launchTask, liveSession: false, notice: null, launch: { sessionId: "s1", bytes: 0, sections: [] } }],
+  ["LaunchContextShapingRecordSchema", shapingRecord, { ...shapingRecord, state: "lost" }],
+  ["LaunchContextShapersPartSchema", { available: true, reason: null, record: shapingRecord, shapers: [] }, { available: true, reason: null, record: shapingRecord }],
+  ["LaunchContextSkillsPartSchema", { available: true, reason: null, skills: [] }, { available: true, reason: null }],
+  ["LaunchContextAfterWorkPartSchema", { available: true, reason: null, skills: [], prompt: null }, { available: true, reason: null, skills: [] }],
+  ["LaunchContextTextPartSchema", { available: true, reason: null, text: "t", bytes: 1, note: null }, { available: true, reason: null, text: "t", bytes: -1, note: null }],
+  ["HomeDispatchLaunchCandidateSchema", { ...launchTask, launchedAt: 1, finished: false }, { ...launchTask, launchedAt: 1 }],
+  ["HomeDispatchLaunchContextCandidatesSchema",
+    { reason: "missing", finished: false, notice: "n", candidates: [{ ...launchTask, launchedAt: null, finished: true }] },
+    { reason: "other", finished: false, notice: "n", candidates: [] }],
   ["HomeDispatchLaunchContextRefusalSchema", { error: "no task named x", code: "no_such_task" }, { code: "no_such_task" }],
   ["HomeDispatchSendRequestSchema", { sessionId: "s1", text: "hello" }, { sessionId: "s1", text: "" }],
   ["HomeDispatchSendResultSchema", { ok: true, at: 1 }, { ok: true }],

@@ -48358,6 +48358,13 @@ button.vi { cursor: pointer; }
   background: color-mix(in srgb, var(--attention) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--attention) 40%, transparent);
 }
+.residents-drawer-fallback-problem {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--attention);
+  overflow-wrap: anywhere;
+}
 .resident-mode-chip.is-on-call {
   color: var(--hibernated);
   background: color-mix(in srgb, var(--hibernated) 12%, transparent);

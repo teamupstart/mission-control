@@ -68,8 +68,9 @@ function installGlobalBuckets(db: DatabaseSync): void {
   }
 }
 
-export function installFleetUsageTotals(db: DatabaseSync, refreshTriggers = false): void {
-  const currentBuckets = db.prepare("SELECT 1 FROM pragma_table_info('fleet_note_buckets') WHERE name='cost' AND type='INTEGER'").get();
+export function installFleetUsageTotals(db: DatabaseSync, refreshTriggers = false, rebuildBuckets = false): void {
+  const currentBuckets = !rebuildBuckets
+    && db.prepare("SELECT 1 FROM pragma_table_info('fleet_note_buckets') WHERE name='cost' AND type='INTEGER'").get();
   if (currentBuckets && !refreshTriggers) return;
   const operations = [
     ["insert", "AFTER INSERT", "NEW", 1], ["delete", "AFTER DELETE", "OLD", -1],

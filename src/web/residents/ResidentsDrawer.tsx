@@ -485,6 +485,9 @@ function ResidentDrawerCard({ entry, selected, collapsed, onSelect, onOpen, onOp
         </button>
       </Tooltip>
       <ResidentFallbackChip fallback={run.fallback} problem={run.fallbackProblem} />
+      {!collapsed && run.fallbackProblem && (
+        <p className="residents-drawer-fallback-problem">{run.fallbackProblem}</p>
+      )}
       {session ? (
         <ResidentDrawerCardBody
           session={session}

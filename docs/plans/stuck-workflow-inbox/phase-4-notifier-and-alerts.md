@@ -15,6 +15,7 @@ Phase 3 has merged. The card must exist before agents stop asking.
 - `WorkflowRecoveryNotifier` and `recoveryChoicesFor(...).ask`, under the flag.
 - The `inbox.workflowRuns.alerts` setting (`off` by default, `hard`, `all`), with its owner,
   control and the shared delivery filter.
+- The `workflow-attention` alert arm for owed and stall verdicts.
 - Away digest lines for workflow cards.
 
 **Non-goals:**
@@ -43,19 +44,27 @@ Phase 3 has merged. The card must exist before agents stop asking.
 3. **Setting.** Declare `inbox.workflowRuns.alerts` with its owner in
    `session-settings-owners.ts`, its schema and default `off` in `protocol.ts`, and a control in
    Settings > Inbox. Access is operator-only write and session read.
-4. **Filter.** `workflowAlertDelivered(alert, setting, flagOn)` lives in `src/shared/alerts.ts`.
-   It classifies the workflow alert kinds (`workflow`, `workflow-repeat`, uncertain delivery,
-   inspector enablement):
-   - `hard` for a run turning blocked or failed, an uncertain delivery, or inspector
-     enablement;
-   - `stall` for parked-run Stuck alerts on runs with a verdict.
+4. **Verdict alert.** Add a `workflow-attention` arm to `detectAlerts(prev, next)` in
+   `src/shared/alerts.ts`. It fires when a run's `attention` becomes an owed or stall verdict,
+   or that verdict's `stopKey` changes, comparing the two snapshots. It fires once per
+   `stopKey`. Hard and failed verdicts are left to today's `workflow` alerts, so nothing is
+   alerted twice. The parked-run Stuck alert is not a source, because Phase 3 suppresses
+   `workflow-parked` for runs with a verdict. With the flag off, summaries carry no `attention`,
+   so the arm never fires.
+5. **Filter.** `workflowAlertDelivered(alert, setting, flagOn)` lives in `src/shared/alerts.ts`.
+   It classifies the workflow alert kinds:
+   - `hard`: `workflow` and `workflow-repeat` for a run turning blocked or failed, an uncertain
+     delivery, Inspector enablement, and `workflow-attention` for an owed verdict (owed waits
+     are treated as hard blocks, R2.9);
+   - `stall`: `workflow-attention` for a stall verdict.
 
-   It returns false when the setting excludes the kind. Apply it at the desktop delivery
+   `hard` delivers the hard class, and `all` (Hard blocks and stalls, R2.6) delivers both.
+   It returns false when the setting excludes the class. Apply it at the desktop delivery
    points in `useNotifier.ts` and in the watcher's notification path. The digest buffer is not
    filtered (P3, R2.6).
-5. **Digest.** While the Workflow runs category is on, `buildDigest` lists each open workflow
+6. **Digest.** While the Workflow runs category is on, `buildDigest` lists each open workflow
    card once (workflow, session, cause) from the run summaries' `attention`.
-6. **Docs.** In `docs/workflows.md`, update "Recovery from a session". In
+7. **Docs.** In `docs/workflows.md`, update "Recovery from a session". In
    `docs/attention-and-alerts.md`, add the alert setting and the digest. Also update
    `docs/session-settings-inventory.md`.
 
@@ -66,8 +75,12 @@ Phase 3 has merged. The card must exist before agents stop asking.
   - the note text changes;
   - existing marked asks are withdrawn;
   - call-mode asks are left alone.
-- **Unit, alerts:** `workflowAlertDelivered` against all three setting values, plus the digest
-  lines.
+- **Unit, alerts:**
+  - `detectAlerts` raises `workflow-attention` once per owed or stall `stopKey`, never for hard
+    or failed verdicts, and never without `attention`;
+  - `workflowAlertDelivered` against all three setting values, with owed under `hard` and
+    stalls only under `all`;
+  - the digest lines.
 - **E2E** in `e2e/specs/inbox-workflow-alerts.spec.ts`: the alert setting control appears in
   Settings > Inbox and persists. Assert the visible control and its saved value.
 - Commands: the focused unit files, `npm run build`, the new spec, typecheck, lint and
@@ -76,7 +89,8 @@ Phase 3 has merged. The card must exist before agents stop asking.
 ## Exit criteria
 
 - With the flag on, no agent recovery question is filed or left open.
-- Desktop workflow alerts are silent by default and follow the setting.
+- Desktop workflow alerts are silent by default and follow the setting. Under `all`, a stall
+  verdict raises an alert.
 - The digest names open workflow cards.
 - With the flag off, everything is unchanged.
 
@@ -91,3 +105,5 @@ ask path belong to the flag lifecycle, not to this plan.
 - Uses Phase 1's verdict for the stall classification and the digest.
 - Leaves Phase 2's builder unchanged.
 - Phase 5's headless work does not touch the notifier or alerts.
+- Revision 3: the stall class comes from the new `workflow-attention` arm, not from the
+  parked-run Stuck alert that Phase 3 suppresses. Owed verdicts alert under `hard`.

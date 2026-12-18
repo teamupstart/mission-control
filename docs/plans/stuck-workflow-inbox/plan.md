@@ -86,6 +86,22 @@ the operator confirmed or changed each:
 | P5 | Can agents run Cancel and open PR? | **Yes.** MCP `trigger_workflow_action` gains `cancel-and-publish`. Residents and sessions with Control other sessions can run it, and the `recovery_move` event records them as the actor. |
 | P6 | After the plan | Create a phased implementation plan. |
 
+Review of the planning pull request (revision 3) tightened these contracts without changing a
+decision above:
+
+- The verdict carries `since` and a fixed `cause`, never an elapsed time. Clients format the
+  duration.
+- The projector republishes when any stamped fact changes, including `publishable`.
+- The server decides whether Cancel and open PR publishes, from a fresh checkout probe. The
+  card's label is advisory.
+- The PR handoff is durable, through `workflow_publish_handoffs`, with a retrier that does not
+  depend on the verdict.
+- The "Hard blocks and stalls" alert setting gets a stall alert source, and owed verdicts alert
+  as hard blocks.
+- The flag-off promise is stated as no change in behaviour, listing the always-present
+  additions.
+- Every dashboard-visible change names a Playwright spec.
+
 ## Failure-mode inventory
 
 The statuses come from `WORKFLOW_RUN_STATUSES` (`src/shared/workflow.ts`), the phases from
@@ -175,10 +191,17 @@ The **Card** column is the new class:
 A new shared module, `src/shared/workflow-attention.ts`, defines the verdict:
 
 ```ts
-type WorkflowAttention =
-  | { need: "hard" | "owed" | "failed"; stopKey: string; since: number; cause: string }
-  | { need: "stall"; stopKey: string; since: number; stalledFor: number; cause: string };
+type WorkflowAttention = {
+  need: "hard" | "owed" | "failed" | "stall";
+  stopKey: string;
+  since: number; // for a stall, when the stall clock started
+  cause: string; // fixed for the stop, and never contains a duration
+};
 ```
+
+The verdict carries no elapsed time. A card or the headless pane renders "for 22 minutes" from
+`since` and its own clock. That is formatting, not a decision, so it cannot make two surfaces
+disagree about whether a card exists.
 
 `workflowRunAttention(summary, ctx)` is pure. It takes the run summary and a context: `now`, the
 stall threshold, the owning session's liveness and working state, and any scheduled wake time.
@@ -226,13 +249,16 @@ three cases:
   timer that already asks "has the bound session stopped?". The tick is the only thing that can
   notice a stall threshold being crossed.
 
-It republishes `workflow_run_upsert` only when the verdict or its `stopKey` changes. Clients
-never compare clocks, so the dashboard, the headless pane and the tray agree.
+It republishes `workflow_run_upsert` only when a fact it stamps changes: the verdict's `need`,
+`stopKey`, `since` or `cause`, or the `publishable` fact (section 3). None of these change with
+time alone, so a long stall does not republish on every tick. Clients never decide anything from
+a clock, so the dashboard, the headless pane and the tray agree on which cards exist.
 
 ### 2. Moves: one builder, every surface
 
-`workflowAttentionMoves(detail, attention, facts)` in `src/shared/workflow-recovery-moves.ts`
-builds the card's moves. It extends `recoveryChoicesFor`, which today covers only `blocked`, to
+`workflowAttentionMoves(detail, facts)` in `src/shared/workflow-recovery-moves.ts` builds the
+card's moves. It reads the verdict from `detail.summary.attention`, and `facts` carries
+`publishable` and `canMessage`. It extends `recoveryChoicesFor`, which today covers only `blocked`, to
 owed, stalled and failed runs. The Runs page, `get_workflow_run`, the Inbox card and the headless
 fixes list all read it, so labels and order match everywhere.
 
@@ -255,18 +281,24 @@ fixes list all read it, so labels and order match everywhere.
 
 ### 3. Cancel and open PR
 
-The new route is `POST /api/workflow-runs/:id/cancel-and-publish {requestId}`, backed by a new
-manager operation `cancelAndPublish`. It is idempotent by `requestId`.
+The new route is `POST /api/workflow-runs/:id/cancel-and-publish {requestId, publish?: boolean}`,
+backed by a new manager operation `cancelAndPublish`. It is idempotent by `requestId`.
 
-1. **Choose the label from a cached fact.** The card reads a `publishable` fact the projector
-   keeps fresh on its tick, for runs with a verdict only (R3.2). It is true when the binding's
-   branch has commits the remote has not seen, or a dirty working tree. The commit count uses
-   `readUnpushedCommits` (`src/server/git/unpushed.ts`). The dirty check is the `git status
-   --porcelain` probe in `src/server/workflows/unchanged-repository.ts`, extracted into a shared
-   helper. Rendering a card never reads the checkout.
-   - **When `publishable` is false,** the action is labelled **Cancel run**. It runs steps 3
-     and 4 of this list without a PR packet, cancelling the run and detaching the binding
-     (P1).
+1. **The server decides whether to publish.** `publish` defaults to true. The card's one cancel
+   move sends `{requestId}` only. An explicit `publish: false`, for example from an MCP caller
+   that wants a plain cancel, opts out. At request time the server probes the checkout afresh:
+   commits the remote has not seen, through `readUnpushedCommits` (`src/server/git/unpushed.ts`),
+   or a dirty working tree, through the `git status --porcelain` probe in
+   `src/server/workflows/unchanged-repository.ts`, extracted into a shared helper. It publishes
+   only when `publish` is not false, the probe finds work, and `canMessage` is true. The
+   response reports whether it published, and why not.
+   - **The label is advisory (R3.2).** The card labels the move from a cached `publishable`
+     fact that the projector keeps fresh on its tick, for runs with a verdict only, and
+     republishes when it flips (section 1). Rendering a card never reads the checkout. Because
+     the server probes again, a stale label cannot drop work. A **Cancel run** click on a tree
+     that has since gained commits still hands the agent the PR packet.
+   - **When there is nothing to publish,** the action is labelled **Cancel run**. It cancels the
+     run and detaches the binding, and nothing is queued (P1).
    - **When the session cannot take messages** (`canMessage` is false), the action is also
      **Cancel run** (R3.3). It cancels and detaches, and nothing is queued (P1).
 2. **Build the PR packet the way the PR stage does (R2.2).**
@@ -287,10 +319,18 @@ manager operation `cancelAndPublish`. It is idempotent by `requestId`.
    this binding only (R3.4). It records the ended reason `operator_cancel_and_publish`, or
    `operator_cancel` for a plain Cancel run. Both values are appended to
    `WORKFLOW_RUN_ENDED_REASONS`.
-4. **Queue the packet** to the session through `PendingTurnManager`, as Mission Control's
-   words, so it never becomes the session's Goal. Delivery is recorded durably. A queue failure
-   is retried on the next sweep, the way the recovery note is, and the attempt is recorded in
-   run history.
+4. **Hand the packet off durably.** In the same transaction as step 3, the operation writes a
+   row to a new table, `workflow_publish_handoffs`. The row holds the run id, the `requestId`
+   (unique), the session id, the `noteKey`, the rendered packet, an outcome (`none`, `pending`,
+   `queued` or `abandoned`) and the attempt count. A repeated `requestId` returns the stored
+   outcome. The packet is then submitted to the session through `PendingTurnManager`'s durable
+   outbox (`src/server/pending-turns.ts`), as Mission Control's words, so it never becomes the
+   session's Goal, and the row becomes `queued`. A failed submit leaves it `pending`.
+   `PublishHandoffRetrier`, driven by the manager's 15-second maintenance tick, retries pending
+   rows. It reads only that table and the session registry, never the verdict or the binding,
+   because by then the run is ended and its binding is archived. A row whose session was
+   evicted, or whose `noteKey` no longer matches, becomes `abandoned` and records a
+   `publish_handoff_abandoned` run event. Every attempt is recorded in run history.
 
 **Tell it to open a PR** on a failed run runs steps 2 to 4 without the cancel (P2).
 
@@ -318,8 +358,9 @@ for an offer the run has moved past.
   It shows:
   - the workflow name and the session's name;
   - the repository, for a task with runs in several repositories (R3.4);
-  - the cause sentence (`blockedPhaseClause`, or a stall sentence: "waiting for the pull
-    request for 22 minutes");
+  - the cause sentence (`blockedPhaseClause`, or a stall sentence such as "waiting for the pull
+    request"), and for a stall the elapsed time the card renders from `since`, as in "for 22
+    minutes";
   - the round budget when relevant;
   - the moves, then Open run, Remind me later and Dismiss.
 
@@ -368,10 +409,20 @@ Today's `headless_fix_run` event is the precedent. The card shows no notice when
   replaces its run facts with "In your Inbox" and a link that opens the Inbox on that card.
   "Idle with work open" and the other rules are unchanged.
 - **Alerts (R1.11, R2.6, P3).** A new setting, `inbox.workflowRuns.alerts`, takes `off` (default),
-  `hard` or `all`. While the flag is on, it gates the workflow alert kinds from `detectAlerts`
-  (`src/shared/alerts.ts`) at its two desktop delivery points, `src/web/useNotifier.ts` and the
-  Away watcher's notifications. Both use one shared filter. The Away digest buffer keeps them,
-  so the digest lists workflow cards whenever the Workflow runs category is on.
+  `hard` or `all`. While the flag is on:
+  - `hard` delivers today's workflow alerts (a run turning blocked or failed, an uncertain
+    delivery, Inspector enablement) and the new verdict alert for an owed run, since owed waits
+    are treated as hard blocks (R2.9).
+  - `all` also delivers the verdict alert for a stall.
+  - The verdict alert, `workflow-attention`, is a new arm of `detectAlerts`
+    (`src/shared/alerts.ts`). It fires when a run gains an owed or stall verdict, or that
+    verdict's `stopKey` changes, comparing `attention` between snapshots. Hard and failed
+    verdicts already raise today's alerts, so it does not repeat them. The parked-run Stuck
+    alert is not a source, because the card suppresses it for runs with a verdict. With the
+    flag off, summaries carry no `attention`, so the arm never fires.
+  - One shared filter applies the setting at the two desktop delivery points,
+    `src/web/useNotifier.ts` and the Away watcher's notifications. The Away digest buffer keeps
+    every alert, so the digest lists workflow cards whenever the Workflow runs category is on.
 - **Stall threshold (R1.3).** `inbox.workflowRuns.stallMinutes`, default 15, range 5 to 240.
 
 The three settings follow the setting onboarding contract (`CONTRIBUTING.md`, "Onboard a setting"):
@@ -394,9 +445,19 @@ The three settings follow the setting onboarding contract (`CONTRIBUTING.md`, "O
 
 ### 8. Flag
 
-`workflow-inbox-cards` is a preview flag, per `docs/feature-flags.md`. With it
-off, nothing in this plan runs: no verdict stamp, no fold row, no category, no notifier change,
-no stall suppression and no alert gating. Today's behaviour is unchanged.
+`workflow-inbox-cards` is a preview flag, per `docs/feature-flags.md`. With it off, no behaviour
+in this plan changes: no verdict stamp, no `publishable` fact, no fold row, no category, no
+notifier change, no stall suppression, no alert gating, no `cancel-and-publish` route and no
+`recovery_move` events (headless fixes keep recording `headless_fix_run`). Today's behaviour is
+unchanged.
+
+A few additions are always present because they are inert on their own:
+
+- the optional `bindingState` and `wakeAt` summary fields, which nothing reads while the flag is
+  off;
+- the empty `workflow_publish_handoffs` table, created by its migration;
+- the dirty-tree helper extracted from `unchanged-repository.ts`, a refactor with no change in
+  behaviour.
 
 When the flag retires, the agent ask path is deleted:
 
@@ -411,7 +472,7 @@ flowchart LR
   A[Run state change<br/>publishRun] --> P[WorkflowAttentionProjector]
   S[Session state change] --> P
   T[15 s maintenance tick<br/>stall threshold] --> P
-  P -->|verdict changed| U[workflow_run_upsert<br/>summary.attention]
+  P -->|stamped facts changed| U[workflow_run_upsert<br/>summary.attention]
   U --> F[Inbox fold<br/>workflow_run row]
   U --> G[computeInboxFigures<br/>tray, dock, mctl]
   U --> H["/dispatch/inbox<br/>headless Needs you"]
@@ -440,22 +501,27 @@ Each implementation phase proves its part:
 
   Also a test that `workflowRunWaitsOnOperator` agrees with the verdict and falls back for a
   summary without `attention`.
-- **Projector (unit).** It republishes only on change. The sweep crosses the threshold exactly
-  once. A session starting work clears a stall.
+- **Projector (unit).** It republishes only when a stamped fact changes, including a
+  `publishable` flip, and never for time alone. The sweep crosses the threshold exactly once. A
+  session starting work clears a stall.
 - **Moves (unit).** `workflowAttentionMoves` labels and order match `recoveryChoicesFor` for
   blocked runs. Owed, stall and failed moves are tested, and so is the `publishable` relabel.
 - **Cancel and open PR (in-process HTTP).**
   - It cancels and archives only that binding.
   - It queues a packet naming the session's resolved PR skill.
   - It is idempotent by `requestId`.
-  - When the run is not publishable or the session cannot take messages, it cancels and detaches
-    and queues nothing.
+  - When the fresh probe finds nothing, or the session cannot take messages, it cancels and
+    detaches and queues nothing. A stale **Cancel run** label on a tree with new commits still
+    publishes.
+  - A failed submit is retried by `PublishHandoffRetrier` after the binding is archived, and
+    abandoned when the session is gone.
   - MCP `trigger_workflow_action` `cancel-and-publish` reaches the same route, with ownership
     and Control other sessions checks.
 - **Fold and figures (unit).** The section order holds, the category filters, `total >= need you`
   holds, dismiss and snooze work by `stopKey`, and parked-run Stuck rows are suppressed.
-- **Notifier (unit).** `ask` is null with the flag on, and the open asks are withdrawn when it
-  turns on.
+- **Notifier and alerts (unit).** `ask` is null with the flag on, and the open asks are
+  withdrawn when it turns on. `workflow-attention` fires once per owed or stall `stopKey`, and
+  the filter delivers owed under `hard` and stalls only under `all`.
 - **Headless (unit).** The inbox and fixes list agree with the dashboard moves.
 - **E2E (`e2e/specs/`).** The faked agent binaries spend no tokens. The specs cover:
   - a blocked run's card appearing;
@@ -463,7 +529,11 @@ Each implementation phase proves its part:
   - Cancel and open PR leaving the card and detaching;
   - a Runs-page Resubmit withdrawing the card and dropping the Inbox mark's figure;
   - a stall card appearing after a shortened threshold;
-  - Dismiss and its return on a new stop.
+  - Dismiss and its return on a new stop;
+  - the Line strip counting a blocked run as Needs you, and as stalled once its session ends;
+  - a `recovery_move` line on the run timeline after a Runs-page move;
+  - the Workflow runs category toggle, the stall threshold control and the alert setting
+    control, each visible and persisted.
 
   A spec for a new inline input region calls `expectContentClearsBorder`.
 - **Docs.** `docs/attention-and-alerts.md` changes in four places: a new Workflow runs section;

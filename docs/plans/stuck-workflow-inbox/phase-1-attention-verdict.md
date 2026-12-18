@@ -4,8 +4,9 @@
 
 The daemon decides, once and for every surface, whether a workflow run needs a person. It
 stamps that verdict on `WorkflowRunSummary.attention` and republishes the run when the verdict
-changes. `workflowRunWaitsOnOperator` becomes the verdict's boolean. There is no new UI yet. The
-Line strip and headless Needs you counts change only while the flag is on.
+changes. `workflowRunWaitsOnOperator` becomes the verdict's boolean. It adds no new control.
+The Line strip and headless Needs you counts change while the flag is on, and an E2E spec covers
+the strip.
 
 ## Entry criteria
 
@@ -47,9 +48,10 @@ The planning session's PR has merged (it publishes these files). No phase depend
 
 1. **Add the flag** with its registry entry and docs row.
 2. **Write `workflow-attention.ts`** with `need: "hard" | "owed" | "failed" | "stall"`, and
-   `stopKey`, `since`, `cause` and `stalledFor` (for a stall). `cause` reuses
-   `blockedPhaseClause`, or a stall sentence such as "waiting for the pull request for 22
-   minutes". The rules come from the source plan's Design section 1. In order:
+   `stopKey`, `since` and `cause`. For a stall, `since` is when the stall clock started. `cause`
+   is fixed for the stop and never contains a duration: it reuses `blockedPhaseClause`, or a
+   stall sentence such as "waiting for the pull request". Clients render the elapsed time ("for
+   22 minutes") from `since`. The rules come from the source plan's Design section 1. In order:
    1. **Null** when the session is gone: the binding is not active, the session is missing or
       exited, the `noteKey` does not match, or the phase is `session_disappeared` or
       `conversation_changed`.
@@ -66,9 +68,12 @@ The planning session's PR has merged (it publishes these files). No phase depend
    Owed and failed runs use `${runId}:${need}:${phase}:${round}`.
 4. **Fill `wakeAt`** for scheduled waits: the Local Inspector `retry_wait` deadline,
    `inspector_review_backoff` and the evidence-mapping retry delays (P4).
-5. **Build the projector.** It keeps the last verdict per run. On evaluation, it calls
-   `workflowRunAttention` with the threshold from the setting. When the verdict or `stopKey`
-   differs, it calls `registry.upsertWorkflowRun` with the stamped summary. It evaluates only
+5. **Build the projector.** It keeps the last stamped facts per run. On evaluation, it calls
+   `workflowRunAttention` with the threshold from the setting. When a stamped fact differs
+   (`need`, `stopKey`, `since` or `cause`), it calls `registry.upsertWorkflowRun` with the
+   stamped summary. Nothing it stamps changes with time alone, so a stalled run is not
+   republished on every tick. Keep the comparison in one place, because Phase 2 adds
+   `publishable` to it. It evaluates only
    open and failed runs, from metadata first, and reads the detail only for a blocked run that
    needs a `stopKey`, as the recovery notifier does today. With the flag off, it does nothing
    and stamps nothing.
@@ -102,15 +107,21 @@ The planning session's PR has merged (it publishes these files). No phase depend
   - `wakeAt`;
   - `stopKey` equal to `recoveryChoicesFor(...).key` for blocked runs.
 - `test/workflow-attention-projector.test.ts`:
-  - it republishes only on change;
+  - it republishes only on change, and not on later ticks of the same stall;
   - the tick crosses the threshold exactly once;
   - a `session_upsert` to `working` clears a stall;
   - with the flag off, nothing is stamped.
 - Update the existing predicate and split tests, and the line-summary tests, for the flag-on
   behaviour.
+- **E2E**, `e2e/specs/workflow-attention-line-strip.spec.ts`, with the flag on and a blocked run
+  seeded through `e2e/fixtures/round-limited-run.ts`, spending no tokens:
+  - the Line strip counts the run under Needs you;
+  - after its session ends, the strip counts it as stalled instead;
+  - with the flag off, the counts match today's rule.
 - Commands:
   - `node --test --import ./test/setup-state.mjs --import tsx` on the new and changed test
     files;
+  - `npm run build`, then `npx playwright test e2e/specs/workflow-attention-line-strip.spec.ts`;
   - `npm run typecheck`, `npm run lint`, `npm run konsistent`.
 
 ## Exit criteria
@@ -118,7 +129,9 @@ The planning session's PR has merged (it publishes these files). No phase depend
 - With the flag on, a blocked, owed, failed or stalled run's summary carries `attention`. A run
   whose session is gone carries none.
 - The predicate's consumers read the verdict.
-- With the flag off, output is byte-for-byte unchanged.
+- With the flag off, behaviour is unchanged. The summary carries no `attention`. The only
+  additions are the optional `bindingState` and `wakeAt` fields, which nothing reads while the
+  flag is off.
 
 ## Downstream handoff
 
@@ -130,11 +143,17 @@ Later phases rely on these and must not change them:
 - the projector's public method `evaluate(runId)` and its tick hook;
 - the `MISSION_WORKFLOW_STALL_MS` seam.
 
-Phase 2 adds `publishable` through the projector, so it extends the projector without
-replacing it.
+Phase 2 adds `publishable` through the projector, and to its change comparison, so it extends
+the projector without replacing it.
 
 ## Cross-phase audit
 
 - Checked against Phases 2 to 5. The `stopKey` blocked format is the recovery offer key that
   Phase 4's notifier withdrawal and Phase 3's dismissals both use.
 - The setting owner lives here because the projector reads it. Phase 3 owns its control.
+- Revision 3, after review of the planning PR:
+  - the verdict drops `stalledFor` and keeps a duration-free `cause`;
+  - the republish rule names its stamped facts, and Phase 2 extends it with `publishable`;
+  - the flag-off promise is restated as no change in behaviour, listing the always-present
+    fields;
+  - a Line strip E2E spec is added.

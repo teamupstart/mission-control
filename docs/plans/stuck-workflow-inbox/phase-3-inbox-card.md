@@ -66,7 +66,8 @@ Phase 2 has merged: the moves builder, `publishable`, `cancel-and-publish` and a
 4. **The card.** `src/web/components/WorkflowRunCard.tsx`, drawn by `AttentionInbox.tsx` and the
    split view.
    - **Content:** the workflow and session name, the repository (for multi-repository tasks),
-     the cause sentence, and the round budget.
+     the cause sentence, and the round budget. For a stall, the card renders the elapsed time
+     from `attention.since` on its own clock. The verdict carries no duration.
    - **Moves:** each move is a button.
      - **Grant** shows a count stepper inline.
      - **Fresh capture** expands `WorkflowEvidenceComposer` inline.
@@ -74,7 +75,9 @@ Phase 2 has merged: the moves builder, `publishable`, `cancel-and-publish` and a
      - **Open run** opens the run in the Runs page.
      - **Remind me later** and **Dismiss** are always present.
      - No yes/no confirmations (R2.3).
-   - **Requests:** each move calls the move's `request` with `surface: inbox`.
+   - **Requests:** each move calls the move's `request` with `surface: inbox`. The cancel move
+     sends `{requestId}` only. Its label comes from `publishable`, and the server makes the
+     final publish decision.
    - **Errors:** an error stays under the card until the next action, as on `StuckCard`.
    - **Accessibility:** use role and label names only.
 5. **Settings.**
@@ -110,7 +113,11 @@ Phase 2 has merged: the moves builder, `publishable`, `cancel-and-publish` and a
   - a stall card appears for a run left in `waiting_for_pr` through SQL. The daemon is
     started with Phase 1's `MISSION_WORKFLOW_STALL_MS` set to a few seconds, and the session
     stays idle. `Session.lastActivity` is in memory only, so the spec waits rather than ages it;
-  - the inline composer region calls `expectContentClearsBorder`.
+  - the inline composer region calls `expectContentClearsBorder`;
+  - in Settings > Inbox, turning the Workflow runs category off hides the card and drops the
+    Inbox mark's figure, and turning it on restores both;
+  - the stall threshold control is visible in Settings > Inbox and its saved value persists
+    across a reload.
 - Update affected specs (`inbox-stuck*`, `idle-stalled*`) for the handoff.
 - Commands:
   - the focused unit files;
@@ -139,3 +146,5 @@ Phase 4 owns the alert control's placement in Settings > Inbox, beside this phas
 - Checked against Phase 2's move shape (`input`, `link`, `request`) and Phase 1's `stopKey`.
 - Phase 5 edits other sections of `docs/workflows.md`. This phase edits only
   `docs/attention-and-alerts.md` and the settings inventory, so they merge in either order.
+- Revision 3: the E2E spec covers the category toggle and the stall threshold control. The card
+  renders the stall's elapsed time from `since`.

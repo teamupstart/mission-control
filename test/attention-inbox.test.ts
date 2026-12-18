@@ -633,14 +633,32 @@ test("a session with questions keeps its question row beside its Stuck row", () 
   assert.equal(result.total, 2);
 });
 
-test("a stall for a session that is gone or leaving draws no row", () => {
+test("a stall for a session that is gone, leaving, or working draws no row and preserves non-nudge items", () => {
+  const working = mkSession({ id: "s-work", name: "Worker", state: "working", openQuestions: 1 });
   const result = foldAttention({
-    sessions: [mkSession({ id: "s-exit", state: "exited" })],
-    reviews: [],
+    sessions: [mkSession({ id: "s-exit", state: "exited" }), working],
+    reviews: [
+      review({ id: "q-work", sessionId: "s-work", waitMode: "message" }),
+      review({ id: "plan-work", sessionId: "s-work", kind: "plan-decisions", waitMode: "message", createdAt: 2 }),
+    ],
     ensembles: [],
-    stalls: [stall("s-exit"), stall("s-missing")],
+    reports: [mkReport({ id: "r-work", sessionId: "s-work" })],
+    stalls: [
+      stall("s-exit"),
+      stall("s-missing"),
+      stall("s-work", { kind: "unfinished-work" }),
+      stall("s-work", { kind: "workflow-parked" }),
+      stall("s-work", { kind: "escalated" }),
+      stall("s-work", { kind: "silent-working" }),
+    ],
+    inboxRules: true,
+    snoozes: new Map([["stuck:s-work", { rule: "escalated", until: 999_999 }]]),
+    now: 1,
   });
-  assert.deepEqual(result.items, []);
+  assert.deepEqual(result.items.map((item) => item.kind), ["session_reviews", "agent_reports"]);
+  assert.equal(result.total, 2, "explicit questions and plan decisions remain counted while nudges are dropped");
+  assert.equal(result.toRead, 1, "unread reports remain counted");
+  assert.deepEqual(result.snoozedStuck, [], "snoozed Stuck rows are also withdrawn while working");
 });
 
 test("a dismissed Stuck row stays dismissed while minutes pass and returns when its facts change", () => {
@@ -1022,12 +1040,17 @@ test("with voice on, a Stuck row drawn by the inbox is headed by the title with 
   const { VoiceHintsContext } = await import("../src/web/lib/agent-names.ts");
   const { withOverlayHost } = await import("./helpers/overlay-host.ts");
   const session = mkSession({
-    id: "s-granite", name: "fix-parser", state: "working",
+    id: "s-granite", name: "fix-parser", state: "idle",
     task: mkTaskSummary({ id: "t-granite", title: "Fix the parser", callSign: "Granite" }),
   });
   const result = foldAttention({
     sessions: [session], reviews: [], ensembles: [],
-    stalls: [stall("s-granite", { kind: "silent-working", reason: "No output for a while.", facts: { kind: "silent-working", activity: null, quietSince: 1 }, fingerprint: "g" })],
+    stalls: [stall("s-granite", {
+      kind: "unfinished-work",
+      reason: "idle 21m with work unfinished",
+      facts: { kind: "unfinished-work", task: { id: "t-granite", title: "Fix the parser" }, queueOpen: 0 },
+      fingerprint: "g",
+    })],
   });
   assert.deepEqual(result.items.map((item) => item.kind), ["session_stuck"]);
   const draw = (voice: boolean) => renderToStaticMarkup(
@@ -1055,8 +1078,8 @@ test("with voice on, a Stuck row drawn by the inbox is headed by the title with 
   assert.match(stuck, /aria-label="Dismiss Fix the parser from the inbox"/);
   assert.match(stuck, /<textarea[^>]*aria-label="Message Fix the parser"/);
   // Spoken hints address the call sign, which is what the operator says.
-  assert.match(stuck, /Granite, nudge/i);
-  assert.doesNotMatch(stuck, /Fix the parser, nudge/i);
+  assert.match(stuck, /Granite, continue/i);
+  assert.doesNotMatch(stuck, /Fix the parser, continue/i);
 
   // Voice off: the title alone, with no pill.
   const off = draw(false).match(/<section[^>]*class="inbox-item inbox-stuck"[\s\S]*?<\/section>/)![0];

@@ -1,8 +1,15 @@
 import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import { inboxListPreview } from "@shared/inbox/preview.ts";
+import {
+  buildReplyGroupLocalSummary,
+  replyBatchSnapshotToken,
+  voiceReplyGroupCardKey,
+  voiceReplyGroupKey,
+  type ReplyGroupLocalSummary,
+} from "@shared/inbox/reply-groups.ts";
 import { DEFAULT_INBOX_WRITTEN_DETAIL, type InboxWrittenDetail } from "@shared/inbox/written-detail.ts";
 import type { ReportItem } from "@shared/reports.ts";
-import { replyTitle } from "@shared/voice-replies.ts";
+import { replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
@@ -112,7 +119,7 @@ export function entrySubjectKey(entry: InboxSplitEntry): string | null {
       const { item } = entry;
       if ("session" in item) return item.session.id;
       if (item.kind === "agent_reports") return item.reports[0]?.sessionId ?? null;
-      if (item.kind === "voice_replies") return item.replies[0]?.sessionId ?? null;
+      if (item.kind === "voice_replies") return item.replies.at(-1)?.sessionId ?? item.replies[0]?.sessionId ?? null;
       return null;
     }
   }
@@ -155,7 +162,7 @@ function itemTitle(item: AttentionItem): string {
     case "launch_failure":
       return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
     case "voice_replies":
-      return item.replies[0] ? replyTitle(item.replies[0].text) : "Reply";
+      return item.replies.at(-1) ? replyTitle(item.replies.at(-1)!.text) : "Reply";
     case "agent_reports":
       return item.reports[0]?.title ?? "Report";
   }
@@ -190,6 +197,37 @@ function cachedListPreview(
   const preview = inboxListPreview(text, detail, title);
   listPreviewCache.set(owner, { text, title, detail, preview });
   return preview;
+}
+
+const MAX_GROUP_SUMMARY_CACHE = 256;
+const groupSummaryCache = new Map<string, ReplyGroupLocalSummary>();
+
+/**
+ * Bounded cache for local conversation summaries, keyed strictly by opaque groupKey + snapshot
+ * token + writtenDetail so ANY membership change (arrival, removal during composition, follow-up
+ * stamp, truncation, or detail toggle) invalidates immediately.
+ */
+export function cachedReplyGroupSummary(
+  groupKey: string,
+  snapshotToken: string,
+  replies: readonly VoiceReplyItem[],
+  detail: InboxWrittenDetail,
+): ReplyGroupLocalSummary {
+  const cacheKey = `${groupKey}|${snapshotToken}|${detail}`;
+  const hit = groupSummaryCache.get(cacheKey);
+  if (hit) return hit;
+  const summary = buildReplyGroupLocalSummary(replies, detail);
+  if (groupSummaryCache.size >= MAX_GROUP_SUMMARY_CACHE) {
+    const oldest = groupSummaryCache.keys().next().value;
+    if (oldest !== undefined) groupSummaryCache.delete(oldest);
+  }
+  groupSummaryCache.set(cacheKey, summary);
+  return summary;
+}
+
+/** Clear cached group summaries (e.g. on preview shutdown or reconnect). */
+export function clearReplyGroupSummaryCache(): void {
+  groupSummaryCache.clear();
 }
 
 /**
@@ -227,17 +265,35 @@ export function inboxSplitEntries(
       continue;
     }
     if (item.kind === "voice_replies") {
-      // One entry per Reply, under the Replies heading, ahead of Reports as the fold orders them.
+      if (focusedInbox || item.conversationGrouped) {
+        if (item.replies.length === 0) continue;
+        const groupKey = item.groupKey ?? voiceReplyGroupKey(item.replies[0]!);
+        const cardKey = item.conversationGrouped ? item.id : voiceReplyGroupCardKey(groupKey);
+        const snapshotToken = item.snapshotToken ?? replyBatchSnapshotToken(groupKey, item.replies);
+        const summary = cachedReplyGroupSummary(groupKey, snapshotToken, item.replies, writtenDetail);
+        read.push({
+          type: "item",
+          key: cardKey,
+          group: "read",
+          item: { ...item, groupKey, conversationGrouped: true, snapshotToken },
+          title: summary.listTitle,
+          ...(summary.listPreview ? { preview: summary.listPreview } : {}),
+          at: summary.latest.reply.filedAt,
+          position: item.replies.length > 1 ? `${item.replies.length} unread replies` : null,
+          unread: true,
+          aliases: item.replies.map((reply) => "voice-reply:" + reply.id),
+        });
+        continue;
+      }
+      // Legacy mode (`focused-inbox` off): one entry per Reply, ahead of Reports.
       for (const reply of item.replies) {
         const title = replyTitle(reply.text);
-        const preview = focusedInbox ? cachedListPreview(reply, reply.text, writtenDetail, title) : undefined;
         read.push({
           type: "item",
           key: "voice-reply:" + reply.id,
           group: "read",
           item: { ...item, replies: [reply] },
           title,
-          ...(preview ? { preview } : {}),
           at: reply.filedAt,
           position: null,
           unread: true,
@@ -483,7 +539,12 @@ export function initialSplitKey(
   openReportId: string | null,
   options: InitialSplitOptions = {},
 ): string | null {
-  if (options.focusEntryKey && entries.some((entry) => entry.key === options.focusEntryKey)) return options.focusEntryKey;
+  if (options.focusEntryKey) {
+    const exact = entries.find((entry) =>
+      entry.key === options.focusEntryKey
+      || (entry.type === "item" && entry.aliases.includes(options.focusEntryKey!)));
+    if (exact) return exact.key;
+  }
   if (options.sessionTargeted) {
     const asked = options.focusReviewId ? `review:${options.focusReviewId}` : null;
     if (asked && entries.some((entry) => entry.key === asked)) return asked;
@@ -520,6 +581,107 @@ export function initialQuestionFocusId(
     if (item.kind === "session_reviews" && item.session.id === focusSessionId) return item.reviews[0]?.id;
   }
   return undefined;
+}
+
+/** Whether an entry holds the voice Reply `replyId` (either standalone or inside a conversation group). */
+export function entryHoldsReply(entry: InboxSplitEntry, replyId: string): boolean {
+  return entry.type === "item"
+    && entry.item.kind === "voice_replies"
+    && entry.item.replies.some((reply) => reply.id === replyId);
+}
+
+/** Extract the original Reply ID from a deep-link entry key (`voice-reply:<id>`), or null. */
+export function extractReplyDeepLinkId(focusEntryKey: string | null | undefined): string | null {
+  if (!focusEntryKey?.startsWith("voice-reply:")) return null;
+  const id = focusEntryKey.slice("voice-reply:".length);
+  return id || null;
+}
+
+/** The Reply ids the selected card has held, kept for as long as that card stays selected. */
+export interface RetainedReplyIds {
+  readonly key: string | null;
+  readonly ids: readonly string[];
+}
+
+/**
+ * Remember every Reply a selected card has held while it stays selected, so a Reply that left the
+ * card (a peer window cleared it) still counts when the Inbox decides whether to close over its
+ * saved draft. Selecting another card starts over.
+ */
+export function retainSelectedReplyIds(
+  previous: RetainedReplyIds,
+  key: string,
+  current: readonly string[],
+): RetainedReplyIds {
+  if (previous.key !== key) return { key, ids: current };
+  const merged = new Set([...previous.ids, ...current]);
+  return merged.size === previous.ids.length ? previous : { key, ids: [...merged] };
+}
+
+/**
+ * Whether to tell the operator that a linked Reply is unavailable. Only a link that never resolved
+ * in this open: a Reply that was listed and then left (the operator cleared it, or it expired) is
+ * not an unavailable link, and saying so right after their own Mark read would be wrong.
+ *
+ * @param seen The Reply id this open has already seen listed, if any.
+ */
+export function deepLinkReplyUnavailable(input: {
+  deepLinkReplyId: string | null;
+  listed: boolean;
+  seen: string | null;
+}): boolean {
+  return input.deepLinkReplyId !== null && !input.listed && input.seen !== input.deepLinkReplyId;
+}
+
+/** What the Inbox decides when the selected entry settles away and leaves it with nothing to list. */
+export interface EmptyCloseStart {
+  /** Close now: nothing is left to read and no saved draft depends on this view. */
+  closeNow: boolean;
+  /** Hold the close until these Replies' saved drafts are cleared; null when not holding. */
+  hold: readonly string[] | null;
+}
+
+/**
+ * The decision made on the render where a Send reply or Follow-up settled the selected entry and
+ * emptied the Inbox. A vanished Reply (or group member) with a saved draft must never close the
+ * Inbox over that draft: when every matching draft is a send or follow-up that is still being
+ * cleared, hold the close until they clear. Any other saved draft keeps the Inbox open for good.
+ * Nothing happens unless the operator's own submit emptied a live (not held) fold.
+ */
+export function startEmptyCloseHold(input: {
+  /** The settle emptied the whole inbox. */
+  emptied: boolean;
+  /** The fold is held (dismissals unreadable), so an empty list is not a real empty. */
+  held: boolean;
+  /** The operator's last submit was on the entry that just left. */
+  submittedIsSelected: boolean;
+  /** Any saved draft exists for a Reply of the vanished entry, matched live or by id. */
+  preservedDraft: boolean;
+  /** The live saved drafts for the vanished entry's Replies, with why each was saved. */
+  matchedPreserved: readonly { replyId: string; reason: string | null }[];
+}): EmptyCloseStart {
+  if (!input.emptied || input.held || !input.submittedIsSelected) return { closeNow: false, hold: null };
+  if (!input.preservedDraft) return { closeNow: true, hold: null };
+  const matched = input.matchedPreserved;
+  if (matched.length > 0 && matched.every((draft) => draft.reason === "reply" || draft.reason === "follow-up")) {
+    return { closeNow: false, hold: matched.map((draft) => draft.replyId) };
+  }
+  return { closeNow: false, hold: null };
+}
+
+/**
+ * Re-checked on every render while a close is held. The hold is dropped without closing as soon
+ * as the list is no longer empty or the fold is held again, and the Inbox closes once every held
+ * Reply's saved draft is gone while the list is still empty.
+ */
+export function settleEmptyCloseHold(
+  hold: readonly string[] | null,
+  input: { entryCount: number; held: boolean; hasDraft: (replyId: string) => boolean },
+): { hold: readonly string[] | null; closeNow: boolean } {
+  if (hold === null) return { hold: null, closeNow: false };
+  if (input.entryCount > 0 || input.held) return { hold: null, closeNow: false };
+  if (hold.every((replyId) => !input.hasDraft(replyId))) return { hold: null, closeNow: true };
+  return { hold, closeNow: false };
 }
 
 /** Whether an entry shows the report `id`: the one it holds, or an earlier version it stands for. */

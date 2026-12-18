@@ -67,6 +67,18 @@ test("a healthy startup loads immediately without waiting for the timeout", asyn
   assert.deepEqual(f.screens, ["starting"]);
 });
 
+test("a refused duration replaces startup and stops readiness retries", async () => {
+  const f = fixture();
+  const done = f.startup.start();
+  await flush();
+  await f.startup.fail("live-duration-refused");
+  await done;
+  f.ready(true);
+  await f.startup.start();
+  assert.deepEqual(f.screens, ["starting", "live-duration-refused"]);
+  assert.equal(f.loads(), 0);
+});
+
 for (const screen of ["starting", "slow", "error"] as const) {
   test(`a failed ${screen} page retries without abandoning startup`, async () => {
     let failed = false;

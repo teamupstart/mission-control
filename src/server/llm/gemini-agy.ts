@@ -1,3 +1,4 @@
+import { liveRun } from "../live-run.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -6,6 +7,7 @@ import { launchEffortLevels, normalizeHarnessModelSelection } from "@shared/harn
 import { splitAgyModelId } from "@shared/model.ts";
 import type { LlmRunOptions } from "@shared/llm.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
+import { normalizeAgyPromptUsage } from "@shared/gemini-pricing.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { requireAgyVersion } from "../agy/version.ts";
 import { AppServerClient, AppServerError, type AppServerTransport } from "../harness/codex/app-server/client.ts";
@@ -122,29 +124,22 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function count(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
-}
-
 /**
  * `PromptResponse.usage` as spend, or null when the turn reported none.
  *
- * agy's counts do not overlap (`totalTokens = inputTokens + cachedReadTokens + cachedWriteTokens
- * + outputTokens` held on every measured turn), unlike Gemini CLI's, whose input included the
- * cached part - so nothing is subtracted here. `thoughtTokens` is outside that sum, so it is part
- * of `outputTokens`, and is recorded as the reasoning share of it.
+ * Uses the shared `normalizeAgyPromptUsage` rule so headless and interactive sessions reconcile
+ * cached reads/writes and thinking tokens identically.
  */
 export function agyPromptUsage(modelId: string, raw: unknown): LlmSpendModelUsage | null {
-  const usage = asRecord(raw);
-  if (!usage) return null;
-  const output = count(usage.outputTokens);
+  const split = normalizeAgyPromptUsage(raw);
+  if (!split) return null;
   return {
     modelId,
-    input: count(usage.inputTokens),
-    output,
-    reasoningOutput: Math.min(count(usage.thoughtTokens), output),
-    cacheRead: count(usage.cachedReadTokens),
-    cacheWrite: count(usage.cachedWriteTokens),
+    input: split.input,
+    output: split.output,
+    reasoningOutput: split.reasoningOutput,
+    cacheRead: split.cacheRead,
+    cacheWrite: split.cacheWrite,
     reportedCostUsd: null,
   };
 }
@@ -339,6 +334,7 @@ export async function runAgyOneShot(
     executable = await locateExecutable("agy", preflight);
     preflight.throwIfAborted();
     if (!executable) throw new Error('agent binary "agy" not found in the executable environment. Install the Antigravity CLI and sign in with `agy acp --login`.');
+    liveRun.assertCanStart();
     await requireAgyVersion(executable.path, preflight);
     preflight.throwIfAborted();
   } catch (error) {
@@ -359,6 +355,7 @@ export async function runAgyOneShot(
     cwd = join(stateHome, "workspace");
     mkdirSync(geminiDir, { recursive: true, mode: 0o700 });
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    liveRun.assertCanStart();
     child = spawn(executable.path, [...AGY_HEADLESS_ARGS, "--gemini-dir", geminiDir], {
       ...(GROUPS ? processLifetime.treeRootOptions : {}),
       cwd,
@@ -525,6 +522,7 @@ export async function runAgyOneShot(
       if (level) {
         await step("session/set_config_option", { sessionId, configId: "thought_level", value: level }, "session/set_config_option");
       }
+      liveRun.assertCanStart();
       const answer = asRecord(await step<unknown>("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: prompt }],

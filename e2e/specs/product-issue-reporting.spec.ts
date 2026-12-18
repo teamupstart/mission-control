@@ -877,20 +877,27 @@ test("a SAML SSO refusal names the organization, keeps the authorize link and th
  * width where the bar has shed most of its words, the button an unhappy person is hunting
  * for is still on screen, still named, and still opens the form.
  */
-test("the Feedback control stays reachable when the bar is compressed", async ({
-  dashboard,
-}) => {
-  await dashboard.setViewportSize({ width: 900, height: 800 });
-  const bar = dashboard.locator(".topbar");
-  await expect(bar).toBeVisible();
-  // One row, at the width that fires most of the ladder.
-  const height = await bar.evaluate((element) => element.getBoundingClientRect().height);
-  expect(height).toBeLessThan(80);
+test.describe("compressed topbar", () => {
+  // Keep fake agy signed out so default-on Gemini quota does not inject the Spend chip
+  // and exhaust every ladder rung at 900px (topbar-one-row.spec.ts owns the full ladder).
+  test.use({ daemonEnv: { FAKE_AGY_SIGNED_OUT: "1" } });
 
-  const feedback = dashboard.getByRole("button", { name: "Report product feedback", exact: true });
-  await expect(feedback).toBeVisible();
-  await feedback.click();
-  await expect(dashboard.getByRole("dialog", { name: "Report product feedback" })).toBeVisible();
+  test("the Feedback control stays reachable when the bar is compressed", async ({
+    dashboard,
+  }) => {
+    await dashboard.setViewportSize({ width: 900, height: 800 });
+    const bar = dashboard.locator(".topbar");
+    await expect(bar).toBeVisible();
+    // One row, at the width that fires most of the ladder.
+    await expect
+      .poll(() => bar.evaluate((element) => element.getBoundingClientRect().height))
+      .toBeLessThan(80);
+
+    const feedback = dashboard.getByRole("button", { name: "Report product feedback", exact: true });
+    await expect(feedback).toBeVisible();
+    await feedback.click();
+    await expect(dashboard.getByRole("dialog", { name: "Report product feedback" })).toBeVisible();
+  });
 });
 
 /**

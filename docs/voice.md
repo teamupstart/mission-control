@@ -545,11 +545,24 @@ while the shell key-down report is pending. On release or cancellation it posts
 `{ phase: "closed" }` to the transcript endpoint for that revision to clear the overlay.
 Late samples for the closed hold are ignored.
 
-The daemon accepts a direct release only under the currently valid grant it served to the
-listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
-no later than the current host time. Both the hold duration and the time from key-up to
-submission must be less than the negotiated hold watchdog (330 seconds with configurable capture,
-otherwise 120 seconds). A new hold's key-down must be strictly after
+The daemon accepts a direct release under the currently valid grant it served to the listener,
+or under a recently served grant in its bounded rolling window (up to eight grants for the same
+listener) when an operational change rotated or cleared `localHold` after key-up (such as a
+spoken-reply handoff, a transient push-to-talk session rotation, switching to unmuted Always-on,
+or an unpolled replacement grant). For a retired grant, key-down must precede the grant's
+withdrawal, and key-up must precede withdrawal or match it exactly when the daemon already
+recorded that confirmed key-up (so an unconfirmed partial hold cut off mid-hold is never
+delivered); playback conflict checks (`while-speaking`) still use the original grant's issuance time. Each retired grant keeps
+its own roster binding from when it was retired, so a spoken name passing to another agent evicts
+affected retired grants without blocking a newer grant from re-binding to the current roster.
+Safety and configuration boundaries clear the rolling window immediately: an active grant's
+spoken name passing to another agent, muting or turning Voice off, losing microphone permission,
+changing the input device or capture length, opting out of Direct push-to-talk, switching to an
+Always-on conversation, or replacing the listener. Active holds, live transcript previews, and spoken-Cancel onset checks remain bound
+strictly to the currently armed grant. Key-down must be at or after grant issuance. Key-up must be
+after key-down and no later than the current host time. Both the hold duration and the time from
+key-up to submission must be less than the negotiated hold watchdog (330 seconds with configurable
+capture, otherwise 120 seconds). A new hold's key-down must be strictly after
 the most recent direct key-up the daemon has recorded. The daemon advances this boundary
 when it validates the release, before it checks the audio cutoff or accepts the utterance
 for delivery.
@@ -580,7 +593,13 @@ silence, so each decode stays within the recognizer's limit, but those phrases a
 reports only the hold's first speech onset, retains the phrases in capture order, and after a
 confirmed release decodes each one and posts their joined text as a single utterance. Its word
 timings are measured from the first phrase's first sample, and its capture bounds run from that
-phrase's start through the last phrase's end. The live transcript and a dictation preview show
+phrase's start through the last phrase's end. If the Mac recognizer throws on a phrase, the
+listener logs the failure and sends the other phrases together in order. Their timings still
+include the skipped interval. The operator sees no notice for such a hold: only the log line
+records the lost phrase, so the posted message can be missing words in its middle. If no words
+survive a decode error, the listener reports `decode-failed`. A hold that decoded without errors
+but produced no words reports `no-words`.
+The live transcript and a dictation preview show
 the whole hold so far under that one onset: the helper decodes each completed phrase once and
 the open phrase on every pass. It can retain the configured message duration plus bounded lead-in and trailing quiet.
 The first excess sample's timestamp lets the helper apply key-up before deciding overflow.
@@ -2409,8 +2428,13 @@ Without one, it uses the speaker's display name. Voice samples and Mission Contr
 have no session speaker and do not show the pill.
 
 **Live captions** starts off. Turn it on to follow the spoken words below the name. Only the
-current audio part supplies captions. If you turn captions on during playback, the macOS listener
-uses the WAV already playing. It checks whole words in sequence against a second local speech
+current audio part supplies captions. The Mac listener skips caption recognition on CPU-only
+models, on numbered parts of a reply and while a capture is active or draining. This leaves
+the recognizer available for dictation while the speaker prepares the next part. Always-on
+interruption detection still uses the playing WAV as its echo reference.
+
+When eligible, the listener can align the WAV already playing, even if you turn captions on
+midway through it. It checks whole words in sequence against a second local speech
 model before using the sound level to locate each later onset. Standalone punctuation stays
 in the caption without taking a word's place. If recognition fails or matches only part of
 the line, the listener tries once more on the same audio without replaying it. The listener
@@ -2426,8 +2450,9 @@ When recognition is unavailable or matches only part of a line, the daemon uses
 speech activity in the playing WAV to pace the remaining words. It detects when
 speech resumes after silence and uses sustained rises in volume for connected
 speech. These cues approximate word boundaries. Listener timings take precedence
-as they arrive. If there are too few cues, the remaining words wait for more
-timings or normal completion. On interruption, the caption keeps visible words
+as they arrive. If there are too few cues, the daemon spaces the words proportionally
+across audible intervals in the synthesized WAV, skipping pauses and trailing silence.
+These estimates follow the selected playback speed. On interruption, the caption keeps visible words
 reached by either the listener or the audio cues. Late timing reports update
 that cutoff against the original stop time.
 Captions always use the original spoken text. Timings that
@@ -2843,10 +2868,16 @@ acknowledgment** both on, the final of a work request speaks the agent's spoken 
 **Direct answers** off it stays the generic cue, so the completion slot never carries content.
 
 **Sentence by sentence.** A Detailed or Extended answer plays as one job in parts, one sentence
-each: one event key, one at-most-once claim, one handoff and one capture pause. The first part is
+each: one event key, one at-most-once claim, one handoff and one capture pause. Overly long single
+sentences (more than 35 words or 220 characters) are split into balanced chunks at clause
+boundaries (semicolons, colons, commas, conjunctions, whitespace, or internal
+punctuation/character boundaries for a single overlong token) before synthesis
+while keeping sentence-budget counting and abbreviation rules unchanged. The first part is
 prepared within the usual preparation deadline; each later part is synthesized while the one
-before it plays, within 5 seconds (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`). A part that fails or
-runs late ends the answer after the last good part. The tail "More is in your inbox." is the last
+before it plays, with up to 15 seconds per attempt (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`,
+scaled higher if an individual chunk is unusually long) and one automatic retry on timeout or
+helper failure while playback stays active and uncancelled. A part that still fails or runs late
+after retry ends the answer after the last good part. The tail "More is in your inbox." is the last
 part when [Replies in the inbox](#replies-in-the-inbox-preview) files the rest.
 
 **Interruptions.** Pressing the talk key during a long answer, or during Play, stops it at once
@@ -2967,6 +2998,8 @@ grep -E "Voice call|\[voice\] (call|speech)" ~/.mission-control/daemon.log
 | `[voice] speech opened purpose=... textChars=... call=... job=...` | The daemon, when a routing question, a sample or a focus line opens. These take no row in `voice_announcements`, so this line is their only record. `job` is the line's random identifier, shared with its `started` and `playback` lines and never derived from its words. |
 | `[voice] speech handed purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, when a line is handed to the listener: the same moment `voice_announcements.handed_at` is written, and for every purpose, including routing questions and samples that write no row. A long answer logs one more `handed` line, with its own `part=`, as each later part is handed over; `handed_at` is written once, for the first handoff. It is written at that moment, so a handoff stays discoverable even if no start or outcome follows. It records only that the daemon offered the line to the listener: not that the listener fetched it, started it or played any of it. |
 | `[voice] speech started purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when the listener first reports a line started (each later part of a long answer adds its own `started` line, with its own `part=`). It is written at that moment, so a daemon that exits before the line ends still leaves it. It records the listener's report that playback began and nothing more: not which words were audible, and not that audio came out. A start the listener reported only in its end receipt is logged when that receipt arrives, which can be after the call cleared, so it reads `recovered=yes startUs=<the receipt's start time> callAtReceipt=...` in place of `call=`: `callAtReceipt` is what the daemon saw when the receipt arrived, never the state when playback began. |
+| `[voice] speech synthesis purpose=... part=... attempt=... reason=... retrying=... elapsedMs=... limitMs=... textChars=... words=... speed=... voice=... kind=... speaker=... job=...` | The daemon, whenever neural synthesis fails or times out for Part 1 or lookahead synthesis of Parts 2..N, noting `reason` (`timeout` or `error`), whether another attempt will run (`retrying=yes` or `no`), elapsed time, per-attempt limit, chunk length (`textChars`, `words`), playback `speed`, and the shared `job` identifier. Never logs spoken words or error prose. |
+| `[voice] speech-synthesizer failed voice=... part=... attempt=... reason=... retrying=... elapsedMs=... timeoutMs=... textChars=... words=... speed=...` | The daemon's neural synthesizer helper wrapper, when a synthesis request times out (`reason=timeout`), loses its helper process (`helper-exit`, which retries once inside the wrapper), returns an explicit failure (`error`), or returns malformed audio (`invalid-response`). Never logs spoken words. |
 
 `voice_announcements.handed_at` is written before the listener plays a line, so a row says a line
 was handed to speech, not that it was heard. The playback line records what the listener reported
@@ -3027,8 +3060,10 @@ with two CPU threads. The range covers that Mac configuration only.
 [Benchmark conditions and results](plans/voice-spoken-responses/plan.md#how-the-options-were-measured)
 
 The helper loads on demand and exits after ten idle minutes or at daemon shutdown.
-A synthesis request has five seconds,
-including one retry after a helper crash. A resolving card can warm the helper
+A synthesis request has a length-scaled timeout from a 15-second floor (`VOICE_SYNTHESIS_TIMEOUT_MIN_MS`,
+aligned with `VOICE_SPEECH_PREPARE_LIMIT_MS`) up to 30 seconds (`VOICE_SYNTHESIS_TIMEOUT_MAX_MS`),
+calculated at 1x synthesis cost regardless of playback `speed` and including one retry after an
+unexpected helper crash. A resolving card can warm the helper
 when Voice can ask aloud using a neural voice. Speech travels over private IPC as
 16-bit mono PCM WAV. The daemon caches the last 32 text, voice and speed combinations in memory.
 
@@ -4924,6 +4959,7 @@ can be traced afterwards from the log alone. None carries transcript text:
 | Line | Written by |
 |---|---|
 | `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `hold-ended` (`reason=directive-change`: a withdrawn grant or replaced revision ended a direct or daemon-directed hold that heard speech, and its words are posted; `reason=speech-to-play` or `playback-busy`: a spoken reply took the speaker, likewise), `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `voice-listener pid=…: Voice listener dictation event=phrase-failed reason=decode-failed revision=… phraseIndex=… phrases=… audioMs=… errorDomain=… errorCode=… errorType=…` | The Mac listener, forwarded by the desktop for each failed final decode. The index starts at one and the duration covers that phrase. Error descriptions and transcript text stay out of the log. A later `posted` event means other phrases survived. |
 | `Voice push-to-talk press not forwarded pressUs=… mode=… microphone=…` | The desktop, when a dedicated Push-to-talk press is not sent to the listener's pipe. |
 | `Voice push-to-talk press not delivered to the listener pressUs=… listener=…` | The desktop, when it forwarded a press but no running listener could read it. |
 | `[voice] push-to-talk grant withdrawn changed=… heldPressUs=… grant=… next=… revision=…` (or `replaced`) | The daemon, when a Direct push-to-talk grant it served stops covering the listener. `changed` lists what moved, comma-separated: `session`, `conversation`, `microphone`, `speaker`, `input`, `capture-length`, `mode:<mode>`, `roster-rebound`, `listener`, or `other`. `heldPressUs` is the press down at the time, or `none`; `next` is the grant that follows, or `none`, and `revision` the directive that carries it. |

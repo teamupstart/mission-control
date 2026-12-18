@@ -159,7 +159,7 @@ test("plan decisions submit the focused review and then the first remaining revi
   await expect(dialog.getByText("2 pending")).toBeVisible();
   await expect(dialog.getByRole("button", { name: /^Submit/ })).toBeDisabled();
   await dialog.getByRole("radio", { name: "Now" }).check();
-  const note = dialog.getByRole("textbox", { name: "Note to the agent: When?" });
+  const note = dialog.getByRole("textbox", { name: "Optional context: When?" });
   await note.fill("Use a small canary first");
   await capture(dialog, "plan-decisions-ready");
   await note.press("Meta+Enter");

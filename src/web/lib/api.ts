@@ -7,6 +7,7 @@ import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
+import type { WorkflowUnstartedExpected } from "@shared/workflow-unstarted.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
@@ -266,6 +267,16 @@ import {
   type RepoIndexConfigPatch,
   type RepoIndexView,
 } from "@shared/repo-index.ts";
+
+/** What the unstarted-workflow routes answer: the record, and the run on success. */
+export interface UnstartedWorkflowResult extends ActionResult {
+  runId?: string;
+  /** Set on Accept intent and start workflow: whether the intent was accepted, refused submit or not. */
+  accepted?: boolean;
+  code?: string;
+  /** The intent card that refused the submit, for `workflow_intent_proposal_open`. */
+  reviewId?: string;
+}
 
 export interface ActionResult {
   ok: boolean;
@@ -1768,10 +1779,22 @@ async function request<T extends ActionResult = ActionResult>(
 
 const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
   request<T>("POST", path, body, options);
+
+/**
+ * How long an unstarted workflow's Submit now or Accept intent and start workflow may wait for
+ * the daemon. A start reserves the session's evidence, so it gets longer than an intent answer.
+ * A timeout reads as a failed request and re-enables the control; the retry is safe, because the
+ * daemon keys the start on the episode and answers a repeat with the run it already started.
+ */
+const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
+
+/** How long a batch mark-read may wait for the daemon (`markVoiceRepliesReadBatch`). */
+const voiceReplyBatchRequestMs = 30_000;
+type VoiceReplyBatchResult = ActionResult & { clearedIds?: string[]; alreadyHandledIds?: string[]; code?: string };
 
 const pullRequestWritingPath = "/api/skills/pull-request-writing";
 const pullRequestWritingRequestMs = 5000;
@@ -2554,6 +2577,23 @@ export const api = {
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
   /**
+   * Start a bound Foreman Complete workflow that has not started after finished work: the
+   * unstarted-workflow Stuck row's Submit now. Names the episode the row was drawn for.
+   */
+  submitUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/submit`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
+  /** Accept the session's current intent, then start its unstarted workflow on it, as one request. */
+  acceptAndStartUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/accept-and-start`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
+  /**
    * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
    * request id.
    */
@@ -2790,9 +2830,26 @@ export const api = {
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
   /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
   markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Mark a captured subset of unread Replies in one conversation group read (Focused Inbox Phase 3). */
+  markVoiceRepliesReadBatch: async (
+    input: { ids: readonly string[]; groupKey: string; snapshotToken: string },
+    deadlineMs = voiceReplyBatchRequestMs,
+  ): Promise<VoiceReplyBatchResult> => {
+    const deadline = AbortSignal.timeout(deadlineMs);
+    const result = await post<VoiceReplyBatchResult>("/api/voice/replies/read-batch", input, { signal: deadline });
+    // Settled, never left pending: the card re-enables its controls and Retry remaining sends only the
+    // captured ids still unread (a batch that did commit answers them as already handled).
+    return deadline.aborted
+      ? { ok: false, error: "Marking these replies read took too long. Retry to mark the ones still unread." }
+      : result;
+  },
   dismissVoiceReplyFailure: (id: string) => del(`/api/voice/replies/failures/${encodeURIComponent(id)}`),
   /** Send reply: the operator's words to a Reply's agent, through its outbox. Takes the Reply out of the inbox. */
-  replyToVoiceReply: (id: string, text: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/reply`, { text }),
+  replyToVoiceReply: (id: string, text: string, confirmTargetSessionId?: string) =>
+    post<ActionResult & { code?: string; currentTargetSessionId?: string; currentTargetName?: string }>(
+      `/api/voice/replies/${encodeURIComponent(id)}/reply`,
+      confirmTargetSessionId ? { text, confirmTargetSessionId } : { text },
+    ),
   /**
    * Start a Reply's follow-up task, or dispatch the one an earlier press created. A failure after
    * the task was created still names it (`taskId`).

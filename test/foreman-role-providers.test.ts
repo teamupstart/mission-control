@@ -282,17 +282,17 @@ test("a Foreman provider this build cannot read is REPORTED at the group level, 
   setLlmConfig({ runner: "codex" });
   // Persisted directly: the panel cannot offer this, and the patch schema refuses it. A build
   // that once had it, or a hand-edited blob, is how it gets here.
-  setAppConfig(APP_CONFIG_ENTRIES.foreman, { ...getForemanConfig(), runner: "gemini" });
+  setAppConfig(APP_CONFIG_ENTRIES.foreman, { ...getForemanConfig(), runner: "unknown-provider" });
 
   const resolved = foremanGroupRunnerResolved();
   assert.equal(resolved.id, "codex", "an unreadable provider inherits the app-wide answer");
-  assert.equal(resolved.unknown, "gemini", "and says which id it could not honour");
+  assert.equal(resolved.unknown, "unknown-provider", "and says which id it could not honour");
   // The bare-id helper still answers what it always did, so its callers are unaffected.
   assert.equal(foremanGroupRunner(), "codex");
   // And a role with no override of its own reports the same thing one rung down, rather than
   // the two lines of the ladder disagreeing about what was dropped.
   assert.equal(foremanRoleRunner("review").id, "codex");
-  assert.equal(foremanRoleRunner("review").unknown, "gemini");
+  assert.equal(foremanRoleRunner("review").unknown, "unknown-provider");
 });
 
 test("a readable Foreman provider reports itself, with nothing dropped", () => {
@@ -348,10 +348,10 @@ test("an Inspector provider the operator set outranks both", () => {
 });
 
 test("an unreadable Inspector provider is reported rather than swallowed", () => {
-  setAppConfig(APP_CONFIG_ENTRIES.inspector, { runner: "gemini" });
+  setAppConfig(APP_CONFIG_ENTRIES.inspector, { runner: "unknown-provider" });
   const resolved = inspectorRunner();
   assert.equal(resolved.id, DEFAULT_LLM_RUNNER_ID);
-  assert.equal(resolved.unknown, "gemini");
+  assert.equal(resolved.unknown, "unknown-provider");
 });
 
 test("an unrelated Foreman write never pins a legacy role's provider", () => {

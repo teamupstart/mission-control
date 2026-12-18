@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 /**
@@ -425,7 +426,52 @@ for (const { limit, rounds, grantLabel } of [
     expect((await post(daemon, path + "/resubmit", { requestId: "over-budget" })).code).toBe("workflow_round_limit");
     const spent = await detail();
     expect(spent.run.gateState).toMatchObject({ parkedPhase: "capture_error" });
-    await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+    // The incident's grant landed while the page's first read of the run was still in flight.
+    // Hold that read until the grant's live update has reached the page, so it can only commit
+    // the pre-grant detail after the update, and the page must still catch up.
+    let release = (): void => {};
+    if (!grantLabel) {
+      await dashboard.addInitScript(() => {
+        const seen = window as unknown as { __streamOpen?: boolean; __runRounds?: number[] };
+        seen.__runRounds = [];
+        const Native = window.EventSource;
+        window.EventSource = class extends Native {
+          constructor(url: string | URL, options?: EventSourceInit) {
+            super(url, options);
+            if (String(url) !== "/events") return;
+            this.addEventListener("open", () => { seen.__streamOpen = true; });
+            // Recorded after the dispatch, so the dashboard's own listener has handled it.
+            this.addEventListener("message", event => setTimeout(() => {
+              const msg = JSON.parse(event.data);
+              if (msg.type === "workflow_run_upsert") seen.__runRounds!.push(msg.run.maxRepairRounds);
+            }));
+          }
+        };
+      });
+      // Reopen the stream through the recording wrapper, then open the run as the incident did:
+      // a hash change on a dashboard already running, so its first read is the only one.
+      await dashboard.reload();
+      await expectDashboardReady(dashboard);
+      await dashboard.waitForFunction(() => (window as unknown as { __streamOpen?: boolean }).__streamOpen === true);
+      const held = new Promise<void>(resolve => { release = resolve; });
+      let served = (): void => {};
+      const read = new Promise<void>(resolve => { served = resolve; });
+      await dashboard.route(url => url.pathname === path, async route => {
+        const response = await route.fetch();
+        served();
+        await held;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      const listed = dashboard.waitForResponse(response => new URL(response.url()).pathname === "/api/workflow-runs");
+      await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+      await read;
+      // The run list has answered, as it had in the incident, so the grant's update is the only
+      // news about the run while its first read is still out.
+      await (await listed).finished();
+      await expect(dashboard.locator(".wf-run-row.active")).toBeVisible();
+    } else {
+      await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+    }
     const header = dashboard.locator("header.wf-run-head");
     let request: { requestId: string; rounds: number };
     if (grantLabel) {
@@ -443,6 +489,9 @@ for (const { limit, rounds, grantLabel } of [
       const response = await dashboard.request.post(daemon.baseURL + path + "/grant-rounds", { data: request });
       expect(response.status()).toBe(200);
       expect(await response.json()).toMatchObject({ idempotent: false });
+      await dashboard.waitForFunction(granted => (window as unknown as { __runRounds: number[] }).__runRounds.includes(granted),
+        limit + rounds);
+      release();
     }
     const replay = await api<{ idempotent: boolean }>(daemon, path + "/grant-rounds", request);
     expect(replay.idempotent).toBe(true);
@@ -458,7 +507,12 @@ for (const { limit, rounds, grantLabel } of [
     await expect(start).toBeEnabled();
     await shoot(dashboard, `capture-error-granted-${rounds}-at-${limit}`);
     await start.click();
+    // Starting the round captures a fresh repository snapshot before it answers. Read the phase
+    // once that capture has finished rather than while it is still running.
+    const resubmitted = dashboard.waitForResponse(response =>
+      response.url() === daemon.baseURL + path + "/resubmit" && response.request().method() === "POST");
     await dashboard.getByRole("dialog").getByRole("button", { name: `Start round ${freshRound}` }).click();
+    expect((await resubmitted).status()).toBe(200);
     await expect.poll(async () => (await detail()).run.currentPhase).toBe("persona_feedback");
     const fresh = await detail();
     expect(fresh.submissions).toEqual(expect.arrayContaining(spent.submissions));

@@ -2,6 +2,7 @@ import {
   isActiveSetupDependencyId,
   SETUP_DEPENDENCY_INFO,
   setupDependencyFlagOn,
+  setupRemedyFor,
   type ActiveSetupDependencyId,
   type SetupDependencyId,
   type SetupDependencyInfo,
@@ -118,6 +119,8 @@ const SETUP_SIGN_IN_COMMANDS: readonly SetupSignInCommand[] = [
   { executable: "coderabbit", argv: ["coderabbit", "auth", "login"], daemonHome: true },
   // agy keeps its login under HOME: a different HOME reads as signed out (measured on 1.5.25).
   { executable: "agy", argv: ["agy", "acp", "--login"], daemonHome: true },
+  // `gh auth status` (the `gh-auth` probe) reads the daemon's own HOME, so the sign-in writes there.
+  { executable: "gh", argv: ["gh", "auth", "login", "--web", "--hostname", "github.com"], daemonHome: true },
 ];
 
 /** The sign-in entry this argv names exactly, or null. */
@@ -211,7 +214,8 @@ export async function executeSetupInstall(
   if (!setupDependencyFlagOn(body.id, deps.flagEnabled ?? featureEnabled)) {
     return refused(body.id, info.label, "This setup row is behind a preview feature that is off.", 404);
   }
-  const remedy = info.remedy;
+  // The remedy Setup draws under the live flags, so a flag-gated control runs what it shows.
+  const remedy = setupRemedyFor(body.id, deps.flagEnabled ?? featureEnabled, deps.catalog);
 
   let launch: TerminalLaunchSpec;
   switch (remedy.kind) {

@@ -61,8 +61,8 @@ async function authorProfile(page: Page, daemon: DaemonHandle): Promise<void> {
   const persona = editor.getByRole("combobox", { name: "Persona" });
   await persona.selectOption({ label: `${PERSONA} · built-in` });
   await editor.getByLabel("Profile instructions").fill(PROFILE_BRIEF);
-  // Pi is not offered: residents run on Claude Code or Codex only.
-  expect(await options(editor.getByRole("combobox", { name: "Harness" }))).toEqual(["claude", "codex"]);
+  // Pi is not offered: residents run on Claude Code, Codex, or Gemini (default-on).
+  expect(await options(editor.getByRole("combobox", { name: "Harness" }))).toEqual(["claude", "codex", "gemini"]);
   await editor.getByLabel("Default repository").fill(daemon.repo);
   await page.keyboard.press("Escape");
   await editor.getByRole("button", { name: "Save" }).click();

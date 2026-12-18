@@ -51,6 +51,21 @@ test("shipped cards have unique ids, valid release and flag references, no retir
   }
 });
 
+test("the timed live run card waits for its shipping release and needs no feature flag or Settings shortcut", () => {
+  const card = WHATS_NEW_CARDS.find(c => c.id === "daemon-timed-live-runs");
+  assert.ok(card);
+  assert.equal(card.introducedIn, "2.7.0");
+  assert.equal(card.featureFlag, undefined, "timed runs are opted into through the daemon environment");
+  assert.equal(card.action, undefined, "no dashboard setting configures the startup duration");
+  assert.equal(cardEnabled(card, FEATURE_FLAGS_DEFAULTS), true);
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.6.0").includes(card));
+  assert.ok(!releasedCards(WHATS_NEW_CARDS, "2.6.1").includes(card));
+  assert.ok(releasedCards(WHATS_NEW_CARDS, "2.7.0").includes(card));
+  assert.match(card.body, /MISSION_LIVE_DURATION=1h30m/);
+  assert.match(card.body, /waiting for your input can keep the run open/);
+});
+
+
 test("skipped-version upgrades to 2.6.1 only release the kept 2.6.0 subset and never retired cards", () => {
   assert.deepEqual(releasedCards(WHATS_NEW_CARDS, "2.5.0"), []);
   const releasedAt260 = releasedCards(WHATS_NEW_CARDS, "2.6.0");

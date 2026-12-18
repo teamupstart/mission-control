@@ -33,7 +33,6 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(EVIDENCE, `${name}.png`) });
 }
 
-const flagToggle = (page: Page) => page.getByRole("button", { name: /^Gemini via Antigravity CLI:/ });
 
 /** Every ACP request the fake received for one method, oldest first. */
 function acp<T = Record<string, unknown>>(daemon: DaemonHandle, method: string): T[] {
@@ -97,11 +96,7 @@ async function openInbox(page: Page): Promise<Locator> {
 }
 
 async function enableAndDispatch(page: Page, daemon: DaemonHandle, intent: string, model?: string, effort?: string): Promise<{ task: Task; session: Session }> {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await flagToggle(page).click();
-  await expect(flagToggle(page)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
-
-  // Gemini has one runtime: agy acp, driven in process.
+  // Gemini defaults on and has one runtime: agy acp, driven in process.
   const config = (await (await fetch(`${daemon.baseURL}/api/harnesses/config`)).json()) as {
     sessionRuntime: Record<string, string>;
   };
@@ -206,10 +201,6 @@ test("Gemini keeps the harness's starting approvals when Auto mode on dispatch i
   dashboard: page,
   daemon,
 }) => {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await flagToggle(page).click();
-  await expect(flagToggle(page)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
-
   await page.goto(`${daemon.baseURL}/#/settings/harnesses`);
   const setting = page.getByRole("checkbox", { name: /Start every dispatched .* with its harness's declared auto-mode posture/ });
   const saved = page.waitForResponse((r) => r.url().endsWith("/api/harnesses/config") && r.request().method() === "PUT");
@@ -926,9 +917,6 @@ test("a Gemini task hibernates and Resume reopens the same agy conversation", as
 test("a signed-out agy refuses the dispatch with the Antigravity sign-in step", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   writeFileSync(join(daemon.recordDir, "fake-agy-state.json"), JSON.stringify({ signedIn: false }));
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await flagToggle(page).click();
-  await expect(flagToggle(page)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
 
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.getByRole("button", { name: "Dispatch" }).click();
@@ -1167,7 +1155,7 @@ test("Google OAuth without an ACP tier still shows quota only in Spend", async (
   await shoot(page, "google-oauth-no-tier");
 });
 
-test("Spend changes fleet estimates to partial and clears the quota-only row when switching to the paid Gemini session", async ({ dashboard: page, daemon }) => {
+test("Spend keeps the paid fleet estimate exact beside a quota-only Google session and clears the quota-only row when switching to the paid Gemini session", async ({ dashboard: page, daemon }) => {
   const state = join(daemon.recordDir, "fake-agy-state.json");
   const model = "gemini-4-neon";
   writeFileSync(state, JSON.stringify({ apiKey: true }));
@@ -1195,8 +1183,10 @@ test("Spend changes fleet estimates to partial and clears the quota-only row whe
     await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
     await expect(page.locator(".console-detail .cost-chip").first()).toHaveText(cost);
     await spend.click();
-    await expect(row("Fleet today").locator(".spend-v")).toHaveText("partial");
-    await expect(row("Rate now").locator(".spend-v")).toHaveText("partial");
+    // The quota-only turn spends plan quota, not API dollars, so it adds tokens but no unknown price:
+    // the fleet dollar estimate stays the paid session's exact amount instead of turning partial.
+    await expect(row("Fleet today").locator(".spend-v")).toHaveText("≈<$0.01");
+    await expect(row("Rate now").locator(".spend-v")).toHaveText("<$0.01/hr");
     // Both turns contribute 1,440 tokens regardless of which session is selected.
     await expect(row("Tokens today").locator(".spend-v")).toHaveText("3k");
     await expect(row("Tokens today")).toHaveAccessibleDescription(/^2,880 tokens since midnight/);

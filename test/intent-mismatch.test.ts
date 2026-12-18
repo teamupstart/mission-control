@@ -126,6 +126,33 @@ test("the episode reads none, files one card, then reads open; a second card for
   assert.equal(((await again.json()) as { state: string }).state, "open");
 });
 
+test("a filing whose wording is the current intent's is refused with no card, and the episode is not used up", async () => {
+  const { session } = opened("noop");
+  for (const proposedIntent of [INTENT, "  Ship   the parser\r\n", `${INTENT}\n\n`]) {
+    const refused = await file(session.id, filing({ proposedIntent }));
+    assert.equal(refused.status, 409, proposedIntent);
+    assert.match(((await refused.json()) as { error: string }).error, /already the intent/);
+  }
+  assert.deepEqual(await state(session.id), { episodeKey: "intent:1:1", state: "none", answeredAt: null });
+  assert.equal(db.loadForemanIntentProposal(noteKeyFor(session), "intent:1:1"), null, "no Foreman card was written");
+  assert.deepEqual(registry.reviewsFor(session.id), [], "and no review of any kind");
+  assert.equal(registry.getSession(session.id)!.pendingReviews, 0);
+
+  // The next draft that does change the wording is still Foreman's one card for the episode.
+  const reviewId = await filed(session);
+  assert.equal(registry.getReview(reviewId)?.intentProposal?.proposed, "Ship the lexer");
+  assert.equal((await state(session.id)).state, "open");
+});
+
+test("the fallback for an over-long intent, which is the current intent cut to fit, files no card either", async () => {
+  const long = `Ship the parser. ${"Keep every token's position. ".repeat(400)}`.trim();
+  assert.ok(long.length > INTENT_MAX);
+  const { session } = opened("noop-long", long);
+  const refused = await file(session.id, filing({ expectedIntent: guard(1, 1, long), proposedIntent: long.slice(0, INTENT_MAX) }));
+  assert.equal(refused.status, 409, await refused.clone().text());
+  assert.equal((await state(session.id)).state, "none");
+});
+
 test("an intent longer than the editor allows is still the guard Foreman files against", async () => {
   const long = `Ship the parser. ${"Keep every token's position. ".repeat(400)}`.trim();
   assert.ok(long.length > INTENT_MAX);

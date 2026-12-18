@@ -9,6 +9,7 @@ import { fingerprint } from "../inspector/marker.ts";
 import { planLocalReview } from "../inspector/verdict.ts";
 import type { ReviewScheduler } from "../llm/review-scheduler.ts";
 import { ProviderFailure } from "../llm/provider-failure.ts";
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { run } from "../util/exec.ts";
 import { FULL_SHA } from "./commit-id.ts";
 import { credentialRefusalRepair, ReviewCredentialMemory } from "./persona-workload/credentials.ts";
@@ -241,6 +242,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
       body: retained?.sha256 ?? null, artifact: retained?.id ?? null });
     return { kind: "accepted" as const, plan: aggregate, artifacts: retained ? [retained] : [], canPublish };
   } catch (error) {
+    if (error instanceof LiveRunDraining) throw error;
     if (error instanceof InspectorWaitPersisted) return { kind: "inspector_wait_persisted" as const };
     if (runtime.automatic && !(error instanceof SettledFailure) && (!runtime.authorized() || runtime.signal.aborted)) {
       return { kind: "incomplete" as const, reason: "authorization", gapIds: [digest([attemptId, "authorization"])] };
@@ -355,6 +357,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
       let stepDeadline: number | undefined;
       while (!accepted) {
         await runtime.schedule(async () => {
+          liveRun.assertCanStart();
           const purpose = "inspector_review";
           const deadline = stepDeadline ??= runtime.automatic
             ? Math.min(ledger.deadline, Date.now() + input.timeoutMs) : ledger.deadline;
@@ -368,6 +371,10 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
           // Return a decision instead of throwing through the supervisor's
           // transaction. Act on it only once that transaction has committed.
           function reject(error: unknown): Error | "login" {
+            if (error instanceof LiveRunDraining) {
+              ledger.defer(id);
+              return error;
+            }
             const auth = error instanceof ProviderFailure && error.kind === "authentication";
             // Only daemon-authored instructions may reach the Command. The provider
             // diagnostic can contain arbitrary text, including the rejected credential.

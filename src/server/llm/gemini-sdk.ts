@@ -5,6 +5,7 @@ import { normalizeGeminiTokenUsage } from "@shared/gemini-pricing.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { executableChildEnv } from "../executables/locator.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
+import { liveRun } from "../live-run.ts";
 import { validateLlmImages } from "./images.ts";
 import { ProviderFailure } from "./provider-failure.ts";
 
@@ -258,6 +259,7 @@ export async function runGeminiSdkOneShot(
       },
     };
     let response: GeminiGenAiResponse;
+    liveRun.assertCanStart();
     try {
       response = await untilAborted(client.models.generateContent(request), controller.signal);
     } catch (error) {

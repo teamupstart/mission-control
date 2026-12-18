@@ -346,19 +346,27 @@ behind them; both act only for the operator and answer 404 while the preview is 
 
 ### Stuck rows
 
-Every session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in the
-**Stuck** section, right after **Waiting on you** and before **Did not fit**, unless Idle
-draws it. The rules and their thresholds are
-unchanged; the inbox reads the same list the `stuck` alert does, polled from the daemon every few
-seconds. With stall detection off in the alerts settings there are no Stuck rows.
+Every non-working session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in
+the **Stuck** section, right after **Waiting on you** and before **Did not fit**, unless Idle
+draws it. The rules and their thresholds are unchanged; the inbox reads the same list the `stuck`
+alert does, reconciled immediately against live session events over SSE. With stall detection off
+in the alerts settings there are no Stuck rows.
+
+Stuck rows are withdrawn immediately as soon as their owning session enters `working` state, and
+are never surfaced in the Attention Inbox (or counted in **to answer** / tray badges) while the
+session is `working`. Non-nudge items such as `request_input` questions, plan decisions, and
+reports are unaffected. **Silent while working** still drives the `stuck` desktop alert and Away
+digest when a working session goes quiet past its threshold, but does not appear as an inbox row
+while the session is `working`.
 
 The two idle rules, **Idle with work open** and **Workflow run parked**, are not in this
 section: their sessions are cards in [Idle's Stalled section](ui.md) instead, with the facts and
 the same fixes on the card, and they do not count in **to answer**. A pinned resident's idle stall
 is drawn there too: the stall outranks the pin, and a declared wait, so its card moves to the
 Stalled section. Only a stall Idle cannot draw stays: a resident shown in the residents drawer is
-not on the fleet, so it keeps its Stuck row here. **Silent while working** and **Foreman
-escalation unanswered** stay here. Dismissing a stall on either surface is one dismissal, kept until its facts change.
+not on the fleet, so it keeps its Stuck row here while it is not working. **Foreman escalation
+unanswered** stays here until the session resumes working or the escalation is resolved.
+Dismissing a stall on either surface is one dismissal, kept until its facts change.
 `POST /api/sessions/:id/inbox-message` is the route behind Nudge, Continue and Tell it to push.
 The `stuck` desktop alert follows the same stuck rules.
 
@@ -372,6 +380,7 @@ unfinished"), and offers the fix in place. Only controls whose target exists are
 | Idle with work open, only a queue open | how many queue items are open, and that a queue's items are handled in the session | **Continue** |
 | Workflow run parked | the missing step | **Resubmit** when a resubmission can move the run (a manual or Preview run waiting for the session), **Tell it to push** when the run waits for a pushed head and the branch holds commits the remote has not seen, **Continue** when the session's next turn reopens the round, and **Open run**. A run an ensemble started that is waiting for the session can only move when that ensemble submits again, so its row says so and offers Open run without Resubmit, Continue or a push |
 | Foreman escalation unanswered | what Foreman escalated | a reply box, when the session can receive messages |
+| Workflow not started (preview) | the bound workflow and why it did not start, the objective an accept would freeze, and the last refused start | **Submit now**, or **Accept intent and start workflow** when the latest instruction is unresolved. See [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
 
 When no unpushed commits are reported, a **Workflow run parked** row offers **Open run** and
 explains that a new commit must reach the remote branch. The message box remains available to
@@ -408,12 +417,14 @@ inbox card.
   so a new draft typed while it was sending stays in the box, even one with the same words.
 
 A failed action shows its error under the row. It stays until another action on the row starts,
-including a retry of the same one, or until the row reports a different stall. A row leaves on its
-own when the daemon stops reporting the stall, which is when the session moves again. Stuck rows
-count in **to answer**, one each. A stuck session that the board also paints amber is listed under
-Stuck and not again under Waiting on you; a session with open questions keeps its question row as
-well. If you dismissed its Stuck row and the session then turns amber, it is listed under Waiting
-on you, so an amber session always has a row.
+including a retry of the same one, or until the row reports a different stall. A row leaves
+immediately as soon as the session enters `working` state or the daemon stops reporting the stall,
+without waiting for a manual dismiss or poll cycle. Resuming work advances the session's activity
+clock so returning to `idle` afterward starts a fresh idle window and never re-raises an earlier
+Foreman escalation. Stuck rows count in **to answer**, one each. A stuck session that the board
+also paints amber is listed under Stuck and not again under Waiting on you; a session with open
+questions keeps its question row as well. If you dismissed its Stuck row and the session then
+turns amber, it is listed under Waiting on you, so an amber session always has a row.
 
 Speaking to an agent waiting inside a question or plan form can file the ask in the inbox.
 The agent receives the filed receipt and can list or withdraw the ask. Answering it sends the
@@ -688,6 +699,25 @@ length independent.
   **Reply delivery failures** notices surface storage save failures in the inbox; see
   [Replies in the inbox](voice.md#replies-in-the-inbox-preview) for retry, restart, and
   conversation-link behavior.
+- **Conversation summaries and unread actions.** While `focused-inbox` is on, unread Replies
+  that share a verified opaque conversation continuity key are combined into one local summary
+  card ordered by its oldest unread member. Replies with uncertain or legacy identity stay
+  isolated per request and never merge across sessions, forks, resets, or resident relaunches.
+  Each visible conversation group counts once in **to read** (alongside each visible Report,
+  labeled **items to read** in the title bar, tooltips, and accessible names), while questions,
+  plan forms, control requests, stalls, and backstops stay independent. A single unread Reply
+  uses the compact Phase 1 preview; a multi-reply group leads with the latest outcome and
+  timestamp, lists earlier timestamped updates, surfaces source-linked caveats, delivery reasons,
+  truncation notices, and links directly from the originals, and notes conflicting outcomes
+  without manufacturing resolution. Expanding **Show N originals**, playing audio, or opening the
+  conversation never marks anything read. **Mark N read** sends the explicit captured subset,
+  group key, and snapshot token to `POST /api/voice/replies/read-batch` (at most 1,000 IDs per
+  transaction), letting fresh arrivals survive untouched, treating already-cleared rows
+  idempotently, refusing stale/hidden/expired/protected targets, and retrying only outstanding
+  captured IDs on partial failure. **Cmd+Enter** and singular voice commands stay bound to one
+  explicitly selected visible original; replying to a Reply whose originating conversation changed
+  (such as a reset session or relaunched replacement resident) requires explicit handoff
+  confirmation before sending.
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
   `ui.inbox.writtenDetail` session read and operator-only write rules, and
   [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.

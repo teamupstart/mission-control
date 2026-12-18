@@ -1200,12 +1200,15 @@ test("a confirmation that narrows a held focus observation accepts the reply its
 });
 
 test("a reply before the first dashboard report requires a fresh card visible at speech capture", async t => {
-  const q = question();
   const router = registry.voiceRouter!;
   const now = Date.now();
   const start = performance.now();
   t.mock.timers.enable({ apis: ["Date"], now });
   t.mock.method(performance, "now", () => start + Date.now() - now);
+  // Any pause between the two real reads above is frozen into the mocked pair's skew. Re-sample
+  // it on these clocks, as `mockCaptureClock` does, or the router sees a wall-clock step.
+  router.reset();
+  const q = question();
   const requests = new Map<string, number>();
   const publish = registry.emitQuestionEvent.bind(registry);
   t.mock.method(registry, "emitQuestionEvent", (event: Parameters<typeof publish>[0]) => {

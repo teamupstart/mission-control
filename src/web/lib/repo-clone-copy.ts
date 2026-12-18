@@ -41,6 +41,7 @@ export const CLONE_ERROR_HINTS: Record<RepoCloneErrorCode, string> = {
   network: "Check the connection, then retry.",
   "disk-full": "Free some disk space, then retry.",
   timeout: "GitHub took too long. Retry in a moment.",
+  "origin-unread": "Retry once git answers in that checkout. A clone now could duplicate a repository this machine already has.",
   unknown: "Retry. If it keeps failing, run the clone in a terminal to see why.",
 };
 
@@ -60,6 +61,7 @@ export const CLONE_ERROR_ACTIONS: Record<RepoCloneErrorCode, readonly CloneError
   network: ["retry"],
   "disk-full": ["retry"],
   timeout: ["retry"],
+  "origin-unread": ["retry"],
   unknown: ["retry"],
 };
 
@@ -130,6 +132,22 @@ export const CLONE_COPY = {
   agentConfigHooks: "defines hooks, which run shell commands when an agent starts",
   agentConfigSymlink: "is a symlink, so it was listed and not read",
   handedBack: "It is now the Repo for this dispatch.",
+  useIt: "Use it",
+} as const;
+
+/**
+ * What Dispatch's footer buttons read while the Repo field holds a GitHub repository still to
+ * clone (phase 4). The operations themselves (`dispatchOperations`) keep their labels: those are the
+ * voice surface's reserved action names, and the clone is a step in front of the same operation.
+ */
+export const CLONE_OPERATION_LABELS = {
+  dispatch: "Clone and dispatch",
+  schedule: "Clone and schedule after dependencies",
+  backlog: "Clone and add to backlog",
+  /** Editing a backlog task, its shelve button reads Save. */
+  save: "Clone and save",
+  /** Ensemble's Review launch: clone, then review the plan; Launch stays its own press. */
+  review: "Clone and review launch",
 } as const;
 
 /** The state a job is in, in the words the row's status line uses. */

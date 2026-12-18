@@ -160,7 +160,7 @@ test("a dismissed question sends nothing and does not reopen by itself; the comm
   await settle();
   assert.equal(h.asked.length, 2);
   await h.reply("Delete");
-  assert.deepEqual(h.sent.map((request) => "option" in request && request.option), ["Delete"]);
+  assert.deepEqual(h.sent, [{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Delete" }]);
 });
 
 test("dismissing mid-paging sends nothing, and the command starts the question again from page one", async () => {

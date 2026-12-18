@@ -103,8 +103,18 @@ test("the nav-bar search matches a card's repository, agent name and backlog fac
   await filter.fill(costChip);
   await expect(tiles).toHaveCount(1);
   await expect(backlogCards).toHaveCount(0);
-  await filter.fill(await tiles.locator(".tile-seen").innerText());
-  await expect(tiles).toHaveCount(1);
+  // The last-seen cell is relative ("just now", "12s ago") and the card does not re-render on its
+  // own, while search reads it as of now: on a slow runner the two disagree. Render it fresh,
+  // then search what it says straight away, retrying across a one-second tick.
+  await expect(async () => {
+    await filter.fill("");
+    await dashboard.reload();
+    await expect(tiles).toHaveCount(1);
+    const seen = await tiles.locator(".tile-seen").innerText();
+    await dashboard.locator(".filter-box").click();
+    await filter.fill(seen);
+    await expect(tiles).toHaveCount(1, { timeout: 1_500 });
+  }).toPass({ timeout: 45_000 });
   await filter.fill(daemon.repo);
   await expect(tiles).toHaveCount(1);
 

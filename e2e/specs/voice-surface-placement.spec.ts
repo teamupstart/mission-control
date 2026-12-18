@@ -44,9 +44,9 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
     const countdownRow = section.getByRole("group", { name: "Send countdown & receipts" });
     const noticesRow = section.getByRole("group", { name: "Errors & small notices" });
     const pickerRow = section.getByRole("group", { name: "Recipient picker & larger cards" });
-    const countdown = section.getByLabel("Send countdown & receipts");
-    const notices = section.getByLabel("Errors & small notices");
-    const picker = section.getByLabel("Recipient picker & larger cards");
+    const countdown = section.getByRole("combobox", { name: "Send countdown & receipts" });
+    const notices = section.getByRole("combobox", { name: "Errors & small notices" });
+    const picker = section.getByRole("combobox", { name: "Recipient picker & larger cards" });
     const resetButton = section.getByRole("button", { name: "Reset all to Top center" });
     const map = section.getByRole("img");
 
@@ -173,9 +173,9 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
 
       const countdownRow = section.getByRole("group", { name: "Send countdown & receipts" });
       const pickerRow = section.getByRole("group", { name: "Recipient picker & larger cards" });
-      const countdown = section.getByLabel("Send countdown & receipts");
-      const notices = section.getByLabel("Errors & small notices");
-      const picker = section.getByLabel("Recipient picker & larger cards");
+      const countdown = section.getByRole("combobox", { name: "Send countdown & receipts" });
+      const notices = section.getByRole("combobox", { name: "Errors & small notices" });
+      const picker = section.getByRole("combobox", { name: "Recipient picker & larger cards" });
       await countdown.selectOption("top-center");
       await expect(countdown).toHaveValue("top-center");
       await expect(countdown).not.toHaveAttribute("aria-busy", "true");
@@ -223,7 +223,7 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
 
     await openVoiceTab(page, "On screen", daemon.baseURL);
     const section = page.getByRole("region", { name: "Voice surfaces placement" });
-    const picker = section.getByLabel("Recipient picker & larger cards");
+    const picker = section.getByRole("combobox", { name: "Recipient picker & larger cards" });
     const resetButton = section.getByRole("button", { name: "Reset all to Top center" });
     const map = section.getByRole("img");
 

@@ -951,6 +951,8 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
     );
     assert.ok(activationIndicator, "enabling voice-surface-placement while voice is on must emit voice_indicators");
     const versionAfterEnable = uiConfigView().voiceIndicatorVersion;
+    assert.ok(versionBeforeEnable, "voiceIndicatorVersion should exist before enabling voice-surface-placement");
+    assert.ok(versionAfterEnable, "voiceIndicatorVersion should exist after enabling voice-surface-placement");
     assert.ok(versionAfterEnable.revision > versionBeforeEnable.revision, "enabling voice-surface-placement advances voiceIndicatorVersion");
     assert.deepEqual(activationIndicator.voiceIndicatorVersion, versionAfterEnable);
     assert.deepEqual(activationIndicator.placements, defaultPlacements);

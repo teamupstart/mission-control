@@ -1,8 +1,8 @@
 import {
   VOICE_CONFIG_DEFAULTS,
   resolveEffectivePlacement,
+  type EffectiveVoicePlacement,
   type VoiceConfig,
-  type VoiceEffectivePlacement,
   type VoiceInWindowZone,
   type VoiceSurfaceCategory,
   type VoiceSurfacePlacement,
@@ -73,7 +73,7 @@ function joinList(items: readonly string[]): string {
 export interface SurfaceModel {
   readonly category: VoiceSurfaceCategory;
   readonly placement: VoiceSurfacePlacement;
-  readonly effective: VoiceEffectivePlacement;
+  readonly effective: EffectiveVoicePlacement;
   readonly isFallback: boolean;
   readonly desktopWouldFloat: boolean;
 }

@@ -64,6 +64,8 @@ export interface Entry extends Pair {
   /** Search seeds only. All removed ranges still require caller and registration checks. */
   removedDeclarations: { name: string; offset: number; nameEnd?: number; window?: { start: number; end: number } }[];
   addedDeclarations?: { name: string; offset: number; nameEnd: number }[];
+  /** Sealed-worktree matching-line counts for this entry's candidate search terms (capped at saturation). */
+  searchHits?: Record<string, number>;
   ranges: Core[];
   replacement: boolean;
 }

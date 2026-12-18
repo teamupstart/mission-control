@@ -92,6 +92,7 @@ type ReviewInput = Pick<PersonaWorkloadRequest, "attemptId" | "submissionId" | "
     rejectUnit?: (error: unknown) => void;
     persona?: import("@shared/workflow.ts").PersonaSnapshot;
     offDiffFindings?: ReadonlyMap<string, string>;
+    queryBytes?: number;
   };
 
 export class RepositoryReview {
@@ -230,11 +231,12 @@ export class RepositoryReview {
   }
 
   private async dispatch(input: ReviewInput, shutdown: AbortSignal, credentials?: ReviewCredentials): Promise<string> {
-    const { offDiffFindings, commitUnit, rejectUnit, authorized, ...workload } = input;
+    const { offDiffFindings, commitUnit, rejectUnit, authorized, queryBytes, ...workload } = input;
     const service = WorkflowRepositoryArtifactService.forRoot(this.store);
     const snapshot = service.activeSnapshot(input.submissionId);
     if (!snapshot) throw new Error("The submitted repository artifact is unavailable");
     const id = input.accounting.callId;
+    const unitBytes = queryBytes ?? INSPECTOR_UNIT_QUERY_BYTES;
     const request = PersonaWorkloadRequestSchema.parse({
       ...workload, version: 1, workloadId: id, idempotencyKey: id,
       requiredCapability: REPOSITORY_EVIDENCE_CAPABILITY, cancellationGeneration: 0,
@@ -242,7 +244,7 @@ export class RepositoryReview {
       policy: { version: 1, operations: REPOSITORY_OPERATION_IDS },
       budgets: input.accounting.purpose === "inspector_review"
         ? { ...REPOSITORY_DEFAULT_BUDGETS, attemptMs: Math.max(1, input.deadline - Date.now()),
-            ...(input.inspectorUnit ? { callBytes: INSPECTOR_UNIT_QUERY_BYTES, attemptBytes: INSPECTOR_UNIT_QUERY_BYTES } : {}) }
+            ...(input.inspectorUnit ? { callBytes: unitBytes, attemptBytes: unitBytes } : {}) }
         : REPOSITORY_DEFAULT_BUDGETS,
     });
     this.bindReaders(service);

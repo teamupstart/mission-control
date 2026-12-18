@@ -486,6 +486,14 @@ export function renderCopilotKnowledge(options: CopilotKnowledgeOptions = {}): C
   return { digest, hash, tokens, sections: reports, warnings, module: renderModule(digest, hash, tokens) };
 }
 
+function templateLiteral(text: string): string {
+  return "`" + text
+    .replaceAll("\\", "\\\\")
+    .replaceAll("`", "\\`")
+    .replaceAll("${", "\\${")
+    .replaceAll("\r", "\\r") + "`";
+}
+
 function renderModule(digest: string, hash: string, tokens: number): string {
   return "// GENERATED FILE - do not edit by hand.\n"
     + "//\n"
@@ -493,7 +501,7 @@ function renderModule(digest: string, hash: string, tokens: number): string {
     + "// and registries it names. Edit those and run `npm run copilot-knowledge`.\n"
     + "\n"
     + `/** Copilot's always-loaded knowledge digest, about ${tokens} estimated tokens. See \`docs/copilot.md\`. */\n`
-    + `export const COPILOT_DIGEST = ${JSON.stringify(digest)};\n`
+    + `export const COPILOT_DIGEST = ${templateLiteral(digest)};\n`
     + "\n"
     + "/** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */\n"
     + `export const COPILOT_DIGEST_HASH = ${JSON.stringify(hash)};\n`;

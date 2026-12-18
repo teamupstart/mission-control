@@ -1,5 +1,13 @@
 import { INSPECTOR_UNIT_REPLY_BYTES } from "@shared/inspector-review.ts";
-import { INSPECTOR_UNIT_TOOL_BYTES, PERSONA_WORKLOAD_PROMPT_CHARS, REPOSITORY_DEFAULT_BUDGETS } from "@shared/repository-access.ts";
+import { parseContextWindowSize } from "@shared/model.ts";
+import {
+  INSPECTOR_UNIT_LONG_CONTEXT_QUERY_BYTES,
+  INSPECTOR_UNIT_QUERY_BYTES,
+  INSPECTOR_UNIT_TOOL_BYTES,
+  INSPECTOR_UNIT_TOOL_FRAMING_BYTES,
+  PERSONA_WORKLOAD_PROMPT_CHARS,
+  REPOSITORY_DEFAULT_BUDGETS,
+} from "@shared/repository-access.ts";
 import { BRIEF_PATHS } from "../inspector/brief.ts";
 import type { Core, Entry } from "./local-inspector-inventory.ts";
 import { requiredSearches } from "./local-inspector-edits.ts";
@@ -7,9 +15,28 @@ import { digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
 
 export interface ReviewCapacity { window: number }
 
-export function serialCapacity(override?: ReviewCapacity) {
-  return { window: override?.window ?? 128_000, tools: INSPECTOR_UNIT_TOOL_BYTES,
-    reasoning: 16_000, reply: INSPECTOR_UNIT_REPLY_BYTES };
+export const DEFAULT_SERIAL_WINDOW = 128_000;
+export const LONG_CONTEXT_SERIAL_WINDOW = 512_000;
+
+export function serialCapacity(override?: ReviewCapacity, model?: string | null) {
+  if (override?.window !== undefined) {
+    return {
+      window: override.window,
+      tools: INSPECTOR_UNIT_TOOL_BYTES,
+      reasoning: 16_000,
+      reply: INSPECTOR_UNIT_REPLY_BYTES,
+      queryBytes: INSPECTOR_UNIT_QUERY_BYTES,
+    };
+  }
+  const longContext = Boolean(model) && parseContextWindowSize(model).longContext;
+  const queryBytes = longContext ? INSPECTOR_UNIT_LONG_CONTEXT_QUERY_BYTES : INSPECTOR_UNIT_QUERY_BYTES;
+  return {
+    window: longContext ? LONG_CONTEXT_SERIAL_WINDOW : DEFAULT_SERIAL_WINDOW,
+    tools: queryBytes + INSPECTOR_UNIT_TOOL_FRAMING_BYTES,
+    reasoning: 16_000,
+    reply: INSPECTOR_UNIT_REPLY_BYTES,
+    queryBytes,
+  };
 }
 
 // The root and unit hashes depend on the completed plan. Their hex encodings
@@ -37,6 +64,7 @@ export interface Source {
 export interface Assignment extends Source {
   searches: string[];
   searchEdits?: number[][];
+  advisorySearches?: string[];
   edges?: { id: string }[];
 }
 
@@ -84,8 +112,9 @@ export function renderAssignment(promptBytes: number, frame: string, role: Role,
   const sizing = { promptChars: prompt.length, transportBytes: Buffer.byteLength(JSON.stringify({ prompt })),
     tokenBound: Buffer.byteLength(prompt) };
   const calls = items.reduce((n, item) => n + item.searches.length + 1, guidanceReads(items));
+  const transportLimit = Math.max(256 * 1024, Math.min(PERSONA_WORKLOAD_PROMPT_CHARS, promptBytes * 2));
   const gap = calls > REPOSITORY_DEFAULT_BUDGETS.attemptCalls ? "query_budget"
     : sizing.tokenBound > promptBytes || sizing.promptChars > PERSONA_WORKLOAD_PROMPT_CHARS ||
-      sizing.transportBytes > 256 * 1024 ? "capacity" : null;
+      sizing.transportBytes > transportLimit ? "capacity" : null;
   return { prompt, sizing, gap };
 }

@@ -497,3 +497,34 @@ test("Local Inspector fits a deletion-heavy diff by removing only unchanged cont
   assert.match(blocked.kind === "action_required" ? blocked.reason : "", /400000.*bytes/);
   assert.equal(reviews, 1);
 });
+
+test("automatic Local Inspector distinguishes internal quota, query_budget, unsplittable, and token_exhausted reasons", async () => {
+  const input = preflight();
+  const base = "1".repeat(40), head = "2".repeat(40), tree = "3".repeat(40);
+  const cases = [
+    ["quota", /internal planning or storage quota/],
+    ["query_budget", /exceeded its repository query budget/],
+    ["unsplittable", /smallest review input still exceeds the provider limit/],
+    ["token_exhausted", /Check provider quota and submit again/],
+  ] as const;
+  for (const [reason, pattern] of cases) {
+    const result = await runCheck({
+      ...input,
+      headSha: head,
+      publicationTreeOid: tree,
+      policy: { checksEnabled: true, repoAllowlist: ["/fixture"] },
+      reserveRun: () => ({ granted: true, spent: 0, release: () => {} }),
+      localInspector: {
+        ...input.localInspector!,
+        automatic: true,
+        captured: true,
+        hasArtifact: () => true,
+        compare: async () => ({ head, mergeBase: base, baseRef: "origin/main", baseTip: base, empty: false, error: null }),
+        serial: async () => ({ kind: "incomplete" as const, reason, gapIds: ["deadbeef12345678"] }),
+      },
+    });
+    assert.equal(result.kind, "action_required");
+    assert.match(result.reason, pattern);
+    assert.match(result.reason, /Gap deadbeef1234\./);
+  }
+});

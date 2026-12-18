@@ -99,6 +99,7 @@ function indexCallerDeclarations(item: Content, entry: Entry) {
     const original = entry.ranges.find(r => r.side === "old" && r.start <= start && end <= r.end);
     if (!original) throw new ReviewGap("manifest", item.id);
     for (const { name, window } of declarationsInRange(entry.removedDeclarations, start, end)) {
+      if (!item.searches.includes(name)) continue;
       const proof = window ?? original;
       declarations.set(name, proof.start < start || proof.end > end || declarations.has(name) ? null
         : { item: item.id, symbol: name, path: item.anchor.path, start: proof.start, end: proof.end });
@@ -197,7 +198,7 @@ export async function runSerialInspector(runtime: Runtime, input: SerialReviewIn
         if (entry.gap) throw new ReviewGap(entry.gap, entry.id);
       throw new ReviewGap("inventory");
     }
-    const identity = digest({ version: 1, prompt: runtime.automatic ? 11 : 10, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
+    const identity = digest({ version: 1, prompt: runtime.automatic ? 13 : 12, repoRoot, runId, nodeId, attemptId, submissionId, round, segment,
       snapshot, comparison, publicationTree, inventory: plan.root, policy: lease.descriptor.policyVersion,
       goal: digest(goal), prior: digest(open), execution, threshold, timeoutMs, context });
     ledger = openInspectorLedger(store, {
@@ -291,7 +292,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
     function accept(call: string, raw: string, replay?: string) {
       const audits = store.inspectorAudits(call);
       const { reply, edges, resolutions } = verifyInspectorUnit({
-        unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open,
+        unit, call, attempt: attemptId, snapshot, raw, items, audits, changed, prior: open, queryBytes: plan.queryBytes,
         onParsed: parsed => { candidate = parsed; },
       });
       // Repeating the original assignment cannot discharge an unidentified gap.
@@ -392,7 +393,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
             if (transport && ledger.recover(id, gap, { kind: "transport", error: transport }))
               return new InspectorWaitPersisted();
             const missing = gap instanceof MissingConsumerGap ? gap.missing : [];
-            const evidence = inspectorQueryEvidence({ unit, call: id, attempt: attemptId, snapshot, audits: store.inspectorAudits(id) });
+            const evidence = inspectorQueryEvidence({ unit, call: id, attempt: attemptId, snapshot, audits: store.inspectorAudits(id), queryBytes: plan.queryBytes });
             const step = evidence instanceof ReviewGap ? undefined
               : nextStep(error, reason, missing, evidence, candidate, Date.now() >= deadline, assignedSources(items));
             const stop = step && refusalFor(step);
@@ -406,7 +407,7 @@ function serialDriver(runtime: Runtime, input: SerialReviewInput, ledger: Ledger
           try {
             await runtime.review.run({
               attemptId, submissionId, execution, prompt, images: [], deadline, authorized: runtime.authorized,
-              accounting: { runId, callId: id, attempt: number, purpose },
+              accounting: { runId, callId: id, attempt: number, purpose }, queryBytes: plan.queryBytes,
               inspectorUnit: { capability: INSPECTOR_UNIT_CAPABILITY, operation: identity, generation: ledger.generation, unitId: unit, role, oldRanges: oldRanges?.length ? oldRanges : undefined },
               commitUnit: raw => accept(id, raw),
               rejectUnit: runtime.automatic ? error => { decision = reject(error); } : undefined,

@@ -193,6 +193,8 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
           : result.reason === "search_exhausted" ? "Two follow-up checks could not verify the requested symbol search"
           : result.reason === "consumer_exhausted" ? "Two follow-up checks could not verify the affected callers"
           : result.reason === "unsplittable" ? "The smallest review input still exceeds the provider limit"
+          : result.reason === "quota" ? "The submission exceeded Local Inspector's internal planning or storage quota"
+          : result.reason === "query_budget" ? "The review unit exceeded its repository query budget"
           : result.reason === "unreconciled" ? "The previous call or its evidence could not be reconciled"
           : result.reason === "deadline" ? "The review deadline elapsed"
           : "Local Inspector could not verify the review (" + result.reason.replaceAll("_", " ") + ")";

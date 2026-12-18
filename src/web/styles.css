@@ -49351,7 +49351,7 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 }
 
 .voice-reply-selected-original {
-  border: 1px solid color-mix(in oklab, var(--accent) 45%, var(--border));
+  border: 1px solid color-mix(in oklab, var(--select) 45%, var(--border));
   border-radius: 8px;
   padding: 10px 12px;
   background: var(--bg-2);

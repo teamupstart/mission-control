@@ -88,15 +88,12 @@ export interface InboxReplyControls {
 function ReplyTimestamp({ filedAt }: { filedAt: number }): React.JSX.Element {
   const date = new Date(filedAt);
   const valid = Number.isFinite(filedAt) && !Number.isNaN(date.getTime());
-  return (
-    <time
-      className="voice-reply-time"
-      dateTime={valid ? date.toISOString() : undefined}
-      title={valid ? date.toLocaleString() : undefined}
-    >
+  const time = (
+    <time className="voice-reply-time" dateTime={valid ? date.toISOString() : undefined}>
       {relativeTime(filedAt)}
     </time>
   );
+  return valid ? <Tooltip label={date.toLocaleString()}>{time}</Tooltip> : time;
 }
 
 function historyUnavailableCopy(reply: Pick<VoiceReplyItem, "truncated">): string {

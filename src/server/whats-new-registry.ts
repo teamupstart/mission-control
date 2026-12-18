@@ -2,6 +2,7 @@ import {
   ACHIEVEMENTS_FLAG_ID,
   COPILOT_FLAG_ID,
   INBOX_TITLE_BAR_FLAG_ID,
+  WORKFLOW_MCP_AUTHORING_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import type { WhatsNewCard } from "@shared/whats-new.ts";
@@ -46,6 +47,14 @@ export const WHATS_NEW_CARDS: readonly WhatsNewCard[] = [
     body: "Voice addressing is on by default on Mac. If you already downloaded the speech model and allowed microphone access, listening may resume after this update. Mute the microphone or turn off Voice addressing in Feature flags to stop listening.",
     illustration: "voice",
     action: { label: "Set up voice", target: "settings/setup" },
+  },
+  {
+    id: "workflow-library-mcp-reads-preview",
+    introducedIn: "2.7.0",
+    featureFlag: WORKFLOW_MCP_AUTHORING_FLAG_ID,
+    title: "Sessions can read your workflow library",
+    body: "With the Workflow authoring through MCP preview on, a session can list and inspect your workflows, published versions, Personas, Session Actions and Commands through one MCP tool, and check a draft for errors without saving it. Sessions cannot change workflows yet.",
+    illustration: "library",
   },
 ];
 

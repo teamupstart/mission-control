@@ -68,6 +68,13 @@ export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 /**
+ * The one owner of the Workflow authoring through MCP preview's id: the `workflow_library` MCP
+ * tool's daemon route (`POST /mcp/workflow-library`). Off, every call from a signed session is
+ * refused with `flag_disabled`; the tool stays listed. See
+ * `docs/workflows.md#workflow-authoring-through-mcp`.
+ */
+export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
+/**
  * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
  * See `docs/worktrees-and-checks.md#leftover-checkouts`.
@@ -193,6 +200,14 @@ export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source"
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: WORKFLOW_MCP_AUTHORING_FLAG_ID,
+    label: "Workflow authoring through MCP",
+    description: "Let sessions read the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, and dry-run validation of a draft.",
+    stage: "preview",
+    sessionSetting: "Only the operator can let sessions use the workflow library through MCP.",
+    keywords: ["workflow", "mcp", "library", "authoring", "persona", "session action", "validate"],
+  },
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",

@@ -28,7 +28,8 @@ import { BUILD_COMMAND } from "./version.ts";
  * Health: a dot for the daemon and one for Foreman, which breathes while the service is well and
  * is still otherwise, then the link that opens the dashboard, then the inbox toggle and the common
  * commands as buttons (`CommandButton`), in the order given: with Headless mode on, the launcher
- * toggle and Answer with how many questions it would open. While the
+ * toggle, Answer with how many questions it would open, Workflows and Retros with how many reviews and
+ * offers wait. While the
  * daemon is not well the row names its address and the reason instead, and Foreman and the link are
  * left out. A narrow band shortens or leaves out the commands, each below its own width, before
  * anything the row had before them.
@@ -58,9 +59,10 @@ export const COMPACT_DAEMON_BELOW = 90;
 /**
  * Where the common commands give way, each by its own width so the one added last can go first.
  * In a card, with the longest words (`Foreman stopped`, `Close inbox`, a two-digit count), the row
- * takes 110 columns with every button whole, 97 without Workflows, 91 with the launcher shortened to
- * `l Launcher`, 79 without the launcher and 66 without Answer too.
+ * takes 123 columns with every button whole, 110 without Retros, 97 without Workflows, 91 with the
+ * launcher shortened to `l Launcher`, 79 without the launcher and 66 without Answer too.
  */
+export const RETROS_HIDE_BELOW = 124;
 export const WORKFLOWS_HIDE_BELOW = 111;
 export const LAUNCHER_SHORT_BELOW = 100;
 export const LAUNCHER_HIDE_BELOW = 92;
@@ -454,6 +456,21 @@ export function workflowsButton(workflows: { onPress: () => void }): CommandButt
     label: `${WORKFLOWS_HOTKEY} Workflows`,
     hideBelow: WORKFLOWS_HIDE_BELOW,
     onPress: workflows.onPress,
+  };
+}
+
+/** Retros, what `/mission-control-retros` opens and closes. */
+export const RETROS_HOTKEY = "r";
+
+/** `count` is the reviews waiting plus the retros worth running; the button is drawn quiet while it is 0. */
+export function retrosButton(retros: { count: number; onPress: () => void }): CommandButton {
+  return {
+    key: "retros",
+    hotkey: RETROS_HOTKEY,
+    label: `${RETROS_HOTKEY} Retros ${retros.count}`,
+    hideBelow: RETROS_HIDE_BELOW,
+    quiet: retros.count === 0,
+    onPress: retros.onPress,
   };
 }
 

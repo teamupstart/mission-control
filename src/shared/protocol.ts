@@ -1959,6 +1959,7 @@ export const ATTENTION_SNOOZE_RULES = [
   "silent-working",
   "unfinished-work",
   "workflow-parked",
+  "workflow-unstarted",
 ] as const satisfies readonly StallKind[];
 /** A stall rule a Stuck snooze can name. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
@@ -6180,6 +6181,7 @@ export type SpendReportBody = z.infer<typeof SpendReportSchema>;
  */
 export const ForemanHeartbeatSchema = z.object({
   workerId: z.string().min(1),
+  liveWork: z.object({ kind: z.enum(["acquire", "release"]), id: z.uuid() }).optional(),
 });
 export type ForemanHeartbeat = z.infer<typeof ForemanHeartbeatSchema>;
 
@@ -6224,7 +6226,12 @@ export interface ForemanLeaseResult {
   expiresAt: number;
   /** The worker that currently holds the lease (yours or someone else's). */
   holder: string;
+  /** Present once the daemon can own timed Foreman work. */
+  liveRun?: "unbounded" | "live" | "draining";
 }
+
+/** Relative duration of a timed work grant, measured by the daemon before sending it. */
+export const FOREMAN_LIVE_REMAINING_MS_HEADER = "x-mission-foreman-live-remaining-ms";
 
 /** Cap on an item's intent: it gets typed into a pane, so it can't be unbounded. */
 export const INTENT_MAX = 8000;
@@ -6422,12 +6429,17 @@ export const SetWorkItemStateSchema = z
       .max(500)
       .optional(),
     sendAttempts: z.number().int().min(0).optional(),
+    /** The daemon-issued sending stamp to match when a drain refusal left a resend unstarted. */
+    refundDrainedResendAt: z.number().int().min(0).optional(),
     verifyFailures: z.number().int().min(0).optional(),
     escalationReason: z.string().nullable().optional(),
     lastVerdict: z.string().nullable().optional(),
     proposedPayload: z.string().nullable().optional(),
   })
-  .refine((o) => Object.keys(o).length > 0, { message: "empty item update" });
+  .refine((o) => Object.keys(o).length > 0, { message: "empty item update" })
+  .refine((o) => o.refundDrainedResendAt === undefined || Object.keys(o).length === 1, {
+    message: "a drain refund cannot be combined with another item update",
+  });
 export type SetWorkItemState = z.infer<typeof SetWorkItemStateSchema>;
 
 /**
@@ -6586,11 +6598,19 @@ export const PromptedCompletionDispositionSchema = z.object({
     .max(PROMPTED_DECISION_GAPS_MAX)
     .optional()
     .default([]),
+  /**
+   * A review-artifact retire on a session whose Foreman Complete binding is still waiting to
+   * start (`PromptedCompletionDecision.bindingPending`). Only `retired` may carry it.
+   */
+  bindingPending: z.literal(true).optional(),
 }).refine(
   // Only a verifier verdict produces gaps. A `retired` or `empty` consumption carrying
   // "blocking gaps" would hand Phase 2 feedback no model ever wrote.
   (decision) => decision.outcome === "held" || decision.gaps.length === 0,
   { message: "Only a held prompted completion may carry blocking gaps" },
+).refine(
+  (decision) => decision.bindingPending === undefined || decision.outcome === "retired",
+  { message: "Only a retired prompted completion may say its binding is pending" },
 );
 export type PromptedCompletionDisposition = z.infer<typeof PromptedCompletionDispositionSchema>;
 

@@ -7,7 +7,7 @@ import {
 } from "./environment-checks.ts";
 import type { PipelineProviderId } from "./pipeline.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
-import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, REPOSITORY_CLONE_FLAG_ID } from "./feature-flag-registry.ts";
 import { VOICE_FLAG } from "./voice.ts";
 
 // External tooling Mission Control can explain, split from the daemon probes for the same
@@ -300,7 +300,7 @@ export type SetupCommandPurpose = "install" | "sign-in";
 
 export type SetupRemedy =
   | { kind: "link"; url: string; label: string }
-  | { kind: "command"; purpose: SetupCommandPurpose; argv: readonly string[]; note: string }
+  | { kind: "command"; purpose: SetupCommandPurpose; argv: readonly string[]; note: string; actionLabel?: string }
   | { kind: "provider-installer"; provider: PipelineProviderId }
   | { kind: "skill"; command: string }
   // The one remedy that is not an installation. It carries no argv for the same reason
@@ -789,6 +789,36 @@ export function setupDependencyFlagOn(
 }
 
 /**
+ * The `gh-auth` row's remedy while the `repository-clone` preview is on: one click opens
+ * `gh auth login --web` in a visible terminal. The catalog's own remedy stays the guide link, so
+ * with the flag off nothing about the row differs.
+ */
+export const SIGN_IN_WITH_GH_LABEL = "Sign in with gh";
+
+export const GH_AUTH_SIGN_IN_REMEDY: SetupRemedy = {
+  kind: "command",
+  purpose: "sign-in",
+  argv: ["gh", "auth", "login", "--web", "--hostname", "github.com"],
+  // What the button is called, here and in the clone card's Sign in action (`CLONE_COPY.signIn`).
+  actionLabel: SIGN_IN_WITH_GH_LABEL,
+  note: "Sign the GitHub CLI in to github.com through your browser, then press Re-check.",
+};
+
+/**
+ * The remedy a row offers under these flags: the catalog's, except that `gh-auth` signs in with
+ * one click while `repository-clone` is on. The Setup reading and the install route both read
+ * this, so the control Setup draws is the one the route will run.
+ */
+export function setupRemedyFor(
+  id: ActiveSetupDependencyId,
+  flagOn: (flag: FeatureFlagId) => boolean,
+  catalog: Readonly<Record<ActiveSetupDependencyId, SetupDependencyInfo>> = SETUP_DEPENDENCY_INFO,
+): SetupRemedy {
+  if (id === "gh-auth" && flagOn(REPOSITORY_CLONE_FLAG_ID)) return GH_AUTH_SIGN_IN_REMEDY;
+  return catalog[id].remedy;
+}
+
+/**
  * Every preview flag a Setup reading depends on: a family or dependency row that follows one. A dashboard re-reads
  * Setup when any of these changes, so a row never reports a flag as it was before the switch.
  */
@@ -796,6 +826,8 @@ export const SETUP_FLAG_INPUTS: readonly FeatureFlagId[] = [...new Set<FeatureFl
   ...Object.values(SETUP_FAMILY_INFO).flatMap((family) => (family.flag ? [family.flag] : [])),
   ...Object.values(SETUP_DEPENDENCY_INFO).flatMap((dep) => (dep.flag ? [dep.flag] : [])),
   ENTERPRISE_PACKAGES_FLAG,
+  // The `gh-auth` row's remedy follows this flag (`setupRemedyFor`).
+  REPOSITORY_CLONE_FLAG_ID,
 ])];
 
 /**
@@ -807,7 +839,7 @@ export function setupFlagsKey(flagOn: (flag: FeatureFlagId) => boolean): string 
 
 /**
  * The flags a Setup reading is stamped with (`SetupChecksView.flagsKey`): `setupFlagsKey` while a
- * gated family, gated dependency row, or the enterprise package preview is on, and nothing otherwise. Only then does any reading depend on
+ * gated family, gated dependency row, the enterprise package preview or the `gh-auth` sign-in preview is on, and nothing otherwise. Only then does any reading depend on
  * these flags, and with every such flag off the response stays the one an install without
  * them gave. The dashboard computes the live stamp the same way and re-reads on a mismatch.
  */
@@ -820,7 +852,9 @@ export function setupReadingFlags(flagOn: (flag: FeatureFlagId) => boolean): str
     const flag = SETUP_DEPENDENCY_INFO[id].flag;
     return flag !== undefined && flagOn(flag);
   });
-  return gatedFamily || gatedDependency || flagOn(ENTERPRISE_PACKAGES_FLAG) ? setupFlagsKey(flagOn) : undefined;
+  return gatedFamily || gatedDependency || flagOn(ENTERPRISE_PACKAGES_FLAG) || flagOn(REPOSITORY_CLONE_FLAG_ID)
+    ? setupFlagsKey(flagOn)
+    : undefined;
 }
 
 /**
@@ -1071,6 +1105,8 @@ export const SETUP_REPOSITORY_ANCHORS = {
   directories: "setup/repositories-directories",
   add: "setup/repositories-add",
   rescan: "setup/repositories-rescan",
+  /** The Clone folder row (`repository-clone` preview); the settings search control points here. */
+  cloneFolder: "setup/repositories-clone-folder",
 } as const;
 
 /** A collision-proof anchor slug, including the row's id namespace. */

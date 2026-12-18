@@ -261,7 +261,7 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
   const choice = assigned.voiceId === "supertonic-3/M2" ? "M3" : "M2";
   await picker.selectOption({ label: choice });
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 2. Edits apply");
+  await expect(editor).toContainText("Revision 2. Active hours and wake cadence apply on save. Other edits apply");
   await expect.poll(async () => (await api<ResidentProfile[]>(daemon, "/api/residents/profiles"))
     .find(candidate => candidate.id === profile.id)?.settings.identity.voice).toBe(`supertonic-3/${choice}`);
   await page.reload();
@@ -272,7 +272,7 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
   await mute.check();
   await expect.poll(async () => (await api<SpeakerSummary>(daemon, `/api/voice/speakers?resident=${encodeURIComponent(profile.id)}`)).muted).toBe(true);
   // The mute applies at once and is not a profile edit: the draft stays clean.
-  await expect(editor).toContainText(/Revision 2\. Edits apply/);
+  await expect(editor).toContainText(/Revision 2\. Active hours and wake cadence apply on save\. Other edits apply/);
   await expect(editor).not.toContainText("unsaved changes");
   await capture(identity, "resident-identity");
 });

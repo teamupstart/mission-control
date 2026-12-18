@@ -5,6 +5,7 @@
 import type { UpdateApplyOutcome, UpdateSnapshot } from "@shared/update.ts";
 import type { UpdateDialogChoice, UpdateDialogRequest } from "@shared/update-dialog.ts";
 import type { VoiceCardNotice, VoiceCardNoticeResult } from "@shared/voice-routing.ts";
+import type { VoiceFocusTargetReport } from "@shared/voice-focus-runtime.ts";
 import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
 export {};
@@ -14,6 +15,8 @@ declare global {
     isDesktop: boolean;
     showVoiceCardNotice?(input: VoiceCardNotice): Promise<VoiceCardNoticeResult>;
     dismissVoiceCardNotice?(id: string): void;
+    reportVoiceFocusTarget?(target: VoiceFocusTargetReport | null): void;
+    onFocusVoiceConfirmation?(callback: (cardId?: string) => void): () => void;
     onRecentlyHeard?(callback: () => void): () => void;
     revealVoiceDashboard?(options?: { activate?: boolean }): void;
     fixVoiceMicrophone?(): Promise<"checked" | "unavailable">;

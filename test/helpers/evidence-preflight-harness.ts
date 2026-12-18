@@ -47,9 +47,12 @@ export const { normalizePersonaName, normalizeWorkflowName, WORKFLOW_TEXT_EVIDEN
 export const { workflowCaptureFailure } = await import("../../src/shared/workflow-lifecycle.ts");
 export const { closeDb, openDb } = await import("../../src/server/db.ts");
 export const { ReviewManager } = await import("../../src/server/reviews.ts");
+const { applyFeatureFlagIntent } = await import("../../src/server/feature-flags/index.ts");
+const { PULL_REQUEST_WRITING_FLAG_ID } = await import("../../src/shared/feature-flag-registry.ts");
 
 export const repositoryRoot = process.cwd();
 setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot] });
+applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 
 export const passingRunner: LlmRunner = {
   id: "claude",

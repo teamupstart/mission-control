@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { Session } from "@shared/types.ts";
-import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // "Discovered" is not "ready", and a successful tmux write is not a delivered prompt.
@@ -364,6 +364,50 @@ test("waitForPromptAcceptedAtCwd resolves false when the agent just sits there",
   assert.equal(await registry.waitForPromptAcceptedAtCwd(CWD, BRIEF_MS), false);
 });
 
+test("drain stops waiting for prompt acknowledgement when dispatch has already settled", async (t) => {
+  const registry = new Registry();
+  const task = mkTask({ status: "running" });
+  registry.upsertTask(task);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const accepted = registry.waitForPromptAcceptedAtCwd(CWD, null, controller.signal, undefined, task.id);
+  assert.equal(await Promise.race([accepted, Promise.resolve("still waiting")]), false);
+});
+
+test("drain stops waiting for prompt acknowledgement when the dispatch task is removed", async (t) => {
+  const registry = new Registry();
+  const task = mkTask({ status: "dispatching" });
+  registry.upsertTask(task);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const accepted = registry.waitForPromptAcceptedAtCwd(CWD, null, controller.signal, undefined, task.id);
+  assert.equal(await Promise.race([accepted, Promise.resolve("still waiting")]), "still waiting");
+  registry.removeTask(task.id);
+  assert.equal(await Promise.race([accepted, Promise.resolve("still waiting")]), false);
+});
+
+test("drain keeps waiting for a submitted prompt through a provisional terminal exit", async (t) => {
+  const registry = new Registry();
+  const discovered = mkDiscovered({ syntheticId: "drain-transient-terminal" });
+  registry.applyDiscovery([discovered]);
+  sessionStart(registry);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  let settled = false;
+  const accepted = registry.waitForPromptAcceptedAtCwd(CWD, null, controller.signal, discovered.syntheticId)
+    .then(value => { settled = true; return value; });
+  registry.applyDiscovery([]);
+  assert.equal(registry.getSession(discovered.syntheticId)?.state, "exited");
+  await Promise.resolve();
+  assert.equal(settled, false);
+  registry.applyDiscovery([discovered]);
+  registry.applyHook({
+    agent: "claude", event: "UserPromptSubmit", sessionId: "agent-1", cwd: CWD,
+    transcriptPath: null, env: { tmuxPane: "%1" },
+  });
+  assert.equal(await accepted, true);
+});
+
 test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd", async () => {
   // Worktrees are one-per-task, and that isolation is what makes cwd a safe key here.
   const registry = new Registry();
@@ -383,4 +427,153 @@ test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd"
   });
 
   assert.equal(await accepted, false, "someone else's prompt is not evidence about mine");
+});
+
+for (const scenario of [
+  "unbounded", "passive pickup", "fast passive turn", "uncertain write", "refused", "task removed", "session removed",
+] as const) {
+  test(`uninstrumented terminal turn one: ${scenario}`, async (t) => {
+    const { liveRun } = await import("../src/server/live-run.ts");
+    const descriptor = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+    const timed = scenario !== "unbounded";
+    if (timed) Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+    t.after(() => Object.defineProperty(liveRun, "deadline", descriptor));
+    let admitting = true;
+    t.mock.method(liveRun, "allowsStart", () => admitting);
+
+    const registry = new Registry();
+    const task = mkTask({ id: `uninstrumented-${scenario}`, status: "dispatching" });
+    const discovered = mkDiscovered({ syntheticId: task.id });
+    registry.upsertTask(task);
+    registry.applyDiscovery([discovered]);
+    const listeners = registry.listenerCount("event");
+    let sends = 0;
+    let writtenAt = 0;
+    const dispatcher = new Dispatcher(registry, undefined, {
+      inject: async (_session, _intent, _deps, _guard, beforePaste) => {
+        beforePaste?.("prepare");
+        beforePaste?.("write");
+        writtenAt = Date.now();
+        sends++;
+        if (timed) admitting = false;
+        if (scenario === "refused") {
+          return { ok: false, pasted: true, submitVerified: false, submitRefused: true, error: "Enter was refused" };
+        }
+        if (scenario === "uncertain write") throw new Error("transport lost the write receipt");
+        return { ok: true, pasted: true, submitVerified: false };
+      },
+    });
+    const deliver = (dispatcher as unknown as {
+      deliverIntent(id: string, intent: string, cwd: string, instrumented: boolean, task: ReturnType<typeof mkTask>): Promise<void>;
+    }).deliverIntent.bind(dispatcher);
+    let finished = false;
+    const delivery = deliver(discovered.syntheticId, "work", CWD, false, task)
+      .catch((error: unknown) => error)
+      .finally(() => { finished = true; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(sends, 1);
+    if (scenario === "refused" || !timed) {
+      assert.equal(finished, true, "confirmed refusal and unbounded writes never wait for pickup");
+    } else {
+      assert.equal(finished, false, "dispatch still owns this possibly submitted turn");
+      registry.applyDiscovery([{ ...discovered, name: "another discovery sweep" }]);
+      assert.equal(registry.getSession(discovered.syntheticId)?.state, "working");
+      assert.equal(registry.getSession(discovered.syntheticId)?.stateConfirmed, false);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(finished, false, "discovery's presumed working state is not pickup");
+      if (scenario === "task removed") {
+        registry.removeTask(task.id);
+      } else if (scenario === "session removed") {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        registry.applyDiscovery([]);
+        assert.equal(registry.getSession(discovered.syntheticId)?.state, "exited");
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.equal(finished, false, "a provisional exit does not release a submitted turn");
+        t.mock.timers.runAll();
+        assert.equal(registry.getSession(discovered.syntheticId), undefined);
+      } else {
+        registry.applyPassiveActivity(registry.getSession(discovered.syntheticId)!, {
+          state: scenario === "fast passive turn" ? "idle" : "working",
+          lastActivity: writtenAt + 1,
+          turnStartedAt: writtenAt + 1,
+        });
+        registry.applyDiscovery([discovered]);
+      }
+    }
+    if (scenario === "refused") assert.match(String(await delivery), /Enter was refused/);
+    else if (scenario === "session removed") assert.match(String(await delivery), /left before the initial prompt was acknowledged/);
+    else assert.equal(await delivery, undefined);
+    assert.equal(sends, 1, "fallback delivery never retries");
+    assert.equal(registry.listenerCount("event"), listeners);
+  });
+}
+
+test("terminal turn-one delivery respects expiry and retains submitted prompts after timeouts", async (t) => {
+  const { configureLiveRun } = await import("../src/server/live-run.ts");
+  configureLiveRun(60_000);
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const { mkSession } = await import("./helpers/session-fixture.ts");
+  let admitting = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const session = mkSession({ state: "idle", cwd: CWD });
+  let sends = 0;
+  let expireOnSend = true;
+  let outcomeUnknown = false;
+  let refuseRetry = false;
+  let acknowledge!: (accepted: boolean) => void;
+  let waits = 0;
+  const registry = {
+    getSession: () => session,
+    waitForPromptAcceptedAtCwd: (_cwd: string, timeout: number | null) => {
+      if (timeout === null) return new Promise<boolean>(resolve => { acknowledge = resolve; });
+      waits++;
+      return Promise.resolve(false);
+    },
+    setTaskProvisioningSource: () => {},
+  } as unknown as InstanceType<typeof Registry>;
+  const dispatcher = new Dispatcher(registry, undefined, {
+    inject: async () => {
+      sends++;
+      if (refuseRetry && sends === 2) {
+        admitting = false;
+        return { ok: false, pasted: false, submitVerified: false, error: "retry refused before writing" };
+      }
+      if (expireOnSend) admitting = false;
+      return outcomeUnknown
+        ? { ok: false, pasted: true, submitVerified: false, error: "paste outcome unknown" }
+        : { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  const deliver = (dispatcher as unknown as {
+    deliverIntent(id: string, intent: string, cwd: string, instrumented: boolean, task: ReturnType<typeof mkTask>): Promise<void>;
+  }).deliverIntent.bind(dispatcher);
+  await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
+  assert.equal(sends, 0, "readiness completion cannot start a late task prompt");
+  for (const scenario of [
+    { expectedAttempts: 1, outcomeUnknown: false },
+    { expectedAttempts: 2, outcomeUnknown: false },
+    { expectedAttempts: 1, outcomeUnknown: true },
+    { expectedAttempts: 2, outcomeUnknown: false, refuseRetry: true },
+  ]) {
+    const { expectedAttempts } = scenario;
+    sends = 0;
+    waits = 0;
+    admitting = true;
+    expireOnSend = expectedAttempts === 1;
+    outcomeUnknown = scenario.outcomeUnknown;
+    refuseRetry = scenario.refuseRetry ?? false;
+    let finished = false;
+    const delivery = deliver(session.id, "work", CWD, true, mkTask()).then(
+      () => { finished = true; },
+      (error: unknown) => { finished = true; return error; },
+    );
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(waits, expectedAttempts, "the ordinary acknowledgement windows elapsed");
+    assert.equal(sends, expectedAttempts, "retries stop at expiry or after the second attempt");
+    assert.equal(finished, false, "dispatch still owns the submitted prompt");
+    admitting = false;
+    acknowledge(true);
+    assert.equal(await delivery, undefined);
+    assert.equal(sends, expectedAttempts, "late acknowledgement does not trigger another paste");
+  }
 });

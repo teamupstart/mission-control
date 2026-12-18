@@ -75,7 +75,6 @@ test("a browser refers Goal confirmation to the desktop, where the operator conf
     const page = await application.firstWindow();
     await expect(page.getByRole("button", { name: "Dispatch" }).first()).toBeVisible({ timeout: 60_000 });
     const setPreview = (enabled: boolean) => api(daemon, "/api/feature-flags", { kind: "flag", id: "relayed-goal-amendments", enabled }, "PUT");
-    await setPreview(true);
     await api(daemon, "/api/ui/config", { layout: "console", conversationView: "chat", lineDensity: "expanded" }, "PUT");
     const sender = await dispatch(daemon, "Voice PM");
     const target = await dispatch(daemon, "Voice implementation");

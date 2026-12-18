@@ -474,6 +474,52 @@ test("oversized Codex sign-in output cannot authorize form disclosure even with 
   });
 });
 
+test("a prepared Codex form turn participates in live-run admission and drain", async t => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const rig = setup(t, "print");
+  rig.control("codex", { login: "subscription", description: "Codex edit" });
+  const abort = new AbortController();
+  const signal = abort.signal;
+  t.after(() => abort.abort());
+  const prepared = await llmRunner("codex").prepareFormConversation?.(AbortSignal.timeout(15_000));
+  assert.ok(prepared && prepared !== "signed-out");
+  const run = () => prepared.run("fixture speech", {
+    model: MODEL.codex, signal, timeoutMs: 8_000, systemPrompt: "",
+    schema: renderJsonSchema(voiceFormPatchSchema(snapshot())),
+  });
+  let admitting = false;
+  let trackedAtAdmission = false;
+  t.mock.method(liveRun, "allowsStart", () => {
+    if (admitting) trackedAtAdmission ||= liveRun.inFlight > 0;
+    return admitting;
+  });
+  await assert.rejects(run(), LiveRunDraining);
+  assert.deepEqual(rig.entries("codex").map(entry => entry.kind), ["probe"]);
+  assert.equal(liveRun.inFlight, 0);
+  admitting = true;
+  assert.match((await run()).text, /Codex edit/);
+  assert.ok(trackedAtAdmission, "the admitted spawn gate sees an in-flight form turn");
+  assert.equal(liveRun.inFlight, 0);
+
+  rig.control("codex", { login: "subscription", failure: "hang" });
+  const pending = run().then(() => ({ success: true as const }), error => ({ success: false as const, error }));
+  const deadline = performance.now() + 10_000;
+  try {
+    while (rig.turns("codex").length < 2) {
+      assert.ok(performance.now() < deadline, "the fixture provider turn did not start");
+      await delay(10);
+    }
+    assert.ok(liveRun.inFlight > 0, "drain still owns the turn while the provider is running");
+  } finally {
+    abort.abort();
+    const outcome = await pending;
+    if (outcome.success) assert.fail("the hanging fixture must not complete successfully");
+    assert.ok(outcome.error instanceof Error);
+    assert.match(outcome.error.message, /^codex exec aborted$/, "manual abort, not a provider timeout, settled the turn");
+  }
+  assert.equal(liveRun.inFlight, 0, "cancellation also releases form-turn ownership");
+});
+
 test("Codex skips the form turn when the requested model is absent from its bundled catalog", async t => {
   const rig = setup(t, "print");
   rig.control("claude", { login: "out" });

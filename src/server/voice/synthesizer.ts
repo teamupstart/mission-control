@@ -1,13 +1,20 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { once, EventEmitter } from "node:events";
-import type { VoiceSpeechVoice } from "@shared/voice-speech.ts";
+import { spokenWords } from "@shared/voice-announcements.ts";
+import {
+  VOICE_SPEECH_PREPARE_LIMIT_MS, synthesisTimeoutMs, type VoiceSpeechVoice,
+} from "@shared/voice-speech.ts";
 import { resolveOwnedRuntime } from "../../shared/owned-runtime.mjs";
 import { currentOwnedRuntime } from "../owned-runtime.ts";
 import { speechHelperPath } from "../config.ts";
 import type { SpeechRequest, SpeechReply } from "../../voice-speaker/protocol.ts";
 import type { VoiceSynthesizer } from "./speech.ts";
 
+export { synthesisTimeoutMs };
+
 type Audio = Awaited<ReturnType<VoiceSynthesizer["synthesize"]>>;
+type SynthesisPart = { index: number; count: number };
+type SynthesisFailureReason = "timeout" | "helper-exit" | "error" | "invalid-response";
 
 function startHelper(directory: string) {
   const runtime = resolveOwnedRuntime(currentOwnedRuntime());
@@ -27,7 +34,30 @@ export class NeuralSynthesizer implements VoiceSynthesizer {
   constructor(
     private readonly directory: () => string | null,
     private readonly start: (directory: string) => ChildProcess = startHelper,
+    private readonly now: () => number = () => performance.now(),
   ) {}
+
+  private logFailure(info: {
+    voice: string;
+    part?: SynthesisPart;
+    attempt: number;
+    reason: SynthesisFailureReason;
+    willRetry: boolean;
+    elapsedMs: number;
+    timeoutMs: number;
+    text: string;
+    speed: number;
+  }) {
+    const partIndex = info.part?.index ?? 1;
+    const partCount = info.part?.count ?? 1;
+    // Only counts, timings and identifiers: never log the spoken words or raw error prose.
+    console.warn(
+      `[voice] speech-synthesizer failed voice=${info.voice} part=${partIndex}/${partCount} ` +
+      `attempt=${info.attempt} reason=${info.reason} retrying=${info.willRetry ? "yes" : "no"} ` +
+      `elapsedMs=${Math.max(0, Math.round(info.elapsedMs))} timeoutMs=${info.timeoutMs} ` +
+      `textChars=${info.text.length} words=${spokenWords(info.text)} speed=${info.speed}`,
+    );
+  }
 
   private launch(directory: string) {
     const child = this.start(directory);
@@ -52,15 +82,17 @@ export class NeuralSynthesizer implements VoiceSynthesizer {
     this.idle.unref();
   }
 
-  private async request(message: SpeechRequest, caller?: AbortSignal): Promise<SpeechReply> {
+  private async request(message: SpeechRequest, caller?: AbortSignal, part?: SynthesisPart): Promise<SpeechReply> {
     const directory = this.directory();
     if (!directory) throw new Error("No verified speech model");
-    const deadline = AbortSignal.timeout(5000);
+    const timeoutMs = message.type === "synthesize" ? synthesisTimeoutMs(message.text) : VOICE_SPEECH_PREPARE_LIMIT_MS;
+    const deadline = AbortSignal.timeout(timeoutMs);
     const lifetime = this.lifetime.signal;
     const signal = AbortSignal.any(caller ? [deadline, lifetime, caller] : [deadline, lifetime]);
     for (let attempt = 0; ; attempt++) {
       signal.throwIfAborted();
       this.keepAlive();
+      const attemptStartedAt = this.now();
       const helper = this.helper ??= this.launch(directory);
       if (message.type === "synthesize") helper.usedForSynthesis = true;
       const id = ++this.serial;
@@ -84,8 +116,27 @@ export class NeuralSynthesizer implements VoiceSynthesizer {
         this.keepAlive();
         return reply;
       } catch (error) {
+        const elapsedMs = this.now() - attemptStartedAt;
+        if (deadline.aborted && !lifetime.aborted && !caller?.aborted) {
+          if (message.type === "synthesize") {
+            this.logFailure({
+              voice: message.voice, part, attempt: attempt + 1, reason: "timeout",
+              willRetry: false, elapsedMs, timeoutMs, text: message.text, speed: message.speed,
+            });
+          }
+          signal.throwIfAborted();
+        }
         signal.throwIfAborted();
-        if (attempt || !helper.closed.signal.aborted) throw error;
+        const helperExited = helper.closed.signal.aborted;
+        const willRetry = !attempt && helperExited;
+        if (message.type === "synthesize") {
+          this.logFailure({
+            voice: message.voice, part, attempt: attempt + 1,
+            reason: helperExited ? "helper-exit" : "error",
+            willRetry, elapsedMs, timeoutMs, text: message.text, speed: message.speed,
+          });
+        }
+        if (!willRetry) throw error;
       } finally {
         signal.removeEventListener("abort", retire);
       }
@@ -97,7 +148,11 @@ export class NeuralSynthesizer implements VoiceSynthesizer {
     else void this.request({ type: "warm" }).catch(() => { /* An actual request can start a fresh helper. */ });
   }
 
-  async synthesize(text: string, voice: VoiceSpeechVoice, { signal, speed = 1 }: { signal?: AbortSignal; speed?: number } = {}): Promise<Audio> {
+  async synthesize(
+    text: string,
+    voice: VoiceSpeechVoice,
+    { signal, speed = 1, part }: { signal?: AbortSignal; speed?: number; part?: SynthesisPart } = {},
+  ): Promise<Audio> {
     signal?.throwIfAborted();
     if (voice.engine !== "neural" || !this.directory()) throw new Error("No verified neural voice");
     const key = JSON.stringify([text, voice.id, speed]);
@@ -106,8 +161,13 @@ export class NeuralSynthesizer implements VoiceSynthesizer {
       this.cache.delete(key);
       if (this.helper) this.keepAlive();
     } else {
-      const reply = await this.request({ type: "synthesize", text, voice: voice.id, speed }, signal);
+      const startedAt = this.now();
+      const reply = await this.request({ type: "synthesize", text, voice: voice.id, speed }, signal, part);
       if (!("wav" in reply) || !(reply.wav instanceof Uint8Array) || !Number.isFinite(reply.durationMs) || reply.durationMs <= 0) {
+        this.logFailure({
+          voice: voice.id, part, attempt: 1, reason: "invalid-response", willRetry: false,
+          elapsedMs: this.now() - startedAt, timeoutMs: synthesisTimeoutMs(text), text, speed,
+        });
         throw new Error("Invalid synthesis response");
       }
       audio = { wav: new Uint8Array(reply.wav), durationMs: reply.durationMs };

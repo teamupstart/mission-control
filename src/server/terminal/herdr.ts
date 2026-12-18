@@ -1,6 +1,7 @@
 import type { TerminalInventory } from "./inventory.ts";
 import { binDropEnv, binEnv, binUnsupportedReason, resolveBin } from "./bin.ts";
 import { FIXED_OS_EXECUTABLES } from "../executables/catalog.ts";
+import { LiveRunDraining } from "../live-run.ts";
 import {
   asTerminal,
   createHerdrClient,
@@ -9,6 +10,7 @@ import {
   type HerdrProbe,
 } from "./herdr-client.ts";
 import { defaultExec, heldInComposer, type TerminalExec } from "./exec.ts";
+import { TerminalLaunchDrainCleanupError } from "./launch-error.ts";
 import { userProcessRunning } from "./server-process.ts";
 import { PLAIN_NAMES } from "./names.ts";
 import { shellCommand } from "./shell.ts";
@@ -205,8 +207,10 @@ export function herdrMultiplexer(
       // `pane.send_input` observes the pane's live bracketed-paste mode. No synthetic
       // markers are added, and no Enter key is included on this composer path - which is
       // the whole of what `heldInComposer` claims.
-      paste: async (target, text) =>
-        heldInComposer(unsupported() ?? (await client.sendInput(target.paneId, text))),
+      paste: async (target, text, beforePaste) =>
+        heldInComposer(unsupported() ?? (await (beforePaste
+          ? client.sendInput(target.paneId, text, undefined, beforePaste)
+          : client.sendInput(target.paneId, text)))),
     },
 
     capture: async (target) => {
@@ -238,6 +242,7 @@ export function herdrMultiplexer(
           label: spec.name,
           cwd: spec.cwd,
           focus: spec.select,
+          ...(spec.beforeSpawn ? { beforeWrite: spec.beforeSpawn } : {}),
         });
         if (!created.ok) return asTerminal(created);
 
@@ -254,7 +259,29 @@ export function herdrMultiplexer(
         };
 
         const command = shellCommand(spec.argv);
-        const delivered = await client.sendInput(paneId, command);
+        let delivered: TerminalResult;
+        try {
+          delivered = await (spec.beforeSpawn
+            ? client.sendInput(paneId, command, undefined, spec.beforeSpawn)
+            : client.sendInput(paneId, command));
+        } catch (error) {
+          const closed = await client.closeWorkspace(workspaceId).catch((cause: unknown) => {
+            if (!(error instanceof LiveRunDraining)) throw cause;
+            return { ok: false, error: cause instanceof Error ? cause.message : String(cause) };
+          });
+          if (closed.ok) throw error;
+          const detail = closed.error ?? "Herdr workspace close failed";
+          if (error instanceof LiveRunDraining) {
+            // The guard ran before writing any command bytes. A failed close leaves a shell
+            // whose exact workspace needs tracking, without making the agent launch uncertain.
+            throw new TerminalLaunchDrainCleanupError({
+              homeName: spec.name,
+              homeBackend: "herdr",
+              terminalResourceId: `multiplexer:herdr:${workspaceId}`,
+            }, detail);
+          }
+          return { ok: false, outcomeUnknown: true, error: detail };
+        }
         if (!delivered.ok) {
           // An outcome-unknown delivery may have reached the pane and started an agent, so
           // it is the one failure that keeps its workspace.

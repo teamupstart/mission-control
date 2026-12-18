@@ -36,6 +36,7 @@ import { activeAgentCount } from "../foreman/backlog-machine.ts";
 import { pendingFor, reviewBelongsTo, taskOwningSession, type InboxPending } from "./approval.ts";
 import { resolveCaller, taskOrigins, type ResolvedCaller } from "./caller.ts";
 import { fixesFor } from "./fix-offer.ts";
+import { isRetroReview, loadRetroKnown, type RetroKnown } from "./retro-review.ts";
 import { reviewerRowsFor, runChecksFor } from "./reviewers.ts";
 import { taskCanMessage, type HomeDispatchCaller, type TaskOrigin } from "./sessions.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
@@ -357,6 +358,12 @@ function queuePositions(tasks: readonly Task[]): Map<string, number> {
   return new Map(queued.map((t, i) => [t.id, i + 1]));
 }
 
+/** A task's pending request as the item carries it, marked when it is a retro's memory review. */
+function pendingItemFor(review: ReviewItem, task: Task, resident: boolean, retroKnown: () => RetroKnown): InboxPending {
+  const pending = pendingFor(review, resident);
+  return !resident && isRetroReview(review, task, retroKnown()) ? { ...pending, retroReview: true } : pending;
+}
+
 /** The id prefix of an item that stands for a pending review no task can be named for. */
 export const UNATTRIBUTED_ITEM_PREFIX = "review:";
 
@@ -429,7 +436,7 @@ function unanswerable(pending: InboxPending): InboxPending {
  * review (`review:{id}`), carrying the task's title, kind and harness, and answerable like the first:
  * the answers route accepts this id for the task that owns the review.
  */
-function furtherPendingItem(review: ReviewItem, main: HomeDispatchInboxItem, resident: boolean): HomeDispatchInboxItem {
+function furtherPendingItem(review: ReviewItem, main: HomeDispatchInboxItem, task: Task, resident: boolean, retroKnown: () => RetroKnown): HomeDispatchInboxItem {
   return {
     taskId: `${UNATTRIBUTED_ITEM_PREFIX}${review.id}`,
     title: main.title,
@@ -443,7 +450,7 @@ function furtherPendingItem(review: ReviewItem, main: HomeDispatchInboxItem, res
     canMessage: main.canMessage,
     agent: main.agent,
     runtime: main.runtime,
-    pending: pendingFor(review, resident),
+    pending: pendingItemFor(review, task, resident, retroKnown),
     ...(main.resident ? { resident: main.resident } : {}),
   };
 }
@@ -639,6 +646,9 @@ export function buildInbox(
   const runs = runsBySession(deps);
   const bound = boundWorkflowsBySession(deps);
   const positions = queuePositions(tasks);
+  // The retro starts, read once and only if a pending review needs them to be told from any other.
+  let known: RetroKnown | undefined;
+  const retroKnown = (): RetroKnown => (known ??= loadRetroKnown());
   const items: HomeDispatchInboxItem[] = [];
   const noStates = () => Object.fromEntries(INBOX_STATES.map((st) => [st, 0])) as Record<InboxState, number>;
   const counts = noStates();
@@ -698,13 +708,13 @@ export function buildInbox(
       ...(waiting ? { workflow: { workflowId: waiting.workflowId, slug: workflowSlug(waiting.workflowName), version: waiting.workflowVersion, state: "waiting" as const } } : {}),
       ...(history ? { history } : {}),
       // A real review always wins over the session-derived ask.
-      ...(pending ? { pending: pendingFor(pending, resident !== undefined) } : sessionAsk ? { pending: sessionAskPending(sessionAsk, openEpisodes) } : {}),
+      ...(pending ? { pending: pendingItemFor(pending, task, resident !== undefined, retroKnown) } : sessionAsk ? { pending: sessionAskPending(sessionAsk, openEpisodes) } : {}),
       ...(resident ? { resident: { runId: resident.run.id, name: resident.name } } : {}),
       ...(shaping ? { shaping } : {}),
       ...retroBlock(session, run),
     };
     items.push(item);
-    for (const review of furtherPending) items.push(furtherPendingItem(review, item, resident !== undefined));
+    for (const review of furtherPending) items.push(furtherPendingItem(review, item, task, resident !== undefined, retroKnown));
   }
 
   // A question no task owns (taken over, ambiguous or taskless) is one waiting item that needs the

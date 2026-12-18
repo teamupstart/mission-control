@@ -41,6 +41,17 @@ import { freshUiConfigSeed } from "./ui-config-seed.ts";
 import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
 import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlags } from "@shared/feature-flags.ts";
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  matchesUnstartedExpected,
+  parseWorkflowAutoSubmitRecord,
+  recordFor,
+  WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX,
+  WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX,
+  WorkflowAutoSubmitRecordSchema,
+  type WorkflowAutoSubmitRecord,
+  type WorkflowUnstartedCause,
+  type WorkflowUnstartedExpected,
+} from "@shared/workflow-unstarted.ts";
 import { repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
 import { trustedFolderSeed, trustedFolderSeedHome } from "./trust/folder-seed.ts";
 import {
@@ -546,7 +557,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 166: the `workflows.liveDeliverySet` marker: `false` on a fresh database, `true` on an existing
 //      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
 // 167: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 167;
+// 168: the unstarted-workflow safety net's nullable `foreman_queues.workflow_auto_submit` record.
+// 169: `session_retro_starts.retro_task_id`, nullable: the retro task filed or dispatched for the session,
+//      written once the task is filed and its launch has answered. An existing start keeps null and is found by its intent, as before.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 169;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -3011,6 +3025,9 @@ function createSchemaObjects(d: DatabaseSync): void {
       prompted_decision TEXT,
       -- Current bounded pre-PR recovery projection. History remains in foreman_episodes.
       prompted_recovery TEXT,
+      -- The unstarted-workflow safety net's record for this conversation, one JSON object
+      -- (WorkflowAutoSubmitRecordSchema). Written only by the daemon's submit transaction.
+      workflow_auto_submit TEXT,
       updated_at      INTEGER NOT NULL
     );
 
@@ -6235,6 +6252,12 @@ function migrate(d: DatabaseSync): void {
   // one CAS identity and a partial scalar group has no safe interpretation.
   addColumn(d, "foreman_queues", "prompted_recovery", "TEXT");
 
+  // The unstarted-workflow safety net's record: which bound Foreman Complete workflow, episode
+  // and generation it is about, and whether a submit for it is in flight, done or refused. One
+  // JSON object for the reason `prompted_recovery` is one. Nullable with no default: NULL is "no
+  // record", which is every conversation the net has never acted on.
+  addColumn(d, "foreman_queues", "workflow_auto_submit", "TEXT");
+
   // `decisions`: the structured questions of a `plan-decisions` review, as a JSON
   // array. Added to `reviews` after it shipped, so an upgraded DB only gets it via
   // this ALTER. Nullable with no default: every existing review, and every review of
@@ -7139,6 +7162,10 @@ function migrate(d: DatabaseSync): void {
       started_at  INTEGER NOT NULL
     );
   `);
+  // The retro task filed or dispatched for the session (schema 169), so the retro band links a retro to
+  // its task by id rather than by reading the task's intent. Null for a retro typed into the session and
+  // for a start recorded before the column existed.
+  addColumn(d, "session_retro_starts", "retro_task_id", "TEXT");
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -11127,6 +11154,54 @@ export function recordRetroStarted(sessionId: string, startedAt: number): void {
 export function loadRetroStartedSessionIds(): Set<string> {
   const rows = openDb().prepare(`SELECT session_id FROM session_retro_starts`).all() as Array<{ session_id: string }>;
   return new Set(rows.map((row) => row.session_id));
+}
+
+/** One session's memory retro: when it was started, and the retro task filed or dispatched for it, if any. */
+export interface RetroStart {
+  startedAt: number;
+  retroTaskId: string | null;
+}
+
+/** Every memory retro start, by session, for the sessions whose row has not yet been forgotten. */
+export function loadRetroStarts(): Map<string, RetroStart> {
+  const rows = openDb()
+    .prepare(`SELECT session_id, started_at, retro_task_id FROM session_retro_starts`)
+    .all() as Array<{ session_id: string; started_at: number; retro_task_id: string | null }>;
+  return new Map(rows.map((row) => [row.session_id, { startedAt: row.started_at, retroTaskId: row.retro_task_id }]));
+}
+
+/**
+ * Link the retro task created for a session to its start, once the task is filed and its launch has answered: a start the route
+ * records later keeps this link (`recordRetroStarted` ignores a row that exists). A later task for the
+ * same session replaces the link, so the band follows the newest.
+ */
+export function recordRetroTask(sessionId: string, retroTaskId: string, at: number): void {
+  openDb()
+    .prepare(`INSERT INTO session_retro_starts (session_id, started_at, retro_task_id) VALUES (?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET retro_task_id = excluded.retro_task_id`)
+    .run(sessionId, at, retroTaskId);
+}
+
+/** The ids of every retro task the daemon knows by a record: those a start linked, and the post-merge follow-ups. One read, for a caller judging many tasks. */
+export function loadRetroTaskIds(): Set<string> {
+  const db = openDb();
+  const linked = db.prepare(`SELECT retro_task_id AS id FROM session_retro_starts WHERE retro_task_id IS NOT NULL`).all() as Array<{ id: string }>;
+  const followups = db.prepare(`SELECT retro_task_id AS id FROM retro_followups`).all() as Array<{ id: string }>;
+  return new Set([...linked, ...followups].map((row) => row.id));
+}
+
+/** The retro task last linked to this session, or null. */
+export function retroTaskIdForSession(sessionId: string): string | null {
+  const row = openDb()
+    .prepare(`SELECT retro_task_id FROM session_retro_starts WHERE session_id = ?`)
+    .get(sessionId) as { retro_task_id: string | null } | undefined;
+  return row?.retro_task_id ?? null;
+}
+
+/** The sessions whose start names this task as their retro task. */
+export function retroStartSessionsLinkedTo(retroTaskId: string): string[] {
+  const rows = openDb().prepare(`SELECT session_id FROM session_retro_starts WHERE retro_task_id = ?`).all(retroTaskId) as Array<{ session_id: string }>;
+  return rows.map((row) => row.session_id);
 }
 
 /** Drop the record when the session row itself goes. */
@@ -20501,6 +20576,9 @@ function toPromptedDecision(r: QueueRow): PromptedCompletionDecision | null {
   ) {
     return reject("invalid episode key");
   }
+  // Lenient: a malformed marker is dropped rather than refusing the decision it rides on. It
+  // only ever adds a reason to surface a retire, never a reason to act on another outcome.
+  const bindingPending = d.bindingPending === true && reason.data.outcome === "retired";
   const hasHeldRound = Object.prototype.hasOwnProperty.call(d, "heldRound");
   if (
     hasHeldRound
@@ -20521,6 +20599,7 @@ function toPromptedDecision(r: QueueRow): PromptedCompletionDecision | null {
     summary: reason.data.summary,
     gaps: reason.data.gaps,
     ...(hasHeldRound ? { heldRound: d.heldRound as number } : {}),
+    ...(bindingPending ? { bindingPending: true as const } : {}),
     decidedAt: d.decidedAt,
   };
 }
@@ -20866,6 +20945,7 @@ export function consumePromptedGeneration(
       summary: input.decision.summary,
       gaps: input.decision.gaps,
       ...(heldRound !== undefined ? { heldRound } : {}),
+      ...(input.decision.bindingPending ? { bindingPending: true as const } : {}),
       decidedAt: input.now,
     })
     : null;
@@ -20978,6 +21058,227 @@ export function consumePromptedGeneration(
     ask,
   );
   return Number(result.changes) === 1;
+}
+
+/** The unstarted-workflow record stored for one conversation, read leniently: unreadable is none. */
+export function readWorkflowAutoSubmit(noteKey: string, d: DatabaseSync = openDb()): WorkflowAutoSubmitRecord | null {
+  const row = d.prepare(`SELECT workflow_auto_submit FROM foreman_queues WHERE note_key = ?`)
+    .get(noteKey) as { workflow_auto_submit: string | null } | undefined;
+  return parseWorkflowAutoSubmitRecord(row?.workflow_auto_submit);
+}
+
+export interface BeginWorkflowUnstartedSubmitInput {
+  noteKey: string;
+  sessionCwd: string | null;
+  expected: WorkflowUnstartedExpected;
+  cause: WorkflowUnstartedCause;
+  /** The stored record the recompute read, by identity and state, or null when there was none. */
+  observedRecord: Pick<
+    WorkflowAutoSubmitRecord,
+    "bindingId" | "workflowVersionId" | "episodeKey" | "generation" | "state"
+  > | null;
+  /**
+   * The generation's decision the recompute read when it was already consumed, or null when the
+   * generation was unconsumed. A consumed generation stays consumed and keeps this decision.
+   */
+  consumedOutcome: PromptedCompletionOutcome | null;
+  /** The completion outcome this origin records. Only `operator_submitted` is written today. */
+  outcome: Extract<PromptedCompletionOutcome, "operator_submitted" | "auto_submitted">;
+  summary: string;
+  now: number;
+}
+
+export type BeginWorkflowUnstartedSubmitResult =
+  | { ok: true; record: WorkflowAutoSubmitRecord }
+  | { ok: false; reason: "record_changed" | "generation_changed" };
+
+/** The record states an operator's submit may move to `submitting`. A Foreman submit moves only `armed`. */
+const OPERATOR_SUBMITTABLE: ReadonlySet<WorkflowAutoSubmitRecord["state"]> = new Set(["armed", "held", "refused"]);
+
+/**
+ * Win the right to submit one unstarted workflow, in one transaction.
+ *
+ * The compare is the stored record against what the recompute read: the same binding, version,
+ * episode, generation and state, or no record (or one for another binding, version, episode or
+ * generation) on both sides. The set moves it to `submitting`, from absent, `armed`, `held` or `refused`; a record
+ * already `submitting` or `submitted` loses. That transition, not the generation consume, is the
+ * single winner of any race between two clicks, two dashboards, or a click and Foreman.
+ *
+ * In the same transaction the generation's completion decision is settled. An unconsumed
+ * generation is consumed with the origin's outcome through the shared consume statement, which
+ * also checks the binding still owns the conversation, so Foreman's prompted pass then skips it
+ * as handled. An already-consumed generation (`retired`, `held`) stays consumed: its stored
+ * decision must still be the one the recompute read, and it is never rewritten. The second
+ * decision is the caller's `foreman.log` line, with `previousOutcome`.
+ */
+export function beginWorkflowUnstartedSubmit(
+  input: BeginWorkflowUnstartedSubmitInput,
+  d: DatabaseSync = openDb(),
+): BeginWorkflowUnstartedSubmitResult {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    const row = d.prepare(`SELECT * FROM foreman_queues WHERE note_key = ?`)
+      .get(input.noteKey) as unknown as (QueueRow & { workflow_auto_submit: string | null }) | undefined;
+    const stored = parseWorkflowAutoSubmitRecord(row?.workflow_auto_submit);
+    const { expected } = input;
+    const storedCurrent = recordFor(stored, expected);
+    const observedCurrent = input.observedRecord && matchesUnstartedExpected(input.observedRecord, expected)
+      ? input.observedRecord
+      : null;
+    if ((storedCurrent?.state ?? null) !== (observedCurrent?.state ?? null)) {
+      d.exec("ROLLBACK");
+      return { ok: false, reason: "record_changed" };
+    }
+    if (storedCurrent && !OPERATOR_SUBMITTABLE.has(storedCurrent.state)) {
+      d.exec("ROLLBACK");
+      return { ok: false, reason: "record_changed" };
+    }
+    if (input.consumedOutcome === null) {
+      const consumed = consumePromptedGeneration({
+        noteKey: input.noteKey,
+        sessionCwd: input.sessionCwd,
+        generation: expected.generation,
+        episodeKey: expected.episodeKey,
+        ask: false,
+        directHandoff: null,
+        decision: { outcome: input.outcome, summary: input.summary, gaps: [] },
+        expectedPlanPublication: {
+          owner: "workflow",
+          bindingId: expected.bindingId,
+          workflowVersionId: expected.workflowVersionId,
+          triggerMode: "foreman_complete",
+        },
+        now: input.now,
+      }, d);
+      if (!consumed) {
+        d.exec("ROLLBACK");
+        return { ok: false, reason: "generation_changed" };
+      }
+    } else {
+      const decision = row ? toPromptedDecision(row) : null;
+      if (
+        !row
+        || row.prompted_consumed_generation !== expected.generation
+        || decision?.generation !== expected.generation
+        || decision.outcome !== input.consumedOutcome
+      ) {
+        d.exec("ROLLBACK");
+        return { ok: false, reason: "generation_changed" };
+      }
+    }
+    const record: WorkflowAutoSubmitRecord = {
+      bindingId: expected.bindingId,
+      workflowVersionId: expected.workflowVersionId,
+      episodeKey: expected.episodeKey,
+      generation: expected.generation,
+      cause: input.cause,
+      armedAt: storedCurrent?.armedAt ?? null,
+      dueAt: storedCurrent?.dueAt ?? null,
+      heldAt: storedCurrent?.heldAt ?? null,
+      state: "submitting",
+      runId: null,
+      refusal: null,
+      refusalCode: null,
+    };
+    d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
+      .run(JSON.stringify(WorkflowAutoSubmitRecordSchema.parse(record)), input.now, input.noteKey);
+    d.exec("COMMIT");
+    return { ok: true, record };
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK");
+    } catch {
+      // The transaction already ended.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Settle a `submitting` record with what the submit did: `submitted` with its run, or `refused`
+ * with its bounded message and code. Only the record this caller moved to `submitting` is settled.
+ */
+export function settleWorkflowUnstartedSubmit(
+  noteKey: string,
+  expected: WorkflowUnstartedExpected,
+  outcome: { state: "submitted"; runId: string } | { state: "refused"; refusal: string; refusalCode: string },
+  now: number,
+  d: DatabaseSync = openDb(),
+): WorkflowAutoSubmitRecord | null {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    const current = recordFor(readWorkflowAutoSubmit(noteKey, d), expected);
+    if (current?.state !== "submitting") {
+      d.exec("ROLLBACK");
+      return null;
+    }
+    const settled: WorkflowAutoSubmitRecord = outcome.state === "submitted"
+      ? { ...current, state: "submitted", runId: outcome.runId, refusal: null, refusalCode: null }
+      : {
+          ...current,
+          state: "refused",
+          runId: null,
+          refusal: outcome.refusal.slice(0, WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX),
+          refusalCode: outcome.refusalCode.slice(0, WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX),
+        };
+    d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
+      .run(JSON.stringify(settled), now, noteKey);
+    d.exec("COMMIT");
+    return settled;
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK");
+    } catch {
+      // The transaction already ended.
+    }
+    throw error;
+  }
+}
+
+/** The message a start the previous daemon never settled is refused with. */
+export const WORKFLOW_UNSTARTED_INTERRUPTED_REFUSAL =
+  "Mission Control stopped before this start finished. Submit again: a start that did begin is not repeated.";
+
+/**
+ * Settle every `submitting` record a previous daemon left behind as `refused` with code
+ * `interrupted`, so its row returns with Submit now. Run once at startup, before any request: a
+ * record is `submitting` only between one request's win and its settle, so at startup none is
+ * in flight. Refusing is safe either way, because a retry submits with the same deterministic
+ * request id and answers with the run that did start rather than starting a second one.
+ * Returns how many records it settled.
+ */
+export function refuseInterruptedWorkflowUnstartedSubmits(now: number, d: DatabaseSync = openDb()): number {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    const rows = d.prepare(`SELECT note_key, workflow_auto_submit FROM foreman_queues
+      WHERE workflow_auto_submit IS NOT NULL AND json_valid(workflow_auto_submit)
+        AND json_extract(workflow_auto_submit, '$.state') = 'submitting'`)
+      .all() as { note_key: string; workflow_auto_submit: string }[];
+    const update = d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`);
+    let settled = 0;
+    for (const row of rows) {
+      const record = parseWorkflowAutoSubmitRecord(row.workflow_auto_submit);
+      if (record?.state !== "submitting") continue;
+      const refused: WorkflowAutoSubmitRecord = {
+        ...record,
+        state: "refused",
+        runId: null,
+        refusal: WORKFLOW_UNSTARTED_INTERRUPTED_REFUSAL,
+        refusalCode: "interrupted",
+      };
+      update.run(JSON.stringify(refused), now, row.note_key);
+      settled += 1;
+    }
+    d.exec("COMMIT");
+    return settled;
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK");
+    } catch {
+      // The transaction already ended.
+    }
+    throw error;
+  }
 }
 
 /**

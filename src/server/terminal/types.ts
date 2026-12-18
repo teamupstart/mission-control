@@ -253,7 +253,7 @@ export interface PasteResult extends TerminalResult {
 export interface PaneWrite<T> {
   text(target: T, text: string): Promise<TerminalResult>;
   keys(target: T, keys: readonly Key[]): Promise<TerminalResult>;
-  paste: ((target: T, text: string) => Promise<PasteResult>) | null;
+  paste: ((target: T, text: string, beforePaste?: () => void) => Promise<PasteResult>) | null;
 }
 
 /**
@@ -288,6 +288,8 @@ export interface NameRules {
 
 /** A detached session to create: what to run, where, and under what name. */
 export interface DetachedSessionSpec {
+  /** Caller ownership and admission at the actual agent launch boundary. */
+  beforeSpawn?: () => void;
   name: string;
   cwd: string;
   /**
@@ -441,6 +443,8 @@ export interface SpawnResult extends TerminalResult {
 
 /** A tab to open: what to run, what to call it, and where to root it. */
 export interface TabSpec {
+  /** Caller ownership and admission at the actual agent launch boundary. */
+  beforeSpawn?: () => void;
   argv: readonly string[];
   title: string;
   /**

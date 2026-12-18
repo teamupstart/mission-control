@@ -45,8 +45,13 @@ test("a no-op card filed before the rule is withdrawn from the Inbox, and an unc
   const current = "Write the release notes";
   const proposing = await dispatch(dashboard, daemon, current);
   const url = `/api/sessions/${encodeURIComponent(proposing)}`;
-  const goal = await api<SessionGoal>(daemon, `${url}/goal`);
-  expect(goal.objective).toBe(current);
+  // The objective is stored at dispatch, but its prompt revision resolves a moment later, and the
+  // mismatch route refuses an unresolved intent. Wait for the resolved one before filing.
+  let goal: SessionGoal | null = null;
+  await expect.poll(async () => {
+    goal = await api<SessionGoal>(daemon, `${url}/goal`);
+    return resolvedSessionIntent(goal)?.objective ?? null;
+  }).toBe(current);
   const filed = await dashboard.request.post(`${daemon.baseURL}${url}/intent/mismatch`, {
     headers: { "x-mission-operation-actor": "foreman" },
     data: {

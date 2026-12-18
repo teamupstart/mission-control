@@ -1,5 +1,6 @@
 import { AGENT_IDENTITY } from "./agent.ts";
 import { MODEL_CATALOG } from "./model.ts";
+import { naturalKey } from "./natural-names.ts";
 import type { AgentType } from "./types.ts";
 
 /**
@@ -45,7 +46,8 @@ export function defaultModelLabel(defaultModel: string | null | undefined): stri
   return defaultModel ? `${DEFAULT_MODEL_WORD} (${defaultModel})` : DEFAULT_MODEL_WORD;
 }
 
-const matches = (wanted: string, ...names: string[]): boolean => names.some((name) => name.toLowerCase() === wanted.toLowerCase());
+// Case, spaces and hyphens aside, so "gpt 6.2 sol" names gpt-6.2-sol (see `natural-names.ts`).
+const matches = (wanted: string, ...names: string[]): boolean => names.some((name) => naturalKey(name) === naturalKey(wanted));
 
 /** The agent a person or Claude named, by id or label (case aside), among those that can run now. */
 export function resolveNamedAgent(named: string, agents: readonly LauncherAgentChoice[]): LauncherAgentChoice | { refusal: string } {

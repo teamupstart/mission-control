@@ -2,7 +2,7 @@
 
 `mctl` reads and drives a running Mission Control daemon from a terminal. Build it with `npm run build`, then run `node dist/cli/mctl.mjs <command>` (the `bin.mctl` entry in `package.json`). Setup, diagnostics and the Claude Code mod live in [Claude-session control](headless-mode.md); this page is the reference for the data commands and for how every command names things.
 
-`mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below. Commands are `ls`, `get`, `resident` and `completion`, with `status`, `setup`, `doctor`, `trust` and `service` covered in [Claude-session control](headless-mode.md).
+`mctl --help` lists the commands that are implemented, and `mctl <command> --help` prints the command's usage line and summary, which match the sections below. Commands are `ls`, `get`, `describe`, `resident` and `completion`, with `status`, `setup`, `doctor`, `trust` and `service` covered in [Claude-session control](headless-mode.md).
 
 ## Rules every command follows
 
@@ -15,6 +15,10 @@
 - **Targets.** A command that acts on one session takes a call sign or session name (exact, any letter case) or a full id. See [Naming things](#naming-things).
 - **One source of truth.** A command calls the daemon route the dashboard's rules sit behind, and keeps no copy of defaults or eligibility.
 - **The attention inbox is not answered here.** No command answers, approves or withdraws an inbox item. A command shows that something needs you, and you answer it in Mission Control.
+
+## mctl setup
+
+`mctl setup` is documented with the rest of Claude-session control in [headless mode](headless-mode.md). Its `trust` step trusts the repository you ran it from for workflows. It also handles Live delivery by whether you have ever set it: the first setup on an install turns it on and says `turned Live delivery on (first setup)`; after that, from the dashboard, `mctl trust`, `mission_settings` or that first setup, setup leaves it alone and only reports it, for example `Live delivery is off, as you set it`. See [Workflow trust](headless-mode.md#workflow-trust).
 
 ## mctl ls
 
@@ -104,6 +108,28 @@ On a terminal, when a row needs you, a line on stderr says how many, names the f
 | 0 | The list was printed, including an empty one; or a watch was ended with Ctrl-C. |
 | 1 | The daemon did not answer, refused the token, has headless mode off, or answered something this `mctl` cannot read. |
 | 2 | An unknown flag or value, an unknown state or provider, `--here` outside a repository (with or without `--watch`), or `--watch` without a terminal and without `--json`. |
+
+## mctl describe
+
+```
+mctl describe <task> [--json] [--no-color]
+```
+
+Show what Mission Control injected into a task's session at launch: standing instructions, the task skill, task context from shaping, and Mission Control's own contract. It prints the daemon's sections as stored: a heading line per section (label, `state`, detail, size), the section's note, and its text. The command composes and rewrites nothing, and the closing line says the states describe what Mission Control composed, not that the agent received it.
+
+The task is a call sign, a title or an id, exact in any letter case. Words in one title also name it when nothing matches exactly, and several words are read as one name (`mctl describe fix the parser`). A name that fits more than one task lists every candidate with its id and exits 2: run it again with the id. Any task in any repository and of any origin (dashboard, MCP, `mctl run`, launcher) is readable; the caller needs no registered home session, and the task needs no live worker session.
+
+When the worker's session is no longer live, turn one (which carries the task skill and the contract) cannot be read, and a section whose record is gone says so: state `degraded`, detail starting `not kept`, never `none`. Standing instructions come from the session's stored launch snapshot and task context from the task's shaping record, so they still show. The command refuses to run inside a Mission Control worker, by the daemon's worker rule: it sends `MISSION_SESSION_ID` when set and its working directory.
+
+`--json` prints the daemon's answer unchanged on one line: `{ task, liveSession, notice, launch: { sessionId, bytes, sections } }`, shaped by `HomeDispatchTaskLaunchContextSchema`. It reads `GET /dispatch/launch-context?task=&cwd=&session=`, the route behind the `get_launch_context` MCP tool.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The sections were printed. |
+| 1 | The daemon did not answer, refused the token or has headless mode off; no task has that name; the task has not launched; or the caller is inside a worker. |
+| 2 | A missing task, an unknown flag, or a name that fits several tasks. |
 
 ## mctl open
 

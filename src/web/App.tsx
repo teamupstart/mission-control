@@ -3,6 +3,7 @@ import { reportCopilotFeatureUse, useCopilotFeatureReports } from "./copilot/fea
 import { useFeatureFlagsSettings } from "./useFeatureFlagsSettings.ts";
 import { useShapingSettings } from "./useShapingSettings.ts";
 import { FeatureFlagsContext } from "./useFeatureFlag.ts";
+import { RepoCloneRevisionContext } from "./useCloneJobs.ts";
 import { ModelCatalogProvider } from "./model-catalog.tsx";
 
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
@@ -477,6 +478,7 @@ export function App(): React.JSX.Element {
     storageHealth,
     harnessesRevision,
     worktreesRevision,
+    repoCloneRevision,
     storageConfigRevision,
     attentionDismissalsRevision,
     // One counter, bumped per reconciled batch of archives and once per reconnect. It is
@@ -5827,6 +5829,7 @@ export function App(): React.JSX.Element {
   return (
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
+      <RepoCloneRevisionContext.Provider value={repoCloneRevision}>
       <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
@@ -6919,6 +6922,7 @@ export function App(): React.JSX.Element {
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>
       </ModelCatalogProvider>
+      </RepoCloneRevisionContext.Provider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>
   );

@@ -863,10 +863,69 @@ above your home directory, not inside Mission Control's state, not inside a git 
 tree, and an existing folder rather than a file. While `MISSION_WORKSPACE_DIRS` sets the indexed
 directories it must be one of them or inside one, because a clone the index cannot see would be
 invisible. The setting is protected: sessions cannot read or change it through `mission_settings`,
-and its **Clone folder** control is declared but withheld from Settings search, because the Settings
-row it would jump to is drawn by a later phase. Until then the folder is saved through
-`PUT /api/repos/clone/config` or by confirming the suggestion when starting a clone. It names a folder on this machine, so settings
-backups neither capture nor restore it.
+and its **Clone folder** control is found by Settings search and jumps to the **Clone folder** row
+in Setup > Repositories, which shows the saved folder (or the suggestion, marked "suggested, not
+saved yet") with a **change** control that saves through `PUT /api/repos/clone/config` and says why
+a folder is refused. The folder is also saved by confirming the suggestion when starting a clone.
+It names a folder on this machine, so settings backups neither capture nor restore it.
+
+**The first-run card.** While the index holds no repository, Dispatch's Repo step (in Guided and
+plain modes), Setup > Repositories and the empty fleet lead to one card. **Clone from GitHub**
+takes a name or a `github.com` address, asks `gh` about it once typing pauses, and shows what it
+found: owner, visibility, size and where the clone would land. **Clone into** is a required choice
+on this card: the suggestion is shown and **Clone** stays disabled until the folder is confirmed
+with **Use this folder** or changed. While `MISSION_WORKSPACE_DIRS` sets the index, the card still clones: the folder must be one of the indexed directories or inside one, and any other is refused in a sentence beside the control. Trust is offered in the same click: with Trusted folders on,
+"Trust every repository in `<folder>`" (`trust: "folder"`), otherwise "Trust this repository". The
+box starts ticked only when the owner is the signed-in account or one of its organizations, and is
+unticked with "You are not a member of `<owner>`" otherwise; a folder an existing trusted folder
+already covers shows "Covered by the trusted folder X" and asks nothing. There is no YOLO option.
+Progress, **Cancel clone**, a failure's sentence with **Retry**, the SSO authorize link and **Sign
+in with gh** appear on the one shared clone row. A finished clone says what was trusted and lists
+the agent configuration it carries (see step 5 above), and in Dispatch the checkout becomes the
+Repo field while the row and its notice stay under it until the form is submitted or closed;
+Guided resumes at Kind. **My checkouts are elsewhere** indexes a folder through the same route as
+the directory editor, and the card leaves once the index holds a repository, except while it holds
+a clone, so the clone's own success does not remove its notice. With the flag off none of this
+draws.
+
+**Clone from the Repo field.** On any install, not only a first run (where the first-run card
+stays beside the field), a GitHub name or address typed or pasted into Dispatch's Repo field, in a Single or an Ensemble dispatch, is
+asked about once typing pauses, and a row under the field shows what `gh` found and where it will
+land: **Clone into** the saved folder, or the suggestion marked "suggested, not saved yet", with
+**change**, which saves a folder through `PUT /api/repos/clone/config`. Starting a clone with the
+unsaved suggestion saves it, as above. The row's trust box offers that one repository ("Trust this
+repository"), ticked for your own account and organizations, or says "Covered by the trusted folder
+X". While the row is resolved, **Dispatch now** reads **Clone and dispatch**, **Add to backlog**
+reads **Clone and add to backlog** (**Clone and save** when editing a backlog task, **Clone and
+schedule after dependencies** while dependencies are unmet), and pressing one, or ⌘↵, starts the
+clone and shows its progress row. In an Ensemble, **Review launch** reads **Clone and review
+launch**: the clone runs, then the launch plan is reviewed against the checkout, and **Launch** stays
+the second press on the reviewed plan it always is. When it is done the checkout becomes the Repo value; a clone that
+carries no agent configuration is then sent as the button said, and one that carries any stops at
+its done row with the notice, the button back to its own label, so the notice is read before the
+first agent loads the repository's settings. A clone that fails or is cancelled leaves the draft as
+it was, with the row's **Retry**, and a Retry from the row clones only; so does a clone that
+Mission Control refuses to start, whose reason is said under the row. Changing the Repo field while
+a clone starts or runs lets go of it: the clone carries on and is listed in Setup > Repositories,
+but it neither replaces what the field now holds nor sends the operation it was started for, even
+if the field has come back to the same name by the time the clone is answered; a new press clones or
+uses it afresh. Nothing is ever filed against
+the name itself: every button stays disabled while `gh` is being asked, a clone is running or the
+row is refused, and voice cannot send the form while it holds a name to clone. A repository already
+on this machine is offered with **Use it**, which makes that checkout the Repo value (a checkout
+whose origin git cannot read, kept under a folder named neither `<name>` nor `<owner>-<name>`, is
+skipped, so it can be missed and cloned again; see **Where it lands** below); a destination
+holding something else offers the `<owner>-<name>` folder. Closing the form leaves the clone running;
+reopening it with the same name shows the clone's progress. A clone that finished meanwhile is
+taken back, its checkout made the Repo value with its done row, only if the repository is still
+where it landed; if that checkout was removed or replaced, the name resolves afresh instead. Either
+way the form waits for a press. Attached secondary repositories keep today's behaviour. With the
+flag off the field shows the GitHub-name note ("That is a GitHub repository...").
+
+**Sign in with gh.** While the flag is on, Setup's **GitHub authentication** row offers **Sign in
+with gh** in place of its guide link: the daemon opens `gh auth login --web --hostname github.com`
+in the visible terminal you pick, with the daemon's own `HOME` so the sign-in lands where Setup's
+`gh auth status` check reads it. A failed clone row whose reason is `gh-auth` offers the same action.
 
 **What a clone does, in order.**
 
@@ -878,9 +937,20 @@ backups neither capture nor restore it.
    read is "not found, or `<login>` cannot read it", with `gh auth switch` as the remedy; an
    organization that enforces SAML SSO answers `sso` with gh's authorize link. The other codes are
    `gh-missing`, `gh-outdated` (older than 2.100.0), `gh-auth` and `unparseable`.
-2. **Where it lands.** If an indexed checkout already has the repository's GitHub origin (only
-   folders named `<name>` or `<owner>-<name>` are checked), nothing is cloned and the job ends as
-   done at that path. A destination holding the same repository that is not indexed yet is used
+2. **Where it lands.** If an indexed checkout whose origin git can read already has the
+   repository's GitHub origin, nothing is cloned and the job ends as done at that path. Folders named `<name>` or `<owner>-<name>` are
+   checked first; when none of them is the repository, every other indexed checkout is checked too,
+   eight at a time, so a checkout kept under a name of its own is still found. Origins are read
+   afresh on every lookup and never cached, because git's answer can change without the checkout's
+   own `.git/config` changing (an included config file). What is read is the configured `origin`
+   URL, included files followed, not the URL a `url.<base>.insteadOf` rewrite would fetch from: a
+   mirror changes where git connects, not which repository the checkout is. A read git does not
+   answer (a timeout or a failure) is tried once more and is never remembered. When no checkout
+   matches and a folder named `<name>` or `<owner>-<name>` could still not be read, it is very likely
+   the repository, so the clone is refused with `origin-unread`, naming that checkout, and **Retry**
+   asks again once git answers there. An unreadable checkout under any other name is skipped, so one
+   broken checkout in the index never refuses every clone. A destination whose origin cannot be read is
+   refused without offering the `<owner>-<name>` folder, for the same reason. A destination holding the same repository that is not indexed yet is used
    and indexed. A destination holding anything else is refused, never overwritten or merged into,
    and `<folder>/<owner>-<name>` is offered.
 3. **Clone.** `gh repo clone owner/name <hidden> -- --progress --config protocol.file.allow=never`

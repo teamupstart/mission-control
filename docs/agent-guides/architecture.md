@@ -551,12 +551,14 @@ legacy intent/evidence columns as a fallback trigger.
 initial implementation handoff: what must be done, and what post-completion work is explicitly deferred
 to a later owner. That handoff is a completion boundary that can span turns rather than a single-turn
 rule - for example, a `bugfix` task ends its first turn when `request_input` returns an async receipt
-and completes the handoff only after the operator chooses a path and the chosen fix is implemented and
+and completes the handoff only after the operator chooses a path and the chosen path is implemented and
 verified. `ship`, `bugfix`, and `document` share the publication deferrals, with kind-specific
-completion requirements (`bugfix` requires investigating the reported issue, presenting observed
-evidence, root cause or remaining uncertainty, and practical fix options with tradeoffs, asking via
-`request_input`, and waiting for the operator's answer before implementing and verifying the fix;
-`document` requires repository documentation and comparison checks). The delivered handoff appendix
+completion requirements (`bugfix` requires a deep root-cause investigation and reproduction where
+practical before framing options, presenting observed evidence, root cause or remaining uncertainty,
+and practical options with tradeoffs - including a remove, simplify, or avoid path when warranted
+alongside targeted fixes - asking via `request_input`, and waiting for the operator's answer before
+implementing and verifying the chosen path; `document` requires repository documentation and
+comparison checks). The delivered handoff appendix
 (`src/server/task-contract.ts`) and Foreman's verify prompt render from that one record, so the
 boundary an agent is told and the boundary it is judged against cannot drift apart.
 

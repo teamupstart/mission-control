@@ -1960,6 +1960,7 @@ export const ATTENTION_SNOOZE_RULES = [
   "silent-working",
   "unfinished-work",
   "workflow-parked",
+  "workflow-unstarted",
 ] as const satisfies readonly StallKind[];
 /** A stall rule a Stuck snooze can name. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
@@ -6587,11 +6588,19 @@ export const PromptedCompletionDispositionSchema = z.object({
     .max(PROMPTED_DECISION_GAPS_MAX)
     .optional()
     .default([]),
+  /**
+   * A review-artifact retire on a session whose Foreman Complete binding is still waiting to
+   * start (`PromptedCompletionDecision.bindingPending`). Only `retired` may carry it.
+   */
+  bindingPending: z.literal(true).optional(),
 }).refine(
   // Only a verifier verdict produces gaps. A `retired` or `empty` consumption carrying
   // "blocking gaps" would hand Phase 2 feedback no model ever wrote.
   (decision) => decision.outcome === "held" || decision.gaps.length === 0,
   { message: "Only a held prompted completion may carry blocking gaps" },
+).refine(
+  (decision) => decision.bindingPending === undefined || decision.outcome === "retired",
+  { message: "Only a retired prompted completion may say its binding is pending" },
 );
 export type PromptedCompletionDisposition = z.infer<typeof PromptedCompletionDispositionSchema>;
 

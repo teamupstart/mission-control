@@ -16,7 +16,8 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { unstartedProjections } from "./workflow-unstarted.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
 import { reconcileCrashedCopilotSessions, reconcileReplacedCopilotSessions } from "./copilot/recovery.ts";
 import { CopilotMemory } from "./copilot/memory.ts";
@@ -54,7 +55,7 @@ import { CHECK_WORKTREES_DIR, HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunch
 import { measureLeftoverBytes, WorktreeLeftovers } from "./worktrees/leftovers.ts";
 import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
 import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
-import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, managedCheckoutPathsAmong, taskNameRetirement, openDb, setAppConfig, walCheckpointMode } from "./db.ts";
+import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, managedCheckoutPathsAmong, taskNameRetirement, openDb, refuseInterruptedWorkflowUnstartedSubmits, setAppConfig, walCheckpointMode } from "./db.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
@@ -234,6 +235,11 @@ confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
 // The desktop window's launch colour follows the stored skin, whoever stored it.
 syncWindowBackground();
 for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recovery:", problem);
+// An unstarted-workflow start the previous daemon won but never settled shows its row again.
+const interruptedUnstartedSubmits = refuseInterruptedWorkflowUnstartedSubmits(Date.now());
+if (interruptedUnstartedSubmits > 0) {
+  console.warn(`[workflow-unstarted] settled ${interruptedUnstartedSubmits} interrupted start(s) as refused`);
+}
 // Only the daemon can read app_config. The Foreman imports the same runner in a separate
 // process and receives this resolved transport over HTTP. Resolve on every run so an API
 // config edit reaches the next call in both processes.
@@ -1060,6 +1066,10 @@ const away = startAwayWatcher(registry, undefined, {
   stallsChanged: () => registry.invalidateReportCounts(),
   // Achievements earned while away, counted in the open window's summary.
   achievementAlerts: achievementAwayAlerts,
+  // Bound sessions whose Foreman Complete workflow has not started, under the preview only.
+  unstartedWorkflows: (sessions, now) => featureEnabled(WORKFLOW_AUTO_SUBMIT_FLAG_ID)
+    ? unstartedProjections({ registry, workflows }, sessions, now)
+    : new Map(),
 });
 // Achievements: inert in a demo daemon and while the `achievements` flag is off. It follows the
 // flag itself, backfilling the first time each of its sources is on, and owns every write to the

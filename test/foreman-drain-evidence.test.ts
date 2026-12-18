@@ -14,7 +14,7 @@ const home = tempDir("mission-foreman-drain-evidence-");
 process.env.HARNESS_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const { drainCompletionEvidence } = await import("../src/server/foreman/worker.ts");
+const { bindingPendingFor, drainCompletionEvidence } = await import("../src/server/foreman/worker.ts");
 const { mkTaskSummary } = await import("./helpers/session-fixture.ts");
 
 const CFG: Pick<ForemanConfig, "skipScoutWrapup" | "skipReviewArtifactWrapup"> = {
@@ -85,4 +85,22 @@ test("a drain with a Goal applies the same kind policy to its objective", async 
   assert.equal(ship.block, null, "a ship task's wording never retires it");
   const kindless = await drainCompletionEvidence(client(diffOf(SOURCE)), CFG, { id: "s1", task: null }, objective, false);
   assert.equal(kindless.block?.kind, "review_artifact", "a session with no task is still read by its wording");
+});
+
+test("an artifact-only retire records bindingPending only for a Foreman Complete binding", async () => {
+  // The retire is the right verdict, but a bound Foreman Complete workflow still waits on it: the
+  // flag is what lets the unstarted-workflow net show that run as not started.
+  type Context = Awaited<ReturnType<Parameters<typeof bindingPendingFor>[0]["planPublicationContext"]>>;
+  const reading = (context: Partial<NonNullable<Context>> | null | "throws") => ({
+    planPublicationContext: async () => {
+      if (context === "throws") throw new Error("daemon unavailable");
+      return context as Context;
+    },
+  });
+  const session = { id: "s1" };
+  assert.equal(await bindingPendingFor(reading({ owner: "workflow", triggerMode: "foreman_complete" }), session), true);
+  assert.equal(await bindingPendingFor(reading({ owner: "workflow", triggerMode: "manual" }), session), false);
+  assert.equal(await bindingPendingFor(reading({ owner: "skill" } as Partial<NonNullable<Context>>), session), false);
+  assert.equal(await bindingPendingFor(reading(null), session), null, "an unreadable binding must hold, not retire");
+  assert.equal(await bindingPendingFor(reading("throws"), session), null);
 });

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
 import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
+import { ShapingShaperSummarySchema, ShapingSkillSummarySchema, TaskSkillPromptSchema } from "./shaping.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
 import type { ResidentLoopState } from "./residents.ts";
@@ -865,18 +866,46 @@ export const HomeDispatchLaunchContextSchema = z.object({
 export type HomeDispatchLaunchContext = z.infer<typeof HomeDispatchLaunchContextSchema>;
 
 /**
- * `GET /dispatch/launch-context?task=&session=&cwd=`: the operator's read of what Mission Control
- * injected into any task at launch, named by call sign, title or id. `mctl describe` and the
- * `get_launch_context` MCP tool both print `launch.sections` as the daemon wrote them.
+ * The named parts of a launch-context answer, in the order they are drawn. Each can be asked for
+ * alone or with others; naming none returns every part. The first four are the card's sections; the
+ * rest come from the task's stored shaping record, the same one the dashboard's task context card
+ * reads (`GET /api/tasks/:id/shaping`).
+ */
+export const LAUNCH_CONTEXT_PARTS = ["standing", "skill", "contract", "context", "shapers", "skills", "after-work", "text"] as const;
+export type LaunchContextPart = (typeof LAUNCH_CONTEXT_PARTS)[number];
+
+/** The parts that are card sections (`launch.sections`); every other part is read from the shaping record. */
+export const LAUNCH_SECTION_PARTS: readonly LaunchContextPart[] = ["standing", "skill", "contract", "context"];
+/** The parts read from the task's stored shaping record, derived so the two lists cannot drift. */
+export const LAUNCH_SHAPING_PARTS: readonly LaunchContextPart[] = LAUNCH_CONTEXT_PARTS.filter((part) => !LAUNCH_SECTION_PARTS.includes(part));
+
+/**
+ * `GET /dispatch/launch-context?task=&part=&shaper=&session=&cwd=`: the operator's read of what
+ * Mission Control injected into any task at launch, named by call sign, title or id. `task` may be
+ * left out: the answer is then the candidates. `part` is one or more part names, comma separated or
+ * repeated; none means every part. `shaper` narrows `shapers` and `skills` to one shaper.
  */
 export const HomeDispatchTaskLaunchContextQuerySchema = z.object({
-  task: Text,
+  task: Text.optional(),
+  /** Part names, comma separated. Validated against `LAUNCH_CONTEXT_PARTS` by `parseLaunchContextParts`. */
+  part: z.string().max(200).optional(),
+  /** A shaper's id or label, or part of its label. */
+  shaper: Text.optional(),
   /** The asking session's id, when it has one: a Mission Control worker is refused. */
   session: Text.optional(),
   /** The asking process's working directory: a task's worktree is refused. */
   cwd: Text.optional(),
 });
 export type HomeDispatchTaskLaunchContextQuery = z.infer<typeof HomeDispatchTaskLaunchContextQuerySchema>;
+
+/** The parts a `part` value names, in drawing order and without repeats, or the names that are not parts. */
+export function parseLaunchContextParts(raw: string | undefined): { ok: true; parts: LaunchContextPart[] } | { ok: false; unknown: string[] } {
+  const named = (raw ?? "").split(",").map((word) => word.trim().toLowerCase()).filter((word) => word !== "");
+  if (named.length === 0) return { ok: true, parts: [...LAUNCH_CONTEXT_PARTS] };
+  const unknown = named.filter((word) => !(LAUNCH_CONTEXT_PARTS as readonly string[]).includes(word));
+  if (unknown.length > 0) return { ok: false, unknown };
+  return { ok: true, parts: LAUNCH_CONTEXT_PARTS.filter((part) => named.includes(part)) };
+}
 
 /** One task as the operator's read names it, enough to tell two of the same name apart. */
 export const HomeDispatchLaunchContextTaskSchema = z.object({
@@ -889,21 +918,103 @@ export const HomeDispatchLaunchContextTaskSchema = z.object({
 });
 export type HomeDispatchLaunchContextTask = z.infer<typeof HomeDispatchLaunchContextTaskSchema>;
 
+/** The stored shaping record's totals, as the dashboard's viewer words them. */
+export const LaunchContextShapingRecordSchema = z.object({
+  state: z.enum(["ok", "degraded"]),
+  at: Count,
+  entries: Count,
+  bytes: Count,
+  durationMs: Count,
+  truncated: z.boolean(),
+  /** Why the section had less room than the configured total, when it did. */
+  limit: z.object({ bytes: Count, reason: z.string() }).nullable(),
+});
+export type LaunchContextShapingRecord = z.infer<typeof LaunchContextShapingRecordSchema>;
+
+/** Why a shaping part has nothing to show, in the daemon's words. Null when it has. */
+const Unavailable = { available: z.boolean(), reason: z.string().nullable() };
+
+/** `shapers`: every shaper that ran, exactly as `TaskShaping.shapers` stores it. */
+export const LaunchContextShapersPartSchema = z.object({
+  ...Unavailable,
+  record: LaunchContextShapingRecordSchema.nullable(),
+  shapers: z.array(ShapingShaperSummarySchema),
+});
+export type LaunchContextShapersPart = z.infer<typeof LaunchContextShapersPartSchema>;
+
+/** `skills`: every routed skill as `TaskShaping.skills` stores it, with the label of the shaper that routed it. */
+export const LaunchContextSkillsPartSchema = z.object({
+  ...Unavailable,
+  skills: z.array(ShapingSkillSummarySchema.extend({ routedBy: z.string() })),
+});
+export type LaunchContextSkillsPart = z.infer<typeof LaunchContextSkillsPartSchema>;
+
+/** `after-work`: the announced skills that chose the After work, and the launch's After work prompt row. */
+export const LaunchContextAfterWorkPartSchema = z.object({
+  ...Unavailable,
+  skills: z.array(z.string()),
+  prompt: TaskSkillPromptSchema.nullable(),
+});
+export type LaunchContextAfterWorkPart = z.infer<typeof LaunchContextAfterWorkPartSchema>;
+
+/**
+ * `text`: the delivered task context, as the one stored section turn one carried. Never split by
+ * shaper: a shaper's body is untrusted and may hold any heading.
+ */
+export const LaunchContextTextPartSchema = z.object({
+  ...Unavailable,
+  text: z.string().nullable(),
+  bytes: Count.nullable(),
+  note: z.string().nullable(),
+});
+export type LaunchContextTextPart = z.infer<typeof LaunchContextTextPartSchema>;
+
 export const HomeDispatchTaskLaunchContextSchema = z.object({
   task: HomeDispatchLaunchContextTaskSchema,
   /** Whether the task's worker session was still live, so the transcript could be read. */
   liveSession: z.boolean(),
   /** Set when parts of the record were not kept, in the daemon's words. */
   notice: z.string().nullable(),
+  /** The parts this answer carries, in drawing order. */
+  parts: z.array(z.enum(LAUNCH_CONTEXT_PARTS)),
+  /** The card's sections among `parts` (standing, skill, contract, context). `context` carries no text: `text` does. */
   launch: HomeDispatchLaunchContextSchema,
+  shapers: LaunchContextShapersPartSchema.optional(),
+  skills: LaunchContextSkillsPartSchema.optional(),
+  afterWork: LaunchContextAfterWorkPartSchema.optional(),
+  text: LaunchContextTextPartSchema.optional(),
 });
 export type HomeDispatchTaskLaunchContext = z.infer<typeof HomeDispatchTaskLaunchContextSchema>;
 
-/** Why `GET /dispatch/launch-context` refused. A name that fits several tasks answers 409 with `candidates`. */
+/** A task the operator may mean: running tasks, newest launch first, or the latest finished ones. */
+export const HomeDispatchLaunchCandidateSchema = HomeDispatchLaunchContextTaskSchema.extend({
+  /** When the task launched (epoch ms), or null when it has no launch time. */
+  launchedAt: Count.nullable(),
+  /** True for a task that is no longer running; only shown when nothing is running. */
+  finished: z.boolean(),
+});
+export type HomeDispatchLaunchCandidate = z.infer<typeof HomeDispatchLaunchCandidateSchema>;
+
+/** The answer to a read that named no task, or a name that fits several: who it may be, never a guess. */
+export const HomeDispatchLaunchContextCandidatesSchema = z.object({
+  reason: z.enum(["missing", "ambiguous"]),
+  /** True when nothing is running and these are the most recently finished tasks. */
+  finished: z.boolean(),
+  notice: z.string(),
+  candidates: z.array(HomeDispatchLaunchCandidateSchema),
+});
+export type HomeDispatchLaunchContextCandidates = z.infer<typeof HomeDispatchLaunchContextCandidatesSchema>;
+
+/** How many candidates one answer lists. A caller offers the first few of them. */
+export const LAUNCH_CONTEXT_CANDIDATE_LIMIT = 8;
+
+/**
+ * Why `GET /dispatch/launch-context` refused: 403 `worker_refused`, 404 `no_such_task`, 409 `not_launched`.
+ * A missing or ambiguous name is not a refusal: it answers 200 with the candidates.
+ */
 export const TASK_LAUNCH_CONTEXT_CODES = {
   workerRefused: "worker_refused",
   noSuchTask: "no_such_task",
-  ambiguousTask: "ambiguous_task",
   notLaunched: "not_launched",
 } as const;
 export type TaskLaunchContextCode = (typeof TASK_LAUNCH_CONTEXT_CODES)[keyof typeof TASK_LAUNCH_CONTEXT_CODES];

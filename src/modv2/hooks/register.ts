@@ -70,6 +70,8 @@ import type { RetroBandElements } from "./retro-band-draw.ts";
 import { RETRO_READER_PANE, type RetroReaderElements } from "./retro-reader-draw.ts";
 import { noticeText, type Notice } from "./notices.ts";
 import { ADDED_COMMAND, resetBands, showDetails } from "./launch-band.ts";
+import type { BandElements } from "./launch-band-draw.ts";
+import { emptiedResult, launchContextRow, LAUNCH_CONTEXT_TOOL } from "./launch-context-row.ts";
 import { trustToasts } from "./trust-notice.ts";
 import {
   WORKFLOW_BAND_COMMAND,
@@ -678,6 +680,24 @@ export function register(on: On, options: PluginOptions): void {
     if (drawn.length === 0) return next(e);
     if (drawn.length === 1) return drawn[0]!;
     return els.Box({ key: "mission-control", flexDirection: "column", children: drawn });
+  });
+
+  // The `get_launch_context` tool's row: one collapsed line per part (display only; the model reads the
+  // whole result). Anything unreadable falls through to Claude Code's own drawing.
+  on("ui.render", { component: "ToolUse" }, async ($, e, next) => {
+    if (e.props.tool !== LAUNCH_CONTEXT_TOOL) return next(e);
+    const p = e.props;
+    const row = await launchContextRow($, $.ui.resolve(e) as unknown as BandElements, {
+      tool: p.tool, toolUseId: p.tool_use_id, isRunning: p.isRunning, isErrored: p.isErrored,
+      isInterrupted: p.isInterrupted, isExpanded: p.isExpanded === true, output: p.output,
+    });
+    return row ?? next(e);
+  });
+
+  on("ui.render", { component: "ToolResult" }, async ($, e, next) => {
+    if (e.props.tool !== LAUNCH_CONTEXT_TOOL) return next(e);
+    const empty = emptiedResult($.ui.resolve(e) as unknown as BandElements, { tool: e.props.tool, isErrored: e.props.isErrored, output: e.props.output });
+    return empty ?? next(e);
   });
 
   on("ui.render", { component: "Pane", requestId: INBOX_PANE_ID }, async ($, e, next) => {

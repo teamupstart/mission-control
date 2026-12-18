@@ -112,6 +112,16 @@ test("a command's colour codes and control characters never reach the wire", () 
   assert.equal([row.title, row.meta, row.note ?? "", ...row.tail].some(dirty), false);
 });
 
+test("a reviewer's call count and cost are marked as a floor when the detail holds only a page of the calls", () => {
+  const detail = ladderDetail("changes");
+  const reviewing = detail.attempts.find((a) => a.nodeId !== LADDER_NODE.test && a.nodeId !== LADDER_NODE.typecheck && a.model)!;
+  detail.llmCalls = [{ id: "c1", nodeAttemptId: reviewing.id, costUsd: 0.5 } as never];
+  const meta = (d: WorkflowRunDetail) => workflowBandView(d, undefined, 0).stages!.flatMap((stage) => stage.rows).find((row) => row.meta.includes("call"))?.meta;
+  assert.match(meta(detail) ?? "", /1 call · .*\$0\.50$/);
+  detail.nextLlmCallAfter = "c1";
+  assert.match(meta(detail) ?? "", /1\+ calls · .*\$0\.50\+$/);
+});
+
 test("an earlier round walks that round's submission, and a round the run never had falls back to the newest", () => {
   const detail = ladderDetail("changes");
   const first = submission({ id: "round-1", round: 1, status: "completed" });

@@ -114,6 +114,8 @@ async function refresh($: EngineInterface): Promise<void> {
     const { isOpen, history } = await read($, viewAtom);
     if (!isOpen) return;
     const listed = await fetchWorkflowBandRuns(current.fetcher, { repoRoot: null, sessionId: current.sessionId, history });
+    // The band may have moved to another session while the daemon answered: that answer is not this band's.
+    if (session !== current) return;
     if (listed.kind !== "ok") {
       problem = problemOf(listed);
       if (listed.kind === "off") await setOpen($, false);
@@ -124,12 +126,15 @@ async function refresh($: EngineInterface): Promise<void> {
     const tabs = allRuns(runs);
     const selected = tabs.find((run) => run.id === runId) ?? tabs[0];
     loaded = true;
+    // The chosen run is gone and another stands in: the round and stage chosen were that run's, not this one's.
+    if (selected && selected.id !== runId) await update($, viewAtom, (view) => ({ ...view, runId: selected.id, stageIndex: null, round: null }));
     if (!selected) {
       detail = null;
       problem = null;
       return;
     }
     const answer = await fetchWorkflowBandView(current.fetcher, { sessionId: current.sessionId, runId: selected.id, round: selected.id === runId ? round : null });
+    if (session !== current) return;
     if (answer.kind === "ok") {
       detail = answer.value;
       problem = null;

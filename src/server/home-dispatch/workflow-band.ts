@@ -149,6 +149,8 @@ function bandRow(detail: WorkflowRunDetail, name: string, tone: PipelineStatusTo
   // A reviewer, a judge or a session action: the model calls of this attempt, summed.
   const calls = attempt ? (detail.llmCalls ?? []).filter((call) => call.nodeAttemptId === attempt.id) : [];
   const cost = calls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0);
+  // The detail carries one page of the run's model calls; when more remain, these figures are a floor.
+  const more = detail.nextLlmCallAfter ? "+" : "";
   return {
     key,
     tone,
@@ -156,9 +158,9 @@ function bandRow(detail: WorkflowRunDetail, name: string, tone: PipelineStatusTo
     meta: [
       status.label,
       attempt?.model ?? "",
-      calls.length === 0 ? "" : `${calls.length} call${calls.length === 1 ? "" : "s"}`,
+      calls.length === 0 ? "" : `${calls.length}${more} call${calls.length === 1 && !more ? "" : "s"}`,
       ran,
-      cost > 0 ? `$${cost.toFixed(2)}` : "",
+      cost > 0 ? `$${cost.toFixed(2)}${more}` : "",
     ].filter(Boolean).join(" · "),
     note: bandNote(verdictSummary(attempt?.verdict ?? null) ?? attempt?.error),
     tail: [],

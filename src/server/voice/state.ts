@@ -1121,9 +1121,10 @@ export class VoiceStateStore {
     this.captureBlock = capture ? undefined : !granted ? "microphone" : this.manager?.held ? "speaker"
       : local && !eligible ? "listener" : "grant";
     const localHoldsEnabled = this.deps.enabled(VOICE_LOCAL_HOLDS_FLAG);
+    const microphoneDenied = !granted || state.reasons.includes("microphone");
     const sameCaptureForAnyRoster = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
       !!last.directive.localHold === armed && last.directive.capture === capture && sameInput && last.press === press &&
-      (localHoldsEnabled || this.servedLocalGrants.length === 0);
+      ((localHoldsEnabled && !microphoneDenied) || this.servedLocalGrants.length === 0);
     const sameCapture = sameCaptureForAnyRoster && !rebound && (last.recipients === recipients || press !== null);
     // Protocol 4.0 reopens its microphone on every revision, dropping the unfinished phrase.
     const canUpdateTiming = Number(hello?.version.split(".")[1] ?? 0) >= 1;
@@ -1185,7 +1186,7 @@ export class VoiceStateStore {
     // Clear the rolling direct-grant window on safety, permission, settings, flag, or conversation
     // boundaries; retire the previous grant on safe operational rotations so already-released
     // draining holds can still post against its original bounds.
-    const invalidateLocalGrants = rebound || !granted || this.listeningStopped() ||
+    const invalidateLocalGrants = rebound || microphoneDenied || this.listeningStopped() ||
       state.mode === "muted" || state.mode === "off" || !localHoldsEnabled ||
       (last !== undefined && (!sameInput || last.directive.conversation?.generation !== generation));
     if (invalidateLocalGrants) {
@@ -1643,19 +1644,28 @@ export class VoiceStateStore {
     return this.servedLocalGrants;
   }
 
+  private dropReleasesForGrants(grants: Iterable<string>): void {
+    const evicted = new Set(grants);
+    if (!evicted.size) return;
+    for (const revision of this.releases.keys()) {
+      const sep = revision.indexOf(":");
+      if (sep >= 0 && evicted.has(revision.slice(0, sep))) this.releases.delete(revision);
+    }
+  }
+
   private recordServedLocalGrant(ownerId: string, localHold: NonNullable<VoiceListenerDirective["localHold"]>,
     grantFromUs: number, issuedAt: number): void {
     const nowUs = this.hostNowUs();
     const holdLimitMs = localHold.holdLimitMs ?? this.holdLimitMs();
-    const grants = this.liveServedLocalGrants(nowUs).filter(entry => entry.grant !== localHold.grant);
-    for (const entry of grants) {
-      if (entry.withdrawnAtUs === undefined) {
-        entry.withdrawnAtUs = nowUs;
-        entry.rosterBinding ??= this.holdRoster ?? this.lastDirective?.binding;
-      }
-    }
+    // Only directive() retires grants via retireServedLocalGrant() with the pre-replacement roster binding.
+    const grants = this.liveServedLocalGrants(nowUs).filter(entry =>
+      entry.withdrawnAtUs !== undefined && entry.grant !== localHold.grant);
     grants.push({ grant: localHold.grant, session: localHold.session, ownerId, grantFromUs, issuedAt, holdLimitMs });
-    this.servedLocalGrants = grants.slice(-MAX_SERVED_LOCAL_GRANTS);
+    if (grants.length > MAX_SERVED_LOCAL_GRANTS) {
+      const evicted = grants.splice(0, grants.length - MAX_SERVED_LOCAL_GRANTS);
+      this.dropReleasesForGrants(evicted.map(entry => entry.grant));
+    }
+    this.servedLocalGrants = grants;
   }
 
   private retireServedLocalGrant(grant: string, withdrawnAtUs: number, rosterBinding?: RosterBinding): void {
@@ -1739,12 +1749,11 @@ export class VoiceStateStore {
     const grants = this.liveServedLocalGrants();
     for (let i = grants.length - 1; i >= 0; i--) {
       const entry = grants[i]!;
-      if (entry.ownerId !== ownerId) continue;
+      if (entry.ownerId !== ownerId || entry.withdrawnAtUs === undefined) continue;
       const press: number = Number(revision.slice(entry.grant.length + 1));
       if (revision !== `${entry.grant}:${press}` || !Number.isSafeInteger(press) || press < entry.grantFromUs) continue;
-      if (entry.withdrawnAtUs !== undefined && press >= entry.withdrawnAtUs) continue;
-      return { press, retired: entry.withdrawnAtUs !== undefined || entry.grant !== grant,
-        issuedAt: entry.issuedAt, holdLimitMs: entry.holdLimitMs, withdrawnAtUs: entry.withdrawnAtUs };
+      if (press >= entry.withdrawnAtUs) continue;
+      return { press, retired: true, issuedAt: entry.issuedAt, holdLimitMs: entry.holdLimitMs, withdrawnAtUs: entry.withdrawnAtUs };
     }
   }
 

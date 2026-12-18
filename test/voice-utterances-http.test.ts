@@ -3690,7 +3690,8 @@ test("draining direct push-to-talk hold delivers through HTTP after mid-hold ros
   assert.equal((await setConfig({ listeningMode: "push-to-talk", muted: false })).status, 200);
   assert.equal((await registerShell()).status, 200);
   const rotatedAgain = await pollDirective();
-  assert.notEqual(rotatedAgain.localHold?.grant, rotated.localHold.grant);
+  assert.ok(rotatedAgain.localHold?.grant);
+  assert.notEqual(rotatedAgain.localHold.grant, rotated.localHold.grant);
   focusPending.resolve();
 
   assert.deepEqual(await (await inflight).json(), { accepted: true }, "draining hold delivers across grant rotation");
@@ -3699,4 +3700,26 @@ test("draining direct push-to-talk hold delivers through HTTP after mid-hold ros
   // (c) Replay is strictly rejected.
   assert.deepEqual(await (await postHold("draining-after-rotation-replay")).json(), { accepted: false });
   assert.equal(queued("Steve").length, initialCount + 1);
+
+  // (d) A draining hold released before an unmuted switch to Always-on delivers while Always-on is still active.
+  const grant2 = rotatedAgain.localHold.grant;
+  const press2Us = nextHostUs();
+  assert.equal((await registerShell({ pushToTalk: true, pushToTalkPressedAtHostUs: press2Us })).status, 200);
+  const release2Us = nextHostUs();
+  assert.equal((await registerShell({ pushToTalk: false, pushToTalkReleasedAtHostUs: release2Us })).status, 200);
+  assert.equal((await setConfig({ listeningMode: "always-on", muted: false })).status, 200);
+  assert.equal((await pollDirective()).localHold, undefined);
+  assert.equal(voiceStateStore.state().mode, "listening");
+  const alwaysOnRes = await app.request(utterancePath(`${grant2}:${press2Us}`), {
+    method: "POST",
+    headers: {
+      host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+      "x-voice-capture-start-host-us": String(press2Us),
+      "x-voice-capture-end-host-ms": String(Math.floor(release2Us / 1000)),
+      "x-voice-local-release-us": String(release2Us),
+    },
+    body: JSON.stringify({ ...capture("Steve, run the smoke check", "draining-while-always-on"), capturedAt: Date.now() }),
+  });
+  assert.deepEqual(await alwaysOnRes.json(), { accepted: true }, "draining hold delivers while plain Always-on is still active");
+  assert.deepEqual(queued("Steve").slice(initialCount), ["check the build", "run the smoke check"]);
 });

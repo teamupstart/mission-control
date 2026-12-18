@@ -549,9 +549,10 @@ The daemon accepts a direct release under the currently valid grant it served to
 or under a recently served grant in its bounded rolling window (up to eight grants for the same
 listener) when an operational change rotated or cleared `localHold` after key-up (such as a
 spoken-reply handoff, a transient push-to-talk session rotation, switching to unmuted Always-on,
-or an unpolled replacement grant). For a retired grant, key-down and key-up must precede the
-grant's withdrawal (so a partial hold cut off mid-hold is never delivered), and playback conflict
-checks (`while-speaking`) still use the original grant's issuance time. Each retired grant keeps
+or an unpolled replacement grant). For a retired grant, key-down must precede the grant's
+withdrawal, and key-up must precede withdrawal or match it exactly when the daemon already
+recorded that confirmed key-up (so an unconfirmed partial hold cut off mid-hold is never
+delivered); playback conflict checks (`while-speaking`) still use the original grant's issuance time. Each retired grant keeps
 its own roster binding from when it was retired, so a spoken name passing to another agent evicts
 affected retired grants without blocking a newer grant from re-binding to the current roster.
 Safety and configuration boundaries clear the rolling window immediately: an active grant's

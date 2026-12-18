@@ -2499,8 +2499,25 @@ test("rolling direct-grant window survives session and mode rotations while enfo
     return serveCurrent();
   };
 
-  // 1) Unmuted mode switch (Push-to-talk -> Always-on -> Push-to-talk) rotates grant after key-up.
+  // 1a) Draining hold released before an unmuted switch to Always-on delivers while Always-on is still active.
+  const grant0 = serveCurrent();
+  const press0 = h.nextTimestamp();
+  const release0 = h.nextTimestamp();
+  h.advance(2);
+  h.setConfig({ listeningMode: "always-on", muted: false });
+  h.store.publish();
+  assert.equal(h.store.state().mode, "listening");
+  assert.equal(h.store.directive().localHold, undefined);
+  assert.equal(classifyDirectHold(h.store, grant0, press0, release0).kind, "released",
+    "draining hold from grant0 is accepted while plain unmuted Always-on is still active");
+  h.advance(2);
+  h.setConfig({ listeningMode: "push-to-talk", muted: false });
+  h.store.publish();
+  reportCurrent();
+
+  // 1b) Unmuted mode switch (Push-to-talk -> Always-on -> Push-to-talk) rotates grant after key-up.
   const grant1 = serveCurrent();
+  assert.notEqual(grant1, grant0);
   const press1 = h.nextTimestamp();
   const release1 = h.nextTimestamp();
   const grant2 = rotateViaUnmutedAlwaysOn();
@@ -2545,9 +2562,13 @@ test("rolling direct-grant window survives session and mode rotations while enfo
   assert.equal(classifyDirectHold(h.store, grant3, hold4Press, hold4Release).kind, "released",
     "draining hold survives transient pushToTalkSession rotation");
 
-  // 4) Bounded rolling window retains at most 8 grants: rotating 8 more times evicts the oldest retired grant.
+  // 4) Bounded rolling window retains at most 8 grants: rotating 8 more times evicts the oldest retired grant
+  //    and drops its retained release so a focus-waiting hold cannot outlive its evicted roster binding.
   const oldPress = h.nextTimestamp();
+  reportCurrent({ pushToTalk: true, pushToTalkPressedAtHostUs: oldPress });
   const oldRelease = h.nextTimestamp();
+  reportCurrent({ pushToTalk: false, pushToTalkReleasedAtHostUs: oldRelease });
+  assert.equal(h.store.releasedCapture(`${grant4}:${oldPress}`)?.at, Math.floor(oldRelease / 1000));
   let latestGrant = grant4;
   let keptGrant = "";
   let keptPress = 0;
@@ -2561,6 +2582,8 @@ test("rolling direct-grant window survives session and mode rotations while enfo
     }
   }
   assert.notEqual(latestGrant, grant4);
+  assert.equal(h.store.releasedCapture(`${grant4}:${oldPress}`), undefined,
+    "cap eviction also drops the evicted grant's retained release");
   assert.equal(classifyDirectHold(h.store, grant4, oldPress, oldRelease).kind, "rejected",
     "the 9th served grant evicts the oldest retired grant");
   assert.equal(classifyDirectHold(h.store, keptGrant, keptPress, keptRelease).kind, "released",
@@ -2786,10 +2809,10 @@ test("rolling direct-grant window clears on microphone loss, listener replacemen
   const hello = (patch: Partial<VoiceListenerHello> = {}, owner = currentOwner, instance = currentInstance) =>
     h.store.acceptHello(owner, { ...HELLO, backend: "fluidaudio", version: "4.3", configurableCapture: true,
       speech: { audio: true, systemVoices: [] }, ...patch }, instance);
-  const report = () => {
+  const report = (patch: Partial<VoiceShellReport> = {}) => {
     h.store.acceptShellReport({ ...REPORT, registeredHotkey: VOICE_CONFIG_DEFAULTS.hotkey,
       capabilities: { hotkey: { available: true, reason: null } },
-      pushToTalkSession: h.store.state().pushToTalkSession, reportedAtHostUs: h.hostNowUs() });
+      pushToTalkSession: h.store.state().pushToTalkSession, reportedAtHostUs: h.hostNowUs(), ...patch });
   };
   const armAndRetire = () => {
     h.advance(2);
@@ -2825,7 +2848,7 @@ test("rolling direct-grant window clears on microphone loss, listener replacemen
       "control: retired hold is accepted before any invalidation boundary crosses");
   }
 
-  // 1) Microphone permission loss (denied and restricted) clears the rolling window.
+  // 1) Microphone permission loss (listener denied/restricted, and shell-only denied) clears the rolling window.
   for (const microphone of ["denied", "restricted"] as const) {
     const hold = armAndRetire();
     h.advance(2);
@@ -2836,6 +2859,17 @@ test("rolling direct-grant window clears on microphone loss, listener replacemen
     report();
     assert.equal(classifyDirectHold(h.store, hold.grant, hold.press, hold.release).kind, "rejected",
       `microphone=${microphone} clears the rolling window`);
+  }
+  {
+    const hold = armAndRetire();
+    h.advance(2);
+    report({ microphone: "denied" });
+    assert.ok(h.store.state().reasons.includes("microphone"));
+    assert.equal(h.store.directive().localHold, undefined);
+    h.advance(2);
+    report({ microphone: "granted" });
+    assert.equal(classifyDirectHold(h.store, hold.grant, hold.press, hold.release).kind, "rejected",
+      "shell-reported microphone denial clears the rolling window even when listener hello stays granted");
   }
 
   // 2) Listener replacement with a different speechInstance clears the rolling window.

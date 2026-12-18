@@ -771,6 +771,18 @@ async function drainedChatStub(
   });
 }
 
+/**
+ * An `until` that is met only after `cond` has held for `windowMs` more, so the worker stays alive
+ * through a further idle cadence and a hold that lapses on its next tick is still observed.
+ */
+function andThenObserve(cond: (out: string) => boolean, windowMs: number): (out: string) => boolean {
+  let seenAt = 0;
+  return (out) => {
+    if (seenAt === 0 && cond(out)) seenAt = Date.now();
+    return seenAt > 0 && Date.now() - seenAt >= windowMs;
+  };
+}
+
 /** Every write by which a drained queue's wrap-up could act. */
 function drainWrites(stub: Stub): Recorded[] {
   return stub.calls.filter((c) => c.method === "POST" && (c.path.startsWith("/api/sessions/s1/queue/wrapup") || c.path === "/api/sessions/s1/inject"));
@@ -798,10 +810,9 @@ test("a drained chip-bound chat whose claim finds no binding holds instead of sh
     completion: { status: 200, json: { claimed: false, reason: "no_binding" } },
   });
   const out = await runWorker({
-    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 20_000,
-    until: (o) => o.includes("binding was removed before its claim"),
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 20_000 + IDLE_SETTLE_MS,
+    until: andThenObserve((o) => o.includes("binding was removed before its claim"), IDLE_SETTLE_MS),
   });
-  await sleep(IDLE_SETTLE_MS);
   await stub.close();
 
   assert.ok(stub.to("POST", "/api/sessions/s1/workflow-completion").length >= 1, `the bound drain never claimed\n${out}`);
@@ -883,10 +894,9 @@ test("a chip-bound chat's direct-ship latch asks the daemon to prove no binding 
     consume: { status: 409, json: { error: "prompted work-cycle generation is no longer current" } },
   });
   const out = await runWorker({
-    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 30_000,
-    until: () => stub.consumes().length > 0,
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 30_000 + IDLE_SETTLE_MS,
+    until: andThenObserve(() => stub.consumes().length > 0, IDLE_SETTLE_MS),
   });
-  await sleep(IDLE_SETTLE_MS);
   await stub.close();
 
   const latch = stub.consumes()[0]?.body as { directHandoff?: string; expectedPlanPublication?: unknown } | undefined;

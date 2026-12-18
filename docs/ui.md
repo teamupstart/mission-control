@@ -485,7 +485,7 @@ available tour, the palette's **Do** group draws one command
 row per registered tour, and both hand the engine a tour id. There is no per-tour Settings
 row, palette provider, overlay, controller, or target registry.
 
-Three engine properties are worth stating because tours are written against them:
+Four engine properties are worth stating because tours are written against them:
 
 - **The engine's cursor is a stable stop id plus a beat, not an index.** Driver's own active
   index updates only after a transition commits, and React state can arrive inside that
@@ -498,6 +498,10 @@ Three engine properties are worth stating because tours are written against them
   they walk stops, while the progress rail counts stops - so a two-look stop reads as one step.
 - **A stop may deliberately have no target at all**, which renders a centered card that still
   offers Back, Next, and Exit tour.
+- **A target that mounts late still gets its spotlight.** Driver waits two seconds for a
+  stop's element and then shows the stop's fallback copy ("The run is opening"). When a target
+  registers after that, the engine re-shows the open stop if it can now frame it, so a surface
+  that is slow to load on a busy machine is not left behind its waiting copy.
 
 Semantic targets are namespaced by the tour that owns them (`see-work:line`), so two tours can
 want the same target name without either one spotlighting the other's. Each target declares
@@ -1335,8 +1339,8 @@ available:
   Stalled, and its card still draws the wait's deadline track. A resident shown in the residents drawer is not in the Idle column, so its stall stays an inbox
   row. The section is not framed by repository or by run. The Console
   rail marks the row **stalled** and shows the first fact beneath the session name. Selecting that row or
-  opening the Board card shows the full fact sheet and actions in the session detail. **Silent while working** and **Foreman escalation unanswered** stay inbox
-  rows, because neither describes a quiet idle session.
+  opening the Board card shows the full fact sheet and actions in the session detail. **Foreman escalation unanswered** stays an inbox
+  row while the session is not working, and Stuck rows are withdrawn as soon as their session enters `working` state (while **Silent while working** continues to drive desktop and Away stuck alerts).
 - **Residents glow and lead their column.** A [resident](residents.md#finding-a-resident)'s card
   has an outline and soft glow in its profile's color and a short label chip, and, when its
   profile pins it, it sorts first in its column ahead of free and held sessions. The Console rail

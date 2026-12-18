@@ -235,6 +235,8 @@
   "GET /dispatch/tasks/:taskId/transcript": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/tasks/:taskId/transcript/stream": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/workers/:workerSessionId/launch-context": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "GET /dispatch/workflow-runs": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "GET /dispatch/workflow-runs/:id": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /events": "200 stream",
   "GET /mcp/reports/guidance": "401 {\"error\":\"unauthorized\"}",
   "GET /mcp/reviews/:id/wait": "401 {\"error\":\"unauthorized\"}",

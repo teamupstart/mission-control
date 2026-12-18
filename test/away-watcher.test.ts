@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AwaySource } from "../src/server/away/watcher.ts";
-import type { Session, SessionState, Task } from "../src/shared/types.ts";
+import type { ServerEvent, Session, SessionState, Task } from "../src/shared/types.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "../src/shared/workflow.ts";
 import type { EnsembleSummary } from "../src/shared/ensemble.ts";
 import type { UnpushedCommits } from "../src/shared/unpushed.ts";
@@ -91,6 +91,30 @@ function mkSession(over: Partial<Session> = {}): Session {
 
 function manualSource(awayScopeView: AwaySource["awayScopeView"]): AwaySource {
   return { awayScopeView, subscribe: () => () => {} };
+}
+
+function liveSource(sessions: Session[] = []) {
+  let current = sessions;
+  const listeners = new Set<(event: ServerEvent) => void>();
+  const src: AwaySource = {
+    awayScopeView: () => ({
+      sessions: current,
+      tasks: [],
+      workflowRunSummaries: [],
+      ensembleSummaries: [],
+    }),
+    subscribe(fn) {
+      listeners.add(fn);
+      return () => { listeners.delete(fn); };
+    },
+  };
+  return {
+    src,
+    set(next: Session[]) { current = next; },
+    emit(event: ServerEvent) {
+      for (const fn of listeners) fn(event);
+    },
+  };
 }
 
 /** A registry stand-in whose view the test drives. */
@@ -200,7 +224,178 @@ test("return folds a pending task completion into the open digest", (t) => {
   assert.equal(watcher.buffer(), null);
 });
 
-test("a working hook with the same activity clears a stall on the fast cadence", (t) => {
+test("entering working withdraws active stalls immediately without waiting for the 5s debounce", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const registry = new Registry();
+  const id = "sdk:working-clears-stall";
+  registry.registerSdkSession({ id, agent: "claude", name: "worker", cwd: "/repo/worker", agentSessionId: "agent-worker" });
+  registry.upsertTask(mkTask({ id: "t-worker", status: "running", sessionId: id, worktreePath: "/repo/worker" }));
+  registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+
+  t.mock.timers.setTime(25 * MIN);
+  let announced = 0;
+  const watcher = startAwayWatcher(registry, undefined, { stallsChanged: () => { announced += 1; } });
+  t.after(() => watcher.stop());
+  assert.equal(watcher.stalls()[0]?.kind, "unfinished-work");
+  assert.equal(announced, 1);
+
+  // Transition to working: stall clears synchronously and stallsChanged fires immediately,
+  // before the 5-second change debounce timer elapses.
+  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: "editing code" });
+  assert.deepEqual(watcher.stalls(), []);
+  assert.equal(announced, 2);
+
+  // When the 5-second debounced pass runs, it agrees and does not announce a second time.
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(watcher.stalls(), []);
+  assert.equal(announced, 2);
+
+  // Finishing work and returning to idle starts a fresh 20m silence window rather than
+  // re-raising the old stall immediately.
+  t.mock.timers.tick(2 * MIN);
+  registry.applyDriverEvent(id, { kind: "turn_done", usage: null });
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(watcher.stalls(), []);
+
+  // If the session later stalls again for a full 20m while idle, detection still fires.
+  t.mock.timers.tick(20 * MIN);
+  assert.equal(watcher.stalls()[0]?.kind, "unfinished-work");
+});
+
+test("silent-working stalls clear immediately on fresh activity or leaving working state", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+
+  // Case 1: fresh activity while remaining in `working` clears `silent-working` synchronously.
+  const registry = new Registry();
+  const id = "sdk:silent-activity";
+  registry.registerSdkSession({ id, agent: "claude", name: "silent", cwd: "/repo/silent", agentSessionId: "agent-silent" });
+  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: "compiling" });
+
+  t.mock.timers.setTime(12 * MIN);
+  let announced = 0;
+  const watcher = startAwayWatcher(registry, undefined, { stallsChanged: () => { announced += 1; } });
+  t.after(() => watcher.stop());
+  assert.equal(watcher.stalls()[0]?.kind, "silent-working");
+  assert.equal(announced, 1);
+
+  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: "running tests" });
+  assert.deepEqual(watcher.stalls(), []);
+  assert.equal(announced, 2);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(watcher.stalls(), []);
+  assert.equal(announced, 2);
+
+  // Case 2: leaving `working`/`starting` (to `idle`) clears `silent-working` synchronously even
+  // when `lastActivity` has not advanced past `stall.since`.
+  t.mock.timers.setTime(12 * MIN);
+  const stuck = mkSession({ id: "s-silent-leave", state: "working", lastActivity: 1000, firstSeen: 1000 });
+  const source = liveSource([stuck]);
+  let leaveAnnounced = 0;
+  const leaveWatcher = startAwayWatcher(source.src, undefined, { stallsChanged: () => { leaveAnnounced += 1; } });
+  t.after(() => leaveWatcher.stop());
+  assert.equal(leaveWatcher.stalls()[0]?.kind, "silent-working");
+  assert.equal(leaveAnnounced, 1);
+
+  const settled = { ...stuck, state: "idle" as const };
+  source.set([settled]);
+  source.emit({ type: "session_upsert", session: settled });
+  assert.deepEqual(leaveWatcher.stalls(), []);
+  assert.equal(leaveAnnounced, 2);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(leaveWatcher.stalls(), []);
+  assert.equal(leaveAnnounced, 2);
+});
+
+test("escalated stalls clear immediately on working, note resolution, or activity past updatedAt", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const registry = new Registry();
+  const ids = ["sdk:esc-work", "sdk:esc-note", "sdk:esc-activity"] as const;
+  for (const id of ids) {
+    registry.registerSdkSession({ id, agent: "claude", name: id, cwd: `/repo/${id}`, agentSessionId: `agent-${id}` });
+    registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+    registry.upsertNote(id, { disposition: "escalated", brief: "Approve the change?" }, 1000);
+  }
+
+  t.mock.timers.setTime(10 * MIN);
+  let announced = 0;
+  const watcher = startAwayWatcher(registry, undefined, { stallsChanged: () => { announced += 1; } });
+  t.after(() => watcher.stop());
+  assert.deepEqual(watcher.stalls().map((s) => [s.sessionId, s.kind]), [
+    ["sdk:esc-work", "escalated"],
+    ["sdk:esc-note", "escalated"],
+    ["sdk:esc-activity", "escalated"],
+  ]);
+  assert.equal(announced, 1);
+
+  // 1. Entering `working` withdraws that session's escalation immediately without disturbing others.
+  registry.applyDriverEvent("sdk:esc-work", { kind: "state", state: "working", activity: "implementing" });
+  assert.deepEqual(watcher.stalls().map((s) => s.sessionId), ["sdk:esc-note", "sdk:esc-activity"]);
+  assert.equal(announced, 2);
+
+  // 2. Resolving the note's disposition withdraws that escalation immediately while still idle.
+  registry.upsertNote("sdk:esc-note", { disposition: "answered" }, 10 * MIN);
+  assert.deepEqual(watcher.stalls().map((s) => s.sessionId), ["sdk:esc-activity"]);
+  assert.equal(announced, 3);
+
+  // 3. Fresh session activity past `note.updatedAt` withdraws the escalation immediately while idle.
+  registry.applyDriverEvent("sdk:esc-activity", { kind: "state", state: "idle", activity: null });
+  assert.deepEqual(watcher.stalls(), []);
+  assert.equal(announced, 4);
+
+  // The 5-second debounced pass agrees and does not emit duplicate changes or revive any escalation.
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(watcher.stalls(), []);
+  assert.equal(announced, 4);
+});
+
+test("session_remove and pause or exit clear stalls immediately without affecting other sessions", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 12 * MIN });
+  const sRemove = mkSession({ id: "s-remove", state: "working", lastActivity: 1000, firstSeen: 1000 });
+  const sPause = mkSession({ id: "s-pause", state: "working", lastActivity: 1000, firstSeen: 1000 });
+  const sExit = mkSession({ id: "s-exit", state: "working", lastActivity: 1000, firstSeen: 1000 });
+  const sKeep = mkSession({ id: "s-keep", state: "working", lastActivity: 1000, firstSeen: 1000 });
+  const source = liveSource([sRemove, sPause, sExit, sKeep]);
+
+  let announced = 0;
+  const watcher = startAwayWatcher(source.src, undefined, { stallsChanged: () => { announced += 1; } });
+  t.after(() => watcher.stop());
+  assert.deepEqual(watcher.stalls().map((s) => s.sessionId), ["s-remove", "s-pause", "s-exit", "s-keep"]);
+  assert.equal(announced, 1);
+
+  // Removing a session that has no stall does not announce a change.
+  source.emit({ type: "session_remove", id: "not-stalled" });
+  assert.equal(announced, 1);
+  assert.equal(watcher.stalls().length, 4);
+
+  // Removing a stalled session drops only its stall and announces immediately before debounce.
+  source.set([sPause, sExit, sKeep]);
+  source.emit({ type: "session_remove", id: "s-remove" });
+  assert.deepEqual(watcher.stalls().map((s) => s.sessionId), ["s-pause", "s-exit", "s-keep"]);
+  assert.equal(announced, 2);
+
+  // Pausing a stalled session drops its stall immediately.
+  const paused = {
+    ...sPause,
+    pause: { reason: "operator" as const, phase: "frozen" as const, since: 12 * MIN, interrupted: null, stopped: true },
+  };
+  source.set([paused, sExit, sKeep]);
+  source.emit({ type: "session_upsert", session: paused });
+  assert.deepEqual(watcher.stalls().map((s) => s.sessionId), ["s-exit", "s-keep"]);
+  assert.equal(announced, 3);
+
+  // Exiting a stalled session drops its stall immediately while keeping healthy siblings' stalls.
+  const exited = { ...sExit, state: "exited" as const };
+  source.set([paused, exited, sKeep]);
+  source.emit({ type: "session_upsert", session: exited });
+  assert.deepEqual(watcher.stalls().map((s) => s.sessionId), ["s-keep"]);
+  assert.equal(announced, 4);
+
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(watcher.stalls().map((s) => s.sessionId), ["s-keep"]);
+  assert.equal(announced, 4);
+});
+
+test("a working hook with the same activity clears a stall immediately", (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
   const registry = new Registry();
   registry.applyDiscovery([{
@@ -223,6 +418,7 @@ test("a working hook with the same activity clears a stall on the fast cadence",
   assert.equal(registry.getSession("working")?.activity, before?.activity);
   assert.equal(registry.getSession("working")?.state, "working");
   assert.equal(registry.getSession("working")?.lastActivity, Date.now());
+  assert.deepEqual(watcher.stalls(), []);
   t.mock.timers.tick(5_000);
   assert.deepEqual(watcher.stalls(), []);
 });
@@ -1020,13 +1216,13 @@ test("a stall that changes KIND is genuinely new information, and alerts again",
   w.tick();
   assert.deepEqual(w.stalls().map((s) => s.kind), ["silent-working"]);
 
-  // Foreman escalates: the same session, stuck for a different and more urgent
-  // reason, which outranks the silence rule.
+  // Foreman escalates after the session drops to idle: the same session, stuck for
+  // a different and more urgent reason, which replaces the silence rule.
   clock = 20 * MIN;
   reg.set([
     mkSession({
       id: "a",
-      state: "working",
+      state: "idle",
       lastActivity: 0,
       note: {
         purpose: null,

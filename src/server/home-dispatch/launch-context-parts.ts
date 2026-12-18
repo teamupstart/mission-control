@@ -168,10 +168,13 @@ function candidateFor(task: Task, finished: boolean): HomeDispatchLaunchCandidat
 
 /**
  * Who the operator may mean. Running tasks only, newest launch first; when none is running, the
- * most recently finished tasks that did launch, marked finished. `pool` narrows the search to the
+ * most recently finished tasks that did launch, marked finished. The list is capped unless `uncapped`
+ * (an ambiguous name). `pool` narrows the search to the
  * tasks a name fit when it was ambiguous.
  */
-export function launchCandidates(pool: readonly Task[], options: { withFinished?: boolean } = {}): { candidates: HomeDispatchLaunchCandidate[]; finished: boolean } {
+export function launchCandidates(pool: readonly Task[], options: { withFinished?: boolean; uncapped?: boolean } = {}): { candidates: HomeDispatchLaunchCandidate[]; finished: boolean } {
+  // A name that fit several tasks lists every match, so none is left without an id to retry with.
+  const cap = (list: HomeDispatchLaunchCandidate[]) => (options.uncapped ? list : list.slice(0, LAUNCH_CONTEXT_CANDIDATE_LIMIT));
   const newest = (a: Task, b: Task) => (b.dispatchedAt ?? b.createdAt) - (a.dispatchedAt ?? a.createdAt);
   const running = pool.filter((task) => task.status === "running").sort(newest);
   const ended = pool
@@ -180,10 +183,7 @@ export function launchCandidates(pool: readonly Task[], options: { withFinished?
   if (running.length > 0) {
     // An ambiguous name keeps its finished matches after the running ones, so the operator can still name one by id.
     const rest = options.withFinished ? ended : [];
-    return {
-      candidates: [...running.map((task) => candidateFor(task, false)), ...rest.map((task) => candidateFor(task, true))].slice(0, LAUNCH_CONTEXT_CANDIDATE_LIMIT),
-      finished: false,
-    };
+    return { candidates: cap([...running.map((task) => candidateFor(task, false)), ...rest.map((task) => candidateFor(task, true))]), finished: false };
   }
-  return { candidates: ended.slice(0, LAUNCH_CONTEXT_CANDIDATE_LIMIT).map((task) => candidateFor(task, true)), finished: true };
+  return { candidates: cap(ended.map((task) => candidateFor(task, true))), finished: true };
 }

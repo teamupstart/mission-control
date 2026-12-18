@@ -22,7 +22,7 @@ const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { mkTask } = await import("./helpers/session-fixture.ts");
 const { TaskShapingSchema, composeShapingSection } = await import("../src/shared/shaping.ts");
-const { HomeDispatchTaskLaunchContextSchema, HomeDispatchLaunchContextCandidatesSchema, LAUNCH_CONTEXT_PARTS, parseLaunchContextParts } = await import("../src/shared/home-dispatch.ts");
+const { HomeDispatchTaskLaunchContextSchema, HomeDispatchLaunchContextCandidatesSchema, LAUNCH_CONTEXT_CANDIDATE_LIMIT, LAUNCH_CONTEXT_PARTS, parseLaunchContextParts } = await import("../src/shared/home-dispatch.ts");
 const { COMBINED_TEXT_NOTE } = await import("../src/server/home-dispatch/launch-context-parts.ts");
 const { command: describe } = await import("../src/cli/commands/describe.ts");
 
@@ -253,6 +253,20 @@ test("with nothing running the candidates are the most recently finished tasks, 
   assert.equal(missing.candidates[0]!.id, "quasar", "the most recently finished first");
   assert.ok(!missing.candidates.some((c) => c.id === "never"), "a task that never launched is not offered");
   assert.match(missing.notice, /No task is running/);
+});
+
+test("an ambiguous name lists every match, past the cap a missing name keeps", async () => {
+  const total = LAUNCH_CONTEXT_CANDIDATE_LIMIT + 3;
+  for (let i = 0; i < total; i++) {
+    registry.upsertTask(mkTask({ id: `rev-${i}`, title: `Review ${i}`, callSign: null as never, status: "done", kind: "ship", sessionId: `s-rev-${i}`, dispatchedAt: 1_000 + i, completedAt: 2_000 + i }));
+  }
+  const named = HomeDispatchLaunchContextCandidatesSchema.parse(await (await read("task=Review")).json());
+  assert.equal(named.reason, "ambiguous");
+  assert.equal(named.candidates.length, total, "every match carries the id the notice asks for");
+  assert.ok(named.candidates.some((c) => c.id === "rev-0"), "the oldest match is not dropped");
+  registry.upsertTask(mkTask({ ...registry.getTask("quasar")!, status: "done", completedAt: 1 }));
+  const missing = HomeDispatchLaunchContextCandidatesSchema.parse(await (await read("")).json());
+  assert.equal(missing.candidates.length, LAUNCH_CONTEXT_CANDIDATE_LIMIT, "no name keeps the cap");
 });
 
 // ---- mctl describe ----

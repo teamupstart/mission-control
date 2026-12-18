@@ -30,17 +30,6 @@ async function firstSkill(daemon: DaemonHandle): Promise<Skill> {
   return view.skills[0]!;
 }
 
-/** Flip a feature flag from its row in Settings > Feature flags. */
-async function turnOn(page: Page, daemon: DaemonHandle, filter: string, label: RegExp, onName: string): Promise<void> {
-  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const flags = page.getByRole("region", { name: "Feature flags", exact: true });
-  await flags.getByRole("textbox", { name: "Filter feature flags" }).fill(filter);
-  const row = flags.getByRole("button", { name: label });
-  await expect(row).toHaveAttribute("aria-pressed", "false");
-  await row.click();
-  await expect(flags.getByRole("button", { name: onName })).toHaveAttribute("aria-pressed", "true");
-}
-
 async function useRuntime(daemon: DaemonHandle, agent: "pi" | "gemini", runtime: "sdk" | "terminal"): Promise<void> {
   const response = await fetch(`${daemon.baseURL}/api/harnesses/config`, {
     method: "PUT",
@@ -195,13 +184,8 @@ test.describe("Gemini (Antigravity)", () => {
     return dirname(dir);
   }
 
-  async function turnOnGemini(page: Page, daemon: DaemonHandle): Promise<void> {
-    await turnOn(page, daemon, "gemini", /^Gemini via Antigravity CLI:/, "Gemini via Antigravity CLI: on");
-  }
-
   test("a Gemini session loads its own skills beside the operator's from a private --gemini-dir, and a toggle reaches its folder", async ({ dashboard, daemon }) => {
     const operatorSkills = operatorSkill(daemon);
-    await turnOnGemini(dashboard, daemon);
     const skill = await firstSkill(daemon);
     await keepGlobalSkillLinks(daemon);
     await dropLinks(daemon, skill, ["gemini-skills", "codex-skills"]);
@@ -249,7 +233,6 @@ test.describe("Gemini (Antigravity)", () => {
   test("with session-scoped skills explicitly off, a Gemini session runs on the operator's own agy dir and no folder is made", async ({ dashboard, daemon }) => {
     await disableSessionScopedSkills(daemon);
     operatorSkill(daemon);
-    await turnOnGemini(dashboard, daemon);
     await dispatch(dashboard, daemon, "gemini", "Count the files");
     await expect.poll(() => acpLaunches(daemon).length).toBeGreaterThan(0);
     const launched = acpLaunches(daemon)[0]!;

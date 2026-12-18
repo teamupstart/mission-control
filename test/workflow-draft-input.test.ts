@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { WorkflowDraftGraph } from "../src/shared/workflow.ts";
-import { NEW_WORKFLOW_DRAFT } from "../src/shared/protocol.ts";
+import { NEW_WORKFLOW_DRAFT, WorkflowEdgeSchema } from "../src/shared/protocol.ts";
 import { compileStages, projectStages } from "../src/shared/workflow-stages.ts";
 import {
   LibraryValidateInputSchema,
   WorkflowDraftInputSchema,
   compactStages,
+  libraryEdgeId,
   resolveWorkflowDraftInput,
   splitDiagnostics,
 } from "../src/shared/workflow-library-mcp.ts";
@@ -119,6 +120,33 @@ test("a graph gets its missing edge ids and positions filled", () => {
   assert.deepEqual(resolved.graph.edges.map((edge) => edge.id), ["s~submitted~r~activate", "r~fail~s~return_for_changes", "kept"]);
   assert.ok(resolved.graph.nodes.every((node) => node.position && Number.isFinite(node.position.x)));
   assert.equal(resolved.pipelineView.available, true);
+});
+
+test("a filled edge id stays within the edge id limit and unique in the graph", () => {
+  const long = (name: string) => name.padEnd(200, "x");
+  const input = WorkflowDraftInputSchema.parse({
+    graph: {
+      nodes: [
+        { id: long("s"), kind: "session" },
+        { id: long("r"), kind: "persona", personaId: "p-risk" },
+        { id: "e", kind: "end", outcome: "Complete" },
+      ],
+      edges: [
+        { source: long("s"), sourcePort: "submitted", target: long("r"), targetPort: "activate" },
+        { source: long("r"), sourcePort: "pass", target: "e", targetPort: "terminal" },
+        { id: "r~pass~e~terminal", source: "r", sourcePort: "pass", target: "e", targetPort: "terminal" },
+        { source: "r", sourcePort: "pass", target: "e", targetPort: "terminal" },
+      ],
+    },
+  });
+  const resolved = resolveWorkflowDraftInput(input, NEW_WORKFLOW_DRAFT, catalogs);
+  assert.ok(resolved.ok);
+  const ids = resolved.graph.edges.map((edge) => edge.id);
+  assert.ok(ids.every((id) => id.length <= 200), JSON.stringify(ids.map((id) => id.length)));
+  assert.equal(new Set(ids).size, ids.length, "every edge id is unique");
+  assert.equal(ids[3], "r~pass~e~terminal~2", "a generated id never takes one another edge already holds");
+  assert.equal(libraryEdgeId(input.graph!.edges[0]!), ids[0], "the long id is deterministic");
+  for (const edge of resolved.graph.edges) assert.ok(WorkflowEdgeSchema.safeParse(edge).success);
 });
 
 test("a diagnostic on a stage member is located by stage and member", () => {

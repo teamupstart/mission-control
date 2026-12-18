@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
@@ -398,6 +399,7 @@ test.describe("blocked fallback without auto mode on dispatch", () => {
     await capture(band, "sidekick-fallback-blocked");
 
     await page.goto(`${daemon.baseURL}/#/settings/display`);
+    await openDisplaySection(page, "Theme & layout");
     await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: "Board", exact: true }).check();
     await page.goto(`${daemon.baseURL}/#/fleet`);
     const tile = page.locator("main.board .tile").filter({
@@ -407,6 +409,7 @@ test.describe("blocked fallback without auto mode on dispatch", () => {
     await capture(page, "sidekick-fallback-blocked-board");
 
     await page.goto(`${daemon.baseURL}/#/settings/display`);
+    await openDisplaySection(page, "Placement");
     await page.getByRole("radiogroup", { name: "Where residents live" }).getByRole("radio", { name: "Drawer" }).check();
     await page.goto(`${daemon.baseURL}/#/fleet`);
     await page.getByRole("button", { name: "Open the Residents drawer - 1 live", exact: true }).click();

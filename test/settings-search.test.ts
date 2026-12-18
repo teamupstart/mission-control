@@ -270,7 +270,7 @@ test("every control's anchor is one the page actually renders", () => {
 });
 
 test("every Display control anchor is rendered both with the Display hub flag off and on", () => {
-  const stackedHtml = renderCategory("display", FLAGS_OFF);
+  const stackedHtml = renderCategory("display", { enableAll: false, overrides: { "display-settings-hub": false } });
   const stackedAnchors = new Set(Array.from(stackedHtml.matchAll(/data-anchor="([^"]+)"/g), (m) => m[1]!));
   const hubAnchors = new Set<string>();
   for (const section of DISPLAY_SETTINGS_SECTIONS) {

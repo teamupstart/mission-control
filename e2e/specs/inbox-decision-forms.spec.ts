@@ -100,7 +100,7 @@ async function openInbox(page: Page): Promise<Locator> {
   return inbox;
 }
 
-test("Direct decision answers preview stays off until enabled and toggles live across windows while preserving typed drafts", async ({
+test("Direct decision answers defaults on under Advanced and toggles live across windows while preserving typed drafts", async ({
   dashboard,
   daemon,
   context,
@@ -109,11 +109,11 @@ test("Direct decision answers preview stays off until enabled and toggles live a
   await ask(daemon, {
     kind: "plan-decisions",
     title: "Flagged rollout plan",
-    body: "## Plan\n\nCheck preview flag gating.",
+    body: "## Plan\n\nCheck flag gating.",
     decisions: [
       {
         id: "flag",
-        question: "Ship behind a preview feature flag?",
+        question: "Ship behind a feature flag?",
         allowOther: false,
         options: [
           { id: "yes", label: "Yes, preview first" },
@@ -128,53 +128,53 @@ test("Direct decision answers preview stays off until enabled and toggles live a
     body: "Release note summary?",
   });
 
-  // Preview OFF (default): plan decision with allowOther: false renders only the legacy Note box,
-  // typing into Note does not enable Submit, and free-text request_input stays inline (rows=2).
+  // Default-on: plan decision with allowOther: false already renders the unified multiline
+  // textarea (Option A), and typing into it enables Submit directly without selecting an option.
   const inbox = await openInbox(dashboard);
   const list = inbox.getByRole("listbox", { name: "Inbox items" });
   const pane = inbox.getByRole("region", { name: "Selected item" });
 
   await list.getByRole("option", { name: /Flagged rollout plan/ }).click();
-  await expect(pane.locator(".decision-freeform")).toHaveCount(0);
-  await expect(pane.locator("textarea.decision-other")).toHaveCount(0);
-  const legacyNote = pane.getByRole("textbox", {
-    name: "Note to the agent: Ship behind a preview feature flag?",
+  const directBox = pane.getByRole("textbox", {
+    name: "Your answer: Ship behind a feature flag?",
   });
-  await legacyNote.fill("Enable for internal workspaces first.");
-  await expect(pane.getByRole("button", { name: "Submit" })).toBeDisabled();
+  await expect(directBox).toBeVisible();
+  await directBox.fill("Enable for internal workspaces first.");
+  await expect(pane.getByRole("button", { name: "Submit" })).toBeEnabled();
 
-  // Open a second window on Settings > Feature flags and toggle Direct decision answers ON.
+  // Free-text request_input renders the stacked 4-row composer by default.
+  await list.getByRole("option", { name: /Release note summary\?/ }).click();
+  await expect(pane.locator(".review-input-composer textarea.answer-box")).toHaveAttribute("rows", "4");
+
+  // Open a second window on Settings > Feature flags, filter for Direct decision answers (opens Advanced), and toggle OFF.
   const settingsPage = await context.newPage();
   await settingsPage.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   await settingsPage.getByRole("textbox", { name: "Filter feature flags" }).fill("Direct decision answers");
   const flagOff = settingsPage.getByRole("button", { name: "Direct decision answers: off" });
   const flagOn = settingsPage.getByRole("button", { name: "Direct decision answers: on" });
-  await expect(flagOff).toHaveAttribute("aria-pressed", "false");
-  await flagOff.click();
   await expect(flagOn).toHaveAttribute("aria-pressed", "true");
-
-  // Without reloading the first window, the open Inbox upgrades live to Option A, adopts the typed
-  // note text into the unified multiline textarea, and enables Submit directly.
-  const directBox = pane.getByRole("textbox", {
-    name: "Your answer: Ship behind a preview feature flag?",
-  });
-  await expect(directBox).toBeVisible();
-  await expect(directBox).toHaveValue("Enable for internal workspaces first.");
-  await expect(pane.getByRole("button", { name: "Submit" })).toBeEnabled();
-
-  // Free-text request_input switches to the stacked 4-row composer while the preview is ON.
-  await list.getByRole("option", { name: /Release note summary\?/ }).click();
-  await expect(pane.locator(".review-input-composer textarea.answer-box")).toHaveAttribute("rows", "4");
-
-  // Toggle the preview OFF again in the second window: the open Inbox reverts live without reload.
   await flagOn.click();
   await expect(flagOff).toHaveAttribute("aria-pressed", "false");
+
+  // Without reloading the first window, the open Inbox reverts live to the inline 2-row box and legacy Note box.
   await expect(pane.locator(".review-input-composer")).toHaveCount(0);
   await expect(pane.locator(".review-actions textarea.answer-box")).toHaveAttribute("rows", "2");
 
   await list.getByRole("option", { name: /Flagged rollout plan/ }).click();
   await expect(pane.locator(".decision-freeform")).toHaveCount(0);
+  await expect(pane.locator("textarea.decision-other")).toHaveCount(0);
+  const legacyNote = pane.getByRole("textbox", {
+    name: "Note to the agent: Ship behind a feature flag?",
+  });
+  await expect(legacyNote).toBeVisible();
   await expect(pane.getByRole("button", { name: "Submit" })).toBeDisabled();
+
+  // Toggle back ON in the second window: the open Inbox upgrades live and preserves the typed direct-answer draft.
+  await flagOff.click();
+  await expect(flagOn).toHaveAttribute("aria-pressed", "true");
+  await expect(directBox).toBeVisible();
+  await expect(directBox).toHaveValue("Enable for internal workspaces first.");
+  await expect(pane.getByRole("button", { name: "Submit" })).toBeEnabled();
   await settingsPage.close();
 });
 

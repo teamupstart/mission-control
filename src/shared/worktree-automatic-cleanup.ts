@@ -5,7 +5,7 @@ import { z } from "zod";
  * the retention schedule and when a task ends, over four classes of checkout. Browser-safe: the
  * daemon's sweep and the Settings > Worktrees panel share these shapes.
  *
- * See `docs/worktrees-and-checks.md#automatic-worktree-cleanup-preview`.
+ * See `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 
 /**

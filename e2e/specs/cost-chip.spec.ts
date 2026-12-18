@@ -20,6 +20,10 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
  * and a row inserted behind its back would only surface on a reload.
  */
 
+// Keep the fake Antigravity CLI signed out so Gemini quota runways do not pre-populate
+// the Spend chip on a fresh daemon before these Claude/Codex telemetry assertions run.
+test.use({ daemonEnv: { FAKE_AGY_SIGNED_OUT: "1" } });
+
 /** The daemon's loopback token, which the two guarded ingest routes require. */
 function token(daemon: DaemonHandle): string {
   return readFileSync(join(daemon.home, "token"), "utf8").trim();

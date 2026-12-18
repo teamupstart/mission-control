@@ -235,15 +235,16 @@ test("every settings anchor survives the console rewrite", () => {
     "foreman/backlog-model-claude",
     "foreman/backlog-model-codex",
     "foreman/backlog-model-pi",
+    "foreman/backlog-model-gemini",
     "foreman/episodes",
   ]) {
     assert.match(out, new RegExp(`data-anchor="${anchor.replace("/", "\\/")}"`), `${anchor} is gone`);
   }
-  // Three backlog harnesses and nothing else. Foreman's own provider and its four role models
+  // Four backlog harnesses and nothing else. Foreman's own provider and its four role models
   // moved to Settings > Models, so `foreman/provider` and `foreman/model-*` are deliberately
   // ABSENT here - an anchor still rendered under Foreman would be a second owner of a control
   // that now lives on another page, and search would have two places to send one operator.
-  assert.equal((out.match(/data-anchor="foreman\/(model|backlog-model)-/g) ?? []).length, 3);
+  assert.equal((out.match(/data-anchor="foreman\/(model|backlog-model)-/g) ?? []).length, 4);
   for (const gone of ["foreman/provider", "foreman/model-review", "foreman/model-backlog"]) {
     assert.doesNotMatch(out, new RegExp(`data-anchor="${gone.replace("/", "\\/")}"`), gone);
   }

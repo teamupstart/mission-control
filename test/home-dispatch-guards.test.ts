@@ -259,7 +259,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
-  assert.equal(others.length, 630);
+  assert.equal(others.length, 631);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -280,8 +280,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch (404 with Voice off).
   // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
+  // Promoting storage-ledger, inbox-direct-answers, relayed-goal-amendments, automatic-worktree-cleanup,
+  // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
+  // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
+  // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
+  // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "60348a0d5d813cb0fb785ae733de23239b7337823287945f2062c4774abef148");
+    "d6c7b79aac53a9b8e5567d5a5a3b7115433cbb2825c59cbd8d638a0793015b7e");
 });
 
 function sourceFiles(dir: string): string[] {

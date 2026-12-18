@@ -1024,7 +1024,8 @@ task, or no owner), the repository, branch, path and size, the skip reason witho
 paths, and a read-only preview: at most 10 blocking files, relative to the checkout, and at most
 5 commits that `HEAD --not --remotes=origin` names, with totals. The previews run Git with
 `--no-optional-locks` and `core.fsmonitor=false`, five seconds per command, and read as nothing
-found on any failure. A record is cleanable only when it has no task or its task is `done`,
+found on any failure, including a checkout whose `git status` fails or times out. Only a folder
+with no `.git` lists its top-level entries instead. A record is cleanable only when it has no task or its task is `done`,
 `failed` or `cancelled` (`isInboxCleanableTaskStatus`), and only a `done` task's record is
 selected by default.
 
@@ -1036,7 +1037,8 @@ them, its answers and the saved selection go with it. A question still pending w
 starts is cleared, because the daemon that was answering it is gone.
 
 The registry reads the records live into the SSE snapshot as `worktreeCleanupAttention` and
-broadcasts every change as `worktree_cleanup_changed`, carrying the whole state. Both carry the
+broadcasts every change as `worktree_cleanup_changed`, carrying the whole state. A sweep that
+moves only `lastSweepAt` is stored without a broadcast; the next snapshot carries it. Both carry the
 empty state while `automatic-worktree-cleanup` is off. The dashboard keeps the latest copy as
 `useEventStream().worktreeCleanupAttention`; no surface renders it yet.
 

@@ -20,7 +20,7 @@ import { HoldingRefusal, type WorktreeHolding } from "./holding.ts";
 import type { WorktreePoolRow, WorktreeSlotRow } from "./store.ts";
 import { pathContains } from "./occupancy.ts";
 import {
-  capIssues, deriveIssueFlags, finishIssues, holdingIssueDraft, leftoverIssueDraft, NO_PULL_REQUEST, sameAttention, slotIssueDraft,
+  attentionMoved, capIssues, deriveIssueFlags, finishIssues, holdingIssueDraft, leftoverIssueDraft, NO_PULL_REQUEST, sameAttention, slotIssueDraft,
   slotNeedsOperator, slotOwnerTaskId, slotOwnership, taskCheckouts, taskIssueDraft, taskOwnership, taskPullRequest, withIssues,
   type CleanupIssueDraft, type CleanupPreviewReader, type TaskPullRequest,
 } from "./cleanup-attention.ts";
@@ -397,7 +397,8 @@ export class WorktreeSweep {
   }
 
   /**
-   * Write the attention state beside the rest of the sweep state and announce it if it moved.
+   * Write the attention state beside the rest of the sweep state, and announce it only when a
+   * dashboard would see a difference (`attentionMoved`).
    * Synchronous from read to write, so it never overwrites a run summary recorded meanwhile.
    */
   private writeAttention(update: (current: WorktreeCleanupAttentionState) => WorktreeCleanupAttentionState): WorktreeCleanupAttentionState {
@@ -406,7 +407,7 @@ export class WorktreeSweep {
     this.attention = next;
     if (sameAttention(state.attention, next)) return next;
     this.deps.writeState({ ...state, attention: next });
-    this.deps.attentionChanged?.(next);
+    if (attentionMoved(state.attention, next)) this.deps.attentionChanged?.(next);
     return next;
   }
 

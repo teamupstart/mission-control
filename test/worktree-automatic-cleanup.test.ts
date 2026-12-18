@@ -13,7 +13,7 @@ import {
   type SweepRecord, type SweepState, type WorktreeCleanupAttentionState, type WorktreeCleanupIssue,
 } from "../src/shared/worktree-automatic-cleanup.ts";
 import { TASK_STATUSES } from "../src/shared/types.ts";
-import { finishIssues, taskIssueDraft, NO_PULL_REQUEST, type CleanupPreviewReader } from "../src/server/worktrees/cleanup-attention.ts";
+import { attentionMoved, finishIssues, sameAttention, taskIssueDraft, NO_PULL_REQUEST, type CleanupPreviewReader } from "../src/server/worktrees/cleanup-attention.ts";
 import { inspectUnpushedCommits, inspectWorktreeStatus, parsePorcelainZ } from "../src/server/worktrees/cleanup-preview-facts.ts";
 import { subscribeCleanupAttention } from "../src/server/worktrees/automatic-cleanup-daemon.ts";
 import { Registry } from "../src/server/registry.ts";
@@ -1846,6 +1846,12 @@ test("previews read Git without writing: checkout-relative files, and the commit
     source: "folder", files: [{ status: "local", path: "b c.txt", bytes: 1 }], total: 1,
   });
   assert.deepEqual(await inspectUnpushedCommits(plain, { limit: 5, includeStat: false, timeoutMs: 10_000 }), { commits: [], total: 0 });
+  // A checkout whose status fails reads as nothing found, never as a listing of its folder.
+  const broken = join(fixture, "broken");
+  mkdirSync(join(broken, "src"), { recursive: true });
+  writeFileSync(join(broken, ".git"), `gitdir: ${join(fixture, "no-such-registration")}\n`);
+  writeFileSync(join(broken, "src", "tracked.ts"), "x");
+  assert.deepEqual(await inspectWorktreeStatus(broken, { limit: 10, timeoutMs: 10_000 }), { source: "none", files: [], total: 0 });
   // Missing, and a link, read as nothing: never followed.
   assert.equal((await inspectWorktreeStatus(join(fixture, "missing"), { limit: 10, timeoutMs: 10_000 })).source, "none");
   const link = join(fixture, "link");
@@ -1863,7 +1869,7 @@ test("porcelain parsing skips a rename's source and keeps paths with spaces", ()
 });
 
 /** A sweep world whose leftovers are real folders, for projection and re-validation. */
-function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on") {
+function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = { now: 1_900_000_000_000 }) {
   const dir = root(t, "attention-");
   const paths = { local: join(dir, "worktrees", "local"), reg: join(dir, "worktrees", "reg"), unk: join(dir, "worktrees", "unk") };
   for (const path of Object.values(paths)) mkdirSync(path, { recursive: true });
@@ -1878,6 +1884,7 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on") {
     { id: "task/unk", root: "task" as const, name: "unk", path: paths.unk, kind: "unknown-repository" as const, repository: null, diskBytes: 30, removable: false, note: "its repository is not one Mission Control knows" },
   ].filter((entry) => existsSync(entry.path));
   const w = sweepWorld(t, mode, {
+    now: () => clock.now,
     preview: noPreview,
     attentionChanged: (state) => changes.push(state),
     taskPr: (owner) => (owner.sessionId === "s-1" ? { prUrl: "https://github.com/o/r/pull/3", prNumber: 3, prState: "open" } : null),
@@ -1890,7 +1897,7 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on") {
     runRegistered: async () => ({ kind: "skipped", needsOperator: true, targets: [], reasons: ["checkout has unpublished commits"] }),
   });
   return {
-    ...w, dir, paths, changes, dirty,
+    ...w, dir, paths, changes, dirty, clock,
     setRetention: (next: typeof retention) => { retention = next; },
     setListing: (next: typeof listing) => { listing = next; },
   };
@@ -1920,13 +1927,36 @@ test("a sweep records what needs the operator as live attention state, and still
   assert.deepEqual(w.changes, [attention], "one broadcast for the change");
   assert.deepEqual(w.sweep.attentionState(), attention);
 
+  // The clock moves, so this sweep finishes later: the new time is stored, never announced alone.
+  w.clock.now += 60_000;
   await w.sweep.run("manual");
   assert.equal(w.changes.length, 1, "an unchanged projection is not announced again");
+  assert.equal(w.state().attention.lastSweepAt, 1_900_000_060_000, "the later sweep time is stored");
+  assert.equal(w.sweep.attentionState().lastSweepAt, 1_900_000_060_000, "and served to the next snapshot");
 
   // An inventory that cannot be listed keeps the leftover records it cannot re-prove.
   w.setListing("fails");
   await w.sweep.run("manual");
   assert.deepEqual(w.state().attention.issues.map((issue) => issue.id), attention.issues.map((issue) => issue.id));
+});
+
+test("attention compares by content: key order never counts, and lastSweepAt alone is not a move", async (t) => {
+  const w = attentionWorld(t);
+  await w.sweep.run("manual");
+  const built = w.sweep.attentionState();
+  // The same record with its keys in another order, as a schema parse returns it.
+  const reordered = JSON.parse(JSON.stringify(built, (_key, value: unknown) => (
+    value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value as Record<string, unknown>).reverse())
+      : value
+  ))) as WorktreeCleanupAttentionState;
+  assert.notEqual(JSON.stringify(reordered), JSON.stringify(built));
+  assert.equal(sameAttention(built, reordered), true);
+  assert.equal(attentionMoved(built, reordered), false);
+  const later = { ...built, lastSweepAt: (built.lastSweepAt ?? 0) + 1 };
+  assert.equal(sameAttention(built, later), false, "a new sweep time is still written");
+  assert.equal(attentionMoved(built, later), false, "but is not announced on its own");
+  assert.equal(attentionMoved(built, { ...built, resurfaceRevision: built.resurfaceRevision + 1 }), true);
 });
 
 test("Dry run projects the same records, and still raises no notice", async (t) => {

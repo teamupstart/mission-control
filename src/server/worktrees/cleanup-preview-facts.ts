@@ -81,7 +81,9 @@ export async function inspectWorktreeStatus(path: string, options: { limit: numb
       }
       return { source: "git", files, total: entries.length };
     }
-    // A checkout whose registration is broken still has files on disk: list them instead.
+    // A checkout whose status failed or timed out reads as nothing found. Its top-level entries
+    // are not what blocks it, and listing them would flag local changes it may not have.
+    return NOTHING;
   }
   return listFolder(path, options.limit);
 }

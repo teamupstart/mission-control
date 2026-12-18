@@ -347,6 +347,28 @@ export function withIssues(
   return { ...state, issues, lastSweepAt };
 }
 
+/** Key-order-free form of a JSON value: a parsed copy and a freshly built one compare equal. */
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value === null || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    const field = (value as Record<string, unknown>)[key];
+    if (field !== undefined) out[key] = canonicalJson(field);
+  }
+  return out;
+}
+
+/** Whether two states hold the same content, whatever order their keys were built in. */
 export function sameAttention(a: WorktreeCleanupAttentionState, b: WorktreeCleanupAttentionState): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return JSON.stringify(canonicalJson(a)) === JSON.stringify(canonicalJson(b));
+}
+
+/**
+ * Whether a dashboard would see a difference. `lastSweepAt` moves on every sweep, so it is
+ * stored but never on its own a reason to broadcast: an open dashboard keeps the time of the
+ * last change, and the next snapshot carries the current one.
+ */
+export function attentionMoved(a: WorktreeCleanupAttentionState, b: WorktreeCleanupAttentionState): boolean {
+  return !sameAttention({ ...a, lastSweepAt: null }, { ...b, lastSweepAt: null });
 }

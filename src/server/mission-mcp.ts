@@ -79,6 +79,7 @@ export const MISSION_MCP_TOOLS = [
   "request_review",
   PLAN_SCHEDULING_TOOL,
   "dispatch_task",
+  "run_task",
   "list_tasks",
   "get_task",
   "get_launch_context",

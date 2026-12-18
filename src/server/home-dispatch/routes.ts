@@ -21,6 +21,7 @@ import { retroHandler } from "./retro.ts";
 import { endHandler, endPlanHandler } from "./session-end.ts";
 import { sessionListHandler, sessionStreamHandler } from "./session-list.ts";
 import { runHandler, runStatusHandler, type RunSeams } from "./run.ts";
+import { runTaskHandler } from "./run-task.ts";
 import { runWatchHandler } from "./run-watch.ts";
 import { registerSessionHandler } from "./sessions.ts";
 import { workflowBandDetailHandler, workflowBandRunsHandler } from "./workflow-band.ts";
@@ -52,6 +53,7 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/sessions", sessionListHandler(deps));
   app.get("/dispatch/sessions/stream", sessionStreamHandler(deps));
   app.post("/dispatch/run", runHandler(deps, run));
+  app.post("/dispatch/run-task", runTaskHandler(deps, run));
   app.get("/dispatch/runs/:taskId", runStatusHandler(deps));
   app.get("/dispatch/runs/:taskId/events", runWatchHandler(deps));
   app.get("/dispatch/sessions/:id/end-plan", endPlanHandler(deps, app));

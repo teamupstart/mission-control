@@ -320,6 +320,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/open-targets": json({ targets: [] }),
   "GET /dispatch/open-acks/:nonce": json({ acknowledged: false }),
   "POST /dispatch/run": json(CANNED_RUN_ANSWER),
+  "POST /dispatch/run-task": json(CANNED_RUN_ANSWER),
   "GET /dispatch/runs/:taskId": json(CANNED_RUN_STATUS),
   "GET /dispatch/runs/:taskId/events": () => ({ raw: "data: " + JSON.stringify(CANNED_RUN_END) + "\n\n", contentType: "text/event-stream" }),
   "GET /dispatch/inbox": json(CANNED_INBOX),
@@ -387,6 +388,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/open-targets": OpenTargetListSchema,
   "GET /dispatch/open-acks/:nonce": OpenAckStatusSchema,
   "POST /dispatch/run": RunAnswerSchema,
+  "POST /dispatch/run-task": RunAnswerSchema,
   "GET /dispatch/runs/:taskId": RunStatusSchema,
   // A stream, not a JSON answer: its frames are checked against `RunWatchEventSchema` in `mctl-run-watch.test.ts`.
   "GET /dispatch/runs/:taskId/events": null,

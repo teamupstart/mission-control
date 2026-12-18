@@ -20,7 +20,7 @@ test("document is a reviewable, schedulable shipping kind with its own default",
   assert.equal(isShippingTaskKind("document"), true);
   assert.equal(taskDefaultWorkflowId("document", {}), "builtin-workflow:documentation-review");
   assert.equal(taskDefaultWorkflowId("ship", { ship: "machine-choice" }), "machine-choice");
-  assert.equal(automaticWrapupBlock({ taskKind: "document", workflowId: null, objective: "Write a documentation page", changedPaths: ["docs/setup.md"], skipScoutWrapup: true, skipReviewArtifactWrapup: true }), null);
+  assert.equal(automaticWrapupBlock({ taskKind: "document", workflowId: null, automaticBinding: false, objective: "Write a documentation page", changedPaths: ["docs/setup.md"], skipScoutWrapup: true, skipReviewArtifactWrapup: true }), null);
 });
 
 test("document handoff preserves intent and asks for current comparison text only with Persona review", () => {

@@ -190,6 +190,7 @@ function tick(over: {
   cfg?: Partial<QueueConfig>;
   mayActLive?: boolean;
   now?: number;
+  automaticBinding?: boolean;
 } = {}) {
   return decideQueueTick({
     session: mkSession(over.session),
@@ -199,6 +200,7 @@ function tick(over: {
     cfg: { ...CFG, ...over.cfg },
     mayActLive: over.mayActLive ?? true,
     now: over.now ?? NOW,
+    automaticBinding: over.automaticBinding ?? false,
   });
 }
 
@@ -576,6 +578,7 @@ function exitedTick(items: WorkItem[]) {
     cfg: CFG,
     mayActLive: true,
     now: NOW,
+    automaticBinding: false,
   });
 }
 
@@ -777,6 +780,26 @@ test("5. a chat drain stays human-ended unless the task selected a Workflow", ()
     cfg: { wrapup: "pr" },
   });
   assert.equal(withWorkflow.kind, "auto-wrapup");
+});
+
+test("5. a chat drain bound from the chip follows the configured action, not human-ended", () => {
+  // The bind chip attaches a Foreman Complete binding without writing `task.workflowId`.
+  const bound = tick({
+    session: { task: mkTaskSummary({ kind: "chat", workflowId: null }) },
+    items: DRAINED(),
+    cfg: { wrapup: "pr" },
+    automaticBinding: true,
+  });
+  assert.equal(bound.kind, "auto-wrapup");
+
+  const unbound = tick({
+    session: { task: mkTaskSummary({ kind: "chat", workflowId: null }) },
+    items: DRAINED(),
+    cfg: { wrapup: "pr" },
+    automaticBinding: false,
+  });
+  assert.equal(unbound.kind, "skip-wrapup");
+  assert.equal(unbound.kind === "skip-wrapup" ? unbound.reason : "", "the linked chat task has no explicit Workflow");
 });
 
 test("5. disabled completion safeguards restore the configured queue action", () => {

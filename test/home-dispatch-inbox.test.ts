@@ -50,6 +50,10 @@ const app = buildApp({
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const cliHeaders = { ...headers, "x-harness-surface": "cli" };
 
+// The daemon's own bridge (src/server/index.ts): a flag change recounts the sessions it affects.
+const stopFlagBridge = flags.onFeatureFlagsChanged((config) => registry.emitFeatureFlags(config));
+after(() => stopFlagBridge());
+
 beforeEach(() => {
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
   fakeRuns = [];
@@ -504,8 +508,6 @@ test("an inactive intent card is not in needs-you, an active one is, and a quest
     // Inactive: turning the preview off makes the real predicate reject the same card.
     assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false }).ok, true);
     assert.equal(registry.reviewStillApplies(card), false);
-    // The session's own count follows, as it does in the daemon, so the dashboard's tone for it agrees.
-    (registry as unknown as { refreshAllPendingCounts(): void }).refreshAllPendingCounts();
     const inactive = await inboxFor(h);
     assert.equal(inactive.needsYou.includes("t-card"), false, "an inactive card is not owed an answer");
     assert.equal(inactive.items.find((i) => i.taskId === "t-card")?.pending, undefined);

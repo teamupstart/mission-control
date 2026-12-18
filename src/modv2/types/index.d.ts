@@ -13,7 +13,7 @@ declare module "claude-code" {
             health: "healthy";
             counts: { running: number; needsYou: number; backlog: number };
             kinds: { ship: number; scout: number; plan: number; bugfix: number; document: number; resident: number; pipeline: number } | null;
-            sessions: { total: number; kinds: Record<"ship" | "scout" | "plan" | "pipeline" | "chat" | "bugfix" | "document" | "resident" | "copilot" | "other", number> } | null;
+            sessions: { total: number; kinds: Record<import("../../shared/home-dispatch.ts").SessionFigureKind, number> } | null;
             foreman: "running" | "stopped" | "off" | null;
             daemonUrl: string;
           }

@@ -167,7 +167,7 @@ test("a resident on a prompt is listed, and one that is only idle is not", () =>
 test("Foreman's recommendation is the summary while its latest unresolved episode is escalated", () => {
   const write = (marker: string, over: Record<string, unknown>) => recordEpisode({
     noteKey: "agent-s1", sessionId: "s1", taskId: "t1", marker, situation: "structured-request", surface: "terminal",
-    question: "Allow Write?", pane: null, menu: null, reviewId: null, purpose: null, brief: null, recommendation: null,
+    question: "Allow Write to src/a.ts?", pane: null, menu: { options: [{ number: 1, label: "Yes" }, { number: 2, label: "No" }], highlighted: 1 }, reviewId: null, purpose: null, brief: null, recommendation: null,
     classification: null, confidence: null, tier: 2, cheapAction: null, divergence: null, triageReason: null, skipReason: null,
     disposition: "escalated", lastAction: "escalated for your decision", sentText: null, sentOption: null, sentBy: null,
     createdAt: 1_000, resolvedAt: null, resolvedBy: null, ...over,
@@ -178,8 +178,28 @@ test("Foreman's recommendation is the summary while its latest unresolved episod
   assert.equal(inboxOf(fleet).items[0]!.pending!.summary, "Approve: the write is inside the worktree.");
   write("m1", { recommendation: "Approve: the write is inside the worktree.", resolvedAt: 2_000, resolvedBy: "you" });
   assert.equal(inboxOf(fleet).items[0]!.pending!.summary, undefined, "a resolved episode is no longer Foreman's ask");
+  // A newer prompt on the pane than the one the episode was about: the old recommendation is not shown.
+  const newer = { sessions: [live("s1", { state: "idle", paneDialog: { ...PROMPT, prompt: "Run rm -rf build?", options: [{ number: 1, label: "Run" }, { number: 2, label: "Skip" }] } })], tasks: fleet.tasks };
+  write("m1b", { recommendation: "Approve: the write is inside the worktree." });
+  assert.equal(inboxOf(newer).items[0]!.pending!.summary, undefined, "an episode about another prompt is not this ask's recommendation");
   write("m2", { disposition: "answered", recommendation: "Yes", createdAt: 3_000 });
   assert.equal(inboxOf(fleet).items[0]!.pending!.summary, undefined, "an answered episode is not an escalation");
+});
+
+test("a session no task owns that needs the person is its own dashboard-only waiting item", () => {
+  const inbox = inboxOf({ sessions: [live("s-free", { state: "idle", paneDialog: PROMPT }), live("s-quiet", { state: "idle" })], tasks: [] });
+  assert.deepEqual(inbox.items.map((i) => i.taskId), [`${SESSION_ASK_PREFIX}s-free`]);
+  const item = inbox.items[0]!;
+  assert.equal(item.state, "waiting");
+  assert.equal(item.pending!.dashboardOnly, true);
+  assert.equal(item.pending!.question, "Allow Write to src/a.ts?");
+  assert.deepEqual(inbox.needsYou, [`${SESSION_ASK_PREFIX}s-free`]);
+  assert.equal(inbox.counts.waiting, 1);
+  assert.equal(inbox.dashboardOnly, 1);
+  assert.equal(inbox.sessions!.kinds.other, 2);
+  // A review already standing for the session means it is not listed twice.
+  const withReview = inboxOf({ sessions: [live("s-free", { state: "idle", pendingReviews: 1 })], tasks: [], reviews: [question("s-free")] });
+  assert.deepEqual(withReview.items.map((i) => i.taskId), ["review:r1"]);
 });
 
 // ---- 1. the answers route refuses it ------------------------------------------------------------------

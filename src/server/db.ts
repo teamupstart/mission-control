@@ -9271,6 +9271,29 @@ export function episodesFor(noteKey: string, limit = 100): ForemanEpisode[] {
   return rows.map(episodeFromRow);
 }
 
+/**
+ * The newest episode that is still waiting on someone (`resolved_at` null) for each of `noteKeys`, in
+ * one query, so a read that needs it for many sessions (the inbox) runs no query per session.
+ */
+export function openEpisodesByKey(noteKeys: readonly string[]): Map<string, ForemanEpisode> {
+  const out = new Map<string, ForemanEpisode>();
+  if (noteKeys.length === 0) return out;
+  const marks = noteKeys.map(() => "?").join(", ");
+  const rows = openDb()
+    .prepare(
+      `SELECT ${EPISODE_COLUMNS}
+         FROM foreman_episodes WHERE resolved_at IS NULL AND note_key IN (${marks})
+         ORDER BY created_at DESC, id DESC`,
+    )
+    .all(...noteKeys) as unknown as Array<Record<string, unknown>>;
+  for (const row of rows) {
+    const episode = episodeFromRow(row);
+    // Rows arrive newest first, so the first one seen for a key is its latest.
+    if (!out.has(episode.noteKey)) out.set(episode.noteKey, episode);
+  }
+  return out;
+}
+
 /** Whether a synthetic or live note key already owns this episode marker. */
 export function foremanEpisodeExists(noteKey: string, marker: string): boolean {
   return Boolean(

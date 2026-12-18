@@ -177,6 +177,25 @@ test("a stale recent list is served at once even when the budget window has pass
   assert.equal(graphqlCalls().length, 1, "one refresh, however many asked");
 });
 
+test("with nothing cached, a failed budget read is an error and no GraphQL call; once it works, a retry succeeds", async () => {
+  process.env.FAKE_GH_RATE_LIMIT_FAIL = "1"; // offline: the free budget read fails
+  for (const path of ["/api/github/repositories", "/api/github/repositories?q=widgets"]) {
+    const response = await request(path);
+    assert.equal(response.status, 502, path);
+    const body = (await response.json()) as { error: string; code: string; repositories?: unknown };
+    assert.equal(body.code, "unknown", path);
+    assert.match(body.error, /rate limit/, path);
+    assert.equal(body.repositories, undefined, "no rows were offered");
+  }
+  assert.equal(graphqlCalls().length, 0, "GitHub was never asked for rows");
+  assert.equal(probeCalls(), 2, "each ask tried the budget again: the failure is not remembered");
+  delete process.env.FAKE_GH_RATE_LIMIT_FAIL;
+  const retried = await view("/api/github/repositories");
+  assert.equal(retried.repositories.length, 4);
+  assert.equal(graphqlCalls().length, 1);
+  assert.equal(probeCalls(), 3);
+});
+
 test("hasMore says GitHub holds more than the rows returned", async () => {
   process.env.FAKE_GH_TOTAL = "212";
   assert.equal((await view("/api/github/repositories")).hasMore, true);

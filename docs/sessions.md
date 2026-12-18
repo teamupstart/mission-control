@@ -802,10 +802,11 @@ stay on disk. Mission Control omits their historical messages and model metadata
   request, so compaction asks for a summary and continues in a new conversation seeded with it.
   See [Residents](residents.md#compaction-and-guardrails).
 - **The transcript.** agy writes each conversation under
-  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`, which the
-  conversation view reads. Each tool call agy recorded there appears in the conversation and
-  in the Activity rail: a shell command by its command name, a file tool by its file, and an
-  MCP call by its server and tool, such as `mission-control:request_input`.
+  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` (beside its
+  compact `transcript.jsonl`), which the conversation view reads so long prompts and replies stay
+  intact. Each tool call agy recorded there appears in the conversation and in the Activity rail: a
+  shell command by its command name, a file tool by its file, and an MCP call by its server and
+  tool, such as `mission-control:request_input`.
 
 #### Continue in terminal
 

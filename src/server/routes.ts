@@ -698,7 +698,7 @@ import {
 import { startSetupService } from "./setup/service.ts";
 import { locateExecutable } from "./executables/locator.ts";
 import { acknowledgeSetupRows } from "@shared/setup-banner.ts";
-import type { SetupChecksView } from "@shared/setup-catalog.ts";
+import { setupReadingFlags, type SetupChecksView } from "@shared/setup-catalog.ts";
 import { createSetupSnapshotTracker } from "./setup/snapshots.ts";
 import { costTelemetryStatus, setCostConfig } from "./cost.ts";
 import {
@@ -2077,8 +2077,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const app = new Hono();
   const composerActivity = new ComposerActivityTracker();
   const setupSnapshots = createSetupSnapshotTracker(randomUUID);
-  /** The Setup probe round in flight, which a concurrent `GET /api/setup/checks` joins. */
-  let setupRound: Promise<SetupChecksView> | null = null;
+  /** The Setup probe round in flight, keyed by its resolved flag stamp so a read after a flag toggle never joins a stale round. */
+  let setupRound: { flagsKey: string; promise: Promise<SetupChecksView> } | null = null;
   // Bound to THIS daemon's stored per-multiplexer terminal preference, which is what makes
   // the terminal a raised multiplexer session opens the one the operator picked. The
   // mechanism defaults are Automatic on their own - see `automaticFocusEmulator` - so every
@@ -10856,12 +10856,22 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // side. Each response still gets its own snapshot token, and a read after the round settles
   // probes again.
   app.get("/api/setup/checks", async (c) => {
-    setupRound ??= setupChecksView(setupDeps ?? defaultSetupDeps()).finally(() => {
-      setupRound = null;
-      // A Copilot paused because no harness could run it checks again once Setup has looked.
-      deps.copilot?.harnessesChecked();
-    });
-    return c.json(setupSnapshots.issue(await setupRound));
+    const activeDeps = setupDeps ?? defaultSetupDeps();
+    const flagsKey = setupReadingFlags(activeDeps.flagEnabled ?? featureEnabled) ?? "";
+    let round = setupRound && setupRound.flagsKey === flagsKey ? setupRound : null;
+    if (!round) {
+      const started: { flagsKey: string; promise: Promise<SetupChecksView> } = {
+        flagsKey,
+        promise: setupChecksView(activeDeps).finally(() => {
+          if (setupRound === started) setupRound = null;
+          // A Copilot paused because no harness could run it checks again once Setup has looked.
+          deps.copilot?.harnessesChecked();
+        }),
+      };
+      setupRound = started;
+      round = started;
+    }
+    return c.json(setupSnapshots.issue(await round.promise));
   });
 
   // Pi's independently launched CLI asks the serving daemon which runtime owns our bridge.

@@ -57,6 +57,13 @@ const APPROVAL_QUESTION = "Start this Mission Control task?";
 const approvalContext = (preview: RunTaskPreview, digest: string): string => `${renderRunTaskPreview(preview)}\n\nApproval code: ${digest}`;
 
 /**
+ * The card text without its readiness line. "Start: ..." says whether a prerequisite still holds the
+ * task, which can change between the card and the answer without any confirmed value changing, so it
+ * is shown on the card but never part of what the approval is bound to.
+ */
+const stable = (text: string): string => text.split("\n").filter((line) => !line.startsWith("Start: ")).join("\n").trim();
+
+/**
  * Why the card does not approve this start, or null. The card must be one whose text is exactly
  * what this call would show (so it is bound to every resolved value, trust included), answered
  * with the first option by the operator, and not already spent.
@@ -74,7 +81,7 @@ function approvalProblem(deps: HomeDispatchDeps, id: string, expectedContext: st
   if (options?.length !== 2 || options[0]?.label !== RUN_TASK_APPROVE_LABEL || options[1]?.label !== RUN_TASK_DECLINE_LABEL) {
     return "that card is not an approval card for this start. Nothing was created.";
   }
-  if (review.body.trim() !== expectedContext.trim()) return "the approval was for different values than this call. Preview and ask again. Nothing was created.";
+  if (stable(review.body) !== stable(expectedContext)) return "the approval was for different values than this call. Preview and ask again. Nothing was created.";
   return null;
 }
 

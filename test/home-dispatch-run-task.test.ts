@@ -424,3 +424,17 @@ test("a card is an approval only when its first option is the approval itself", 
   assert.match(((await res.json()) as { error: string }).error, /not an approval card/);
   assert.equal(registry.listTasks().length, before);
 });
+
+test("an approval stays valid when only the readiness line changes, and fails when a confirmed value changes", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null })).text));
+  const ask = runTask.RunTaskApprovalAskSchema.parse(await (await post("/dispatch/run-task", { cwd: repo, ...preview.confirm })).json());
+  // The card was filed while a prerequisite was unfinished; by the answer it has finished.
+  const aged = ask.context.replace(/^Start: .*$/m, "Start: saved as waiting; starts when something finishes (default)");
+  assert.notEqual(aged, ask.context);
+  const ok = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm, approvalId: answerCard({ ...ask, context: aged }) });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  const changed = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm, approvalId: answerCard({ ...ask, context: ask.context.replace("Kind: ", "Kind: not ") }) });
+  assert.equal(changed.status, 409);
+});

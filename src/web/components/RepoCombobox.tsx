@@ -270,7 +270,9 @@ function GitHubNote({ note, onRetry }: { note: GitHubGroupNote; onRetry: () => v
         <div className="combobox-note is-warn" role="presentation" onMouseDown={(event) => event.preventDefault()}>
           {note.note.org ? `${note.note.org} needs SSO authorization to be listed.` : "An organization needs SSO authorization to be listed."}{" "}
           {note.note.authorizeUrl && (
-            <a href={note.note.authorizeUrl} target="_blank" rel="noreferrer">{CLONE_COPY.authorize}</a>
+            <Tooltip label="Open GitHub to authorize this token for the organization, then type again">
+              <a href={note.note.authorizeUrl} target="_blank" rel="noreferrer">{CLONE_COPY.authorize}</a>
+            </Tooltip>
           )}
         </div>
       );

@@ -398,8 +398,49 @@ export function pipelineViewOf(graph: StageGraph, catalogs: WorkflowDraftCatalog
 }
 
 /** The id an edge without one gets: the convention the built-in workflows use. */
+/** The longest edge id `WorkflowEdgeSchema` accepts. */
+const EDGE_ID_MAX = WorkflowEdgeSchema.shape.id.maxLength ?? 200;
+
+/** A short deterministic hex digest (two FNV-1a passes), browser-safe so this module stays shared. */
+function shortDigest(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 0x01000193) >>> 0;
+    b = Math.imul(b ^ code, 0x811c9dc5) >>> 0;
+  }
+  return a.toString(16).padStart(8, "0") + b.toString(16).padStart(8, "0");
+}
+
+/**
+ * The id a route sent without one gets: `${source}~${sourcePort}~${target}~${targetPort}` when that
+ * fits the edge id limit, and otherwise its prefix plus a digest of the whole, so two node ids near
+ * their own 200-character limit still yield a schema-valid id.
+ */
 export function libraryEdgeId(edge: { source: string; sourcePort: string; target: string; targetPort: string }): string {
-  return `${edge.source}~${edge.sourcePort}~${edge.target}~${edge.targetPort}`;
+  const readable = `${edge.source}~${edge.sourcePort}~${edge.target}~${edge.targetPort}`;
+  if (readable.length <= EDGE_ID_MAX) return readable;
+  const digest = shortDigest(readable);
+  return `${readable.slice(0, EDGE_ID_MAX - digest.length - 1)}#${digest}`;
+}
+
+/** Fills each missing edge id, never reusing an id another edge in the graph already holds. */
+function fillEdgeIds<E extends { id?: string; source: string; sourcePort: string; target: string; targetPort: string }>(
+  edges: readonly E[],
+): Array<E & { id: string }> {
+  const taken = new Set(edges.flatMap((edge) => edge.id === undefined ? [] : [edge.id]));
+  return edges.map((edge) => {
+    if (edge.id !== undefined) return { ...edge, id: edge.id };
+    const base = libraryEdgeId(edge);
+    let id = base;
+    for (let n = 2; taken.has(id); n++) {
+      const suffix = `~${n}`;
+      id = `${base.slice(0, EDGE_ID_MAX - suffix.length)}${suffix}`;
+    }
+    taken.add(id);
+    return { ...edge, id };
+  });
 }
 
 type MemberInput = z.infer<typeof LibraryStageMemberSchema>;
@@ -441,7 +482,7 @@ export function resolveWorkflowDraftInput(
     return { ok: false, code: "invalid_input", message: "Send stages or graph, not both." };
   }
   if (input.graph) {
-    const edges = input.graph.edges.map((edge) => ({ ...edge, id: edge.id ?? libraryEdgeId(edge) }));
+    const edges = fillEdgeIds(input.graph.edges);
     const graph = layoutMissingPositions({ nodes: input.graph.nodes, edges }, current);
     return { ok: true, graph, pipelineView: pipelineViewOf(graph, catalogs) };
   }

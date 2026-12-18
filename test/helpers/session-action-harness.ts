@@ -198,6 +198,12 @@ export interface HarnessOptions {
   evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
   reconcileContext?: WorkflowManagerOptions["reconcileContext"];
   assessPullRequestDraft?: WorkflowManagerOptions["assessPullRequestDraft"];
+  /**
+   * Run Preflight through the configured job runner (`runJobStructured`) instead of an
+   * injected assessor, so the manager's own ledger observer records each call. The caller
+   * stubs the runner; nothing reaches a real provider.
+   */
+  preflightThroughJobRunner?: boolean;
   verdict?: () => "pass" | "fail";
   /**
    * Wire both actions off Session directly rather than in a chain, so they become ready in
@@ -425,7 +431,9 @@ export async function harness(sessionId: string, options: HarnessOptions = {}) {
     },
     boundaryChanged: async () => false,
     reconcileContext: options.reconcileContext,
-    assessPullRequestDraft: options.assessPullRequestDraft ?? (async () => ({
+    // A fixture assessor's transient failure is retried at once rather than after the real wait.
+    preflightTransientRetryDelayMs: 0,
+    assessPullRequestDraft: options.preflightThroughJobRunner ? undefined : options.assessPullRequestDraft ?? (async () => ({
       kind: "ok", value: { verdict: "pass", summary: "The draft follows the selected instructions." },
     })),
     compactContext: async (raw) => options.evidenceReadinessPolicy === "criterion_mapped_v1"

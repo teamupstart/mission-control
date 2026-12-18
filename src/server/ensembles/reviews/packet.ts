@@ -10,6 +10,7 @@ import {
   type EnsembleLlmPurpose,
 } from "@shared/ensemble.ts";
 import { runStructured, type StructuredAttemptObserver, parseModelReply } from "../../llm/structured.ts";
+import { LiveRunDraining } from "../../live-run.ts";
 import { boundedSection } from "../../review/prompt.ts";
 import { sanitizePromptLabel, type PromptSubjectEvidence } from "./prompt.ts";
 import type {
@@ -433,13 +434,14 @@ export async function runEvidenceReview<S extends ZodTypeAny>(
       const startedAt = callStarts.get(attempt) ?? runtime.now();
       const finishedAt = runtime.now();
       context.persist.finishCall(callId, {
-        state: callResult.error ? "failed" : callResult.parsed ? "succeeded" : "failed",
+        state: callResult.draining ? "interrupted" : callResult.parsed ? "succeeded" : "failed",
         finishedAt,
         durationMs: Math.max(0, finishedAt - startedAt),
         inputBytes: callInputBytes.get(attempt) ?? 0,
         outputBytes: callResult.raw ? Buffer.byteLength(callResult.raw, "utf8") : 0,
         costUsd: null,
-        errorCode: callResult.error ? "review_infrastructure" : callResult.parsed ? null : "review_parse",
+        errorCode: callResult.draining ? "live_run_draining" : callResult.error ? "review_infrastructure"
+          : callResult.parsed ? null : "review_parse",
       });
     },
   };
@@ -457,9 +459,19 @@ export async function runEvidenceReview<S extends ZodTypeAny>(
       (raw) => parseModelReply(raw, spec.replySchema),
       spec.label,
       observer,
-      { shapeGuaranteed: runtime.guaranteesSchema(execution.runnerId) },
+      { shapeGuaranteed: runtime.guaranteesSchema(execution.runnerId), deferOnDrain: true },
     ),
-  );
+  ).catch((error: unknown) => {
+    if (error instanceof LiveRunDraining) return error;
+    throw error;
+  });
+
+  if (result instanceof LiveRunDraining) {
+    return {
+      ok: false, kind: "draining", detail: result.message,
+      evaluations: [{ evaluationId, execution, status: "interrupted", result: null, error: result.message }],
+    };
+  }
 
   if (result.kind === "failed") {
     // Classify the failure so the engine can tell a retryable interruption from a malformed reply.

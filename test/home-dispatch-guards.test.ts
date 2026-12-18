@@ -52,7 +52,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/run-task` for the operator MCP tool `run_task`.
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
   // `GET /dispatch/workflow-runs` and `GET /dispatch/workflow-runs/:id` for the workflow band above the Claude Code prompt.
-  assert.equal(dispatch.length, 43);
+  // `GET /dispatch/retros` for the retro band above the Claude Code prompt.
+  assert.equal(dispatch.length, 44);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -144,6 +145,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/usage/automation accepts workflow:persona in its spend role enum.
   // POST /voice/listener/onset-check returns 404 with Voice off.
   // Managed session history adds the list, end, and resume routes.
+  // GET /api/health reports `liveRun: "unbounded"` when no live duration is configured.
   // Storage adds GET /api/storage/reconciles for the local walk history.
   // Recovery diffs add POST /api/recovery-items/:id/restore, which refuses a request that is not
   // a trusted loopback JSON request with 403 before reading its body.
@@ -265,12 +267,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // snooze rules POST /api/attention/snoozes validates. Its automatic start adds GET
   // /api/workflow-unstarted and POST /api/sessions/:id/workflow-unstarted/hold and /claim, which
   // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
-  assert.equal(others.length, 636);
+  assert.equal(others.length, 637);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
   // dialog's confirm button, which answers 404 for an unknown session.
   // The automation spend validator now lists voice:form-fill among its accepted roles.
+  // GET /api/health reports the daemon's live-run state (unbounded by default).
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
   // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
@@ -290,8 +293,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
   // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
+  // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "f084243ea71280992b83e6eb218589311732ed0b596867650acd081405582d91");
+    "c0a3fca59cd6a9a9d54225608151e9c620e4084c30e65dd54652e24b2bb26934");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -6,6 +6,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
+[Independent voice surface placement](voice.md#independent-voice-surface-placement-preview) (`voice-surface-placement`, opt-in),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
@@ -89,6 +90,13 @@ Upstart's, so it is not turned on for every installation.
 Enable all and Alpha updates leave it off. Only the operator can opt in to sending speech,
 the four eligible Dispatch fields and available choices to model providers. Turning off either
 flag stops active filling in every window and leaves the draft available for manual editing.
+
+**Independent voice surface placement** (`voice-surface-placement`) is an
+[opt-in flag](#opt-in-flags) that requires Voice addressing (`voice`). Enable all and Alpha updates
+leave it off until chosen individually. Turning it off hides independent placement controls and
+returns rendering to the single **Confirmation card** (`ui.voice.confirmation`) setting while
+preserving saved independent placements in SQLite for when it is re-enabled. See
+[Independent voice surface placement](voice.md#independent-voice-surface-placement-preview).
 
 **Direct decision answers** (`inbox-direct-answers`) is on by default. Turn it off under
 **Settings > Feature flags > Advanced** to return to the legacy option-only controls. While it is
@@ -654,6 +662,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and scoped workflow draft pinning and readback. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |
 | `resident-loop-settings` | default-on | Exposes `residents.<profile-id>.loopSchedule` in `mission_settings` and applies saved schedule edits to running residents live. Off, schedule keys are hidden and running residents adopt edited hours on restart | [Resident loop settings](residents.md#resident-loop-settings) |
 | `workflow-decision-recording` | default-on | Direct decision recording in the desktop run's Intent tab and its write endpoint. Off, the control is hidden and the endpoint answers 403 | [Workflow decisions](workflows.md#operator-decision-cutoff) |
+| `workflow-mcp-authoring` | preview | The `workflow_library` MCP tool's daemon route, `POST /mcp/workflow-library`: describing operations, reading workflows, published versions, Personas, Session Actions and Commands, and dry-run validation of a draft. Only the operator can change it. Off, every call from a signed session returns `flag_disabled` (403) and the tool stays listed | [Workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp) |
 | `workflow-session-recovery` | default-on | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | default-on | One operator grant per exhausted GitHub pull request. Off, the grant route answers 404 | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance) |

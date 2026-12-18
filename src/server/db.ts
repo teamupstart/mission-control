@@ -560,7 +560,9 @@ let checkpointer: WalCheckpointer | undefined;
 //      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
 // 167: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
 // 168: the unstarted-workflow safety net's nullable `foreman_queues.workflow_auto_submit` record.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 168;
+// 169: `session_retro_starts.retro_task_id`, nullable: the retro task filed or dispatched for the session,
+//      written once the task is filed and its launch has answered. An existing start keeps null and is found by its intent, as before.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 169;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7162,6 +7164,10 @@ function migrate(d: DatabaseSync): void {
       started_at  INTEGER NOT NULL
     );
   `);
+  // The retro task filed or dispatched for the session (schema 169), so the retro band links a retro to
+  // its task by id rather than by reading the task's intent. Null for a retro typed into the session and
+  // for a start recorded before the column existed.
+  addColumn(d, "session_retro_starts", "retro_task_id", "TEXT");
 
   // Spoken replies held during a call (schema 125, `src/server/voice/call-holds.ts`, the one
   // writer). One row per line a session or resident would have spoken while a call was detected,
@@ -11123,6 +11129,54 @@ export function recordRetroStarted(sessionId: string, startedAt: number): void {
 export function loadRetroStartedSessionIds(): Set<string> {
   const rows = openDb().prepare(`SELECT session_id FROM session_retro_starts`).all() as Array<{ session_id: string }>;
   return new Set(rows.map((row) => row.session_id));
+}
+
+/** One session's memory retro: when it was started, and the retro task filed or dispatched for it, if any. */
+export interface RetroStart {
+  startedAt: number;
+  retroTaskId: string | null;
+}
+
+/** Every memory retro start, by session, for the sessions whose row has not yet been forgotten. */
+export function loadRetroStarts(): Map<string, RetroStart> {
+  const rows = openDb()
+    .prepare(`SELECT session_id, started_at, retro_task_id FROM session_retro_starts`)
+    .all() as Array<{ session_id: string; started_at: number; retro_task_id: string | null }>;
+  return new Map(rows.map((row) => [row.session_id, { startedAt: row.started_at, retroTaskId: row.retro_task_id }]));
+}
+
+/**
+ * Link the retro task created for a session to its start, once the task is filed and its launch has answered: a start the route
+ * records later keeps this link (`recordRetroStarted` ignores a row that exists). A later task for the
+ * same session replaces the link, so the band follows the newest.
+ */
+export function recordRetroTask(sessionId: string, retroTaskId: string, at: number): void {
+  openDb()
+    .prepare(`INSERT INTO session_retro_starts (session_id, started_at, retro_task_id) VALUES (?, ?, ?)
+      ON CONFLICT(session_id) DO UPDATE SET retro_task_id = excluded.retro_task_id`)
+    .run(sessionId, at, retroTaskId);
+}
+
+/** The ids of every retro task the daemon knows by a record: those a start linked, and the post-merge follow-ups. One read, for a caller judging many tasks. */
+export function loadRetroTaskIds(): Set<string> {
+  const db = openDb();
+  const linked = db.prepare(`SELECT retro_task_id AS id FROM session_retro_starts WHERE retro_task_id IS NOT NULL`).all() as Array<{ id: string }>;
+  const followups = db.prepare(`SELECT retro_task_id AS id FROM retro_followups`).all() as Array<{ id: string }>;
+  return new Set([...linked, ...followups].map((row) => row.id));
+}
+
+/** The retro task last linked to this session, or null. */
+export function retroTaskIdForSession(sessionId: string): string | null {
+  const row = openDb()
+    .prepare(`SELECT retro_task_id FROM session_retro_starts WHERE session_id = ?`)
+    .get(sessionId) as { retro_task_id: string | null } | undefined;
+  return row?.retro_task_id ?? null;
+}
+
+/** The sessions whose start names this task as their retro task. */
+export function retroStartSessionsLinkedTo(retroTaskId: string): string[] {
+  const rows = openDb().prepare(`SELECT session_id FROM session_retro_starts WHERE retro_task_id = ?`).all(retroTaskId) as Array<{ session_id: string }>;
+  return rows.map((row) => row.session_id);
 }
 
 /** Drop the record when the session row itself goes. */

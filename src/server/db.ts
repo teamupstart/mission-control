@@ -51,6 +51,7 @@ import {
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
+import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
@@ -544,7 +545,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 165: a partial index for ordered, paged sessionless failed-task history.
 // 166: the `workflows.liveDeliverySet` marker: `false` on a fresh database, `true` on an existing
 //      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 166;
+// 167: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 167;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -813,7 +815,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   const legacySpendIndex = version < 94 && d.prepare(
     "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_ledger_automation_window'",
   ).get() !== undefined;
-  installFleetUsageTotals(d, version < 90 || legacySpendIndex);
+  installFleetUsageTotals(d, version < 90 || legacySpendIndex, version < 167);
   if (version < 90 || legacySpendIndex) restoreMismatchedSessionSpend(d);
   if (legacySpendIndex) d.exec("DROP INDEX idx_ledger_automation_window");
   installPrAdoptionTotals(d);
@@ -19437,10 +19439,16 @@ export function sessionSpendSince(noteKeys: readonly string[], tsMs: number, ses
   if (noteKeys.length === 0 && sessionIds.length === 0) return { costUsd: 0, entries: [] };
   const byNote = noteKeys.length > 0 ? `note_key IN (${noteKeys.map(() => "?").join(",")})` : "0";
   const bySession = sessionIds.length > 0 ? ` OR session_id IN (${sessionIds.map(() => "?").join(",")})` : "";
-  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known FROM usage_ledger
+  // The fleet totals' own `unknown` predicate decides which rows have no measurable price, so a
+  // capped resident and the fleet strip cannot disagree: quota-only turns (such as Google OAuth
+  // Gemini) spend plan quota rather than API dollars and count as $0, not as an unknown price.
+  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known, ${fleetRowContribution().unknown} AS unpriced FROM usage_ledger
     WHERE spend_kind = 'session' AND (${byNote}${bySession}) AND ts > ?
-    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number }>;
-  const entries = rows.map((r) => ({ at: r.ts, costUsd: r.cost_known === 1 ? r.cost_usd : null }));
+    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number; unpriced: number }>;
+  const entries = rows.map((r) => ({
+    at: r.ts,
+    costUsd: r.unpriced === 1 ? null : r.cost_known === 1 ? r.cost_usd : 0,
+  }));
   return { costUsd: entries.some((r) => r.costUsd === null) ? null : entries.reduce((sum, r) => sum + r.costUsd!, 0), entries };
 }
 

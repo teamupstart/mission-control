@@ -167,6 +167,24 @@ test("polling keeps the chosen run and stage when its session exits", async ($, 
   await ui.unmount();
 });
 
+test("a 10-cell strip draws a named selected chip between compact arrows", { timeoutMs: 15_000 }, async ($, on) => {
+  const selected = RUNS.runs[0];
+  let runs = [selected];
+  const { clock } = world(on, REGISTRATION, () => ({ runs }));
+  await start($, clock);
+  await $.command.run({ command: "mission-control-workflows", args: "" });
+  await clock.settle();
+  runs = Array.from({ length: 10 }, (_, i) => i === 5 ? selected : { ...selected, id: `other-${i}`, sessionName: `Other ${i}` });
+  await clock.advance(3_000);
+  await clock.settle();
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 12 } });
+  const text = (await ui.findAll({ type: "Text" })).map((element) => element.text);
+  const chip = text.indexOf(" ● M… ");
+  expect(chip).toBeGreaterThan(0);
+  expect(text.slice(chip - 1, chip + 2)).toEqual(["←", " ● M… ", "→"]);
+  await ui.unmount();
+});
+
 test("the banner's Workflows button shows and hides the band as the command does, and gives way on a narrow terminal", async ($, on) => {
   const { clock } = world(on);
   await start($, clock);

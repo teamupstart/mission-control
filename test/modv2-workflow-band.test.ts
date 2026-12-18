@@ -115,6 +115,19 @@ test("a narrow strip keeps the selected chip and arrows when the group label wou
   assert.ok(row.reduce((columns, child) => columns + words(child).length, row.length - 1) <= 30);
 });
 
+test("a 10-cell strip drops overflow counts when they leave no room for the selected name", () => {
+  const tabs = bandTabs({ runs: Array.from({ length: 10 }, (_, id) => run(String(id), { sessionName: `Review ${id}` })) });
+  const band = buildBand(tabs, null, open({ runId: "5" }));
+  const row = (columns: number) => {
+    const tree = drawWorkflowBand(UI, { ...FRAME, columns }, { tabs, band, problem: null, loaded: true }, () => undefined);
+    return (walk(tree).find((el) => el.props.key === "workflow-band:tabs")!.props.children as Drawn[]).map(words);
+  };
+  const compact = row(12);
+  assert.deepEqual(compact, ["←", " ● R… ", "→"]);
+  assert.ok(compact.join(" ").length <= 10);
+  assert.deepEqual(row(25), ["← +5", " ● Review 5 ", "+4 →"]);
+});
+
 test("a view for another run, or for a round other than the one chosen, draws as loading", () => {
   assert.equal(buildBand(RUNS, VIEW, open({ runId: "b" }))!.round, null);
   assert.equal(buildBand(RUNS, VIEW, open({ round: 1 }))!.stages, null);

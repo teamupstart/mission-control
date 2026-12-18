@@ -103,12 +103,12 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     history: HISTORY_DIVIDER,
   };
   const dividers = tabs.map((item, i) => tabs[i - 1]?.group === item.group ? null : groupLabels[item.group]);
-  const { start, end, selectedName, showSelectedDivider } = tabWindow(names, band.index, inner, dividers);
+  const { start, end, selectedName, showSelectedDivider, before, after } = tabWindow(names, band.index, inner, dividers);
   const strip = ui.Box({
     key: `${KEY}:tabs`,
     gap: 1,
     children: [
-      t("tabs:before", start > 0 ? `← +${start}` : "←", { dimColor: true }),
+      t("tabs:before", before, { dimColor: true }),
       ...tabs.slice(start, end).flatMap((item, i) => {
         const at = start + i;
         const mark = runMark(item);
@@ -127,7 +127,7 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
         const divider = selected && !showSelectedDivider ? null : dividers[at];
         return divider ? [t(`tabs:${item.group}`, divider, { dimColor: true }), chip] : [chip];
       }),
-      t("tabs:after", end < tabs.length ? `+${tabs.length - end} →` : "→", { dimColor: true }),
+      t("tabs:after", after, { dimColor: true }),
     ],
   });
 

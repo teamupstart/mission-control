@@ -148,13 +148,16 @@ export const HISTORY_DIVIDER = "│ history";
  * first tab in a labeled group also carries the divider before it if the label fits.
  */
 export function tabWindow(names: readonly string[], selected: number, columns: number, dividers: readonly (string | null)[] = []) {
+  const chipPadding = 5;
   const dividerWidth = (i: number) => dividers[i] ? cellWidth(dividers[i]!) + 1 : 0;
-  const width = (i: number) => Math.min(TAB_NAME_COLUMNS, cellWidth(names[i]!)) + 5 + dividerWidth(i);
+  const width = (i: number) => Math.min(TAB_NAME_COLUMNS, cellWidth(names[i]!)) + chipPadding + dividerWidth(i);
   const arrowWidth = (hidden: number) => hidden > 0 ? 3 + String(hidden).length : 1;
-  // Reserve the arrows and their largest possible overflow counts before fitting the selected chip.
-  const available = columns - arrowWidth(selected) - arrowWidth(names.length - selected - 1) - 1;
-  const selectedName = fitCells(names[selected]!, Math.min(TAB_NAME_COLUMNS, available - 5));
-  let room = available - cellWidth(selectedName) - 5;
+  // When the counts crowd out the name, reserve only two arrow cells and one gap.
+  const withCounts = columns - arrowWidth(selected) - arrowWidth(names.length - selected - 1) - 1;
+  const showCounts = withCounts > chipPadding;
+  const available = showCounts ? withCounts : columns - 3;
+  const selectedName = fitCells(names[selected]!, Math.min(TAB_NAME_COLUMNS, available - chipPadding));
+  let room = available - cellWidth(selectedName) - chipPadding;
   const showSelectedDivider = dividerWidth(selected) <= room;
   if (showSelectedDivider) room -= dividerWidth(selected);
   let start = selected;
@@ -164,7 +167,11 @@ export function tabWindow(names: readonly string[], selected: number, columns: n
     if (end < names.length && width(end) <= room) { room -= width(end); end++; grew = true; }
     if (start > 0 && width(start - 1) <= room) { room -= width(start - 1); start--; grew = true; }
   }
-  return { start, end, selectedName, showSelectedDivider };
+  return {
+    start, end, selectedName, showSelectedDivider,
+    before: showCounts && start > 0 ? `← +${start}` : "←",
+    after: showCounts && end < names.length ? `+${names.length - end} →` : "→",
+  };
 }
 
 /** The round `delta` steps from `round`, wrapping, as `r` and `R` cycle them. */

@@ -52,7 +52,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/run-task` for the operator MCP tool `run_task`.
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
   // `GET /dispatch/workflow-runs` and `GET /dispatch/workflow-runs/:id` for the workflow band above the Claude Code prompt.
-  assert.equal(dispatch.length, 43);
+  // `POST /dispatch/repo-setup` for a choice pressed on the Claude Code agent setup row (`docs/repo-setup.md`).
+  assert.equal(dispatch.length, 44);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -263,7 +264,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
   // /accept-and-start, which answer 404 with its preview off, and `workflow-unstarted` joins the
   // snooze rules POST /api/attention/snoozes validates.
-  assert.equal(others.length, 633);
+  // Agent setup for a repository adds GET and POST /api/repos/setup and GET /api/repos/setup/never,
+  // which answer 404 with `repo-setup` off.
+  assert.equal(others.length, 636);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -289,7 +292,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "fa2b32975fcee3c6fe9ee48d8347dff819abfcf1ee69ce2f1b5e27fe1aebb49b");
+    "8424a51f28e8ddea5414febaadf0363f25631c8795755f7357cf4b6edd54d616");
 });
 
 function sourceFiles(dir: string): string[] {

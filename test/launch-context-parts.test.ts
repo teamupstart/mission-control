@@ -173,6 +173,8 @@ test("a task whose shaping was never recorded says so on each shaping part, neve
     assert.match(part.reason ?? "", /No shaper applied/);
   }
   assert.deepEqual(answer.shapers!.shapers, []);
+  const { launchPartViews } = await import("../src/shared/launch-context-view.ts");
+  assert.deepEqual(launchPartViews(answer).map((v) => v.summary), ["not recorded", "not recorded", "not recorded", "not recorded"], "a missing record is not shown as an empty result");
   assert.equal(answer.text!.text, null);
 });
 
@@ -192,6 +194,16 @@ test("the delivered text is one combined section, and a request about one shaper
   assert.equal(COMBINED_TEXT_NOTE, "Mission Control stores the delivered context as one section, so this text includes every shaper's entries.");
   // The shaper's body is untrusted and may hold any heading: it stays inside the one section.
   assert.match(one.text!.text!, /## A heading a shaper chose/);
+
+  // Only `text` was named: the shaper's own record still comes with it.
+  const textOnly = await answerOf("task=quasar&part=text&shaper=history");
+  assert.deepEqual(textOnly.parts, ["shapers", "text"]);
+  assert.deepEqual(textOnly.shapers!.shapers.map((s) => s.id), ["history"]);
+
+  // A partial name that fits several shapers says which, rather than silently returning them all.
+  const several = await answerOf("task=quasar&part=shapers&shaper=s");
+  assert.ok(several.shapers!.shapers.length > 1);
+  assert.match(several.shapers!.reason ?? "", /matches 2 shapers: Git history \(history\), Tickets \(tickets\)\. Name one by its id/);
 
   const byLabel = await answerOf("task=quasar&part=shapers&shaper=git");
   assert.deepEqual(byLabel.shapers!.shapers.map((s) => s.id), ["history"], "part of a label names it");
@@ -222,7 +234,9 @@ test("a missing or ambiguous name answers with running tasks, newest launch firs
   assert.equal(ambiguous.status, 200, "a name that fits several tasks is not an error");
   const pair = HomeDispatchLaunchContextCandidatesSchema.parse(await ambiguous.json());
   assert.equal(pair.reason, "ambiguous");
-  assert.deepEqual(pair.candidates.map((c) => c.id), ["run-new", "run-old"], "the matches that are running, newest first; the finished one is left out");
+  assert.deepEqual(pair.candidates.map((c) => c.id), ["run-new", "run-old", "ended"], "running matches newest first, then the finished match, so it can still be named by id");
+  assert.deepEqual(pair.candidates.map((c) => c.finished), [false, false, true]);
+  assert.match(pair.notice, /with its id/);
   assert.equal((await answerOf("task=run-old")).task.id, "run-old", "the id settles it");
 });
 

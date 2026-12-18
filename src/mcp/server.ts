@@ -1127,14 +1127,15 @@ server.registerTool(
       "NEVER GUESS THE TASK. If the operator named none, or the name fits several tasks, the answer is {reason, finished, notice, candidates} instead of an error: " +
       "running tasks only, newest launch first, each with callSign, title, status, repoName and launchedAt; when nothing is running they are the most recently finished tasks, marked finished. " +
       "Offer the first 4 candidates to the operator: in Claude Code with the AskUserQuestion tool (its Other option covers anything else), on other harnesses as a numbered list. " +
-      "Then call again with the chosen task's call sign or id. " +
+      "With a single candidate ask a yes/no confirmation instead (AskUserQuestion needs two options), and with none say so. " +
+      "Then call again with the chosen candidate's id, which stays unambiguous when call signs collide. " +
       "Any task in any repository and of any origin is readable, and it needs no live worker session. " +
       "Works from a hand-started Claude, Codex or Pi session without registering it. Refused inside a Mission Control worker. " +
       "Needs the Headless mode preview. Show the parts to the operator as stored; do not summarize them away or rewrite them. " +
       "In Claude Code the row for this tool is redrawn as one collapsed line per part; the model still receives every part in full.",
     inputSchema: {
       task: z.string().optional().describe("The task's call sign, part of its title, or id. Leave out when the operator named none: the answer lists candidates to choose from."),
-      part: z.union([z.enum(LAUNCH_CONTEXT_PARTS), z.array(z.enum(LAUNCH_CONTEXT_PARTS))]).optional()
+      part: z.union([z.enum(LAUNCH_CONTEXT_PARTS), z.array(z.enum(LAUNCH_CONTEXT_PARTS)).max(LAUNCH_CONTEXT_PARTS.length)]).optional()
         .describe("One part name or several. Omit for every part."),
       shaper: z.string().optional().describe("Narrow shapers and skills to one shaper by label or id; text then carries the note that it includes every shaper's entries."),
     },

@@ -346,7 +346,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   // ping; the phase that reads the stream (P9, P10) overrides it with real frames.
   "GET /dispatch/tasks/:taskId/transcript/stream": () => ({ raw: "event: ping\ndata: \n\n", contentType: "text/event-stream" }),
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
-  "GET /dispatch/launch-context": json({ task: { id: "task-1", title: "Task", callSign: null, kind: "ship", status: "done", repoName: null }, liveSession: false, notice: null, launch: { sessionId: "session-1", bytes: 0, sections: [] } }),
+  "GET /dispatch/launch-context": json({ task: { id: "task-1", title: "Task", callSign: null, kind: "ship", status: "done", repoName: null }, liveSession: false, notice: null, parts: [], launch: { sessionId: "session-1", bytes: 0, sections: [] } }),
   "GET /dispatch/workers/:workerSessionId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
   "POST /dispatch/tasks/:taskId/retro": json({ ok: true, taskId: "t1", outcome: "sent", message: "Retro sent - the session will propose memories for you to approve.", submitVerified: true }),

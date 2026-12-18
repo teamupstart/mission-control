@@ -149,7 +149,7 @@ test("a harness that shows the raw result (Codex, Pi) gets labelled plain-text p
   assert.match(parts.text, /^Rework billing "Quasar"/);
   assert.match(parts.text, /\nStanding {2}system prompt/);
   assert.match(parts.text, /\nNever use an em dash\./);
-  assert.match(parts.text, /\nAfter work {2}none\n/);
+  assert.match(parts.text, /\nAfter work {2}not recorded\n/);
   assert.throws(() => JSON.parse(parts.text), "labelled text, not JSON");
   const pick = await call("Twin");
   assert.match(pick.text, /^2 tasks fit "Twin"/);

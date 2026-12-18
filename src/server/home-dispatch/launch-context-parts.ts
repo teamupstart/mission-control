@@ -4,6 +4,7 @@ import {
   type HomeDispatchTaskLaunchContext,
   type LaunchContextPart,
   LAUNCH_CONTEXT_CANDIDATE_LIMIT,
+  LAUNCH_CONTEXT_PARTS,
 } from "@shared/home-dispatch.ts";
 import { announcedSkills, shapingCountsLabel, type TaskShaping, type TaskSkillPrompt } from "@shared/shaping.ts";
 import type { Task } from "@shared/types.ts";
@@ -78,7 +79,12 @@ function contextDetail(section: { state: string; detail: string }, summary: Task
  * for the summary never pays for the delivered bytes.
  */
 export function composeParts(input: PartsInput): PartsAnswer {
-  const { launch, shaping, parts, shaper } = input;
+  const { launch, shaping, shaper } = input;
+  const filtered = shaper !== undefined && shaper.trim() !== "";
+  // A request about one shaper shows that shaper's record beside the text, even when only `text` was named.
+  const parts = filtered && input.parts.includes("text") && !input.parts.includes("shapers")
+    ? LAUNCH_CONTEXT_PARTS.filter((part) => part === "shapers" || input.parts.includes(part))
+    : input.parts;
   const wanted = new Set(parts);
   const sections = launch.sections
     .filter((section) => wanted.has(section.id as LaunchContextPart))
@@ -93,7 +99,9 @@ export function composeParts(input: PartsInput): PartsAnswer {
   const why = missingWhy(shaping);
   const available = why === null;
   const shapers = summary ? shapersNamed(summary.shapers, shaper) : [];
-  const filtered = shaper !== undefined && shaper.trim() !== "";
+  const several = filtered && shapers.length > 1 && !shapers.every((s) => namesShaper(shaper!, s))
+    ? `"${shaper}" matches ${shapers.length} shapers: ${shapers.map((s) => `${s.label} (${s.id})`).join(", ")}. Name one by its id to narrow to it.`
+    : null;
   const noShaper = filtered && summary && shapers.length === 0
     ? `No shaper matches "${shaper}". Ran: ${summary.shapers.map((s) => s.label).join(", ") || "none"}.`
     : null;
@@ -101,7 +109,7 @@ export function composeParts(input: PartsInput): PartsAnswer {
   if (wanted.has("shapers")) {
     answer.shapers = {
       available,
-      reason: why ?? noShaper,
+      reason: why ?? several ?? noShaper,
       record: summary
         ? {
             state: summary.state, at: summary.at, entries: summary.entries, bytes: summary.bytes,
@@ -162,12 +170,19 @@ function candidateFor(task: Task, finished: boolean): HomeDispatchLaunchCandidat
  * most recently finished tasks that did launch, marked finished. `pool` narrows the search to the
  * tasks a name fit when it was ambiguous.
  */
-export function launchCandidates(pool: readonly Task[]): { candidates: HomeDispatchLaunchCandidate[]; finished: boolean } {
+export function launchCandidates(pool: readonly Task[], options: { withFinished?: boolean } = {}): { candidates: HomeDispatchLaunchCandidate[]; finished: boolean } {
   const newest = (a: Task, b: Task) => (b.dispatchedAt ?? b.createdAt) - (a.dispatchedAt ?? a.createdAt);
   const running = pool.filter((task) => task.status === "running").sort(newest);
-  if (running.length > 0) return { candidates: running.slice(0, LAUNCH_CONTEXT_CANDIDATE_LIMIT).map((task) => candidateFor(task, false)), finished: false };
   const ended = pool
     .filter((task) => (task.status === "done" || task.status === "failed" || task.status === "cancelled") && hasLaunched(task))
     .sort((a, b) => (b.completedAt ?? b.updatedAt) - (a.completedAt ?? a.updatedAt));
+  if (running.length > 0) {
+    // An ambiguous name keeps its finished matches after the running ones, so the operator can still name one by id.
+    const rest = options.withFinished ? ended : [];
+    return {
+      candidates: [...running.map((task) => candidateFor(task, false)), ...rest.map((task) => candidateFor(task, true))].slice(0, LAUNCH_CONTEXT_CANDIDATE_LIMIT),
+      finished: false,
+    };
+  }
   return { candidates: ended.slice(0, LAUNCH_CONTEXT_CANDIDATE_LIMIT).map((task) => candidateFor(task, true)), finished: true };
 }

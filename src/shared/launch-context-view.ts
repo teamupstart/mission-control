@@ -81,7 +81,7 @@ export function launchPartViews(read: HomeDispatchTaskLaunchContext): LaunchPart
     if (part === "shapers" && read.shapers) {
       const { shapers, record } = read.shapers;
       if (!read.shapers.available) {
-        views.push({ part, label: "Shapers", summary: "none", lines: [read.shapers.reason ?? "No shaper record."] });
+        views.push({ part, label: "Shapers", summary: "not recorded", lines: [read.shapers.reason ?? "No shaper record."] });
         continue;
       }
       const head = record
@@ -99,7 +99,7 @@ export function launchPartViews(read: HomeDispatchTaskLaunchContext): LaunchPart
       ].join(""));
       views.push(skills.length > 0
         ? { part, label: "Skills", summary: plural(skills.length, "routed skill", "routed skills"), lines }
-        : { part, label: "Skills", summary: "none", lines: [read.skills.reason ?? "No skill was routed."] });
+        : { part, label: "Skills", summary: read.skills.available ? "none" : "not recorded", lines: [read.skills.reason ?? "No skill was routed."] });
     } else if (part === "after-work" && read.afterWork) {
       const { skills, prompt } = read.afterWork;
       const lines = [
@@ -108,11 +108,11 @@ export function launchPartViews(read: HomeDispatchTaskLaunchContext): LaunchPart
       ];
       views.push(read.afterWork.available
         ? { part, label: "After work", summary: [skills.length > 0 ? plural(skills.length, "skill", "skills") : "no skills", prompt ? `prompt ${prompt.state}` : "no prompt"].join(" · "), lines }
-        : { part, label: "After work", summary: "none", lines: [read.afterWork.reason ?? "No After work was recorded."] });
+        : { part, label: "After work", summary: "not recorded", lines: [read.afterWork.reason ?? "No After work was recorded."] });
     } else if (part === "text" && read.text) {
       const { text, note, reason } = read.text;
       if (text === null) {
-        views.push({ part, label: "Delivered text", summary: "none", lines: [reason ?? "The delivered text could not be loaded."] });
+        views.push({ part, label: "Delivered text", summary: read.text.available ? "none" : "not recorded", lines: [reason ?? "The delivered text could not be loaded."] });
       } else {
         views.push({ part, label: "Delivered text", summary: sizeWords(read.text.bytes) ?? "", lines: [...(note ? [note] : []), "", text] });
       }

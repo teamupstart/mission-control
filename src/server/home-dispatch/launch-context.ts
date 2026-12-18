@@ -546,7 +546,7 @@ export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Han
   const match = resolveLaunchTask(tasks, name);
   if (!match.ok) {
     if (match.reason === "none") return refuseTask(c, 404, `no task named ${name}`, TASK_LAUNCH_CONTEXT_CODES.noSuchTask);
-    return c.json(composeCandidates(match.candidates, "ambiguous", `${match.candidates.length} tasks fit "${name}". Ask which one, then call again with its call sign or id.`));
+    return c.json(composeCandidates(match.candidates, "ambiguous", `${match.candidates.length} tasks fit "${name}". Ask which one, then call again with its id.`));
   }
   const { task } = match;
   const ids = launchRecordIds(task);
@@ -575,7 +575,7 @@ export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Han
 
 /** The candidates answer: running tasks, newest launch first, or the latest finished ones when none runs. */
 function composeCandidates(pool: readonly Task[], reason: "missing" | "ambiguous", notice: string): HomeDispatchLaunchContextCandidates {
-  const { candidates, finished } = launchCandidates(pool);
+  const { candidates, finished } = launchCandidates(pool, { withFinished: reason === "ambiguous" });
   const tail = finished && candidates.length > 0 ? " No task is running, so these are the most recently finished." : candidates.length === 0 ? " No task has launched." : "";
   return { reason, finished, notice: notice + tail, candidates };
 }

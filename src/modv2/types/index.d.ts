@@ -37,6 +37,11 @@ declare module "claude-code" {
         issued: number;
       }>;
       /**
+       * The parts a person opened in a `get_launch_context` row (hooks/launch-context-row.ts), by
+       * `<tool call id>:<part>`, oldest first and capped. Display only.
+       */
+      "launch-context-row": Shaped<{ open: string[] }>;
+      /**
        * The workflow band (hooks/workflow-band.ts): whether it is open, the run, stage and round the person
        * chose (`null` follows the run), and how many finished runs it lists. The runs and the detail it
        * draws live in the module.

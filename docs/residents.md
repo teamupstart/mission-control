@@ -1120,17 +1120,13 @@ described below, after **Returning**.
 Two things move a resident to its fallback, and the profile can turn off either:
 
 - **The primary harness is unavailable at launch.** Its executable is not installed, or, for
-  Claude Code, `claude auth status` reports it signed out. A signed-out Claude Code can still
-  support an ordinary launch on Codex if the installed CLI can report its effective
-  policy without a model turn. The daemon checks the selected roots and then the
-  actual launch workspace. Claude must confirm Auto mode, no custom permission rules,
-  and a mandatory command sandbox with no direct network access. Include the resident
-  state directory and any additional workspaces in the sandbox write list. The working
-  directory is implicit. Missing executables, incomplete reports, extra roots or
-  incompatible MCP selections block launch. Install or sign in to the primary and
-  launch again, or explicitly choose the other harness as primary and review its
-  permissions. Copilot can start on its
-  separately enforced read-only fallback.
+  Claude Code, `claude auth status` reports it signed out. When the profile's fallback answers
+  this trigger, Mission Control launches directly on the fallback harness using its native
+  sandbox, permissions and autonomous dispatch mode (with **Auto mode on dispatch** on), and
+  posts an informational report in the Inbox noting that command and tool rules (and, in
+  **All native sources** mode, connectors, tools, logins and access) may differ from the
+  primary. Incompatible MCP selections block launch. Copilot can start on its separately
+  enforced read-only fallback.
 - **The primary runs out of usage mid-run.** A turn that ends because the account hit its usage
   or spend limit ends the run and launches the same profile revision on the fallback. This includes
   Claude's weekly limit when only its tagged assistant error carries the details, Claude's
@@ -1235,41 +1231,15 @@ earlier request under its original identity, even if a new request arrives
 before the SDK records the change. Return waits for the stored and live
 identities to agree. Only the current unanswered request follows the return.
 
-**Fallback blocked.** If a usage limit triggers a move and verification fails,
-the resident stays on its primary. Look for **Fallback blocked** in the dock,
-drawer or Board and open the resident in the Console to read the cause. The
+**Fallback blocked.** If a usage limit triggers a move and the move is refused (for example
+because **Auto mode on dispatch** is off, the running session was manually switched out of its
+autonomous dispatch mode, the fallback harness is not installed or signed in, or the fallback
+harness does not support the profile's MCP mode), the resident stays on its primary. Look for
+**Fallback blocked** in the dock, drawer or Board. The cause appears when you hover the label,
+and an expanded Residents drawer card and the resident's Console band print it directly. The
 notice survives a reload and clears when the primary answers an operator turn
-or the run ends. The daemon log also records the refusal. A later eligible
-exhaustion checks the policy again. A newer request replaces the saved request.
-
-If Claude Code reports **no command sandbox**, Auto mode alone is insufficient.
-Review the effective Claude Code settings for this workspace. A compatible
-sandbox for a resident with no additional repositories looks like this, with
-the placeholder replaced by the absolute path of that profile's state directory.
-
-```json
-{
-  "sandbox": {
-    "enabled": true,
-    "failIfUnavailable": true,
-    "autoAllowBashIfSandboxed": false,
-    "allowUnsandboxedCommands": false,
-    "excludedCommands": [],
-    "network": { "allowedDomains": [], "strictAllowlist": true },
-    "filesystem": { "allowWrite": ["<resident state directory>"] }
-  }
-}
-```
-
-Include every additional workspace in `allowWrite`. The current working directory
-is implicit and may also appear once. The order of those paths does not matter.
-Keep each resident's state private. Adding a shared parent or another resident's
-state directory blocks the move. If the notice also mentions **custom permission
-rules**, review the user, project and managed settings.
-Keep any required restrictions in place. If they cannot transfer, wait for
-the primary's limit to reset or launch a separate profile with the other
-harness selected as primary after reviewing its permissions. A new manual
-launch starts a separate conversation and does not resend the saved request.
+or the run ends. The daemon log also records the refusal. A later eligible exhaustion checks
+the policy again. A newer request replaces the saved request.
 
 **Access during a move.** When the predecessor has session access, the replacement
 starts its driver and checks its identity and permissions before sending any opening
@@ -1281,38 +1251,24 @@ keeps the unsent opening on the original handoff and lets newer messages
 proceed once the change is confirmed. Revocation during launch prevents
 access from following the move.
 
-A desktop Launch click cannot authorize an unverified sandbox.
-The initial policy and MCP checks run before consuming a click. If the worktree
-check fails after consumption, the launch fails and no grant is applied.
+A desktop Launch click is consumed only after the launch-time MCP checks pass.
 A move in either direction can continue an existing [grant](security.md#resident-launch-grants)
 at exactly its live scope. Read-only stays read-only. Menu grants still expire on daemon restart.
 Turning access off during the availability check or launch cancels the transfer.
 Turning it back on, even at the same scope, cannot authorize that pending move.
 A profile alone never authorizes it.
-For ordinary moves, enable **Auto mode on dispatch**. Claude Code **Auto** and Codex
-**Approve for me** support the required combination of automatic review and sandboxed
-workspace commands. Enabling fallback leaves the original primary's own sandbox
-and direct network access unchanged, including on resume. The daemon inspects
-the applied policy. It cannot reproduce direct network access or a custom domain
-allowlist across these harnesses. In that case it refuses the move and leaves the
-primary available. For automatic moves, configure an equivalent workspace sandbox
-with no direct network access on the primary. Claude Code must report that sandbox after
-merging settings, without unsandboxed retries or automatic approval just for running
-in the sandbox. The daemon checks Claude's live tool rules and workspace directories
-before moving and again at takeover, including on return. Claude must confirm all
-launch approvals and the rule that redirects questions to the attention inbox.
-Missing or inactive rules block takeover. Extra allow, ask or deny
-rules cannot be reproduced across harnesses. If verification fails, the original
-session stays available. Review the rules and additional directories or continue
-on the original harness. Codex must report the expected workspace, writable roots, network
-restriction and approval reviewer before the first turn. Both running drivers must
-confirm the policy. Subsequent replacements, including the returning primary,
-must enforce that boundary. Tool names and prompts can differ. Gemini's edit
-approval alone cannot enforce this combination. Choose a compatible harness or restore
-the indicated permission mode before moving. If a scheduled wake or availability
-check cannot return a resident to its primary because of permissions, the daemon
-log names the resident, the blocking policy and how to correct it. The fallback
-remains available for work and can return at a later eligible check.
+For ordinary moves, enable **Auto mode on dispatch**. Each harness runs under its own native
+sandbox, tool rules and autonomous dispatch mode: Claude Code **Auto**, Codex **Approve for me**,
+and Gemini **Auto**. A session manually switched out of its autonomous dispatch mode (for example
+to `plan` or `readOnly`) is not moved automatically until that mode is restored. After a
+successful switch, including launch directly on the fallback or return to the primary, Mission
+Control posts an informational report in the Inbox explaining that the resident is using the
+destination harness's native sandbox and permissions (and native MCP sources when **All native
+sources** is selected) and that command and tool rules may differ from the previous harness. The
+report requires no response. If a scheduled wake or availability check cannot return a resident
+to its primary because of permissions, the daemon log names the resident, the blocking policy and
+how to correct it. The fallback remains available for work and can return at a later eligible
+check.
 
 If a replacement changes conversations or work episodes before takeover, its resident
 run ends. Its changed conversation stays open and receives neither the predecessor's
@@ -1323,10 +1279,10 @@ directory and work episode. It does not send another copy. An answer or a newer 
 retires the saved text.
 
 **MCP compatibility.** With **All native sources (not pinned)**, the fallback and returning
-primary each load their own native configuration and saved logins. The workspace and approval
-checks still apply. After a successful switch, including launch directly on the fallback,
-Mission Control posts an informational report in the Inbox. Connectors, tools, logins and
-access can differ between harnesses. The report requires no response.
+primary each load their own native configuration and saved logins (harnesses without
+all-native-sources support, such as Gemini, cannot run an all-native profile and report that
+reason if targeted). The Inbox switch report notes that connectors, tools, logins and access
+may differ alongside command rules.
 
 With **Pinned at launch**, the daemon resolves selections and inherited global servers
 against the primary harness. Later moves in either direction use the running snapshot, even if a

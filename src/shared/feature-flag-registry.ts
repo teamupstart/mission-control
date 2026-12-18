@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, VOICE_SURFACE_PLACEMENT_RELEASED } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
@@ -67,6 +67,8 @@ export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as
  * See `docs/worktrees-and-checks.md#leftover-checkouts`.
  */
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
+
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 
 /**
  * The one owner of the Automatic worktree cleanup flag's id (default-on): the background sweep over
@@ -250,6 +252,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can enable Live workflow handoffs to winning sessions.",
     keywords: ["dispatch", "ensemble", "workflow", "winner", "foreman"],
+  },
+  {
+    id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,
+    label: "Failed task history in Sitrep",
+    description: "Find and delete failed tasks without a session from Recent outcomes.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["sitrep", "failed tasks", "history", "cleanup"],
   },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,
@@ -552,6 +562,16 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether the operator can route microphone input directly to one running session.",
     keywords: ["voice", "conversation", "push-to-talk", "spoken", "talk to", "let's talk", "microphone"],
+  },
+  {
+    id: VOICE_SURFACE_PLACEMENT_FLAG,
+    label: "Independent voice surface placement",
+    description: "Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.",
+    stage: "preview",
+    optIn: true,
+    released: VOICE_SURFACE_PLACEMENT_RELEASED,
+    sessionSetting: "Only the operator can enable the independent voice surface placement preview.",
+    keywords: ["voice", "placement", "countdown", "picker", "errors", "toast", "pill", "corner"],
   },
   {
     id: VOICE_INBOX_REPLIES_FLAG,

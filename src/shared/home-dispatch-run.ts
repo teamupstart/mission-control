@@ -1,6 +1,6 @@
 import { RUN_STATUS_OUTCOMES } from "./run-status-reading.ts";
 import { z } from "zod";
-import { MAX_TASK_DEPENDENCIES, MAX_TASK_EXTRA_REPOS, TASK_PRIORITIES } from "./task.ts";
+import { MAX_LABELS, MAX_TASK_DEPENDENCIES, MAX_TASK_EXTRA_REPOS, TASK_PRIORITIES } from "./task.ts";
 import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
 
 /**
@@ -19,8 +19,9 @@ export const RunRequestSchema = z.strictObject({
   kind: z.enum(TASK_KINDS).optional(),
   /** A published workflow's id, or null for no After work. Absent follows the kind's default. */
   workflowId: z.string().min(1).nullable().optional(),
-  agent: z.enum(AGENT_TYPES).optional(),
-  /** A catalog model id of the agent that will run the task. */
+  /** An agent by id or label, in any letter case and ignoring spaces and hyphens; the daemon resolves it. */
+  agent: z.string().min(1).optional(),
+  /** A catalog model of the agent that will run the task, by id or label, resolved the same way. */
   model: z.string().min(1).optional(),
   effort: z.string().min(1).optional(),
   /** Resolve and validate, create nothing. */
@@ -31,7 +32,7 @@ export const RunRequestSchema = z.strictObject({
   dependsOn: z.array(z.string().min(1)).max(MAX_TASK_DEPENDENCIES).optional(),
   priority: z.enum(TASK_PRIORITIES).optional(),
   /** Labels as typed; the daemon normalizes them the way the dashboard does. */
-  labels: z.array(z.string()).optional(),
+  labels: z.array(z.string()).max(MAX_LABELS).optional(),
   /** Repository roots attached beyond `repo`, in the order given. */
   attach: z.array(z.string().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
   /** A Library Persona's id. */

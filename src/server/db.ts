@@ -18,6 +18,11 @@ import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import type {
+  SessionlessFailedTask,
+  SessionlessFailedTaskCursor,
+  SessionlessFailedTaskPage,
+} from "@shared/sessionless-failed-tasks.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
@@ -46,9 +51,11 @@ import {
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
+import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
+import { actionPullRequestKey, activeBindingRunOrder, hasRejection, openRunStatusPredicate, rejectedOperation } from "./workflows/lookup-queries.ts";
 import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
 import { assertTestStateIsolation } from "./state/isolation.ts";
@@ -526,7 +533,20 @@ let checkpointer: WalCheckpointer | undefined;
 // 160: one-time rollout of Voice > On-screen defaults (`transcriptStyle: "capsule"`,
 //      `transcriptWords: 50`, `ui.voice.confirmation: "toast"`, and `status-line` + `edge`
 //      indicators enabled) onto existing stored `voice` and `ui` records. Later changes stick.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 160;
+// 161: monotonic post-review repair attribution witnesses on `inspector_comments`
+//      (`first_resolved_at`, `open_verified_until`, `witness_comment_url`), all nullable with no backfill.
+// 162: extend `idx_workflow_runs_resumption_v81` to include `blocked`/`pull_request_draft_capture`
+//      runs so automatic pull request draft capture repair resumes without scanning generic capture errors.
+// 163: Focused Inbox Phase 2 verified speech and held playback: nullable conversation identity,
+//      original filing policy, coverage verdict, bounded delivery reason and held-line link on
+//      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
+//      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
+// 164: index workflow lookups and remember the keep limit when paged deletion starts.
+// 165: a partial index for ordered, paged sessionless failed-task history.
+// 166: the `workflows.liveDeliverySet` marker: `false` on a fresh database, `true` on an existing
+//      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
+// 167: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 167;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -670,6 +690,12 @@ function createAppConfig(d: DatabaseSync): void {
     d.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)")
       .run(APP_CONFIG_ENTRIES.predatesNamePrompt.key, JSON.stringify(!fresh));
   }
+  if (version < 166) {
+    // An install that existed before this marker counts as already set, so upgrading changes
+    // nothing for anyone; only a database created now starts unset. Ignored when the row exists.
+    d.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.liveDeliverySet.key, JSON.stringify(!fresh));
+  }
   if (!fresh) return;
 
   // Commit the first table and the install default together. An interrupted first start
@@ -789,7 +815,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   const legacySpendIndex = version < 94 && d.prepare(
     "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_ledger_automation_window'",
   ).get() !== undefined;
-  installFleetUsageTotals(d, version < 90 || legacySpendIndex);
+  installFleetUsageTotals(d, version < 90 || legacySpendIndex, version < 167);
   if (version < 90 || legacySpendIndex) restoreMismatchedSessionSpend(d);
   if (legacySpendIndex) d.exec("DROP INDEX idx_ledger_automation_window");
   installPrAdoptionTotals(d);
@@ -994,6 +1020,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_status   ON tasks(status);
     CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_path);
+    -- Lead with status so the planner can seek this index and read in page order.
+    CREATE INDEX IF NOT EXISTS idx_tasks_sessionless_failed_history
+      ON tasks(status, created_at DESC, id DESC) WHERE status = 'failed' AND session_id IS NULL;
 
     -- The SECONDARY repositories attached to a multi-repo task, one row each. The primary
     -- is never in here - it stays on the tasks row above - so a single-repo task has zero
@@ -1893,6 +1922,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       updated_at            INTEGER NOT NULL,
       completed_at          INTEGER,
       evidence_pruned_at    INTEGER,
+      retention_delete_keep INTEGER,
       publication_handoff_generation INTEGER,
       publication_ci_generation INTEGER,
       disabled_nodes_json   TEXT,
@@ -3147,7 +3177,12 @@ function createSchemaObjects(d: DatabaseSync): void {
       outcome_deadline           INTEGER,
       filed_at                   INTEGER,
       handled_at                 INTEGER,
-      handled_by                 TEXT
+      handled_by                 TEXT,
+      conversation_key           TEXT,
+      filing_policy              TEXT,
+      coverage_complete          INTEGER,
+      delivery_reason            TEXT,
+      held_line_id               TEXT
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_voice_replies_state ON voice_replies(state);
     CREATE TABLE IF NOT EXISTS reply_mutes (
@@ -3177,8 +3212,11 @@ function createSchemaObjects(d: DatabaseSync): void {
       replies             INTEGER NOT NULL DEFAULT 0,
       answered_comment_id INTEGER,           -- newest foreign comment we've answered
       created_at          INTEGER NOT NULL,
-      resolution_pending INTEGER NOT NULL DEFAULT 0,
-      updated_at          INTEGER NOT NULL
+      resolution_pending  INTEGER NOT NULL DEFAULT 0,
+      updated_at          INTEGER NOT NULL,
+      first_resolved_at   INTEGER,
+      open_verified_until INTEGER,
+      witness_comment_url TEXT
     );
     -- No index on (pr_key) alone: it is the leftmost prefix of the unique index below,
     -- so it can serve no query that one cannot, and it costs a write per row.
@@ -4815,6 +4853,13 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
     addColumn(d, "operator_request_deliveries", "settle_blocker", "TEXT");
     addColumn(d, "operator_request_deliveries", "settle_blocker_at", "INTEGER");
     addColumn(d, "operator_request_deliveries", "final_evidence", "TEXT");
+    // Schema 163: content-free reply delivery diagnostic outcome (e.g. playback-finished, filed,
+    // storage-failed) and durable failure-notice author/dismissal metadata, recorded without
+    // retaining discarded reply text.
+    addColumn(d, "operator_request_deliveries", "reply_outcome", "TEXT");
+    addColumn(d, "operator_request_deliveries", "reply_outcome_at", "INTEGER");
+    addColumn(d, "operator_request_deliveries", "reply_failure_author", "TEXT");
+    addColumn(d, "operator_request_deliveries", "reply_failure_dismissed_at", "INTEGER");
     // The answer length a direct-answer candidate was given while `voice-answer-length` was on
     // (`brief`, `detailed` or `extended`), decided when it was queued and carried to its delivery.
     // Nullable, no backfill: a row without it reads as Brief.
@@ -5361,6 +5406,7 @@ function migrate(d: DatabaseSync): void {
   // evidence and delivery payloads. The sweep fills them only after its transaction
   // has appended the durable audit event and compacted that exact run family.
   addColumn(d, "workflow_runs", "evidence_pruned_at", "INTEGER");
+  addColumn(d, "workflow_runs", "retention_delete_keep", "INTEGER");
   addColumn(d, "workflow_runs", "publication_handoff_generation", "INTEGER");
   addColumn(d, "workflow_runs", "publication_ci_generation", "INTEGER");
   addColumn(d, "workflow_runs", "ended_reason", "TEXT");
@@ -5472,7 +5518,8 @@ function migrate(d: DatabaseSync): void {
   d.exec(`CREATE INDEX IF NOT EXISTS ${RESUMPTION_INDEX.name}
     ON workflow_runs(updated_at DESC, id DESC) WHERE ${RESUMPTION_INDEX.predicate};
     DROP INDEX IF EXISTS idx_workflow_runs_resumption;
-    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79`);
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v79;
+    DROP INDEX IF EXISTS idx_workflow_runs_resumption_v80`);
   // A parked run's streak ends with the parked state, in the same write that ends it, whoever
   // makes that write. Without this, a run that left `waiting_for_session` and came back before
   // the sweep next looked would carry its old count into the new parked state.
@@ -5662,6 +5709,48 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_submissions", "local_inspector_comparison_json", "TEXT");
   addColumn(d, "workflow_submissions", "coderabbit_json", "TEXT");
   addColumn(d, "workflow_node_attempts", "review_rejections_json", "TEXT");
+  // Schema 164. All indexed columns now exist, including those just added to
+  // older databases. Build the indexes together so we only sync the WAL once.
+  d.exec("BEGIN IMMEDIATE;");
+  try {
+    d.exec(`
+      CREATE INDEX IF NOT EXISTS idx_workflow_pending_turns
+        ON workflow_delivery_turns(delivery_id) WHERE discarded_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_pruned_receipts
+        ON workflow_deliveries(run_id, id) WHERE has_transcript_receipt = 1 AND payload_pruned_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_images_path
+        ON workflow_submission_images(storage_relative_path, availability, submission_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retained_command_key
+        ON workflow_command_artifacts(storage_key) WHERE availability = 'retained';
+      CREATE INDEX IF NOT EXISTS idx_workflow_events_run_ts
+        ON workflow_events(run_id, ts);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_newest
+        ON workflow_runs(completed_at DESC, id DESC)
+        WHERE status IN ('completed', 'cancelled') AND completed_at IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_delivery
+        ON workflow_deliveries(run_id, state, payload_pruned_at);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_attempt
+        ON workflow_node_attempts(submission_id, state, node_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_retention_workload
+        ON workflow_repository_workloads(attempt_id);
+      -- The JSON expressions guard malformed historical payloads.
+      CREATE INDEX IF NOT EXISTS idx_workflow_rejected_operation
+        ON workflow_node_attempts(${rejectedOperation}, attempt DESC, created_at DESC, id DESC)
+        WHERE ${hasRejection};
+      CREATE INDEX IF NOT EXISTS idx_workflow_action_pr
+        ON workflow_node_attempts(${actionPullRequestKey}, submission_id);
+      CREATE INDEX IF NOT EXISTS idx_workflow_active_binding_page
+        ON workflow_bindings(state) WHERE state = 'active';
+      CREATE INDEX IF NOT EXISTS idx_workflow_open_binding
+        ON workflow_runs(binding_id, ${activeBindingRunOrder}) WHERE ${openRunStatusPredicate};
+    `);
+    d.exec("COMMIT;");
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK;");
+    } catch {}
+    throw error;
+  }
 
   // Where an imported Persona was read from, so an upstream edit can be SEEN rather than
   // silently adopted. Nullable with no default because a Persona authored in the editor
@@ -6611,6 +6700,14 @@ function migrate(d: DatabaseSync): void {
   // No index: nothing selects on either column.
   addColumn(d, "inspector_comments", "post_refusals", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "inspector_comments", "last_post_error", "TEXT");
+  // Monotonic witnesses for post-review repair attribution, bound to `witness_comment_url`
+  // so a recurring fingerprint posted on a new GitHub comment never inherits witnesses from
+  // an earlier posting. `first_resolved_at` is written once per posting and never cleared or
+  // moved forward on reopen or later reconciliation; `open_verified_until` freezes once
+  // `first_resolved_at` is recorded for that posting.
+  addColumn(d, "inspector_comments", "first_resolved_at", "INTEGER");
+  addColumn(d, "inspector_comments", "open_verified_until", "INTEGER");
+  addColumn(d, "inspector_comments", "witness_comment_url", "TEXT");
   // The adopting session's agent id (its note key), written once at adoption like
   // `session_id`. The session id re-mints on every restart and the agent id does not, so
   // Foreman also matches adopted pull requests on this. NULL when the agent id was not yet
@@ -7065,15 +7162,34 @@ function migrate(d: DatabaseSync): void {
       text          TEXT NOT NULL,
       spoken_level  TEXT,
       estimated_ms  INTEGER NOT NULL,
-      read_at       INTEGER
+      read_at       INTEGER,
+      reply_request_id          TEXT,
+      reply_conversation_key    TEXT,
+      reply_spoken_version      TEXT,
+      reply_coverage_complete   INTEGER,
+      reply_filing_policy       TEXT,
+      reply_render_fingerprint  TEXT,
+      reply_playback_finished_at INTEGER,
+      reply_proof_epoch         INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_voice_call_holds_held ON voice_call_holds(held_at, id);
     CREATE TABLE IF NOT EXISTS voice_call_hold_state (
-      id       INTEGER PRIMARY KEY CHECK (id = 1),
-      dropped  INTEGER NOT NULL
+      id          INTEGER PRIMARY KEY CHECK (id = 1),
+      dropped     INTEGER NOT NULL,
+      proof_epoch INTEGER NOT NULL DEFAULT 0
     );
   `);
     addColumn(d, "voice_call_holds", "spoken_level", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_request_id", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_conversation_key", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_spoken_version", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_coverage_complete", "INTEGER");
+    addColumn(d, "voice_call_holds", "reply_filing_policy", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_render_fingerprint", "TEXT");
+    addColumn(d, "voice_call_holds", "reply_playback_finished_at", "INTEGER");
+    addColumn(d, "voice_call_holds", "reply_proof_epoch", "INTEGER");
+    addColumn(d, "voice_call_hold_state", "proof_epoch", "INTEGER");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_call_holds_reply_request ON voice_call_holds(reply_request_id) WHERE reply_request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch { /* A failed ROLLBACK must not bury the real error. */ }
@@ -7159,6 +7275,14 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "voice_replies", "reply_request_id", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_follow_up ON voice_replies(follow_up_task_id) WHERE follow_up_task_id IS NOT NULL");
     d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_reply_request ON voice_replies(reply_request_id) WHERE reply_request_id IS NOT NULL");
+    // Schema 163: Focused Inbox Phase 2 identity, coverage verdict, original policy, delivery reason
+    // and held-line proof reference. All nullable with no retroactive backfill.
+    addColumn(d, "voice_replies", "conversation_key", "TEXT");
+    addColumn(d, "voice_replies", "filing_policy", "TEXT");
+    addColumn(d, "voice_replies", "coverage_complete", "INTEGER");
+    addColumn(d, "voice_replies", "delivery_reason", "TEXT");
+    addColumn(d, "voice_replies", "held_line_id", "TEXT");
+    d.exec("CREATE INDEX IF NOT EXISTS idx_voice_replies_held_line ON voice_replies(held_line_id) WHERE held_line_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
     try { d.exec("ROLLBACK;"); } catch {}
@@ -11117,6 +11241,75 @@ export function updateWorkEpisodePr(
   return true;
 }
 
+/**
+ * Keep a task's current episode binding in step when `ensureWorkEpisode` adopts the first
+ * feature branch on an episode that started detached or on a default branch. `previousBranch`
+ * is the episode's branch as that caller read it, so which branches count as adoptable is
+ * decided once, there, and the binding is matched on exactly that value.
+ */
+export function syncTaskWorkEpisodeBranch(
+  sessionId: string,
+  episodeId: string,
+  previousBranch: string | null,
+  branch: string,
+  now: number,
+): void {
+  openDb()
+    .prepare(
+      `UPDATE task_work_episode_bindings
+       SET branch = ?, updated_at = MAX(updated_at, ?)
+       WHERE session_id = ? AND episode_id = ? AND branch IS ?`,
+    )
+    .run(branch, now, sessionId, episodeId, previousBranch);
+}
+
+/**
+ * Bind a proof-grade created pull request that has MERGED as the primary of a task episode that
+ * still has no branch-polled primary (for example a detached checkout or a session that left its
+ * branch before the branch poller ran). Never overwrites an existing primary.
+ *
+ * The merged precondition is the caller's to meet: the live branch records the episode's pull
+ * request observation as `merged`, so adopting a still-open pull request here would stamp it
+ * merged. The historical branch only rebinds the archived binding row, which has no episode
+ * observation to keep in step.
+ */
+export function adoptMergedCreatedPrimaryPr(
+  binding: Pick<TaskWorkEpisodeBinding, "taskId" | "episodeId" | "sessionId">,
+  prUrl: string,
+  branch: string | null,
+  historical: boolean,
+  now: number,
+): boolean {
+  const d = openDb();
+  if (historical) {
+    const res = d
+      .prepare(
+        `UPDATE historical_task_work_episode_bindings
+         SET branch = COALESCE(branch, ?), pr_url = ?, updated_at = MAX(updated_at, ?)
+         WHERE task_id = ? AND episode_id = ? AND session_id = ? AND pr_url IS NULL`,
+      )
+      .run(branch, prUrl, now, binding.taskId, binding.episodeId, binding.sessionId);
+    return Number(res.changes) > 0;
+  }
+  return inTransaction(() => {
+    const res = d
+      .prepare(
+        `UPDATE task_work_episode_bindings
+         SET branch = COALESCE(branch, ?), pr_url = ?, updated_at = MAX(updated_at, ?)
+         WHERE task_id = ? AND session_id = ? AND episode_id = ? AND pr_url IS NULL`,
+      )
+      .run(branch, prUrl, now, binding.taskId, binding.sessionId, binding.episodeId);
+    if (Number(res.changes) === 0) return false;
+    d.prepare(
+      `UPDATE session_work_episodes
+       SET branch = COALESCE(branch, ?), pr_url = ?, pr_observed_state = 'merged',
+           pr_observed_at = ?, updated_at = MAX(updated_at, ?)
+       WHERE session_id = ? AND episode_id = ? AND pr_url IS NULL`,
+    ).run(branch, prUrl, now, now, binding.sessionId, binding.episodeId);
+    return true;
+  });
+}
+
 /** A work episode's pull request in one repository, as merge tracking last recorded it. */
 export interface EpisodePullRequest {
   prUrl: string;
@@ -11523,6 +11716,52 @@ export function siblingPrIsUnresolved(row: Pick<WorkEpisodeSiblingPr, "mergedAt"
 /** The siblings that still hold this task open. Empty for nearly every task. */
 export function unresolvedSiblingPrsForTask(taskId: string): WorkEpisodeSiblingPr[] {
   return workEpisodeSiblingPrsForTask(taskId).filter(siblingPrIsUnresolved);
+}
+
+/**
+ * Proof-grade created pull requests in the checkout's own repository for episodes of `taskId`
+ * that have no adopted primary pull request yet (for example detached checkouts or sessions
+ * that moved off their branch before the branch poller ran). Kept separate from
+ * `workEpisodeSiblingPrsForTask`, which models siblings beside an adopted primary.
+ */
+export function unadoptedCreatedPrsForTask(taskId: string): WorkEpisodeSiblingPr[] {
+  const d = openDb();
+  const rows = d
+    .prepare(
+      `SELECT * FROM work_episode_sibling_prs
+       WHERE task_id = ? AND in_checkout_repo = 1
+         AND merged_at IS NULL AND closed_at IS NULL AND resolved_at IS NULL
+       ORDER BY recorded_at ASC, pr_url ASC`,
+    )
+    .all(taskId) as unknown as WorkEpisodeSiblingPrRow[];
+  if (rows.length === 0) return [];
+  const episodePrimaries = new Map<string, string | null>();
+  for (const binding of d
+    .prepare(
+      `SELECT episode_id, pr_url FROM task_work_episode_bindings WHERE task_id = ?
+       UNION ALL SELECT episode_id, pr_url FROM historical_task_work_episode_bindings WHERE task_id = ?`,
+    )
+    .all(taskId, taskId) as Array<{ episode_id: string; pr_url: string | null }>) {
+    if (!episodePrimaries.get(binding.episode_id)) episodePrimaries.set(binding.episode_id, binding.pr_url);
+  }
+  return rows
+    .filter((row) =>
+      episodePrimaries.has(row.episode_id) &&
+      !episodePrimaries.get(row.episode_id) &&
+      !prUrlTrackedElsewhere(d, row.pr_url, taskId),
+    )
+    .map(rowToWorkEpisodeSiblingPr);
+}
+
+/** Whether `prUrl` is an unclosed proof-grade creation in the checkout's repository for `episodeId`. */
+export function createdPrOwnedByEpisode(episodeId: string, prUrl: string): boolean {
+  const rows = openDb()
+    .prepare(
+      `SELECT pr_url FROM work_episode_sibling_prs
+       WHERE episode_id = ? AND in_checkout_repo = 1 AND closed_at IS NULL AND resolved_at IS NULL`,
+    )
+    .all(episodeId) as Array<{ pr_url: string }>;
+  return rows.some((row) => samePullRequest(row.pr_url, prUrl));
 }
 
 /**
@@ -12610,6 +12849,24 @@ export function listTasks(): Task[] {
     .prepare(`SELECT * FROM tasks ORDER BY created_at DESC`)
     .all() as unknown as TaskRow[];
   return rowsToTasks(rows);
+}
+
+/** Sitrep history is paged from SQLite so finished tasks can age out of SSE snapshots. */
+export function sessionlessFailedTaskPage(before: SessionlessFailedTaskCursor | null): SessionlessFailedTaskPage {
+  const limit = 20;
+  const bindings = before ? [before.createdAt, before.id, limit + 1] : [limit + 1];
+  const rows = openDb().prepare(`
+    SELECT id, title, error, created_at AS createdAt FROM tasks
+    WHERE status = 'failed' AND session_id IS NULL
+      ${before ? "AND (created_at, id) < (?, ?)" : ""}
+    ORDER BY created_at DESC, id DESC LIMIT ?
+  `).all(...bindings) as unknown as SessionlessFailedTask[];
+  const tasks = rows.slice(0, limit);
+  const last = tasks.at(-1);
+  return {
+    tasks,
+    nextCursor: rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null,
+  };
 }
 
 /** Source-linked backlog tasks with no recorded execution, including legacy imports. */
@@ -19182,10 +19439,16 @@ export function sessionSpendSince(noteKeys: readonly string[], tsMs: number, ses
   if (noteKeys.length === 0 && sessionIds.length === 0) return { costUsd: 0, entries: [] };
   const byNote = noteKeys.length > 0 ? `note_key IN (${noteKeys.map(() => "?").join(",")})` : "0";
   const bySession = sessionIds.length > 0 ? ` OR session_id IN (${sessionIds.map(() => "?").join(",")})` : "";
-  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known FROM usage_ledger
+  // The fleet totals' own `unknown` predicate decides which rows have no measurable price, so a
+  // capped resident and the fleet strip cannot disagree: quota-only turns (such as Google OAuth
+  // Gemini) spend plan quota rather than API dollars and count as $0, not as an unknown price.
+  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known, ${fleetRowContribution().unknown} AS unpriced FROM usage_ledger
     WHERE spend_kind = 'session' AND (${byNote}${bySession}) AND ts > ?
-    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number }>;
-  const entries = rows.map((r) => ({ at: r.ts, costUsd: r.cost_known === 1 ? r.cost_usd : null }));
+    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number; unpriced: number }>;
+  const entries = rows.map((r) => ({
+    at: r.ts,
+    costUsd: r.unpriced === 1 ? null : r.cost_known === 1 ? r.cost_usd : 0,
+  }));
   return { costUsd: entries.some((r) => r.costUsd === null) ? null : entries.reduce((sum, r) => sum + r.costUsd!, 0), entries };
 }
 
@@ -22079,6 +22342,9 @@ interface InspectorCommentRow {
   legacy_posted: string | null;
   post_refusals: number;
   last_post_error: string | null;
+  first_resolved_at: number | null;
+  open_verified_until: number | null;
+  witness_comment_url: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -22103,6 +22369,9 @@ function rowToInspectorComment(r: InspectorCommentRow): InspectorComment {
     legacyPosted: isInspectorLegacyPosted(r.legacy_posted) ? r.legacy_posted : null,
     postRefusals: r.post_refusals,
     lastPostError: r.last_post_error,
+    firstResolvedAt: r.first_resolved_at,
+    openVerifiedUntil: r.open_verified_until,
+    witnessCommentUrl: r.witness_comment_url,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
@@ -22127,13 +22396,18 @@ function rowToInspectorComment(r: InspectorCommentRow): InspectorComment {
  * writer that forgot to carry the refusal record cannot reset a draft's count toward the cap.
  */
 export function upsertInspectorComment(c: InspectorComment): void {
+  const firstResolvedAt = c.firstResolvedAt ?? null;
+  const openVerifiedUntil = c.openVerifiedUntil ?? null;
+  const witnessCommentUrl = c.witnessCommentUrl
+    ?? (firstResolvedAt !== null || openVerifiedUntil !== null ? (c.githubUrl ?? null) : null);
   openDb()
     .prepare(
       `INSERT INTO inspector_comments
          (id, pr_key, fingerprint, path, line, title, body, severity,
           round, status, replies, answered_comment_id, resolution_pending, posted_at, github_url,
-          created_at, updated_at, post_refusals, last_post_error)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?18, 0), ?19)
+          created_at, updated_at, post_refusals, last_post_error, first_resolved_at, open_verified_until,
+          witness_comment_url)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?18, 0), ?19, ?20, ?21, ?22)
        ON CONFLICT(pr_key, fingerprint) DO UPDATE SET
          path = excluded.path,
          line = excluded.line,
@@ -22149,6 +22423,36 @@ export function upsertInspectorComment(c: InspectorComment): void {
          github_url = COALESCE(excluded.github_url, inspector_comments.github_url),
          post_refusals = COALESCE(?18, inspector_comments.post_refusals),
          last_post_error = CASE WHEN ?18 IS NULL THEN inspector_comments.last_post_error ELSE ?19 END,
+         first_resolved_at = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.first_resolved_at
+           ELSE COALESCE(inspector_comments.first_resolved_at, excluded.first_resolved_at)
+         END,
+         open_verified_until = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.open_verified_until
+           WHEN inspector_comments.first_resolved_at IS NOT NULL THEN inspector_comments.open_verified_until
+           WHEN excluded.open_verified_until IS NULL THEN inspector_comments.open_verified_until
+           WHEN inspector_comments.open_verified_until IS NULL THEN excluded.open_verified_until
+           ELSE MAX(inspector_comments.open_verified_until, excluded.open_verified_until)
+         END,
+         witness_comment_url = CASE
+           WHEN excluded.github_url IS NOT NULL
+             AND (
+               (inspector_comments.witness_comment_url IS NOT NULL AND excluded.github_url != inspector_comments.witness_comment_url)
+               OR (inspector_comments.github_url IS NOT NULL AND excluded.github_url != inspector_comments.github_url)
+             )
+           THEN excluded.witness_comment_url
+           ELSE COALESCE(inspector_comments.witness_comment_url, excluded.witness_comment_url, excluded.github_url)
+         END,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -22171,7 +22475,86 @@ export function upsertInspectorComment(c: InspectorComment): void {
       c.updatedAt,
       c.postRefusals ?? null,
       c.postRefusals === undefined ? null : (c.lastPostError ?? null),
+      firstResolvedAt,
+      openVerifiedUntil,
+      witnessCommentUrl,
     );
+}
+
+function loadInspectorComment(prKey: string, fingerprint: string): InspectorComment | null {
+  const row = openDb()
+    .prepare("SELECT * FROM inspector_comments WHERE pr_key = ? AND fingerprint = ?")
+    .get(prKey, fingerprint) as unknown as InspectorCommentRow | undefined;
+  return row ? rowToInspectorComment(row) : null;
+}
+
+/**
+ * Persist observed GitHub thread witness fields through the single `upsertInspectorComment`
+ * writer inside a transaction while preserving SQLite's current `status`, `resolutionPending`,
+ * and `updatedAt`, so a delayed poll observation cannot reopen a concurrently resolved row.
+ */
+export function recordInspectorCommentWitness(input: {
+  prKey: string;
+  fingerprint: string;
+  githubUrl?: string | null;
+  firstResolvedAt?: number | null;
+  openVerifiedUntil?: number | null;
+  witnessCommentUrl?: string | null;
+}): InspectorComment | null {
+  return inTransaction(() => {
+    const stored = loadInspectorComment(input.prKey, input.fingerprint);
+    if (!stored) return null;
+    const githubUrl = input.githubUrl ?? null;
+    if (githubUrl && stored.githubUrl && stored.githubUrl !== githubUrl) return stored;
+    const nextGithubUrl = stored.githubUrl ?? githubUrl;
+    const nextFirstResolvedAt = stored.firstResolvedAt ?? input.firstResolvedAt ?? null;
+    let nextOpenVerifiedUntil = stored.openVerifiedUntil ?? null;
+    if (stored.firstResolvedAt == null && input.openVerifiedUntil != null) {
+      nextOpenVerifiedUntil = nextOpenVerifiedUntil == null
+        ? input.openVerifiedUntil
+        : Math.max(nextOpenVerifiedUntil, input.openVerifiedUntil);
+    }
+    const nextWitnessUrl = stored.witnessCommentUrl
+      ?? input.witnessCommentUrl
+      ?? (nextFirstResolvedAt !== null || nextOpenVerifiedUntil !== null ? nextGithubUrl : null);
+    const next: InspectorComment = {
+      ...stored,
+      githubUrl: nextGithubUrl,
+      firstResolvedAt: nextFirstResolvedAt,
+      openVerifiedUntil: nextOpenVerifiedUntil,
+      witnessCommentUrl: nextWitnessUrl,
+    };
+    upsertInspectorComment(next);
+    return loadInspectorComment(input.prKey, input.fingerprint) ?? next;
+  });
+}
+
+/**
+ * Persist a discovered GitHub comment URL through the single `upsertInspectorComment` writer
+ * inside a transaction while preserving SQLite's current `status` and `updatedAt`. Preserves
+ * `resolutionPending` and witnesses when filling an initially unknown URL; clears them only
+ * when the stored posting actually moved to a different GitHub comment URL.
+ */
+export function recordInspectorCommentUrl(
+  prKey: string,
+  fingerprint: string,
+  url: string,
+): InspectorComment | null {
+  return inTransaction(() => {
+    const stored = loadInspectorComment(prKey, fingerprint);
+    if (!stored) return null;
+    const postingChanged = (stored.witnessCommentUrl != null && url !== stored.witnessCommentUrl)
+      || (stored.githubUrl != null && url !== stored.githubUrl);
+    const next: InspectorComment = {
+      ...stored,
+      githubUrl: url,
+      ...(postingChanged
+        ? { resolutionPending: false, firstResolvedAt: null, openVerifiedUntil: null, witnessCommentUrl: null }
+        : {}),
+    };
+    upsertInspectorComment(next);
+    return loadInspectorComment(prKey, fingerprint) ?? next;
+  });
 }
 
 /**

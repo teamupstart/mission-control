@@ -12,7 +12,8 @@ import type {
 // `AGENT_IDENTITY`'s job - a second register on a capability object is the exact defect
 // Phase 0 collapsed.
 import { AGENT_IDENTITY } from "./agent.ts";
-import { GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import { FACTORY_DROID_PREVIEW_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import { splitAgyModelId } from "./model.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
 import type { StandingInstructionsMechanism } from "./standing-instructions.ts";
 
@@ -83,9 +84,6 @@ export interface PermissionModeSpec {
    * what a human may choose, this is what the setting promises on the operator's behalf.
    */
   onDispatch: PermissionMode | null;
-  /** The SDK can enforce sandboxed workspace commands and automatic review on a
-   * resident handoff in this mode. Edit-only approval is insufficient. */
-  residentWorkspaceMode?: PermissionMode;
   /**
    * How to start a session already in `mode`, as launch argv - or null when this harness
    * can only reach a mode by walking its TUI after launch.
@@ -461,6 +459,14 @@ export interface EffortSpec {
   driverApplies: "now" | "next-turn" | null;
   /** The SDK driver owns the live level and accepts an absolute choice even before reporting one. */
   driverOwnsEffort?: boolean;
+  /**
+   * Split a legacy effort-suffixed model id into its base model id and separate effort when
+   * this harness's older builds stored effort inside the model id.
+   */
+  normalizeModelSelection?: (
+    model: string,
+    effort: ThinkingLevel | null,
+  ) => { model: string; effort: ThinkingLevel | null };
   /** The harness's own session-scoped effort control, or null when it has none. */
   sessionPicker:
     | {
@@ -778,6 +784,8 @@ interface HarnessCapabilitiesBase {
   id: AgentType;
   /** Preview flag gating visibility and new dispatches for this harness, or null when generally available. */
   previewFlag: FeatureFlagId | null;
+  /** Outside the ordinary harness pickers: supports only a plain-text interactive launch. */
+  interactiveDispatchOnly?: true;
   /**
    * The runtimes this harness can be driven over, in preference order.
    *
@@ -901,7 +909,6 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       pickable: ["default", "acceptEdits", "plan", "bypassPermissions", "auto"],
       liveControl: { kind: "cycle" },
       onDispatch: "auto",
-      residentWorkspaceMode: "auto",
       // `--permission-mode <mode>` starts Claude in that mode (verified against 2.1.219;
       // choices: acceptEdits, auto, bypassPermissions, manual, dontAsk, plan). One token
       // differs from our `PermissionMode`: the default mode is `default` on Claude's hooks
@@ -1108,7 +1115,6 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       // reviewer. That is the autonomous posture this setting promises; a request the
       // reviewer declines to approve still reaches the card.
       onDispatch: "approveForMe",
-      residentWorkspaceMode: "approveForMe",
       launchArgs: null,
     },
     // A skills directory of its own (`~/.agents/skills`), and no reload command: Codex
@@ -1501,11 +1507,23 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     // agy acp has no --effort flag. Select the model first, then set thought_level over ACP.
     effort: {
       levels: EFFORT_LEVELS_THROUGH_XHIGH,
-      levelsFor: (model) => /^gemini-4-(?:neon|hydrogen)(?:-|$)/.test(model ?? "")
-        ? EFFORT_LEVELS_THROUGH_XHIGH : ["low", "medium", "high"],
+      levelsFor: (model) => {
+        if (model && /^gemini-pro-orchestrator(?:-|$)/.test(model)) return [];
+        return /^gemini-4-(?:neon|hydrogen)(?:-|$)/.test(model ?? "")
+          ? EFFORT_LEVELS_THROUGH_XHIGH : ["low", "medium", "high"];
+      },
       launchArgs: () => [],
       driverApplies: "now",
       driverOwnsEffort: true,
+      normalizeModelSelection: (model, effort) => {
+        const { baseId, effort: suffixEffort } = splitAgyModelId(model);
+        if (!suffixEffort) return { model, effort };
+        const offered = HARNESS_CAPABILITIES.gemini.effort?.levelsFor(baseId) ?? [];
+        return {
+          model: baseId,
+          effort: effort ?? (offered.includes(suffixEffort) ? suffixEffort : null),
+        };
+      },
       sessionPicker: null,
     },
     advisor: null,
@@ -1522,13 +1540,69 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       unavailable: "Gemini has no tool for publishing a file as a shareable page.",
     },
   },
+  factory: {
+    id: "factory",
+    previewFlag: FACTORY_DROID_PREVIEW_FLAG_ID,
+    interactiveDispatchOnly: true,
+    sdkDriverStoppable: true,
+    residentCompaction: null,
+    builtinToolAllowlist: null,
+    systemResidentSandbox: null,
+    contextReport: null,
+    runtimes: ["sdk"],
+    resumes: false,
+    discoversModels: true,
+    modelProviderSignIn: "Factory Droid uses the daemon's private FACTORY_API_KEY file.",
+    permissionModes: null,
+    sessionSkills: null,
+    skills: null,
+    skillSelection: null,
+    mcpSelection: null,
+    extensions: null,
+    workQueue: null,
+    clearContext: null,
+    mcp: null,
+    missionTools: null,
+    effort: {
+      levels: THINKING_LEVELS,
+      // The account catalog, not the model's spelling, narrows launch choices.
+      levelsFor: () => THINKING_LEVELS,
+      launchArgs: () => [],
+      driverApplies: "now",
+      driverOwnsEffort: true,
+      sessionPicker: null,
+    },
+    advisor: null,
+    multiRepoDispatch: null,
+    interrupt: { runtimes: ["sdk"] },
+    steering: null,
+    standingInstructions: { outOfBand: {} },
+    artifactPublishing: { publishes: false, unavailable: "Factory Droid does not publish shareable pages." },
+  },
 };
 
-/** Whether this harness is available for new selections and launches under the current flag state. */
-export function harnessAvailable(agent: AgentType, geminiEnabled: boolean): boolean {
-  const flag = HARNESS_CAPABILITIES[agent].previewFlag;
-  if (!flag) return true;
-  return flag === GEMINI_INTEGRATION_FLAG_ID ? geminiEnabled : true;
+/** Chat requires scheduling and dispatch tools; Document can run without orchestration. */
+export function plainInteractiveDispatch(input: {
+  kind: string;
+  repoRoot: string;
+  extraCount: number;
+  requiresLaunchOptions: boolean;
+}): boolean {
+  return input.kind === "document" && !!input.repoRoot.trim() && input.extraCount === 0 && !input.requiresLaunchOptions;
+}
+
+type HarnessFlags = (flag: FeatureFlagId) => boolean;
+
+/** A preview is positively enabled by its own flag; scoped harnesses need an explicit surface. */
+export function harnessAvailable(
+  agent: AgentType, flags: HarnessFlags | boolean, interactiveDispatchReady = false,
+): boolean {
+  const { previewFlag, interactiveDispatchOnly } = HARNESS_CAPABILITIES[agent];
+  if (interactiveDispatchOnly && !interactiveDispatchReady) return false;
+  // Older callers supply only Gemini's value. It cannot activate another preview.
+  return previewFlag === null || (typeof flags === "function"
+    ? flags(previewFlag)
+    : previewFlag === GEMINI_INTEGRATION_FLAG_ID && flags);
 }
 
 /** Harnesses offered for fresh selection, hiding preview harnesses while their flag is off. */
@@ -1545,12 +1619,16 @@ export function pickableAgentTypes(
   geminiEnabled: boolean,
   current?: AgentType | null,
 ): readonly AgentType[] {
-  return AGENT_TYPES.filter((agent) => harnessAvailable(agent, geminiEnabled) || agent === current);
+  return AGENT_TYPES.filter((agent) => harnessAvailable(agent, geminiEnabled) ||
+    (agent === current && !HARNESS_CAPABILITIES[agent].interactiveDispatchOnly));
 }
 
 /** Refusal sentence when a preview harness is requested while its feature flag is off, or null. */
-export function harnessUnavailableWhy(agent: AgentType, geminiEnabled: boolean): string | null {
-  if (harnessAvailable(agent, geminiEnabled)) return null;
+export function harnessUnavailableWhy(agent: AgentType, flags: HarnessFlags | boolean, interactiveDispatchReady = false): string | null {
+  if (harnessAvailable(agent, flags, interactiveDispatchReady)) return null;
+  if (HARNESS_CAPABILITIES[agent].interactiveDispatchOnly && !interactiveDispatchReady) {
+    return `${AGENT_IDENTITY[agent].label} is unavailable for this launch. Its preview is limited to verified plain-text Document sessions.`;
+  }
   const flag = HARNESS_CAPABILITIES[agent].previewFlag;
   return `${AGENT_IDENTITY[agent].label} is currently behind the ${flag} preview feature flag. Enable it in Settings > Feature flags first.`;
 }
@@ -1591,6 +1669,20 @@ export function launchEffortLevels(
 export function effortPickerLevels(agent: AgentType, model: string | null): readonly ThinkingLevel[] {
   const effort = HARNESS_CAPABILITIES[agent].effort;
   return effort?.driverOwnsEffort ? effort.levelsFor(model) : effort?.levels ?? [];
+}
+
+/**
+ * Normalize a harness's stored or requested `(model, effort)` pair so legacy effort-suffixed
+ * Gemini (Antigravity) model ids become a base model plus a separate effort.
+ */
+export function normalizeHarnessModelSelection(
+  agent: AgentType,
+  model: string | null,
+  effort: ThinkingLevel | null,
+): { model: string | null; effort: ThinkingLevel | null } {
+  if (!model) return { model: null, effort };
+  const normalize = HARNESS_CAPABILITIES[agent].effort?.normalizeModelSelection;
+  return normalize ? normalize(model, effort) : { model, effort };
 }
 
 /**

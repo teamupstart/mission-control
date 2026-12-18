@@ -42,6 +42,7 @@ import type {
   WorkflowVersion,
 } from "@shared/workflow.ts";
 import {
+  CODERABBIT_UNVERIFIED_LABEL,
   formatCheckCommand,
   isVerdictNode,
   sessionActionCompletionLabel,
@@ -99,7 +100,8 @@ import {
   checkHandBackNote,
   checkOutcomeOf,
   checkStatus,
-  checkStatusView,
+  hasUnverifiedWarning,
+  checkOutcomeSentence,
   completionClaimOutcomeSentences,
   completionClaimStatus,
   continuationSourceAttempt,
@@ -361,7 +363,7 @@ function EvidenceList({ evidence }: { evidence: EvidenceRef[] }): React.JSX.Elem
  * entitled to, and the four labels are unchanged.
  */
 const checkChip = (outcome: WorkflowCheckOutcome): PipelineStatus =>
-  checkStatus(outcome.status === "failed" ? "fail" : "pass", outcome.status);
+  checkStatus(outcome.status === "failed" ? "fail" : "pass", outcome.status, hasUnverifiedWarning(outcome));
 
 interface RetainedOutputState {
   text: string;
@@ -493,6 +495,14 @@ function CodeRabbitReview({ summary }: { summary: import("@shared/workflow.ts").
     <p className="wf-run-meta">YAML {comparison.yaml.source}: {comparison.yaml.state} · digest {comparison.yaml.digest ?? "unavailable"}</p>
     <p className="wf-run-meta">Head {comparison.head} · base {comparison.baseRef} at {comparison.baseTip} · merge-base {comparison.mergeBase}</p>
     <p>{Object.entries(summary.counts).map(([severity, count]) => `${severity}: ${count}`).join(" · ")}</p>
+    {summary.unverified ? (
+      <div className="wf-run-unverified" role="group" aria-label="Unverified CodeRabbit findings">
+        <p><strong>{summary.unverified} {summary.unverified === 1 ? "finding" : "findings"} {CODERABBIT_UNVERIFIED_LABEL}</strong></p>
+        <p className="wf-run-meta">CodeRabbit could not verify {summary.unverified === 1 ? "it" : "them"}. Never counted toward the gate and lower priority than the verified findings above.</p>
+        {summary.unverifiedTitles && summary.unverifiedTitles.length > 0 && <ul>{summary.unverifiedTitles.map((title) => <li key={title}>{title}</li>)}</ul>}
+        {summary.unverifiedTitles && summary.unverified > summary.unverifiedTitles.length && <p className="wf-run-meta">{summary.unverified - summary.unverifiedTitles.length} more in the retained findings output.</p>}
+      </div>
+    ) : null}
   </div>;
 }
 
@@ -516,7 +526,6 @@ function CheckCard({
   attempt: WorkflowNodeAttempt;
   outcome: WorkflowCheckOutcome;
 }): React.JSX.Element {
-  const view = checkStatusView(outcome.status);
   const chip = checkChip(outcome);
   const parts = [
     outcome.slot === "inspector" ? null : outcome.command ? formatCheckCommand(outcome.command) : outcome.slot === "coderabbit" ? "review not executed" : "no command configured",
@@ -528,10 +537,15 @@ function CheckCard({
   return (
     <article className={`wf-run-card wf-run-check is-${outcome.status}`}>
       <header className="wf-run-card-head">
-        <span className={`workflow-chip workflow-${chip.tone}`}>{chip.label}</span>
+        {/* A pass that carries a warning is drawn amber: the green alone would say more than the review verified. */}
+        {chip.tooltip
+          ? <Tooltip label={chip.tooltip}><span className={`workflow-chip workflow-${chip.warned ? "waiting" : chip.tone}`}>{chip.label}</span></Tooltip>
+          : <span className={`workflow-chip workflow-${chip.warned ? "waiting" : chip.tone}`}>{chip.label}</span>}
         <strong>Command · {workflowCommandName(outcome.slot)}</strong>
       </header>
-      <p className="wf-run-summary" role={outcome.warning ? "status" : undefined}>{outcome.note}</p>
+      <p className="wf-run-summary" role={outcome.warning && !outcome.review?.unverified ? "status" : undefined}>{outcome.note}</p>
+      {/* Unverified findings are for the operator only: the warning lives on the card, never in the note the session and reviewers read. */}
+      {outcome.warning && outcome.review?.unverified ? <p className="wf-run-summary" role="status">Warning: {outcome.warning}</p> : null}
       {outcome.diagnosticError && <p role="alert" className="wf-error">Error: {outcome.diagnosticError}</p>}
       {outcome.handBack && (
         <p className="wf-run-meta" role="status">
@@ -542,7 +556,7 @@ function CheckCard({
       {outcome.review && <CodeRabbitReview summary={outcome.review} />}
       {outcome.localInspector && <LocalInspectorReviewDetails value={outcome.localInspector} />}
 
-      {outcome.slot !== "inspector" && <p className="wf-run-check-sentence">{outcome.slot === "coderabbit" && ["skipped", "budget_spent"].includes(outcome.status) ? "CodeRabbit did not complete a review. See the recorded warning and configuration." : view.sentence}</p>}
+      {outcome.slot !== "inspector" && <p className="wf-run-check-sentence">{outcome.slot === "coderabbit" && ["skipped", "budget_spent"].includes(outcome.status) ? "CodeRabbit did not complete a review. See the recorded warning and configuration." : checkOutcomeSentence(outcome)}</p>}
       {outcome.output && (
         <div className="wf-run-card-body">
           <h5>{outcome.slot === "inspector" ? "Local Inspector findings" : "Command output"}</h5>
@@ -1074,7 +1088,7 @@ function WorklistRailRow({
          */
         const status = checkChip(item.outcome);
         return {
-          chip: { label: status.label, tone: status.tone },
+          chip: { label: status.label, tone: status.warned ? "waiting" : status.tone },
           title: `Command · ${item.outcome.slot}`,
           hint: `Show the ${item.outcome.slot} Command's result, output included`,
           lines: [

@@ -429,6 +429,8 @@ export interface TranscriptMessages {
   replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
   /** Complete turns from `pos` to the captured EOF (default: current EOF). Throws if unreadable. */
   appended(path: string, pos: number, through?: number): TranscriptStreamRead;
+  /** Current unsaved assistant snapshot, if supported. Keep its reference stable until it changes. */
+  live?(path: string): TranscriptMessage | null;
   /**
    * The current active narration, or null when there is none. Null is also the right
    * answer for a harness with no such notion. It is a
@@ -800,14 +802,6 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
-  /** A fresh, turn-free native policy check for a primary that cannot accept work. */
-  verifyResidentWorkspace?(input: {
-    cwd: string;
-    extraDirs: readonly string[];
-    residentStateDir: string;
-    model: string | null;
-    namedEnvironment?: NamedAgentEnvironment;
-  }): Promise<boolean>;
   /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
   runsInDaemon?: true;
   /** The SDK accepts a caller-supplied identifier on the native user message. */
@@ -1051,8 +1045,6 @@ export interface SdkLaunchOptions {
    * which cannot remove its built-in tools (`residentSystemBoundaryForTask`).
    */
   systemSandbox?: true;
-  /** Observe a native primary without overriding it. Require the verified boundary on replacements. */
-  residentWorkspace?: true | "observe";
   /** Bind and verify the driver without sending work. The handoff owns the final rendered prompt. */
   deferResidentOpening?: (prompt: string) => void;
   /**
@@ -1236,10 +1228,6 @@ export interface SdkLaunchReceipt {
  * a stream-json subprocess, a JSON-RPC server or a JSONL pipe.
  */
 export interface SdkSessionHandle {
-  /** Only the current driver can attest to its checked sandbox and approval policy. */
-  readonly residentWorkspaceApplied?: boolean;
-  /** Refresh mutable permission rules before relying on the driver's attestation. */
-  refreshResidentWorkspace?(): Promise<void>;
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
   /**

@@ -122,13 +122,16 @@ their fields are in [Reading a call from the log](../../voice.md#reading-a-call-
 - **Speech lifecycle.** Every spoken line, including routing questions, Settings samples and focus lines that
   take no table row, logs `opened`, `handed`, `started` and `playback` under one random `job` id. The
   playback line carries the outcome (`finished`, `stopped`, `failed`, `timed-out` or `dropped`), a stop
-  cause from a closed list, and whether the line was handed over and heard.
+  cause from a closed list, and whether the line was handed over and heard. A long answer logs a `handed`
+  and a `started` line for each part under the one `job` id, and its playback line describes the part named
+  by `part=`, so a part stopped before it started is told from one stopped after.
 - **Ordering.** A holder reading carries the shell's sample time. A call reads the samples inside it, from
   the report that started it to the report that ended it, so a message that arrives late or early still
   lands on the right call. A call that lapses with no end report is bounded by its last report.
   A report that omits the holder list reads as nobody, so the current holder is `unknown` while the end lines
   keep the last identified one. Names are distinct, in the native scan (two processes of one app are one
-  holder and take one slot) and in the shell and daemon sanitizer, so a change is a change of the set. A start
+  holder and take one slot) and in the shell and daemon sanitizer, so a change is a change of the set. Past
+  eight holders the native scan keeps the eight that sort first, so a reordered process list is no change. A start
   recovered from an end receipt is logged with `recovered=yes`, the receipt's start time and `callAtReceipt=`,
   because the receipt can arrive after the call cleared.
   A call-start or hold line written while a call goes on marks a holder newer than the latest report as

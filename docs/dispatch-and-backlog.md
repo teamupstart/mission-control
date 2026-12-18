@@ -454,8 +454,9 @@ Choosing a kind in the dispatch form preselects that kind's row. Returning to **
 restores the selection a switch put aside, without waiting for the settings fetch. A manual
 after-work choice clears that restoration, so returning to ship does not overwrite it. Rows
 are defaults, not locks: choose **None** to opt out, or select another published
-workflow. Bugfix and Document behave like Ship for dispatch, backlog scheduling, implementation
-handoff, PR follow-through, and recovery; their default workflows are the difference.
+workflow. Bugfix and Document share Ship's dispatch, backlog scheduling, deferred PR
+handoff, PR follow-through, and recovery, while adding their own task guidance and default
+workflows.
 
 In a Recurring Mission, choosing **bugfix**, **document** or **plan** also preselects its row,
 while a saved mission retains its explicit workflow or None. Returning from a kind default
@@ -467,6 +468,13 @@ restoration. Ship keeps the mission's own choice, which starts on None (see
 
 The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
 other kinds change what the agent is told and what counts as finished.
+
+**bugfix** investigates and repairs a reported issue and produces a reviewable diff. It pauses
+for the operator's chosen fix path via `request_input` before implementing and verifying the
+fix; see [Task completion contract](agent-guides/architecture.md#task-completion-contract) for
+the full sequence and multi-turn handoff boundary. Its default
+[Bug Fix Review](workflows.md#built-in-workflows) workflow checks root cause, regression proof,
+and code risk before the pull request; explicit workflows and None still win.
 
 **document** writes or maintains repository documentation and produces a reviewable diff.
 It is available in Dispatch, backlog, Recurring Missions, and task sources, with per-kind
@@ -1271,6 +1279,8 @@ list, so neither the fresh-worktree launch nor the assign-onto-an-idle-agent sho
 see one. The daemon then refuses `POST /api/tasks/:id/dispatch` and `/assign` for a parked
 item **unless the request explicitly claims an override** - which the dashboard's own
 buttons do, and Foreman never does.
+
+`run_task` is the operator door for free text: it previews, then starts a task through the same planner as the command line. See [the `run_task` MCP tool](headless-mode.md#the-run_task-mcp-tool).
 
 An agent calling Mission MCP's `dispatch_task` can also explicitly set `overrideDisabled: true`
 to launch a parked task. Chat pre-approves this tool, including that option: the disabled switch

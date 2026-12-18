@@ -13,7 +13,7 @@
   - Errors & small notices at `top-center`: compact horizontal pill/bar style for short errors/notices, automatically expanding to a card when preserved words, `Relaunch` / `Start a follow-up task` offers, or multi-part details need room.
   - Browser / non-floating fallback: `top-center` renders inside the window below the top bar; `tray-popover` falls back to `top-right`, and Settings labels, map chips, and accessible summaries reflect those effective in-window locations while preserving saved selections.
   - Live transcript: stays in its own settings group with generalized collision lifting across bottom corners.
-  - Migration & defaults: saved `ui.voice.confirmation` maps to all 3 groups on upgrade; brand-new installs default uniformly to `top-center`.
+  - Saved `ui.voice.confirmation` maps to all three groups on upgrade. New installs default to `bottom-right` for every group.
   - Scheduling preference: schedule every phase task as **Gemini 4 Neon (High effort)** (`agent: "gemini"`, `model: "gemini-4-neon-high"`, `effort: "high"`).
 
 ---

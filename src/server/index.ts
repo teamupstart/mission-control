@@ -60,7 +60,7 @@ import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { confirmPreviousDaemonRuntimeClosures, runtimeDeparted } from "./managed-episodes.ts";
+import { confirmPreviousDaemonRuntimeClosures, retireEndedSystemResidentEpisodes, runtimeDeparted } from "./managed-episodes.ts";
 import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
@@ -137,6 +137,7 @@ import { reconcilePiExtension } from "./extensions/config.ts";
 import { globalSkillRetirementWaitsOnSessions, reconcileSkills } from "./skills/config.ts";
 import { setGlobalSkillCleanupNoticeSink } from "./skills/cleanup-notice.ts";
 import { setPreviewHarnessGate } from "./skills/reconcile.ts";
+import { configureFactoryPreview } from "./harness/factory.ts";
 import { pendingPlanWriteWarnings } from "./plans/store.ts";
 import { startSkillsReloader } from "./skills/reload.ts";
 import {
@@ -256,6 +257,7 @@ sweepUploads();
 // refused to start because of it would be worse than one running without a skill.
 // The reconciler leaves a preview harness's skills directory alone until it is told the flag.
 setPreviewHarnessGate(() => featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+configureFactoryPreview(featureEnabled);
 // Terminal sessions outlive a restart, and none is known until discovery's first pass: until
 // then the global skill cleanup removes no folder's links (see `setSessionBundleSessions` below).
 setSessionBundleSessions(null);
@@ -392,7 +394,7 @@ const stopVoiceNames = wireVoiceNameEvents(voiceNames, (roster) => registry.emit
 // The voice state reaches open windows and the shell the same way, behind its flag.
 const stopVoiceState = wireVoiceStateEvents((state) => registry.emitVoiceState(state));
 const stopUiSkin = onUiSkinChanged(() => registry.emitUiSkinChanged());
-const stopVoiceIndicators = onVoiceIndicatorsChanged((indicators) => registry.emitVoiceIndicators(indicators));
+const stopVoiceIndicators = onVoiceIndicatorsChanged((indicators, writeId) => registry.emitVoiceIndicators(indicators, writeId));
 // The shapers folder is read at start, and again at every shaping run: never watched.
 if (featureEnabled("task-shaping")) void announceShaperFolder();
 // Full recovery points are separate from logical Settings snapshots. They capture the whole
@@ -474,6 +476,7 @@ const replies = new ReplyManager(registry, {
   speech: () => voiceStateStore.speech,
   speakerUnavailable: voiceId => voiceStateStore.replyPlayUnavailable(voiceId),
   speechParts: () => voiceStateStore.speechParts(),
+  callHolds: () => voiceStateStore.callHolds,
 });
 // Voice intake connects its coordinator when the routes are built below.
 const conversation = () => voiceStateStore.conversation;
@@ -762,10 +765,13 @@ const workflows = new WorkflowManager(registry, personas.store, {
 tasks.registerWorkflowEvidenceEligibility((task) =>
   Boolean(task.workflowId && workflows.supportsImageEvidence(task.workflowId))
 );
+tasks.registerWorkflowPullRequestDraftEligibility((task) =>
+  Boolean(task.workflowId && workflows.preparesPullRequest(task.workflowId))
+);
 tasks.registerWorkflowNames((workflowId) => workflows.workflowName(workflowId));
 // A task's dispatch Persona: creation, editing and launch all read the Library through this.
 tasks.registerPersonaLookup((id) => personas.store.getPersona(id));
-// Reports own durable Inbox notices, including a resident's change of native MCP sources.
+// Reports own durable Inbox notices, including a resident's harness switch.
 // The first snapshot after a restart carries the reports still waiting to be read.
 const reports = new ReportManager(registry, { announcements: inboxAnnouncer, replies });
 // Resident profiles and the one resident launch path. It creates its tasks through
@@ -780,8 +786,6 @@ const residents = new ResidentManager({
   persona: (id) => personas.store.getPersona(id),
   launchResponseWaitMs: residentLaunchWaitMs(),
   hasLiveDriver: (id) => sdkSessions.handleFor(id) !== null,
-  refreshResidentWorkspace: (id) => sdkSessions.handleFor(id)?.refreshResidentWorkspace?.(),
-  residentWorkspaceApplied: (id) => sdkSessions.handleFor(id)?.residentWorkspaceApplied === true,
   // The real harness configuration, read only - never written.
   mcpCatalog: new ResidentMcpCatalogCache(readGlobalMcp),
 });
@@ -798,6 +802,7 @@ const residentRecovery = new ResidentRecovery({
   afterScan: waitingTasks => reviews.reconcileStartupReviews(waitingTasks),
   complete: (id, expected) => tasks.completeManagedEpisode(id, expected, workflows.cancel.bind(workflows)),
   launch: (profileId, input) => residents.launch(profileId, { ...input, answerWhen: "accepted" }),
+  replaceSystemResident: (profileId, runId) => copilot.restartSystemResident(profileId, "restart", { runId, sessionDeparted: true }),
 });
 const residentLoop = new ResidentLoop({
   registry,
@@ -986,6 +991,7 @@ restorePipelineProjection(registry);
 // missing closure before SDK restore can launch the obsolete driver.
 reconcileReplacedCopilotSessions(registry);
 await reconcileCrashedCopilotSessions(registry, sdkSessions);
+retireEndedSystemResidentEpisodes();
 // Capture the bounded, inert view of every readable live SDK row BEFORE HTTP can answer.
 // Driver restoration itself starts only after the listener wins the port below. The split
 // removes serial provider handshakes from first paint without weakening the load-bearing

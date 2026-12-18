@@ -2,8 +2,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { launchEffortLevels, normalizeHarnessModelSelection } from "@shared/harness-capabilities.ts";
+import { splitAgyModelId } from "@shared/model.ts";
 import type { LlmRunOptions } from "@shared/llm.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
+import { normalizeAgyPromptUsage } from "@shared/gemini-pricing.ts";
 import { locateExecutable } from "../executables/locator.ts";
 import { requireAgyVersion } from "../agy/version.ts";
 import { AppServerClient, AppServerError, type AppServerTransport } from "../harness/codex/app-server/client.ts";
@@ -120,29 +123,22 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function count(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
-}
-
 /**
  * `PromptResponse.usage` as spend, or null when the turn reported none.
  *
- * agy's counts do not overlap (`totalTokens = inputTokens + cachedReadTokens + cachedWriteTokens
- * + outputTokens` held on every measured turn), unlike Gemini CLI's, whose input included the
- * cached part - so nothing is subtracted here. `thoughtTokens` is outside that sum, so it is part
- * of `outputTokens`, and is recorded as the reasoning share of it.
+ * Uses the shared `normalizeAgyPromptUsage` rule so headless and interactive sessions reconcile
+ * cached reads/writes and thinking tokens identically.
  */
 export function agyPromptUsage(modelId: string, raw: unknown): LlmSpendModelUsage | null {
-  const usage = asRecord(raw);
-  if (!usage) return null;
-  const output = count(usage.outputTokens);
+  const split = normalizeAgyPromptUsage(raw);
+  if (!split) return null;
   return {
     modelId,
-    input: count(usage.inputTokens),
-    output,
-    reasoningOutput: Math.min(count(usage.thoughtTokens), output),
-    cacheRead: count(usage.cachedReadTokens),
-    cacheWrite: count(usage.cachedWriteTokens),
+    input: split.input,
+    output: split.output,
+    reasoningOutput: split.reasoningOutput,
+    cacheRead: split.cacheRead,
+    cacheWrite: split.cacheWrite,
     reportedCostUsd: null,
   };
 }
@@ -221,8 +217,8 @@ function offeredModels(session: Record<string, unknown>): Set<string> {
   return ids;
 }
 
-function configOptions(session: Record<string, unknown>): Record<string, unknown>[] {
-  return (Array.isArray(session.configOptions) ? session.configOptions : [])
+function configOptions(session: Record<string, unknown> | null | undefined): Record<string, unknown>[] {
+  return (Array.isArray(session?.configOptions) ? session.configOptions : [])
     .map(asRecord)
     .filter((option): option is Record<string, unknown> => option !== null);
 }
@@ -233,12 +229,31 @@ function optionValues(option: Record<string, unknown>): string[] {
     .filter((value): value is string => typeof value === "string");
 }
 
-/** The thinking level to ask for, when the caller named one and this model offers it. */
-function thoughtLevel(session: Record<string, unknown>, opts: LlmRunOptions): string | null {
+function configCurrentValue(options: Record<string, unknown>[], id: string): string | null {
+  const value = options.find((entry) => entry.id === id)?.currentValue;
+  return typeof value === "string" && value ? value : null;
+}
+
+/** The thinking level to ask for, when the caller named one and the active model offers it. */
+function thoughtLevel(
+  options: Record<string, unknown>[],
+  modelId: string,
+  switchedModel: boolean,
+  opts: LlmRunOptions,
+): string | null {
   const wanted = opts.effort ?? (opts.thinking === "off" ? "low" : null);
   if (!wanted) return null;
-  const option = configOptions(session).find((entry) => entry.id === "thought_level");
-  return option && optionValues(option).includes(wanted) ? wanted : null;
+  const optionModel = configCurrentValue(options, "model");
+  const optionsMatchModel = !switchedModel ||
+    (optionModel !== null && splitAgyModelId(optionModel).baseId === splitAgyModelId(modelId).baseId);
+  if (optionsMatchModel) {
+    const option = options.find((entry) => entry.id === "thought_level");
+    return option && optionValues(option).includes(wanted) ? wanted : null;
+  }
+  // When `session/set_model` succeeded before a `config_option_update` frame updated the active
+  // model's options, validate against the destination model's known effort levels rather than
+  // the opening model's stale list.
+  return (launchEffortLevels("gemini", modelId) as readonly string[]).includes(wanted) ? wanted : null;
 }
 
 /** A transport over one spawned `agy acp`, framed the way every ACP peer here is. */
@@ -356,6 +371,7 @@ export async function runAgyOneShot(
 
   const turn: TurnText = { messages: [] };
   let sessionId = "";
+  let latestConfigOptions: Record<string, unknown>[] = [];
   const client = new AppServerClient(childTransport(child), {
     request(method: string, id: RequestId, params: unknown) {
       if (method === "session/request_permission") {
@@ -371,6 +387,9 @@ export async function runAgyOneShot(
       if (sessionId && body?.sessionId !== sessionId) return;
       const update = asRecord(body?.update);
       if (update?.sessionUpdate === "agent_message_chunk") appendChunk(turn, update);
+      if (update?.sessionUpdate === "config_option_update" && Array.isArray(update.configOptions)) {
+        latestConfigOptions = configOptions(update);
+      }
     },
   }, "agy");
 
@@ -461,6 +480,7 @@ export async function runAgyOneShot(
       }, "session/new")) ?? {};
       if (typeof session.sessionId !== "string" || !session.sessionId) throw new Error("agy opened no session");
       sessionId = session.sessionId;
+      latestConfigOptions = configOptions(session);
       // A fresh private `--gemini-dir` starts in `default`, measured; asserted rather than assumed,
       // because `auto` and `accept-edits` approve calls without asking this runner.
       const modes = asRecord(session.modes);
@@ -470,14 +490,32 @@ export async function runAgyOneShot(
       let modelId = typeof asRecord(session.models)?.currentModelId === "string"
         ? asRecord(session.models)!.currentModelId as string
         : "";
+      const available = offeredModels(session);
+      const normalized = opts.model
+        ? normalizeHarnessModelSelection("gemini", opts.model, opts.effort ?? null)
+        : { model: null, effort: opts.effort ?? null };
+      const requestedModel = normalized.model && available.has(normalized.model)
+        ? normalized.model
+        : opts.model && available.has(opts.model)
+          ? opts.model
+          : null;
       // A Gemini CLI model id (`gemini-2.5-flash`) is not one agy offers, and agy answers it with
       // `-32602 Unknown model ID`. Until the job catalog lists agy's own ids, a model agy does not
       // offer runs on the account's default instead of failing every job that names one.
-      if (opts.model && offeredModels(session).has(opts.model)) {
-        await step("session/set_model", { sessionId, modelId: opts.model }, "session/set_model");
-        modelId = opts.model;
+      if (requestedModel) {
+        const switched = asRecord(await step<unknown>("session/set_model", { sessionId, modelId: requestedModel }, "session/set_model"));
+        if (Array.isArray(switched?.configOptions)) {
+          latestConfigOptions = configOptions(switched);
+        }
+        modelId = requestedModel;
       }
-      const level = thoughtLevel(session, opts);
+      const effectiveEffort = requestedModel ? normalized.effort : opts.effort ?? null;
+      const level = thoughtLevel(
+        latestConfigOptions,
+        modelId,
+        requestedModel !== null,
+        effectiveEffort ? { ...opts, effort: effectiveEffort } : opts,
+      );
       if (level) {
         await step("session/set_config_option", { sessionId, configId: "thought_level", value: level }, "session/set_config_option");
       }

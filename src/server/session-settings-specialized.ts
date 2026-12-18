@@ -14,8 +14,10 @@ import { RepoIndexConfigPatchSchema, type RepoIndexConfig, type RepoIndexConfigP
 import { ShapingSettingsIntentSchema, type ShapingConfig } from "@shared/shaping.ts";
 import {
   VOICE_BACKEND_CHOICES, VOICE_CAPTURE_SECONDS, VOICE_CONFIRMATION_PLACEMENTS, VOICE_FLAG, VOICE_INDICATOR_IDS,
+  VOICE_SURFACE_CATEGORIES, VOICE_SURFACE_PLACEMENTS,
   DIRECT_ANSWER_INTENTS, DIRECT_ANSWER_SCOPES, REPLY_FILING_MODES, REPLY_SCOPES, SPOKEN_ANSWER_LEVELS, VOICE_INPUT_DEVICE_BUILT_IN, VOICE_INPUT_DEVICE_SYSTEM_DEFAULT, VOICE_WHEN_UNSURE,
-  VoiceConfigPatchSchema, VoiceConfigSchema, VoiceIndicatorSelectionSchema, VoiceUiConfigPatchSchema,
+  VoiceConfigPatchSchema, VoiceConfigSchema, VoiceIndicatorSelectionSchema, VoiceSurfacePlacementSchema, VoiceUiConfigPatchSchema,
+  resolvedVoicePlacements, voicePlacementControlId,
 } from "@shared/voice.ts";
 import { SpeechVoiceSchema, type VoiceSpeechVoice } from "@shared/voice-speech.ts";
 import { SPEAKER_OVERLAY_FLAGS, VOICE_ANSWER_LENGTH_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -25,7 +27,7 @@ import type { SettingsChoice } from "@shared/settings-mcp.ts";
 import { ALL_SETTINGS_CONTROLS } from "@shared/settings-controls.ts";
 import { settingsCategory, settingsCategoryAvailable } from "@shared/settings-registry.ts";
 import { appConfigRevision } from "./db.ts";
-import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
+import { applyFeatureFlagIntent, featureEnabled, featureFlagGateOpen, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { getAwayConfig } from "./away/config.ts";
 import { launcherPromptEnabled, setLauncherPrompt } from "./home-dispatch/config.ts";
 import { getRepoIndexConfig, repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
@@ -33,7 +35,7 @@ import { InvalidSettingValue, ProtectedSettingValue, type SettingDescriptor, typ
 import { applyShapingIntent, getShapingConfig } from "./shaping/index.ts";
 import { getSkillsDeliveryConfig } from "./skills/config.ts";
 import { bindTypedSettings, choices, field } from "./typed-settings.ts";
-import { setVoiceConfirmation, setVoiceIndicator, storedVoiceUi } from "./ui-config.ts";
+import { setVoiceConfirmation, setVoiceIndicator, setVoicePlacements, storedVoiceUi, voiceSurfacePlacementActive } from "./ui-config.ts";
 import { getVoiceConfig, setVoiceConfig } from "./voice/config.ts";
 import { voiceStateStore } from "./voice/state.ts";
 
@@ -92,7 +94,14 @@ export function flagSettings(): SettingDescriptor[] {
     const control = `feature-flag-${flag.id}`;
     const key = `featureFlags.${flag.id}`;
     if (flag.sessionSetting !== "read-write") {
-      return { ...controlMetadata(control), key, access: "protected", reason: flag.sessionSetting ?? "This flag has no session access policy." };
+      const metadata = controlMetadata(control);
+      return {
+        ...metadata,
+        available: () => metadata.available() && featureFlagGateOpen(flag.id),
+        key,
+        access: "protected",
+        reason: flag.sessionSetting ?? "This flag has no session access policy.",
+      };
     }
     return scalarIntent(key, control, z.boolean(), {
       read: () => featureEnabled(flag.id),
@@ -264,6 +273,14 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       choices: () => choices(VOICE_CONFIRMATION_PLACEMENTS),
       apply: value => setVoiceConfirmation(value).confirmation,
     }),
+    ...VOICE_SURFACE_CATEGORIES.map((category) =>
+      scalarIntent(`ui.voice.placements.${category}`, voicePlacementControlId(category), VoiceSurfacePlacementSchema, {
+        read: () => resolvedVoicePlacements(storedVoiceUi())[category],
+        reaffirm: true,
+        available: () => voiceSurfacePlacementActive(),
+        choices: () => choices(VOICE_SURFACE_PLACEMENTS),
+        apply: value => resolvedVoicePlacements(setVoicePlacements({ [category]: value }))[category],
+      })),
     ...VOICE_INDICATOR_IDS.map(id => scalarIntent(`ui.voice.indicators.${id}`, "voice-indicators",
       VoiceIndicatorSelectionSchema.shape.enabled, {
         label: `Show voice indicator on ${id}`,

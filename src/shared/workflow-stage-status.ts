@@ -85,6 +85,8 @@ export interface PipelineStatus {
    * stage fold can say "Passed, 2 not run" without pattern-matching on label text.
    */
   degraded?: boolean;
+  /** A pass that carries a warning (unverified CodeRabbit findings). Drawn amber; counted as a pass. */
+  warned?: boolean;
 }
 
 /**
@@ -567,12 +569,26 @@ const CHECK_OUTCOME_STATUSES: Record<WorkflowCheckStatus, PipelineStatus | null>
  * the attempt state, because a check that never ran still finishes as a passing attempt and
  * the attempt state alone cannot tell that apart from a command that ran green.
  */
+/** Whether a recorded check outcome passed carrying unverified CodeRabbit findings. */
+export function hasUnverifiedWarning(outcome: Pick<WorkflowCheckOutcome, "status" | "review"> | null | undefined): boolean {
+  return outcome?.status === "passed" && (outcome.review?.unverified ?? 0) > 0;
+}
+
 export function checkStatus(
   raw: string | undefined,
   outcome: WorkflowCheckStatus | null = null,
+  /**
+   * The check passed, but CodeRabbit could not verify some of its findings. Still a pass: the
+   * stage fold counts it as one. The label says what the green alone would not.
+   */
+  unverifiedWarning = false,
 ): PipelineStatus {
   const degraded = outcome ? CHECK_OUTCOME_STATUSES[outcome] : null;
   if (degraded) return degraded;
+  if (unverifiedWarning && outcome === "passed") {
+    return { tone: "passed", label: "Passed with warning", warned: true,
+      tooltip: "Passed on its verified findings. CodeRabbit could not verify some findings; open the run details to read them." };
+  }
   if (!raw) return { tone: "waiting", label: "Not started" };
   return CHECK_STATUSES[raw as keyof typeof CHECK_STATUSES]
     ?? { tone: "waiting", label: raw.replaceAll("_", " ") };
@@ -875,7 +891,7 @@ export function stageMemberStatus(
 ): PipelineStatus {
   if (carried) return carriedStatus(carried.roundLabel);
   if (member.kind === "session_action") return sessionActionStatus(raw, actionState?.wait ?? null);
-  if (member.kind === "check") return checkStatus(raw, outcome?.status ?? null);
+  if (member.kind === "check") return checkStatus(raw, outcome?.status ?? null, hasUnverifiedWarning(outcome));
   return reviewerStatus(raw);
 }
 

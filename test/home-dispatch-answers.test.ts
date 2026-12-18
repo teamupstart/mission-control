@@ -25,7 +25,7 @@ const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { HomeDispatchReceiptSchema } = await import("../src/shared/home-dispatch.ts");
 const { isApprovingActor, isHomeDispatchActor } = await import("../src/shared/review-item.ts");
-const { receiptLine, HOME_DISPATCH_CHAT_FIRST_TEXT } = await import("../src/shared/home-dispatch-inbox.ts");
+const { receiptLine, HOME_DISPATCH_ALREADY_SETTLED, HOME_DISPATCH_CHAT_FIRST_TEXT } = await import("../src/shared/home-dispatch-inbox.ts");
 const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
 const { revisionHashFor, taskOwningSession } = await import("../src/server/home-dispatch/approval.ts");
 const { unattributedItems } = await import("../src/server/home-dispatch/inbox.ts");
@@ -399,6 +399,106 @@ test("bad answers are refused with the reason and settle nothing", async () => {
   assert.equal(res.status, 200);
   assert.equal((await receiptOf(res)).sent, "neither");
   assert.deepEqual(row(withOther.id).selections, [{ decisionId: "q2", selected: [], other: "neither" }]);
+});
+
+const MULTI: PlanDecision = {
+  id: "q", question: "Which packages?", multiSelect: true, allowOther: true,
+  options: [{ id: "web", label: "web" }, { id: "server", label: "server" }, { id: "cli", label: "cli" }],
+};
+
+test("several options settle a multi-select question in its own order, with the person's words beside them", async () => {
+  const h = await homeIn("multi");
+  const worker = addTask("t-multi", h.repo, "home-session");
+  const review = reviews.create(worker, "input", "Q", "Which?", [MULTI]);
+  const res = await answer(h, { action: "answer", taskId: "t-multi", reviewId: review.id, options: ["cli", "web"] });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal((await receiptOf(res)).sent, "web, cli");
+  assert.deepEqual(row(review.id).selections, [{ decisionId: "q", selected: ["web", "cli"], other: null }]);
+
+  const worded = reviews.create(worker, "input", "Q2", "Which?", [MULTI]);
+  const withText = await answer(h, { action: "answer", taskId: "t-multi", reviewId: worded.id, options: ["server"], text: "and the docs" });
+  assert.equal(withText.status, 200);
+  assert.equal((await receiptOf(withText)).sent, "server: and the docs");
+  assert.deepEqual(row(worded.id).selections, [{ decisionId: "q", selected: ["server"], other: "and the docs" }]);
+});
+
+test("a label named twice in several options is chosen once", async () => {
+  const h = await homeIn("multi-dup");
+  const worker = addTask("t-multi-dup", h.repo, "home-session");
+  const review = reviews.create(worker, "input", "Q", "Which?", [MULTI]);
+  const res = await answer(h, { action: "answer", taskId: "t-multi-dup", reviewId: review.id, options: ["cli", "web", "cli"] });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.equal((await receiptOf(res)).sent, "web, cli");
+  assert.deepEqual(row(review.id).selections, [{ decisionId: "q", selected: ["web", "cli"], other: null }]);
+});
+
+test("a label two options share is refused rather than settled as both", async () => {
+  const h = await homeIn("shared-label");
+  const worker = addTask("t-shared-label", h.repo, "home-session");
+  const twin: PlanDecision = { id: "q", question: "Which?", options: [{ id: "a1", label: "A" }, { id: "a2", label: "A" }, { id: "b", label: "B" }] };
+  const single = reviews.create(worker, "input", "Q", "Which?", [twin]);
+  const res = await answer(h, { action: "answer", taskId: "t-shared-label", reviewId: single.id, option: "A" });
+  assert.equal(res.status, 400);
+  assert.match(await errorOf(res), /names more than one option/);
+  assert.equal(row(single.id).status, "pending");
+  const multi = reviews.create(worker, "input", "Q2", "Which?", [{ ...twin, multiSelect: true }]);
+  const several = await answer(h, { action: "answer", taskId: "t-shared-label", reviewId: multi.id, options: ["A", "B"] });
+  assert.equal(several.status, 400);
+  const plain = await answer(h, { action: "answer", taskId: "t-shared-label", reviewId: multi.id, options: ["B"] });
+  assert.equal(plain.status, 200, "an unshared label still answers");
+});
+
+test("one option alone answers a multi-select question, and a settled one is refused in the shared words", async () => {
+  const h = await homeIn("multi-one");
+  const peer = await homeIn("multi-one", "home-multi-one-peer");
+  const worker = addTask("t-multi-one", h.repo, "home-session");
+  const review = reviews.create(worker, "input", "Q", "Which?", [MULTI]);
+  const res = await answer(h, { action: "answer", taskId: "t-multi-one", reviewId: review.id, option: "server" });
+  assert.equal(res.status, 200, await res.clone().text());
+  assert.deepEqual(row(review.id).selections, [{ decisionId: "q", selected: ["server"], other: null }]);
+
+  // A second home session's dialog, open on the same question, answers after the first.
+  const again = await answer(peer, { action: "answer", taskId: "t-multi-one", reviewId: review.id, options: ["web"] });
+  assert.equal(again.status, 409);
+  assert.equal(await errorOf(again), HOME_DISPATCH_ALREADY_SETTLED);
+});
+
+test("several options are refused for a single-choice question, beside one option, and for a label not offered", async () => {
+  const h = await homeIn("multi-bad");
+  const worker = addTask("t-multi-bad", h.repo, "home-session");
+  const single = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  const send = (r: { id: string }, extra: Record<string, unknown>) => answer(h, { action: "answer", taskId: "t-multi-bad", reviewId: r.id, ...extra });
+  const several = await send(single, { options: ["Keep", "Delete"] });
+  assert.equal(several.status, 400);
+  assert.match(await errorOf(several), /takes one option, not several/);
+  assert.equal(row(single.id).status, "pending");
+
+  const multi = reviews.create(worker, "input", "Q", "Which?", [MULTI]);
+  assert.match(await errorOf(await send(multi, { options: ["web"], option: "cli" })), /one option or several, not both/);
+  assert.match(await errorOf(await send(multi, { options: ["web", "mobile"] })), /"mobile" is not one of the options/);
+  assert.equal((await send(multi, { options: [] })).status, 400, "an empty list is not an answer");
+  assert.equal(row(multi.id).status, "pending");
+  const free = reviews.create(worker, "input", "Free", "What now?", null);
+  assert.match(await errorOf(await send(free, { options: ["web"] })), /takes text, not an option/);
+});
+
+test("text on a question without a free-text field is accepted with Direct decision answers on and refused with it off", async () => {
+  const h = await homeIn("direct-text");
+  const worker = addTask("t-direct-text", h.repo, "home-session");
+  const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  // QUESTION has no `allowOther` and option ids that are not positional, so nothing restores text on it.
+  const off = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
+  const refused = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
+  assert.equal(refused.status, 400);
+  assert.match(await errorOf(refused), /takes one of its options/);
+  try {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
+    const accepted = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
+    assert.equal(accepted.status, 200);
+    assert.equal((await receiptOf(accepted)).sent, "archive it");
+  } finally {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+  }
 });
 
 test("an item only the dashboard can answer is refused with that text, and a replaced question is a 409", async () => {

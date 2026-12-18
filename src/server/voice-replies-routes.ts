@@ -83,6 +83,16 @@ export function registerVoiceReplyRoutes(
     return reply ? c.json({ reply }) : c.json({ error: "This reply is not in the inbox." }, 404);
   });
 
+  app.delete("/api/voice/replies/failures/:id", gate, write, c => {
+    try {
+      const removed = replies!.dismissFailure(c.req.param("id"));
+      return removed ? c.json({ ok: true }) : c.json({ error: "That delivery failure notice is already gone." }, 404);
+    } catch (error) {
+      console.warn("[voice-replies] dismiss failure route failed:", error instanceof Error ? error.message : String(error));
+      return c.json({ error: "Could not save that dismissal. Try again." }, 503);
+    }
+  });
+
   // Send reply. Delivered as the operator's own request, so it is echoed and captured exactly as a
   // typed message is, and it handles the Reply only once the outbox accepted it.
   app.post("/api/voice/replies/:id/reply", gate, write, operator, async c => {

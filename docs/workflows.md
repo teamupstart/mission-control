@@ -25,7 +25,23 @@ Command attempts in that detail carry bounded artifact descriptors, never full o
 Read one stream with
 `read_workflow_command_output({runId, attemptId, artifactId, cursor?, limit?})`, using the
 opaque ids from run detail and following `nextCursor` until it is null. A page is at most 64
-KiB. The same owning-session and **Control other sessions** authorization applies.
+KiB. The same owning-session and **Control other sessions** authorization applies. A CodeRabbit
+attempt's `findings` stream lists verified findings first, then any findings CodeRabbit could not
+verify as `unverified_finding` rows labelled `unverified, may be wrong`. That full stream is the
+operator's, read in the dashboard with **Load findings**. A session reading through this tool sees
+the verified findings only: each row is parsed and the stream ends at the first row that is not a
+verified finding, whatever its spelling or order. A CodeRabbit attempt's stderr is the vendor's own
+prose, so it is operator-only for a session and the repair packet does not point at it. The attempt's raw stdout
+is served to it only as the same approved-field projection the repair output tail uses (a finding's
+severity, file, lines, title, comment and instructions, and the completion's status and gate counts;
+unknown events, other properties, `message` text and stderr are dropped), paged over the projected
+text, and not at all when it holds, or may hold, an unverified record. The dashboard's retained copy is
+the whole raw stream, stdout and stderr, exactly as Mission Control has always kept and shown it: it is
+the operator's own diagnostic copy (it is what "Inspect this attempt's retained CodeRabbit output" opens),
+so the rule that stderr, account data and vendor text are not surfaced governs what a session, a
+Persona, a diagnostic or a live event stream carries, not this viewer. The operator decided to keep it.
+Act on the verified findings; the unverified
+rows are never part of the gate and are not a reason to change code.
 
 `configure_workflow_command({runId, slot, command})` sets the argv one slot (`test`, `lint`,
 `typecheck`, `build`, or `documentation`) runs for the repository of the caller's **own** run. The
@@ -867,8 +883,15 @@ round, and automatically recaptures and reruns Preflight once the session revise
 draft, registers supporting evidence, or submits structured `contestations` for unsupported
 findings. Automatic Preflight repairs are bounded to 3 attempts; if unresolved after the retry
 limit, the run escalates to `blocked` (`pull_request_draft_preflight_exhausted`) with the latest
-findings and any author contestations. Genuine capture failures such as missing staged drafts,
-pin mismatches, or an unavailable assessment model remain distinct in `capture_error`, and an
+findings and any author contestations. When an auto-resuming live binding fails capture only because
+the required pull request draft was not staged or became stale after a checkout edit, the run parks
+in `blocked` (`pull_request_draft_capture`) with bounded `preparationRecovery` (up to 3 attempts, or
+stalling after 15 idle minutes), suppresses generic dashboard-only recovery notes while pending,
+delivers an actionable `pull_request_draft_capture_repair` packet naming the repository slot and
+staging tools, preserves the failed submission's reserved evidence and coverage, and automatically
+resumes in a same-round `pull_request_draft_capture` segment once the session stages the matching
+draft and settles. Non-repairable capture failures such as pin or scope mismatches, missing
+repository slots, or an unavailable assessment model remain distinct in `capture_error`, and an
 unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different
@@ -928,7 +951,9 @@ The general poller can also prompt a lookup. When multiple open PRs share that b
 continues only if exactly one targets the intended base. Before adopting a discovered PR or a PR the session
 supplies by URL during the publication handoff, the daemon verifies the repository, source branch,
 intended base, and reviewed content. If the published commit differs from the bound checkout's HEAD,
-GitHub's tree for the exact PR head must match the reviewed tree.
+GitHub's tree for the exact PR head must match the reviewed tree, or - under an `inspector_only`
+completion policy - fresh GitHub proof must verify an attributable post-review repair (see
+[Completion and status](inspector-and-shipping.md#completion-and-status)).
 Transient GitHub failures leave the action waiting for another observation.
 
 **Recheck pull request** appears in **Runs** while the Pull Request action is **Awaiting PR**
@@ -946,8 +971,11 @@ When the workflow has a reviewed PR draft, the action also reads back the publis
 and any required comment from GitHub. The adopted attempt keeps waiting if GitHub has yet to return
 the tree of a moved head, a read temporarily fails, or a newer observation contradicts the response.
 A current mismatch blocks the attempt. If the head changes before read-back, the action can
-continue on the new head once GitHub confirms the reviewed tree and draft. When the run finishes,
-**Run this review again** captures the published state for a fresh full workflow run.
+continue on the new head once GitHub confirms the reviewed tree and draft, or - under an
+`inspector_only` completion policy - once fresh GitHub proof verifies an attributable post-review
+repair chain as described in [Completion and status](inspector-and-shipping.md#completion-and-status).
+When the run finishes, **Run this review again** captures the published state for a fresh full
+workflow run.
 
 **Downgrade compatibility:** the no-change result stores a `no_change` expectation that older
 builds cannot read. Keep a build that supports this result when inspecting or resuming those
@@ -3768,6 +3796,15 @@ stay in place until an explicit retention edit repairs them.
 
 A full batch or a partial failure schedules an hourly retry, even if only one run failed. Evidence compaction and history deletion each continue past failed rows and return to retry them.
 
+Large runs are processed in [small transactions](database-and-migrations.md). If the
+daemon stops or the retention policy changes during cleanup, committed changes remain.
+History can show a partially cleaned run until a later sweep finds it eligible again.
+If resetting a newer binding interrupts legacy deletion, the next sweep can finish
+the recorded deletion even when fewer intact runs remain. Increasing the keep
+limit protects the run until enough newer intact runs exist. Failed compaction,
+unreleased snapshot claims and unsettled reader attempts prevent deletion of the affected evidence.
+The sweep counts a run only when it finishes that stage.
+
 The binding remembers that it has run after its last history entry expires. Later reviews on that binding still require current evidence when the session continues. A compact receipt keeps each accepted manual request ID and external result key after its review expires. Replaying an expired manual request on the original binding resumes retained sibling captures that are eligible for retry, including when the primary checkout had no changes and only sibling repositories received reviews. A retry can resume an interrupted sibling capture even after the expired lead repository is detached. If none can resume, the request reports that the history expired. An external result stays pinned to its original commit. Resetting the binding removes its receipts.
 
 A blocked run in a recognized workflow phase is automatically cancelled after the selected period of inactivity. Blocked runs in unrecognized phases remain available for diagnosis. Run updates and timeline events count as activity. Clearing a blocked Inspector run’s cached observation at daemon startup preserves its inactivity clock. Once cancelled, it can no longer be resumed or granted additional repair rounds. Cancellation sets the timestamp from which each sweep measures the age of the run’s history. Each sweep uses the currently configured retention duration, so shortening it can make previously cancelled runs eligible for deletion sooner. A blocked run stays protected while it holds a Shipping veto on an open pull request, has an uncertain or in-flight delivery, or has outstanding repository workload cleanup. Before Inspector adopts a pull request, the primary binding can hold Shipping through the live session’s PR URL. An attached repository’s current work episode can hold Shipping for its observed PR even when Inspector still has an older open adoption for that repository. If a run reaches its Persona round limit before Inspector, the more recent repository observation takes precedence over an older adoption. Closing the observed PR releases its Shipping hold and lets the run expire once it reaches the inactivity cutoff. After an Inspector gate opens, a fallback adoption for an unpinned gate must belong to the same session and repository and date from gate entry or later. Before gate entry and until the gate pins a PR, a repository run holds Shipping for a single PR. Inspector, Shipping, and retention compare the latest eligible adoption with the current episode observation. A later episode observation supersedes an earlier adoption even if both follow gate entry. A delayed Inspector event triggers that same comparison. Once a primary-session or repository gate pins a PR, only that PR can hold Shipping or protect the run from retention. A session or repository observation of the pinned PR can confirm its closure or reopening. When the observation refers to another PR or is absent, the pinned PR needs an open Inspector adoption to keep the hold. For the same PR, Shipping and retention use the newer observation of closure or reopening. If conflicting observations have equal timestamps or cannot be ordered, the hold continues. A confirmed merge releases the hold.
@@ -4124,13 +4161,62 @@ findings, incomplete reviews and skips never supply a reusable pass. A refusal b
 review starts leaves previous review evidence available once the preflight problem is fixed.
 
 A complete gate, explicit full coverage and matching exit code pass or return findings for
-repair. The CLI reports coverage in one of two shapes: CLI 0.9.1 prints an unreviewed-file count,
+repair. A review can also finish with findings CodeRabbit could not verify (CLI 0.9.5). Its
+`complete` event then reports `gate.status: incomplete` and an `unverifiedFindings` count, beside
+`unverified_finding` events that carry a file, line range and comment but no severity. Verified
+findings decide that review exactly as they decide any other: at or above the severity threshold
+it fails and the owning session is handed those findings to repair, otherwise it passes. It passes
+**with a warning**, never as a clean pass: the run card shows **Passed with warning**, says how many
+findings could not be verified (with stronger wording when nothing at all was verified), and no
+execution is spent on a retry. Unverified findings are for the operator only. They are retained in
+the findings stream as `unverified, may be wrong` rows, listed in a labelled block on the card, and
+never counted toward the gate or the threshold. They never start a repair round, and they are kept
+out of everything the owning session or a Persona reads: the verdict, its summary, the check evidence,
+the repair packet, the command output tail, the retained output the session can read through
+`read_workflow_command_output` (see above), and the run detail it reads through `get_workflow_run` and
+`list_workflow_runs`, which omit the unverified count, titles and warning, and replace any incomplete
+diagnostic that speaks of unverified findings (a count that disagrees with the events, a rejected record)
+with "did not complete consistently; the cause is recorded for the operator", wherever it appears in
+the record. The same view applies to any
+request that cannot show it is the dashboard, on every `/api/workflow-runs` route and on retained output
+reads: only a same-origin browser request without the machine token or an agent credential is served the
+full record, so calling the API directly, with a token or with nothing at all, shows a session no more
+than the tools do. This is a context check, not authentication, and its limit is deliberate: the daemon
+has no operator credential for a page that refreshes, so a program on the same machine that forges a
+same-origin browser request is served the dashboard's view. The operator chose that over a desktop-shell
+credential (which would hide the findings from a plain browser) or never serving them. The private shell
+channel the daemon uses for decisions is single-use per click and does not fit a read. The guard on a CodeRabbit attempt's raw stdout does not depend on the parsed unverified
+count and reads the stream as JSON the way the parser does, failing closed: a stream is served to a
+session only when every line is a JSON record and none is an unverified finding, so a record Mission
+Control rejected, whatever its spelling, stays operator-only too. The
+dashboard and the raw stream stay intact for the operator.
+They are also not reused as a clean review on a later unchanged head. An unverified finding is
+accepted only in the documented shape: `verificationUnavailable: true`, a file, both ends of its line
+range and a comment, and no severity. A gate-incomplete completion must also report its verified `findings`
+count and list its `reviewedFiles`; without either it stays incomplete. The command output tail a session or
+Persona reads is projected onto approved fields of the two record types a repair needs (a finding's
+severity, file, lines, title, comment and instructions, and the completion's status and gate counts);
+unknown events, other properties, nested objects, `message` text and stderr are dropped by construction. A record missing a line, or carrying a severity, keeps the
+review incomplete with a diagnostic naming that defect. The review is accepted this way only when the
+completion is otherwise consistent: `completed` outcome, coverage agreeing with the pinned
+comparison, not reused, `unverifiedFindings` equal to the number of events, the gate threshold and
+blocking count matching the verified findings, no error, authentication, usage or rate-limit event,
+and an exit code the CLI defines (0, 1 or 2). Mission Control does not retain the CLI's exit code,
+so it could not be read from the operator's history. By operator decision the requirement is to handle
+the exit code without needing to know it, and a narrower rule would re-block the very review this accepts. Verified findings alone decide pass or fail, whatever the code was, and the
+observed code stays on the recorded outcome (`exit N` on the card) so a later look can settle it. A
+completion that fails any condition stays incomplete. The CLI reports coverage in one of two shapes: CLI 0.9.1 prints an unreviewed-file count,
 which must be zero, and later CLIs print the list of reviewed files instead. Mission Control never
 trusts that list on its own word. Before the review starts it lists the pinned comparison's changed
 files with `git diff --name-status --no-renames <merge-base> <head>`, and the list must name every
 path that exists at the head and nothing outside the comparison. A deleted path, or the old side of
 a rename, may appear but is never required. Missing completion or coverage, reused review,
-incomplete coverage, contradictory output, semantic limits or lost findings storage block. Raw-log truncation alone does not invalidate independently retained findings.
+incomplete coverage, contradictory output, semantic limits or lost findings storage block, and each
+says its own cause: no completion event (with the process exit code), a review the CLI reported
+as failed, N changed files left unreviewed, an earlier review reused, a gate that was incomplete
+for a reason other than unverified findings, an unverified count that disagrees with the events,
+a vendor rate limit, authentication, usage or credit, action-required, connection or other error event (each worded separately), a gate threshold, blocking count, findings count or exit code that disagrees with the parsed findings (each named separately), a no-change result that disagrees with the pinned comparison, or coverage that disagrees with the pinned comparison. These diagnostics carry numbers and fixed
+wording only, never the CLI's own message text. Raw-log truncation alone does not invalidate independently retained findings.
 Run detail shows comparison provenance, severity counts, remaining allowance and diagnostics.
 **Load findings** pages the complete retained normalized findings, including advisory severities;
 the attributed `read_workflow_command_output` tool uses the same bounded authorized reader.

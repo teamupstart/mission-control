@@ -1,19 +1,30 @@
 import type { Context, Handler, Hono } from "hono";
-import type { HomeDispatchLaunchContext, HomeDispatchLaunchContextSection } from "@shared/home-dispatch.ts";
-import { HomeDispatchTranscriptQuerySchema } from "@shared/home-dispatch.ts";
+import {
+  HomeDispatchTaskLaunchContextQuerySchema,
+  HomeDispatchTranscriptQuerySchema,
+  TASK_LAUNCH_CONTEXT_CODES,
+  type HomeDispatchLaunchContext,
+  type HomeDispatchLaunchContextSection,
+  type HomeDispatchLaunchContextTask,
+  type HomeDispatchTaskLaunchContext,
+  type TaskLaunchContextCode,
+} from "@shared/home-dispatch.ts";
 import { announcedSkills, currentShaping, shapingCountsLabel, shapingDegradedReason, splitShapedTurn, withCurrentShaping, type TaskShaping } from "@shared/shaping.ts";
 import type { RepoTaskSkillRecord, RepoTaskSkillSkipped, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import type { Session, Task, TaskKind, TranscriptMessage } from "@shared/types.ts";
 import { parseRequestLine } from "@shared/voice-direct-answers.ts";
-import { getTaskShapingText } from "../db.ts";
+import { getSessionLaunchTurn, getStandingInstructions, getTaskShapingText, historicalTaskWorkEpisodeBindingsForTask, lastAgentBinding, taskWorkEpisodeForTask } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { repoTaskSkillHeading, repoTaskSkillLead, repoTaskSkillPath } from "../instructions/repo-task-skill.ts";
 import { launchPresentationFor, resolveLaunchMarker } from "../launch-presentation.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { utf8Bytes } from "../util/utf8.ts";
+import { missionMcpCredential } from "../copilot/caller.ts";
+import { verifyScoutSubmissionCredential } from "../scouts/submission-auth.ts";
 import { resolveCaller } from "./caller.ts";
 import { reach } from "./chat.ts";
 import { repoNameOf } from "./inbox.ts";
+import { workerRefusal } from "./sessions.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // "Added by Mission Control" (headless mode): what a dispatched task was given at launch, for the
@@ -285,6 +296,153 @@ async function launchContextFor(app: Hono, c: Context, deps: HomeDispatchDeps, t
 }
 
 /**
+ * The same sections for a task whose worker session the registry no longer holds (it ended, or its
+ * card was removed). Read from the records the daemon keeps by the session's id: the launch
+ * snapshot and launch marker (database) and the task's shaping record. Turn one lives only in the
+ * agent's transcript, which is read through a live session, so what is cut from it is not kept
+ * here. `kept` is false for a snapshot that is gone, so a section never says "none" for a record
+ * that cannot be read.
+ */
+function launchContextWithoutSession(task: Task, ids: LaunchRecordIds): { launch: HomeDispatchLaunchContext; snapshotKept: boolean } {
+  // The snapshot and marker are keyed by the conversation key (`agentSessionId ?? session id`), so
+  // the first key that holds one is the one the launch used.
+  const snapshotKey = ids.noteKeys.find((key) => getStandingInstructions(key) !== undefined);
+  const snapshot = snapshotKey === undefined ? undefined : getStandingInstructions(snapshotKey);
+  const markerKey = ids.noteKeys.find((key) => getSessionLaunchTurn(key) !== undefined);
+  const marker = markerKey === undefined ? undefined : getSessionLaunchTurn(markerKey);
+  const launch = composeLaunchContext({
+    sessionId: ids.sessionId,
+    kind: task.kind,
+    hasRepository: taskHasRepository(task),
+    turn: null,
+    request: marker?.displayText ?? null,
+    standing: snapshot ? { text: snapshot.text, mechanism: snapshot.mechanism, sources: snapshot.sources } : null,
+    skills: snapshot?.repoTaskSkills ?? null,
+    shaping: shapingOf(task),
+  });
+  return { launch, snapshotKept: snapshot !== undefined };
+}
+
+/**
+ * Every id a task's launch record may be kept under. `tasks.session_id` moves to the next task a
+ * session takes (`upsertTask` clears it), so the work-episode bindings, current and historical, are
+ * read too; each names the Mission session id and the agent session id the snapshot is keyed by.
+ * Empty when nothing shows the task ever launched.
+ */
+interface LaunchRecordIds {
+  /** The Mission session id the answer names, preferring the task's own pointer. */
+  sessionId: string;
+  /** Mission session ids to look for a live session under. */
+  sessionIds: string[];
+  /** Keys to look for the stored snapshot and launch marker under, most likely first. */
+  noteKeys: string[];
+  /**
+   * The agent conversations the task's work-episode bindings name. Empty when the task has no
+   * binding, in which case its session pointer is the only record of which conversation it was.
+   */
+  agentSessionIds: string[];
+}
+
+export function launchRecordIds(task: Task): LaunchRecordIds | null {
+  const sessionIds: string[] = [];
+  const noteKeys: string[] = [];
+  const agentSessionIds: string[] = [];
+  const add = (list: string[], id: string | null | undefined) => {
+    if (id && !list.includes(id)) list.push(id);
+  };
+  // The conversations the task itself recorded come first and alone: a Mission session id outlives
+  // a `/clear`, so its latest binding and its own id may key a newer conversation's records.
+  const bindings = [taskWorkEpisodeForTask(task.id), ...historicalTaskWorkEpisodeBindingsForTask(task.id)].filter((b) => b !== null);
+  add(sessionIds, task.sessionId);
+  for (const binding of bindings) {
+    add(sessionIds, binding.sessionId);
+    add(agentSessionIds, binding.agentSessionId);
+    add(noteKeys, binding.agentSessionId);
+  }
+  // Only a task with no recorded conversation falls back to what its session pointer can tell.
+  if (agentSessionIds.length === 0 && task.sessionId) {
+    add(noteKeys, lastAgentBinding(task.sessionId));
+    add(noteKeys, task.sessionId);
+  }
+  const sessionId = sessionIds[0];
+  return sessionId === undefined ? null : { sessionId, sessionIds, noteKeys, agentSessionIds };
+}
+
+/**
+ * Whether the live session is still working this task. A session that moved on to another task
+ * would otherwise show that task's launch under this one's name; a session the registry binds to
+ * no task falls back to this task's own pointer.
+ */
+export function liveSessionIsOnTask(deps: Pick<HomeDispatchDeps, "registry">, task: Task, live: Session): boolean {
+  const current = deps.registry.taskForSession(live.id, live.cwd);
+  return current ? current.id === task.id : live.id === task.sessionId;
+}
+
+/**
+ * Whether a live session is the conversation this task launched in. A Mission session id outlives
+ * a `/clear` or a new agent conversation, so the id alone can name a later conversation's launch
+ * under an earlier task. With work-episode bindings the live conversation must be one of theirs;
+ * without any, the task's own session pointer is all there is.
+ */
+export function liveSessionIsLaunch(task: Task, ids: LaunchRecordIds, live: Pick<Session, "id" | "agentSessionId">): boolean {
+  if (ids.agentSessionIds.length > 0) return ids.agentSessionIds.includes(live.agentSessionId ?? live.id);
+  return live.id === task.sessionId;
+}
+
+/** A section whose record is not kept, in the daemon's words. `degraded` is the existing state for "could not be read". */
+function notKept(section: HomeDispatchLaunchContextSection, why: string): HomeDispatchLaunchContextSection {
+  return { ...section, token: "not kept", state: "degraded", detail: `not kept · ${why}`, text: null, note: null };
+}
+
+const DELIVERED_GONE = "the task's delivered shaping text could not be loaded";
+const TURN_ONE_GONE = "it lives only in the worker's transcript, and the worker's session is no longer live";
+const SNAPSHOT_GONE = "the session's launch snapshot is no longer stored";
+
+/** Marks the sections a session-less read could not fill. Exported for the test. */
+export function markNotKept(launch: HomeDispatchLaunchContext, snapshotKept: boolean): HomeDispatchLaunchContext {
+  const sections = launch.sections.map((section) => {
+    if (section.id === "standing" && !snapshotKept) return notKept(section, SNAPSHOT_GONE);
+    if (section.id === "skill" && !snapshotKept) return notKept(section, SNAPSHOT_GONE);
+    if ((section.id === "skill" || section.id === "contract") && section.state === "sent" && section.text === null) return notKept(section, TURN_ONE_GONE);
+    if (section.id === "context" && section.state === "sent" && section.text === null) return notKept(section, DELIVERED_GONE);
+    return section;
+  });
+  return { ...launch, sections };
+}
+
+/** The tasks a name may mean, as the read lists them. */
+function taskSummary(task: Task): HomeDispatchLaunchContextTask {
+  return { id: task.id, title: task.title, callSign: task.callSign ?? null, kind: task.kind, status: task.status, repoName: repoNameOf(task.repoRoot ?? null) };
+}
+
+export type LaunchTaskMatch =
+  | { ok: true; task: Task }
+  | { ok: false; reason: "none" }
+  | { ok: false; reason: "ambiguous"; candidates: Task[] };
+
+/**
+ * The task a typed name means. A full id wins outright; then a call sign, then a title, each
+ * exact in any letter case; only when neither names one does a title containing the words
+ * count. The first step that finds any task decides: one task answers, several are ambiguous.
+ */
+export function resolveLaunchTask(tasks: readonly Task[], input: string): LaunchTaskMatch {
+  const name = input.trim().toLowerCase();
+  if (!name) return { ok: false, reason: "none" };
+  const steps: ((task: Task) => boolean)[] = [
+    (t) => t.id.toLowerCase() === name,
+    (t) => (t.callSign ?? "").trim().toLowerCase() === name,
+    (t) => t.title.trim().toLowerCase() === name,
+    (t) => t.title.toLowerCase().includes(name),
+  ];
+  for (const matches of steps) {
+    const found = tasks.filter(matches);
+    if (found.length === 1) return { ok: true, task: found[0]! };
+    if (found.length > 1) return { ok: false, reason: "ambiguous", candidates: found };
+  }
+  return { ok: false, reason: "none" };
+}
+
+/**
  * `GET /dispatch/tasks/{taskId}/launch-context?session=` (headless mode): the card under a followed
  * task's first turn. Read once per follow, not on the chat poll: everything in it is fixed at launch.
  * Reached under the same read rule as the transcript.
@@ -336,4 +494,64 @@ export const workerLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): H
     return refuse(c, gate.status, gate.error, code);
   }
   return c.json(await launchContextFor(app, c, deps, gate.task, gate.session));
+};
+
+const refuseTask = (c: Context, status: 400 | 403 | 404 | 409, error: string, code: TaskLaunchContextCode | "invalid_query", extra: object = {}) =>
+  c.json({ error, code, ...extra }, status);
+
+/**
+ * `GET /dispatch/launch-context?task=&session=&cwd=` (headless mode): what Mission Control
+ * injected into any task at launch, for the operator's own session and `mctl describe`. The task
+ * is named by call sign, title or id and may be in any repository and of any origin; the home
+ * session registration, the pane's listing and a live worker are not required. A Mission Control
+ * worker is refused by the rule that refuses it registering (`workerRefusal`), from the `session`
+ * and `cwd` the caller sends, so a hand-started session needs no registry entry. The sections are
+ * those `composeLaunchContext` stored and are never rewritten here, except that a record that is
+ * gone is marked "not kept".
+ */
+export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Handler => async (c) => {
+  const query = HomeDispatchTaskLaunchContextQuerySchema.safeParse(c.req.query());
+  if (!query.success) return refuseTask(c, 400, "invalid query: task is required", "invalid_query");
+  const { task: name, session, cwd } = query.data;
+  // Fail closed: with neither, the caller cannot be shown not to be a worker.
+  if (!session && !cwd) return refuseTask(c, 400, "invalid query: send session or cwd so the daemon can tell a worker from an operator", "invalid_query");
+  // A managed MCP caller carries a signed credential. One that is present but does not verify is
+  // refused, never read as "no credential"; one that verifies and names a task is a worker; one
+  // that names only a session is that session, checked as any other. Only a request with no
+  // credential at all (a hand-started session, `mctl`) is judged by the `session` and `cwd` it claims.
+  const credential = missionMcpCredential(c);
+  let worker: ReturnType<typeof workerRefusal> = null;
+  if (credential) {
+    const authority = verifyScoutSubmissionCredential(credential);
+    if (!authority) return refuseTask(c, 403, "the caller's session credential did not verify", TASK_LAUNCH_CONTEXT_CODES.workerRefused);
+    if (authority.taskId) return refuseTask(c, 403, "not available inside a Mission Control worker: this session's credential is bound to a Mission Control task", TASK_LAUNCH_CONTEXT_CODES.workerRefused);
+    if (authority.sessionId) worker = workerRefusal(deps, authority.sessionId, authority.cwd);
+  }
+  worker = worker ?? workerRefusal(deps, session ?? "", cwd);
+  if (worker) return refuseTask(c, worker.status as 403, worker.reason, TASK_LAUNCH_CONTEXT_CODES.workerRefused);
+  const match = resolveLaunchTask(deps.registry.listTasks(), name);
+  if (!match.ok) {
+    if (match.reason === "none") return refuseTask(c, 404, `no task named ${name}`, TASK_LAUNCH_CONTEXT_CODES.noSuchTask);
+    return refuseTask(c, 409, `${match.candidates.length} tasks are named ${name}; name one by id`, TASK_LAUNCH_CONTEXT_CODES.ambiguousTask, { candidates: match.candidates.map(taskSummary) });
+  }
+  const { task } = match;
+  const ids = launchRecordIds(task);
+  if (!ids) return refuseTask(c, 409, `${task.title} has not launched, so nothing was injected yet`, TASK_LAUNCH_CONTEXT_CODES.notLaunched);
+  // An exited session lingers in the registry but its transcript is no longer read: it takes the stored path.
+  const live = ids.sessionIds
+    .map((id) => deps.registry.getSession(id))
+    .find((s) => s !== undefined && s.state !== "exited" && liveSessionIsLaunch(task, ids, s) && liveSessionIsOnTask(deps, task, s));
+  let body: HomeDispatchTaskLaunchContext;
+  if (live) {
+    body = { task: taskSummary(task), liveSession: true, notice: null, launch: await launchContextFor(app, c, deps, task, live) };
+  } else {
+    const kept = launchContextWithoutSession(task, ids);
+    body = {
+      task: taskSummary(task),
+      liveSession: false,
+      notice: "The worker's session is not live, so turn one cannot be read. Sections marked not kept are not stored anywhere else.",
+      launch: markNotKept(kept.launch, kept.snapshotKept),
+    };
+  }
+  return c.json(body);
 };

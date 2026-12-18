@@ -2,6 +2,7 @@ import type { SkillsConfigPatch } from "@shared/skills-config.ts";
 import type { PullRequestWritingSettings } from "@shared/pull-request-writing.ts";
 import type { PullRequestWritingUpdate } from "@shared/pull-request-writing-source.ts";
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
+import type { SessionlessFailedTaskCursor, SessionlessFailedTaskPage } from "@shared/sessionless-failed-tasks.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
@@ -2789,6 +2790,7 @@ export const api = {
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
   /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
   markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  dismissVoiceReplyFailure: (id: string) => del(`/api/voice/replies/failures/${encodeURIComponent(id)}`),
   /** Send reply: the operator's words to a Reply's agent, through its outbox. Takes the Reply out of the inbox. */
   replyToVoiceReply: (id: string, text: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/reply`, { text }),
   /**
@@ -3085,6 +3087,10 @@ export const api = {
       ...(choices.confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
     }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
+  sessionlessFailedTasks: (cursor: SessionlessFailedTaskCursor | null, signal?: AbortSignal) => {
+    const query = cursor ? `?${new URLSearchParams({ createdAt: String(cursor.createdAt), id: cursor.id })}` : "";
+    return request<SessionlessFailedTaskPage & ActionResult>("GET", `/api/tasks/sessionless-failures${query}`, undefined, { signal });
+  },
   /** Inspect provider-native close options and prior recovery state for a source-linked backlog task. */
   inspectTaskSourceClose: async (
     id: string,
@@ -3231,6 +3237,13 @@ export const api = {
     "GET", `/api/voice/tasks/${encodeURIComponent(id)}/follow-up`, undefined, { signal: AbortSignal.timeout(5000) }),
   setVoicePlacement: (confirmation: import("@shared/voice.ts").VoiceConfirmationPlacement, expectedVersion: VoiceRevision, writeId: string, signal: AbortSignal) =>
     put<VoiceUiWriteResult & { writeId?: string }>("/api/voice/confirmation", { confirmation, expectedVersion, writeId }, { signal }),
+  setVoicePlacements: (
+    placements: Partial<import("@shared/voice.ts").VoiceSurfacePlacements>,
+    expectedVersion: VoiceRevision,
+    writeId: string,
+    signal: AbortSignal,
+  ) =>
+    put<VoiceUiWriteResult & { writeId?: string }>("/api/voice/placements", { placements, expectedVersion, writeId }, { signal }),
   voiceAnswerAction: (id: string, action: "cancel" | "send-now", windowId?: string, editedReview?: string) =>
     request<ActionResult>("POST", `/api/voice/cards/${encodeURIComponent(id)}/${action}` + (windowId && action === "send-now" ? "?windowId=" + encodeURIComponent(windowId) : ""),
       undefined, { signal: AbortSignal.timeout(10_000), ...(editedReview && { headers: { "x-voice-edit-review": editedReview } }) }),

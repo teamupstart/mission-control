@@ -345,7 +345,7 @@ replyTest("the tray popover holds a Detailed answer and an inbox question during
   } finally { await speaker?.exit(); await app.close(); }
 });
 
-test("the default pill opens inactive and the keyboard focus command reaches Cancel and Send now", async ({ daemon }) => {
+test("the floating pill opens inactive and the keyboard focus command reaches Cancel and Send now", async ({ daemon }) => {
   assertElectronGuiLaunchAllowed();
   const locked = consoleScreenLocked(daemon.home);
   const app = await launchTestElectron({
@@ -358,6 +358,7 @@ test("the default pill opens inactive and the keyboard focus command reaches Can
     await expect(dashboard.locator(".app")).toBeVisible();
     await enableVoice(daemon);
     expect((await dashboard.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: true, seconds: 30 } } })).ok()).toBe(true);
+    expect((await dashboard.request.put(daemon.baseURL + "/api/voice/confirmation", { data: { confirmation: "pill" } })).ok()).toBe(true);
     expect((await dashboard.request.post(daemon.baseURL + "/api/residents/profiles", { data: { settings: { loop: { enabled: true },
       identity: { name: "Steve", description: "Builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
     } } })).ok()).toBe(true);

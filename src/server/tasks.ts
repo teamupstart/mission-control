@@ -88,8 +88,8 @@ import {
   VOICE_PRACTICE_IDENTITY_REFUSAL,
 } from "@shared/voice-practice.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
-import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
-import { GEMINI_INTEGRATION_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { capabilitiesFor, plainInteractiveDispatch, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
+import { EDITABLE_INTENT_FLAG_ID, OUTCOME_LEDGER_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { recordCompletionOutcome } from "./outcome-ledger/record.ts";
 import { RETRO_NO_CHANGE_OUTCOME } from "./retro-tool.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
@@ -219,6 +219,7 @@ import { gitInfo } from "./util/git.ts";
 import {
   grillFirstMissionMcpTools,
   kindMissionMcpRequirement,
+  assignmentKindMissionMcpTools,
   missionMcpDescriptor,
   verifyMissionMcpToolsForRunningSession,
 } from "./mission-mcp.ts";
@@ -228,7 +229,6 @@ import { grillAction, grillFirstDispatchBlock, grillFirstForSession } from "./gr
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import { discardTerminalReceipt, pruneTerminalReceipts, restoredTerminalInactive } from "./terminal/dispatch-observation.ts";
 import { cleanupAgentSubprocessEnv } from "./agent-subprocess-env.ts";
-import { SUBMIT_SCOUT_ARTIFACTS_TOOL } from "./scouts/submission-tool.ts";
 import { SUBMIT_WORKFLOW_EVIDENCE_TOOL } from "./workflows/evidence-tool.ts";
 import {
   discardScoutPromptBoundary,
@@ -251,6 +251,7 @@ import { getSkillsDeliveryConfig } from "./skills/config.ts";
 import { newLaunchFailure, UNKNOWN_TERMINAL_GUIDANCE, type PendingTerminalLaunch, type TaskLaunchFailure } from "@shared/launch-failure.ts";
 import { residentRunForTask } from "./residents/store.ts";
 import { resolveTaskAgent } from "./harnesses.ts";
+import { dispatchHarnessUnavailable } from "./harness/dispatch-availability.ts";
 import { cancelPipelineCommission } from "./pipelines/commissions.ts";
 import { PIPELINE_PROVIDERS } from "./pipelines/providers.ts";
 import { conductorIntegrationEnabled } from "./pipelines/availability.ts";
@@ -1177,8 +1178,10 @@ function closureRefusal(result: ActionResult): string {
 export async function mergedPublicationCoversCheckout(session: Session, url: string, exec = run): Promise<boolean> {
   const parsed = parsePrUrl(url);
   const pr = parsed ? getInspectorPr(parsed.key) : null;
-  if (!session.cwd || !pr?.repoRoot || pr.observedState !== "MERGED" || !pr.observedHeadSha
-    || !pr.headRefName || pr.headRefName !== session.gitBranch) return false;
+  const merged = pr?.observedState === "MERGED" || pr?.mergedAt != null;
+  const detached = session.gitBranch === null;
+  if (!session.cwd || !pr?.repoRoot || !merged || !pr.observedHeadSha
+    || (!detached && (!pr.headRefName || pr.headRefName !== session.gitBranch))) return false;
   const git = (root: string, args: string[]) => exec("git", ["-C", root, ...args]);
   const [localRepo, adoptedRepo, status, headTree, mergedTree, branch] = await Promise.all([
     git(session.cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
@@ -1190,7 +1193,7 @@ export async function mergedPublicationCoversCheckout(session: Session, url: str
   ]);
   const matches = localRepo.code === 0 && adoptedRepo.code === 0
     && realpathSync(localRepo.stdout.trim()) === realpathSync(adoptedRepo.stdout.trim())
-    && branch.code === 0 && branch.stdout.trim() === pr.headRefName
+    && branch.code === 0 && (detached ? branch.stdout.trim() === "" : branch.stdout.trim() === pr.headRefName)
     && status.code === 0 && !status.stdout.trim()
     && headTree.code === 0 && headTree.stdout.trim() === mergedTree;
   if (!matches) return false;
@@ -1382,6 +1385,9 @@ export class TaskManager {
   private workflowEvidenceEnabledForTask: (
     task: Pick<Task, "kind" | "workflowId">,
   ) => boolean = () => false;
+  private workflowPullRequestDraftEnabledForTask?: (
+    task: Pick<Task, "kind" | "workflowId">,
+  ) => boolean;
   /** The resident launch composer, installed by the daemon once `ResidentManager` exists. */
   private residentLaunch?: NonNullable<TaskDispatcherDeps["residentLaunch"]>;
   /** The Library's Persona reader, installed by the daemon once `PersonaManager` exists. */
@@ -1447,6 +1453,7 @@ export class TaskManager {
     this.dispatcher = new Dispatcher(registry, undefined, {
       supervisor,
       workflowEvidenceEnabled: (task) => this.workflowEvidenceEnabledForTask(task),
+      workflowPullRequestDraftEnabled: (task) => this.workflowPullRequestDraftEnabledForTask?.(task),
       workflowName: (workflowId) => this.workflowNameFor(workflowId),
       worktrees: this.worktrees,
       legacy: this.legacyWorktrees,
@@ -1658,8 +1665,13 @@ export class TaskManager {
     // The other way a task ends: its work landed. See `settleMergedTask`.
     this.subscriptions.push(registry.onTaskPrMerged((e) => this.settleMergedTask(e)));
     // And the periodic backstop for the tasks that announcement cannot reach: whatever the
-    // by-URL poller recorded this tick. No timer of its own - the poller's tick is it.
-    this.subscriptions.push(registry.onPrMergesRecorded(() => this.reconcileMergedTasks()));
+    // by-URL poller recorded this tick. Also revisit live idle sessions (for example a
+    // rolled-over episode whose historical PR merged after its workflow finished, or a
+    // secondary repo merge). No timer of its own - the poller's tick is it.
+    this.subscriptions.push(registry.onPrMergesRecorded(() => {
+      for (const session of this.registry.sessionList()) this.settleIfEpisodeFinished(session);
+      this.reconcileMergedTasks();
+    }));
     // A same-session stacked pull request merged or closed. Its task's agent may be here and
     // idle with nothing else coming to touch it, so the live settle is asked for that session.
     this.subscriptions.push(registry.onStackedPrsMoved((taskId) => {
@@ -2010,6 +2022,13 @@ export class TaskManager {
     resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
   ): void {
     this.workflowEvidenceEnabledForTask = resolve;
+  }
+
+  /** Install the daemon's immutable workflow PR draft eligibility reader after both owners exist. */
+  registerWorkflowPullRequestDraftEligibility(
+    resolve: (task: Pick<Task, "kind" | "workflowId">) => boolean,
+  ): void {
+    this.workflowPullRequestDraftEnabledForTask = resolve;
   }
 
   /**
@@ -4035,11 +4054,15 @@ export class TaskManager {
     // Checked after durable reserved-id replay so crash-recovery retries of an already-saved
     // task still return that row when the preview flag is off, while fresh creation refuses
     // before writing anything to SQLite.
-    const unavailableHarness = harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+    const { planPolicy, workflowId, grillFirst } = creationPolicy ?? this.prepareCreationPolicy(input);
+    const unavailableHarness = dispatchHarnessUnavailable(agent, operatorRequest && !internal && plainInteractiveDispatch({
+      kind: input.kind, repoRoot: input.repoRoot, extraCount: input.extraRepoRoots?.length ?? 0,
+      requiresLaunchOptions: Boolean(input.backlog || input.dependencies?.length || input.planInputs?.length ||
+        input.personaId || workflowId || grillFirst || featureEnabled(EDITABLE_INTENT_FLAG_ID)),
+    }));
     if (unavailableHarness) {
       throw new TaskHarnessUnavailableError(unavailableHarness);
     }
-    const { planPolicy, workflowId, grillFirst } = creationPolicy ?? this.prepareCreationPolicy(input);
     const planInputs = input.planInputs ?? [];
     validatePlanInputs(planInputs, [input.repoRoot, ...(input.extraRepoRoots ?? [])]);
     for (const edge of input.dependencies ?? []) {
@@ -4418,6 +4441,13 @@ export class TaskManager {
     // Read only AFTER the wait - the task may have been cancelled or removed during it.
     const found = this.registry.getTask(id);
     if (!found) return { ok: false, error: "no such task" };
+    if (capabilitiesFor(found.agent).interactiveDispatchOnly) {
+      const refused = dispatchHarnessUnavailable(found.agent, options.operatorRequest === true && plainInteractiveDispatch({
+        kind: found.kind, repoRoot: found.repoRoot, extraCount: found.extraRepos.length,
+        requiresLaunchOptions: Boolean(found.scheduleId || found.personaId || found.workflowId || found.advisorModel || options.missionMcp || options.defaultModel),
+      }));
+      if (refused) return { ok: false, error: refused, task: found };
+    }
     if (worktreeCleanupReserved(this.cleanupPaths(found))) {
       return { ok: false, error: "automatic cleanup currently owns a task checkout", task: found };
     }
@@ -5067,6 +5097,9 @@ export class TaskManager {
     await this.titling.get(id);
     const t = this.registry.getTask(id);
     if (!t) return { ok: false, error: "no such task" };
+    if (patch.agent !== undefined && patch.agent !== t.agent && capabilitiesFor(patch.agent).interactiveDispatchOnly) {
+      return { ok: false, error: dispatchHarnessUnavailable(patch.agent, false)! };
+    }
     // A voice practice agent is one because of its labels, title and intent: its launch reads
     // them to run the scripted player instead of `claude` (`voice-practice/launch.ts`), and its
     // cleanup reads them to find it. Voice practice owns these tasks, so no edit may change that.
@@ -5976,11 +6009,23 @@ export class TaskManager {
     // with the checkout intact rather than after it was reset.
     const workflowEvidence = this.workflowEvidenceEnabledForTask(t);
     const grillsFirst = taskGrillsFirst(t);
-    const requiresSubmissionTool = t.kind === "scout" || workflowEvidence || !!t.planInputs?.length || grillsFirst;
-    const mcpDescriptor = requiresSubmissionTool
+    const kindTools = assignmentKindMissionMcpTools(t.kind);
+    const requiresSubmissionTool = kindTools.length > 0 || workflowEvidence || !!t.planInputs?.length || grillsFirst;
+    const usesInstalledExtension = capabilitiesFor(s.agent).missionTools?.mechanism === "installed-extension";
+    if (requiresSubmissionTool && usesInstalledExtension) {
+      const tools = await (this.startupDeps.missionTools ?? missionToolsAvailability)(s.agent);
+      if (!tools.available) {
+        return {
+          ok: false,
+          error: tools.reason ?? "Required Mission Control tools are unavailable.",
+          scope: "task",
+        };
+      }
+    }
+    const mcpDescriptor = requiresSubmissionTool && !usesInstalledExtension
       ? await (opts.missionMcpDescriptor ?? missionMcpDescriptor)(s.cwd ?? undefined)
       : null;
-    if (requiresSubmissionTool && !mcpDescriptor) {
+    if (requiresSubmissionTool && !usesInstalledExtension && !mcpDescriptor) {
       return {
         ok: false,
         error: t.kind === "scout"
@@ -5990,6 +6035,10 @@ export class TaskManager {
           : grillsFirst && !workflowEvidence
             ? "this task starts with Grill me first, but Mission Control's MCP server is not built on this "
               + "machine, so the agent could not ask its questions"
+          : kindTools.length > 0
+            ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
+              + "and Mission Control's MCP server is not built on this machine, so the agent could not "
+              + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
           : "this workflow accepts image evidence, but Mission Control's MCP server is not built on this machine",
         scope: "task",
       };
@@ -6006,7 +6055,7 @@ export class TaskManager {
     // MCP server is a child it spawned at launch, so the file on disk only speaks for it while
     // the two are the same build - see `verifyMissionMcpToolsForRunningSession`. Interrogating
     // the current file after a rebuild would report on a process this agent is not using.
-    if (requiresSubmissionTool) {
+    if (requiresSubmissionTool && !usesInstalledExtension) {
       // Handed the descriptor resolved just above rather than a second resolution of it, so
       // this reports on the very bundle the check above admitted - and asked about EVERY tool
       // this assignment needs rather than one of them. The two requirements are independent:
@@ -6020,7 +6069,7 @@ export class TaskManager {
           opts.verifyMissionMcpToolsForRunningSession ?? verifyMissionMcpToolsForRunningSession
         )(
           [
-            ...(t.kind === "scout" ? [SUBMIT_SCOUT_ARTIFACTS_TOOL] : []),
+            ...kindTools,
             ...(t.planInputs?.length ? ["read_plan" as const] : []),
             ...(workflowEvidence ? [SUBMIT_WORKFLOW_EVIDENCE_TOOL] : []),
             ...grillFirstMissionMcpTools(t),
@@ -6034,15 +6083,19 @@ export class TaskManager {
       if (!published.ok) {
         return {
           ok: false,
-          // Names what this assignment needed, so a scout that also carries a workflow does
-          // not report only half of why it was refused.
+          // Names what this assignment needed, so a scout or bugfix task that also carries a workflow
+          // does not report only half of why it was refused.
           error: t.kind === "scout"
             ? `this is a scout${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
               + `and ${published.reason}, so the agent could not hand over what the task needs to finish`
             : grillsFirst && !workflowEvidence
               ? `this task starts with Grill me first, and ${published.reason}`
+            : kindTools.length > 0
+              ? `this is a bugfix task${workflowEvidence ? " with a workflow that accepts evidence" : ""}, `
+                + `and ${published.reason}, so the agent could not `
+                + `${workflowEvidence ? "ask the operator which fix path to take or register workflow evidence" : "ask the operator which fix path to take"}`
               : `this workflow accepts image evidence, and ${published.reason}`,
-          scope: "task",
+          scope: published.cause === "stale-session" ? "session" : "task",
         };
       }
     }
@@ -6272,6 +6325,7 @@ export class TaskManager {
       planSkills: planSkills?.ok ? planSkills.commands : null,
       grillFirst: grillFirst?.ok ? grillFirst.delivery : null,
       workflowEvidence,
+      workflowPullRequestDraft: this.workflowPullRequestDraftEnabledForTask?.(ready),
     });
     // Task shaping on the handover, the second call site beside `Dispatcher.dispatch`: the same
     // input builder and section helper, awaited before the turn is typed. The repository is the
@@ -6848,6 +6902,25 @@ export class TaskManager {
     return this.runCompletion(id, {
       outcome, closeSessionId: sessionId, joinCompletion, onClosureCommitted,
       satisfyDependents: false, requireStopped: false, confirmIncompleteScout: false, inferredFrom: null,
+    });
+  }
+
+  /**
+   * Complete a system resident's task and close its SDK session (and managed episode, if any).
+   * A system resident has no worktrees and never surfaces in Session history for manual
+   * completion, so ending its run must close its session and end its managed episode in the
+   * same transaction instead of leaving an orphan session or a Recoverable history card.
+   */
+  completeSystemResident(id: string, outcome: string): Promise<Task | null> {
+    const task = this.registry.getTask(id);
+    if (!task || task.kind !== "resident" || !task.systemResident) return Promise.resolve(null);
+    return this.runCompletion(id, {
+      outcome,
+      closeSessionId: task.sessionId,
+      satisfyDependents: false,
+      requireStopped: false,
+      confirmIncompleteScout: false,
+      inferredFrom: null,
     });
   }
 
@@ -7657,9 +7730,9 @@ export class TaskManager {
     id: string,
     conflict: T,
     fn: () => Promise<T>,
+    task = this.registry.getTask(id),
   ): Promise<T> {
     if (this.cleanupReservations.has(id) || transferForTask(id)) return conflict;
-    const task = this.registry.getTask(id);
     if (task) {
       const episode = episodeForTask(task);
       if ((episode && episode.state !== "ended") || managedCheckoutHeld(task)) return conflict;
@@ -8652,12 +8725,15 @@ export class TaskManager {
     if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
       return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
     }
-    const t = this.registry.getTask(id);
+    // The Registry bounds its finished-task history. A record can still be deleted
+    // after it ages out, through the same reservation and archive checks as live tasks.
+    const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
     return this.withCleanupReservation<Ok>(
       id,
       { ok: false, error: "this task's resources are being cleaned up - try again in a moment" },
       () => this.removeReserved(id, t, opts),
+      t,
     );
   }
 

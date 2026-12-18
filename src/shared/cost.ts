@@ -110,6 +110,7 @@ export const COST_UNSUPPORTED: Record<AgentType, string | null> = {
   pi: null,
   // The agy driver estimates API-key and Vertex turns. Plan logins use quota.
   gemini: null,
+  factory: null,
 };
 
 /** How long each rate-limit window runs, which is what makes a runway projectable. */

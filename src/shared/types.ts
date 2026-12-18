@@ -73,7 +73,7 @@ import type {
  * VALUES (a `z.enum`, a `<select>`), and a union alone cannot produce them - which
  * is how three hand-kept copies of two strings came to exist.
  */
-export const AGENT_TYPES = ["claude", "codex", "pi", "gemini"] as const;
+export const AGENT_TYPES = ["claude", "codex", "pi", "gemini", "factory"] as const;
 
 export type AgentType = (typeof AGENT_TYPES)[number];
 
@@ -3917,6 +3917,30 @@ export interface InspectorComment {
   postRefusals?: number;
   /** GitHub's reason for the newest counted refusal, scrubbed and clipped. Null when none. */
   lastPostError?: string | null;
+  /**
+   * Monotonic earliest timestamp (epoch ms) when Mission Control first observed GitHub report
+   * this posting resolved or confirmed its own resolution of that posting. Because polling can
+   * observe an external resolution after it occurred, this records first observation or
+   * confirmation rather than the exact external resolution time. Never cleared or pushed forward
+   * by a later reopen or reconciliation. See `docs/inspector-and-shipping.md` (Completion and
+   * status) for post-review attribution limits.
+   */
+  firstResolvedAt?: number | null;
+  /**
+   * Latest timestamp (epoch ms) at which Mission Control observed this exact posting open on
+   * GitHub (during a poll or immediately before Inspector resolved it) while no prior
+   * `firstResolvedAt` was recorded. Because GitHub's review-thread API exposes only current
+   * `isResolved` state without resolve/unresolve event history, this records observed open
+   * snapshots rather than continuous openness between polls. See `docs/inspector-and-shipping.md`
+   * (Completion and status) for post-review attribution limits.
+   */
+  openVerifiedUntil?: number | null;
+  /**
+   * Originating GitHub comment URL that `firstResolvedAt` and `openVerifiedUntil` belong to,
+   * so a recurring fingerprint posted on a new GitHub comment never inherits witnesses from an
+   * earlier posting.
+   */
+  witnessCommentUrl?: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -4253,6 +4277,12 @@ export type ServerEvent =
       voiceReplies?: import("./voice-replies.ts").VoiceReplyItem[];
       /** Speakers whose Replies are muted. `voiceReplies` still carries their Replies; the fold leaves them out. */
       replyMutes?: import("./voice-replies.ts").ReplyMute[];
+      /**
+       * Content-free Reply delivery failure notices when saving a confirmed Reply fails
+       * (`MAX_REPLY_DELIVERY_FAILURES` = 32). Never carries written or spoken text; see
+       * `docs/voice.md` for notice triggers.
+       */
+      voiceReplyDeliveryFailures?: import("./voice-replies.ts").VoiceReplyDeliveryFailure[];
       tasks: Task[];
       personas: PersonaView[];
       /**
@@ -4393,6 +4423,7 @@ export type ServerEvent =
       voice?: import("./voice.ts").VoiceState;
       /** Current indicator selection on connect or reconnect, only while voice is enabled. */
       voiceConfirmation?: import("./voice.ts").VoiceConfirmationPlacement;
+      voicePlacements?: import("./voice.ts").VoiceSurfacePlacements;
       voiceIndicators?: string[];
       voiceIndicatorVersion?: import("./voice.ts").VoiceRevision;
       /** Cards still awaiting delivery or a pick when this window connects. */
@@ -4457,7 +4488,11 @@ export type ServerEvent =
   /** A voice Reply was filed into the inbox's Replies section (`voice-inbox-replies`). */
   | { type: "voice_reply_upsert"; reply: import("./voice-replies.ts").VoiceReplyItem }
   /** A voice Reply left the inbox: handled, expired, or the feature turned off. */
-  | { type: "voice_reply_remove"; id: string }
+  | { type: "voice_reply_remove"; id: string; reason?: import("./voice-replies.ts").ReplyRemovalReason }
+  /** Content-free Reply delivery failure notice when saving a confirmed Reply fails. */
+  | { type: "voice_reply_delivery_failure_upsert"; failure: import("./voice-replies.ts").VoiceReplyDeliveryFailure }
+  /** A content-free Reply storage failure notice was cleared or dismissed. */
+  | { type: "voice_reply_delivery_failure_remove"; id: string }
   /** The whole list of speakers whose Replies are muted, after a mute or an unmute. */
   | { type: "reply_mutes"; mutes: import("./voice-replies.ts").ReplyMute[] }
   | { type: "task_upsert"; task: Task; source?: "automatic_cleanup_summary" }
@@ -4646,7 +4681,7 @@ export type ServerEvent =
   | { type: "ui_skin_changed" }
   | { type: "settings_config_changed"; domain: import("./session-settings-metadata.ts").SettingsRefreshDomain }
   | { type: "session_settings_access_changed" }
-  | { type: "voice_indicators"; confirmation?: import("./voice.ts").VoiceConfirmationPlacement; indicators: string[]; voiceIndicatorVersion?: import("./voice.ts").VoiceRevision }
+  | { type: "voice_indicators"; confirmation?: import("./voice.ts").VoiceConfirmationPlacement; placements?: import("./voice.ts").VoiceSurfacePlacements; indicators: string[]; voiceIndicatorVersion?: import("./voice.ts").VoiceRevision; writeId?: string }
   /**
    * Who can be addressed changed: a resident profile or run, a task's call sign, or a session
    * started or stopped (contract C of the voice plan). Carries the whole roster, which replaces
@@ -4784,7 +4819,14 @@ export interface ToolCall {
    * agent. Display-only: Foreman's window never reads it.
    */
   id?: string;
+  /** Native evidence, when this harness reports more than an invocation. */
+  activity?: ToolActivity;
 }
+
+export type ToolActivity = {
+  state: "invoked" | "running" | "progress" | "output" | "result" | "failed" | "not_run" | "unconfirmed";
+  exitCode?: number;
+};
 
 /** One normalized turn from a Claude/Codex transcript, for the session detail. */
 export interface TranscriptMessage {
@@ -4971,6 +5013,8 @@ type NativeTranscriptFrame =
 
 export type TranscriptStreamMsg =
   | (NativeTranscriptFrame & {
+      /** Replace the transient assistant turn. Null clears it; omission leaves it unchanged. */
+      live?: TranscriptMessage | null;
       /** Native turns are readable while the dashboard retries their spoken attribution. */
       spokenDeferred?: true;
     })

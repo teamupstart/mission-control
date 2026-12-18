@@ -157,8 +157,8 @@ If a protocol 4.0 helper is still running during an upgrade, restart it with the
 to use live delay changes.
 
 Settings > Voice > On screen > Confirmation card previews the corner toast, floating pill and tray popover.
-The floating pill is the default. On macOS it appears under the menu bar on the display with
-the pointer, including while the dashboard is minimized. A floating card appears without taking
+The bottom-right corner toast is the default. On macOS, the floating pill appears under the menu bar on the
+display with the pointer, including while the dashboard is minimized. A floating card appears without taking
 keyboard focus. From another app, use **⌘Tab** to switch to Mission Control. Press **⌘⌥V** or
 choose **View > Focus Voice Confirmation** to focus Cancel on a pending message. Use Tab or
 Shift-Tab to reach Send now. The tray popover hangs beneath the
@@ -2581,13 +2581,48 @@ call sign, with the age and the written reply. See
 [Session names in the inbox](attention-and-alerts.md#session-names-in-the-inbox).
 
 **When a reply counts as fully spoken.** The agent attests it: `spoken_reply` takes an optional
-`covers: true` when the spoken takeaway carries the whole reply, and the request line asks for it
+`covers: true` when the spoken version carries the whole reply, and the request line asks for it
 only while this preview is on. The daemon then vetoes that attestation when the written final holds
 a link (with or without a scheme), a path, inline code, a fenced block, a Markdown table or an
-image. A reply is fully spoken only when `covers` was attested, the line that played was that
-takeaway rather than the generic cue, nothing was vetoed, and the line played to its end. One
-function decides this from the written text alone (`replyComplete` in
-`src/shared/voice-replies.ts`), so a restarted daemon decides the same way.
+image. A reply is fully spoken only when `covers` was attested, the line that played was the
+longest version supplied rather than a shorter fallback or the generic cue, nothing was vetoed, and
+the line played to its end. One pure function decides this (`replyComplete` /
+`evaluateReplyCoverage` in `src/shared/voice-replies.ts`), evaluated on the full written final
+before the 64 KiB storage limit.
+
+When [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`) is on, the
+request marker and Push-to-talk conversation guidance ask for `covers: true` only when the spoken
+version carries every result, exception, remaining action and verification detail the operator
+needs. Strict coverage evaluation narrows only the standalone conjunction "and/or" while keeping
+unfamiliar slash tokens vetoed, strips only a single validated `<spoken>` transport paragraph in
+conversation mode, and conservatively files the written reply on unmatched numbers, polarity or
+negation contradictions, unspoken caveats or remaining steps, verification references, or uncertain
+paraphrases. Speech completion proves playback finished on a listener, never that a person heard it.
+Under **Every reply** (`always`), speech never suppresses new confirmed in-scope finals (except when
+a held answer was already verified under `unspoken` before you switched to **Every reply**; see
+**Held playback and duplicate clearing** below); if saving or filing fails transiently, storage
+recovery and delivery-failure notices apply as described under **Changes while a line waits**.
+
+**Held playback and duplicate clearing.** When a call holds a spoken direct answer under
+`focused-inbox`, Mission Control attempts to file the written fallback right away (scheduling
+bounded storage recovery if that write fails) and binds server-only proof (request reference,
+opaque conversation identity, spoken version, full-final coverage verdict, hold-time filing policy
+and render fingerprint) to the held record. Proof fields are never sent to the browser. Later, when
+**Play** or **Play all** finishes that held line completely, Mission Control clears only that
+matching filed written Reply (or settles a matching confirmed unfiled Reply whose filing write
+failed so storage recovery cannot create an unread duplicate, handled as `held-playback`) if the
+filing policy is `unspoken` at both hold time and verified playback time, the preview and
+generation remain live, the Reply is unexpired, the render fingerprint and stored version match,
+and no follow-up task or sent reply conflicts. Once verified playback has been recorded under
+`unspoken`, a later change to **Every reply** before retry or restart recovery still settles that
+already-verified completion. **Clear all**, **Mark read** on held audio, queue eviction,
+interrupted replay and ordinary Reply **Play** never clear written Replies. If verified playback is
+still awaiting Reply settlement and its completion record cannot be preserved outside
+`voice_call_holds`, **Clear all** fails and leaves the held audio in place rather than erasing that
+proof. Listeners without
+`audioParts` cannot play multi-part long answers from the held list and retain the written
+fallback. Turning off `focused-inbox` invalidates held proofs immediately while keeping held audio
+lines playable and existing filed Replies intact.
 
 | Request outcome (in scope) | Filed? |
 | --- | --- |
@@ -2660,15 +2695,32 @@ and the request its reply became (`follow_up_task_id`, `reply_request_id`), so b
 restart.
 
 **Report replacement.** When a session posts a report while it has exactly one open operator
-request from the last day, the report is bound to that request. A bound request files no Reply,
-and a Reply already filed for it leaves the inbox. With two or more open requests nothing binds and
-both stand.
+request from the last day, the report records that candidate request ID. With `focused-inbox` off,
+a bound request files no Reply and a Reply already filed for it leaves the inbox. With
+`focused-inbox` on, the candidate binding is preserved for later correlation without discarding or
+handling an eligible written Reply, so caveats and failed playbacks remain visible beside the
+report. With two or more open requests nothing binds and both stand. A report alone never creates a
+Reply.
 
-**Changes while a line waits.** Where the final line points is read when it speaks. If **Which
-requests** narrows to spoken requests while a typed request's line waits, that request files nothing
-and its line says the reply is in the conversation. `covers` counts only for the takeaway the line
-speaks: if the agent's first staging call came while the preview was off and a retry attested a
-different takeaway, the one spoken is treated as not complete, so its Reply files.
+**Changes while a line waits.** Where the final line points is read at every render and handoff. If
+**Which requests** narrows to spoken requests while a typed request's line waits, that request
+files nothing and its line says the reply is in the conversation. Under `focused-inbox`, hiding the
+**Replies** category or muting that speaker also switches the spoken cue away from promising an
+inbox Reply while filing continues. If saving a confirmed final to SQLite fails transiently, Mission Control stops promising inbox
+delivery, attempts to record a content-free failure marker (in SQLite or, if SQLite rejects the
+write, in a fallback file) without logging reply text, and runs bounded retries: initial
+confirm-time saves retry within the original outcome deadline, while any failed filing write
+retries until the later of the original outcome deadline and a separate bounded storage recovery
+window measured from the write failure. Recovery resolves that marker. Mission Control surfaces a content-free failure notice in the
+inbox if retries are exhausted during normal operation, if the bounded retry queue evicts a
+pending save, if an initial-save retry finds the delivery or session unavailable, or if the daemon
+restarts while an initial save or failed filing write remains unresolved with an undismissed
+failure marker retained in SQLite or in the fallback file. The notice offers **Open conversation**
+and **Dismiss** while that conversation is live; once the conversation has ended, it explains that
+the conversation is no longer open and still offers **Dismiss**. If Mission Control cannot save the
+dismissal, the notice stays visible so you can try again. `covers` counts only for the version the line speaks: if the agent's first
+staging call came while the preview was off and a retry attested a different version, the one
+spoken is treated as not complete, so its Reply files.
 
 **Stored, and for how long.** Mission Control stores the written reply (at most 64 KiB; a longer
 one keeps its start and says the rest is in the conversation) and the agent's takeaway in
@@ -2904,17 +2956,17 @@ grep -E "Voice call|\[voice\] (call|speech)" ~/.mission-control/daemon.log
 
 | Line | Written by |
 |---|---|
-| `Voice call detected apps=...` | The desktop, when the microphone check first sees another app with input running. `apps` lists up to eight distinct bundle identifiers or process names (`us.zoom.xos`; two processes of one app are one name), or `unknown` when none could be read. A holder whose two name lookups (bundle identifier, then process name) both fail is left out of the list rather than given a stand-in name, so a call held only by such apps shows `unknown` and can never replace the last holder that was identified, which the end lines still name. The names come from the same scan that found the call, so they are the apps that held the microphone when it was seen. The log is private to your account (mode 0600), and only app names are written: no window title, no audio. |
+| `Voice call detected apps=...` | The desktop, when the microphone check first sees another app with input running. `apps` lists up to eight distinct bundle identifiers or process names (`us.zoom.xos`; two processes of one app are one name; when more than eight apps hold the microphone, the eight that sort first, so the same holders always give the same list whatever order the system lists its processes in), or `unknown` when none could be read. A holder whose two name lookups (bundle identifier, then process name) both fail is left out of the list rather than given a stand-in name, so a call held only by such apps shows `unknown` and can never replace the last holder that was identified, which the end lines still name. The names come from the same scan that found the call, so they are the apps that held the microphone when it was seen. The log is private to your account (mode 0600), and only app names are written: no window title, no audio. |
 | `Voice call apps changed apps=...` | The desktop, when a call goes on but a different set of apps holds the microphone. The same apps listed in another order are no change. |
 | `Voice call cleared durationMs=... apps=...` | The desktop, when no other app has input running. Detection looks at the microphone every 500 ms and has no delay in either direction. |
 | `Voice call detection failed, keeping callActive=...: ...` and `Voice call detection recovered callActive=...` | The desktop, once each, when the microphone query starts and stops failing. While it fails the last reading is kept, so a call can look stuck. The settings row says "Retrying microphone check". |
 | `[voice] call detected holding=... autoMute=... detection=... apps=...` | The daemon, when it first sees a call in a fresh shell report. `holding` says whether lines are being held, `detection` is `failing` while the shell's query fails, and `apps` is the holder list in that report (`callApps`, marked `last-known:` while `detection=failing`). A holders message sampled after that report is written as `confirmed=... apps=unattached:...`, as the hold lines below explain. The daemon keeps only letters, digits, `_`, `.`, `-` and space in a name, turning anything else into `?`, and ignores a list of more than eight names or a name over 100 characters, so a report cannot add a line or a field to the log. |
 | `[voice] call cleared durationMs=... unread=... reason=... apps=...` | The daemon, when the call ends. `apps` is the last holder list the shell named during the call, which is not carried over from an earlier call. `unread` is the held list's unread count at that moment, whether or not lines were held when the call began. `reason=shell-report-lapsed` means the shell stopped reporting for 15 seconds, so the daemon ended the call itself. |
 | `[voice] call hold started reason=... unread=... apps=...` and `[voice] call hold ended reason=... durationMs=... unread=... apps=...` | The daemon, each time lines start or stop being held. A hold normally follows the call, but it can start or end on its own while a call continues, so it has lines of its own. `reason` lists every condition that changed since the last publication: `call-started` or `call-ended`, `setting-on` or `setting-off` (**Hold spoken replies during calls**), `preview-on` or `preview-off` (Spoken inbox announcements), `voice-on` or `voice-off`, joined with `+`, `startup` for the first publication, or `other` when the hold changed while none of those did. `apps` is who holds the microphone in the latest report while the call goes on, `unknown` when it names nobody or leaves the list out altogether (never an earlier call's or an earlier sample's name), `last-known:` followed by the names while the shell's microphone query is failing (it keeps its last reading then, so the names are not confirmed), and the last holder once the call has ended. A call whose shell report lapsed before a newer report arrived is ended in the log (`call cleared reason=shell-report-lapsed`, with the holder its last report or an earlier sample named, never a holder sampled after that report) before that report is applied, and the new report then has its own `call detected` line. Hold lines are written only when the held list itself starts or ends, so a hold that carries on across the late report has no hold line at that point and follows the same lifecycle it always did. The shell refreshes the list from every 500 ms sample while a call lasts, and carries it in every report the shell already sends (a change in the call or the capability, the hotkey, and the 5 second heartbeat). When only the holder changes while the call goes on, the shell sends the names alone in a holders message (`POST /voice/shell-holders`), never as a report, so call detection and holds last exactly as long as without the diagnostics. A line written while a call goes on, whether the call-start line or a hold line, names the holder in the latest report, unless the shell sampled a holders message after that report. Such a message cannot be told from one the next call sent while this call's report (a delayed start or a delayed end) is still in flight, so the line writes `confirmed=` followed by what the latest report itself read, then `apps=unattached:` followed by the newer names (`confirmed=us.zoom.xos apps=unattached:com.example.dictation`). `confirmed` is that report's own reading: `last-known:` followed by its names when its microphone query was failing, and `unknown` when it named nobody, never an older reading filling in. The next report covers the message, and later lines name it plainly. The lines that end a call keep their own rule below. Every holder reading, from a report or a holders message, is kept in the order the shell sampled it, and a call reads the readings inside it: from the report that started it to its end. A message from an earlier call, or one sampled after a lapsed call's last report, never names the call it was not sampled in, however late or early it arrives. One older than the report lifetime is dropped. The `last-known:` mark comes from the reading that supplied the names: a holders message is always a successful scan, so it is never marked. One that reaches the daemon before the report that starts the call is kept, since the shell may have sampled it after that report: it starts no call by itself and is read only while a report says a call is on. The last holder that the end lines name is likewise ordered by when the shell sampled it, not by when it arrived, so a heartbeat delayed behind a newer holders message does not put the earlier holder back. The daemon keeps the 32 newest readings and, beyond them, the newest identified one it dropped, so a call held for a long stretch of unresolved readings still names its last identified holder at its end, and the next call, which starts after that reading, never does. |
-| `[voice] speech playback purpose=... outcome=... cause=... handedOff=... heard=... sinceStartMs=... durationMs=... textChars=... nameChars=... part=... voice=... kind=... speaker=... call=... job=...` | The daemon, once for every spoken line when it ends, with the `job` of its `started` line. A `handed` line with no `started` line means the listener never reported a start, which can be a line it did not play, one still waiting, or a report that did not arrive. A `started` line with no `playback` line yet may belong to a line that is still playing. One that never gets its `playback` line is consistent with the daemon having stopped before the line ended (a daemon start-up line after the `started` line would say so), but the log alone does not prove it. `heard=yes` means the listener reported it started, so `heard=yes` with `outcome=stopped` is a line that started and was interrupted. `sinceStartMs` is the daemon's elapsed time from that first started report to the line being finalized; for a start the listener reported only in its end receipt, it is the interval that receipt records between the recovered start and the end, or `-` when the two times do not order. It is not audio time: it includes any wait for the listener to acknowledge a stop and the gaps between the parts of a long answer. `sinceStartMs` well under `durationMs` (the synthesized length of the current part) is consistent with a cut-off, but neither it nor the character counts can say which words were heard: `nameChars` and `textChars` are lengths, not a position in the audio. `outcome` is `finished`, `stopped`, `failed`, `timed-out` or `dropped`. `cause` says why the daemon ended it (`call-hold`, `call`, `call-auto-mute`, `no-longer-valid`, `text-changed`, `talk-key`, `muted`, `push-to-talk`, `playback-off`, `voice-off`, `withdrawn`, `card-closed`, `yielded-to-next-line`, `next-part-failed`, `handoff-not-ready`, `invalid-before-start`, `invalid-before-handoff`, `over-budget`, `no-target`, `listener-changed`, `claim-refused`, `conversation-ended`), or `-` when the listener or a timer ended it. A routing question that call auto-mute interrupts says `call-auto-mute`, apart from `muted` (the microphone mute) and `push-to-talk` (the listening mode), since only the first is the call detector's doing. |
+| `[voice] speech playback purpose=... outcome=... cause=... handedOff=... heard=... sinceStartMs=... durationMs=... textChars=... nameChars=... part=... voice=... kind=... speaker=... call=... job=...` | The daemon, once for every spoken line when it ends, with the `job` of its `started` line. A `handed` line with no `started` line means the listener never reported a start, which can be a line it did not play, one still waiting, or a report that did not arrive. A `started` line with no `playback` line yet may belong to a line that is still playing. One that never gets its `playback` line is consistent with the daemon having stopped before the line ended (a daemon start-up line after the `started` line would say so), but the log alone does not prove it. For a long answer, `heard`, `sinceStartMs` and `durationMs` describe the part named by `part=`, never an earlier part: a part stopped before the listener started it says `heard=no` after the earlier parts' own `started` lines. `heard=yes` means the listener reported that part started, so `heard=yes` with `outcome=stopped` is a line that started and was interrupted. `sinceStartMs` is the daemon's elapsed time from the started report of the part named by `part=` to the line being finalized; for a start the listener reported only in its end receipt, it is the interval that receipt records between the recovered start and the end, or `-` when the two times do not order. It is not audio time: it includes any wait for the listener to acknowledge a stop, but starts afresh at each part of a long answer, so it never includes the earlier parts or the gaps between them. `sinceStartMs` well under `durationMs` (the synthesized length of the current part) is consistent with a cut-off, but neither it nor the character counts can say which words were heard: `nameChars` and `textChars` are lengths, not a position in the audio. `outcome` is `finished`, `stopped`, `failed`, `timed-out` or `dropped`. `cause` says why the daemon ended it (`call-hold`, `call`, `call-auto-mute`, `no-longer-valid`, `text-changed`, `talk-key`, `muted`, `push-to-talk`, `playback-off`, `voice-off`, `withdrawn`, `card-closed`, `yielded-to-next-line`, `next-part-failed`, `handoff-not-ready`, `invalid-before-start`, `invalid-before-handoff`, `over-budget`, `no-target`, `listener-changed`, `claim-refused`, `conversation-ended`), or `-` when the listener or a timer ended it. A routing question that call auto-mute interrupts says `call-auto-mute`, apart from `muted` (the microphone mute) and `push-to-talk` (the listening mode), since only the first is the call detector's doing. |
 | `[voice] speech opened purpose=... textChars=... call=... job=...` | The daemon, when a routing question, a sample or a focus line opens. These take no row in `voice_announcements`, so this line is their only record. `job` is the line's random identifier, shared with its `started` and `playback` lines and never derived from its words. |
-| `[voice] speech handed purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when a line is handed to the listener (the same moment `voice_announcements.handed_at` is written, and for every purpose, including routing questions and samples that write no row). It is written at that moment, so a handoff stays discoverable even if no start or outcome follows. It records only that the daemon offered the line to the listener: not that the listener fetched it, started it or played any of it. |
-| `[voice] speech started purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when the listener first reports a line started (later parts of a long answer add no line). It is written at that moment, so a daemon that exits before the line ends still leaves it. It records the listener's report that playback began and nothing more: not which words were audible, and not that audio came out. A start the listener reported only in its end receipt is logged when that receipt arrives, which can be after the call cleared, so it reads `recovered=yes startUs=<the receipt's start time> callAtReceipt=...` in place of `call=`: `callAtReceipt` is what the daemon saw when the receipt arrived, never the state when playback began. |
+| `[voice] speech handed purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, when a line is handed to the listener: the same moment `voice_announcements.handed_at` is written, and for every purpose, including routing questions and samples that write no row. A long answer logs one more `handed` line, with its own `part=`, as each later part is handed over; `handed_at` is written once, for the first handoff. It is written at that moment, so a handoff stays discoverable even if no start or outcome follows. It records only that the daemon offered the line to the listener: not that the listener fetched it, started it or played any of it. |
+| `[voice] speech started purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when the listener first reports a line started (each later part of a long answer adds its own `started` line, with its own `part=`). It is written at that moment, so a daemon that exits before the line ends still leaves it. It records the listener's report that playback began and nothing more: not which words were audible, and not that audio came out. A start the listener reported only in its end receipt is logged when that receipt arrives, which can be after the call cleared, so it reads `recovered=yes startUs=<the receipt's start time> callAtReceipt=...` in place of `call=`: `callAtReceipt` is what the daemon saw when the receipt arrived, never the state when playback began. |
 
 `voice_announcements.handed_at` is written before the listener plays a line, so a row says a line
 was handed to speech, not that it was heard. The playback line records what the listener reported

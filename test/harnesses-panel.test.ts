@@ -26,6 +26,7 @@ import { AGENT_IDENTITY } from "../src/shared/agent.ts";
 import {
   HARNESS_CAPABILITIES,
   autoModeAgents,
+  visibleAgentTypes,
   autoModeUnsupportedWhy,
   sdkRuntimeUnsupportedWhy,
 } from "../src/shared/harness-capabilities.ts";
@@ -33,7 +34,8 @@ import { hasTooltip } from "./helpers/markup.ts";
 
 /** Who the switch reaches, from the same declaration the panel reads. */
 const AUTO = autoModeAgents();
-const EXCLUDED = AGENT_TYPES.filter((a) => !AUTO.includes(a));
+const WITH_GEMINI = visibleAgentTypes(true);
+const EXCLUDED = visibleAgentTypes(false).filter((a) => !AUTO.includes(a));
 
 // The Harnesses settings panel, rendered. Static markup rather than a driven browser:
 // the dashboard's SSE stream hangs headless automation, and these are questions about
@@ -214,11 +216,12 @@ test("there is exactly one card per harness, gated by feature flags", () => {
   const htmlOff = render({}, {}, null, false);
   assert.doesNotMatch(htmlOff, /data-anchor="harnesses\/gemini"/);
 
-  // Default on: every AGENT_TYPES entry renders its own card with no panel edits.
+  // Default on: Gemini joins the settings cards, but a Dispatch-only harness does not.
   const html = render({}, {}, null, true);
   const cards = html.match(/class="harness-card"/g) ?? [];
-  assert.equal(cards.length, AGENT_TYPES.length);
-  for (const a of AGENT_TYPES) {
+  assert.equal(cards.length, WITH_GEMINI.length);
+  assert.doesNotMatch(html, /data-anchor="harnesses\/factory"/);
+  for (const a of WITH_GEMINI) {
     assert.match(html, new RegExp(`data-anchor="harnesses/${a}"`), `${a} has no card`);
     assert.match(html, new RegExp(`>${reEscape(AGENT_IDENTITY[a].label)}</b>`), `${a} card is unlabelled`);
   }
@@ -229,7 +232,7 @@ test("each card wears its harness's accent inline, never a per-agent class", () 
   // coloured without a stylesheet rule. `agent-accent.test.ts` pins the other half - that
   // no harness id ever appears in `styles.css`.
   const html = render({}, {}, null, true);
-  for (const a of AGENT_TYPES) {
+  for (const a of WITH_GEMINI) {
     assert.ok(
       html.includes(`--agent-accent:${AGENT_IDENTITY[a].accent}`),
       `${a} card sets no accent`,
@@ -265,7 +268,7 @@ test("every harness card carries its own model picker", () => {
   // shared picker would offer Codex models to Claude.
   const html = render({}, {}, null, true);
   assert.match(html, /Per harness/);
-  for (const a of AGENT_TYPES) {
+  for (const a of WITH_GEMINI) {
     assert.match(
       html,
       new RegExp(`aria-label="Default model for dispatched ${reEscape(AGENT_IDENTITY[a].label)} sessions"`),
@@ -326,7 +329,7 @@ test("the model pickers are disabled until the first config read lands", () => {
 
 test("every effort-capable harness card carries a configurable default effort", () => {
   const html = render({ defaultEffort: { claude: "high", codex: "xhigh" } }, {}, null, true);
-  for (const a of AGENT_TYPES) {
+  for (const a of WITH_GEMINI) {
     const pattern = new RegExp(
       `aria-label="Default effort for dispatched ${reEscape(AGENT_IDENTITY[a].label)} sessions"`,
     );
@@ -354,7 +357,7 @@ test("the runtime control renders only for a harness with a driver and a choice 
   // Claude declares `sdk`, so the operator gets the choice. A harness that does not is not
   // given a toggle that changes nothing - the absence is a sentence, not a greyed-out row.
   // Nor is one whose driver is its only runtime (Gemini on agy acp): there is nothing to choose.
-  for (const a of AGENT_TYPES) {
+  for (const a of WITH_GEMINI) {
     const label = `aria-label="Session runtime for dispatched ${reEscape(AGENT_IDENTITY[a].label)} sessions"`;
     const runtimes = HARNESS_CAPABILITIES[a].runtimes;
     const declares = runtimes.includes("sdk");
@@ -472,7 +475,7 @@ function cardOf(html: string, agent: AgentType): string {
 
 test("only a harness that declares an advisor gets the Advisor rows", () => {
   const html = render({}, {}, null, true);
-  for (const agent of AGENT_TYPES) {
+  for (const agent of WITH_GEMINI) {
     const card = cardOf(html, agent);
     const label = AGENT_IDENTITY[agent].label;
     const declared = HARNESS_CAPABILITIES[agent].advisor !== null;

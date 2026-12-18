@@ -487,9 +487,12 @@ export function TranscriptPanel({
   // Hydrated from the history map rather than starting empty, so re-opening a session
   // you had scrolled back through shows that scroll-back immediately instead of blanking
   // to the stream's tail and making you find your place again.
-  const [messages, setMessages] = useState<TranscriptMessage[]>(() =>
+  const [durableMessages, setMessages] = useState<TranscriptMessage[]>(() =>
     flattenHistory(readHistory(sessionId)),
   );
+  const [live, setLive] = useState<{ sessionId: string; turn: TranscriptMessage } | null>(null);
+  const messages = useMemo(() => live?.sessionId === sessionId && !durableMessages.some((m) => m.id === live.turn.id)
+    ? [...durableMessages, live.turn] : durableMessages, [durableMessages, live, sessionId]);
   // Only a session with a checkout and a handler that can open one has any use for the
   // listing; without both, a path in the prose stays the text the agent typed. Keyed on the
   // newest message once the session is between turns, so a file written while you watch
@@ -1048,6 +1051,10 @@ export function TranscriptPanel({
           msg = JSON.parse(ev.data) as TranscriptStreamMsg;
         } catch {
           return;
+        }
+        if (msg.type === "unavailable") setLive(null);
+        else if (msg.live !== undefined || msg.type === "init" || msg.type === "resume") {
+          setLive(msg.live ? { sessionId, turn: msg.live } : null);
         }
         if (msg.type === "init") {
           // The start-over path: a first connect, or a resume the server refused because

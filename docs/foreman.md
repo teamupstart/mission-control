@@ -197,6 +197,8 @@ pull-request creation, review follow-through and CI are explicitly deferred to w
 completion next. So a Goal that also says "open a pull request" is satisfied when the
 implementation is, because that clause was deferred - and nothing else about the bar changes.
 The Ship/Bugfix contract comes from the task's durable `Kind`, never from transcript prose.
+See [Task completion contract](agent-guides/architecture.md#task-completion-contract) for the
+shared per-kind requirements and deferred shipping boundary.
 Personal sessions retain their ordinary completion boundary. See
 [work queues](work-queues.md) for the whole prompted path.
 
@@ -570,7 +572,13 @@ SQLite, so a restart of either process changes nothing.
   by a new verification rather than a repeat of its gaps. A notice that failed starts nothing, and
   after the window the covered verdict recovers or escalates as before.
 
-A failed draft does not lose the question: the card is filed with the current intent in the box.
+A draft that returns the current intent's wording, and a failed draft (which falls back to the
+current intent), leave nothing to decide: the daemon refuses the filing with 409 and files no
+card, so you are not asked. The worker then treats the filing as one the daemon refused, which is
+an ordinary hold for `stale` and an escalation as before for `budget_spent`. Because the episode
+still has no Foreman card, the next verification that finds the intent stale drafts again. Wording
+is compared ignoring spacing and line endings only: dropping the line `Automatic handoff: operator
+only` is a change and still asks.
 What the operator's answers do is described under
 [Intent cards](sessions.md#intent-cards).
 

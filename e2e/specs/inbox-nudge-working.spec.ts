@@ -23,7 +23,9 @@ async function capture(target: Locator, name: string, page: Page): Promise<void>
   if (process.env.MC_E2E_EVIDENCE !== "1") return;
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
-  await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 3000 }).catch(() => undefined);
+  await expect(page.locator(".tooltip")).toHaveCount(0, { timeout: 3000 }).catch((error: unknown) => {
+    console.warn(`[evidence] tooltip remained visible before capturing ${name}:`, error);
+  });
   await target.screenshot({ path: join(EVIDENCE, `${name}.png`) });
   console.log(`CAPTURED e2e/.artifacts/inbox-nudge-working/${name}.png`);
 }

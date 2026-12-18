@@ -592,11 +592,13 @@ export class ReplyManager {
   /** Bounded retry timer to finish durable proof cleanup after a failed preview rollback write. */
   private proofCleanupTimer: unknown;
   /**
-   * Request IDs whose follow-up is in flight, so a batch mark-read refuses them as `protected`. Only
-   * `followUp()` needs it: it awaits, so a batch can run between its start and the task being recorded.
-   * `reply()` is synchronous and handles the row before it returns, so no batch can interleave with it.
+   * Request IDs whose follow-up is in flight, with how many overlap, so a batch mark-read refuses them
+   * as `protected`. Only `followUp()` needs it: it awaits, so a batch can run between its start and the
+   * task being recorded. A second follow-up for the same Reply can start while the first is still
+   * running, so the entry stays until the last one settles. `reply()` is synchronous and handles the
+   * row before it returns, so no batch can interleave with it.
    */
-  private readonly protectedActionIds = new Set<string>();
+  private readonly protectedActionIds = new Map<string, number>();
   private wasEnabled: boolean;
   private wasFocusedInbox: boolean;
   private retentionDays: number;
@@ -2375,7 +2377,7 @@ export class ReplyManager {
             error: "These replies are currently hidden or muted. Refresh and try again.",
           };
         }
-        if (row.follow_up_task_id !== null || row.reply_request_id !== null || this.protectedActionIds.has(id)) {
+        if (row.follow_up_task_id !== null || row.reply_request_id !== null || (this.protectedActionIds.get(id) ?? 0) > 0) {
           d.exec("ROLLBACK");
           return {
             ok: false,
@@ -2546,13 +2548,15 @@ export class ReplyManager {
    */
   async followUp(requestId: string, words: string, port: FollowUpTaskPort): Promise<FollowUpRun<VoiceReplyItem>> {
     if (!this.enabled) return { ok: false, status: 404, error: NOT_LISTED, item: null, taskId: null };
-    this.protectedActionIds.add(requestId);
+    this.protectedActionIds.set(requestId, (this.protectedActionIds.get(requestId) ?? 0) + 1);
     try {
       const outcome = await this.followUps.run(requestId, words, port);
       const reply = outcome.item ? item(outcome.item) : null;
       return outcome.ok ? { ok: true, item: reply!, taskId: outcome.taskId } : { ...outcome, item: reply };
     } finally {
-      this.protectedActionIds.delete(requestId);
+      const remaining = (this.protectedActionIds.get(requestId) ?? 1) - 1;
+      if (remaining > 0) this.protectedActionIds.set(requestId, remaining);
+      else this.protectedActionIds.delete(requestId);
     }
   }
 

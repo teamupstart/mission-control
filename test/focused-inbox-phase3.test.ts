@@ -682,6 +682,84 @@ test("read-batch refuses a Reply whose follow-up is still in flight, even before
   assert.deepEqual((await after.json() as { clearedIds: string[] }).clearedIds, ["fu-2"], "a settled follow-up releases the Reply");
 });
 
+test("read-batch keeps refusing a Reply until the last overlapping follow-up settles, not only the first", async t => {
+  enableFlags(t, {
+    voice: true,
+    "voice-spoken-replies": true,
+    "voice-inbox-replies": true,
+    [FOCUSED_INBOX_FLAG_ID]: true,
+  });
+  const registry = new Registry();
+  const replies = new ReplyManager(registry, { now: () => T0 + 10_000 });
+  t.after(() => replies.stop());
+  const app = new Hono();
+  registerVoiceReplyRoutes(app, replies);
+  const postBatch = (body: unknown) => app.request("/api/voice/replies/read-batch", {
+    method: "POST",
+    headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const followUpTaskId = (id: string) =>
+    (openDb().prepare("SELECT follow_up_task_id AS taskId FROM voice_replies WHERE request_id = ?").get(id) as { taskId: string | null }).taskId;
+  const stateOf = (id: string) =>
+    (openDb().prepare("SELECT state FROM voice_replies WHERE request_id = ?").get(id) as { state: string }).state;
+
+  const conv = "conv:55555555555555555555555555555555";
+  seedDbReply({ id: "ov-1", filedAt: T0 + 1000, conversationKey: conv, text: "Finished the work" });
+  openDb().prepare("UPDATE voice_replies SET repository = '/repo' WHERE request_id = 'ov-1'").run();
+
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>(resolve => { open = resolve; });
+    let started!: () => void;
+    const reached = new Promise<void>(resolve => { started = resolve; });
+    return { open, opened, started, reached };
+  };
+  const first = gate();
+  const second = gate();
+  // The first follow-up ends without recording a task. The second, queued behind it for the same
+  // Reply, is the one still creating its task when the first settles.
+  const firstPort: FollowUpTaskPort = {
+    create: async () => {
+      first.started();
+      await first.opened;
+      return { ok: false, status: 503, error: "The backlog is unavailable." };
+    },
+    exists: () => true,
+    dispatch: async () => ({ ok: true }),
+  };
+  const secondPort: FollowUpTaskPort = {
+    create: async (_request, record) => {
+      second.started();
+      await second.opened;
+      record("task-ov-1");
+      return { ok: true, taskId: "task-ov-1" };
+    },
+    exists: () => true,
+    dispatch: async () => ({ ok: true }),
+  };
+
+  const firstRun = replies.followUp("ov-1", "First try.", firstPort);
+  await first.reached;
+  const secondRun = replies.followUp("ov-1", "Second try.", secondPort);
+  first.open();
+  assert.equal((await firstRun).ok, false);
+  await second.reached;
+  assert.equal(followUpTaskId("ov-1"), null, "the second follow-up has recorded no task yet");
+
+  const token = replyBatchSnapshotToken(conv, [replies.get("ov-1")!]);
+  const during = await postBatch({ ids: ["ov-1"], groupKey: conv, snapshotToken: token });
+  assert.equal(during.status, 409, "the first follow-up settling must not release the Reply the second still holds");
+  assert.equal((await during.json() as { code?: string }).code, "protected");
+  assert.equal(stateOf("ov-1"), "filed");
+
+  second.open();
+  const outcome = await secondRun;
+  assert.equal(outcome.ok, true, "the second follow-up was not disturbed by the refused batch");
+  assert.equal(followUpTaskId("ov-1"), "task-ov-1");
+  assert.equal(replies.get("ov-1"), null, "a dispatched follow-up handles the Reply");
+});
+
 test("1,001-item partial batch marks first 1,000 in one transaction,reports 1 remaining, and retries only the remaining captured ID without clearing a concurrent 1,002nd arrival", async t => {
   enableFlags(t, {
     voice: true,

@@ -319,14 +319,23 @@ test("a gone session says its history is unavailable, a changed conversation ask
     await originals.getByRole("textbox", { name: /Reply to Finch/ }).fill("Check the release branch too.");
 
     const changed = "The originating conversation changed. Finch is now running in \"Finch Run 2\". Confirm handoff before sending.";
-    await page.route("**/api/voice/replies/*/reply", (route) => route.fulfill({
-      status: 409,
-      contentType: "application/json",
-      body: JSON.stringify({ error: changed, code: "target-changed", currentTargetSessionId: session.id, currentTargetName: "Finch Run 2" }),
-    }), { times: 1 });
+    // The daemon names the live session as the new target; the card only shows its guard for that
+    // session, so the stub answers with it and the assertions below pin what the card sent and when.
+    let firstSend: unknown;
+    await page.route("**/api/voice/replies/*/reply", (route) => {
+      firstSend = route.request().postDataJSON();
+      return route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: changed, code: "target-changed", currentTargetSessionId: session.id, currentTargetName: "Finch Run 2" }),
+      });
+    }, { times: 1 });
     await originals.getByRole("button", { name: "Send reply" }).click();
     await expect(originals.getByText(changed)).toBeVisible();
     await expect(originals.getByRole("alert")).toHaveText("Not sent. Allow the send to Finch Run 2 first.");
+    // Nothing was confirmed before the operator allowed it.
+    expect(firstSend).toMatchObject({ text: "Check the release branch too." });
+    expect(firstSend).not.toHaveProperty("confirmTargetSessionId");
     await expect(originals.getByRole("button", { name: "Send reply" })).toBeDisabled();
     await expect(originals.getByRole("textbox", { name: /Reply to Finch/ })).toHaveValue("Check the release branch too.");
 

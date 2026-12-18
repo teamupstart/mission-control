@@ -68,7 +68,7 @@ export function bandTabs(list: HomeDispatchWorkflowBandRuns): BandTab[] {
     })),
     ...list.runs.filter((run) => !shown.has(run.id)).map((run) => runTab(run, "open")),
     ...(list.sessionGoneRuns ?? []).map((run) => runTab(run, "gone")),
-    ...(list.history ?? []).map((run) => runTab(run, "history")),
+    ...(list.deduplicatedHistory ?? list.history ?? []).map((run) => runTab(run, "history")),
   ];
 }
 

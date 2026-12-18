@@ -106,14 +106,15 @@ test("with Headless mode off the command says so and opens nothing", async ($, o
 });
 
 test("the mod draws an armed session before its first run and polls the same session through a completed run", async ($, on) => {
-  const history = [{ ...RUNS.runs[0], id: "shipped", sessionName: "Shipped", status: "completed" }];
+  const deduplicatedHistory = [{ ...RUNS.runs[0], id: "shipped", sessionName: "Shipped", status: "completed" }];
   const sessionGoneRuns = [{ ...RUNS.runs[0], id: "gone", sessionName: "Gone" }];
   let newest = null;
   const { clock, seen } = world(on, REGISTRATION, () => ({
     runs: [],
     liveSessions: [{ id: "s1", sessionName: "Fixing", workflowName: "Review", repoRoot: null, state: "working", tone: "running", run: newest }],
     sessionGoneRuns,
-    history,
+    history: newest ? [newest] : deduplicatedHistory,
+    deduplicatedHistory,
   }));
   await start($, clock);
   await $.command.run({ command: "mission-control-workflows", args: "" });
@@ -133,6 +134,8 @@ test("the mod draws an armed session before its first run and polls the same ses
   expect(seen.paths).toContain("/dispatch/workflow-runs/run-1?session=s1");
   expect(await ui.find({ type: "Text", text: /● Fixing/ })).toBeDefined();
   expect(await ui.find({ type: "Text", text: /working · run completed/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /✓ Shipped/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /✓ Mod run gate/ })).toBeUndefined();
   expect(await ui.find({ type: "Text", text: /^Round 2$/ })).toBeDefined();
   await ui.unmount();
 });

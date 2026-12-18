@@ -69,11 +69,10 @@ export const HomeDispatchWorkflowBandRunsSchema = z.object({
   liveSessions: z.array(HomeDispatchWorkflowBandSessionSchema).optional(),
   /** Open runs whose recorded session has exited or is missing, including unbound runs. */
   sessionGoneRuns: z.array(HomeDispatchWorkflowBandRunSchema).optional(),
-  /**
-   * The newest finished runs not already shown on a live session tab, as many as `history` asked for.
-   * Optional so an older daemon's answer still parses; absent means none.
-   */
+  /** The newest finished runs, including those shown on live tabs, for older mods. */
   history: z.array(HomeDispatchWorkflowBandRunSchema).optional(),
+  /** The newest finished runs outside the live tabs. Both lists honor the requested limit. */
+  deduplicatedHistory: z.array(HomeDispatchWorkflowBandRunSchema).optional(),
 });
 export type HomeDispatchWorkflowBandRuns = z.infer<typeof HomeDispatchWorkflowBandRunsSchema>;
 

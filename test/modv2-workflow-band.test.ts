@@ -61,15 +61,17 @@ const open = ({ runId = "a", tabId = runId, ...patch }: Partial<WorkflowBandView
 const FRAME = { columns: 100, maxRows: 30, isFocused: false };
 
 test("live session tabs show session activity independently of their newest run", () => {
+  const completed = run("a", { status: "completed" });
   const tabs = bandTabs({
     runs: [run("sibling"), run("open")],
     liveSessions: [
-      { id: "fixing", sessionName: "Fixing", workflowName: "Review", repoRoot: null, state: "working", tone: "running", run: run("a", { status: "completed" }) },
+      { id: "fixing", sessionName: "Fixing", workflowName: "Review", repoRoot: null, state: "working", tone: "running", run: completed },
       { id: "armed", sessionName: "Armed", workflowName: "Review", repoRoot: null, state: "idle", tone: "waiting", run: null },
       { id: "reviewing", sessionName: "Reviewing", workflowName: "Review", repoRoot: null, state: "idle", tone: "waiting", run: run("open") },
     ],
     sessionGoneRuns: [run("gone", { sessionName: "Gone" })],
-    history: [run("done", { sessionName: "Shipped", status: "completed" })],
+    history: [completed],
+    deduplicatedHistory: [run("done", { sessionName: "Shipped", status: "completed" })],
   });
   const band = buildBand(tabs, VIEW, open({ tabId: null, runId: null }));
   const draw = (selected: typeof band) => words(drawWorkflowBand(UI, { ...FRAME, columns: 150 }, { band: selected, tabs, problem: null, loaded: true }, () => undefined));
@@ -85,6 +87,12 @@ test("live session tabs show session activity independently of their newest run"
   const gone = buildBand(tabs, { ...VIEW, runId: "gone" }, open({ tabId: "gone", runId: "gone" }));
   assert.match(draw(gone), /running · session gone/);
   assert.match(draw(gone), /Round 2 of 16/);
+});
+
+test("the band uses legacy history when deduplicated history is absent and honors an empty deduplicated list", () => {
+  const list = { runs: [], history: [run("done", { status: "completed" })] };
+  assert.deepEqual(bandTabs(list).map(({ id, group }) => [id, group]), [["done", "history"]]);
+  assert.deepEqual(bandTabs({ ...list, deduplicatedHistory: [] }), []);
 });
 
 test("the band follows the run until the person chooses: the first run, its stage now, its round as the dashboard counts them", () => {

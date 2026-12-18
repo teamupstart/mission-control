@@ -84,7 +84,7 @@ test("the newest active run keeps the session tab when an older repository revie
   assert.deepEqual(tabs?.map((tab) => [tab.id, tab.run?.id]), [[armed.id, "other"], [fixing.id, "newer"]]);
 });
 
-test("history keeps earlier finished runs even while their session has a tab", () => {
+test("legacy history keeps the run on a session tab and deduplicated history fills the limit with earlier runs", () => {
   const first = binding(fixing.id, { id: "first", repoRoot: "/first" });
   const second = binding(fixing.id, { id: "second", repoRoot: "/second" });
   const older = summary({ id: "older", sessionId: fixing.id, bindingId: first.id, status: "failed", startedAt: 10, updatedAt: 40 });
@@ -92,7 +92,8 @@ test("history keeps earlier finished runs even while their session has a tab", (
   const departed = summary({ id: "departed", sessionId: "gone", status: "completed", updatedAt: 30 });
   const list = workflowBandList([newest, older, departed], [fixing], [first, second], 2, () => true);
   assert.deepEqual(list.liveSessions?.map((tab) => tab.run?.id), ["newest"]);
-  assert.deepEqual(list.history?.map((run) => run.id), ["older", "departed"]);
+  assert.deepEqual(list.history?.map((run) => run.id), ["newest", "older"]);
+  assert.deepEqual(list.deduplicatedHistory?.map((run) => run.id), ["older", "departed"]);
 });
 
 test("a run's stages read as the dashboard's stage meter reads them, and it opens on the stage it is on", () => {
@@ -254,7 +255,8 @@ test("the daemon lists live bound sessions between runs and exposes open runs wi
     [armed.id, "idle", "waiting", null],
   ]);
   assert.deepEqual(body.sessionGoneRuns?.map((run) => run.id), ["exited-open", "stale"]);
-  assert.deepEqual(body.history?.map((run) => run.id), ["fixing-old", "done-4", "done-3"]);
+  assert.deepEqual(body.history?.map((run) => run.id), ["fixing-latest", "fixing-old", "done-4"]);
+  assert.deepEqual(body.deduplicatedHistory?.map((run) => run.id), ["fixing-old", "done-4", "done-3"]);
   assert.equal(HomeDispatchWorkflowBandRunsSchema.safeParse({ runs: body.runs }).success, true);
   assert.deepEqual(body, wire);
 });
@@ -272,9 +274,10 @@ test("the list holds the live session's run and the detail is its stage view", a
   assert.equal(listed.status, 200);
   const body = HomeDispatchWorkflowBandRunsSchema.parse(await listed.json());
   assert.deepEqual(body.runs.map((run) => run.id), ["run"]);
-  assert.deepEqual(body.history?.map((run) => run.id), ["fixing-old", "done-4", "done-3"], "three finished runs unless asked");
+  assert.deepEqual(body.history?.map((run) => run.id), ["fixing-latest", "fixing-old", "done-4"], "three finished runs unless asked");
   const ten = HomeDispatchWorkflowBandRunsSchema.parse(await (await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}&history=10`)).json());
-  assert.equal(ten.history?.length, 5);
+  assert.equal(ten.history?.length, 6);
+  assert.equal(ten.deduplicatedHistory?.length, 5);
   assert.equal((await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}&history=21`)).status, 400, "history past 20 is refused");
 
   const viewed = await get(`/dispatch/workflow-runs/run?repo=${encodeURIComponent(home)}&round=3`);

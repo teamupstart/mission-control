@@ -10,10 +10,9 @@ import { z } from "zod";
 import {
   NEW_WORKFLOW_DRAFT,
   WorkflowCompletionPolicySchema,
-  WorkflowDraftNodeSchema,
   WorkflowEdgeSchema,
+  WorkflowLayoutNodeSchema,
   WorkflowNodeExecutionOverrideSchema,
-  WorkflowPointSchema,
 } from "./protocol.ts";
 import { WORKFLOW_CHECK_SLOTS, WORKFLOW_LIMITS } from "./workflow.ts";
 import type {
@@ -163,12 +162,7 @@ export const LibraryStageSchema = z.union([
 export type LibraryStage = z.infer<typeof LibraryStageSchema>;
 
 /** A draft node whose position may be left out for the daemon to fill. */
-const LibraryGraphNodeSchema = z.discriminatedUnion(
-  "kind",
-  WorkflowDraftNodeSchema.options.map((option) =>
-    option.extend({ position: WorkflowPointSchema.strict().optional() }).strict()) as unknown as
-    [z.ZodObject, ...z.ZodObject[]],
-) as unknown as z.ZodType<WorkflowLayoutNode>;
+const LibraryGraphNodeSchema: z.ZodType<WorkflowLayoutNode> = WorkflowLayoutNodeSchema;
 
 /** A route whose id may be left out: it becomes `${source}~${sourcePort}~${target}~${targetPort}`. */
 const LibraryGraphEdgeSchema = WorkflowEdgeSchema.extend({ id: WorkflowEdgeSchema.shape.id.optional() }).strict();

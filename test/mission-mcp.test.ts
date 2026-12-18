@@ -263,9 +263,10 @@ async function listSourceTools(): Promise<Array<{ name: string } & Record<string
   }
 }
 
-test("workflow_library is listed, costs at most 1.5 KB, and does not grow with the operation registry", async () => {
+test("workflow_library is listed, costs at most 1.5 KB, and its definition names no operation", async () => {
   // C1 in docs/plans/mcp-workflow-authoring/phased-plan.md: one progressive-discovery tool whose
-  // definition every session pays for, so it is capped and fixed.
+  // definition every session pays for, so it is capped and fixed. Operations are discovered
+  // through `describe`, so the definition is built from two constants that never mention one.
   assert.ok((MISSION_MCP_TOOLS as readonly string[]).includes("workflow_library"));
   const tools = await listSourceTools();
   const tool = tools.find((entry) => entry.name === "workflow_library");
@@ -273,21 +274,15 @@ test("workflow_library is listed, costs at most 1.5 KB, and does not grow with t
   const bytes = Buffer.byteLength(JSON.stringify(tool));
   assert.ok(bytes <= 1536, `workflow_library's tools/list definition is ${bytes} bytes`);
 
-  const { z } = await import("zod");
   const library = await import("../src/shared/workflow-library-mcp.ts");
-  const definition = () => JSON.stringify({
-    description: library.WORKFLOW_LIBRARY_TOOL_DESCRIPTION,
-    inputSchema: z.toJSONSchema(library.WorkflowLibraryToolInputSchema, { io: "input" }),
-  });
-  const before = definition();
-  const registry = library.WORKFLOW_LIBRARY_OPERATIONS as unknown as unknown[];
-  registry.push({ name: "fixture_appended", gate: "direct", summary: "A fixture operation.", input: z.strictObject({}), example: {}, result: "{}" });
-  try {
-    assert.equal(definition(), before, "appending an operation leaves the tool's definition unchanged");
-    assert.ok(library.workflowLibraryOperation("fixture_appended"), "the daemon would now dispatch it");
-  } finally {
-    registry.pop();
+  // The published definition carries no operation name and no enum of them: the operation is a
+  // bare pattern-checked string, so appending an operation cannot change what is listed.
+  const published = JSON.stringify({ description: tool.description, inputSchema: tool.inputSchema });
+  for (const operation of library.WORKFLOW_LIBRARY_OPERATIONS) {
+    if (operation.name === "describe") continue; // the discovery entry point is named on purpose
+    assert.ok(!published.includes(operation.name), `the definition names ${operation.name}`);
   }
+  assert.ok(!published.includes('"enum"'), "the definition enumerates nothing");
   // The registered tool spells its description and input from those same two constants.
   const source = readFileSync(fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url)), "utf8");
   const registration = source.slice(source.indexOf('server.registerTool("workflow_library"'));

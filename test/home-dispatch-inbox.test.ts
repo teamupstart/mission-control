@@ -271,6 +271,32 @@ test("the inbox lists a repository's tasks by state, with needs-you ordered by a
   );
 });
 
+test("a question's pending block names the recommended option, and a multi-select one keeps the dashboard link for an older mod", async () => {
+  const h = await homeIn("answer-dialog-pending");
+  const mine = { surface: "home-session" as const, repo: h.repo, session: h.sessionId };
+  addTask({ id: "ad-single", status: "running", sessionId: liveSession("w-ad-single"), repoRoot: h.repo }, mine);
+  addTask({ id: "ad-multi", status: "running", sessionId: liveSession("w-ad-multi"), repoRoot: h.repo }, mine);
+  const asked = reviews.create("w-ad-single", "input", "Q", "Keep?", [{
+    ...QUESTION, options: [{ id: "keep", label: "Keep" }, { id: "del", label: "Delete", recommended: true }],
+  }]);
+  const multiAsked = reviews.create("w-ad-multi", "input", "Q", "Which?", [{
+    id: "q", question: "Which packages?", multiSelect: true, allowOther: true,
+    options: [{ id: "web", label: "web" }, { id: "server", label: "server" }, { id: "cli", label: "cli" }],
+  }]);
+  const inbox = await inboxFor(h);
+  const single = inbox.items.find((i) => i.taskId === "ad-single")!.pending!;
+  assert.equal(single.recommended, "Delete");
+  assert.equal(single.multiSelect, undefined, "absent for a single-choice question");
+  assert.equal(single.dashboardOnly, false);
+  const multi = inbox.items.find((i) => i.taskId === "ad-multi")!.pending!;
+  assert.deepEqual(
+    { kind: multi.kind, options: multi.options, multiSelect: multi.multiSelect, allowsText: multi.allowsText, dashboardOnly: multi.dashboardOnly, recommended: multi.recommended },
+    { kind: "question", options: ["web", "server", "cli"], multiSelect: true, allowsText: true, dashboardOnly: true, recommended: undefined },
+  );
+  // The inbox is global and the registry shared: settled, these leave the other tests' counts alone.
+  for (const review of [asked, multiAsked]) reviews.resolve(review.id, "answer", "done", "human", null);
+});
+
 test("an item carries task shaping's state when the source has one, and nothing until then", async () => {
   const h = await homeIn("shaping");
   addTask({ id: "t-shaped", status: "running" }, { surface: "home-session", repo: h.repo, session: h.sessionId });

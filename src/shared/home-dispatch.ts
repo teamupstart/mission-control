@@ -849,6 +849,11 @@ export type HomeDispatchLaunchContext = z.infer<typeof HomeDispatchLaunchContext
 export const LAUNCH_CONTEXT_PARTS = ["standing", "skill", "contract", "context", "shapers", "skills", "after-work", "text"] as const;
 export type LaunchContextPart = (typeof LAUNCH_CONTEXT_PARTS)[number];
 
+/** The parts that are card sections (`launch.sections`); every other part is read from the shaping record. */
+export const LAUNCH_SECTION_PARTS: readonly LaunchContextPart[] = ["standing", "skill", "contract", "context"];
+/** The parts read from the task's stored shaping record, derived so the two lists cannot drift. */
+export const LAUNCH_SHAPING_PARTS: readonly LaunchContextPart[] = LAUNCH_CONTEXT_PARTS.filter((part) => !LAUNCH_SECTION_PARTS.includes(part));
+
 /**
  * `GET /dispatch/launch-context?task=&part=&shaper=&session=&cwd=`: the operator's read of what
  * Mission Control injected into any task at launch, named by call sign, title or id. `task` may be

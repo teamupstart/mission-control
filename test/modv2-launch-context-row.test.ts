@@ -188,3 +188,12 @@ test("a stored answer round-trips through the schema the row reads", () => {
   const roundTrip: HomeDispatchTaskLaunchContext = HomeDispatchTaskLaunchContextSchema.parse(JSON.parse(JSON.stringify(READ)));
   assert.deepEqual(roundTrip, READ);
 });
+
+test("a listed part whose data is absent draws a visible missing line, never nothing", () => {
+  const { shapers: _dropped, ...without } = READ;
+  const views = launchPartViews(without as HomeDispatchTaskLaunchContext);
+  assert.equal(views.length, READ.parts.length, "every listed part has a view");
+  const missing = views.find((v) => v.part === "shapers")!;
+  assert.equal(missing.summary, "missing");
+  assert.match(missing.lines[0]!, /lists shapers but carries no data/);
+});

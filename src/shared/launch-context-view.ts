@@ -69,56 +69,77 @@ function promptWords(prompt: TaskSkillPrompt): string {
   return `${prompt.state}${at}${skills}${prompt.reason ? `: ${prompt.reason}` : ""}`;
 }
 
-/** The answer's parts, in drawing order, each ready to draw. */
-export function launchPartViews(read: HomeDispatchTaskLaunchContext): LaunchPartView[] {
-  const views: LaunchPartView[] = [];
-  for (const part of read.parts) {
-    const section = read.launch.sections.find((s) => s.id === part);
-    if (section) {
-      views.push(sectionView(section));
-      continue;
-    }
-    if (part === "shapers" && read.shapers) {
-      const { shapers, record } = read.shapers;
-      if (!read.shapers.available) {
-        views.push({ part, label: "Shapers", summary: "not recorded", lines: [read.shapers.reason ?? "No shaper record."] });
-        continue;
-      }
-      const head = record
-        ? `${record.state === "degraded" ? "Degraded" : "OK"}: ${plural(record.entries, "entry", "entries")}, ${record.bytes} bytes, in ${seconds(record.durationMs)}.${record.truncated ? ` Truncated${record.limit ? ` (${record.limit.reason}, so the section had ${record.limit.bytes} bytes)` : ""}.` : ""}`
-        : "";
-      views.push(shapers.length === 0
-        ? { part, label: "Shapers", summary: "none", lines: [read.shapers.reason ?? "No shaper ran."] }
-        : { part, label: "Shapers", summary: shaperCountsWords(shapers), lines: [...(head ? [head] : []), ...shapers.map(shaperLine)] });
-    } else if (part === "skills" && read.skills) {
-      const { skills } = read.skills;
-      const lines = skills.map((skill) => [
-        `- ${skill.name} (${skill.state}): ${skill.lifecyclePoint} · routed by ${skill.routedBy} · ${skill.verified ? "verified" : "not verified"}`,
-        skill.repositories.length > 0 ? ` · ${skill.repositories.join(", ")}` : "",
-        `\n    reason ${skill.reasonId}${skill.reason ? `: ${skill.reason}` : ""}`,
-      ].join(""));
-      views.push(skills.length > 0
-        ? { part, label: "Skills", summary: plural(skills.length, "routed skill", "routed skills"), lines }
-        : { part, label: "Skills", summary: read.skills.available ? "none" : "not recorded", lines: [read.skills.reason ?? "No skill was routed."] });
-    } else if (part === "after-work" && read.afterWork) {
-      const { skills, prompt } = read.afterWork;
-      const lines = [
+type PartView = (read: HomeDispatchTaskLaunchContext) => LaunchPartView | null;
+
+const unrecorded = (label: string, part: LaunchContextPart, reason: string | null, fallback: string): LaunchPartView =>
+  ({ part, label, summary: "not recorded", lines: [reason ?? fallback] });
+
+/** A card section's part: drawn from `launch.sections`, or null when the answer carries no such section. */
+const sectionPart = (part: LaunchContextPart): PartView => (read) => {
+  const section = read.launch.sections.find((s) => s.id === part);
+  return section ? sectionView(section) : null;
+};
+
+/**
+ * Every part's view, in one table keyed by part. It is exhaustive, so a part added to
+ * `LAUNCH_CONTEXT_PARTS` does not compile until it has a row here, and `mctl describe`, the MCP tool's
+ * plain text and the mod's row all read it. A row returns null only when its data is absent from the
+ * answer; `launchPartViews` then draws a visible "missing" line, never nothing.
+ */
+const PART_VIEWS: Record<LaunchContextPart, PartView> = {
+  standing: sectionPart("standing"),
+  skill: sectionPart("skill"),
+  contract: sectionPart("contract"),
+  context: sectionPart("context"),
+  shapers: (read) => {
+    const part = read.shapers;
+    if (!part) return null;
+    if (!part.available) return unrecorded("Shapers", "shapers", part.reason, "No shaper record.");
+    const { shapers, record } = part;
+    if (shapers.length === 0) return { part: "shapers", label: "Shapers", summary: "none", lines: [part.reason ?? "No shaper ran."] };
+    const head = record
+      ? `${record.state === "degraded" ? "Degraded" : "OK"}: ${plural(record.entries, "entry", "entries")}, ${record.bytes} bytes, in ${seconds(record.durationMs)}.${record.truncated ? ` Truncated${record.limit ? ` (${record.limit.reason}, so the section had ${record.limit.bytes} bytes)` : ""}.` : ""}`
+      : "";
+    return { part: "shapers", label: "Shapers", summary: shaperCountsWords(shapers), lines: [...(head ? [head] : []), ...shapers.map(shaperLine)] };
+  },
+  skills: (read) => {
+    const part = read.skills;
+    if (!part) return null;
+    if (!part.available) return unrecorded("Skills", "skills", part.reason, "No skill record.");
+    const { skills } = part;
+    if (skills.length === 0) return { part: "skills", label: "Skills", summary: "none", lines: [part.reason ?? "No skill was routed."] };
+    const lines = skills.map((skill) => [
+      `- ${skill.name} (${skill.state}): ${skill.lifecyclePoint} · routed by ${skill.routedBy} · ${skill.verified ? "verified" : "not verified"}`,
+      skill.repositories.length > 0 ? ` · ${skill.repositories.join(", ")}` : "",
+      `\n    reason ${skill.reasonId}${skill.reason ? `: ${skill.reason}` : ""}`,
+    ].join(""));
+    return { part: "skills", label: "Skills", summary: plural(skills.length, "routed skill", "routed skills"), lines };
+  },
+  "after-work": (read) => {
+    const part = read.afterWork;
+    if (!part) return null;
+    if (!part.available) return unrecorded("After work", "after-work", part.reason, "No After work was recorded.");
+    const { skills, prompt } = part;
+    return {
+      part: "after-work", label: "After work",
+      summary: [skills.length > 0 ? plural(skills.length, "skill", "skills") : "no skills", prompt ? `prompt ${prompt.state}` : "no prompt"].join(" · "),
+      lines: [
         skills.length > 0 ? `Skills that chose the After work: ${skills.join(", ")}` : "No skill chose the After work.",
         prompt ? `After work prompt: ${promptWords(prompt)}` : "After work prompt: not written for this launch.",
-      ];
-      views.push(read.afterWork.available
-        ? { part, label: "After work", summary: [skills.length > 0 ? plural(skills.length, "skill", "skills") : "no skills", prompt ? `prompt ${prompt.state}` : "no prompt"].join(" · "), lines }
-        : { part, label: "After work", summary: "not recorded", lines: [read.afterWork.reason ?? "No After work was recorded."] });
-    } else if (part === "text" && read.text) {
-      const { text, note, reason } = read.text;
-      if (text === null) {
-        views.push({ part, label: "Delivered text", summary: read.text.available ? "none" : "not recorded", lines: [reason ?? "The delivered text could not be loaded."] });
-      } else {
-        views.push({ part, label: "Delivered text", summary: sizeWords(read.text.bytes) ?? "", lines: [...(note ? [note] : []), "", text] });
-      }
-    }
-  }
-  return views;
+      ],
+    };
+  },
+  text: (read) => {
+    const part = read.text;
+    if (!part) return null;
+    if (part.text === null) return unrecorded("Delivered text", "text", part.reason, "The delivered text could not be loaded.");
+    return { part: "text", label: "Delivered text", summary: sizeWords(part.bytes) ?? "", lines: [...(part.note ? [part.note] : []), "", part.text] };
+  },
+};
+
+/** The answer's parts, in drawing order, each ready to draw. A listed part whose data is absent says so. */
+export function launchPartViews(read: HomeDispatchTaskLaunchContext): LaunchPartView[] {
+  return read.parts.map((part) => PART_VIEWS[part](read) ?? { part, label: part, summary: "missing", lines: [`The answer lists ${part} but carries no data for it.`] });
 }
 
 /** How a renderer styles; `mctl` colors, the MCP tool does not. */

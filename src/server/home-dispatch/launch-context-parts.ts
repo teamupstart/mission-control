@@ -5,6 +5,7 @@ import {
   type LaunchContextPart,
   LAUNCH_CONTEXT_CANDIDATE_LIMIT,
   LAUNCH_CONTEXT_PARTS,
+  LAUNCH_SHAPING_PARTS,
 } from "@shared/home-dispatch.ts";
 import { announcedSkills, shapingCountsLabel, type TaskShaping, type TaskSkillPrompt } from "@shared/shaping.ts";
 import type { Task } from "@shared/types.ts";
@@ -28,8 +29,6 @@ export interface ShapingRead {
   summary: TaskShaping | null;
   afterWork: TaskSkillPrompt | null;
 }
-
-const SHAPING_PARTS: readonly LaunchContextPart[] = ["shapers", "skills", "after-work", "text"];
 
 /** Why there is no record to show, or null when there is one. */
 function missingWhy(read: ShapingRead): string | null {
@@ -93,7 +92,7 @@ export function composeParts(input: PartsInput): PartsAnswer {
     parts: [...parts],
     launch: { sessionId: launch.sessionId, bytes: sections.reduce((sum, section) => sum + (section.bytes ?? 0), 0), sections },
   };
-  if (!SHAPING_PARTS.some((part) => wanted.has(part))) return answer;
+  if (!LAUNCH_SHAPING_PARTS.some((part) => wanted.has(part))) return answer;
 
   const { summary } = shaping;
   const why = missingWhy(shaping);

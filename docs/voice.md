@@ -582,8 +582,10 @@ confirmed release decodes each one and posts their joined text as a single utter
 timings are measured from the first phrase's first sample, and its capture bounds run from that
 phrase's start through the last phrase's end. If the Mac recognizer throws on a phrase, the
 listener logs the failure and sends the other phrases together in order. Their timings still
-include the skipped interval. If no words survive a decode error, the listener reports
-`decode-failed`. A hold that decoded without errors but produced no words reports `no-words`.
+include the skipped interval. The operator sees no notice for such a hold: only the log line
+records the lost phrase, so the posted message can be missing words in its middle. If no words
+survive a decode error, the listener reports `decode-failed`. A hold that decoded without errors
+but produced no words reports `no-words`.
 The live transcript and a dictation preview show
 the whole hold so far under that one onset: the helper decodes each completed phrase once and
 the open phrase on every pass. It can retain the configured message duration plus bounded lead-in and trailing quiet.

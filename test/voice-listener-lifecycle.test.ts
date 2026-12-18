@@ -750,6 +750,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     await until(() => peer.events.includes("holding audio"), "hold to buffer speech");
     peer.release(press);
     await until(() => peer.dictationReports.at(-1) === 0 && peer.posted.length === 1, "recovered hold to settle");
+    // Stderr reaches the harness through its own readline callback, separate from the HTTP and stdout paths.
+    await until(() => peer.diagnostics.some(line => line.includes("reason=decode-failed")), "phrase-failed diagnostic");
     assert.deepEqual(peer.posted, [{ text: "first phrase final phrase", revision: `${peer.grant}:${press}` }]);
     assert.deepEqual(peer.drops, []);
     assert.deepEqual(peer.dictationReports, [1, 0]);

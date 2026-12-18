@@ -179,6 +179,16 @@ test("at three frames the fallback excludes an isolated impulse but retains shor
   }
 });
 
+test("a one-word caption skips an isolated impulse that precedes sustained speech", () => {
+  const audio = Buffer.from(recording).fill(0, 44);
+  audio.writeInt16LE(4096, 44 + 100 * 32);
+  assert.deepEqual(pcmCaptionStarts(audio, 1), [100], "a buffer holding only a click still reports it");
+  audio.fill(16, 44 + 900 * 32, 44 + 900 * 32 + 481 * 2);
+  assert.deepEqual(pcmCaptionStarts(audio, 1), [900]);
+  audio.fill(16, 44 + 100 * 32, 44 + 120 * 32);
+  assert.deepEqual(pcmCaptionStarts(audio, 1), [100], "short speech before the sustained word is kept");
+});
+
 test("proportional cues skip pauses and freeze at the same word on interruption", () => {
   const audio = Buffer.from(recording);
   audio.fill(0, 44);

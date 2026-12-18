@@ -1,3 +1,8 @@
+interface Span { start: number; end: number }
+
+// Sample counts derived from the WAV's rate. `audible` is an amplitude, not a count.
+interface Clock { frame: number; pause: number; audible: number }
+
 // The neural helper writes a fixed mono PCM16 header. Keep silence in
 // the clock and ignore anything after the declared audio data.
 export function pcmCaptionStarts(wav: Uint8Array, wordCount: number): number[] {
@@ -6,13 +11,30 @@ export function pcmCaptionStarts(wav: Uint8Array, wordCount: number): number[] {
   const rate = data.getUint32(24, true);
   if (!rate || data.getUint16(20, true) !== 1 || data.getUint16(22, true) !== 1 || data.getUint16(34, true) !== 16) return [];
   const samples = Math.floor(Math.min(data.getUint32(40, true), wav.length - 44) / 2);
-  const frame = Math.max(1, Math.round(rate / 100)); // 10 ms
-  const pause = rate / 10; // 100 ms
+  const clock: Clock = {
+    frame: Math.max(1, Math.round(rate / 100)), // 10 ms
+    pause: rate / 10, // 100 ms
+    audible: 0.003 * 32768, // same threshold as the listener
+  };
   const ms = (sample: number) => sample * 1000 / rate;
-  const audible = 0.003 * 32768; // same threshold as the listener
+
+  const found = audibleSpans(data, samples, clock);
+  if (!found) return [];
+  const speech = withoutImpulses(found.spans, clock.frame);
+  if (wordCount === 1) return [ms(speech[0]!.start)];
+  const needed = wordCount - speech.length;
+  if (needed === 0) return speech.map(({ start }) => ms(start));
+  return (needed < 0
+    ? selectPhraseStarts(speech, wordCount, clock.pause)
+    : allocateProportionalStarts(speech, found.power, wordCount, clock)).map(ms);
+}
+
+// Group audible samples into spans separated by pauses, and measure the
+// power of each 10 ms frame. Positions are sample indices.
+function audibleSpans(data: DataView, samples: number, { frame, pause, audible }: Clock): { spans: Span[]; power: number[] } | undefined {
   const power: number[] = [];
-  const spans: { start: number; end: number }[] = [];
-  let span: { start: number; end: number } | undefined;
+  const spans: Span[] = [];
+  let span: Span | undefined;
   let previous = -Infinity;
   for (let i = 0; i < samples; i += frame) {
     let sum = 0;
@@ -29,44 +51,50 @@ export function pcmCaptionStarts(wav: Uint8Array, wordCount: number): number[] {
     }
     power.push(sum / frame);
   }
-  if (!span) return [];
+  if (!span) return undefined;
   span.end = previous + 1;
-  if (wordCount === 1) return [ms(spans[0]!.start)];
+  return { spans, power };
+}
 
-  // Reserve each distinct onset before using volume changes within a span.
-  // Only discard single-sample impulses when sustained audio is present.
-  const speech = spans.some(({ start, end }) => end - start >= 3 * frame)
+// Reserve each distinct onset before using volume changes within a span.
+// Only discard single-sample impulses when sustained audio is present, so a
+// buffer holding nothing but a click still reports the click.
+function withoutImpulses(spans: Span[], frame: number): Span[] {
+  return spans.some(({ start, end }) => end - start >= 3 * frame)
     ? spans.filter(({ start, end }) => end - start > 1)
     : spans;
-  const needed = wordCount - speech.length;
-  if (needed === 0) return speech.map(({ start }) => ms(start));
-  if (needed < 0) {
-    // Find the group containing the last available word break. Pauses
-    // less than 100 ms shorter than the group leader compete for its slots.
-    const breaks = speech.slice(1).map(({ start }, i) => ({ start, gap: start - speech[i]!.end }));
-    const gaps = breaks.map(({ gap }) => gap).sort((a, b) => b - a);
-    let leader = gaps[0]!;
-    for (const gap of gaps.slice(1, wordCount - 1)) {
-      if (leader - gap >= pause) leader = gap;
-    }
+}
 
-    // Stronger breaks delimit phrases. Give earlier phrases priority, but
-    // take ambiguous cues within each phrase from the right so an opening
-    // syllable doesn't advance the caption. Otherwise keep onset order.
-    const starts = [speech[0]!.start];
-    const candidates: { start: number; phrase: number }[] = [];
-    for (const { start, gap } of breaks) {
-      if (gap > leader) starts.push(start);
-      else if (leader - gap < pause) candidates.push({ start, phrase: starts.length });
-    }
-    if (starts.length > 1) candidates.sort((a, b) => a.phrase - b.phrase || b.start - a.start);
-    for (const { start } of candidates.slice(0, wordCount - starts.length)) starts.push(start);
-    return starts.sort((a, b) => a - b).map(ms);
+// More onsets than words: choose which onsets begin a word.
+function selectPhraseStarts(speech: Span[], wordCount: number, pause: number): number[] {
+  // Find the group containing the last available word break. Pauses
+  // less than 100 ms shorter than the group leader compete for its slots.
+  const breaks = speech.slice(1).map(({ start }, i) => ({ start, gap: start - speech[i]!.end }));
+  const gaps = breaks.map(({ gap }) => gap).sort((a, b) => b - a);
+  let leader = gaps[0]!;
+  for (const gap of gaps.slice(1, wordCount - 1)) {
+    if (leader - gap >= pause) leader = gap;
   }
 
-  // Allocate words by active speech duration before choosing any burst
-  // cues. Use each span's own level so a louder word cannot starve a quiet
-  // phrase. Keep the original sample positions for the playback clock.
+  // Stronger breaks delimit phrases. Give earlier phrases priority, but
+  // take ambiguous cues within each phrase from the right so an opening
+  // syllable doesn't advance the caption. Otherwise keep onset order.
+  const starts = [speech[0]!.start];
+  const candidates: { start: number; phrase: number }[] = [];
+  for (const { start, gap } of breaks) {
+    if (gap > leader) starts.push(start);
+    else if (leader - gap < pause) candidates.push({ start, phrase: starts.length });
+  }
+  if (starts.length > 1) candidates.sort((a, b) => a.phrase - b.phrase || b.start - a.start);
+  for (const { start } of candidates.slice(0, wordCount - starts.length)) starts.push(start);
+  return starts.sort((a, b) => a - b);
+}
+
+// Fewer onsets than words: spread the surplus words across the spans.
+// Allocate words by active speech duration before choosing any burst
+// cues. Use each span's own level so a louder word cannot starve a quiet
+// phrase. Keep the original sample positions for the playback clock.
+function allocateProportionalStarts(speech: Span[], power: number[], wordCount: number, { frame, audible }: Clock): number[] {
   const intervals = speech.map(({ start, end }) => {
     const first = Math.floor(start / frame);
     const limit = Math.ceil(end / frame);
@@ -90,7 +118,7 @@ export function pcmCaptionStarts(wav: Uint8Array, wordCount: number): number[] {
     const target = Math.round(offset * wordCount / total);
     const remaining = intervals.length - index - 1;
     const through = Math.min(wordCount - remaining, Math.max(starts.length + 1, target));
-    starts.push(ms(start));
+    starts.push(start);
     const slots = through - starts.length;
     if (!slots) continue;
 
@@ -103,13 +131,13 @@ export function pcmCaptionStarts(wav: Uint8Array, wordCount: number): number[] {
       const begin = i;
       while (i < limit && power[i]! >= release) i++;
       if (i - begin < 3) continue;
-      if (!firstBurst) extras.push(ms(Math.floor((begin + i) / 2) * frame));
+      if (!firstBurst) extras.push(Math.floor((begin + i) / 2) * frame);
       firstBurst = false;
     }
     if (extras.length >= slots) {
       starts.push(...extras.slice(-slots));
     } else {
-      for (let j = 1; j <= slots; j++) starts.push(ms(start + j * (end - start) / (slots + 1)));
+      for (let j = 1; j <= slots; j++) starts.push(start + j * (end - start) / (slots + 1));
     }
   }
   return starts;

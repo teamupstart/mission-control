@@ -336,15 +336,24 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T
   return out;
 }
 
+/** The saved selection, kept to the records that are still flagged and still cleanable. */
+export function survivingSelection(saved: readonly string[] | null, issues: readonly WorktreeCleanupIssue[]): string[] | null {
+  if (saved === null) return null;
+  const cleanable = new Set(issues.filter((issue) => issue.cleanable).map((issue) => issue.id));
+  return saved.filter((id) => cleanable.has(id));
+}
+
 /**
  * Put a new set of records into the attention state. When nothing is flagged any more, the
- * stretch is over: its questions, answers and saved selection go with it.
+ * stretch is over: its questions, answers and saved selection go with it. While anything is
+ * still flagged, a pending question stays pending and the saved selection keeps only what is
+ * still there and cleanable.
  */
 export function withIssues(
   state: WorktreeCleanupAttentionState, issues: WorktreeCleanupIssue[], lastSweepAt: number | null = state.lastSweepAt,
 ): WorktreeCleanupAttentionState {
   if (issues.length === 0) return { ...emptyWorktreeCleanupAttention(), resurfaceRevision: state.resurfaceRevision, lastSweepAt };
-  return { ...state, issues, lastSweepAt };
+  return { ...state, issues, savedSelectedIds: survivingSelection(state.savedSelectedIds, issues), lastSweepAt };
 }
 
 /** Key-order-free form of a JSON value: a parsed copy and a freshly built one compare equal. */

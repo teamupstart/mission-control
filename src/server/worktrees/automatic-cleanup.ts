@@ -21,7 +21,7 @@ import type { WorktreePoolRow, WorktreeSlotRow } from "./store.ts";
 import { pathContains } from "./occupancy.ts";
 import {
   attentionMoved, capIssues, deriveIssueFlags, finishIssues, holdingIssueDraft, leftoverIssueDraft, NO_PULL_REQUEST, sameAttention, slotIssueDraft,
-  slotNeedsOperator, slotOwnerTaskId, slotOwnership, taskCheckouts, taskIssueDraft, taskOwnership, taskPullRequest, withIssues,
+  slotNeedsOperator, slotOwnerTaskId, slotOwnership, survivingSelection, taskCheckouts, taskIssueDraft, taskOwnership, taskPullRequest, withIssues,
   type CleanupIssueDraft, type CleanupPreviewReader, type TaskPullRequest,
 } from "./cleanup-attention.ts";
 
@@ -511,16 +511,23 @@ export class WorktreeSweep {
   }
 
   /**
-   * Attach an answer and bring the card back. An answer to a question that is no longer the
-   * pending one (it was cleared, or the stretch ended) is dropped.
+   * Attach an answer and bring the card back, after re-validating the records so a cleanup that
+   * ran while the question was answered is seen. A strict no-op when nothing is flagged any more
+   * or the question is no longer the pending one (it was cleared, or the stretch ended): a stale
+   * answer never resurfaces an empty card. Otherwise the answer keeps only the records that are
+   * still there, and the saved selection only those still cleanable.
    */
-  completeQuestion(exchange: WorktreeCleanupQaExchange): WorktreeCleanupAttentionState {
+  async completeQuestion(exchange: WorktreeCleanupQaExchange): Promise<WorktreeCleanupAttentionState> {
+    await this.revalidateAttention();
     return this.writeAttention((current) => {
-      if (current.pendingQuestion?.id !== exchange.id) return current;
+      if (current.issues.length === 0 || current.pendingQuestion?.id !== exchange.id) return current;
+      const live = new Set(current.issues.map((issue) => issue.id));
+      const answered = { ...exchange, inspectedIds: exchange.inspectedIds.filter((id) => live.has(id)) };
       return {
         ...current,
         pendingQuestion: null,
-        qaHistory: [...current.qaHistory, exchange].slice(-WORKTREE_CLEANUP_QA_HISTORY_LIMIT),
+        qaHistory: [...current.qaHistory, answered].slice(-WORKTREE_CLEANUP_QA_HISTORY_LIMIT),
+        savedSelectedIds: survivingSelection(current.savedSelectedIds, current.issues),
         resurfaceRevision: current.resurfaceRevision + 1,
       };
     });

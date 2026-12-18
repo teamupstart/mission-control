@@ -1979,8 +1979,8 @@ test("re-validation drops what was resolved elsewhere, and the stretch's questio
   const again = w.sweep.beginQuestion({ id: "q-2", question: "and reg?", selectedIds: [], now: 6 });
   assert.deepEqual(again.ok ? null : again.reason, "question-pending");
   const exchange = { id: "q-1", question: "what is in local?", answerMarkdown: "notes.md", inspectedIds: ["leftover:task/local"], askedAt: 5, answeredAt: 9, fallbackReason: null };
-  assert.equal(w.sweep.completeQuestion({ ...exchange, id: "stale" }).pendingQuestion?.id, "q-1", "an answer to another question is dropped");
-  const answered = w.sweep.completeQuestion(exchange);
+  assert.equal((await w.sweep.completeQuestion({ ...exchange, id: "stale" })).pendingQuestion?.id, "q-1", "an answer to another question is dropped");
+  const answered = await w.sweep.completeQuestion(exchange);
   assert.equal(answered.pendingQuestion, null);
   assert.deepEqual(answered.qaHistory, [exchange]);
   assert.equal(answered.resurfaceRevision, 1, "the card comes back");
@@ -2021,12 +2021,45 @@ test("re-validation refreshes who owns a record: a resumed task's checkouts stop
     "a task whose checkouts are gone is resolved");
 });
 
+test("an answer that arrives after a cleanup keeps only what is still flagged, and none at all when nothing is", async (t) => {
+  const w = attentionWorld(t);
+  await w.sweep.run("manual");
+  const selected = ["task:dirty", "leftover:task/local", "registered:task/reg"];
+  assert.equal(w.sweep.beginQuestion({ id: "q-1", question: "?", selectedIds: selected, now: 5 }).ok, true);
+
+  // Some flagged worktrees are cleaned up while the question is answered.
+  w.setRetention([row("dirty", { lastError: null })]);
+  rmSync(w.paths.local, { recursive: true });
+  const midway = await w.sweep.revalidateAttention();
+  assert.equal(midway.pendingQuestion?.id, "q-1", "the question stays pending while anything is flagged");
+  assert.deepEqual(midway.savedSelectedIds, ["registered:task/reg"], "the saved selection keeps what is still cleanable");
+
+  rmSync(w.paths.unk, { recursive: true });
+  const exchange = {
+    id: "q-1", question: "?", answerMarkdown: "a", askedAt: 5, answeredAt: 9, fallbackReason: null,
+    inspectedIds: ["task:dirty", "leftover:task/local", "registered:task/reg", "unknown:task/unk"],
+  };
+  const answered = await w.sweep.completeQuestion(exchange);
+  assert.equal(answered.pendingQuestion, null);
+  assert.deepEqual(answered.issues.map((issue) => issue.id), ["registered:task/reg"], "completing re-validates first");
+  assert.deepEqual(answered.qaHistory.map((entry) => entry.inspectedIds), [["registered:task/reg"]]);
+  assert.deepEqual(answered.savedSelectedIds, ["registered:task/reg"]);
+  assert.equal(answered.resurfaceRevision, 1);
+
+  // Everything is cleaned up while a second question is answered: its answer is dropped.
+  assert.equal(w.sweep.beginQuestion({ id: "q-2", question: "?", selectedIds: [], now: 10 }).ok, true);
+  rmSync(w.paths.reg, { recursive: true });
+  const late = await w.sweep.completeQuestion({ ...exchange, id: "q-2" });
+  assert.deepEqual(late, { ...EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, resurfaceRevision: 1, lastSweepAt: 1_900_000_000_000 },
+    "no answer is appended and the card is not resurfaced");
+});
+
 test("an answer beyond the fifth pushes the oldest out of the stretch", async (t) => {
   const w = attentionWorld(t);
   await w.sweep.run("manual");
   for (let i = 0; i < 7; i += 1) {
     w.sweep.beginQuestion({ id: `q-${i}`, question: `${i}`, selectedIds: [], now: i });
-    w.sweep.completeQuestion({ id: `q-${i}`, question: `${i}`, answerMarkdown: "a", inspectedIds: [], askedAt: i, answeredAt: i, fallbackReason: null });
+    await w.sweep.completeQuestion({ id: `q-${i}`, question: `${i}`, answerMarkdown: "a", inspectedIds: [], askedAt: i, answeredAt: i, fallbackReason: null });
   }
   const state = w.sweep.attentionState();
   assert.deepEqual(state.qaHistory.map((exchange) => exchange.id), ["q-2", "q-3", "q-4", "q-5", "q-6"]);

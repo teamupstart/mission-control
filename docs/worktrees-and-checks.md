@@ -1033,8 +1033,12 @@ Between sweeps, a task change or removal, or a worktree change the sweep did not
 the records within two seconds without Git: a record whose task was returned or proved, whose slot
 left its quarantine, whose folder is gone or whose holding entry is no longer stuck leaves, and a
 task's status and pull request are refreshed. When the last record leaves, any question about
-them, its answers and the saved selection go with it. A question still pending when the daemon
-starts is cleared, because the daemon that was answering it is gone.
+them, its answers and the saved selection go with it. While anything is still flagged, a pending
+question stays pending and the saved selection keeps only the records that are still cleanable.
+An answer re-validates the records first. It is dropped when nothing is flagged any more or its
+question is no longer the pending one; otherwise it keeps only the records that are still there.
+A question still pending when the daemon starts is cleared, because the daemon that was answering
+it is gone.
 
 The registry reads the records live into the SSE snapshot as `worktreeCleanupAttention` and
 broadcasts every change as `worktree_cleanup_changed`, carrying the whole state. A sweep that

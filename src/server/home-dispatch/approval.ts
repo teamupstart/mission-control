@@ -79,7 +79,9 @@ export function reviewShapeOf(review: ReviewItem): ReviewShape {
   if (isGoalAmendmentReview(review) || isInstructionProposal(review.id) || isStoredIntentCard(review)) {
     return { type: "dashboard-only", decisions: Math.max(decisions.length, 1) };
   }
-  if (decisions.length > 1 || decisions[0]?.multiSelect) {
+  // One decision, single or multiple choice, is a question. A multi-select one is answered with
+  // `options` (`questionSettlement`), and its inbox item keeps `dashboardOnly` for an older mod.
+  if (decisions.length > 1) {
     return { type: "dashboard-only", decisions: decisions.length };
   }
   return { type: "question", decision: decisions[0] ?? null };
@@ -162,14 +164,19 @@ export function pendingFor(review: ReviewItem, resident: boolean): InboxPending 
     case "question": {
       const decision = shape.decision;
       const question = decision?.question ?? (review.body.trim() || review.title);
+      const recommended = decision?.options.find((o) => o.recommended)?.label;
+      const multiSelect = decision?.multiSelect === true;
       return {
         ...base,
         kind: resident ? "resident-request" : "question",
         question,
         ...(decision ? { options: decision.options.map((o) => o.label) } : {}),
+        ...(recommended !== undefined ? { recommended } : {}),
+        ...(multiSelect ? { multiSelect: true as const } : {}),
         // A question with options and no free-text field refuses text alone; one with no options is text.
         allowsText: decision ? decision.allowOther === true : true,
-        dashboardOnly: false,
+        // A mod that predates `multiSelect` would offer one pick of several, so it keeps the dashboard's link.
+        dashboardOnly: multiSelect,
       };
     }
     case "plan":

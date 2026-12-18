@@ -14,6 +14,7 @@ import {
   locateAgyTranscript,
   parseAgyMessages,
 } from "../src/server/harness/gemini/transcript.ts";
+import { agySiblingTranscript } from "../src/server/harness/gemini/meta.ts";
 import { HARNESSES } from "../src/server/harness/index.ts";
 import { launchTextFingerprint, launchEchoFingerprint, launchPresentationFor } from "../src/server/launch-presentation.ts";
 import { observedActivity } from "../src/web/lib/conversation-activity.ts";
@@ -50,7 +51,7 @@ const TRANSCRIPT = [
   step(0, "USER_INPUT", { content: "<USER_REQUEST>\nFix health.ts\n</USER_REQUEST>\n<ADDITIONAL_METADATA>local time</ADDITIONAL_METADATA>" }),
   step(1, "PLANNER_RESPONSE", {
     model: "gemini-4-neon-high", input_tokens: 2000, cache_read_tokens: 8000, output_tokens: 40,
-    tool_calls: [{ name: "view_file", args: { AbsolutePath: JSON.stringify("/repo/health.ts") } }],
+    tool_calls: [{ name: "view_file", args: { AbsolutePath: "/repo/health.ts" } }],
   }),
   step(2, "GENERIC", { content: "file contents" }),
   step(3, "PLANNER_RESPONSE", { model: "gemini-4-neon-high", input_tokens: 2100, cache_read_tokens: 9000, output_tokens: 60, content: "Fixed the health check." }),
@@ -141,6 +142,47 @@ test("the activity rail lists every agy tool call from both compact and full tra
   assert.deepEqual(nativeJsonFile[0]!.tools, [
     { name: "write_file", input: JSON.stringify({ Path: "/repo/data.json", Content: "{\"ok\":true}" }) },
   ]);
+});
+
+test("tool-call args decode by shape: native strings that look like JSON stay as written, compact JSON-encoded values decode", () => {
+  // transcript_full.jsonl stores native values. A map whose strings merely look like JSON keeps
+  // them as strings: "true" is not true, and "123" is not 123.
+  const lookalikes = step(1, "PLANNER_RESPONSE", {
+    model: "gemini-4-neon-high",
+    tool_calls: [
+      { name: "run_command", args: { CommandLine: "true" } },
+      { name: "grep_search", args: { Query: "123" } },
+    ],
+  });
+  const full = geminiTranscript.messages!.initial(transcriptFile("native-lookalike-args", `${lookalikes}\n`));
+  assert.deepEqual(full.messages[0]!.tools, [
+    { name: "run_command", input: JSON.stringify({ CommandLine: "true" }) },
+    { name: "grep_search", input: JSON.stringify({ Query: "123" }) },
+  ]);
+  // Compact transcript.jsonl JSON-encodes every value, so a string argument is quoted and the
+  // others keep their types once decoded.
+  const encoded = step(1, "PLANNER_RESPONSE", {
+    model: "gemini-4-neon-high",
+    tool_calls: [{ name: "run_command", args: {
+      CommandLine: JSON.stringify("true"),
+      Background: JSON.stringify(true),
+      WaitSeconds: JSON.stringify(5),
+    } }],
+  });
+  const compact = geminiTranscript.messages!.initial(transcriptFile("compact-encoded-args", `${encoded}\n`, "transcript.jsonl"));
+  assert.deepEqual(compact.messages[0]!.tools, [
+    { name: "run_command", input: JSON.stringify({ CommandLine: "true", Background: true, WaitSeconds: 5 }) },
+  ]);
+});
+
+test("the full and compact transcript names are paired by one helper", () => {
+  const logs = join(root, "siblings", "logs");
+  assert.equal(agySiblingTranscript(join(logs, "transcript.jsonl"), "full"), join(logs, "transcript_full.jsonl"));
+  assert.equal(agySiblingTranscript(join(logs, "transcript_full.jsonl"), "compact"), join(logs, "transcript.jsonl"));
+  // A path that is already the wanted kind, or any other name, has no sibling to name.
+  assert.equal(agySiblingTranscript(join(logs, "transcript_full.jsonl"), "full"), null);
+  assert.equal(agySiblingTranscript(join(logs, "transcript.jsonl"), "compact"), null);
+  assert.equal(agySiblingTranscript(join(logs, "other.jsonl"), "full"), null);
 });
 
 test("an agy MCP call renders under its server and tool for both compact and full arg shapes", () => {

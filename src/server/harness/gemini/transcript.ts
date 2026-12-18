@@ -1,13 +1,13 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { join } from "node:path";
 import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
 import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
 import type { EmitReplyRecord, TranscriptMessages, TranscriptSession, TranscriptSpec } from "../types.ts";
 import { inspectJsonlLineTopLevelFields, inspectJsonlLineTopLevelFieldsAsync, jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
 import type { TranscriptSource } from "../../util/file-tail.ts";
 import { TOOL_INPUT_CAP } from "../claude/transcript.ts";
-import { agyPassiveRead, agyStep, type AgyStep } from "./meta.ts";
+import { AGY_FULL_TRANSCRIPT, agyPassiveRead, agySiblingTranscript, agyStep, type AgyStep } from "./meta.ts";
 
 // A Gemini session's history, read from the Antigravity CLI's full transcript file.
 //
@@ -31,9 +31,6 @@ import { agyPassiveRead, agyStep, type AgyStep } from "./meta.ts";
 
 export { AGY_PASSIVE_TAIL_BYTES, agyContextWindowSize, agyPassiveRead } from "./meta.ts";
 
-const AGY_COMPACT_TRANSCRIPT = "transcript.jsonl";
-const AGY_FULL_TRANSCRIPT = "transcript_full.jsonl";
-
 /** agy's default gemini dir, `~/.gemini`. Mission Control never writes in it. */
 export function agyGeminiDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.HOME?.trim() || homedir(), ".gemini");
@@ -46,11 +43,8 @@ export function agyTranscriptPath(agentSessionId: string, geminiDir = agyGeminiD
 
 /** Upgrade a stored compact `transcript.jsonl` path to its untruncated sibling when present. */
 function preferFullSibling(path: string): string {
-  if (basename(path) === AGY_COMPACT_TRANSCRIPT) {
-    const full = join(dirname(path), AGY_FULL_TRANSCRIPT);
-    if (existsSync(full)) return full;
-  }
-  return path;
+  const full = agySiblingTranscript(path, "full");
+  return full && existsSync(full) ? full : path;
 }
 
 /** The file when it exists, else null: a new conversation has none until its first turn. */
@@ -78,13 +72,17 @@ export function agyUserText(content: string): string {
 
 /**
  * Decode one `tool_calls[].args` map. `transcript_full.jsonl` stores native JSON values, while
- * compact `transcript.jsonl` JSON-encodes every argument value as a string. Decode only when every
- * entry is a JSON-encoded string so native string arguments (such as JSON file contents) stay intact.
+ * compact `transcript.jsonl` JSON-encodes every argument value as a string. A record carries no
+ * mark of which file it came from, so decode only when every entry is a JSON-encoded string and at
+ * least one of them decodes to a string. Compact `JSON.stringify`s a string-typed argument into a
+ * quoted string, so a compact call with any such argument always qualifies. A native map whose
+ * strings merely look like JSON (`"true"`, `"123"`, a JSON file body) never does, and stays as written.
  */
 function decodeAgyToolArgs(args: Record<string, unknown>): Record<string, unknown> {
   const entries = Object.entries(args);
   if (entries.length === 0) return {};
   const decoded: Record<string, unknown> = {};
+  let encodedString = false;
   for (const [key, value] of entries) {
     if (typeof value !== "string") return args;
     try {
@@ -92,8 +90,9 @@ function decodeAgyToolArgs(args: Record<string, unknown>): Record<string, unknow
     } catch {
       return args;
     }
+    if (typeof decoded[key] === "string") encodedString = true;
   }
-  return decoded;
+  return encodedString ? decoded : args;
 }
 
 /** One `tool_calls` entry, accepting both `transcript_full.jsonl` native args and compact JSON-encoded args. */

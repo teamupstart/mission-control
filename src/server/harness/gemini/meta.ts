@@ -16,6 +16,23 @@ import { readTailLines } from "../../util/file-tail.ts";
 /** Bytes to scan from the tail for a passive read. */
 export const AGY_PASSIVE_TAIL_BYTES = 256 * 1024;
 
+/** agy's compact transcript: long fields middle-truncated at about 4 KiB, tool-call args JSON-encoded. */
+export const AGY_COMPACT_TRANSCRIPT = "transcript.jsonl";
+/** agy's full transcript, beside the compact one: untruncated steps with native tool-call args. */
+export const AGY_FULL_TRANSCRIPT = "transcript_full.jsonl";
+
+/**
+ * The sibling transcript of the other kind in the same logs directory: the full file beside a
+ * compact path (`kind` "full"), the compact file beside a full path (`kind` "compact"), and null
+ * for any other name. The one place the two names are paired, so the history reader and the
+ * passive poller cannot drift apart if agy renames either file.
+ */
+export function agySiblingTranscript(path: string, kind: "full" | "compact"): string | null {
+  const from = kind === "full" ? AGY_COMPACT_TRANSCRIPT : AGY_FULL_TRANSCRIPT;
+  const to = kind === "full" ? AGY_FULL_TRANSCRIPT : AGY_COMPACT_TRANSCRIPT;
+  return basename(path) === from ? join(dirname(path), to) : null;
+}
+
 /**
  * The context window of an agy model id, or the default when the id is unknown. Gemini 4
  * models report 1,048,576 at session start; Claude through agy reports 1,000,000 (spike answer
@@ -133,13 +150,11 @@ export function agyPassiveRead(path: string): TranscriptPassiveRead {
   const list = steps(path);
   let meta = computeAgyRuntimeMeta(list);
   let activity = computeAgySessionActivity(list);
-  if ((!meta || !activity) && basename(path) === "transcript_full.jsonl") {
-    const compact = join(dirname(path), "transcript.jsonl");
-    if (existsSync(compact)) {
-      const compactSteps = steps(compact);
-      meta ??= computeAgyRuntimeMeta(compactSteps);
-      activity ??= computeAgySessionActivity(compactSteps);
-    }
+  const compact = !meta || !activity ? agySiblingTranscript(path, "compact") : null;
+  if (compact && existsSync(compact)) {
+    const compactSteps = steps(compact);
+    meta ??= computeAgyRuntimeMeta(compactSteps);
+    activity ??= computeAgySessionActivity(compactSteps);
   }
   return { meta, activity };
 }

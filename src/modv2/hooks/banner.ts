@@ -6,12 +6,12 @@ import { BUILD_COMMAND } from "./version.ts";
 /**
  * The banner above the prompt, three rows in a bordered card, a blank row under the title:
  *
- *   ╭──────────────────────────────────────────────────────────────────────────────╮
- *   │ ▀▀ Mission Control                                    3 running · 1 needs you │
- *   │                                                                                │
- *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2    │
- *   │ Health  ● Daemon  ● Foreman  Open app ↗                                          │
- *   ╰──────────────────────────────────────────────────────────────────────────────╯
+ *   ╭────────────────────────────────────────────────────────────────────────────────────╮
+ *   │ ▀▀ Mission Control                                         3 running · 1 needs you │
+ *   │                                                                                    │
+ *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2         │
+ *   │ Health  ● Daemon  ● Foreman  Open app ↗  i Open inbox  l Open launcher  a Answer 2 │
+ *   ╰────────────────────────────────────────────────────────────────────────────────────╯
  *
  * Who it is with the two counts that want a glance beside it, the open work by kind (the backlog
  * among them), then the machinery beneath it. Each kind's square is its dashboard accent
@@ -21,8 +21,12 @@ import { BUILD_COMMAND } from "./version.ts";
  * draws its top tile in its color and its bottom tile in its background. It is the brand, so it
  * never changes; the daemon's health has its own dot and border. The third row labels itself
  * Health: a dot for the daemon and one for Foreman, which breathes while the service is well and
- * is still otherwise, then the link that opens the dashboard. While the daemon is not well the row
- * names its address and the reason instead, and Foreman and the link are left out.
+ * is still otherwise, then the link that opens the dashboard, then the inbox toggle and the common
+ * commands as buttons (`CommandButton`), in the order given: the launcher toggle (Headless mode)
+ * and Answer with how many questions it would open (the Answer in Claude Code preview). While the
+ * daemon is not well the row names its address and the reason instead, and Foreman and the link are
+ * left out. A narrow band shortens or leaves out the commands, each below its own width, before
+ * anything the row had before them.
  *
  * The border is the theme's quiet gray while all is well and turns amber or red when it is not.
  *
@@ -46,6 +50,15 @@ export const LOGO = [
 
 /** Below this many columns the daemon line keeps the address and drops the sentence around it. */
 export const COMPACT_DAEMON_BELOW = 90;
+/**
+ * Where the common commands give way, each by its own width so the one added last can go first.
+ * In a card, with the longest words (`Foreman stopped`, `Close inbox`, a two-digit count), the row
+ * takes 97 columns with every button whole, 91 with the launcher shortened to `l Launcher`, 79
+ * without the launcher and 66 without Answer too.
+ */
+export const LAUNCHER_SHORT_BELOW = 100;
+export const LAUNCHER_HIDE_BELOW = 92;
+export const ANSWER_HIDE_BELOW = 80;
 /**
  * Rows the bordered card takes: its three rows, one blank row under the title, and the border.
  * With fewer the banner is drawn bare, its rows touching, so it still fits a short terminal.
@@ -113,6 +126,8 @@ export interface BannerModel {
   open: { url: string } | null;
   frame: Frame;
   borderColor: Color;
+  /** The band's width, which decides which common commands fit (`fittedCommands`). */
+  columns: number;
 }
 
 export const HEALTH_COLOR: Record<BannerHealth, string> = {
@@ -302,6 +317,7 @@ export function bannerModel(status: MissionStatus, columns: number, maxRows: num
     open: status.health === "healthy" && status.daemonUrl !== "" ? { url: status.daemonUrl } : null,
     frame,
     borderColor: BORDER[health],
+    columns,
   };
 }
 
@@ -339,6 +355,65 @@ export interface PaneToggle {
 /** The toggle's label: the band's own hotkey and what a press does. */
 export function paneToggleLabel(pane: Pick<PaneToggle, "open">): string {
   return pane.open ? PANE_TOGGLE_CLOSE : PANE_TOGGLE_OPEN;
+}
+
+/**
+ * A common command the Health row offers as a button after the inbox toggle. The row draws them in
+ * the order given; a press runs the command's own path, so the button and the command never differ.
+ */
+export interface CommandButton {
+  key: string;
+  hotkey: string;
+  label: string;
+  /** A shorter label for a band narrower than `below` columns. */
+  short?: { label: string; below: number };
+  /** Left out of a band narrower than this many columns; the one to go first has the highest. */
+  hideBelow: number;
+  /** Drawn quiet: nothing to do now, though the button stays where the person looks for it. */
+  quiet?: boolean;
+  onPress: () => void;
+}
+
+/** The commands a band `columns` wide has room for, each with the label it fits. */
+export function fittedCommands(columns: number, commands: readonly CommandButton[]): CommandButton[] {
+  return commands
+    .filter((command) => columns >= command.hideBelow)
+    .map((command) => (command.short && columns < command.short.below ? { ...command, label: command.short.label } : command));
+}
+
+/** The launcher's toggle, what `/mission-control-dispatch` opens. Not a digit: the menu holds those. */
+export const LAUNCHER_TOGGLE_HOTKEY = "l";
+
+export function launcherButton(launcher: { open: boolean; onToggle: () => void }): CommandButton {
+  return {
+    key: "launcher-toggle",
+    hotkey: LAUNCHER_TOGGLE_HOTKEY,
+    label: `${LAUNCHER_TOGGLE_HOTKEY} ${launcher.open ? "Close" : "Open"} launcher`,
+    short: { label: `${LAUNCHER_TOGGLE_HOTKEY} Launcher`, below: LAUNCHER_SHORT_BELOW },
+    hideBelow: LAUNCHER_HIDE_BELOW,
+    onPress: launcher.onToggle,
+  };
+}
+
+/** Answer, what `/mission-control-answer` opens. */
+export const ANSWER_HOTKEY = "a";
+
+/** `waiting` is how many questions a press would open. */
+export function answerButton(answer: { waiting: number; onPress: () => void }): CommandButton {
+  return {
+    key: "answer",
+    hotkey: ANSWER_HOTKEY,
+    label: answer.waiting > 0 ? `${ANSWER_HOTKEY} Answer ${answer.waiting}` : `${ANSWER_HOTKEY} Answer`,
+    hideBelow: ANSWER_HIDE_BELOW,
+    quiet: answer.waiting === 0,
+    onPress: answer.onPress,
+  };
+}
+
+/** The Health row's buttons: the inbox toggle, then the common commands in order. */
+export interface BannerActions {
+  pane?: PaneToggle;
+  commands?: readonly CommandButton[];
 }
 
 /** The dot before the daemon: its color says how the daemon is, and a ring says it has not answered yet. */
@@ -400,7 +475,7 @@ export const HEALTH_LABEL = "Health";
 /** The link that opens the dashboard in the browser, after the services. */
 export const OPEN_LABEL = "Open app ↗";
 
-function daemonRow(model: BannerModel, els: BannerElements, pane: PaneToggle | undefined): RenderElement[] {
+function daemonRow(model: BannerModel, els: BannerElements, actions: BannerActions): RenderElement[] {
   const { before, url, isLink, after } = model.daemon;
   const address = isLink && els.Link ? els.Link({ href: url, label: url }) : els.Text({ dimColor: true, children: url });
   const parts: RenderElement[] = [
@@ -441,13 +516,18 @@ function daemonRow(model: BannerModel, els: BannerElements, pane: PaneToggle | u
     // A label that cannot be pressed leaves the person no way to the app, so the address is shown too.
     if (els.Link && els.opensLinks === false) parts.push(els.Text({ dimColor: true, children: model.open.url }));
   }
-  if (pane && els.Button) {
+  const { pane, commands = [] } = actions;
+  if (!els.Button) return parts;
+  if (pane) {
     parts.push(els.Button({ key: "inbox-toggle", label: paneToggleLabel(pane), hotkey: PANE_TOGGLE_HOTKEY, onPress: pane.onToggle }));
+  }
+  for (const command of fittedCommands(model.columns, commands)) {
+    parts.push(els.Button({ key: command.key, label: command.label, hotkey: command.hotkey, onPress: command.onPress, ...(command.quiet ? { dimColor: true } : {}) }));
   }
   return parts;
 }
 
-function rows(model: BannerModel, els: BannerElements, spaced: boolean, pane: PaneToggle | undefined): RenderElement[] {
+function rows(model: BannerModel, els: BannerElements, spaced: boolean, actions: BannerActions): RenderElement[] {
   const logo = els.Text({ children: LOGO.map((cell) => els.Text({ color: cell.top, backgroundColor: cell.bottom, children: "▀" })) });
   return [
     els.Box({
@@ -463,14 +543,14 @@ function rows(model: BannerModel, els: BannerElements, spaced: boolean, pane: Pa
     }),
     // The one blank row sets the title apart from the rows below it, which read together.
     els.Box({ key: "work", flexDirection: "row", ...(spaced ? { marginTop: 1 } : {}), children: [workCells(els, model.work)] }),
-    els.Box({ key: "daemon", flexDirection: "row", gap: DAEMON_GAP, children: daemonRow(model, els, pane) }),
+    els.Box({ key: "daemon", flexDirection: "row", gap: DAEMON_GAP, children: daemonRow(model, els, actions) }),
   ];
 }
 
-/** `pane`, when given, adds the inbox toggle to the Health row. */
-export function bannerTree(model: BannerModel, els: BannerElements, pane?: PaneToggle): RenderElement {
+/** `actions`, when given, adds its buttons to the Health row: the inbox toggle and the common commands. */
+export function bannerTree(model: BannerModel, els: BannerElements, actions: BannerActions = {}): RenderElement {
   if (model.frame === "bare") {
-    return els.Box({ key: "banner", flexDirection: "column", paddingX: 1, children: rows(model, els, false, pane) });
+    return els.Box({ key: "banner", flexDirection: "column", paddingX: 1, children: rows(model, els, false, actions) });
   }
   return els.Box({
     key: "banner",
@@ -478,6 +558,6 @@ export function bannerTree(model: BannerModel, els: BannerElements, pane?: PaneT
     borderStyle: "round",
     borderColor: model.borderColor,
     paddingX: 1,
-    children: rows(model, els, true, pane),
+    children: rows(model, els, true, actions),
   });
 }

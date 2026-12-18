@@ -214,7 +214,7 @@ export function pageOf(question: DialogQuestion, state: PageState): DialogPage {
     return {
       ...base,
       multiSelect: false,
-      prompt: `${question.prompt}\n\nType your answer under Other.`,
+      prompt: `${question.prompt}\n\nAnswer in your own words.`,
       choices: [{ shown: SKIP_LABEL, means: { skip: true } }, { shown: DASHBOARD_LABEL, means: { dashboard: true } }],
     };
   }
@@ -321,12 +321,18 @@ export const settledLine = (title: string): string => `Already answered elsewher
 
 export const NOTHING_WAITING = "Nothing needs you right now.";
 
-/** Said once a session while Direct decision answers is off, which the dialog's Other needs. */
-export const DIRECT_ANSWERS_OFF =
-  "Mission Control will open questions in Claude Code's dialog once Direct decision answers is on. Turn it on in Mission Control under Settings > Feature flags.";
+/**
+ * Said once, by the command, while Direct decision answers is off: the dialog's free-text choice is
+ * on every question, and only that flag makes every question take typed words.
+ */
+export const DIRECT_ANSWERS_OFF = "Typed answers may be refused until Direct decision answers is on (Settings > Feature flags).";
 
-/** `/mission-control-answer` before the daemon has answered a read. */
-export const NOT_READ_YET = "Mission Control has not answered yet, so there is nothing to open. Try again in a moment.";
+/** `/mission-control-answer` when the daemon did not answer its read of the inbox. */
+export const NOT_READ = "Mission Control did not answer, so nothing opened. Try again in a moment.";
+
+/** `/mission-control-answer` once the preview, or Headless mode under it, turned off after the command was declared. */
+export const PREVIEW_OFF =
+  "Answer in Claude Code is off. It needs Headless mode and the Answer in Claude Code preview on in Mission Control under Settings > Feature flags.";
 
 /** The command's answer: how many questions open, and each the dashboard keeps. */
 export function openingLine(asked: number, dashboard: readonly string[]): string {

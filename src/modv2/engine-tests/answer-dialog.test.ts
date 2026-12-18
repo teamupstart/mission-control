@@ -2,9 +2,9 @@
 // Not part of the repository's type check, as with `inbox.test.ts` beside it: the kit it imports
 // (`claude-code/testing`) is the engine's own. The engine type-checks it under `claude plugin test`.
 //
-// The answer dialog as the engine runs it: the poller's reads open Claude Code's own question dialog
-// (`$.ui.ask`, raised as a `tool.call` of AskUserQuestion, which the test answers), and the answer
-// goes to `POST /dispatch/answers`. The hooks registered with `on` stand for the engine and the
+// The answer dialog as the engine runs it: `/mission-control-answer` opens Claude Code's own question
+// dialog (`$.ui.ask`, raised as a `tool.call` of AskUserQuestion, which the test answers), never a
+// poll, and the answer goes to `POST /dispatch/answers`. The hooks registered with `on` stand for the engine and the
 // Mission Control daemon, so nothing reaches a real daemon and no model is called. The pure layers
 // are covered by `test/modv2-answer-dialog-*.test.ts`.
 import type { On } from "claude-code";
@@ -55,16 +55,19 @@ interface World {
   posts: Record<string, unknown>[];
   toasts: string[];
   commands: string[];
-  draft: string;
+  /** Runs as a dialog opens, before its reply: what changes in the daemon while the person reads it. */
+  whileOpen: (() => void) | null;
   /** Another session answered first: the daemon refuses this one's answer as already settled. */
   answeredElsewhere: boolean;
   /** Holds the next registration's answer until it settles; the answer carries the flags as they were when asked. */
   holdNextRegistration: Promise<void> | null;
+  /** The daemon answers its inbox with an error, so a reader keeps what it last read. */
+  inboxDown: boolean;
 }
 
 /** The engine beneath the mod, with a daemon whose inbox the test edits and a dialog it answers. */
 function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswers: true }) {
-  const state: World = { flags, items: [], replies: [], asks: [], posts: [], toasts: [], commands: [], draft: "", answeredElsewhere: false, holdNextRegistration: null };
+  const state: World = { flags, items: [], replies: [], asks: [], posts: [], toasts: [], commands: [], whileOpen: null, answeredElsewhere: false, holdNextRegistration: null, inboxDown: false };
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -80,10 +83,12 @@ function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswe
     state.toasts.push(e.text);
     return { value: undefined };
   });
-  on("prompt.read", () => ({ value: { text: state.draft, cursor: state.draft.length } }));
   on("tool.call", { tool: "AskUserQuestion" }, (_, e) => {
     const [asked] = e.questions;
     state.asks.push({ question: asked.question, header: asked.header, labels: asked.options.map((option) => option.label), multiSelect: asked.multiSelect });
+    const change = state.whileOpen;
+    state.whileOpen = null;
+    change?.();
     const reply = state.replies.shift();
     if (reply === undefined || reply === DISMISS) return { deny: "dismissed" };
     return { result: { questions: e.questions, answers: { [asked.question]: reply } } };
@@ -99,6 +104,7 @@ function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswe
       return reply(200, registration(flags));
     }
     if (path.startsWith("/dispatch/inbox")) {
+      if (state.inboxDown) return reply(500, { error: "the inbox is down" });
       return reply(200, {
         items: state.items,
         needsYou: state.items.map((item) => item.taskId),
@@ -125,13 +131,20 @@ function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswe
   return { clock, state };
 }
 
-/** Starts the session, lets the first read seed what is already waiting, then lists `items` for the next poll. */
-async function startThenList($, clock, state: World, items: World["items"]) {
+/** The band above the prompt, where the banner's Health row carries the Answer button. */
+const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 8, bodyColumns: 120, scroll: { offset: 0, bodyRows: 8 }, view: {} } } as const;
+
+/** Starts the session; nothing opens until the command runs. */
+async function start($, clock) {
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
-  state.items = items;
-  await clock.advance(ACTIVE_POLL_MS);
+}
+
+/** Runs `/mission-control-answer` and lets every dialog it opens play out. */
+async function answer($, clock) {
+  const ran = await $.command.run({ command: COMMAND, args: "" });
   await clock.settle();
+  return ran;
 }
 
 /** The answer each test sends, without the session the mod adds. */
@@ -140,37 +153,32 @@ const answerOf = (post: Record<string, unknown>) => {
   return rest;
 };
 
-test("a new question opens one dialog with the recommended option first, sends the bare label, and never opens twice", async ($, on) => {
+test("a new question opens nothing by itself; the command opens it, recommended first, and sends the bare label", async ($, on) => {
   const { clock, state } = world(on);
-  state.replies = ["Delete (Recommended)"];
-  await startThenList($, clock, state, [question("r1", 1, { recommended: "Delete" })]);
+  await start($, clock);
+  state.items = [question("r1", 1, { recommended: "Delete" })];
+  await clock.advance(ACTIVE_POLL_MS * 2);
+  await clock.settle();
+  expect(state.asks).toHaveLength(0);
   expect(state.commands).toContain(COMMAND);
+
+  state.replies = ["Delete (Recommended)"];
+  const ran = await answer($, clock);
+  expect(ran.text).toBe("Opening 1 question.");
   expect(state.asks).toHaveLength(1);
   expect(state.asks[0]).toEqual({ question: "task r1\n\nQuestion r1?", header: "task r1", labels: ["Delete (Recommended)", "Keep"], multiSelect: false });
   expect(state.posts.map(answerOf)).toEqual([{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Delete" }]);
   expect(state.posts[0].sessionId).toBe("s1");
   expect(state.toasts).toContain("Sent to task r1: Delete");
-
-  // The same request listed again (a stale read) is not asked a second time.
-  state.items = [question("r1", 1)];
-  await clock.advance(ACTIVE_POLL_MS);
-  await clock.settle();
-  expect(state.asks).toHaveLength(1);
 });
 
-test("questions already waiting when the session starts do not open by themselves", async ($, on) => {
+test("the command opens several one at a time, oldest first; a dismissed one stays and the next run reopens it", async ($, on) => {
   const { clock, state } = world(on);
-  state.items = [question("r1", 1)];
-  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
-  await clock.advance(ACTIVE_POLL_MS * 2);
-  await clock.settle();
-  expect(state.asks).toHaveLength(0);
-});
-
-test("several open one at a time, oldest first; a dismissed one stays and only the command reopens it", async ($, on) => {
-  const { clock, state } = world(on);
+  await start($, clock);
+  state.items = [question("late", 20), question("early", 10)];
   state.replies = [DISMISS, "Keep"];
-  await startThenList($, clock, state, [question("late", 20), question("early", 10)]);
+  const ran = await answer($, clock);
+  expect(ran.text).toBe("Opening 2 questions, oldest first.");
   expect(state.asks.map((ask) => ask.question)).toEqual(["task early\n\nQuestion early?", "task late\n\nQuestion late?"]);
   expect(state.posts.map(answerOf)).toEqual([{ action: "answer", taskId: "t-late", reviewId: "late", option: "Keep" }]);
 
@@ -179,17 +187,14 @@ test("several open one at a time, oldest first; a dismissed one stays and only t
   expect(state.asks).toHaveLength(2);
 
   state.replies = ["Delete"];
-  const ran = await $.command.run({ command: COMMAND, args: "" });
-  expect(ran.text).toBe("Opening 1 question.");
-  await clock.settle();
+  expect((await answer($, clock)).text).toBe("Opening 1 question.");
   expect(state.asks).toHaveLength(3);
   expect(state.posts.map(answerOf).at(-1)).toEqual({ action: "answer", taskId: "t-early", reviewId: "early", option: "Delete" });
 });
 
 test("single select pages 5, 7, 10 and 12 options, three and More options a page, and sends the pick on any page", async ($, on) => {
   const { clock, state } = world(on);
-  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
-  await clock.settle();
+  await start($, clock);
   const cases = [
     { n: 5, pages: [["Option 1", "Option 2", "Option 3", "More options (2 more)"], ["Option 4", "Option 5"]] },
     { n: 7, pages: [["Option 1", "Option 2", "Option 3", "More options (4 more)"], ["Option 4", "Option 5", "Option 6", "Option 7"]] },
@@ -201,8 +206,7 @@ test("single select pages 5, 7, 10 and 12 options, three and More options a page
     const last = pages.at(-1).at(-1);
     state.replies = [...pages.slice(0, -1).map((page) => page.at(-1)), last];
     state.items = [question(`single-${n}`, n, { options: labels(n) })];
-    await clock.advance(ACTIVE_POLL_MS);
-    await clock.settle();
+    await answer($, clock);
     expect(state.asks.slice(before).map((ask) => ask.labels)).toEqual(pages);
     expect(state.posts.map(answerOf).at(-1)).toEqual({ action: "answer", taskId: `t-single-${n}`, reviewId: `single-${n}`, option: last });
     if (n > 10) expect(state.asks.at(-1).question).toMatch(/2 more options are in the dashboard\./);
@@ -211,8 +215,7 @@ test("single select pages 5, 7, 10 and 12 options, three and More options a page
 
 test("multi select keeps picks across pages for 5, 7, 10 and 12 options and sends every pick", async ($, on) => {
   const { clock, state } = world(on);
-  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
-  await clock.settle();
+  await start($, clock);
   const cases = [
     { n: 5, replies: ["Option 1, More options (2 more)", "Option 5"], sent: ["Option 1", "Option 5"] },
     { n: 7, replies: ["Option 2, Option 3, More options (4 more)", "Option 4, Option 7"], sent: ["Option 2", "Option 3", "Option 4", "Option 7"] },
@@ -223,89 +226,150 @@ test("multi select keeps picks across pages for 5, 7, 10 and 12 options and send
     const before = state.asks.length;
     state.replies = [...replies];
     state.items = [question(`multi-${n}`, n, { options: labels(n), multiSelect: true, dashboardOnly: true })];
-    await clock.advance(ACTIVE_POLL_MS);
-    await clock.settle();
+    await answer($, clock);
     expect(state.asks.slice(before).every((ask) => ask.multiSelect)).toBe(true);
     expect(state.asks.slice(before)).toHaveLength(replies.length);
     expect(state.posts.map(answerOf).at(-1)).toEqual({ action: "answer", taskId: `t-multi-${n}`, reviewId: `multi-${n}`, options: sent });
   }
 });
 
-test("dismissing mid-paging sends nothing, and the command starts the question again from page one", async ($, on) => {
+test("dismissing mid-paging sends nothing, and the next run starts the question again from page one", async ($, on) => {
   const { clock, state } = world(on);
+  await start($, clock);
+  state.items = [question("paged", 1, { options: labels(7) })];
   state.replies = ["More options (4 more)", DISMISS];
-  await startThenList($, clock, state, [question("paged", 1, { options: labels(7) })]);
+  await answer($, clock);
   expect(state.asks).toHaveLength(2);
   expect(state.posts).toHaveLength(0);
   state.replies = ["Option 2"];
-  await $.command.run({ command: COMMAND, args: "" });
-  await clock.settle();
+  await answer($, clock);
   expect(state.asks[2].labels).toEqual(["Option 1", "Option 2", "Option 3", "More options (4 more)"]);
   expect(state.posts.map(answerOf)).toEqual([{ action: "answer", taskId: "t-paged", reviewId: "paged", option: "Option 2" }]);
 });
 
-test("text typed under Other is sent, and a free-text question offers Skip for now and Open in dashboard", async ($, on) => {
+test("typed words are sent, and a free-text question asks for them beside Skip for now and Open in dashboard", async ($, on) => {
   const { clock, state } = world(on);
+  await start($, clock);
+  state.items = [question("opt", 1), question("free", 2, { options: undefined })];
   state.replies = ["archive it instead", "ship it on Friday"];
-  await startThenList($, clock, state, [question("opt", 1), question("free", 2, { options: undefined })]);
+  await answer($, clock);
   expect(state.asks[1].labels).toEqual(["Skip for now", "Open in dashboard"]);
+  expect(state.asks[1].question).toMatch(/Answer in your own words\.$/);
   expect(state.posts.map(answerOf)).toEqual([
     { action: "answer", taskId: "t-opt", reviewId: "opt", text: "archive it instead" },
     { action: "answer", taskId: "t-free", reviewId: "free", text: "ship it on Friday" },
   ]);
 });
 
-test("a plan, a diff and a dashboard-only form are pointed at the dashboard in one line, never asked", async ($, on) => {
+test("a question settled elsewhere while its dialog is open sends nothing and says so", async ($, on) => {
   const { clock, state } = world(on);
-  await startThenList($, clock, state, [
+  await start($, clock);
+  state.items = [question("r1", 1)];
+  state.whileOpen = () => { state.items = []; };
+  state.replies = ["Keep"];
+  await answer($, clock);
+  expect(state.posts).toHaveLength(0);
+  expect(state.toasts).toContain('Already answered elsewhere, or withdrawn: "task r1". Nothing was sent.');
+});
+
+test("a question another session answered first says so in one line instead of the daemon's refusal", async ($, on) => {
+  const { clock, state } = world(on);
+  await start($, clock);
+  state.items = [question("r1", 1)];
+  state.replies = ["Keep"];
+  state.answeredElsewhere = true;
+  await answer($, clock);
+  expect(state.posts).toHaveLength(1);
+  expect(state.toasts).toContain('Already answered elsewhere, or withdrawn: "task r1". Nothing was sent.');
+  expect(state.toasts.some((text) => /already settled/.test(text))).toBe(false);
+});
+
+test("a plan and a dashboard-only form are listed with their links in the command's output, never asked", async ($, on) => {
+  const { clock, state } = world(on);
+  await start($, clock);
+  state.items = [
     question("plan", 1, { kind: "plan", options: undefined, revisionHash: "a".repeat(64), link: "/?plan=p1&revision=2" }),
     question("form", 2, { kind: "plan-decisions", options: undefined, dashboardOnly: true, decisions: 3 }),
-  ]);
+  ];
+  const ran = await answer($, clock);
   expect(state.asks).toHaveLength(0);
-  expect(state.toasts).toContain('"task plan" needs you in the dashboard: http://127.0.0.1:7317/?plan=p1&revision=2');
-  expect(state.toasts).toContain('"task form" needs you in the dashboard: http://127.0.0.1:7317/');
+  expect(ran.text).toContain('"task plan" needs you in the dashboard: http://127.0.0.1:7317/?plan=p1&revision=2');
+  expect(ran.text).toContain('"task form" needs you in the dashboard: http://127.0.0.1:7317/');
 });
 
 test("the command with nothing waiting says so", async ($, on) => {
   const { clock } = world(on);
-  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
-  await clock.settle();
-  const ran = await $.command.run({ command: COMMAND, args: "" });
-  expect(ran.text).toBe("Nothing needs you right now.");
+  await start($, clock);
+  expect((await answer($, clock)).text).toBe("Nothing needs you right now.");
 });
 
 test("with the preview off nothing opens and the command is not declared", async ($, on) => {
   const { clock, state } = world(on, { answerDialog: false, directAnswers: true });
-  await startThenList($, clock, state, [question("r1", 1)]);
+  await start($, clock);
+  state.items = [question("r1", 1)];
+  await clock.advance(ACTIVE_POLL_MS);
+  await clock.settle();
   expect(state.asks).toHaveLength(0);
   expect(state.commands).not.toContain(COMMAND);
 });
 
-test("with Direct decision answers off nothing opens by itself, and it says why once", async ($, on) => {
+test("with Direct decision answers off the command still opens, and says once that typed answers may be refused", async ($, on) => {
   const { clock, state } = world(on, { answerDialog: true, directAnswers: false });
-  await startThenList($, clock, state, [question("r1", 1)]);
+  await start($, clock);
+  state.items = [question("r1", 1)];
+  state.replies = [DISMISS];
+  const first = await answer($, clock);
+  expect(first.text).toBe("Opening 1 question.\nTyped answers may be refused until Direct decision answers is on (Settings > Feature flags).");
+  expect(state.asks).toHaveLength(1);
+  state.replies = [DISMISS];
+  expect((await answer($, clock)).text).toBe("Opening 1 question.");
+  expect(state.toasts.filter((text) => /Direct decision answers/.test(text))).toHaveLength(0);
+});
+
+test("the banner's Answer button counts what the command would open, and a press opens them as the command does", async ($, on) => {
+  const { clock, state } = world(on);
+  await start($, clock);
   state.items = [question("r1", 1), question("r2", 2)];
   await clock.advance(ACTIVE_POLL_MS);
   await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  const button = await ui.find({ key: "answer" });
+  expect(button?.props).toMatchObject({ label: "a Answer 2", hotkey: "a" });
+  expect(button?.props.dimColor).toBeUndefined();
   expect(state.asks).toHaveLength(0);
-  expect(state.toasts.filter((text) => /Direct decision answers/.test(text))).toHaveLength(1);
-});
 
-test("a question waits while the person is typing in the prompt", async ($, on) => {
-  const { clock, state } = world(on);
-  state.draft = "half a th";
-  state.replies = ["Keep"];
-  await startThenList($, clock, state, [question("r1", 1)]);
-  expect(state.asks).toHaveLength(0);
-  state.draft = "half a thought";
-  await clock.advance(2_000);
-  expect(state.asks).toHaveLength(0);
-  await clock.advance(2_000);
+  state.replies = ["Keep", DISMISS];
+  await ui.press({ key: "answer" });
   await clock.settle();
-  expect(state.asks).toHaveLength(1);
+  expect(state.toasts).toContain("Opening 2 questions, oldest first.");
+  expect(state.asks.map((ask) => ask.header)).toEqual(["task r1", "task r2"]);
+  expect(state.posts.map(answerOf)).toEqual([{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Keep" }]);
+  await ui.unmount();
 });
 
-test("the preview turned on mid-session is noticed with the banner hidden, and then opens what is new", async ($, on) => {
+test("with nothing waiting the Answer button stays, quiet, and a press says nothing needs you", async ($, on) => {
+  const { clock, state } = world(on);
+  await start($, clock);
+  const ui = await $.ui.mount(BAND);
+  const button = await ui.find({ key: "answer" });
+  expect(button?.props).toMatchObject({ label: "a Answer", dimColor: true });
+  await ui.press({ key: "answer" });
+  await clock.settle();
+  expect(state.toasts).toContain("Nothing needs you right now.");
+  expect(state.asks).toHaveLength(0);
+  await ui.unmount();
+});
+
+test("with the preview off the banner has no Answer button, and keeps its inbox toggle", async ($, on) => {
+  const { clock } = world(on, { answerDialog: false, directAnswers: true });
+  await start($, clock);
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ key: "inbox-toggle" })).toBeDefined();
+  expect(await ui.find({ key: "answer" })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("the preview turned on mid-session is noticed with the banner hidden, which declares the command", async ($, on) => {
   const { clock, state } = world(on, { answerDialog: false, directAnswers: true });
   state.replies = ["Keep"];
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
@@ -320,20 +384,11 @@ test("the preview turned on mid-session is noticed with the banner hidden, and t
   expect(state.commands).toContain(COMMAND);
 
   state.items = [question("r1", 1)];
-  await clock.advance(ACTIVE_POLL_MS);
+  await clock.advance(QUIET_POLL_MS);
   await clock.settle();
-  expect(state.asks).toHaveLength(1);
+  expect(state.asks).toHaveLength(0);
+  await answer($, clock);
   expect(state.posts.map(answerOf)).toEqual([{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Keep" }]);
-});
-
-test("a question another session answered first says so in one line instead of the daemon's refusal", async ($, on) => {
-  const { clock, state } = world(on);
-  state.replies = ["Keep"];
-  state.answeredElsewhere = true;
-  await startThenList($, clock, state, [question("r1", 1)]);
-  expect(state.posts).toHaveLength(1);
-  expect(state.toasts).toContain('Already answered elsewhere, or withdrawn: "task r1". Nothing was sent.');
-  expect(state.toasts.some((text) => /already settled/.test(text))).toBe(false);
 });
 
 test("a registration answered after its wiring was replaced does not turn the new wiring's preview off", async ($, on) => {
@@ -351,23 +406,22 @@ test("a registration answered after its wiring was replaced does not turn the ne
 
   release();
   await clock.settle();
+  // The command's own read fails, so it goes by the flags the registrations left: the new one's.
+  state.inboxDown = true;
   const ran = await $.command.run({ command: COMMAND, args: "" });
   expect(ran.text).toBe("Nothing needs you right now.");
 });
 
-test("a key typed and deleted inside the wait holds the question, though the draft reads the same", async ($, on) => {
+test("the preview turned off mid-session leaves the command declared, and it says the preview is off", async ($, on) => {
   const { clock, state } = world(on);
-  on("prompt.edit", (_, e) => ({ text: e.text, cursor: e.cursor }));
-  state.draft = "half a thought";
-  state.replies = ["Keep"];
-  await startThenList($, clock, state, [question("r1", 1)]);
-  expect(state.asks).toHaveLength(0);
-  await clock.advance(1_000);
-  await $.prompt.edit({ origin: { kind: "composer" }, text: state.draft, cursor: state.draft.length, start: state.draft.length, end: state.draft.length, inputText: "x" });
-  await clock.advance(1_000);
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(state.asks).toHaveLength(0);
-  await clock.advance(2_000);
+  expect(state.commands).toContain(COMMAND);
+  state.flags = { answerDialog: false, directAnswers: true };
+  state.items = [question("r1", 1)];
+  await clock.advance(ACTIVE_POLL_MS);
   await clock.settle();
-  expect(state.asks).toHaveLength(1);
+  const ran = await $.command.run({ command: COMMAND, args: "" });
+  expect(ran.text).toMatch(/^Answer in Claude Code is off\./);
+  expect(state.asks).toHaveLength(0);
 });

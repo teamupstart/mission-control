@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DaemonResult } from "../src/mod/client.ts";
 import type { HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchReceipt } from "../src/shared/home-dispatch.ts";
-import { TYPING_IDLE_MS, createAnswerDialog, type AnswerDialogDeps } from "../src/modv2/hooks/answer-dialog-controller.ts";
-import { DIRECT_ANSWERS_OFF, NOTHING_WAITING, RECOMMENDED_SUFFIX, moreLabel, settledLine } from "../src/modv2/hooks/answer-dialog-model.ts";
 import { HOME_DISPATCH_ALREADY_SETTLED } from "../src/shared/home-dispatch-inbox.ts";
-import { EMPTY_QUEUE, offerAll, offerFresh, takeNext } from "../src/modv2/hooks/answer-dialog-queue.ts";
+import { createAnswerDialog, type AnswerDialogDeps } from "../src/modv2/hooks/answer-dialog-controller.ts";
+import { DIRECT_ANSWERS_OFF, NOTHING_WAITING, NOT_READ, PREVIEW_OFF, RECOMMENDED_SUFFIX, moreLabel, settledLine } from "../src/modv2/hooks/answer-dialog-model.ts";
+import { EMPTY_QUEUE, lineUp, takeNext } from "../src/modv2/hooks/answer-dialog-queue.ts";
 import type { InboxAnswerRequest } from "../src/modv2/hooks/inbox-controller.ts";
 import { inbox, item } from "./helpers/modv2-inbox-fixtures.ts";
 
@@ -23,55 +23,59 @@ function waiting(reviewId: string, changedAt: number, pending: Partial<NonNullab
   });
 }
 
-function inboxOf(items: HomeDispatchInboxItem[], flags: { answerDialog?: boolean; directAnswers?: boolean } = { answerDialog: true, directAnswers: true }): HomeDispatchInbox {
-  return { ...inbox(items, items.map((it) => it.taskId)), ...flags };
-}
+interface Flags { answerDialog?: boolean; directAnswers?: boolean }
+
+const inboxOf = (items: HomeDispatchInboxItem[], flags: Flags): HomeDispatchInbox => ({ ...inbox(items, items.map((it) => it.taskId)), ...flags });
 
 interface Asked { question: string; options: string[]; header: string; multiSelect?: true }
 
 /**
- * A fake dialog the test answers: each `ask` waits until the test calls `reply` (or `dismiss`), so a
- * test sees exactly what was open and in what order. A fake clock fires timers on `tick`.
+ * A fake daemon and a fake dialog. The daemon lists `items` (an answered one leaves the list, as it
+ * would), and each `ask` waits until the test calls `reply` or `dismiss`, so a test sees exactly
+ * what was open and in what order.
  */
 function harness(overrides: Partial<AnswerDialogDeps> = {}) {
   const asked: Asked[] = [];
   const pending: { resolve: (answer: string) => void; reject: (error: Error) => void }[] = [];
   const sent: InboxAnswerRequest[] = [];
   const notices: string[] = [];
-  const timers: { ms: number; fn: () => void; cancelled: boolean }[] = [];
-  let draft = "";
-  let receipt: (request: InboxAnswerRequest) => DaemonResult<HomeDispatchReceipt> = (request) => ({
-    kind: "ok",
-    value: { reviewId: request.reviewId, taskId: request.taskId, sent: "option" in request && request.option ? request.option : "text" in request && request.text ? request.text : "options" in request ? (request.options ?? []).join(", ") : "", at: 1 },
-  });
+  const daemon = { items: [] as HomeDispatchInboxItem[], flags: { answerDialog: true, directAnswers: true } as Flags, down: false };
+  let receipt: (request: InboxAnswerRequest) => DaemonResult<HomeDispatchReceipt> = (request) => {
+    daemon.items = daemon.items.filter((it) => it.pending?.reviewId !== request.reviewId);
+    return {
+      kind: "ok",
+      value: { reviewId: request.reviewId, taskId: request.taskId, sent: "option" in request && request.option ? request.option : "text" in request && request.text ? request.text : "options" in request ? (request.options ?? []).join(", ") : "", at: 1 },
+    };
+  };
   const deps: AnswerDialogDeps = {
     ask: (question, options) => {
       asked.push({ question, ...options });
       return new Promise((resolve, reject) => pending.push({ resolve, reject }));
     },
+    inbox: async () => (daemon.down ? { kind: "down" } : { kind: "ok", value: inboxOf(daemon.items, daemon.flags) }),
     answer: async (request) => {
       sent.push(request);
       return receipt(request);
     },
     notify: (text) => notices.push(text),
-    draft: async () => draft,
-    after: (ms, fn) => {
-      const timer = { ms, fn, cancelled: false };
-      timers.push(timer);
-      return { cancel: () => { timer.cancelled = true; } };
-    },
     log: () => undefined,
     ...overrides,
   };
   const dialog = createAnswerDialog(deps);
+  dialog.setFlags({ answerDialog: true, directAnswers: true });
   return {
     dialog,
+    daemon,
     asked,
     sent,
     notices,
-    setDraft: (text: string) => { draft = text; },
     refuse: (fn: typeof receipt) => { receipt = fn; },
     open: () => pending.length,
+    command: async () => {
+      const line = await dialog.openAll();
+      await settle();
+      return line;
+    },
     reply: async (answer: string) => {
       const next = pending.shift();
       assert.ok(next, "a dialog is open");
@@ -84,110 +88,76 @@ function harness(overrides: Partial<AnswerDialogDeps> = {}) {
       next.reject(new Error("no answer (dismissed)"));
       await settle();
     },
-    tick: async () => {
-      for (const timer of timers.splice(0)) if (!timer.cancelled) timer.fn();
-      await settle();
-    },
   };
 }
 
-test("the queue: the first read seeds, a new request joins once, oldest first; the command adds dismissed ones", () => {
-  let queue = offerFresh(EMPTY_QUEUE, ["a"]);
-  assert.deepEqual(queue.waiting, [], "the first read opens nothing");
-  queue = offerFresh(queue, ["a", "b", "c"]);
-  assert.deepEqual(queue.waiting.map((entry) => entry.reviewId), ["b", "c"]);
-  assert.equal(offerFresh(queue, ["a", "b", "c"]), queue, "the same read again adds nothing");
-  const taken = takeNext(queue, (id) => id !== "b");
-  assert.equal(taken.next?.reviewId, "c", "one answered elsewhere is skipped");
-  assert.deepEqual(taken.queue.waiting, []);
-  const all = offerAll(taken.queue, ["a", "b", "c"], "c");
-  assert.deepEqual(all.waiting.map((entry) => `${entry.reviewId}:${entry.by}`), ["a:command", "b:command"], "the open one is not queued again");
+test("the queue: a run lines up what waits, oldest first, less the open one and those already in line", () => {
+  let queue = lineUp(EMPTY_QUEUE, ["a", "b"], null);
+  assert.deepEqual(queue, ["a", "b"]);
+  assert.equal(lineUp(queue, ["a", "b"], null), queue, "a second run adds nothing already in line");
+  queue = lineUp(queue, ["a", "b", "c"], "c");
+  assert.deepEqual(queue, ["a", "b"], "the open one is not lined up again");
+  const taken = takeNext(queue);
+  assert.equal(taken.next, "a");
+  assert.deepEqual(taken.queue, ["b"]);
+  assert.equal(takeNext(EMPTY_QUEUE).next, null);
 });
 
-test("a new question opens one dialog, and the same reviewId never opens twice", async () => {
+test("a question never opens by itself, from a poll's read or otherwise", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
-  await settle();
-  assert.equal(h.asked.length, 1);
-  assert.equal(h.asked[0]!.question, "task r1\n\nQuestion r1?");
-  assert.deepEqual(h.asked[0]!.options, ["Keep", "Delete"]);
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
-  await settle();
-  assert.equal(h.asked.length, 1, "a second read does not open a second dialog");
-  await h.reply("Keep");
-  assert.deepEqual(h.sent, [{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Keep" }]);
-  assert.deepEqual(h.notices, ["Sent to task r1: Keep"]);
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
-  await settle();
-  assert.equal(h.asked.length, 1, "an answered question still waiting in a stale read is not asked again");
-});
-
-test("questions already waiting at the first read do not open by themselves", async () => {
-  const h = harness();
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
+  h.dialog.read(inboxOf([], h.daemon.flags));
+  h.dialog.read(inboxOf([waiting("r1", 1)], h.daemon.flags));
   await settle();
   assert.equal(h.asked.length, 0);
 });
 
-test("several waiting open one at a time, oldest first", async () => {
+test("the command opens every question waiting, one at a time, oldest first, and sends each answer", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("late", 20), waiting("early", 10)]));
-  await settle();
+  h.daemon.items = [waiting("late", 20), waiting("early", 10)];
+  assert.equal(await h.command(), "Opening 2 questions, oldest first.");
   assert.equal(h.open(), 1, "never a second dialog while one is open");
-  assert.match(h.asked[0]!.question, /early/);
-  h.dialog.read(inboxOf([waiting("late", 20), waiting("early", 10), waiting("later", 30)]));
-  await settle();
-  assert.equal(h.open(), 1);
+  assert.equal(h.asked[0]!.question, "task early\n\nQuestion early?");
+  assert.deepEqual(h.asked[0]!.options, ["Keep", "Delete"]);
   await h.reply("Keep");
+  assert.equal(h.asked.length, 2);
   assert.match(h.asked[1]!.question, /task late/);
   await h.reply("Delete");
-  assert.match(h.asked[2]!.question, /task later/);
+  assert.deepEqual(h.sent, [
+    { action: "answer", taskId: "t-early", reviewId: "early", option: "Keep" },
+    { action: "answer", taskId: "t-late", reviewId: "late", option: "Delete" },
+  ]);
+  assert.deepEqual(h.notices, ["Sent to task early: Keep", "Sent to task late: Delete"]);
 });
 
-test("a dismissed question sends nothing and does not reopen by itself; the command reopens it", async () => {
+test("a dismissed question sends nothing, stays waiting, and the next run opens it from page one", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([]));
-  const listed = inboxOf([waiting("r1", 1)]);
-  h.dialog.read(listed);
-  await settle();
-  await h.dismiss();
-  assert.deepEqual(h.sent, []);
-  h.dialog.read(listed);
-  await settle();
-  assert.equal(h.asked.length, 1);
-  assert.equal(h.dialog.openAll(), "Opening 1 question.");
-  await settle();
-  assert.equal(h.asked.length, 2);
-  await h.reply("Delete");
-  assert.deepEqual(h.sent, [{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Delete" }]);
-});
-
-test("dismissing mid-paging sends nothing, and the command starts the question again from page one", async () => {
-  const h = harness();
-  h.dialog.read(inboxOf([]));
-  const options = Array.from({ length: 7 }, (_, i) => `Option ${i + 1}`);
-  h.dialog.read(inboxOf([waiting("r1", 1, { options })]));
-  await settle();
+  h.daemon.items = [waiting("r1", 1, { options: Array.from({ length: 7 }, (_, i) => `Option ${i + 1}`) })];
+  await h.command();
   await h.reply(moreLabel(4));
   assert.deepEqual(h.asked[1]!.options, ["Option 4", "Option 5", "Option 6", "Option 7"]);
   await h.dismiss();
   assert.deepEqual(h.sent, []);
-  h.dialog.openAll();
-  await settle();
+  assert.equal(h.asked.length, 2, "nothing opens again by itself");
+  assert.equal(await h.command(), "Opening 1 question.");
   assert.deepEqual(h.asked[2]!.options, ["Option 1", "Option 2", "Option 3", moreLabel(4)]);
+});
+
+test("running the command again while a dialog is open lines up only what is not already open or in line", async () => {
+  const h = harness();
+  h.daemon.items = [waiting("r1", 1), waiting("r2", 2)];
+  await h.command();
+  await h.command();
+  await h.reply("Keep");
+  await h.reply("Keep");
+  assert.equal(h.asked.length, 2);
+  assert.equal(h.open(), 0);
 });
 
 test("recommended first, its suffix stripped on send; multi select sends every pick across pages", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([]));
   const options = Array.from({ length: 5 }, (_, i) => `Option ${i + 1}`);
-  h.dialog.read(inboxOf([
-    waiting("single", 1, { options: ["Keep", "Delete"], recommended: "Delete" }),
-    waiting("multi", 2, { options, multiSelect: true, dashboardOnly: true }),
-  ]));
-  await settle();
+  h.daemon.items = [waiting("single", 1, { options: ["Keep", "Delete"], recommended: "Delete" }), waiting("multi", 2, { options, multiSelect: true, dashboardOnly: true })];
+  await h.command();
   assert.deepEqual(h.asked[0]!.options, [`Delete${RECOMMENDED_SUFFIX}`, "Keep"]);
   await h.reply(`Delete${RECOMMENDED_SUFFIX}`);
   assert.deepEqual(h.sent[0], { action: "answer", taskId: "t-single", reviewId: "single", option: "Delete" });
@@ -197,11 +167,10 @@ test("recommended first, its suffix stripped on send; multi select sends every p
   assert.deepEqual(h.sent[1], { action: "answer", taskId: "t-multi", reviewId: "multi", options: ["Option 2", "Option 4", "Option 5"] });
 });
 
-test("text typed under Other is sent, and a free-text question is answered in words", async () => {
+test("typed words are sent, for a question with options and for a free-text one", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("opt", 1), waiting("free", 2, { options: undefined })]));
-  await settle();
+  h.daemon.items = [waiting("opt", 1), waiting("free", 2, { options: undefined })];
+  await h.command();
   await h.reply("archive it");
   await h.reply("ship on Friday");
   assert.deepEqual(h.sent, [
@@ -210,23 +179,21 @@ test("text typed under Other is sent, and a free-text question is answered in wo
   ]);
 });
 
-test("a refusal says why in one line and leaves the question in the inbox", async () => {
+test("a refusal is one sentence that says why, and the question stays waiting", async () => {
   const h = harness();
   h.refuse(() => ({ kind: "error", status: 409, message: "the review belongs to a different task than the one shown" }));
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
-  await settle();
+  h.daemon.items = [waiting("r1", 1)];
+  await h.command();
   await h.reply("Keep");
-  assert.deepEqual(h.notices, ["the review belongs to a different task than the one shown Nothing was sent."]);
+  assert.deepEqual(h.notices, ["The review belongs to a different task than the one shown. Nothing was sent."]);
 });
 
 test("a question another session answered first reads as answered elsewhere, not as the daemon's refusal", async () => {
   const h = harness();
-  // The second of two home sessions with the same dialog open: its poll still lists the question.
+  // The second of two home sessions with the same question open: its last read still lists it.
   h.refuse(() => ({ kind: "error", status: 409, message: HOME_DISPATCH_ALREADY_SETTLED }));
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
-  await settle();
+  h.daemon.items = [waiting("r1", 1)];
+  await h.command();
   await h.reply("Keep");
   assert.equal(h.sent.length, 1);
   assert.deepEqual(h.notices, [settledLine("task r1")]);
@@ -235,18 +202,17 @@ test("a question another session answered first reads as answered elsewhere, not
 
 test("a question settled while its dialog is open sends nothing, on a pick or on paging on", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([]));
   const options = Array.from({ length: 5 }, (_, i) => `Option ${i + 1}`);
-  h.dialog.read(inboxOf([waiting("pick", 1), waiting("paged", 2, { options })]));
-  await settle();
-  // Answered in the dashboard while the first dialog was open: the next read no longer lists it.
-  h.dialog.read(inboxOf([waiting("paged", 2, { options })]));
+  h.daemon.items = [waiting("pick", 1), waiting("paged", 2, { options })];
+  await h.command();
+  // Answered in the dashboard while the first dialog was open.
+  h.daemon.items = [waiting("paged", 2, { options })];
   await h.reply("Keep");
   assert.deepEqual(h.sent, []);
   assert.deepEqual(h.notices, [settledLine("task pick")]);
   // The paged one opens next; settled while its first page is open, its second page never opens.
   assert.equal(h.asked.length, 2);
-  h.dialog.read(inboxOf([]));
+  h.daemon.items = [];
   await h.reply(moreLabel(2));
   assert.equal(h.asked.length, 2);
   assert.equal(h.open(), 0);
@@ -254,12 +220,20 @@ test("a question settled while its dialog is open sends nothing, on a pick or on
   assert.deepEqual(h.notices, [settledLine("task pick"), settledLine("task paged")]);
 });
 
+test("a lined-up question answered elsewhere before its turn does not open", async () => {
+  const h = harness();
+  h.daemon.items = [waiting("r1", 1), waiting("r2", 2)];
+  await h.command();
+  h.daemon.items = [waiting("r1", 1)];
+  await h.reply("Keep");
+  assert.equal(h.asked.length, 1, "r2 left the inbox while r1 was open");
+});
+
 test("a pick made after the session moved on is still sent; paging on after it is not", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([]));
   const options = Array.from({ length: 5 }, (_, i) => `Option ${i + 1}`);
-  h.dialog.read(inboxOf([waiting("r1", 1), waiting("r2", 2, { options })]));
-  await settle();
+  h.daemon.items = [waiting("r1", 1), waiting("r2", 2, { options })];
+  await h.command();
   // A `/clear`, a `/resume` or a reload stops the controller while the dialog is open.
   h.dialog.stop();
   await h.reply("Delete");
@@ -268,118 +242,49 @@ test("a pick made after the session moved on is still sent; paging on after it i
   assert.equal(h.asked.length, 1, "nothing else opens once stopped");
 
   const paged = harness();
-  paged.dialog.read(inboxOf([]));
-  paged.dialog.read(inboxOf([waiting("r2", 2, { options })]));
-  await settle();
+  paged.daemon.items = [waiting("r2", 2, { options })];
+  await paged.command();
   paged.dialog.stop();
   await paged.reply(moreLabel(2));
   assert.equal(paged.asked.length, 1, "the next page does not open");
   assert.deepEqual(paged.sent, []);
 });
 
-test("plans, diffs and dashboard-only items get a one-line notice with the link instead of a dialog", async () => {
+test("plans, diffs and dashboard-only items are listed with their links instead of opening", async () => {
   const h = harness();
   h.dialog.setFlags({ dashboardUrl: "http://127.0.0.1:7317/" });
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("plan", 1, { kind: "plan", link: "/?plan=p&revision=1", options: undefined })]));
-  await settle();
+  h.daemon.items = [waiting("plan", 1, { kind: "plan", link: "/?plan=p&revision=1", options: undefined })];
+  assert.equal(await h.command(), '"task plan" needs you in the dashboard: http://127.0.0.1:7317/?plan=p&revision=1');
   assert.equal(h.asked.length, 0);
-  assert.deepEqual(h.notices, ['"task plan" needs you in the dashboard: http://127.0.0.1:7317/?plan=p&revision=1']);
 });
 
-test("the command with nothing waiting says so, and before any read says it has not read yet", async () => {
+test("the command with nothing waiting says so, and says so when the daemon did not answer", async () => {
   const h = harness();
-  assert.match(h.dialog.openAll(), /has not answered yet/);
-  h.dialog.read(inboxOf([]));
-  assert.equal(h.dialog.openAll(), NOTHING_WAITING);
+  assert.equal(await h.command(), NOTHING_WAITING);
+  const fresh = harness();
+  fresh.daemon.down = true;
+  assert.equal(await fresh.command(), NOT_READ);
 });
 
-test("with the preview off nothing opens", async () => {
+test("with the preview off the command opens nothing and says so; read fresh, turned on it opens", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([], { answerDialog: false, directAnswers: true }));
-  h.dialog.read(inboxOf([waiting("r1", 1)], { answerDialog: false, directAnswers: true }));
-  await settle();
-  assert.equal(h.asked.length, 0);
+  h.daemon.items = [waiting("r1", 1)];
+  h.daemon.flags = { answerDialog: false, directAnswers: true };
+  assert.equal(await h.command(), PREVIEW_OFF);
   assert.equal(h.dialog.enabled(), false);
-});
-
-test("with Direct decision answers off nothing opens by itself, said once; the command still opens", async () => {
-  const h = harness();
-  const off = { answerDialog: true, directAnswers: false };
-  h.dialog.read(inboxOf([], off));
-  h.dialog.read(inboxOf([waiting("r1", 1)], off));
-  h.dialog.read(inboxOf([waiting("r1", 1), waiting("r2", 2)], off));
-  await settle();
   assert.equal(h.asked.length, 0);
-  assert.deepEqual(h.notices, [DIRECT_ANSWERS_OFF]);
-  // Turning it on later does not open the ones already held.
-  h.dialog.read(inboxOf([waiting("r1", 1), waiting("r2", 2)]));
-  await settle();
-  assert.equal(h.asked.length, 0);
-  h.dialog.openAll();
-  await settle();
+  h.daemon.flags = { answerDialog: true, directAnswers: true };
+  assert.equal(await h.command(), "Opening 1 question.");
   assert.equal(h.asked.length, 1);
 });
 
-test("a question waits while the person is typing, and the command does not", async () => {
+test("with Direct decision answers off the command still opens, and says once that typed answers may be refused", async () => {
   const h = harness();
-  h.setDraft("half a th");
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
-  await settle();
-  assert.equal(h.asked.length, 0, "held while a draft is in the prompt");
-  h.setDraft("half a thought");
-  await h.tick();
-  assert.equal(h.asked.length, 0, "the draft changed within the idle time");
-  await h.tick();
-  assert.equal(h.asked.length, 1, "the draft stayed the same for the idle time");
-  assert.ok(TYPING_IDLE_MS > 0);
+  h.daemon.flags = { answerDialog: true, directAnswers: false };
+  h.daemon.items = [waiting("r1", 1)];
+  assert.equal(await h.command(), `Opening 1 question.\n${DIRECT_ANSWERS_OFF}`);
+  assert.equal(h.asked.length, 1);
   await h.dismiss();
-  h.dialog.openAll();
-  await settle();
-  assert.equal(h.asked.length, 2, "the command opens at once");
-});
-
-test("an edit made and undone inside the wait still holds the question", async () => {
-  const h = harness();
-  h.setDraft("draft");
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
-  await settle();
-  // A key typed and deleted again: the draft reads the same at both ends of the wait.
-  h.dialog.typed();
-  await h.tick();
-  assert.equal(h.asked.length, 0, "an edit inside the wait is typing");
-  await h.tick();
-  assert.equal(h.asked.length, 1, "a wait with no edit opens it");
-});
-
-test("Direct decision answers turned off while a question waits on typing keeps it closed", async () => {
-  const h = harness();
-  h.setDraft("draft");
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("r1", 1), waiting("r2", 2)]));
-  await settle();
-  h.dialog.read(inboxOf([waiting("r1", 1), waiting("r2", 2)], { answerDialog: true, directAnswers: false }));
-  await h.tick();
-  await h.tick();
-  assert.equal(h.asked.length, 0, "neither the waiting one nor the next opens by itself");
-  h.dialog.openAll();
-  await settle();
-  assert.equal(h.asked.length, 1, "the command still opens them");
-});
-
-test("the command run while a question waits on typing opens it once, at once", async () => {
-  const h = harness();
-  h.setDraft("draft");
-  h.dialog.read(inboxOf([]));
-  h.dialog.read(inboxOf([waiting("r1", 1)]));
-  await settle();
-  assert.equal(h.asked.length, 0);
-  assert.equal(h.dialog.openAll(), "Opening 1 question.");
-  await settle();
-  assert.equal(h.asked.length, 1, "it opens without waiting out the typing");
-  await h.dismiss();
-  await h.tick();
-  assert.equal(h.asked.length, 1, "one command, one presentation");
+  assert.equal(await h.command(), "Opening 1 question.", "said once");
+  assert.ok(DIRECT_ANSWERS_OFF.length <= 100, "short enough to read whole");
 });

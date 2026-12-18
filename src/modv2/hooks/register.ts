@@ -2,7 +2,7 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, On, PluginOptions } from "claude-code";
 import { fetchInbox, registerSession } from "../../mod/client.ts";
 import { MOD_VERSION } from "../../mod/constants.ts";
-import { bannerModel, bannerTree, type PaneToggle } from "./banner.ts";
+import { answerButton, bannerModel, bannerTree, launcherButton, type BannerActions, type CommandButton, type PaneToggle } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
 import type { InboxElements } from "./inbox-draw.ts";
 import {
@@ -38,6 +38,7 @@ import {
   launcherRegistered,
   launcherSubmit,
   launcherLive,
+  launcherMenuUp,
   launcherSessionId,
   workerLaunchSections,
   renderLauncherBand,
@@ -54,11 +55,11 @@ import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import {
   ANSWER_COMMAND,
+  answerButtonState,
   answerCommand,
-  answerDialogOn,
+  answerCommandDeclared,
   answerDialogRead,
   answerDialogRegistered,
-  answerDialogTyped,
   startAnswerDialog,
   stopAnswerDialog,
 } from "./answer-dialog.ts";
@@ -103,7 +104,7 @@ const VERSION_TOAST_MS = 8000;
 /** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let defaults: Visibility = defaultsFromOptions({});
 let poller: Poller | null = null;
-/** Whether the banner is shown now; the poller also keeps reading while the answer dialog is on. */
+/** Whether the banner is shown now, which is what the poller follows. */
 let bannerShown = false;
 /** Whether the last registration was answered with Headless mode on, so a flag may still turn on. */
 let headlessOn = false;
@@ -162,7 +163,7 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
   }
   const visibility = resolveVisibility(defaults, overrides);
   await update($, visibilityAtom, () => visibility);
-  // The poller feeds the banner and the answer dialog; the inbox pane polls for itself while it is shown.
+  // The poller feeds the banner; the inbox pane polls for itself while it is shown, and the answer command reads when it runs.
   bannerShown = visibility.banner;
   syncPoller();
   await syncInbox($, visibility.inbox);
@@ -170,13 +171,14 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
 }
 
 /**
- * Polls while the banner is shown or the answer dialog is on, which reads every inbox the poller
- * reads. Otherwise, while Headless mode is on, it watches at the quiet pace, so the dialog's preview
- * turned on mid-session is noticed with the banner hidden.
+ * Polls while the banner is shown. With it hidden, while Headless mode is on and
+ * `/mission-control-answer` is not declared yet, it watches at the quiet pace, so the Answer in
+ * Claude Code preview turned on mid-session declares the command. Once declared, the command reads
+ * the inbox itself when it runs, and the watch ends.
  */
 function syncPoller(): void {
-  poller?.setEnabled(bannerShown || answerDialogOn());
-  poller?.setWatching(headlessOn);
+  poller?.setEnabled(bannerShown);
+  poller?.setWatching(headlessOn && !answerCommandDeclared());
 }
 
 /**
@@ -249,6 +251,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
   startInbox($, { fetcher, sessionId, cwd, register });
   startAnswerDialog($, {
+    inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
     answer: answerClient({ fetcher, sessionId, cwd }),
     answered: () => {
       poller?.refresh();
@@ -264,8 +267,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     },
     notify: (notices) => toastNotices($, notices),
     read: (inbox) => {
-      answerDialogRead($, inbox);
-      syncPoller();
+      void answerDialogRead($, inbox).then(syncPoller);
     },
     newAsks: () => void openInboxForAsk($).catch((error: unknown) => $.ui.log(`mission-controller inbox: opening for a new ask failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" })),
     after: (ms, fn) => $.clock.after(ms, fn),
@@ -303,6 +305,33 @@ async function openInboxForAsk($: EngineInterface): Promise<void> {
 function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined {
   if (!inboxAvailable()) return undefined;
   return { open, onToggle: () => void toggleComponent($, "inbox") };
+}
+
+/**
+ * The Health row's buttons: the inbox toggle, the launcher toggle while Headless mode answers (the
+ * menu `/mission-control-dispatch` opens, closed again while it is up untouched), and Answer while
+ * the Answer in Claude Code preview is on (what `/mission-control-answer` opens).
+ */
+function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
+  const pane = inboxToggle($, inboxOpen);
+  const answer = answerButtonState();
+  const commands: CommandButton[] = [];
+  // `/mission-control-dispatch` rides on Headless mode alone, so the button does too, not on the launcher's own flag.
+  if (headlessOn && launcherSessionId() !== null) commands.push(launcherButton({ open: launcherMenuUp(), onToggle: () => void pressLauncher($) }));
+  if (answer) commands.push(answerButton({ waiting: answer.waiting, onPress: () => void pressAnswer($) }));
+  return { ...(pane ? { pane } : {}), commands };
+}
+
+/** The banner's launcher toggle, through `/mission-control-dispatch`'s path: it opens without the launcher's own flag. */
+async function pressLauncher($: EngineInterface): Promise<void> {
+  const refused = await toggleLauncher($, { requireLauncherFlag: false });
+  if (refused !== null) toastRefusal($, refused);
+}
+
+/** The banner's Answer button: `/mission-control-answer`, its line shown as a toast, the dialogs after it. */
+async function pressAnswer($: EngineInterface): Promise<void> {
+  const { text } = await answerCommand();
+  $.ui.toast(text);
 }
 
 /** Shows or hides one component for this and every later session, as its own command does. */
@@ -511,12 +540,6 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   // The prompt waits on this hook, so nothing slow is awaited: a clock that fails must not hold it.
-  // Every burst of keys in the prompt: the answer dialog does not open under the person's typing (R9).
-  on("prompt.edit", (_$, e, next) => {
-    answerDialogTyped();
-    return next(e);
-  });
-
   on("prompt.submit", async ($, e, next) => {
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
     // The person's own message after Claude proposed a task is their reply, which its confirm needs.
@@ -560,7 +583,7 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
   on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
-  // Declared only while the Answer in Claude Code preview is on (`answer-dialog.ts`); the dialogs open after its line.
+  // Declared once the Answer in Claude Code preview is on (`answer-dialog.ts`); the only way the dialog opens, after its line.
   on("command.run", { command: ANSWER_COMMAND.name }, async () => answerCommand());
 
   on("turn.complete", async ($, e, next) => {
@@ -608,7 +631,7 @@ export function register(on: On, options: PluginOptions): void {
       Client: "Client" in els ? els.Client : undefined,
       Button: "Button" in els ? els.Button : undefined,
       opensLinks: e.surface === "terminal",
-    }, inboxToggle($, visibility?.inbox ?? false));
+    }, bannerActions($, visibility?.inbox ?? false));
     if (!banner) return launcher ?? next(e);
     if (!launcher) return banner;
     return els.Box({ key: "mission-control", flexDirection: "column", children: [banner, launcher] });

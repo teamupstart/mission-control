@@ -105,7 +105,7 @@ test("a free-text question asks under Other beside Skip for now and Open in dash
   const question = questionOf({});
   const page = pageOf(question, FIRST_PAGE);
   assert.deepEqual(page.choices.map((choice) => choice.shown), [SKIP_LABEL, DASHBOARD_LABEL]);
-  assert.match(page.prompt, /Type your answer under Other\.$/);
+  assert.match(page.prompt, /Answer in your own words\.$/);
   assert.deepEqual(interpret(question, FIRST_PAGE, "ship it"), { kind: "send", answer: { text: "ship it" } });
   assert.deepEqual(interpret(question, FIRST_PAGE, SKIP_LABEL), { kind: "skip" });
   assert.deepEqual(interpret(question, FIRST_PAGE, DASHBOARD_LABEL), { kind: "dashboard" });

@@ -9,9 +9,10 @@ import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
 /**
- * The one owner of the Answer in Claude Code preview's id: the Claude Code mod opens Claude Code's own
- * question dialog for a worker's question, and declares `/mission-control-answer`, only while it,
- * Headless mode and Direct decision answers are on. See `docs/headless-mode.md#answer-in-claude-code-preview`.
+ * The one owner of the Answer in Claude Code preview's id: while it and Headless mode are on, the
+ * Claude Code mod declares `/mission-control-answer`, which opens Claude Code's own question dialog for
+ * each question waiting on you. Typed answers need Direct decision answers as well. See
+ * `docs/headless-mode.md#answer-in-claude-code-preview`.
  */
 export const ANSWER_DIALOG_FLAG_ID = "answer-dialog" as const;
 
@@ -463,7 +464,7 @@ export const FEATURE_FLAGS = [
   {
     id: ANSWER_DIALOG_FLAG_ID,
     label: "Answer in Claude Code",
-    description: "Open Claude Code's own question dialog in your terminal session when a worker asks you something, and add /mission-control-answer. Requires Headless mode and Direct decision answers.",
+    description: "Add /mission-control-answer, which answers what needs you in Claude Code's own question dialog in your terminal session. Requires Headless mode and Direct decision answers.",
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["headless", "claude code", "mod", "inbox", "needs you", "question", "answer", "dialog", "request input"],

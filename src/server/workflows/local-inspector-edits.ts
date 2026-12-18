@@ -30,10 +30,11 @@ function supportsCodeDeclarations(path: string | null) {
 }
 
 const REGEX_PRECEDING_KEYWORDS = new Set([
-  "return", "case", "throw", "in", "of", "typeof", "void", "delete",
+  "return", "case", "throw", "in", "typeof", "void", "delete",
   "new", "yield", "await", "else", "do", "export", "default", "extends",
-  "implements", "as", "satisfies",
 ]);
+
+const CONTROL_HEADER_KEYWORDS = new Set(["if", "while", "with"]);
 
 function isIdentStart(byte: number) {
   return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte === 95 || byte === 36;
@@ -52,6 +53,8 @@ export function maskStringsAndComments(data: Buffer): string {
   const out = Buffer.from(data);
   const n = out.length;
   const templateBraces: number[] = [];
+  const parenStack: ("for" | "control" | "other")[] = [];
+  let lastKeyword: string | null = null;
   let regexAllowed = true;
   let i = 0;
 
@@ -67,6 +70,7 @@ export function maskStringsAndComments(data: Buffer): string {
       if (c === 96) {
         out[i++] = 32;
         regexAllowed = false;
+        lastKeyword = null;
         return;
       }
       if (c === 36 && out[i + 1] === 123) {
@@ -74,6 +78,7 @@ export function maskStringsAndComments(data: Buffer): string {
         out[i++] = 32;
         templateBraces.push(0);
         regexAllowed = true;
+        lastKeyword = null;
         return;
       }
       if (c !== 10) out[i] = 32;
@@ -84,7 +89,7 @@ export function maskStringsAndComments(data: Buffer): string {
   while (i < n) {
     const c = out[i]!;
     const next = out[i + 1];
-    // Whitespace preserves regexAllowed state.
+    // Whitespace preserves regexAllowed and lastKeyword state.
     if (c === 32 || c === 9 || c === 10 || c === 13) {
       i++;
       continue;
@@ -133,10 +138,12 @@ export function maskStringsAndComments(data: Buffer): string {
         i = j + 1;
         while (i < n && ((out[i]! >= 65 && out[i]! <= 90) || (out[i]! >= 97 && out[i]! <= 122))) out[i++] = 32;
         regexAllowed = false;
+        lastKeyword = null;
         continue;
       }
       i++;
       regexAllowed = true;
+      lastKeyword = null;
       continue;
     }
     // Single-quoted or double-quoted string (terminates on unescaped LF to avoid desync).
@@ -153,11 +160,13 @@ export function maskStringsAndComments(data: Buffer): string {
       }
       if (i < n && out[i] === quote) out[i++] = 32;
       regexAllowed = false;
+      lastKeyword = null;
       continue;
     }
     // Backtick template literal with nested ${...} support.
     if (c === 96) {
       out[i++] = 32;
+      lastKeyword = null;
       scanTemplate();
       continue;
     }
@@ -166,6 +175,7 @@ export function maskStringsAndComments(data: Buffer): string {
       if (c === 123) {
         templateBraces[templateBraces.length - 1]!++;
         regexAllowed = true;
+        lastKeyword = null;
         i++;
         continue;
       }
@@ -174,11 +184,13 @@ export function maskStringsAndComments(data: Buffer): string {
         if (depth === 0) {
           templateBraces.pop();
           out[i++] = 32;
+          lastKeyword = null;
           scanTemplate();
           continue;
         }
         templateBraces[templateBraces.length - 1] = depth - 1;
         regexAllowed = false;
+        lastKeyword = null;
         i++;
         continue;
       }
@@ -186,17 +198,35 @@ export function maskStringsAndComments(data: Buffer): string {
     if (isIdentStart(c)) {
       const start = i++;
       while (i < n && isIdentPart(out[i]!)) i++;
-      regexAllowed = REGEX_PRECEDING_KEYWORDS.has(out.toString("latin1", start, i));
+      const word = out.toString("latin1", start, i);
+      regexAllowed = REGEX_PRECEDING_KEYWORDS.has(word) || (word === "of" && parenStack.at(-1) === "for");
+      lastKeyword = word;
       continue;
     }
     if (c >= 48 && c <= 57) {
       i++;
       while (i < n && (isIdentPart(out[i]!) || out[i] === 46)) i++;
       regexAllowed = false;
+      lastKeyword = null;
       continue;
     }
-    // Punctuation: closing parens/brackets disallow regex; operators/delimiters allow it.
-    regexAllowed = c !== 41 && c !== 93;
+    if (c === 40) {
+      parenStack.push(lastKeyword === "for" ? "for" : lastKeyword && CONTROL_HEADER_KEYWORDS.has(lastKeyword) ? "control" : "other");
+      regexAllowed = true;
+      lastKeyword = null;
+      i++;
+      continue;
+    }
+    if (c === 41) {
+      const kind = parenStack.pop();
+      regexAllowed = kind === "control" || kind === "for";
+      lastKeyword = null;
+      i++;
+      continue;
+    }
+    // Punctuation: closing brackets disallow regex; operators/delimiters allow it.
+    regexAllowed = c !== 93;
+    lastKeyword = null;
     i++;
   }
   return out.toString("latin1");
@@ -499,6 +529,7 @@ export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
       searches: [...terms.keys()],
       ...(mixed && { searchEdits: [...terms.values()].map(ids => [...ids]) }),
       ...(overflowNames.length && { advisorySearches: overflowNames }),
+      ...(entry.omittedDeclarations && { omittedDeclarations: entry.omittedDeclarations }),
     };
   }
   const searches: string[] = [];
@@ -522,6 +553,7 @@ export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
     searches,
     ...(mixed && { searchEdits }),
     ...(advisory.length && { advisorySearches: advisory }),
+    ...(entry.omittedDeclarations && { omittedDeclarations: entry.omittedDeclarations }),
   };
 }
 
@@ -735,6 +767,7 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
     }
     const names = { old: new Set<string>(), new: new Set<string>() };
     const overflowNames = { old: new Set<string>(), new: new Set<string>() };
+    const omittedNames = { old: new Set<string>(), new: new Set<string>() };
     const changedBytes = { old: 0, new: 0 };
     const codeFile = supportsCodeDeclarations(entry.path);
     const masked: Partial<Record<Core["side"], string>> = {};
@@ -766,9 +799,14 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
         const nameEnd = lineStartOffset + match.index + match[0].length;
         if (serial) {
           if ((!names[r.side].has(name) && names[r.side].size >= declarationLimit) || seeds.length >= declarationLimit * rangeLimit) {
-            if (!names[r.side].has(name) && !overflowNames[r.side].has(name) && overflowNames[r.side].size < overflowDeclarationLimit) {
-              overflowNames[r.side].add(name);
-              (entry.overflowDeclarations ??= []).push({ side: r.side, name, offset, nameEnd });
+            if (!names[r.side].has(name) && !overflowNames[r.side].has(name)) {
+              if (overflowNames[r.side].size < overflowDeclarationLimit) {
+                overflowNames[r.side].add(name);
+                (entry.overflowDeclarations ??= []).push({ side: r.side, name, offset, nameEnd });
+              } else if (!omittedNames[r.side].has(name)) {
+                omittedNames[r.side].add(name);
+                entry.omittedDeclarations = (entry.omittedDeclarations ?? 0) + 1;
+              }
             }
             continue;
           }

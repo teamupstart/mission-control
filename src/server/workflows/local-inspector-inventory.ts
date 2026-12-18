@@ -66,6 +66,8 @@ export interface Entry extends Pair {
   addedDeclarations?: { name: string; offset: number; nameEnd: number }[];
   /** Distinct declarations past the per-side mandatory seed cap, surfaced as advisory search hints. */
   overflowDeclarations?: { side: Core["side"]; name: string; offset: number; nameEnd: number }[];
+  /** Count of additional distinct declarations omitted once overflowDeclarations reaches its cap. */
+  omittedDeclarations?: number;
   /** Sealed-worktree matching-line counts for this entry's candidate search terms (capped at saturation). */
   searchHits?: Record<string, number>;
   ranges: Core[];

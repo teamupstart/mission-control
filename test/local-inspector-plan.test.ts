@@ -1447,7 +1447,9 @@ test("serial planner masks nested templates and regex literals and stores __prot
     "export function afterNestedTemplate() { return 1; }",
     "const backtickRe = /`/g;",
     "const classRe = /[`/]/g;",
-    "export function afterRegexLiteral() { return backtickRe.test('') || classRe.test(''); }",
+    "const ratio = of / `/`.length;",
+    "if (ok) /`/.test('');",
+    "export function afterRegexLiteral() { return backtickRe.test('') || classRe.test('') || ratio > 0; }",
     "export function __proto__() { return 0; }",
     "export function toString() { return ''; }",
     "",
@@ -1460,6 +1462,7 @@ test("serial planner masks nested templates and regex literals and stores __prot
     "afterNestedTemplate",
     "backtickRe",
     "classRe",
+    "ratio",
     "afterRegexLiteral",
     "__proto__",
     "toString",
@@ -1475,6 +1478,18 @@ test("serial planner masks nested templates and regex literals and stores __prot
   assert.ok(!item.searches.includes("toString"));
   assert.ok(item.advisorySearches?.includes("__proto__"));
   assert.ok(item.advisorySearches?.includes("toString"));
+
+  // >160 distinct declarations on one side caps mandatory (32) + advisory (128) and reports omittedDeclarations.
+  const fMany = fixture(t);
+  const baseMany = baseCommit(fMany, { "many-decls.ts": "export const start = 0;\n" });
+  fMany.write("many-decls.ts", Array.from({ length: 165 }, (_, i) => `export interface Decl${i} {}\n`).join(""));
+  const pMany = await plan(t, { ...await capture(t, fMany, baseMany), serial: true as const, context: 0 as const });
+  const [manyEntry] = [...pMany.pages()].flat();
+  assert.equal(manyEntry!.addedDeclarations?.length, 32);
+  assert.equal(manyEntry!.overflowDeclarations?.length, 128);
+  assert.equal(manyEntry!.omittedDeclarations, 5);
+  const [manyUnit] = await collect(pMany.units());
+  assert.equal(contentItem(manyUnit!, manyEntry!).omittedDeclarations, 5);
 });
 
 test("oversized replacement windows retain both byte streams and seed removed-helper checks against surviving callers", async t => {

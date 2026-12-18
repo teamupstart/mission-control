@@ -65,6 +65,7 @@ export interface Assignment extends Source {
   searches: string[];
   searchEdits?: number[][];
   advisorySearches?: string[];
+  omittedDeclarations?: number;
   edges?: { id: string }[];
 }
 

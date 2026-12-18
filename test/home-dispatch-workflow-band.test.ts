@@ -65,6 +65,25 @@ test("history keeps the newest finished runs outside the live session group, cal
   assert.deepEqual(history(0), []);
 });
 
+test("switching workflows names the active binding before its first run", () => {
+  const active = binding(fixing.id, { id: "replacement", workflowName: "Release Review" });
+  const archived = binding(fixing.id, { id: "superseded", state: "archived" });
+  const finished = summary({ id: "superseded-run", sessionId: fixing.id, bindingId: archived.id, status: "cancelled" });
+  const tabs = workflowBandList([finished], [fixing], [active, archived], 3, () => true).liveSessions;
+  assert.deepEqual(tabs?.map((tab) => [tab.workflowName, tab.run]), [["Release Review", null]]);
+});
+
+test("the newest active run keeps the session tab when an older repository review finishes later", () => {
+  const first = binding(fixing.id, { id: "first", repoRoot: "/first" });
+  const second = binding(fixing.id, { id: "second", repoRoot: "/second" });
+  const older = summary({ id: "older", sessionId: fixing.id, bindingId: first.id, status: "completed", startedAt: 10, updatedAt: 40 });
+  const newer = summary({ id: "newer", sessionId: fixing.id, bindingId: second.id, startedAt: 20, updatedAt: 20 });
+  const neighbor = binding(armed.id);
+  const other = summary({ id: "other", sessionId: armed.id, bindingId: neighbor.id, startedAt: 15, updatedAt: 30 });
+  const tabs = workflowBandList([older, other, newer], [fixing, armed], [first, second, neighbor], 3, () => true).liveSessions;
+  assert.deepEqual(tabs?.map((tab) => [tab.id, tab.run?.id]), [[armed.id, "other"], [fixing.id, "newer"]]);
+});
+
 test("a run's stages read as the dashboard's stage meter reads them, and it opens on the stage it is on", () => {
   const view = workflowBandView(ladderDetail("changes"), undefined, 0);
   assert.equal(HomeDispatchWorkflowBandViewSchema.safeParse(view).success, true);
@@ -195,8 +214,8 @@ const runs = [
   summary({ id: "run", sessionId: live.id, repoRoot: home }),
   summary({ id: "stale", sessionId: "gone", repoRoot: home }),
   summary({ id: "exited-open", sessionId: exited.id, status: "blocked", repoRoot: home, updatedAt: 50 }),
-  summary({ id: "fixing-old", sessionId: fixing.id, status: "failed", repoRoot: home, updatedAt: 60 }),
-  summary({ id: "fixing-latest", sessionId: fixing.id, status: "completed", repoRoot: home, updatedAt: 70 }),
+  summary({ id: "fixing-old", sessionId: fixing.id, bindingId: fixing.id, status: "failed", repoRoot: home, startedAt: 10, updatedAt: 60 }),
+  summary({ id: "fixing-latest", sessionId: fixing.id, bindingId: "second-binding", status: "completed", repoRoot: home, startedAt: 20, updatedAt: 70 }),
   ...[1, 2, 3, 4].map((n) => summary({ id: `done-${n}`, status: "completed", sessionId: "gone", repoRoot: home, updatedAt: n })),
 ];
 const app = buildApp({

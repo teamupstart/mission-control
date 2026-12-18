@@ -39,8 +39,10 @@ export function workflowBandList(
 ): HomeDispatchWorkflowBandRuns {
   const live = new Map(sessions.filter((session) => session.state !== "exited").map((session) => [session.id, session]));
   const activeBindings = new Map<string, WorkflowBindingSummary>();
+  const bindingSessions = new Map<string, string>();
   for (const binding of bindings) {
     if (binding.state !== "active" || binding.sessionId === null || !live.has(binding.sessionId)) continue;
+    bindingSessions.set(binding.id, binding.sessionId);
     const previous = activeBindings.get(binding.sessionId);
     if (!previous || binding.updatedAt > previous.updatedAt) activeBindings.set(binding.sessionId, binding);
   }
@@ -52,9 +54,9 @@ export function workflowBandList(
   for (const run of summaries) {
     const { sessionId } = run;
     const hasTab = sessionId !== null && activeBindings.has(sessionId);
-    if (hasTab) {
+    if (hasTab && bindingSessions.get(run.bindingId) === sessionId) {
       const previous = newest.get(sessionId);
-      if (!previous || run.updatedAt > previous.updatedAt) newest.set(sessionId, run);
+      if (!previous || byRunStart(run, previous) > 0) newest.set(sessionId, run);
     }
     if (workflowRunIsOpen(run.status)) {
       (sessionId !== null && live.has(sessionId) ? open : gone).push(run);
@@ -87,6 +89,11 @@ export function workflowBandList(
     sessionGoneRuns: bandOrder(gone, inThisRepo),
     history: bandOrder(history, inThisRepo).slice(0, historyCount),
   };
+}
+
+/** Stable even when same-millisecond runs update in a different order. */
+function byRunStart(a: WorkflowRunSummary, b: WorkflowRunSummary): number {
+  return (a.startedAt ?? 0) - (b.startedAt ?? 0) || a.id.localeCompare(b.id);
 }
 
 function bandRun(run: WorkflowRunSummary, inThisRepo: (repoRoot: string | null) => boolean): HomeDispatchWorkflowBandRun {

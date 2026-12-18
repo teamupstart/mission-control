@@ -441,9 +441,9 @@ The daemon side is unchanged: `GET /dispatch/workers/{workerSessionId}/launch-co
 
 `/mission-control-workflows`, or the banner's `w Workflows` button, shows workflow runs above the prompt, in the question picker's frame. It is part of Headless mode (`headless-mode`): with Headless mode off the command says so and opens nothing. Run it again to close the band.
 
-The top row starts with **live sessions**. Each live session with an active workflow binding gets one tab. Its mark follows session activity (`●` running or `○` idle or waiting), and its body shows the session state alongside the newest run's status and stages. Before the first run, the tab names the bound workflow and says **No workflow run yet**.
+The top row starts with **live sessions**. Each live session with an active workflow binding gets one tab. Its mark follows session activity (`●` running or `○` idle or waiting), and its body shows the status and stages of the most recently started run on an active binding. When you switch workflows before submitting, the tab names the newly bound workflow and says **No workflow run yet** if there is no run on an active binding. Narrow panes keep the selected tab and arrows visible by dropping a group label when it would crowd the row.
 
-Other open runs follow, including additional runs from a session with more than one repository. If an open run has no matching live session, its tab shows `⊘` and its body says **session gone** alongside the run's actual status. The run stays selectable, including after a resume under a different session ID.
+Other open runs follow, including additional runs from a session with more than one repository. If an open run has no matching live session, its tab shows `⊘` and its body says **session gone** alongside the run's actual status. If you were viewing that run, the band keeps it selected with the same round and stage.
 
 After the dim `│ history` divider, the newest finished runs outside the live session group are drawn dim with how each ended. Entries in this repository come first in each group. The band lists up to 3 finished runs by default. Use `/mission-control-workflows history N` to set that limit from 0 to 20 for this open.
 

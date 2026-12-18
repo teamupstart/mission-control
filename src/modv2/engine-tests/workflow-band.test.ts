@@ -137,6 +137,36 @@ test("the mod draws an armed session before its first run and polls the same ses
   await ui.unmount();
 });
 
+test("polling keeps the chosen run and stage when its session exits", async ($, on) => {
+  const run = RUNS.runs[0];
+  const other = { id: "other", sessionName: "Other session", workflowName: "Review", repoRoot: null, state: "idle", tone: "waiting", run: null };
+  let exited = false;
+  const { clock, seen } = world(on, REGISTRATION, () => exited ? {
+    runs: [],
+    liveSessions: [other],
+    sessionGoneRuns: [{ ...run, status: "blocked" }],
+  } : {
+    runs: [run],
+    liveSessions: [{ ...other, id: "s1", sessionName: "Fixing", state: "working", tone: "running", run }, other],
+  });
+  await start($, clock);
+  await $.command.run({ command: "mission-control-workflows", args: "" });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "workflow-band:stage:1" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /PR #2465/ })).toBeDefined();
+
+  exited = true;
+  seen.paths.length = 0;
+  await clock.advance(3_000);
+  await clock.settle();
+  expect(seen.paths).toContain("/dispatch/workflow-runs/run-1?session=s1");
+  expect(await ui.find({ type: "Text", text: /blocked · session gone/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /PR #2465/ })).toBeDefined();
+  await ui.unmount();
+});
+
 test("the banner's Workflows button shows and hides the band as the command does, and gives way on a narrow terminal", async ($, on) => {
   const { clock } = world(on);
   await start($, clock);

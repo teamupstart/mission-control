@@ -95,6 +95,26 @@ test("the band follows the run until the person chooses: the first run, its stag
   assert.equal(buildBand([], VIEW, open()), null, "no run has a tab");
 });
 
+test("when a session tab disappears its run stays selected with its chosen stage", () => {
+  const tabs = bandTabs({ runs: [run("b")], sessionGoneRuns: [run("a", { status: "blocked" })] });
+  const band = buildBand(tabs, VIEW, open({ tabId: "session:exited", runId: "a", stageIndex: 1 }));
+  assert.deepEqual([band?.tab.id, band?.tab.group, band?.stage], ["a", "gone", 1]);
+});
+
+test("a narrow strip keeps the selected chip and arrows when the group label would overflow", () => {
+  const tabs = bandTabs({ runs: [], liveSessions: [{
+    id: "worker", sessionName: "Workflow-bound worker", workflowName: "Review",
+    repoRoot: null, state: "working", tone: "running", run: null,
+  }] });
+  const tree = drawWorkflowBand(UI, { ...FRAME, columns: 32 }, {
+    tabs, band: buildBand(tabs, null, open()), problem: null, loaded: true,
+  }, () => undefined);
+  const strip = walk(tree).find((el) => el.props.key === "workflow-band:tabs")!;
+  const row = strip.props.children as Drawn[];
+  assert.match(words(strip), /^← ● Workflow-bound worker →$/);
+  assert.ok(row.reduce((columns, child) => columns + words(child).length, row.length - 1) <= 30);
+});
+
 test("a view for another run, or for a round other than the one chosen, draws as loading", () => {
   assert.equal(buildBand(RUNS, VIEW, open({ runId: "b" }))!.round, null);
   assert.equal(buildBand(RUNS, VIEW, open({ round: 1 }))!.stages, null);
@@ -114,7 +134,8 @@ test("r and R cycle the rounds and wrap at either end", () => {
 
 test("the tab strip is a window around the chosen run that fits the band", () => {
   const names = Array.from({ length: 10 }, (_, i) => `run ${i}`);
-  assert.deepEqual(tabWindow(names, 0, 400), { start: 0, end: 10 });
+  const { start, end } = tabWindow(names, 0, 400);
+  assert.deepEqual([start, end], [0, 10]);
   const narrow = tabWindow(names, 5, 40);
   assert.ok(narrow.start <= 5 && narrow.end > 5 && narrow.end - narrow.start < 10);
 });

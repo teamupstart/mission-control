@@ -125,14 +125,14 @@ async function refresh($: EngineInterface): Promise<void> {
     // Closed while the daemon answered, or the session ended while this read waited: nothing of the answer is kept.
     if (session !== current || !stillOpen) return;
     tabs = bandTabs(listed.value);
-    const selected = selectedTab(tabs, tabId);
+    const selected = selectedTab(tabs, tabId, runId);
     const run = selected?.run;
     const sameRun = (run?.id ?? null) === runId;
     loaded = true;
-    // The selection can stay on the same session as new runs replace the old detail.
+    // A run can move tabs when its session exits. Keep its stage and round in that case.
     if (selected && (selected.id !== tabId || !sameRun)) {
       await update($, viewAtom, (view) => view.isOpen && view.tabId === tabId && view.runId === runId
-        ? { ...view, tabId: selected.id, runId: run?.id ?? null, stageIndex: null, round: null }
+        ? { ...view, tabId: selected.id, runId: run?.id ?? null, ...(sameRun ? {} : { stageIndex: null, round: null }) }
         : view);
     }
     if (!run) {

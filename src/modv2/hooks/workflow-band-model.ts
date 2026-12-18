@@ -1,4 +1,5 @@
 import { plain } from "../../mod/pane/text.ts";
+import { cellWidth, fitCells } from "../../mod/pane/workflow-block.ts";
 import type { HOME_DISPATCH_STAGE_TONES } from "@shared/home-dispatch.ts";
 import { WORKFLOW_BAND_HISTORY_DEFAULT, WORKFLOW_BAND_HISTORY_MAX } from "@shared/home-dispatch-workflow-band.ts";
 import type {
@@ -71,8 +72,8 @@ export function bandTabs(list: HomeDispatchWorkflowBandRuns): BandTab[] {
   ];
 }
 
-export function selectedTab(tabs: readonly BandTab[], tabId: string | null): BandTab | undefined {
-  return tabs.find((tab) => tab.id === tabId) ?? tabs[0];
+export function selectedTab(tabs: readonly BandTab[], tabId: string | null, runId: string | null): BandTab | undefined {
+  return tabs.find((tab) => tab.id === tabId) ?? tabs.find((tab) => tab.run?.id === runId) ?? tabs[0];
 }
 
 export const GLYPH: Record<Tone, string> = {
@@ -144,15 +145,18 @@ export const HISTORY_DIVIDER = "│ history";
 /**
  * The runs the tab strip shows: a window around the selected one that fits `columns`, as the question
  * picker's tabs do. A tab is a space, its glyph, a space, its clipped name and a space, then a gap; the
- * first tab in a labeled group also carries the divider before it.
+ * first tab in a labeled group also carries the divider before it if the label fits.
  */
-export function tabWindow(names: readonly string[], selected: number, columns: number, dividers: readonly (string | null)[] = []): { start: number; end: number } {
-  const width = (i: number) => {
-    const divider = dividers[i];
-    return 2 + Math.min(TAB_NAME_COLUMNS, names[i]!.length) + 3 + (divider ? divider.length + 1 : 0);
-  };
-  // The arrows and a `+NN` count each side.
-  let room = columns - 12 - width(selected);
+export function tabWindow(names: readonly string[], selected: number, columns: number, dividers: readonly (string | null)[] = []) {
+  const dividerWidth = (i: number) => dividers[i] ? cellWidth(dividers[i]!) + 1 : 0;
+  const width = (i: number) => Math.min(TAB_NAME_COLUMNS, cellWidth(names[i]!)) + 5 + dividerWidth(i);
+  const arrowWidth = (hidden: number) => hidden > 0 ? 3 + String(hidden).length : 1;
+  // Reserve the arrows and their largest possible overflow counts before fitting the selected chip.
+  const available = columns - arrowWidth(selected) - arrowWidth(names.length - selected - 1) - 1;
+  const selectedName = fitCells(names[selected]!, Math.min(TAB_NAME_COLUMNS, available - 5));
+  let room = available - cellWidth(selectedName) - 5;
+  const showSelectedDivider = dividerWidth(selected) <= room;
+  if (showSelectedDivider) room -= dividerWidth(selected);
   let start = selected;
   let end = selected + 1;
   for (let grew = true; grew;) {
@@ -160,7 +164,7 @@ export function tabWindow(names: readonly string[], selected: number, columns: n
     if (end < names.length && width(end) <= room) { room -= width(end); end++; grew = true; }
     if (start > 0 && width(start - 1) <= room) { room -= width(start - 1); start--; grew = true; }
   }
-  return { start, end };
+  return { start, end, selectedName, showSelectedDivider };
 }
 
 /** The round `delta` steps from `round`, wrapping, as `r` and `R` cycle them. */
@@ -241,7 +245,7 @@ export interface Band {
  * The selected tab and any run detail it can show. Choices of stage and round follow their run id.
  */
 export function buildBand(tabs: readonly BandTab[], view: HomeDispatchWorkflowBandView | null, choice: WorkflowBandView): Band | null {
-  const tab = selectedTab(tabs, choice.tabId);
+  const tab = selectedTab(tabs, choice.tabId, choice.runId);
   if (!tab) return null;
   const { run } = tab;
   const loading: Band = { tab, index: tabs.indexOf(tab), detailLoaded: false, round: null, rounds: [], stages: null, stage: null, pullRequest: null, pullRequestStage: null };

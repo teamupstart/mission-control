@@ -1,4 +1,5 @@
 import { plain } from "../../mod/pane/text.ts";
+import { fitCells } from "../../mod/pane/workflow-block.ts";
 import { GLYPH, HISTORY_DIVIDER, LEGEND, ROLE, SESSION_GONE_GLYPH, TAB_NAME_COLUMNS, clip, memberLabel, runMark, tabWindow, type Band, type BandTab } from "./workflow-band-model.ts";
 
 /**
@@ -102,7 +103,7 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     history: HISTORY_DIVIDER,
   };
   const dividers = tabs.map((item, i) => tabs[i - 1]?.group === item.group ? null : groupLabels[item.group]);
-  const { start, end } = tabWindow(names, band.index, inner, dividers);
+  const { start, end, selectedName, showSelectedDivider } = tabWindow(names, band.index, inner, dividers);
   const strip = ui.Box({
     key: `${KEY}:tabs`,
     gap: 1,
@@ -111,18 +112,19 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
       ...tabs.slice(start, end).flatMap((item, i) => {
         const at = start + i;
         const mark = runMark(item);
-        const name = clip(names[at]!, TAB_NAME_COLUMNS);
+        const selected = at === band.index;
+        const name = selected ? selectedName : fitCells(names[at]!, TAB_NAME_COLUMNS);
         const finished = item.group === "history";
         // The selected run is a filled chip; the others are padded the same, so the strip does not shift. A
         // finished run is drawn dim, glyph and name, so history never reads as live work.
-        const chip = at === band.index
+        const chip = selected
           ? t(`tab:${item.id}`, ` ${mark.glyph} ${name} `, { backgroundColor: "suggestion", color: "inverseText", bold: true })
           : t(`tab:${item.id}`, [
             t(`tab:${item.id}:pad`, " "),
             t(`tab:${item.id}:glyph`, mark.glyph, finished ? { dimColor: true } : { color: mark.role }),
             t(`tab:${item.id}:name`, ` ${name} `, finished ? { dimColor: true } : {}),
           ]);
-        const divider = dividers[at];
+        const divider = selected && !showSelectedDivider ? null : dividers[at];
         return divider ? [t(`tabs:${item.group}`, divider, { dimColor: true }), chip] : [chip];
       }),
       t("tabs:after", end < tabs.length ? `+${tabs.length - end} →` : "→", { dimColor: true }),

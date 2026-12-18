@@ -143,17 +143,20 @@ test("a Mission Control worker is refused, by session id and by working director
   assert.equal((await read({ task: "Pulsar", session: "hand-started", cwd: operatorDir })).status, 200);
 });
 
-test("refusals: unknown, ambiguous, not launched, no caller, and the flag off", async () => {
+test("refusals: unknown, not launched, no caller, and the flag off; an ambiguous name lists its candidates", async () => {
   addTask({ id: "dup-1", title: "Twin one", callSign: "Twin", status: "done", kind: "ship", sessionId: "s-dup-1" });
   addTask({ id: "dup-2", title: "Twin two", callSign: "Twin", status: "done", kind: "ship", sessionId: "s-dup-2" });
   addTask({ id: "idle-1", title: "Idle backlog", callSign: "Idle", status: "backlog", kind: "ship", sessionId: null as never });
   const none = await read({ task: "does-not-exist", cwd: operatorDir });
   assert.equal(none.status, 404);
   assert.equal((await body(none)).code, "no_such_task");
+  // A name that fits several tasks is not an error: the answer lists them, and picks none. These two
+  // finished, so with nothing running they are offered as the most recently finished.
   const twin = await read({ task: "Twin", cwd: operatorDir });
-  assert.equal(twin.status, 409);
+  assert.equal(twin.status, 200);
   const twinBody = await body(twin);
-  assert.equal(twinBody.code, "ambiguous_task");
+  assert.equal(twinBody.reason, "ambiguous");
+  assert.equal(twinBody.finished, true);
   assert.deepEqual(twinBody.candidates.map((c: { id: string }) => c.id).sort(), ["dup-1", "dup-2"]);
   assert.equal((await body(await read({ task: "dup-2", cwd: operatorDir }))).task.id, "dup-2", "the id settles it");
   const idle = await read({ task: "Idle", cwd: operatorDir });
@@ -193,9 +196,9 @@ test("mctl describe prints each section as the daemon stored it, and --json prin
   const plain = await run(["vega", "--no-color"]);
   assert.equal(plain.code, 0, plain.err);
   assert.match(plain.out, /^Rework billing 2 "Vega"/);
-  assert.match(plain.out, /Standing instructions {2}\[sent\]/);
+  assert.match(plain.out, /Standing {2}system prompt · machine-wide default/);
   assert.match(plain.out, /\nLine one\.\nLine two\.\n/, "the stored text, byte for byte");
-  assert.match(plain.out, /Mission Control {2}\[degraded\] {2}not kept/);
+  assert.match(plain.out, /Contract {2}degraded · not kept/);
   assert.match(plain.out, /not live/);
 
   const json = await run(["Vega", "--json"]);
@@ -216,15 +219,15 @@ test("mctl describe names this process for the daemon, joins a multi-word name, 
   assert.match(words.seen[0]!, /task=Polish\+the\+launch\+card/);
 
   const twin = await run(["OwnTwin"]);
-  assert.equal(twin.code, 2);
-  assert.match(twin.err, /2 tasks are named OwnTwin/);
-  assert.match(twin.err, /id own-twin-1/);
-  assert.match(twin.err, /id own-twin-2/);
+  assert.equal(twin.code, 2, "an ambiguous name is not an answer");
+  assert.match(twin.out, /2 tasks fit "OwnTwin"/);
+  assert.match(twin.out, /id own-twin-1/);
+  assert.match(twin.out, /id own-twin-2/);
 
   const missing = await run(["zzz"]);
   assert.equal(missing.code, 1);
   assert.match(missing.err, /no task named zzz/);
-  assert.equal((await run([])).code, 2);
+  assert.equal((await run([])).code, 0, "no task lists the candidates");
 });
 
 test("a worker's own --json answer is the daemon body, and each section keeps its stored text", async () => {

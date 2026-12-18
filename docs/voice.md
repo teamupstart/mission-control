@@ -2868,10 +2868,16 @@ acknowledgment** both on, the final of a work request speaks the agent's spoken 
 **Direct answers** off it stays the generic cue, so the completion slot never carries content.
 
 **Sentence by sentence.** A Detailed or Extended answer plays as one job in parts, one sentence
-each: one event key, one at-most-once claim, one handoff and one capture pause. The first part is
+each: one event key, one at-most-once claim, one handoff and one capture pause. Overly long single
+sentences (more than 35 words or 220 characters) are split into balanced chunks at clause
+boundaries (semicolons, colons, commas, conjunctions, whitespace, or internal
+punctuation/character boundaries for a single overlong token) before synthesis
+while keeping sentence-budget counting and abbreviation rules unchanged. The first part is
 prepared within the usual preparation deadline; each later part is synthesized while the one
-before it plays, within 5 seconds (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`). A part that fails or
-runs late ends the answer after the last good part. The tail "More is in your inbox." is the last
+before it plays, with up to 15 seconds per attempt (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`,
+scaled higher if an individual chunk is unusually long) and one automatic retry on timeout or
+helper failure while playback stays active and uncancelled. A part that still fails or runs late
+after retry ends the answer after the last good part. The tail "More is in your inbox." is the last
 part when [Replies in the inbox](#replies-in-the-inbox-preview) files the rest.
 
 **Interruptions.** Pressing the talk key during a long answer, or during Play, stops it at once
@@ -2992,6 +2998,8 @@ grep -E "Voice call|\[voice\] (call|speech)" ~/.mission-control/daemon.log
 | `[voice] speech opened purpose=... textChars=... call=... job=...` | The daemon, when a routing question, a sample or a focus line opens. These take no row in `voice_announcements`, so this line is their only record. `job` is the line's random identifier, shared with its `started` and `playback` lines and never derived from its words. |
 | `[voice] speech handed purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, when a line is handed to the listener: the same moment `voice_announcements.handed_at` is written, and for every purpose, including routing questions and samples that write no row. A long answer logs one more `handed` line, with its own `part=`, as each later part is handed over; `handed_at` is written once, for the first handoff. It is written at that moment, so a handoff stays discoverable even if no start or outcome follows. It records only that the daemon offered the line to the listener: not that the listener fetched it, started it or played any of it. |
 | `[voice] speech started purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when the listener first reports a line started (each later part of a long answer adds its own `started` line, with its own `part=`). It is written at that moment, so a daemon that exits before the line ends still leaves it. It records the listener's report that playback began and nothing more: not which words were audible, and not that audio came out. A start the listener reported only in its end receipt is logged when that receipt arrives, which can be after the call cleared, so it reads `recovered=yes startUs=<the receipt's start time> callAtReceipt=...` in place of `call=`: `callAtReceipt` is what the daemon saw when the receipt arrived, never the state when playback began. |
+| `[voice] speech synthesis purpose=... part=... attempt=... reason=... retrying=... elapsedMs=... limitMs=... textChars=... words=... speed=... voice=... kind=... speaker=... job=...` | The daemon, whenever neural synthesis fails or times out for Part 1 or lookahead synthesis of Parts 2..N, noting `reason` (`timeout` or `error`), whether another attempt will run (`retrying=yes` or `no`), elapsed time, per-attempt limit, chunk length (`textChars`, `words`), playback `speed`, and the shared `job` identifier. Never logs spoken words or error prose. |
+| `[voice] speech-synthesizer failed voice=... part=... attempt=... reason=... retrying=... elapsedMs=... timeoutMs=... textChars=... words=... speed=...` | The daemon's neural synthesizer helper wrapper, when a synthesis request times out (`reason=timeout`), loses its helper process (`helper-exit`, which retries once inside the wrapper), returns an explicit failure (`error`), or returns malformed audio (`invalid-response`). Never logs spoken words. |
 
 `voice_announcements.handed_at` is written before the listener plays a line, so a row says a line
 was handed to speech, not that it was heard. The playback line records what the listener reported
@@ -3052,8 +3060,10 @@ with two CPU threads. The range covers that Mac configuration only.
 [Benchmark conditions and results](plans/voice-spoken-responses/plan.md#how-the-options-were-measured)
 
 The helper loads on demand and exits after ten idle minutes or at daemon shutdown.
-A synthesis request has five seconds,
-including one retry after a helper crash. A resolving card can warm the helper
+A synthesis request has a length-scaled timeout from a 15-second floor (`VOICE_SYNTHESIS_TIMEOUT_MIN_MS`,
+aligned with `VOICE_SPEECH_PREPARE_LIMIT_MS`) up to 30 seconds (`VOICE_SYNTHESIS_TIMEOUT_MAX_MS`),
+calculated at 1x synthesis cost regardless of playback `speed` and including one retry after an
+unexpected helper crash. A resolving card can warm the helper
 when Voice can ask aloud using a neural voice. Speech travels over private IPC as
 16-bit mono PCM WAV. The daemon caches the last 32 text, voice and speed combinations in memory.
 

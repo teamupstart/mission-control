@@ -1,0 +1,179 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ActionResult } from "./api.ts";
+import { newRequestId } from "./request-id.ts";
+import type { DashboardVoiceCard } from "./voice-card-clock.ts";
+
+export interface VoiceCardOperationHandle {
+  busy: boolean;
+  feedback: string;
+  run(
+    perform: () => Promise<ActionResult>,
+    success?: string,
+    failure?: string,
+    retryAfterMs?: number,
+  ): Promise<void>;
+  getLaunchId(targetKey: string): string;
+}
+
+interface CardOperationEntry {
+  busy: boolean;
+  actionFeedback: { state: DashboardVoiceCard["state"]; message: string } | null;
+  lastAttempt: number;
+  retryTimer: ReturnType<typeof setTimeout> | undefined;
+  launchIds: Map<string, string>;
+}
+
+export interface VoiceCardOperationsStore {
+  getOperation(card: Pick<DashboardVoiceCard, "id" | "state">): VoiceCardOperationHandle;
+  evictMissing(activeIds: ReadonlySet<string> | ReadonlyMap<string, unknown>): void;
+  dispose(): void;
+}
+
+/**
+ * Pure lifted per-card operation store keyed by `card.id`.
+ *
+ * Preserves in-flight `busy`, `actionFeedback`, retry timers, and per-target `Relaunch`
+ * `launchIds` across `<VoiceCardHost>` moves and compact-lane consolidation/restoration,
+ * releasing entries ONLY when `card.id` is evicted from `voiceCards`.
+ */
+export function createVoiceCardOperationsStore(
+  onChange: () => void,
+  idFactory: () => string = newRequestId,
+): VoiceCardOperationsStore {
+  const entries = new Map<string, CardOperationEntry>();
+  let disposed = false;
+
+  const ensureEntry = (cardId: string): CardOperationEntry => {
+    let entry = entries.get(cardId);
+    if (!entry) {
+      entry = {
+        busy: false,
+        actionFeedback: null,
+        lastAttempt: 0,
+        retryTimer: undefined,
+        launchIds: new Map<string, string>(),
+      };
+      entries.set(cardId, entry);
+    }
+    return entry;
+  };
+
+  const clearEntry = (entry: CardOperationEntry): void => {
+    entry.lastAttempt++;
+    if (entry.retryTimer !== undefined) {
+      clearTimeout(entry.retryTimer);
+      entry.retryTimer = undefined;
+    }
+  };
+
+  return {
+    getOperation(card) {
+      const existing = entries.get(card.id);
+      const busy = existing?.busy ?? false;
+      const feedback = existing?.actionFeedback?.state === card.state
+        ? existing.actionFeedback.message
+        : "";
+      const cardId = card.id;
+      const cardState = card.state;
+      return {
+        busy,
+        feedback,
+        getLaunchId(targetKey: string): string {
+          const entry = ensureEntry(cardId);
+          const existingId = entry.launchIds.get(targetKey);
+          if (existingId) return existingId;
+          const created = idFactory();
+          entry.launchIds.set(targetKey, created);
+          return created;
+        },
+        async run(
+          perform: () => Promise<ActionResult>,
+          success = "",
+          failure = "",
+          retryAfterMs?: number,
+        ): Promise<void> {
+          if (disposed) return;
+          const entry = ensureEntry(cardId);
+          const attempt = ++entry.lastAttempt;
+          if (entry.retryTimer !== undefined) {
+            clearTimeout(entry.retryTimer);
+            entry.retryTimer = undefined;
+          }
+          entry.busy = true;
+          entry.actionFeedback = null;
+          onChange();
+          if (retryAfterMs !== undefined) {
+            entry.retryTimer = setTimeout(() => {
+              if (disposed || entries.get(cardId) !== entry || entry.lastAttempt !== attempt) return;
+              entry.retryTimer = undefined;
+              entry.actionFeedback = { state: cardState, message: failure + "Still waiting for the daemon." };
+              entry.busy = false;
+              onChange();
+            }, retryAfterMs);
+          }
+          try {
+            const result = await perform();
+            if (disposed || entries.get(cardId) !== entry || entry.lastAttempt !== attempt) return;
+            const message = result.ok
+              ? success
+              : failure + (result.error ?? "The card changed before that action completed.");
+            entry.actionFeedback = { state: cardState, message };
+          } catch {
+            if (!disposed && entries.get(cardId) === entry && entry.lastAttempt === attempt) {
+              entry.actionFeedback = {
+                state: cardState,
+                message: failure + "Mission Control could not complete that action.",
+              };
+            }
+          } finally {
+            if (!disposed && entries.get(cardId) === entry && entry.lastAttempt === attempt) {
+              if (entry.retryTimer !== undefined) {
+                clearTimeout(entry.retryTimer);
+                entry.retryTimer = undefined;
+              }
+              entry.busy = false;
+              onChange();
+            }
+          }
+        },
+      };
+    },
+    evictMissing(activeIds) {
+      let changed = false;
+      for (const [cardId, entry] of entries) {
+        if (!activeIds.has(cardId)) {
+          clearEntry(entry);
+          entries.delete(cardId);
+          changed = true;
+        }
+      }
+      if (changed && !disposed) onChange();
+    },
+    dispose() {
+      disposed = true;
+      for (const entry of entries.values()) clearEntry(entry);
+      entries.clear();
+    },
+  };
+}
+
+/**
+ * React hook wrapping `createVoiceCardOperationsStore` above partitioned `<VoiceCardHost>` trees.
+ */
+export function useVoiceCardOperations(
+  cards: ReadonlyMap<string, DashboardVoiceCard>,
+): VoiceCardOperationsStore {
+  const [, setVersion] = useState(0);
+  const bump = useCallback(() => setVersion((v) => v + 1), []);
+  const storeRef = useRef<VoiceCardOperationsStore | null>(null);
+  if (!storeRef.current) {
+    storeRef.current = createVoiceCardOperationsStore(bump);
+  }
+  useEffect(() => {
+    storeRef.current?.evictMissing(cards);
+  }, [cards]);
+  useEffect(() => () => {
+    storeRef.current?.dispose();
+  }, []);
+  return storeRef.current;
+}

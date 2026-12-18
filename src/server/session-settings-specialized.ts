@@ -27,7 +27,7 @@ import type { SettingsChoice } from "@shared/settings-mcp.ts";
 import { ALL_SETTINGS_CONTROLS } from "@shared/settings-controls.ts";
 import { settingsCategory, settingsCategoryAvailable } from "@shared/settings-registry.ts";
 import { appConfigRevision } from "./db.ts";
-import { applyFeatureFlagIntent, featureEnabled, featureFlagGateOpen, getFeatureFlagsConfig } from "./feature-flags/index.ts";
+import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import { getAwayConfig } from "./away/config.ts";
 import { launcherPromptEnabled, setLauncherPrompt } from "./home-dispatch/config.ts";
 import { getRepoIndexConfig, repositoryIndexEnvironmentOverride } from "./repo-index-config.ts";
@@ -97,7 +97,6 @@ export function flagSettings(): SettingDescriptor[] {
       const metadata = controlMetadata(control);
       return {
         ...metadata,
-        available: () => metadata.available() && featureFlagGateOpen(flag.id),
         key,
         access: "protected",
         reason: flag.sessionSetting ?? "This flag has no session access policy.",

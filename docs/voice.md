@@ -196,6 +196,61 @@ If a countdown interrupts a relaunch, the standalone card keeps the result for u
 while hidden. Returning to the card starts a fresh eight-second reading interval. Switching
 between the dashboard and either standalone route preserves the relaunch progress and feedback.
 Retrying uses the same launch request.
+
+### Independent voice surface placement (preview)
+
+Enable **Independent voice surface placement** (`voice-surface-placement`, an
+[opt-in preview](feature-flags.md#opt-in-flags) requiring **Voice addressing**) in
+**Settings > Feature flags** to place three Voice UI surface groups independently under
+**Settings > Voice > On screen > Voice surfaces placement**:
+
+- **Send countdown & receipts** (`ui.voice.placements.countdown`): active send timers plus
+  **Sent**, **Queued**, and user-**Cancelled** receipts settling in place.
+- **Errors & small notices** (`ui.voice.placements.notices`): delivery errors, small status
+  notices, stopped-agent offers (**Relaunch** / **Start a follow-up task**), and standalone
+  mute-toggle failure alerts.
+- **Recipient picker & larger cards** (`ui.voice.placements.picker`): ambiguous recipient prompts
+  (**Who is this for?**, **Focus which?**, **Which question?**), resolving states, and
+  blocking-question **Held** cards.
+
+Each group accepts any of six positions: **Top left**, **Top center**, **Top right**,
+**Bottom left**, **Bottom right**, or **Tray popover**. Existing saved `ui.voice.confirmation`
+preferences migrate uniformly across all three groups on upgrade, and new installs default to
+**Bottom right**. Turning `voice-surface-placement` off returns Settings and rendering to the
+single **Confirmation card** (`ui.voice.confirmation`) setting while preserving saved independent
+placements for when the flag is turned back on. The Settings preview map shows effective desktop or
+browser positions alongside live ghost landmarks and reverts with a keyboard-accessible **Retry** /
+**Dismiss** alert if a save fails.
+
+- **Floating vs. in-window scope & browser fallbacks**: On macOS desktop with floating windows,
+  **Top center** floats in the pill window and **Tray popover** hangs beneath the menu bar icon;
+  the four corner positions stay inside the Mission Control window. In browsers and non-floating
+  desktop shells, **Top center** renders inside the window below the top bar and **Tray popover**
+  falls back to **Top right** below **Speaker overlay** while preserving the saved preference.
+- **Compact Top-center notices & standalone mute-failure alerts**: Short settled errors, small
+  notices, and mute-toggle failure alerts render as compact bars at **Top center** alongside
+  stacked pending countdowns; notices with preserved spoken words, post-outcome offers, or
+  multi-part details expand to full cards. A mute-toggle failure activates the configured
+  **Errors & small notices** surface even when no other Voice cards are open, while transient
+  "Muting voice..." status stays non-dismissible.
+- **Silent away notifications for corner pickers**: Corner-placed **Who is this for?** and
+  **Held** cards stay inside the Mission Control window without stealing focus. On macOS desktop,
+  when Mission Control is unfocused and desktop notifications are enabled and granted, a silent
+  click-to-reveal notification alerts you once per card, stays intact across viewport
+  consolidation/restoration, and dismisses when the card resolves, moves to a floating surface,
+  Mission Control regains focus, or notifications are turned off. Existing **Ask aloud**
+  (`whenUnsure: "ask"`) spoken prompts keep working regardless of corner placement, focus, or
+  notification permission.
+- **Collision clearance, operation preservation & cross-window `⌘⌥V` focus**: In-window stacks
+  clear fixed chrome, **Speaker overlay**, **Status line**, the **Floating mic button**, and lift
+  **Live transcript** above overlapping bottom stacks, collapsing into scrollable compact lanes on
+  constrained viewports and preserving in-flight card actions (`busy`, feedback, and `Relaunch`
+  idempotency) across host moves. In desktop shells, **⌘⌥V** (**View > Focus Voice Confirmation**)
+  focuses the highest-priority active voice card across floating and in-window surfaces. See the
+  [voice surface placement plan](plans/voice-surface-placement/plan.md) and
+  [Phase 3 runtime positioning, collisions, and Electron](plans/voice-surface-placement/phase-3-runtime-positioning-collisions-and-electron.md)
+  for the exact collision thresholds, compact-lane ordering, and `⌘⌥V` priority rules.
+
 Setup also reports microphone permission and downloads and verifies the speech model.
 
 With the flag off, gated voice endpoints on the server return HTTP 404 and the reconnect

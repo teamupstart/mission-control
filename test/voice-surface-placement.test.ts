@@ -12,7 +12,6 @@ import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-voice-surface-placement-");
 process.env.MISSION_HOME = home;
-delete process.env.MISSION_VOICE_SURFACE_PLACEMENT_TEST;
 
 const localStorageMap = new Map<string, string>();
 Object.defineProperty(globalThis, "localStorage", {
@@ -32,7 +31,6 @@ const {
   VOICE_FLAG,
   VOICE_SURFACE_CATEGORIES,
   VOICE_SURFACE_PLACEMENT_FLAG,
-  VOICE_SURFACE_PLACEMENT_RELEASED,
   VOICE_SURFACE_PLACEMENTS,
   VoiceSurfacePlacementSchema,
   VoiceSurfacePlacementsPatchSchema,
@@ -45,6 +43,28 @@ const {
   surfaceToLegacyPlacement,
   voiceCardSurfaceCategory,
 } = await import("../src/shared/voice.ts");
+const {
+  VOICE_FOCUS_PRIORITIES,
+  VoiceFocusCoordinator,
+  resolveVoiceCardFocusControl,
+  selectVoiceFocusTarget,
+  voiceCardFocusPriority,
+} = await import("../src/shared/voice-focus-runtime.ts");
+const {
+  VoiceFocusTargetReportSchema,
+} = await import("../src/shared/voice-focus.ts");
+const {
+  createVoiceCardOperationsStore,
+} = await import("../src/web/lib/voice-card-operations.ts");
+const {
+  VoiceAwayNotificationController,
+} = await import("../src/web/lib/voice-away-notifications.ts");
+const {
+  MIN_OPERABLE_LANE_HEIGHT,
+  MIN_STACK_HEIGHT,
+  isCompactTopCenterNotice,
+  solveVoiceStackCollisions,
+} = await import("../src/web/lib/voice-stack-collisions.ts");
 const { VOICE_RESEND_RULES } = await import("../src/shared/voice-resend.ts");
 const { VoiceCardNoticeSchema } = await import("../src/shared/voice-routing.ts");
 const { registerVoiceCardNotifications } = await import("../src/main/voice-card-notification.ts");
@@ -69,6 +89,8 @@ const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { FeatureFlagsView } = await import("../src/web/components/FeatureFlagsView.tsx");
+const { VoiceCardHost } = await import("../src/web/components/VoiceCardHost.tsx");
+const { shouldShowVoiceMuteFailure } = await import("../src/web/components/VoiceIndicators.tsx");
 type ServerEvent = import("../src/shared/types.ts").ServerEvent;
 
 const headers = { host: "127.0.0.1:7317", "content-type": "application/json" };
@@ -99,13 +121,7 @@ function card(overrides: Partial<VoiceCard> = {}): Pick<VoiceCard, "state" | "re
   };
 }
 
-function withTestGate(enabled: boolean): void {
-  if (enabled) process.env.MISSION_VOICE_SURFACE_PLACEMENT_TEST = "1";
-  else delete process.env.MISSION_VOICE_SURFACE_PLACEMENT_TEST;
-}
-
 beforeEach(() => {
-  withTestGate(false);
   deleteAppConfig(APP_CONFIG_ENTRIES.ui);
   setAppConfig(APP_CONFIG_ENTRIES.featureFlags, { enableAll: false, overrides: {} });
   flags.reloadFeatureFlags();
@@ -113,7 +129,6 @@ beforeEach(() => {
 });
 
 after(() => {
-  withTestGate(false);
   stopFlagBridge();
   stopIndicatorBridge();
   closeDb();
@@ -415,7 +430,7 @@ test("VoiceCardNoticeSchema accepts legacy countdown and picker payloads; regist
     false,
   );
 
-  // Direct handler compatibility test
+  // Direct handler test: picker shows silent click-to-reveal notice without stealing focus beforehand
   const notices: Array<EventEmitter & { options: NotificationConstructorOptions; shown: boolean; closed: boolean }> = [];
   class FakeNotification extends EventEmitter {
     static isSupported() { return true; }
@@ -431,18 +446,85 @@ test("VoiceCardNoticeSchema accepts legacy countdown and picker payloads; regist
   type Handler = (event: { sender: unknown; senderFrame: unknown }, input: unknown) => unknown;
   const handlers = new Map<string, Handler>();
   const register = (channel: string, handler: Handler) => handlers.set(channel, handler);
-  const owner = { webContents: Object.assign(new EventEmitter(), { mainFrame: {} }), isFocused: () => false, show() {} };
+  let focused = false;
+  let showCalls = 0;
+  const owner = {
+    webContents: Object.assign(new EventEmitter(), { mainFrame: {} }),
+    isFocused: () => focused,
+    show() { showCalls++; },
+  };
   registerVoiceCardNotifications({ on: register, handle: register }, () => owner, FakeNotification);
   const invoke = (payload: unknown) =>
     handlers.get("mission:voice-card-notice")!({ sender: owner.webContents, senderFrame: owner.webContents.mainFrame }, payload);
+  const sendDismiss = (noticeId: string) =>
+    handlers.get("mission:voice-card-dismiss")!({ sender: owner.webContents, senderFrame: owner.webContents.mainFrame }, noticeId);
 
-  // Picker payload (with or without optional remainingMs) is ignored cleanly without creating a notification or timer
-  assert.equal(invoke({ kind: "picker", id: crypto.randomUUID(), title: "Who is this for?", body: "run tests" }), null);
+  // Picker payload while focused returns "window-focused" without creating a notification or stealing focus
+  focused = true;
   assert.equal(
-    invoke({ kind: "picker", id: crypto.randomUUID(), title: "Who is this for?", body: "run tests", remainingMs: 1 }),
-    null,
+    invoke({ kind: "picker", id: crypto.randomUUID(), title: "Who is this for?", body: "run tests" }),
+    "window-focused",
   );
   assert.equal(notices.length, 0);
+  assert.equal(showCalls, 0);
+
+  // Picker payload while unfocused shows silent native notification with subtitle and no action buttons; click reveals window
+  focused = false;
+  const pickerId = crypto.randomUUID();
+  const pickerPromise = invoke({ kind: "picker", id: pickerId, title: "Who is this for?", body: "run tests" });
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]!.shown, true);
+  assert.equal(notices[0]!.options.silent, true);
+  assert.equal(notices[0]!.options.subtitle, "Click to open Mission Control");
+  assert.equal(notices[0]!.options.actions, undefined);
+  assert.equal(showCalls, 0, "picker notice must not steal focus before click");
+  notices[0]!.emit("click");
+  assert.equal(await pickerPromise, null);
+  assert.equal(showCalls, 1, "clicking picker notice reveals Mission Control");
+  assert.equal(notices[0]!.closed, true);
+
+  // Dismissing a live picker notice via mission:voice-card-dismiss closes it without revealing the window
+  const dismissableId = crypto.randomUUID();
+  const dismissablePromise = invoke({ kind: "picker", id: dismissableId, title: "Held for Steve", body: "check build" });
+  assert.equal(notices.length, 2);
+
+  // Duplicate active id returns null without creating a second notification
+  assert.equal(
+    invoke({ kind: "picker", id: dismissableId, title: "Held for Steve", body: "check build" }),
+    null,
+    "duplicate active picker id must return null",
+  );
+  assert.equal(notices.length, 2, "duplicate active picker id must not emit another notification");
+
+  // Non-mainFrame sender is refused
+  assert.equal(
+    handlers.get("mission:voice-card-notice")!(
+      { sender: owner.webContents, senderFrame: {} },
+      { kind: "picker", id: crypto.randomUUID(), title: "Subframe", body: "ignored" },
+    ),
+    null,
+  );
+  assert.equal(notices.length, 2);
+
+  sendDismiss(dismissableId);
+  assert.equal(await dismissablePromise, null);
+  assert.equal(notices[1]!.closed, true);
+  assert.equal(showCalls, 1, "dismissing picker notice must not reveal window");
+
+  // Failed picker notification resolves null and clears the dismiss map so the id is no longer blocked
+  const failedId = crypto.randomUUID();
+  const failedPromise = invoke({ kind: "picker", id: failedId, title: "Who is this for?", body: "check failed event" });
+  assert.equal(notices.length, 3);
+  notices[2]!.emit("failed");
+  assert.equal(await failedPromise, null);
+  assert.equal(showCalls, 1, "failed picker notice must not reveal window");
+
+  // Close event resolves null and cleans up the dismiss map (reusing failedId proves cleanup succeeded)
+  const closePromise = invoke({ kind: "picker", id: failedId, title: "Who is this for?", body: "check close event" });
+  assert.equal(notices.length, 4);
+  notices[3]!.emit("close");
+  assert.equal(await closePromise, null);
+  assert.equal(showCalls, 1, "closing picker notice must not reveal window");
 
   // Legacy countdown payload still creates the countdown notification with Cancel / Send now
   const countdownResult = invoke({
@@ -451,62 +533,28 @@ test("VoiceCardNoticeSchema accepts legacy countdown and picker payloads; regist
     body: "run tests",
     remainingMs: 4000,
   });
-  assert.equal(notices.length, 1);
-  assert.equal(notices[0]!.shown, true);
-  assert.deepEqual(notices[0]!.options.actions, [
+  assert.equal(notices.length, 5);
+  assert.equal(notices[4]!.shown, true);
+  assert.deepEqual(notices[4]!.options.actions, [
     { type: "button", text: "Cancel" },
     { type: "button", text: "Send now" },
   ]);
-  notices[0]!.emit("action", {}, 0);
+  notices[4]!.emit("action", {}, 0);
   assert.equal(await countdownResult, "cancel");
-  assert.equal(notices[0]!.closed, true);
+  assert.equal(notices[4]!.closed, true);
 });
 
-test("pre-release operator gate hides and refuses voice-surface-placement without MISSION_VOICE_SURFACE_PLACEMENT_TEST=1", async () => {
-  assert.equal(VOICE_SURFACE_PLACEMENT_RELEASED, false);
-
-  // Even with enableAll and a direct SQLite override, the gate keeps it disabled and strips it from broadcasts
-  const closedGateFlagEvents: Array<Extract<ServerEvent, { type: "feature_flags" }>> = [];
-  const offClosedGate = registry.subscribe((event) => {
-    if (event.type === "feature_flags") closedGateFlagEvents.push(event);
+test("released opt-in preview defaults off with 404 on PUT /api/voice/placements and exposes normal operator toggle without test env var", async () => {
+  // Default off even when enableAll is true (opt-in preview)
+  setAppConfig(APP_CONFIG_ENTRIES.featureFlags, {
+    enableAll: true,
+    overrides: {},
   });
-  try {
-    setAppConfig(APP_CONFIG_ENTRIES.featureFlags, {
-      enableAll: true,
-      overrides: { [VOICE_FLAG]: true, [VOICE_SURFACE_PLACEMENT_FLAG]: true },
-    });
-    flags.reloadFeatureFlags();
-    assert.equal(flags.featureEnabled(VOICE_SURFACE_PLACEMENT_FLAG), false);
-    assert.equal(Object.hasOwn(flags.getFeatureFlagsConfig().overrides, VOICE_SURFACE_PLACEMENT_FLAG), false);
-    assert.equal(Object.hasOwn(registry.snapshot().featureFlags.overrides, VOICE_SURFACE_PLACEMENT_FLAG), false);
-    assert.equal(closedGateFlagEvents.length, 1, "reloading stale flags emits one feature_flags broadcast");
-    assert.equal(
-      Object.hasOwn(closedGateFlagEvents[0]!.config.overrides, VOICE_SURFACE_PLACEMENT_FLAG),
-      false,
-      "closed-gate feature_flags broadcast must strip stale placement override",
-    );
-    assert.equal(
-      resolveFeatureFlags(closedGateFlagEvents[0]!.config)[VOICE_SURFACE_PLACEMENT_FLAG],
-      false,
-      "closed-gate feature_flags broadcast must resolve preview to false",
-    );
-  } finally {
-    offClosedGate();
-  }
+  flags.reloadFeatureFlags();
+  assert.equal(flags.featureEnabled(VOICE_SURFACE_PLACEMENT_FLAG), false);
+  assert.equal(resolveFeatureFlags(registry.snapshot().featureFlags)[VOICE_SURFACE_PLACEMENT_FLAG], false);
 
-  // Direct daemon intent and HTTP PUT reject enabling it
-  assert.deepEqual(
-    flags.applyFeatureFlagIntent({ kind: "flag", id: VOICE_SURFACE_PLACEMENT_FLAG, enabled: true }),
-    { ok: false, error: "unknown_flag" },
-  );
-  const flagPut = await json("/api/feature-flags", "PUT", {
-    kind: "flag",
-    id: VOICE_SURFACE_PLACEMENT_FLAG,
-    enabled: true,
-  });
-  assert.equal(flagPut.status, 400);
-
-  // PUT /api/voice/placements returns 404
+  // PUT /api/voice/placements returns 404 while flag is off
   const routePut = await json("/api/voice/placements", "PUT", { placements: { picker: "bottom-right" } });
   assert.equal(routePut.status, 404);
   assert.deepEqual(await routePut.json(), {
@@ -514,38 +562,38 @@ test("pre-release operator gate hides and refuses voice-surface-placement withou
     feature: VOICE_SURFACE_PLACEMENT_FLAG,
   });
 
-  // mission_settings hides ui.voice.placements.* and featureFlags.voice-surface-placement
-  const catalog = [...flagSettings(), ...specializedSettings({ away: () => { throw new Error("unused"); } })];
-  const findResult = dispatchSetting({ operation: "find", query: "placement" }, catalog, () => null);
-  assert.equal(findResult.ok, true);
-  if (findResult.ok && findResult.operation === "find") {
-    for (const category of VOICE_SURFACE_CATEGORIES) {
-      assert.equal(
-        findResult.matches.some((entry) => entry.key === `ui.voice.placements.${category}`),
-        false,
-        `ui.voice.placements.${category} must stay hidden while gated`,
-      );
-    }
-  }
-  const getHidden = dispatchSetting({ operation: "get", key: "ui.voice.placements.countdown" }, catalog, () => null);
-  assert.equal(getHidden.ok, false);
-  const flagHidden = dispatchSetting({ operation: "get", key: `featureFlags.${VOICE_SURFACE_PLACEMENT_FLAG}` }, catalog, () => null);
-  assert.equal(flagHidden.ok, false);
-
-  // FeatureFlagsView and settingsControls hide the unreleased toggle from operators
+  // FeatureFlagsView, settingsControls, BINDABLE_CONTROL_IDS, and mission_settings expose the released opt-in preview toggle
   const html = renderToStaticMarkup(createElement(FeatureFlagsView, {
     definitions: FEATURE_FLAGS,
     config: { enableAll: true, overrides: {} },
     onSet() {},
   }));
-  assert.doesNotMatch(html, /voice-surface-placement/);
-  assert.doesNotMatch(html, /Independent voice surface placement/);
+  assert.match(html, /voice-surface-placement/);
+  assert.match(html, /Independent voice surface placement/);
   assert.equal(
-    settingsControls({ enableAll: true, overrides: { [VOICE_SURFACE_PLACEMENT_FLAG]: true } })
+    settingsControls({ enableAll: false, overrides: {} })
       .some((control) => control.id === `feature-flag-${VOICE_SURFACE_PLACEMENT_FLAG}`),
-    false,
+    true,
   );
-  assert.equal(BINDABLE_CONTROL_IDS.includes(`feature-flag-${VOICE_SURFACE_PLACEMENT_FLAG}`), false);
+  assert.equal(BINDABLE_CONTROL_IDS.includes(`feature-flag-${VOICE_SURFACE_PLACEMENT_FLAG}`), true);
+
+  const catalog = [...flagSettings(), ...specializedSettings({ away: () => { throw new Error("unused"); } })];
+  const flagFound = dispatchSetting({ operation: "find", query: "independent voice surface placement" }, catalog, () => null);
+  assert.equal(flagFound.ok, true);
+  if (flagFound.ok && flagFound.operation === "find") {
+    assert.equal(
+      flagFound.matches.some((entry) => entry.key === `featureFlags.${VOICE_SURFACE_PLACEMENT_FLAG}`),
+      true,
+      "released opt-in preview flag must be discoverable in mission_settings",
+    );
+  }
+
+  // Normal applyFeatureFlagIntent enables voice-surface-placement without any test env var
+  const applied = flags.applyFeatureFlagIntent({ kind: "flag", id: VOICE_SURFACE_PLACEMENT_FLAG, enabled: true });
+  assert.equal(applied.ok, true);
+  assert.equal(flags.featureEnabled(VOICE_SURFACE_PLACEMENT_FLAG), true);
+  const enabledPut = await json("/api/voice/placements", "PUT", { placements: { picker: "bottom-right" } });
+  assert.equal(enabledPut.status, 200);
 });
 
 test("web uiConfig client updateVoicePlacements fetches initial revision when uncached, recovers from lost-reply 409, rejects foreign 409, and drops superseded replies", async (t) => {
@@ -914,8 +962,7 @@ test("web uiConfig client updateVoicePlacements fetches initial revision when un
   }
 });
 
-test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, PUT /api/voice/placements, PUT /api/ui/config, mission_settings, and backups", async () => {
-  withTestGate(true);
+test("released preview enables PUT /api/feature-flags, migration, downgrade sync, PUT /api/voice/placements, PUT /api/ui/config, mission_settings, and backups", async () => {
   const flagEvents: ServerEvent[] = [];
   const offEvents = registry.subscribe((event) => {
     if (event.type === "feature_flags" || event.type === "voice_indicators") flagEvents.push(event);
@@ -1592,7 +1639,6 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
 });
 
 test("turning off the placement preview hides placements on wire, live events, and conflicts while preserving saved independent placements", async () => {
-  withTestGate(true);
   assert.equal((await json("/api/feature-flags", "PUT", { kind: "flag", id: VOICE_SURFACE_PLACEMENT_FLAG, enabled: true })).status, 200);
   const distinct = { countdown: "top-center", notices: "top-right", picker: "bottom-left" } as const;
   const savedRes = await json("/api/voice/placements", "PUT", { placements: distinct });
@@ -1772,7 +1818,6 @@ test("turning off the placement preview hides placements on wire, live events, a
 });
 
 test("in-flight PUT /api/voice/placements handles omitted-version conflicts and post-body flag disablement", async () => {
-  withTestGate(true);
   assert.equal((await json("/api/feature-flags", "PUT", { kind: "flag", id: VOICE_SURFACE_PLACEMENT_FLAG, enabled: true })).status, 200);
   const initialRes = await json("/api/voice/placements", "PUT", {
     placements: { countdown: "top-center", notices: "top-right", picker: "bottom-left" },
@@ -1914,4 +1959,882 @@ test("in-flight PUT /api/voice/placements handles omitted-version conflicts and 
   });
   assert.equal(explicitPreviewOffRes.status, 409);
   assert.deepEqual(storedVoiceUi().placements, splitBeforeToggle);
+});
+
+
+test("isCompactTopCenterNotice separates short settled notices from preserved transcripts, Relaunch/follow-up offers, and split cards", () => {
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "cancelled",
+      reason: "not-sent",
+      detail: "Not sent. No recipients are running.",
+      parts: [],
+      candidates: [],
+    }),
+    true,
+    "short not-sent notice with no preserved words uses compact pill",
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "cancelled",
+      reason: "not-sent",
+      detail: "Not sent: voice capture changed.",
+      parts: [{ target: null, text: "check the build" }],
+      candidates: [],
+    }),
+    false,
+    "not-sent with preserved transcript words expands to full card",
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "not-running",
+      reason: "addressed",
+      parts: [{
+        target: {
+          key: "resident:r1",
+          kind: "resident",
+          name: "Sidekick",
+          state: "not-running",
+          role: "Helper",
+          taskId: null,
+          sessionId: null,
+          colorId: "cyan",
+          agent: "claude",
+        },
+        text: "check the build",
+      }],
+      candidates: [],
+    }),
+    false,
+    "stopped resident with Relaunch offer expands to full card",
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "not-running",
+      reason: "addressed",
+      parts: [{
+        target: null,
+        text: "check the build",
+        detail: "The selected session is unavailable.",
+      }],
+      candidates: [],
+    }),
+    true,
+    "unavailable recipient with no offer stays compact",
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "failed",
+      reason: "addressed",
+      detail: "Daemon busy",
+      parts: [{ target: null, text: "check the build" }],
+      candidates: [],
+    }),
+    true,
+    "single-part failed notice uses compact pill",
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "failed",
+      reason: "split",
+      parts: [
+        { target: null, text: "first", outcome: "failed" },
+        { target: null, text: "second", outcome: "failed" },
+      ],
+      candidates: [],
+    }),
+    false,
+    "split failed card expands to full card",
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "cancelled",
+      reason: "capture-limit",
+      detail: "Capture reached its limit.",
+      parts: [],
+      candidates: [],
+    }),
+    true,
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "cancelled",
+      reason: "resend-expired",
+      detail: "That message is too old to resend.",
+      parts: [{ target: null, text: "preserved words" }],
+      candidates: [],
+    }),
+    false,
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
+      state: "pending",
+      reason: "addressed",
+      parts: [{ target: null, text: "hi" }],
+      candidates: [],
+    }),
+    false,
+  );
+});
+
+test("createVoiceCardOperationsStore preserves in-flight busy, feedback, and Relaunch launchIds across host moves until eviction", async () => {
+  let changeCount = 0;
+  let seq = 0;
+  const store = createVoiceCardOperationsStore(() => { changeCount++; }, () => `req-${++seq}`);
+  const cardA = { id: "card-relaunch", state: "not-running" as const };
+  let resolveLaunch!: (result: { ok: boolean; error?: string }) => void;
+  const opBeforeMove = store.getOperation(cardA);
+  const firstId = opBeforeMove.getLaunchId("resident:r1");
+  assert.equal(firstId, "req-1");
+  const inflight = opBeforeMove.run(() => new Promise((resolve) => { resolveLaunch = resolve; }), "Relaunch requested.");
+  assert.equal(store.getOperation(cardA).busy, true);
+
+  // Simulate moving card-relaunch to another host: card stays in active set, so busy and launchId survive
+  store.evictMissing(new Set(["card-relaunch"]));
+  const opAfterMove = store.getOperation(cardA);
+  assert.equal(opAfterMove.busy, true);
+  assert.equal(opAfterMove.getLaunchId("resident:r1"), firstId, "Relaunch requestId must be preserved across host move");
+
+  // Simulate lost-reply failure, then retry on destination host
+  resolveLaunch({ ok: false, error: "Network error" });
+  await inflight;
+  const opRetry = store.getOperation(cardA);
+  assert.equal(opRetry.busy, false);
+  assert.equal(opRetry.feedback, "Network error");
+  assert.equal(opRetry.getLaunchId("resident:r1"), firstId, "retry after lost reply reuses exact same requestId");
+  assert.ok(changeCount > 0);
+
+  // Evicting card-relaunch releases its state and launchIds
+  store.evictMissing(new Set());
+  assert.equal(store.getOperation(cardA).feedback, "");
+  assert.equal(store.getOperation(cardA).getLaunchId("resident:r1"), "req-2");
+  store.dispose();
+});
+
+test("createVoiceCardOperationsStore handles perform rejections, retryAfterMs timeout feedback, and timer cleanup on eviction", async () => {
+  let changes = 0;
+  const store = createVoiceCardOperationsStore(() => { changes++; });
+  const cardReject = { id: "card-reject", state: "not-running" as const };
+
+  // 1. Rejected perform() promise produces generic failure message and clears busy
+  await store.getOperation(cardReject).run(
+    () => Promise.reject(new Error("socket hang up")),
+    "Done.",
+    "Relaunch failed. ",
+  );
+  assert.equal(store.getOperation(cardReject).busy, false);
+  assert.equal(
+    store.getOperation(cardReject).feedback,
+    "Relaunch failed. Mission Control could not complete that action.",
+  );
+
+  // 2. retryAfterMs timer fires while perform() is still pending, surfacing timeout feedback and clearing busy
+  const cardTimeout = { id: "card-timeout", state: "pending" as const };
+  let resolveStale!: (result: { ok: boolean; error?: string }) => void;
+  const pendingRun = store.getOperation(cardTimeout).run(
+    () => new Promise((resolve) => { resolveStale = resolve; }),
+    "Sent.",
+    "Desktop Cancel was not confirmed. ",
+    15,
+  );
+  assert.equal(store.getOperation(cardTimeout).busy, true);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(store.getOperation(cardTimeout).busy, false);
+  assert.equal(
+    store.getOperation(cardTimeout).feedback,
+    "Desktop Cancel was not confirmed. Still waiting for the daemon.",
+  );
+
+  // Starting a retry supersedes the stale first attempt so its late resolution cannot overwrite feedback
+  await store.getOperation(cardTimeout).run(
+    () => Promise.resolve({ ok: true }),
+    "Retry succeeded.",
+    "",
+  );
+  assert.equal(store.getOperation(cardTimeout).feedback, "Retry succeeded.");
+  resolveStale({ ok: false, error: "Stale error" });
+  await pendingRun;
+  assert.equal(store.getOperation(cardTimeout).feedback, "Retry succeeded.");
+
+  // 3. Evicting a card with an active retryAfterMs timer clears the timer so it never fires after eviction
+  const cardEvict = { id: "card-evict", state: "pending" as const };
+  let resolveEvicted!: (result: { ok: boolean }) => void;
+  const evictedRun = store.getOperation(cardEvict).run(
+    () => new Promise((resolve) => { resolveEvicted = resolve; }),
+    "Done.",
+    "Prefix ",
+    25,
+  );
+  store.evictMissing(new Set([cardReject.id, cardTimeout.id]));
+  const changesAfterEvict = changes;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(changes, changesAfterEvict, "evicted retry timer must not fire after eviction");
+  assert.equal(store.getOperation(cardEvict).busy, false);
+  assert.equal(store.getOperation(cardEvict).feedback, "");
+  resolveEvicted({ ok: true });
+  await evictedRun;
+  assert.equal(changes, changesAfterEvict, "late settlement of evicted operation must not mutate store");
+
+  store.dispose();
+});
+
+test("mute failure routing covers floating pill, floating popover, in-window zones, and mode-match retirement", () => {
+  const baseProps = {
+    cards: new Map(),
+    fadingCards: new Set<string>(),
+    actions: {
+      sessions: [],
+      roster: [],
+      reviews: [],
+      setVoiceCardRetention() {},
+      dismiss() {},
+      openRecentlyHeard() {},
+      openQuestion() {},
+      followUp: async () => ({ ok: true }),
+      relaunch: async () => ({ ok: true }),
+    },
+    sound: false,
+    notifications: false,
+    suppressLiveRegion: true,
+    disableHostNotifications: true,
+  };
+  const muteFailure = { message: "Could not mute voice.", onDismiss() {} };
+
+  // Floating pill target renders compact pill alert with role="alert" and Dismiss button
+  const pillHtml = renderToStaticMarkup(
+    createElement(VoiceCardHost, { ...baseProps, surface: "pill", muteFailure }),
+  );
+  assert.match(pillHtml, /vc-mute-failure vc-notice-pill/);
+  assert.match(pillHtml, /data-pill=""/);
+  assert.match(pillHtml, /role="alert"[^>]*>Could not mute voice\.</);
+  assert.match(pillHtml, /aria-label="Dismiss voice error"/);
+
+  // Floating popover target renders expanded alert card (no data-pill) with role="alert" and Dismiss
+  const popoverHtml = renderToStaticMarkup(
+    createElement(VoiceCardHost, { ...baseProps, surface: "popover", muteFailure }),
+  );
+  assert.match(popoverHtml, /vc-mute-failure"/);
+  assert.doesNotMatch(popoverHtml, /data-pill/);
+  assert.match(popoverHtml, /role="alert"[^>]*>Could not mute voice\.</);
+  assert.match(popoverHtml, /aria-label="Dismiss voice error"/);
+
+  // In-window corner target tags data-origin-zone and renders expanded alert card
+  const cornerHtml = renderToStaticMarkup(
+    createElement(VoiceCardHost, {
+      ...baseProps,
+      zone: "top-left",
+      muteFailure: { ...muteFailure, originZone: "top-left" },
+    }),
+  );
+  assert.match(cornerHtml, /data-zone="top-left"/);
+  assert.match(cornerHtml, /data-origin-zone="top-left"/);
+  assert.match(cornerHtml, /role="alert"[^>]*>Could not mute voice\.</);
+
+  // Mode-match retirement predicate: failure stays visible while mode disagrees or is unavailable,
+  // and retires once mode matches the requested muted state, goes off, or voice is disabled.
+  assert.equal(shouldShowVoiceMuteFailure({ muted: true }, true, "listening"), true);
+  assert.equal(shouldShowVoiceMuteFailure({ muted: true }, true, "unavailable"), true);
+  assert.equal(shouldShowVoiceMuteFailure({ muted: true }, true, "muted"), false, "mute failure retires when mode becomes muted");
+  assert.equal(shouldShowVoiceMuteFailure({ muted: false }, true, "muted"), true);
+  assert.equal(shouldShowVoiceMuteFailure({ muted: false }, true, "listening"), false, "unmute failure retires when mode becomes listening");
+  assert.equal(shouldShowVoiceMuteFailure({ muted: true }, true, "off"), false);
+  assert.equal(shouldShowVoiceMuteFailure({ muted: true }, false, "listening"), false);
+  assert.equal(shouldShowVoiceMuteFailure(null, true, "listening"), false);
+});
+
+test("solveVoiceStackCollisions covers Branch 1 (top-only mic clearance + bottom-right 370x600 compact mic), Case 2a, Case 2b two-pass, Case 2c 130x104 two-pass, and fixed-point merge", () => {
+  // (a1) Branch 1: top-only column (countdown = top-left, N_bottom = 0) with .vi-floating active clears undockedMicTop - 8
+  const topOnly = solveVoiceStackCollisions({
+    viewportWidth: 800,
+    viewportHeight: 360,
+    safeTop: 60,
+    safeBottom: 320,
+    hasFloatingMic: true,
+    hasStatusLine: true,
+    topOverlays: [],
+    stacks: [{ zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 500 }],
+  });
+  assert.equal(topOnly.compactLanes.length, 0);
+  const topLeftPlaced = topOnly.zones.get("top-left");
+  assert.ok(topLeftPlaced);
+  assert.ok(topLeftPlaced.maxHeight >= MIN_STACK_HEIGHT);
+  assert.ok(topLeftPlaced.bottom <= topOnly.undockedMicTop - 8, "top-only column must stay above .vi-floating");
+  assert.equal(topOnly.suppressMicExpand, false);
+
+  // (a2) Branch 1: lone 300px bottom-right stack at 370x600 ([58, 358], status line off, .vi-floating active)
+  // stays bottom-anchored (columnIntersectsFloatingMic = false) while unified post-solve guard sets suppressMicExpand = true
+  const loneBottomRight = solveVoiceStackCollisions({
+    viewportWidth: 370,
+    viewportHeight: 600,
+    safeTop: 60,
+    safeBottom: 588,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [{ zone: "bottom-right", wide: false, topCenterPill: false, priority: 1, naturalHeight: 100 }],
+  });
+  assert.equal(loneBottomRight.compactLanes.length, 0);
+  const brPlaced = loneBottomRight.zones.get("bottom-right");
+  assert.ok(brPlaced);
+  assert.equal(brPlaced.left, 58);
+  assert.equal(brPlaced.right, 358);
+  assert.equal(brPlaced.bottom, 588, "lone bottom-right stack stays bottom-anchored");
+  assert.ok(brPlaced.left - 48 >= 8, "10px clearance from resting .vi-floating [12, 48]");
+  assert.equal(loneBottomRight.suppressMicExpand, true, "unified post-solve guard locks .vi-floating to compact circle");
+
+  // (b1) Branch 2 Case 2a: single-column collapse at 480x280 (countdown = top-center, notices = top-right, picker = bottom-left)
+  // Canonical column span [12, 468] sets intersectsFloatingMic = true even though centered laneLeft = 62
+  const c6 = solveVoiceStackCollisions({
+    viewportWidth: 480,
+    viewportHeight: 280,
+    safeTop: 60,
+    safeBottom: 242,
+    hasFloatingMic: true,
+    hasStatusLine: true,
+    topOverlays: [{ left: 200, right: 460, top: 60, bottom: 120 }],
+    stacks: [
+      { zone: "top-center", wide: false, topCenterPill: true, priority: 3, naturalHeight: 120 },
+      { zone: "top-right", wide: false, topCenterPill: false, priority: 1, naturalHeight: 120 },
+      { zone: "bottom-left", wide: true, topCenterPill: false, priority: 2, naturalHeight: 200 },
+    ],
+  });
+  assert.equal(c6.compactLanes.length, 1);
+  const c6Lane = c6.compactLanes[0]!;
+  assert.equal(c6Lane.intersectsFloatingMic, true);
+  assert.equal(c6Lane.left, 62);
+  assert.ok(c6Lane.maxHeight >= MIN_STACK_HEIGHT);
+  assert.ok(c6Lane.bottom <= c6.undockedMicTop - 8);
+  assert.equal(c6.suppressMicExpand, false);
+
+  // Hysteresis check: 16px above requiredForSeparate restores separate mode; <16px stays compact
+  const requiredForTwo = 2 * MIN_STACK_HEIGHT + 8; // 152
+  const hystStay = solveVoiceStackCollisions({
+    viewportWidth: 480,
+    viewportHeight: 300,
+    safeTop: 60,
+    safeBottom: 60 + requiredForTwo + 10, // 222 -> usable 162 < 168
+    hasFloatingMic: false,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-center", wide: false, topCenterPill: true, priority: 3, naturalHeight: 90 },
+      { zone: "bottom-right", wide: false, topCenterPill: false, priority: 2, naturalHeight: 90 },
+    ],
+    previouslyCompactZones: new Set(["top-center", "bottom-right"]),
+  });
+  assert.equal(hystStay.compactLanes.length, 1, "stays compact inside 16px hysteresis band");
+  const hystRestore = solveVoiceStackCollisions({
+    viewportWidth: 480,
+    viewportHeight: 300,
+    safeTop: 60,
+    safeBottom: 60 + requiredForTwo + 16,
+    hasFloatingMic: false,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-center", wide: false, topCenterPill: true, priority: 3, naturalHeight: 90 },
+      { zone: "bottom-right", wide: false, topCenterPill: false, priority: 2, naturalHeight: 90 },
+    ],
+    previouslyCompactZones: new Set(["top-center", "bottom-right"]),
+  });
+  assert.equal(hystRestore.compactLanes.length, 0, "restores separate stacks once >= required + 16px");
+
+  // (b2) Non-mic top-space reclamation at 720x100 where safeBottom - safeTop < 44px
+  const nonMicShort = solveVoiceStackCollisions({
+    viewportWidth: 720,
+    viewportHeight: 100,
+    safeTop: 64,
+    safeBottom: 88,
+    hasFloatingMic: false,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-right", wide: false, topCenterPill: false, priority: 1, naturalHeight: 90 },
+      { zone: "bottom-right", wide: false, topCenterPill: false, priority: 2, naturalHeight: 90 },
+    ],
+  });
+  assert.equal(nonMicShort.compactLanes.length, 1);
+  assert.ok(nonMicShort.compactLanes[0]!.maxHeight >= MIN_OPERABLE_LANE_HEIGHT);
+  assert.ok(nonMicShort.compactLanes[0]!.top + nonMicShort.compactLanes[0]!.maxHeight <= 100 - 8);
+
+  // (c) Case 2a partial-column collapse beside an independent right stack & .vi-floating (720x250)
+  const c7 = solveVoiceStackCollisions({
+    viewportWidth: 720,
+    viewportHeight: 250,
+    safeTop: 60,
+    safeBottom: 212,
+    hasFloatingMic: true,
+    hasStatusLine: true,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 160 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 160 },
+      { zone: "bottom-right", wide: true, topCenterPill: false, priority: 2, naturalHeight: 140 },
+    ],
+  });
+  assert.equal(c7.compactLanes.length, 1);
+  assert.equal(c7.zones.size, 1);
+  const c7Lane = c7.compactLanes[0]!;
+  const c7Neighbor = c7.zones.get("bottom-right")!;
+  assert.ok(c7Lane.right + 8 <= c7Neighbor.left, "left compact lane clears independent bottom-right neighbor by >= 8px");
+  assert.ok(c7Lane.bottom <= c7.undockedMicTop - 8, "left compact lane clears .vi-floating by >= 8px");
+  assert.ok(c7Lane.maxHeight >= MIN_STACK_HEIGHT);
+
+  // (d1) Case 2b extreme-height side-shift clamping at 240x160
+  const c8a = solveVoiceStackCollisions({
+    viewportWidth: 240,
+    viewportHeight: 160,
+    safeTop: 60,
+    safeBottom: 148,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 90 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 90 },
+    ],
+  });
+  assert.equal(c8a.compactLanes.length, 1);
+  assert.equal(c8a.compactLanes[0]!.left, 56);
+  assert.equal(c8a.compactLanes[0]!.right, 228);
+  assert.ok(c8a.compactLanes[0]!.maxHeight >= MIN_OPERABLE_LANE_HEIGHT);
+  assert.equal(c8a.suppressMicExpand, true);
+
+  // (d2) Case 2b at 160x160 across two consecutive layout passes while consolidated, then restore at 1280x800
+  const pass1_160 = solveVoiceStackCollisions({
+    viewportWidth: 160,
+    viewportHeight: 160,
+    safeTop: 60,
+    safeBottom: 148,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 90 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 90 },
+    ],
+  });
+  const pass2_160 = solveVoiceStackCollisions({
+    viewportWidth: 160,
+    viewportHeight: 160,
+    safeTop: 60,
+    safeBottom: 148,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 95 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 95 },
+    ],
+    previouslyCompactZones: pass1_160.compactZones,
+  });
+  for (const res of [pass1_160, pass2_160]) {
+    assert.equal(res.compactLanes.length, 1);
+    const lane = res.compactLanes[0]!;
+    assert.deepEqual([...lane.zones].sort(), ["bottom-left", "top-left"]);
+    assert.equal(lane.intersectsFloatingMic, true);
+    assert.equal(lane.left, 56);
+    assert.equal(lane.width, 92);
+    assert.equal(lane.right, 148);
+    assert.ok(lane.maxHeight >= MIN_OPERABLE_LANE_HEIGHT);
+    assert.equal(res.suppressMicExpand, true);
+  }
+  const restored160 = solveVoiceStackCollisions({
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    safeTop: 60,
+    safeBottom: 788,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 90 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 90 },
+    ],
+    previouslyCompactZones: pass2_160.compactZones,
+  });
+  assert.equal(restored160.compactLanes.length, 0);
+  assert.equal(restored160.zones.size, 2);
+
+  // (d3) Case 2b multi-column 720x160 trimming inside [56, 312] (>= 180px)
+  const multiCol720 = solveVoiceStackCollisions({
+    viewportWidth: 720,
+    viewportHeight: 160,
+    safeTop: 60,
+    safeBottom: 148,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 100 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 100 },
+      { zone: "bottom-right", wide: true, topCenterPill: false, priority: 2, naturalHeight: 100 },
+    ],
+  });
+  assert.equal(multiCol720.compactLanes.length, 1);
+  assert.equal(multiCol720.zones.size, 1);
+  assert.equal(multiCol720.compactLanes[0]!.left, 56);
+  assert.equal(multiCol720.compactLanes[0]!.right, 312);
+  assert.ok(multiCol720.compactLanes[0]!.right + 8 <= multiCol720.zones.get("bottom-right")!.left);
+
+  // (e1) Case 2c ultra-narrow 130x160
+  const c8c160 = solveVoiceStackCollisions({
+    viewportWidth: 130,
+    viewportHeight: 160,
+    safeTop: 68,
+    safeBottom: 122,
+    hasFloatingMic: true,
+    hasStatusLine: true,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 80 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 80 },
+    ],
+  });
+  assert.equal(c8c160.compactLanes.length, 1);
+  assert.equal(c8c160.compactLanes[0]!.top, 8);
+  assert.ok(c8c160.compactLanes[0]!.maxHeight >= MIN_OPERABLE_LANE_HEIGHT);
+  assert.equal(c8c160.dockMicBottom, false);
+
+  // (e2) Case 2c ultra-narrow 130x104 with .vi-status-line OFF across two consecutive passes, then restore at 1280x800
+  const pass1_104 = solveVoiceStackCollisions({
+    viewportWidth: 130,
+    viewportHeight: 104,
+    safeTop: 56,
+    safeBottom: 92,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 80 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 80 },
+    ],
+  });
+  const pass2_104 = solveVoiceStackCollisions({
+    viewportWidth: 130,
+    viewportHeight: 104,
+    safeTop: 56,
+    safeBottom: 92,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 85 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 85 },
+    ],
+    previouslyCompactZones: pass1_104.compactZones,
+  });
+  for (const res of [pass1_104, pass2_104]) {
+    assert.equal(res.compactLanes.length, 1);
+    const lane = res.compactLanes[0]!;
+    assert.deepEqual([...lane.zones].sort(), ["bottom-left", "top-left"]);
+    assert.equal(res.undockedMicTop, 56);
+    assert.equal(res.dockMicBottom, true);
+    assert.equal(res.suppressMicExpand, false);
+    assert.equal(res.effectiveMicTop, 60);
+    assert.equal(lane.top, 8);
+    assert.equal(lane.bottom, 52);
+    assert.equal(lane.maxHeight, 44);
+    assert.equal(res.effectiveMicTop - lane.bottom, 8);
+    assert.equal(lane.right, 118);
+  }
+  const restored104 = solveVoiceStackCollisions({
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    safeTop: 56,
+    safeBottom: 788,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 80 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 80 },
+    ],
+    previouslyCompactZones: pass2_104.compactZones,
+  });
+  assert.equal(restored104.dockMicBottom, false);
+  assert.equal(restored104.compactLanes.length, 0);
+  assert.equal(restored104.zones.size, 2);
+
+  // (f) Post-collapse fixed-point merge when a side-shifted left column runs within 8px of a right column
+  const fixedPoint = solveVoiceStackCollisions({
+    viewportWidth: 630,
+    viewportHeight: 160,
+    safeTop: 60,
+    safeBottom: 148,
+    hasFloatingMic: true,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 100 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 1, naturalHeight: 100 },
+      { zone: "bottom-right", wide: false, topCenterPill: false, priority: 2, naturalHeight: 100 },
+    ],
+  });
+  assert.ok(fixedPoint.compactLanes.length >= 1);
+  for (const lane of fixedPoint.compactLanes) {
+    assert.ok(lane.right <= 630 - 12);
+    assert.ok(lane.maxHeight >= MIN_OPERABLE_LANE_HEIGHT);
+  }
+});
+
+test("VoiceAwayNotificationController preserves live corner picker notifications across consolidation/restoration and leaves Ask-aloud intact when notifications are off", async () => {
+  let focused = false;
+  let permission: NotificationPermission = "granted";
+  const shown: Array<{ id: string; kind: string; title: string; body: string }> = [];
+  const dismissed: string[] = [];
+  const pendingResolvers = new Map<string, (choice: "cancel" | "send-now" | "window-focused" | null) => void>();
+  let idSeq = 0;
+
+  const controller = new VoiceAwayNotificationController({
+    hasFocus: () => focused,
+    notificationPermission: () => permission,
+    showDesktopNotice: (input) => {
+      shown.push({ id: input.id, kind: input.kind ?? "countdown", title: input.title, body: input.body });
+      return new Promise((resolve) => { pendingResolvers.set(input.id, resolve); });
+    },
+    dismissDesktopNotice: (id) => {
+      dismissed.push(id);
+      pendingResolvers.get(id)?.(null);
+      pendingResolvers.delete(id);
+    },
+    playInfoChime: () => {},
+    now: () => 1000,
+    newId: () => `notice-${++idSeq}`,
+    runCardAction: () => {},
+  });
+
+  const makePickerCard = (id: string, text = "check the build"): VoiceCard => ({
+    id,
+    state: "unsure",
+    parts: [{ target: null, text }],
+    deadline: null,
+    candidates: [
+      { kind: "agent", id: "a1", title: "Steve", detail: "idle" },
+      { kind: "agent", id: "a2", title: "Stevie", detail: "idle" },
+    ],
+    reason: "ambiguous-name",
+    openQuestions: 0,
+  });
+
+  const placements = { countdown: "top-center" as const, notices: "top-center" as const, picker: "bottom-right" as const };
+  const baseInput = {
+    enabled: true,
+    independentPlacement: true,
+    desktopVoice: true,
+    desktopFloating: true,
+    legacyInWindow: false,
+    placements,
+    sound: false,
+    notifications: true,
+  };
+
+  // (a) Unfocused eligible corner unsure card emits kind: "picker" once
+  const card1 = makePickerCard("picker-1");
+  controller.sync({ ...baseInput, cards: new Map([[card1.id, card1]]) });
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0]!.kind, "picker");
+  assert.equal(shown[0]!.title, "Who is this for?");
+  assert.equal(dismissed.length, 0);
+
+  // (b) Re-syncing across compact-lane consolidation and restoration neither dismisses nor duplicates
+  controller.sync({ ...baseInput, cards: new Map([[card1.id, card1]]) });
+  controller.sync({ ...baseInput, cards: new Map([[card1.id, card1]]) });
+  assert.equal(shown.length, 1, "consolidation/restoration must not re-issue duplicate notification");
+  assert.equal(dismissed.length, 0, "consolidation/restoration must not dismiss live notification");
+
+  // (c) Second eligible corner picker opening while consolidated emits once
+  const card2 = makePickerCard("picker-2", "run lint");
+  controller.sync({ ...baseInput, cards: new Map([[card1.id, card1], [card2.id, card2]]) });
+  assert.equal(shown.length, 2);
+  assert.equal(dismissed.length, 0);
+
+  // (d1) Moving picker placement off a corner to a floating surface dismisses both live picker notices
+  controller.sync({
+    ...baseInput,
+    placements: { ...placements, picker: "top-center" },
+    cards: new Map([[card1.id, card1], [card2.id, card2]]),
+  });
+  assert.equal(dismissed.length, 2);
+
+  // Re-anchor at corner while blurred, then focus window -> dismisses cleanly
+  controller.sync({ ...baseInput, cards: new Map([[card1.id, card1]]) });
+  assert.equal(shown.length, 3);
+  focused = true;
+  controller.onFocus();
+  assert.equal(dismissed.length, 3);
+
+  // (d2) Disabling notifications suppresses native picker notices without touching Ask-aloud speech sentence/dispatch
+  focused = false;
+  controller.sync({ ...baseInput, notifications: false, cards: new Map([[card1.id, card1]]) });
+  assert.equal(shown.length, 3, "notifications=false suppresses native picker notice");
+  const { askAloudPossible, askSentence } = await import("../src/shared/voice-speech.ts");
+  const { VOICE_CONFIG_DEFAULTS } = await import("../src/shared/voice.ts");
+  assert.equal(askSentence(["Steve", "Stevie"]), "Steve or Stevie?");
+  assert.equal(
+    askAloudPossible(
+      { ...VOICE_CONFIG_DEFAULTS, whenUnsure: "ask" },
+      { mode: "listening", capabilities: { "speech-output": { available: true, reason: null } } } as never,
+    ),
+    true,
+    "disabling desktop notifications leaves Ask-aloud speech dispatch completely intact",
+  );
+
+  // Permission denied also suppresses native picker notice
+  permission = "denied";
+  controller.sync({ ...baseInput, notifications: true, cards: new Map([[card1.id, card1]]) });
+  assert.equal(shown.length, 3);
+  controller.dispose();
+});
+
+test("cross-window Cmd+Opt+V priority selection and control targeting cover floating-pill, floating-popover, in-window:top-center, and settled offers", () => {
+  // Priority order: pending (4) > unsure (3) > held (2) > settled (1)
+  assert.equal(voiceCardFocusPriority({ state: "pending", parts: [] }), VOICE_FOCUS_PRIORITIES.pending);
+  assert.equal(voiceCardFocusPriority({ state: "unsure", parts: [] }), VOICE_FOCUS_PRIORITIES.unsure);
+  assert.equal(voiceCardFocusPriority({ state: "held", parts: [] }), VOICE_FOCUS_PRIORITIES.held);
+  assert.equal(voiceCardFocusPriority({ state: "not-running", parts: [] }), VOICE_FOCUS_PRIORITIES.settled);
+  assert.equal(voiceCardFocusPriority({ state: "sent", parts: [] }), VOICE_FOCUS_PRIORITIES.settled);
+
+  // Target selection across floating-pill, floating-popover, and dashboard (including in-window:top-center)
+  const selected1 = selectVoiceFocusTarget([
+    { host: "dashboard", cardId: "settled-1", priority: VOICE_FOCUS_PRIORITIES.settled, zone: "top-center" },
+    { host: "dashboard", cardId: "picker-1", priority: VOICE_FOCUS_PRIORITIES.unsure, zone: "bottom-right" },
+    { host: "floating-pill", cardId: "pending-1", priority: VOICE_FOCUS_PRIORITIES.pending },
+  ]);
+  assert.deepEqual(selected1, { host: "floating-pill", cardId: "pending-1", priority: 4 });
+
+  const selectedInWindowTopCenter = selectVoiceFocusTarget([
+    { host: "dashboard", cardId: "settled-br", priority: VOICE_FOCUS_PRIORITIES.settled, zone: "bottom-right" },
+    { host: "dashboard", cardId: "pending-tc", priority: VOICE_FOCUS_PRIORITIES.pending, zone: "top-center" },
+  ]);
+  assert.deepEqual(selectedInWindowTopCenter, {
+    host: "dashboard",
+    cardId: "pending-tc",
+    priority: 4,
+    zone: "top-center",
+  });
+
+  // Coordinator dispatches to winning window with exact cardId across floating-pill, floating-popover, and dashboard
+  const coordinator = new VoiceFocusCoordinator();
+  const focusedCalls: Array<{ host: string; cardId?: string }> = [];
+  coordinator.registerHost("floating-pill", (cardId) => focusedCalls.push({ host: "floating-pill", cardId }));
+  coordinator.registerHost("floating-popover", (cardId) => focusedCalls.push({ host: "floating-popover", cardId }));
+  coordinator.registerHost("dashboard", (cardId) => focusedCalls.push({ host: "dashboard", cardId }));
+
+  // Non-floating Electron shell (desktopFloating === false): card in dashboard in-window:top-center
+  coordinator.setReportedTarget({ host: "dashboard", cardId: "pending-tc", priority: 4, zone: "top-center" });
+  assert.equal(coordinator.hasTarget(), true);
+  assert.equal(coordinator.focusBest(), true);
+  assert.deepEqual(focusedCalls.at(-1), { host: "dashboard", cardId: "pending-tc" });
+
+  // Floating pill visible + higher priority wins over dashboard
+  coordinator.setHostVisible("floating-pill", true);
+  coordinator.setReportedTarget({ host: "floating-pill", cardId: "pending-pill", priority: 4 });
+  assert.equal(coordinator.focusBest(), true);
+  assert.deepEqual(focusedCalls.at(-1), { host: "floating-pill", cardId: "pending-pill" });
+
+  // Stale reported target on hidden floating-pill falls through to visible floating-popover
+  coordinator.setHostVisible("floating-pill", false);
+  coordinator.setHostVisible("floating-popover", true);
+  assert.equal(coordinator.hasTarget(), true);
+  assert.equal(coordinator.focusBest(), true);
+  assert.deepEqual(focusedCalls.at(-1), { host: "floating-popover", cardId: undefined });
+
+  // Unregistered dashboard target falls through to visible floating-pill -> floating-popover -> legacy -> none
+  const fallbackCoordinator = new VoiceFocusCoordinator();
+  const fallbackCalls: Array<{ host: string; cardId?: string }> = [];
+  const unregisterPill = fallbackCoordinator.registerHost("floating-pill", (cardId) => fallbackCalls.push({ host: "floating-pill", cardId }));
+  const unregisterPopover = fallbackCoordinator.registerHost("floating-popover", (cardId) => fallbackCalls.push({ host: "floating-popover", cardId }));
+  const legacyHandler = (cardId?: string) => fallbackCalls.push({ host: "legacy", cardId });
+  fallbackCoordinator.setReportedTarget({ host: "dashboard", cardId: "unregistered-dash", priority: 4, zone: "bottom-right" });
+  fallbackCoordinator.setHostVisible("floating-pill", true);
+  fallbackCoordinator.setHostVisible("floating-popover", true);
+  fallbackCoordinator.setLegacyFocus(legacyHandler, true);
+
+  assert.equal(fallbackCoordinator.focusBest(), true);
+  assert.deepEqual(fallbackCalls.at(-1), { host: "floating-pill", cardId: undefined });
+
+  unregisterPill();
+  assert.equal(fallbackCoordinator.focusBest(), true);
+  assert.deepEqual(fallbackCalls.at(-1), { host: "floating-popover", cardId: undefined });
+
+  unregisterPopover();
+  assert.equal(fallbackCoordinator.focusBest(), true);
+  assert.deepEqual(fallbackCalls.at(-1), { host: "legacy", cardId: undefined });
+
+  fallbackCoordinator.setLegacyFocus(legacyHandler, false);
+  assert.equal(fallbackCoordinator.hasTarget(), false, "no registered/visible host disables Cmd+Opt+V");
+  assert.equal(fallbackCoordinator.focusBest(), false);
+
+  // setReportedTarget(null) clears reported dashboard target when no floating host is visible
+  const clearCoordinator = new VoiceFocusCoordinator();
+  const clearCalls: Array<string | undefined> = [];
+  clearCoordinator.registerHost("dashboard", (cardId) => clearCalls.push(cardId));
+  clearCoordinator.setReportedTarget({ host: "dashboard", cardId: "card-1", priority: 3, zone: "bottom-left" });
+  assert.equal(clearCoordinator.hasTarget(), true);
+  clearCoordinator.setReportedTarget(null);
+  assert.equal(clearCoordinator.hasTarget(), false);
+  assert.equal(clearCoordinator.focusBest(), false);
+  assert.equal(clearCalls.length, 0);
+
+  // VoiceFocusTargetReportSchema validation: accepts valid targets and strictly rejects malformed payloads
+  assert.equal(
+    VoiceFocusTargetReportSchema.safeParse({ host: "dashboard", cardId: "c1", priority: 4, zone: "top-center" }).success,
+    true,
+  );
+  assert.equal(
+    VoiceFocusTargetReportSchema.safeParse({ host: "floating-pill", cardId: "c2", priority: 1 }).success,
+    true,
+  );
+  for (const malformed of [
+    { host: "sidebar", cardId: "c1", priority: 4 },
+    { host: "dashboard", cardId: "", priority: 4 },
+    { host: "dashboard", cardId: "c1", priority: 0 },
+    { host: "dashboard", cardId: "c1", priority: 5 },
+    { host: "dashboard", cardId: "c1", priority: 2.5 },
+    { host: "dashboard", cardId: "c1", priority: "4" },
+    { host: "dashboard", cardId: "c1", priority: 4, zone: "middle" },
+    { host: "dashboard", cardId: "c1", priority: 4, extra: true },
+  ]) {
+    assert.equal(
+      VoiceFocusTargetReportSchema.safeParse(malformed).success,
+      false,
+      `malformed focus target must be rejected: ${JSON.stringify(malformed)}`,
+    );
+  }
+
+  // Control selector precedence per card kind
+  const makeFakeCard = (state: string, selectors: Record<string, string>) => ({
+    getAttribute: (name: string) => name === "data-card-state" ? state : null,
+    querySelector: <T = HTMLElement>(selector: string): T | null => (selectors[selector] ? { id: selectors[selector] } : null) as T | null,
+  });
+
+  const pendingControl = resolveVoiceCardFocusControl(
+    makeFakeCard("pending", { "button.vc-cancel:enabled": "cancel-btn", "button:enabled": "send-btn" }),
+  );
+  assert.deepEqual(pendingControl, { id: "cancel-btn" });
+
+  const unsureControl = resolveVoiceCardFocusControl(
+    makeFakeCard("unsure", { "button.vc-roster:enabled": "candidate-1", "button.vc-cancel:enabled": "cancel-btn" }),
+  );
+  assert.deepEqual(unsureControl, { id: "candidate-1" });
+
+  const heldControl = resolveVoiceCardFocusControl(
+    makeFakeCard("held", { "button:enabled": "open-question-btn" }),
+  );
+  assert.deepEqual(heldControl, { id: "open-question-btn" });
+
+  // Settled stopped-agent notice with Relaunch offer: button.vc-dismiss selected FIRST, fallback button:enabled ?? card
+  const settledOfferControl = resolveVoiceCardFocusControl(
+    makeFakeCard("not-running", { "button.vc-dismiss": "dismiss-btn", "button:enabled": "relaunch-btn" }),
+  );
+  assert.deepEqual(settledOfferControl, { id: "dismiss-btn" });
+
+  const settledFallbackButton = resolveVoiceCardFocusControl(
+    makeFakeCard("failed", { "button:enabled": "mute-dismiss-btn" }),
+  );
+  assert.deepEqual(settledFallbackButton, { id: "mute-dismiss-btn" });
+
+  const settledFallbackCard = makeFakeCard("sent", {});
+  assert.equal(resolveVoiceCardFocusControl(settledFallbackCard), settledFallbackCard);
 });

@@ -1,18 +1,28 @@
 import { createPortal } from "react-dom";
 import { spokenNameLabel } from "@shared/voice-names.ts";
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { VOICE_SURFACE_CATEGORY_PRIORITY, voiceCardSurfaceCategory, type VoiceInWindowZone } from "@shared/voice.ts";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties } from "react";
 import { voiceCardDeadline, voiceCardRetryDelay, type DashboardVoiceCard } from "../lib/voice-card-clock.ts";
+import type { VoiceCardOperationsStore } from "../lib/voice-card-operations.ts";
 import { useVoiceTranscriptHost } from "../lib/voice-transcript-host.ts";
 import { bindVoiceStackDialogLayout } from "../lib/voice-transcript-layout.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import { CountdownAnnouncement, VoiceCardView, type VoiceCardActions } from "./VoiceCardView.tsx";
+import { CountdownAnnouncement, VoiceCardView, VoiceIcon, type VoiceCardActions } from "./VoiceCardView.tsx";
 import { api, type ActionResult } from "../lib/api.ts";
 import { playChime } from "../lib/chime.ts";
 import { newRequestId } from "../lib/request-id.ts";
 
-function Card({ card, actions, surface, hidden, fading, notify, sound, notifications, announcedDeadlines, onActivate }: {
-  card: DashboardVoiceCard; actions: VoiceCardActions; surface?: "pill" | "popover"; hidden: boolean; fading: boolean; notify: boolean; sound: boolean; notifications: boolean;
+export interface VoiceMuteFailureNotice {
+  message: string;
+  onDismiss: () => void;
+  originZone?: VoiceInWindowZone;
+}
+
+function Card({ card, actions, surface, zone, originZone, hidden, fading, notify, sound, notifications, announcedDeadlines, operations, disableHostNotifications, onActivate }: {
+  card: DashboardVoiceCard; actions: VoiceCardActions; surface?: "pill" | "popover"; zone?: VoiceInWindowZone; originZone?: VoiceInWindowZone; hidden: boolean; fading: boolean; notify: boolean; sound: boolean; notifications: boolean;
   announcedDeadlines: React.MutableRefObject<Map<string, number>>;
+  operations?: VoiceCardOperationsStore;
+  disableHostNotifications?: boolean;
   onActivate?: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -24,7 +34,7 @@ function Card({ card, actions, surface, hidden, fading, notify, sound, notificat
     lastAttempt.current++;
     window.clearTimeout(retryTimer.current);
   }, []);
-  const run = useCallback(async (perform: () => Promise<ActionResult>, success = "", failure = "", retryAfterMs?: number) => {
+  const localRun = useCallback(async (perform: () => Promise<ActionResult>, success = "", failure = "", retryAfterMs?: number) => {
     const attempt = ++lastAttempt.current;
     window.clearTimeout(retryTimer.current);
     setBusy(true);
@@ -48,15 +58,19 @@ function Card({ card, actions, surface, hidden, fading, notify, sound, notificat
       }
     }
   }, [card.state]);
+  const liftedOperation = operations?.getOperation(card);
+  const effectiveOperation = liftedOperation ?? { busy, feedback, run: localRun };
+  const run = effectiveOperation.run;
   const { id: cardId, state, reason } = card;
   const deadline = voiceCardDeadline(card);
   const wireDeadline = card.deadline;
   useEffect(() => {
+    if (disableHostNotifications) return;
     if (!notify || state !== "pending" || deadline === null || deadline <= performance.now()) return;
     if (wireDeadline !== null && announcedDeadlines.current.get(cardId) === wireDeadline) return;
     if (wireDeadline !== null) announcedDeadlines.current.set(cardId, wireDeadline);
     if (sound) playChime("info");
-  }, [announcedDeadlines, cardId, deadline, notify, sound, state, wireDeadline]);
+  }, [announcedDeadlines, cardId, deadline, disableHostNotifications, notify, sound, state, wireDeadline]);
   const pendingNotice = useRef<{ wireDeadline: number; deadline: number } | null>(null);
   useLayoutEffect(() => {
     pendingNotice.current = state === "pending" && wireDeadline !== null && deadline !== null ? { wireDeadline, deadline } : null;
@@ -71,6 +85,7 @@ function Card({ card, actions, surface, hidden, fading, notify, sound, notificat
     ...stops.map(part => "Stop requested for " + (part.target ? spokenNameLabel(part.target) : "agent") + " separately."),
   ].join("\n");
   useEffect(() => {
+    if (disableHostNotifications) return;
     if (!notify || !deadline || state !== "pending" || !waiting.length) return;
     if (!notifications || typeof Notification === "undefined") return;
     let dismiss: (() => void) | undefined;
@@ -133,13 +148,42 @@ function Card({ card, actions, surface, hidden, fading, notify, sound, notificat
       document.removeEventListener("visibilitychange", notifyWhenAway);
       dismiss?.();
     };
-  }, [cardId, wireDeadline, deadline, card.windowMs, card.provisionalDeadline, state, reason, waiting.length, recipient, body, scope, notify, notifications, run]);
-  return <VoiceCardView surface={surface} card={card} actions={actions} hidden={hidden} fading={fading} operation={{ busy, feedback, run }} onActivate={onActivate} />;
+  }, [cardId, wireDeadline, deadline, card.windowMs, card.provisionalDeadline, state, reason, waiting.length, recipient, body, scope, notify, notifications, disableHostNotifications, run]);
+  return <VoiceCardView surface={surface} zone={zone} originZone={originZone} card={card} actions={actions} hidden={hidden} fading={fading} operation={effectiveOperation} onActivate={onActivate} />;
 }
 
-export function VoiceCardHost({ cards, fadingCards, actions, surface, sound, notifications }: {
-  cards: ReadonlyMap<string, DashboardVoiceCard>; fadingCards: ReadonlySet<string>; actions: VoiceCardActions;
-  surface?: "pill" | "popover"; sound: boolean; notifications: boolean;
+export function VoiceCardHost({
+  cards,
+  fadingCards,
+  actions,
+  surface,
+  zone,
+  compactLane = false,
+  cardOriginZones,
+  muteFailure = null,
+  operations,
+  suppressLiveRegion = false,
+  disableHostNotifications = false,
+  allowCoLocatedNotices = false,
+  stackStyle,
+  sound,
+  notifications,
+}: {
+  cards: ReadonlyMap<string, DashboardVoiceCard>;
+  fadingCards: ReadonlySet<string>;
+  actions: VoiceCardActions;
+  surface?: "pill" | "popover";
+  zone?: VoiceInWindowZone;
+  compactLane?: boolean;
+  cardOriginZones?: ReadonlyMap<string, VoiceInWindowZone>;
+  muteFailure?: VoiceMuteFailureNotice | null;
+  operations?: VoiceCardOperationsStore;
+  suppressLiveRegion?: boolean;
+  disableHostNotifications?: boolean;
+  allowCoLocatedNotices?: boolean;
+  stackStyle?: CSSProperties;
+  sound: boolean;
+  notifications: boolean;
 }) {
   const [, reselect] = useReducer((revision: number) => revision + 1, 0);
   const [selection, setSelection] = useState<{ id: string; openWindows: Map<string, number | null>; fromStack?: boolean } | null>(null);
@@ -172,7 +216,12 @@ export function VoiceCardHost({ cards, fadingCards, actions, surface, sound, not
   const stacked = surface === "pill" && pending.length > 0;
   const shown = stacked ? pending.toSorted((a, b) => opened(a) - opened(b)
     || (a.firstReceivedAt ?? 0) - (b.firstReceivedAt ?? 0) || a.id.localeCompare(b.id, undefined, { numeric: true })) : pending;
-  const visible = (card: DashboardVoiceCard) => stacked ? shown.includes(card) : !selected || card === selected;
+  const visible = (card: DashboardVoiceCard) => {
+    if (stacked) {
+      return shown.includes(card) || (allowCoLocatedNotices && voiceCardSurfaceCategory(card) === "notices");
+    }
+    return !selected || card === selected;
+  };
   // Acting on a pill makes it the selection a placement change carries to the popover.
   const select = (id: string, fromStack = false) => setSelection({ id, openWindows: new Map(pending.map(card => [card.id, card.deadline])), fromStack });
   const transcriptHost = useVoiceTranscriptHost();
@@ -185,22 +234,76 @@ export function VoiceCardHost({ cards, fadingCards, actions, surface, sound, not
       if (!cards.has(id)) announcedDeadlines.current.delete(id);
     }
   }, [cards]);
-  const allCards = shown.concat(others);
-  const hasVisibleCards = allCards.some(visible);
+  const unorderedCards = shown.concat(others);
+  const allCards = compactLane
+    ? unorderedCards.toSorted(
+        (a, b) => VOICE_SURFACE_CATEGORY_PRIORITY[voiceCardSurfaceCategory(b)]
+          - VOICE_SURFACE_CATEGORY_PRIORITY[voiceCardSurfaceCategory(a)],
+      )
+    : unorderedCards;
+  const hasVisibleCards = allCards.some(visible) || muteFailure !== null;
   const useStackLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
   useStackLayoutEffect(() => {
     const stackEl = stackRef.current;
-    if (surface || !transcriptHost || !hasVisibleCards || !stackEl) return;
+    if (surface || zone || compactLane || !transcriptHost || !hasVisibleCards || !stackEl) return;
     return bindVoiceStackDialogLayout({ stack: stackEl, transcriptHost });
-  }, [surface, transcriptHost, hasVisibleCards]);
-  const stack = <div ref={stackRef} className={surface ? "voice-card-surface" : "voice-card-stack"}>
-    <div className="sr-only" role="region" aria-live="polite" aria-relevant="additions" aria-label="Voice countdown">
-      {shown.filter(visible).map(card => <CountdownAnnouncement key={JSON.stringify([card.id, card.deadline])} card={card} deadline={voiceCardDeadline(card)!} />)}
-    </div>
-    {allCards.map(card => <Card surface={surface} key={JSON.stringify([card.id, card.deadline])} card={card} actions={actions} hidden={!visible(card)}
-      fading={fadingCards.has(card.id)} notify={!surface} sound={sound} notifications={notifications}
+  }, [surface, zone, compactLane, transcriptHost, hasVisibleCards]);
+  const isTopCenter = surface === "pill" || zone === "top-center";
+  const muteFailureEl = muteFailure ? (
+    <article
+      data-card-id="__voice-mute-failure__"
+      data-card-state="failed"
+      data-origin-zone={muteFailure.originZone ?? zone}
+      data-voice-mute-failure="true"
+      data-pill={isTopCenter ? "" : undefined}
+      className={`voice-card vc-failed vc-mute-failure${isTopCenter ? " vc-notice-pill" : ""}`}
+    >
+      <div className={isTopCenter ? "vc-notice-pill-row" : "vc-row"}>
+        <VoiceIcon name="warn" />
+        <span role="alert" className={isTopCenter ? "vc-pill-message" : "vc-grow"}>{muteFailure.message}</span>
+        <Tooltip label="Dismiss voice error">
+          <button
+            type="button"
+            className="btn btn-ghost vc-dismiss-btn"
+            aria-label="Dismiss voice error"
+            onClick={muteFailure.onDismiss}
+          >
+            Dismiss
+          </button>
+        </Tooltip>
+      </div>
+    </article>
+  ) : null;
+  const stack = <div
+    ref={stackRef}
+    className={surface ? "voice-card-surface" : "voice-card-stack"}
+    data-zone={!surface && !compactLane ? zone : undefined}
+    data-compact-lane={!surface && compactLane ? "true" : undefined}
+    style={!surface ? stackStyle : undefined}
+  >
+    {!suppressLiveRegion && (
+      <div className="sr-only" role="region" aria-live="polite" aria-relevant="additions" aria-label="Voice countdown">
+        {shown.filter(visible).map(card => <CountdownAnnouncement key={JSON.stringify([card.id, card.deadline])} card={card} deadline={voiceCardDeadline(card)!} />)}
+      </div>
+    )}
+    {allCards.map(card => <Card
+      surface={surface}
+      zone={compactLane ? undefined : zone}
+      originZone={cardOriginZones?.get(card.id) ?? zone}
+      key={JSON.stringify([card.id, card.deadline])}
+      card={card}
+      actions={actions}
+      hidden={!visible(card)}
+      fading={fadingCards.has(card.id)}
+      notify={!surface}
+      sound={sound}
+      notifications={notifications}
       announcedDeadlines={announcedDeadlines}
-      onActivate={stacked ? () => { if (selection?.id !== card.id || !selection.fromStack) select(card.id, true); } : undefined} />)}
+      operations={operations}
+      disableHostNotifications={disableHostNotifications}
+      onActivate={stacked ? () => { if (selection?.id !== card.id || !selection.fromStack) select(card.id, true); } : undefined}
+    />)}
+    {muteFailureEl}
     {!stacked && choices.length > 1 && selected && <label className="vc-switch">Voice message
       <Tooltip label="Choose which message to view and act on"><select value={selected.id} onChange={event => select(event.target.value)}>
         {choices.map(card => <option key={card.id} value={card.id}>

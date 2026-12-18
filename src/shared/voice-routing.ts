@@ -119,7 +119,7 @@ export function isTypedCaptureId(id: string): boolean {
   return id.startsWith(TYPED_CAPTURE_PREFIX);
 }
 
-export function voiceCardCanExpire(card: VoiceCard): boolean {
+export function voiceCardCanExpire(card: Pick<VoiceCard, "state" | "parts">): boolean {
   return !["pending", "resolving", "unsure", "held"].includes(card.state)
     && !card.parts.some(part => part.outcome === "held" || (part.immediateStop && !part.outcome));
 }

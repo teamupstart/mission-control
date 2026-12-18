@@ -148,6 +148,7 @@ export function bindTranscriptLayout({
   let dialogClearance: number | null = null;
   let dialogMaxHeight: number | null = null;
   let stack: HTMLElement | null = null;
+  let observedZonedStacks = new Set<HTMLElement>();
   let scheduled = 0;
 
   const clearStackOverrides = () => {
@@ -156,6 +157,10 @@ export function bindTranscriptLayout({
     stack.style.removeProperty("--voice-stack-card-max");
     stack.removeAttribute("data-compact");
     compactStack = false;
+  };
+  const clearObservedZonedStacks = () => {
+    for (const el of observedZonedStacks) observer.unobserve(el);
+    observedZonedStacks.clear();
   };
   const clearBeside = () => {
     if (!besideStack) return;
@@ -177,7 +182,70 @@ export function bindTranscriptLayout({
     // Cancel any queued frame before measuring synchronously so cleanup can never lose
     // track of an outstanding callback if the effect is replaced before the next paint.
     cancelScheduled();
-    const found = doc.querySelector<HTMLElement>(".voice-card-stack");
+
+    // Multi-zone independent placement mode: observe all `[data-zone]` stacks (ignoring
+    // `[data-compact-lane="true"]` so consolidated lanes layer above the passive transcript).
+    const zonedStacks = [...doc.querySelectorAll<HTMLElement>(".voice-card-stack[data-zone]")];
+    if (zonedStacks.length > 0 && !hostedInDialog) {
+      if (stack) {
+        observer.unobserve(stack);
+        clearStackOverrides();
+        stack = null;
+      }
+      clearBeside();
+      const nextObserved = new Set(zonedStacks);
+      for (const prev of observedZonedStacks) {
+        if (!nextObserved.has(prev)) observer.unobserve(prev);
+      }
+      for (const nextEl of nextObserved) {
+        if (!observedZonedStacks.has(nextEl)) observer.observe(nextEl);
+      }
+      observedZonedStacks = nextObserved;
+
+      const own = element.getBoundingClientRect();
+      const bottom = own.bottom + lift;
+      const minTranscriptHeight = TRANSCRIPT_MIN_HEIGHT;
+      let topBandBottom = 0;
+      for (const topStack of zonedStacks) {
+        const zone = topStack.getAttribute("data-zone") ?? "";
+        if (!zone.startsWith("top-")) continue;
+        const cards = visibleVoiceCards(topStack);
+        if (!cards.length) continue;
+        const rect = topStack.getBoundingClientRect();
+        if (rect.right > own.left && rect.left < own.right) {
+          topBandBottom = Math.max(topBandBottom, rect.bottom);
+        }
+      }
+      const ceilingTop = Math.max(2 * TRANSCRIPT_TOAST_GAP, topBandBottom > 0 ? topBandBottom + TRANSCRIPT_TOAST_GAP : 0);
+
+      let minBottomStackTop = Infinity;
+      for (const bottomStack of zonedStacks) {
+        const zone = bottomStack.getAttribute("data-zone") ?? "";
+        if (!zone.startsWith("bottom-")) continue;
+        const cards = visibleVoiceCards(bottomStack);
+        const overlapping = cards.filter((box) => box.right > own.left && box.left < own.right);
+        if (!overlapping.length) continue;
+        const stackRect = bottomStack.getBoundingClientRect();
+        const stackTop = Math.min(stackRect.top, ...overlapping.map((c) => c.top));
+        minBottomStackTop = Math.min(minBottomStackTop, stackTop);
+      }
+
+      let wanted = 0;
+      if (Number.isFinite(minBottomStackTop)) {
+        wanted = Math.ceil(Math.max(0, bottom + TRANSCRIPT_TOAST_GAP - minBottomStackTop));
+        const room = Math.floor(Math.max(0, bottom - ceilingTop - minTranscriptHeight));
+        if (wanted > room) wanted = Math.max(0, room);
+      }
+      if (wanted === lift) return;
+      lift = wanted;
+      if (lift) element.style.setProperty("--vt-lift", lift + "px");
+      else element.style.removeProperty("--vt-lift");
+      return;
+    }
+
+    if (observedZonedStacks.size > 0) clearObservedZonedStacks();
+
+    const found = doc.querySelector<HTMLElement>(".voice-card-stack:not([data-compact-lane=\"true\"])");
     if (found !== stack) {
       if (stack) { observer.unobserve(stack); clearStackOverrides(); }
       stack = found;
@@ -360,7 +428,14 @@ export function bindTranscriptLayout({
   const observer = new ResizeObserverCtor(place);
   observer.observe(element);
   const mutations = new MutationObserverCtor(schedule);
-  if (doc.body) mutations.observe(doc.body, { childList: true, subtree: true });
+  if (doc.body) {
+    mutations.observe(doc.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "data-zone", "data-compact-lane"],
+    });
+  }
   view.addEventListener("resize", place);
   place();
 
@@ -368,6 +443,7 @@ export function bindTranscriptLayout({
     disposed = true;
     cancelScheduled();
     mutations.disconnect();
+    clearObservedZonedStacks();
     observer.disconnect();
     view.removeEventListener("resize", place);
     clearStackOverrides();

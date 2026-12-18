@@ -56,7 +56,7 @@
 }
 /* Keep spoken-start notices above the disclosure, including when the call bar wraps. */
 .app > .vi-conversation:has(.vi-pause-disclosure) { anchor-name: --voice-call; }
-.app:has(> .vi-conversation .vi-pause-disclosure) .voice-card-stack {
+.app:has(> .vi-conversation .vi-pause-disclosure) .voice-card-stack:not([data-zone]):not([data-compact-lane="true"]) {
   bottom: 38px;
   bottom: calc(anchor(--voice-call top, 26px) + 12px);
   max-height: min(calc(100dvh - 24px - anchor-size(--voice-call height, 26px)), var(--voice-stack-max, 100dvh));
@@ -811,5 +811,135 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
   .vsm-row-controls {
     width: 100%;
     justify-content: flex-start;
+  }
+}
+
+/* ---- Phase 3: Runtime 6-zone positioning, compact Top-center notices & compact lane ---- */
+.voice-card.vc-notice-pill {
+  border-color: color-mix(in oklab, var(--attention) 50%, var(--border));
+  border-left-color: var(--attention);
+}
+.voice-card.vc-notice-pill.vc-failed {
+  border-color: color-mix(in oklab, var(--danger) 50%, var(--border));
+  border-left-color: var(--danger);
+}
+.voice-card.vc-notice-pill .vc-icon {
+  color: var(--attention);
+}
+.voice-card.vc-notice-pill.vc-failed .vc-icon {
+  color: var(--danger);
+}
+.vc-notice-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.vc-mute-failure {
+  border-left-color: var(--danger);
+}
+.vc-mute-failure .vc-icon {
+  color: var(--danger);
+}
+
+.voice-card-stack[data-zone] {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  inset: auto;
+  max-height: none;
+  max-block-size: var(--voice-stack-max-h, calc(100dvh - var(--topbar-h, 0px) - var(--vi-status-h, 0px) - 24px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  z-index: var(--voice-stack-z, 70);
+  -webkit-app-region: no-drag;
+}
+.voice-card-stack[data-zone="top-left"] {
+  top: var(--voice-stack-collision-top, calc(var(--topbar-h, 0px) + 12px));
+  left: 12px;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.voice-card-stack[data-zone="top-center"] {
+  top: var(--voice-stack-collision-top, calc(var(--topbar-h, 0px) + 12px));
+  left: 50%;
+  transform: translateX(-50%);
+  flex-direction: column;
+  align-items: center;
+}
+.voice-card-stack[data-zone="top-right"] {
+  top: var(--voice-stack-collision-top, calc(var(--topbar-h, 0px) + var(--voice-tr-offset, 12px)));
+  right: 12px;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.voice-card-stack[data-zone="bottom-left"] {
+  bottom: var(--voice-stack-collision-bottom, calc(12px + var(--vi-status-h, 0px) + var(--vi-fab-offset, 0px)));
+  left: 12px;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+}
+.voice-card-stack[data-zone="bottom-right"] {
+  bottom: var(--voice-stack-collision-bottom, calc(12px + var(--vi-status-h, 0px)));
+  right: 12px;
+  flex-direction: column-reverse;
+  align-items: flex-end;
+}
+.voice-card-stack[data-zone] .voice-card[data-pill] {
+  max-width: min(356px, calc(100vw - 24px));
+}
+
+.voice-card-stack[data-compact-lane="true"] {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  inset: auto;
+  min-width: 0;
+  left: var(--voice-compact-left, 12px);
+  width: var(--voice-compact-width, calc(100vw - 24px));
+  max-width: calc(100vw - var(--voice-compact-left, 12px) - 12px);
+  top: var(--voice-compact-top, 12px);
+  max-height: none;
+  max-block-size: var(--voice-compact-max-h, calc(100dvh - 24px));
+  flex-direction: column;
+  align-items: stretch;
+  overflow-y: auto;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  z-index: 70;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+.voice-card-stack[data-compact-lane="true"] .voice-card,
+.voice-card-stack[data-compact-lane="true"] .voice-card:is(.vc-held, .vc-not-running, .vc-unsure, .vc-multiple),
+.voice-card-stack[data-compact-lane="true"] .voice-card[data-pill] {
+  width: 100%;
+  max-width: 100%;
+  white-space: normal;
+  flex-wrap: wrap;
+  box-sizing: border-box;
+  min-width: 0;
+}
+.voice-card-stack[data-compact-lane="true"] .voice-card :is(.vc-row, .vc-actions, .vc-notice-pill-row) {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.voice-card-stack[data-compact-lane="true"] .voice-card :is(b, .vc-pill-message, .vc-grow, .vc-name, .vc-meta, .vc-hint, .vc-role) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.voice-card-stack[data-compact-lane="true"] .voice-card .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-card-stack[data-zone],
+  .voice-card-stack[data-compact-lane="true"] {
+    scroll-behavior: auto;
   }
 }

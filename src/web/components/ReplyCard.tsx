@@ -96,6 +96,11 @@ function ReplyTimestamp({ filedAt }: { filedAt: number }): React.JSX.Element {
   return valid ? <Tooltip label={date.toLocaleString()}>{time}</Tooltip> : time;
 }
 
+/** The alert under the box when a send waits on the handoff confirmation shown above it. */
+function handoffRefusedCopy(targetName: string): string {
+  return `Not sent. Allow the send to ${targetName} first.`;
+}
+
 function historyUnavailableCopy(reply: Pick<VoiceReplyItem, "truncated">): string {
   return reply.truncated
     ? "Conversation history is no longer available in this window. Showing the stored start of this reply (truncated at 64 KiB)."
@@ -187,9 +192,7 @@ export function ReplyCard({
     void work().then(refused => { if (refused) setError(refused); });
   };
   const sendReply = async (text: string): Promise<string | null> => {
-    if (needsHandoffConfirm) {
-      return `The originating conversation changed. Confirm handoff to ${currentTargetName} before sending.`;
-    }
+    if (needsHandoffConfirm) return handoffRefusedCopy(currentTargetName);
     if (controls.onReplyWithHandoff) {
       const res = await controls.onReplyWithHandoff(
         reply,
@@ -198,11 +201,10 @@ export function ReplyCard({
       );
       if (res.error && res.code === "target-changed" && res.currentTargetSessionId) {
         setConfirmedTargetId(null);
-        setServerHandoff({
-          sessionId: res.currentTargetSessionId,
-          targetName: res.currentTargetName ?? currentTargetName,
-          message: res.error,
-        });
+        const targetName = res.currentTargetName ?? currentTargetName;
+        setServerHandoff({ sessionId: res.currentTargetSessionId, targetName, message: res.error });
+        // The handoff guard above the box carries the daemon's sentence; the alert only points at it.
+        return handoffRefusedCopy(targetName);
       }
       return res.error;
     }

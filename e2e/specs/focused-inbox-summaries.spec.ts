@@ -326,6 +326,7 @@ test("a gone session says its history is unavailable, a changed conversation ask
     }), { times: 1 });
     await originals.getByRole("button", { name: "Send reply" }).click();
     await expect(originals.getByText(changed)).toBeVisible();
+    await expect(originals.getByRole("alert")).toHaveText("Not sent. Allow the send to Finch Run 2 first.");
     await expect(originals.getByRole("button", { name: "Send reply" })).toBeDisabled();
     await expect(originals.getByRole("textbox", { name: /Reply to Finch/ })).toHaveValue("Check the release branch too.");
 

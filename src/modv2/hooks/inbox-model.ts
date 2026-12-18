@@ -26,8 +26,6 @@ export interface InboxSections {
 /** How Running is ordered: by launch while the keyboard shortcuts number it, else most recently changed first. */
 export interface GroupOptions {
   launchOrder?: boolean;
-  /** Headless mode is on: a finished task the daemon offers a retro for keeps a row on Running. Off, a cached read draws nothing it did not before. */
-  retroRows?: boolean;
 }
 
 /**
@@ -101,7 +99,7 @@ export function autopilotOn(item: Pick<HomeDispatchInboxItem, "state">): boolean
  *   banner and two here.
  * - **Running** sessions are the remaining non-resident active sessions (`isActiveSession`), most recently
  *   changed first, or oldest launch first while the keyboard shortcuts number them (`launchOrder`).
- *   Backlog, failed and orphaned tasks are left out, and so are finished ones, except a ready task with a retro offer, which follows the running ones.
+ *   Backlog, failed and orphaned tasks are left out, and so are finished ones.
  * - **Backlog** is the remaining non-resident tasks that have not started (`isBacklog`): autopilot on
  *   first, in the queue's order, then autopilot off, most recently changed first.
  * - **Residents** are the resident runs still looping and not already in Needs you, in the daemon's
@@ -109,23 +107,19 @@ export function autopilotOn(item: Pick<HomeDispatchInboxItem, "state">): boolean
  */
 export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">, residents: readonly HomeDispatchResident[], options: GroupOptions = {}): InboxSections {
   const byId = new Map(inbox.items.map((item) => [item.taskId, item]));
-  const needing = new Set(inbox.needsYou);
+  // A retro's memory review is answered in the retro band above the prompt (`retro-band.ts`), so it is
+  // not listed here: the daemon marks it (`pending.retroReview`), and the dashboard still answers it.
+  const inRetroBand = (id: string): boolean => byId.get(id)?.pending?.retroReview === true;
+  const needing = new Set(inbox.needsYou.filter((id) => !inRetroBand(id)));
 
   const needsYou = inbox.needsYou.flatMap((id) => {
     const item = byId.get(id);
-    return item ? [item] : [];
+    return item && !inRetroBand(id) ? [item] : [];
   });
 
   const sessions = inbox.items
     .filter((item) => !needing.has(item.taskId) && !item.resident && isActiveSession(item))
     .sort(options.launchOrder ? byLaunch : (a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
-
-  // A finished task the daemon offers a retro for stays on the first tab, after the running ones: its
-  // row is where Run retro is, and the offer is made when the work is done. Numbering is untouched.
-  const offered = inbox.items
-    .filter((item) => !needing.has(item.taskId) && !item.resident && item.state === "ready" && item.retro !== undefined)
-    .sort((a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
-  if (options.retroRows) sessions.push(...offered);
 
   const backlog = inbox.items
     .filter((item) => !needing.has(item.taskId) && !item.resident && isBacklog(item))

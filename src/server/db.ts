@@ -11102,6 +11102,12 @@ export function loadRetroStartedSessionIds(): Set<string> {
   return new Set(rows.map((row) => row.session_id));
 }
 
+/** When a memory retro was started for each session, for the sessions whose row has not yet been forgotten. */
+export function loadRetroStartTimes(): Map<string, number> {
+  const rows = openDb().prepare(`SELECT session_id, started_at FROM session_retro_starts`).all() as Array<{ session_id: string; started_at: number }>;
+  return new Map(rows.map((row) => [row.session_id, row.started_at]));
+}
+
 /** Drop the record when the session row itself goes. */
 export function forgetRetroStarted(sessionId: string): void {
   openDb().prepare(`DELETE FROM session_retro_starts WHERE session_id = ?`).run(sessionId);

@@ -132,3 +132,22 @@ test("A resident offers only the actions its state allows: Run now unless a turn
   assert.deepEqual(offered("waiting", 5), ["pause"], "a run already requested is not requested twice");
   assert.deepEqual(offered("paused", 5), ["resume"]);
 });
+
+test("a retro's memory review is the retro band's, so Needs you does not list it and the worker row stays on Running", () => {
+  const pending = { reviewId: "rv", kind: "plan-decisions" as const, question: "Retro", allowsText: false, dashboardOnly: true, decisions: 2 };
+  const sections = groupInbox(
+    inbox(
+      [
+        item({ taskId: "retro", state: "waiting", pending: { ...pending, retroReview: true } }),
+        item({ taskId: "plain", state: "waiting", pending: { ...pending, reviewId: "rv2" } }),
+      ],
+      ["retro", "plain"],
+    ),
+    [],
+  );
+  assert.deepEqual(ids(sections.needsYou), ["plain"], "a multi-decision review that is not a retro's still reads here");
+  assert.equal(tabCount(sections, "needs-you"), 1);
+  // A finished task a retro is offered for no longer keeps a row on Running: the offer is the band's.
+  const offered = groupInbox(inbox([item({ taskId: "done", state: "ready", retro: { reasons: ["steered"], because: ["you steered it"] } })]), []);
+  assert.deepEqual(ids(offered.sessions), []);
+});

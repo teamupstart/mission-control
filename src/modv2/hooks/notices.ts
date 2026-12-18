@@ -98,7 +98,8 @@ export function askKeys(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">): S
   const keys = new Set<string>();
   for (const id of inbox.needsYou) {
     const item = byId.get(id);
-    if (item) keys.add(`${item.taskId}:${item.pending?.reviewId ?? item.state}`);
+    // A retro's memory review is the retro band's, not the pane's, so it does not open the pane.
+    if (item && item.pending?.retroReview !== true) keys.add(`${item.taskId}:${item.pending?.reviewId ?? item.state}`);
   }
   return keys;
 }
@@ -134,5 +135,6 @@ export function noticeText(notice: Notice): string {
     : WORDING[notice.kind].many(notice.titles.length);
   // The retro rides on the ready notice: no toast of its own.
   if (notice.kind !== "ready" || !notice.retro) return line;
-  return notice.titles.length === 1 ? `${line} · retro worth running` : `${line} · retro worth running on ${notice.retro}`;
+  const where = "/mission-control-retros";
+  return notice.titles.length === 1 ? `${line} · retro worth running: ${where}` : `${line} · retro worth running on ${notice.retro}: ${where}`;
 }

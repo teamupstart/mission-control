@@ -2,6 +2,12 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { canMessage } from "@shared/pane.ts";
 import { HARNESS_CAPABILITIES, skillLoadingAgents } from "@shared/harness-capabilities.ts";
 import { MEMORY_DIR } from "@shared/memory.ts";
+import {
+  POST_MERGE_INTENT_LEAD,
+  RETRO_SESSION_INTENT_LEAD,
+  RETRO_TASK_SESSION_LABEL,
+  RETRO_TASK_TITLE_PREFIX,
+} from "@shared/retro-task.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import type { RetroResponse } from "@shared/protocol.ts";
 import type { RetroRefusalCode } from "@shared/home-dispatch-retro.ts";
@@ -102,6 +108,17 @@ function refusalCode(
   return {};
 }
 
+/** What the caller asked beyond the one retro there is. */
+export interface RetroOptions {
+  /**
+   * Where the daemon would only file a backlog task (the worker cannot receive text), dispatch it at
+   * once and answer `started`, so a retro asked for from the Claude Code band never waits in the
+   * backlog. A worker that can take text is typed into as always, and a refused launch refuses
+   * the retro rather than leaving a filed task behind.
+   */
+  startNow?: boolean;
+}
+
 export interface RetroDeps {
   tasks: TaskManager;
   sdkSessions?: SdkSupervisor;
@@ -141,7 +158,7 @@ function retroAction() {
  * branch and review ownership into one linked Task before reachability is considered. With no
  * merged posture, an unreachable session retains the original backlog fallback.
  */
-export async function runRetro(session: Session, deps: RetroDeps): Promise<RetroResult> {
+export async function runRetro(session: Session, deps: RetroDeps, options: RetroOptions = {}): Promise<RetroResult> {
   // A resident's retro is about its standing instructions, not repository memory, and it has no
   // pull request to route by. It always runs in the resident's own conversation.
   if (session.task?.kind === "resident") return runResidentRetro(session, deps);
@@ -171,7 +188,7 @@ export async function runRetro(session: Session, deps: RetroDeps): Promise<Retro
   // `state === "exited"` is never read as durable removal (see `session_remove`); it is read
   // here as "a turn sent now would land nowhere", which is the question being asked.
   if (session.state === "exited" || !canMessage(session)) {
-    return dispatchRetroTask(session, action.requiredSkillId, deps);
+    return dispatchRetroTask(session, action.requiredSkillId, deps, options);
   }
 
   const requireSkill = deps.requireSkill ?? requiredSkillCommand;
@@ -416,7 +433,7 @@ async function startPostMergeRetro(
       sourceTask,
       sourceEpisodeId: posture.binding.episodeId,
       sourceSessionId: posture.binding.sessionId,
-      title: `Retro: ${sourceTask.title}`.slice(0, 120),
+      title: `${RETRO_TASK_TITLE_PREFIX}${sourceTask.title}`.slice(0, 120),
       intent: postMergeRetroIntent(session, sourceTask, posture.binding, posture.prUrl),
       agent: runner.agent,
     });
@@ -475,7 +492,7 @@ function postMergeRetroIntent(
     `Repository set: ${repoRoots.join(", ")}`,
   ].filter((line): line is string => line !== null);
   return [
-    "Run the retrospective for the completed Mission Control work named below. The work pull",
+    `${POST_MERGE_INTENT_LEAD} The work pull`,
     "request has already merged, so this is a separate follow-up task with fresh branches and",
     "must never reopen, reassign, or rewrite the source task.",
     "",
@@ -516,6 +533,7 @@ async function dispatchRetroTask(
   session: Session,
   requiredSkillId: string | null,
   deps: RetroDeps,
+  options: RetroOptions = {},
 ): Promise<RetroResult> {
   const runner = retroRunner(session, requiredSkillId ? [requiredSkillId] : [], deps);
   if ("problem" in runner) {
@@ -545,13 +563,27 @@ async function dispatchRetroTask(
     // Bounded because a session's name is whatever its pane or process was called, and this
     // one is not schema-validated on the way in - `create` is called directly, not through
     // `DispatchSchema`. A card's title is a label, not the brief; the brief is the intent.
-    title: `Retro: ${session.name}`.slice(0, 120),
+    title: `${RETRO_TASK_TITLE_PREFIX}${session.name}`.slice(0, 120),
     intent: retroTaskIntent(session),
     kind: "ship",
     agent: runner.agent,
     backlog: true,
   });
-  return { kind: "dispatched", task };
+  if (!options.startNow) return { kind: "dispatched", task };
+
+  // Asked to start now: the task leaves the backlog at once, as a post-merge retro does. A launch
+  // that is refused takes the task back out, so no retro is left filed that nobody is running.
+  const dispatched = await deps.tasks.dispatch(task.id, {
+    missionMcp: { tools: [REPORT_RETRO_OUTCOME_TOOL] },
+    // A retro someone asked for, not the autopilot's: the launch hold does not apply.
+    overridePauseHold: true,
+  });
+  if (dispatched.ok) return { kind: "started", task: dispatched.task };
+  const current = deps.tasks.get(task.id) ?? task;
+  if (current.status === "backlog" && (await deps.tasks.remove(task.id)).ok) {
+    return { kind: "refused", status: 409, error: `The retro could not start now: ${boundedReason(dispatched.error)}` };
+  }
+  return { kind: "queued", task: current, reason: boundedReason(dispatched.error) };
 }
 
 /**
@@ -634,13 +666,13 @@ function retroRunner(
  */
 function retroTaskIntent(session: Session): string {
   const facts = [
-    `Session: ${session.name} (${session.id})`,
+    `${RETRO_TASK_SESSION_LABEL}${session.name} (${session.id})`,
     session.gitBranch ? `Branch: ${session.gitBranch}` : null,
     session.cwd ? `Worktree it ran in: ${session.cwd}` : null,
     session.prUrl ? `Pull request: ${session.prUrl}` : null,
   ].filter((line): line is string => line !== null);
   return [
-    "Run a retrospective over a Mission Control session that can no longer be reached, and",
+    `${RETRO_SESSION_INTENT_LEAD}, and`,
     `commit what it learned into this repository's ${MEMORY_DIR}.`,
     "",
     ...facts,

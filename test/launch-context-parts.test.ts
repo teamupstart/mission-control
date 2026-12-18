@@ -342,3 +342,16 @@ test("mctl describe with no task prints the same candidates, and an ambiguous na
   assert.equal(json.code, 2);
   assert.equal(HomeDispatchLaunchContextCandidatesSchema.parse(JSON.parse(json.out)).candidates.length, 2);
 });
+
+// Last, so the extra task cannot change the candidate lists above.
+test("two shapers that share a label are two: naming the label selects neither", async () => {
+  // Ids are unique but labels are not: two shapers sharing a label are still two, so naming the label selects neither.
+  registry.upsertTask(mkTask({ id: "twin-labels", title: "Twin labels", callSign: "Mirror", status: "running", kind: "ship", sessionId: "mirror-worker", dispatchedAt: 9_500, createdAt: 1_000, updatedAt: 9_500 }));
+  const twin = { ...RECORD.shapers.find((s) => s.id === "history")!, id: "history-b" };
+  assert.equal(registry.commitTaskShaping("twin-labels", "mirror-worker", { ...RECORD, shapers: [...RECORD.shapers, twin] }, DELIVERED), true);
+  const clash = await answerOf("task=twin-labels&part=shapers,skills&shaper=Git%20history");
+  assert.deepEqual(clash.shapers!.shapers, []);
+  assert.deepEqual(clash.skills!.skills, []);
+  assert.match(clash.shapers!.reason ?? "", /matches 2 shapers: Git history \(history\), Git history \(history-b\)\. None is shown: name one by its id/);
+  assert.deepEqual((await answerOf("task=twin-labels&part=shapers&shaper=history-b")).shapers!.shapers.map((s) => s.id), ["history-b"], "an id still names one");
+});

@@ -98,7 +98,7 @@ export function composeParts(input: PartsInput): PartsAnswer {
   const why = missingWhy(shaping);
   const available = why === null;
   const matched = summary ? shapersNamed(summary.shapers, shaper) : [];
-  const several = filtered && matched.length > 1 && !matched.every((s) => namesShaper(shaper!, s))
+  const several = filtered && matched.length > 1
     ? `"${shaper}" matches ${matched.length} shapers: ${matched.map((s) => `${s.label} (${s.id})`).join(", ")}. None is shown: name one by its id.`
     : null;
   // A name that fits several shapers selects none of them: the operator chooses one, so nothing is attributed to the wrong shaper.

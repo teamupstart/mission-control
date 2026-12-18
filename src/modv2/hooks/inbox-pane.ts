@@ -2,7 +2,7 @@ import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchInbox, fetchLaunchContext, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postRetro, postSend, postWorkflowFix, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
-import { createInboxController, type InboxController, type JumpOutcome, type RetroCommandOutcome } from "./inbox-controller.ts";
+import { createInboxController, type InboxController, type InboxControllerDeps, type JumpOutcome, type RetroCommandOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
 import { composerKey, inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
 import { readBoundChords } from "./shortcuts.ts";
@@ -36,6 +36,15 @@ export interface InboxSession {
   register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
 }
 
+/**
+ * `POST /dispatch/answers` for this session: the one answer client, which the pane and the answer
+ * dialog (`answer-dialog.ts`) both send through, adding the calling session as v1's pane does.
+ */
+export function answerClient(session: Pick<InboxSession, "fetcher" | "sessionId" | "cwd">): InboxControllerDeps["answer"] {
+  const { fetcher, sessionId, cwd } = session;
+  return (request) => postAnswer(fetcher, { ...request, sessionId, cwd });
+}
+
 export function startInbox($: EngineInterface, session: InboxSession): void {
   controller?.stop();
   const { fetcher, sessionId, cwd } = session;
@@ -46,7 +55,7 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     transcript: (taskId, since) => fetchTranscript(fetcher, { taskId, sessionId, since }),
     launchContext: (taskId) => fetchLaunchContext(fetcher, { taskId, sessionId }),
     send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
-    answer: (request) => postAnswer(fetcher, { ...request, sessionId, cwd }),
+    answer: answerClient(session),
     residentAction: (runId, action) => postResidentAction(fetcher, runId, action, { sessionId, cwd }),
     retro: (taskId) => postRetro(fetcher, taskId),
     fix: (request) => postWorkflowFix(fetcher, { ...request, sessionId, cwd }),

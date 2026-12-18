@@ -1223,21 +1223,22 @@ server.registerTool(
       "and never ask whether they meant it. It is for operators; use create_task for backlog authoring (plan inputs, work units, dependency chains). " +
       "Always PREVIEW FIRST: call with dryRun true. That creates nothing and returns the fully resolved plan: the exact prompt, repo, kind, " +
       "agent, model, effort, After work, start now or backlog, trust state, and what Mission Control adds at launch, each marked as set by the " +
-      "operator or a default. Show the operator the WHOLE preview, including the full prompt verbatim, then stop and wait. Make the real call " +
-      "(dryRun false or omitted) only after the operator replies to approve it, with exactly the previewed values: the preview ends with a " +
-      "\"confirm with\" block to pass back unchanged; send ids, not natural names, in the real call. A value that is no longer valid is refused, never substituted. " +
-      "The real call then files a card in the operator's Mission Control attention inbox showing the whole start (trust included) and waits for them to approve it there; nothing is trusted or created before that, and a decline ends the call. " +
+      "operator or a default. Show the operator the WHOLE preview, including the full prompt verbatim. Do not ask them to approve it in this chat: " +
+      "then make the real call (dryRun false or omitted) with exactly the previewed values (the preview ends with a " +
+      "\"confirm with\" block to pass back unchanged; send ids, not natural names). A value that is no longer valid is refused, never substituted. " +
+      "The real call files a card in the operator's Mission Control attention inbox showing the whole start (trust included) and waits there. " +
+      "Their answer on that card is the approval: nothing is trusted or created before it, and a decline ends the call. Tell the operator to answer the card in Mission Control. " +
       "Write the prompt as a standalone brief, because the worker sees nothing of this conversation: the outcome wanted, the relevant files, and the verification bar. " +
       "Leave out any secret, token or credential, and tell the operator you did. " +
       "Agent and model take natural names (\"codex\", \"gpt 6.2 sol\"); case, spaces and hyphens do not matter, and an ambiguous name is refused with the choices. " +
       "Repo defaults to the repository holding this session's directory; if there is none the preview lists nearby repositories and the real call is refused until the operator names one. " +
-      "If the preview says the repository is not trusted, starting needs trustRepo true, which trusts it for workflows; it is in the confirm block and the operator's approval of the preview covers it. " +
+      "If the preview says the repository is not trusted, starting needs trustRepo true, which trusts it for workflows; it is in the confirm block and the inbox card the real call files names it, so the operator's approval of the card covers it. " +
       "run_task cannot turn on Live delivery; if the After work needs it and it is off, the preview refuses and says where to turn it on. " +
       "It starts now unless shelve is true (save to the backlog). Name the task to the operator by its title or call sign, never by an id.",
     inputSchema: {
       ...RunTaskRequestSchema.omit({ cwd: true, approvalId: true }).shape,
       prompt: z.string().min(1).describe("The task's brief, as a standalone brief for a worker that sees nothing of this conversation. No secrets."),
-      dryRun: z.boolean().optional().describe("true previews and creates nothing. Preview first; omit or false only after the operator approved the preview."),
+      dryRun: z.boolean().optional().describe("true previews and creates nothing. Preview first, show it, then make the real call: the operator approves on the attention-inbox card it files."),
     },
   },
   async (input, extra) => {
@@ -1273,7 +1274,7 @@ server.registerTool(
         return textResult(
           renderRunTaskPreview(preview.data) +
             (preview.data.ready
-              ? "\n\nTo start it, after the operator approves, call run_task again with exactly:\n" + JSON.stringify(preview.data.confirm, null, 2)
+              ? "\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; their answer there is the approval:\n" + JSON.stringify(preview.data.confirm, null, 2)
               : "\n\nThe real call will be refused until the blocker above is resolved."),
         );
       }

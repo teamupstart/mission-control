@@ -37,6 +37,8 @@ export type TerminalExec = (
   opts?: {
     timeoutMs?: number;
     env?: NodeJS.ProcessEnv;
+    /** Synchronous admission check before the prepared command crosses into the backend. */
+    beforeSpawn?: () => void;
     /**
      * Text for the child's stdin. When the backend exposes an stdin transport, human- or
      * model-authored payloads belong here rather than in argv, whose size limits vary by

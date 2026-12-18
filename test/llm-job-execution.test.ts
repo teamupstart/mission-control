@@ -28,10 +28,10 @@ const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
 const { runJob, runJobStructured } = await import("../src/server/llm/jobs.ts");
 const { LLM_JOB_SPECS } = await import("../src/shared/llm-jobs.ts");
 const { LLM_RUNNER_IDS } = await import("../src/shared/llm.ts");
-const { compactWorkflowContext } = await import("../src/server/workflows/context.ts");
+const { assessWorkflowPullRequestDraft, compactWorkflowContext, fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
 import type { ThinkingLevel } from "../src/shared/types.ts";
 import type { LlmRunnerId } from "../src/shared/llm.ts";
-import type { RawWorkflowContext } from "../src/server/workflows/context.ts";
+import type { PullRequestDraftPreflightFailure, RawWorkflowContext } from "../src/server/workflows/context.ts";
 import { tempDir } from "./temp-root.mjs";
 
 
@@ -271,3 +271,187 @@ for (const scenario of ["parse", "transport", "corrected", "cancelled"] as const
     }
   });
 }
+
+const PREFLIGHT_DRAFT = {
+  repoSlot: "repo-01",
+  repoRoot: "/repo",
+  checkout: "/repo",
+  writing: { version: 1 as const, source: "shipped" as const, digest: "a".repeat(64), markdown: "PR rules" },
+  candidate: { title: "fix(workflows): name the Preflight failure", body: "## Summary\n\nNames the failure." },
+};
+
+/**
+ * One scenario per branch of Preflight's retry predicate. `retried` is whether the one transient
+ * retry ran: only a plain transport failure and a provider's `retryable` refusal (a 429 or a
+ * capacity notice, the leading hypothesis for the live 0-byte failures) get it.
+ */
+const PREFLIGHT_FAILURES = [
+  { scenario: "a plain transport", providerFailure: undefined, retried: true },
+  { scenario: "a retryable-provider", providerFailure: "retryable", retried: true },
+  { scenario: "an exhausted-usage", providerFailure: "token_exhausted", retried: false },
+  { scenario: "a sign-in-required", providerFailure: "authentication", retried: false },
+  { scenario: "a turn-limit", providerFailure: "turn_limit", retried: false },
+] as const;
+
+async function preflightOnCodex(
+  run: (call: number) => string,
+  opts: {
+    active?: (attempt: number) => boolean;
+    auditAttribution?: NonNullable<Parameters<typeof assessWorkflowPullRequestDraft>[3]>["auditAttribution"];
+  } = {},
+) {
+  // Codex stands in for headless Gemini here: neither guarantees the reply's shape.
+  setLlmConfig({ runners: { "workflow-context": "codex" } });
+  assert.equal(LLM_RUNNERS.codex.structuredOutput, null);
+  let calls = 0;
+  LLM_RUNNERS.codex.run = async () => run(++calls);
+  const starts: number[] = [];
+  const finishes: { attempt: number; error: string | null; providerFailure?: string }[] = [];
+  const outcome = await assessWorkflowPullRequestDraft(fallbackWorkflowContext(RAW, null), PREFLIGHT_DRAFT, [], {
+    observer: {
+      start: (attempt) => {
+        starts.push(attempt);
+        return opts.active ? opts.active(attempt) : undefined;
+      },
+      finish: (attempt, outcome) => {
+        finishes.push({ attempt, error: outcome.error, ...(outcome.providerFailure ? { providerFailure: outcome.providerFailure } : {}) });
+      },
+    },
+    transientRetryDelayMs: 0,
+    ...(opts.auditAttribution ? { auditAttribution: opts.auditAttribution } : {}),
+  });
+  // The result carries the assessment or its failure, never both and never neither.
+  const assessment = outcome.ok ? outcome.assessment : null;
+  const failures: PullRequestDraftPreflightFailure[] = outcome.ok ? [] : [outcome.failure];
+  return { assessment, calls: () => calls, starts, finishes, failures };
+}
+
+const PASS_REPLY = '{"verdict":"pass","summary":"The draft follows the writing instructions."}';
+
+for (const { scenario, providerFailure, retried } of PREFLIGHT_FAILURES) {
+  test(`Preflight: ${scenario} failure is ${retried ? "retried once" : "reported without a retry"}`, async () => {
+    const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
+    const failure = () => providerFailure
+      ? new ProviderFailure(`agy: ${scenario}`, null, providerFailure)
+      : new Error("gemini returned an empty response");
+    // Fails first; a retry, if one runs, succeeds.
+    const result = await preflightOnCodex((call) => {
+      if (call === 1) throw failure();
+      return PASS_REPLY;
+    });
+    assert.equal(result.finishes[0]?.providerFailure, providerFailure);
+    if (retried) {
+      assert.equal(result.calls(), 2, "one transient failure is retried once");
+      assert.deepEqual(result.starts, [1, 2], "each execution keeps its own ledger attempt number");
+      assert.equal(result.finishes[1]?.error, null);
+      assert.equal(result.assessment?.verdict, "pass");
+      assert.deepEqual(result.failures, []);
+      return;
+    }
+    assert.equal(result.calls(), 1, `${scenario} will not clear in seconds, so it is not retried`);
+    assert.deepEqual(result.starts, [1]);
+    assert.equal(result.assessment, null);
+    assert.equal(result.failures.length, 1);
+    assert.deepEqual({ ...result.failures[0], reason: "" }, { stage: "assessment", cause: "transport", providerFailure, reason: "" });
+    assert.match(result.failures[0]!.reason, new RegExp(`^Workflow pull request draft Preflight failed: ProviderFailure: agy: ${scenario}$`));
+  });
+}
+
+test("Preflight: a retryable failure that recurs is reported once, after exactly two executions", async () => {
+  const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
+  const result = await preflightOnCodex(() => { throw new ProviderFailure("agy: RESOURCE_EXHAUSTED", null, "retryable"); });
+  assert.equal(result.calls(), 2, "the retry is bounded to one");
+  assert.deepEqual(result.starts, [1, 2]);
+  assert.equal(result.assessment, null);
+  assert.deepEqual(result.failures, [{
+    stage: "assessment", cause: "transport", providerFailure: "retryable",
+    reason: "Workflow pull request draft Preflight failed: ProviderFailure: agy: RESOURCE_EXHAUSTED",
+  }]);
+});
+
+test("Preflight: a capture that stops is never retried", async () => {
+  // The first attempt fails transiently; by the retry the capture is no longer active, so the
+  // retry's own start refuses and no second execution reaches the provider.
+  const result = await preflightOnCodex(() => { throw new Error("agy exited 1 before it answered"); }, {
+    active: (attempt) => attempt === 1,
+  });
+  assert.equal(result.calls(), 1);
+  assert.deepEqual(result.starts, [1, 2]);
+  assert.deepEqual(result.failures.map((f) => [f.stage, f.cause]), [["assessment", "cancelled"]]);
+
+  // Stopped before the first attempt: nothing runs and nothing is retried.
+  const stopped = await preflightOnCodex(() => PASS_REPLY, { active: () => false });
+  assert.equal(stopped.calls(), 0);
+  assert.deepEqual(stopped.starts, [1]);
+  assert.deepEqual(stopped.failures.map((f) => [f.stage, f.cause]), [["assessment", "cancelled"]]);
+});
+
+test("Preflight: a parse failure is reported without a transient retry", async () => {
+  const result = await preflightOnCodex(() => '{"outcome":"looks fine"}');
+  // The shape is not guaranteed, so the corrected parse retry still runs once; no transient retry follows.
+  assert.equal(result.calls(), 2);
+  assert.equal(result.failures.length, 1);
+  assert.deepEqual({ ...result.failures[0], reason: "" }, { stage: "assessment", cause: "parse", providerFailure: undefined, reason: "" });
+  assert.match(result.failures[0]!.reason, /did not match the required shape/);
+});
+
+const NEEDS_CHANGES_REPLY = JSON.stringify({
+  verdict: "needs_changes",
+  summary: "Add a Customer impact heading.",
+  findings: [{ title: "Missing heading", detail: "No Customer impact heading.", requiredAction: "Add the heading.", claimsOperatorRejection: false }],
+});
+const AUDIT_OK = {
+  summaryClaimsOperatorRejection: false, summarySupportedByDecisionIndex: null, summaryIndependentRequirements: [],
+  findings: [{ findingIndex: 0, claimsOperatorRejection: false, supportedByDecisionIndex: null, rationale: "No rejection claimed." }],
+};
+
+test("Preflight's attribution audit retries one transient failure and reports a lasting one as the audit's", async () => {
+  let auditCalls = 0;
+  const recovered = await preflightOnCodex(() => NEEDS_CHANGES_REPLY, {
+    auditAttribution: async () => {
+      auditCalls++;
+      return auditCalls === 1
+        ? { kind: "failed", cause: "transport", reason: "audit: agy exited 1", providerFailure: "retryable" }
+        : { kind: "ok", value: AUDIT_OK };
+    },
+  });
+  assert.equal(auditCalls, 2, "a transient audit failure is retried once");
+  assert.equal(recovered.assessment?.verdict, "needs_changes");
+  assert.deepEqual(recovered.failures, []);
+
+  auditCalls = 0;
+  const exhausted = await preflightOnCodex(() => NEEDS_CHANGES_REPLY, {
+    auditAttribution: async () => {
+      auditCalls++;
+      return { kind: "failed", cause: "transport", reason: "audit: quota reached", providerFailure: "token_exhausted" };
+    },
+  });
+  assert.equal(auditCalls, 1, "exhausted usage is not retried");
+  assert.equal(exhausted.assessment, null);
+  assert.deepEqual(exhausted.failures, [{
+    stage: "attribution_audit", cause: "transport", providerFailure: "token_exhausted", reason: "audit: quota reached",
+  }]);
+
+  auditCalls = 0;
+  const thrown = await preflightOnCodex(() => NEEDS_CHANGES_REPLY, {
+    auditAttribution: async () => { auditCalls++; throw new Error("audit runner crashed"); },
+  });
+  assert.equal(auditCalls, 2, "an injected audit that throws is a transport failure, retried once");
+  assert.deepEqual(thrown.failures, [{ stage: "attribution_audit", cause: "transport", providerFailure: undefined, reason: "audit runner crashed" }]);
+
+  const incomplete = await preflightOnCodex(() => NEEDS_CHANGES_REPLY, {
+    auditAttribution: async () => ({ kind: "ok", value: { ...AUDIT_OK, findings: [] } }),
+  });
+  assert.deepEqual(incomplete.failures, [{ stage: "attribution_audit", cause: "parse", reason: "The attribution audit covered 0 of 1 findings." }]);
+});
+
+test("the capture error names the provider, the model and the runner's own error", async () => {
+  const { PullRequestDraftPreflightUnavailable } = await import("../src/server/workflows/pull-request-writing.ts");
+  assert.equal(new PullRequestDraftPreflightUnavailable().message,
+    "Pull request draft Preflight could not verify the reviewed content. Retry the review.");
+  assert.equal(
+    new PullRequestDraftPreflightUnavailable("the assessment on gemini gemini-4-hydrogen-high failed: Workflow pull request draft Preflight failed: Error: gemini returned an empty response").message,
+    "Pull request draft Preflight could not verify the reviewed content: the assessment on gemini gemini-4-hydrogen-high failed: Workflow pull request draft Preflight failed: Error: gemini returned an empty response. Retry the review.",
+  );
+  assert.equal(PullRequestDraftPreflightUnavailable.code, "pull_request_draft_preflight_unavailable", "the retry path still recognizes the code");
+});

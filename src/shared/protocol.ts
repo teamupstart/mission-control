@@ -209,6 +209,7 @@ import {
   workflowCommandEvidenceContent,
 } from "./workflow.ts";
 import type {
+  WorkflowDraftGraph,
   WorkflowEvidenceCoverageClaim,
   WorkflowEvidenceReadinessResult,
   WorkflowPersonaReviewInput,
@@ -8274,16 +8275,19 @@ export const WorkflowInspectorOnlyContextSchema = z.object({
   message: `GitHub Inspector-only context exceeds ${WORKFLOW_EXECUTION_LIMITS.contextJsonBytes} UTF-8 bytes`,
 });
 
+/** The draft a new workflow starts with: Session and End and no stages, the empty pipeline. */
+export const NEW_WORKFLOW_DRAFT: WorkflowDraftGraph = {
+  nodes: [
+    { id: "session", kind: "session", position: { x: 0, y: 0 } },
+    { id: "end", kind: "end", outcome: "Complete", position: { x: 360, y: 0 } },
+  ],
+  edges: [],
+};
+
 export const CreateWorkflowSchema = z.object({
   name: WorkflowNameSchema,
   description: WorkflowDescriptionSchema.optional().default(""),
-  draft: WorkflowDraftGraphSchema.prefault({
-    nodes: [
-      { id: "session", kind: "session", position: { x: 0, y: 0 } },
-      { id: "end", kind: "end", outcome: "Complete", position: { x: 360, y: 0 } },
-    ],
-    edges: [],
-  }),
+  draft: WorkflowDraftGraphSchema.prefault(NEW_WORKFLOW_DRAFT),
   completionPolicy: WorkflowCompletionPolicySchema.prefault({ kind: "none" }),
   // A NEW draft, so `auto` rather than the `manual` a NULL column reads as - see
   // `WORKFLOW_RESUMPTION_POLICIES`. The two defaults answer different questions.

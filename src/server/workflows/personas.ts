@@ -26,6 +26,7 @@ import type {
   PersonaView,
   WorkflowNodeExecutionOverride,
 } from "@shared/workflow.ts";
+import type { TaskStatus } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
 import { codexProviderModelIds } from "../harness/model-catalog-service.ts";
 import { liveLlmRunnerAvailable, llmRunnerChoice } from "../llm/config.ts";
@@ -172,6 +173,15 @@ export function personaView(
   };
 }
 
+/** Task statuses after which a task never launches its Persona again. */
+export const PERSONA_USE_ENDED_TASK_STATUSES = ["done", "cancelled"] as const satisfies readonly TaskStatus[];
+
+/** What reads a Persona live (C4): the residents and the open tasks that name it. */
+export interface PersonaUses {
+  residents: Array<{ profileId: string; name: string }>;
+  tasks: Array<{ taskId: string; title: string; status: TaskStatus }>;
+}
+
 /** Policy, identity, effective-model projection, and Registry/SSE ownership for Personas. */
 export class PersonaManager {
   constructor(
@@ -192,6 +202,18 @@ export class PersonaManager {
 
   defaults(): PersonaDefaultsView {
     return resolvePersonaDefaults();
+  }
+
+  /**
+   * Who reads this Persona live, and so would see an edit at once (C4 in
+   * `docs/plans/mcp-workflow-authoring/phased-plan.md`, `personaUses` in its source plan):
+   * resident profiles that are not archived and whose current revision names it, and tasks that
+   * name it and are neither done nor cancelled. A failed task counts: a retry launches it again.
+   * Published versions and ensembles hold frozen copies and do not count.
+   */
+  uses(personaId: string): PersonaUses {
+    const uses = this.store.personaUses(personaId, PERSONA_USE_ENDED_TASK_STATUSES);
+    return { residents: uses.residents, tasks: uses.tasks as PersonaUses["tasks"] };
   }
 
   // Effort optional for in-process callers that predate it; the HTTP body always carries one.

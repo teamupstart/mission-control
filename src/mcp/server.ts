@@ -31,7 +31,6 @@ import { PlanReviewInputSchema, TaskPlanInputsSchema, PlanIdentitySchema } from 
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthSupports } from "@shared/daemon-protocol.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
@@ -58,6 +57,7 @@ import { COPILOT_FEATURES, COPILOT_SEARCH_LIMIT, COPILOT_TIP_RULE_IDS, CopilotRe
 import { COPILOT_PAGE_TARGETS, COPILOT_SHOW_TOURS, CopilotShowFieldsSchema } from "@shared/copilot-show.ts";
 import { SCOUT_REPORT_PATH_SHAPE, SCOUT_SUBMISSION_LIMITS } from "@shared/scouts.ts";
 import {
+  WORKFLOW_BODY_MAX_BYTES,
   WORKFLOW_IMAGE_LIMITS,
   WORKFLOW_LIMITS,
   WORKFLOW_TEXT_EVIDENCE_LIMITS,
@@ -100,9 +100,17 @@ import {
   GetWorkflowRunSchema,
   ListWorkflowRunsSchema,
   ReadWorkflowCommandOutputMcpSchema,
+  WORKFLOW_MCP_RESULT_MAX_BYTES,
   WorkflowMcpActionSchema,
   workflowRunTooLargeResult,
 } from "@shared/workflow-mcp.ts";
+import {
+  WORKFLOW_LIBRARY_ROUTE,
+  WORKFLOW_LIBRARY_TOOL_DESCRIPTION,
+  WorkflowLibraryToolInputSchema,
+  workflowLibraryFailure,
+  workflowLibraryResultTooLarge,
+} from "@shared/workflow-library-mcp.ts";
 import { RUN_TASK_APPROVE_LABEL, RUN_TASK_DECLINE_LABEL, RunTaskAnswerSchema, RunTaskApprovalAskSchema, RunTaskPreviewSchema, RunTaskRequestSchema, renderRunTaskPreview } from "@shared/home-dispatch-run-task.ts";
 
 // This runs as a stdio MCP server in one of two provenance modes. An SDK launch carries
@@ -419,9 +427,6 @@ server.registerTool("list_workflow_runs", {
   }
 });
 
-// Reserve room in the client's stdio buffer for the JSON-RPC envelope and newline.
-const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
-
 server.registerTool("get_workflow_run", {
   description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. When the run is stopped and offers recovery moves (preview), it also returns recoveryChoices: follow its instructions. Only pass a non-null `ask` to request_input and run the exact trigger_workflow_action request the operator chose. A null ask means give dashboard directions without filing a question. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
@@ -431,8 +436,8 @@ server.registerTool("get_workflow_run", {
     const text = await res.text();
     const result = textResult(text, !res.ok);
     // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
-    if (text.length <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES
-      && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES) return result;
+    if (text.length <= WORKFLOW_MCP_RESULT_MAX_BYTES
+      && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_MCP_RESULT_MAX_BYTES) return result;
     return textResult(workflowRunTooLargeResult(text), true);
   } catch (error) {
     return textResult(String(error), true);
@@ -922,6 +927,30 @@ server.registerTool("mission_settings", {
     return reply(await response.json() as SettingsResult);
   } catch {
     return reply(settingsFailure("unavailable"));
+  }
+});
+
+// One progressive-discovery tool for the workflow library. Its input and description are fixed
+// (C1 in `docs/plans/mcp-workflow-authoring/phased-plan.md`): operations are listed and described
+// on demand by the daemon, so adding one never grows what every session's tool list costs.
+server.registerTool("workflow_library", {
+  title: "Read the workflow library",
+  description: WORKFLOW_LIBRARY_TOOL_DESCRIPTION,
+  inputSchema: WorkflowLibraryToolInputSchema,
+}, async (input) => {
+  const reply = (body: unknown, isError: boolean) => textResult(JSON.stringify(body), isError);
+  if (Buffer.byteLength(JSON.stringify(input)) > WORKFLOW_BODY_MAX_BYTES) {
+    return reply(workflowLibraryFailure("invalid_input", `The request is larger than ${WORKFLOW_BODY_MAX_BYTES} bytes.`), true);
+  }
+  try {
+    const res = await http(WORKFLOW_LIBRARY_ROUTE, "POST", input, true);
+    const text = await res.text();
+    const result = textResult(text, !res.ok);
+    // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
+    if (Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_MCP_RESULT_MAX_BYTES) return result;
+    return reply(workflowLibraryResultTooLarge(), true);
+  } catch (error) {
+    return reply(workflowLibraryFailure("unavailable", `Could not reach Mission Control: ${String(error)}`), true);
   }
 });
 

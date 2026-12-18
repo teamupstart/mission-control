@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, VOICE_SURFACE_PLACEMENT_RELEASED } from "./voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
@@ -52,6 +52,12 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
  * `docs/sessions.md#the-intent-tab`.
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
+/**
+ * The one owner of the unstarted-workflow safety net's flag id: the daemon's stall projection, the
+ * Submit now and Accept intent and start workflow routes, the inbox row and the bind chip all gate
+ * on it. See `docs/workflows.md#when-a-bound-workflow-has-not-started`.
+ */
+export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
@@ -62,6 +68,13 @@ export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 /**
+ * The one owner of the Workflow authoring through MCP preview's id: the `workflow_library` MCP
+ * tool's daemon route (`POST /mcp/workflow-library`). Off, every call from a signed session is
+ * refused with `flag_disabled`; the tool stays listed. See
+ * `docs/workflows.md#workflow-authoring-through-mcp`.
+ */
+export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
+/**
  * The one owner of the Leftover checkouts flag's id, on by default: Settings > Worktrees lists, and
  * previews removing, worktree directories, registrations and pool folders no owner holds.
  * See `docs/worktrees-and-checks.md#leftover-checkouts`.
@@ -71,11 +84,11 @@ export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 
 /**
- * The one owner of the Automatic worktree cleanup preview's id: the background sweep over
+ * The one owner of the Automatic worktree cleanup flag's id (default-on): the background sweep over
  * finished task checkouts, idle pool leases, check residue and leftovers, its holding area, its
  * Settings > Worktrees status and its settings. Off, task worktree retention behaves as it always
  * has and nothing else is swept. See
- * `docs/worktrees-and-checks.md#automatic-worktree-cleanup-preview`.
+ * `docs/worktrees-and-checks.md#automatic-worktree-cleanup`.
  */
 export const AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID = "automatic-worktree-cleanup" as const;
 
@@ -107,7 +120,7 @@ export const INBOX_FILE_PREVIEWS_FLAG_ID = "inbox-file-previews" as const;
  */
 export const FOCUSED_INBOX_FLAG_ID = "focused-inbox" as const;
 /**
- * Preview flag for direct multiline free-form answers on every request_input and plan decision,
+ * Default-on flag for direct multiline free-form answers on every request_input and plan decision,
  * plus the stacked free-text-only request_input composer.
  */
 export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
@@ -115,7 +128,7 @@ export const INBOX_DIRECT_ANSWERS_FLAG_ID = "inbox-direct-answers" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
 /**
- * The one owner of the Gemini (Antigravity) preview's id. Persisted schemas and registries
+ * The one owner of the Gemini (Antigravity) flag's id (default-on). Persisted schemas and registries
  * accept `"gemini"` unconditionally so stored choices survive flag toggles, while new
  * dispatches, Setup checks, and dashboard pickers gate on this flag live.
  */
@@ -180,13 +193,21 @@ export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
 
 /**
- * The one owner of the Display settings hub preview's id. While on, Settings > Display opens
+ * The one owner of the Display settings hub flag's id (default-on). While on, Settings > Display opens
  * on the six-card overview hub and drills into focused sub-panels with a sibling tablist. Off,
  * Display keeps the stacked single-page layout with all saved preferences unchanged.
  */
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: WORKFLOW_MCP_AUTHORING_FLAG_ID,
+    label: "Workflow authoring through MCP",
+    description: "Let sessions read the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, and dry-run validation of a draft.",
+    stage: "preview",
+    sessionSetting: "Only the operator can let sessions use the workflow library through MCP.",
+    keywords: ["workflow", "mcp", "library", "authoring", "persona", "session action", "validate"],
+  },
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
@@ -231,7 +252,7 @@ export const FEATURE_FLAGS = [
     id: INBOX_DIRECT_ANSWERS_FLAG_ID,
     label: "Direct decision answers",
     description: "Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["inbox", "decisions", "plan", "request input", "free-form", "other", "textarea"],
   },
@@ -271,7 +292,7 @@ export const FEATURE_FLAGS = [
     id: "storage-ledger",
     label: "Storage usage ledger",
     description: "Restore the last known storage usage and full-check schedule after restarting.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can change how storage measurements are persisted.",
     keywords: ["storage", "ledger", "disk", "measurement"],
   },
@@ -279,7 +300,7 @@ export const FEATURE_FLAGS = [
     id: RELAYED_GOAL_FLAG,
     label: "Relayed Goal amendments",
     description: "Confirm a change to an implementation session's Goal from the attention inbox.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can authorize a change to the human Goal.",
     keywords: ["goal", "relay", "amendment", "session control"],
   },
@@ -347,7 +368,7 @@ export const FEATURE_FLAGS = [
     id: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
     label: "Automatic worktree cleanup",
     description: "Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Removes or returns checkouts in the background once every safety proof passes.",
     keywords: ["worktrees", "cleanup", "sweep", "retention", "leftover", "pool", "storage", "disk"],
   },
@@ -363,8 +384,7 @@ export const FEATURE_FLAGS = [
     id: PULL_REQUEST_WRITING_FLAG_ID,
     label: "Pull request writing instructions",
     description: "Use personal pull request writing instructions and preserve the draft reviewed by a workflow.",
-    stage: "preview",
-    optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can enable personal pull request writing instructions.",
     keywords: ["skills", "github", "markdown", "pull request"],
   },
@@ -430,8 +450,7 @@ export const FEATURE_FLAGS = [
     id: RESIDENT_LOOP_SETTINGS_FLAG_ID,
     label: "Resident loop settings",
     description: "Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents.",
-    stage: "preview",
-    optIn: true,
+    stage: "default-on",
     sessionSetting: "Only the operator can give residents access to live schedule edits.",
     keywords: ["resident", "loop", "active hours", "wake interval", "schedule"],
   },
@@ -561,7 +580,6 @@ export const FEATURE_FLAGS = [
     description: "Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.",
     stage: "preview",
     optIn: true,
-    released: VOICE_SURFACE_PLACEMENT_RELEASED,
     sessionSetting: "Only the operator can enable the independent voice surface placement preview.",
     keywords: ["voice", "placement", "countdown", "picker", "errors", "toast", "pill", "corner"],
   },
@@ -624,7 +642,7 @@ export const FEATURE_FLAGS = [
     id: GEMINI_INTEGRATION_FLAG_ID,
     label: "Gemini via Antigravity CLI",
     description: "Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can enable Gemini integration.",
     keywords: ["gemini", "google", "antigravity", "agy", "harness", "agent", "sdk", "cli"],
   },
@@ -665,9 +683,17 @@ export const FEATURE_FLAGS = [
     id: DISPLAY_SETTINGS_HUB_FLAG_ID,
     label: "Display settings hub",
     description: "Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
+  },
+  {
+    id: WORKFLOW_AUTO_SUBMIT_FLAG_ID,
+    label: "Unstarted workflow notices",
+    description: "When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on starting bound workflows from the unstarted-workflow notice.",
+    keywords: ["foreman", "workflow", "stuck", "inbox", "submit", "unstarted", "bind chip", "foreman complete"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

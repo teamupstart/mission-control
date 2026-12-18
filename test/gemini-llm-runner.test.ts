@@ -151,6 +151,7 @@ const { AGY_MINIMUM_VERSION, resetAgyVersionGate } = await import("../src/server
 const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
 const { DISPOSABLE_STATE_ROOT } = await import("../src/server/terminal/launch-process.ts");
 const { GEMINI_SDK_NO_CREDENTIAL, geminiAcceptsZeroThinking } = await import("../src/server/llm/gemini-sdk.ts");
+const { LiveRunDraining, withLiveRunAdmission } = await import("../src/server/live-run.ts");
 const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 const { GEMINI_PRICE_VERSION } = await import("../src/shared/gemini-pricing.ts");
@@ -266,6 +267,36 @@ test("the registry files Gemini under its own id with every capability stated", 
   assert.equal(runner.sandbox, null);
   assert.equal(runner.litter, null, "each run's agy directory is deleted with it, so nothing piles up");
   assert.equal(typeof runner.killLiveRuns, "function");
+});
+
+test("headless Gemini rechecks admission after executable discovery", async () => {
+  clearRecording();
+  let expired = false;
+  const run = withLiveRunAdmission(() => {
+    if (expired) throw new LiveRunDraining();
+  }, () => runner.run("work", { model: "gemini-2.5-flash" }));
+  expired = true;
+  await assert.rejects(run, LiveRunDraining);
+  assert.deepEqual(acpLaunches(), []);
+});
+
+test("SDK Gemini rechecks admission after client creation", async () => {
+  const fake = fakeGenAi();
+  let expired = false;
+  await withSdk({
+    ...fake.deps,
+    createClient: async auth => {
+      await Promise.resolve();
+      expired = true;
+      return fake.deps.createClient(auth);
+    },
+  }, async () => {
+    await assert.rejects(withLiveRunAdmission(() => {
+      if (expired) throw new LiveRunDraining();
+    }, () => runner.run("work", { model: "gemini-2.5-flash" })), LiveRunDraining);
+  });
+  assert.equal(fake.auths.length, 1);
+  assert.deepEqual(fake.requests, []);
 });
 
 test("a headless run is a one-shot agy ACP session: telemetry off, private agy dir, no tools", async () => {

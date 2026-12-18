@@ -191,6 +191,8 @@ interface RunOptions {
    * this daemon's `git -C <slot>` for somebody working in that slot.
    */
   onSpawn?: (pid: number) => void;
+  /** After executable lookup, immediately before starting the child. May refuse by throwing. */
+  beforeSpawn?: () => void;
 }
 
 /**
@@ -225,6 +227,7 @@ export async function prepareRun(bin: string, args: string[], opts: RunOptions =
   const resolved = executable.path;
   const timeoutMs = opts.timeoutMs ?? 4000;
   return (onSpawn = opts.onSpawn) => new Promise((resolve) => {
+    opts.beforeSpawn?.();
     let child: ReturnType<typeof execFile>;
     let childPid: number | null = null;
     try {

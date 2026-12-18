@@ -13,6 +13,7 @@ import { foremanAutomationAuthorized } from "../src/server/harness/index.ts";
 import { workQueueBlockedReason } from "../src/shared/harness-capabilities.ts";
 import type { ForemanConfig } from "../src/shared/protocol.ts";
 import type { Session, SessionQueue, WorkItem } from "../src/shared/types.ts";
+import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 
 // What is at stake: the work queue's whole failure vocabulary was written against a pane,
 // and every word of it is about UNCERTAINTY that an embedded session does not have.
@@ -290,6 +291,20 @@ test("a driver send that keeps failing escalates at the cap rather than retrying
   // And specifically NOT the pane's "couldn't tell whether this reached the pane" - the
   // whole point is that here we can tell.
   assert.doesNotMatch(String(last?.patch.escalationReason), /couldn't tell/);
+});
+
+test("an unstarted driver send at the drain deadline refunds the final delivery attempt", async () => {
+  const session = mkSdkSession();
+  const item = mkItem({ sendAttempts: SEND_ATTEMPT_CAP - 1, round: 1 });
+  const fake = mkFake({ session, items: [item],
+    injectFailure: new InjectError("daemon is draining", false, false, LIVE_RUN_DRAINING_CODE) });
+  const out = await applyQueueAction(fake, session, { kind: "send", item, payload: "do it", round: 1 }, CFG, NOW);
+  assert.equal(out.kind, "aborted");
+  assert.deepEqual(fake.states.map(state => state.patch), [
+    { state: "sending", round: 1, sendAttempts: SEND_ATTEMPT_CAP },
+    { state: "queued", round: 1, sendAttempts: SEND_ATTEMPT_CAP - 1 },
+  ]);
+  assert.deepEqual(fake.sentMarks, []);
 });
 
 test("nothing parks an embedded item behind a pane mode", async () => {

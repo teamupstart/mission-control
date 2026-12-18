@@ -10,7 +10,6 @@ import type {
   HomeDispatchTranscript,
   HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
-import type { HomeDispatchRetroResult } from "@shared/home-dispatch-retro.ts";
 import type { DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
 import { plain } from "../../mod/pane/text.ts";
@@ -29,7 +28,6 @@ import {
 import { answersToSend, canSubmit, formOf, isAnswered, unappliedRewrite, type FormAnswer, type FormTarget } from "./inbox-form.ts";
 import { FIX_STALE_TEXT, fixDoneText, grantCount, offeredFix, type FixTarget } from "./inbox-fixes.ts";
 import type { LaunchCardState } from "./inbox-launch.ts";
-import { RETRO_DAEMON_OLDER, retroRefusalNote, retroResultLine, type RetroNote, type RetroTarget } from "./inbox-retro.ts";
 import { isLaunchTurn } from "./inbox-transcript.ts";
 import type { AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
 import { isModApiRefusal } from "./version.ts";
@@ -63,8 +61,6 @@ export interface InboxControllerDeps {
   answer: (request: InboxAnswerRequest) => Promise<DaemonResult<HomeDispatchReceipt>>;
   /** `POST /dispatch/residents/{runId}/{action}`: run now, pause or resume. The pane adds the calling session. */
   residentAction: (runId: string, action: ResidentAction) => Promise<DaemonResult<unknown>>;
-  /** `POST /dispatch/tasks/{taskId}/retro`: starts the task's retro. */
-  retro: (taskId: string) => Promise<DaemonResult<HomeDispatchRetroResult>>;
   /** `POST /dispatch/workflow-fixes`: one fix a blocked run offered. The pane adds the calling session. */
   fix: (request: Omit<HomeDispatchFixRequest, "sessionId" | "cwd">) => Promise<DaemonResult<HomeDispatchFixResult>>;
   after: (ms: number, fn: () => void) => { cancel: () => void };
@@ -137,22 +133,6 @@ export interface InboxController {
   /** Closes the notice on screen, as a click on it or its Dismiss button does. */
   dismissNotice: () => void;
   /**
-   * Starts a task's retro, from its Run retro button or the picker. One at a time: a press while one is
-   * on its way sends nothing. The result is kept as a line on the task's row (`retroNotes`).
-   */
-  runRetro: (target: RetroTarget) => Promise<void>;
-  /** Closes a task's retro result line. */
-  dismissRetro: (taskId: string) => void;
-  /**
-   * `/mission-retro`: runs the retro for the followed worker, or opens the picker when none is
-   * followed. Says what it did, or why it could not, for the command to show.
-   */
-  retroCommand: () => Promise<RetroCommandOutcome>;
-  /** Leaves the retro picker, starting nothing. */
-  closeRetroPicker: () => void;
-  /** Whether the retro picker shows in place of the list. */
-  picking: () => boolean;
-  /**
    * Whether the Headless mode flag is on, as a registration just answered. The pane numbers its cards
    * and orders Running by launch only while it is. Each list read also carries the flag, so turning it
    * on or off shows at the next poll.
@@ -184,18 +164,8 @@ export interface InboxController {
   stop: () => void;
 }
 
-/** What `/mission-retro` did: started a retro for the followed worker, opened the picker, or could not. */
-export type RetroCommandOutcome = { kind: "started"; target: RetroTarget } | { kind: "picker" } | { kind: "refused"; text: string };
-
 /** Where a shortcut goes: the conversation to follow, or the one line that says why there is none. */
 export type JumpOutcome = { kind: "follow"; target: FollowTarget } | { kind: "refused"; text: string };
-
-/** Why no retro started when the daemon did not answer the call, worded for a retro rather than the dashboard's "nothing was sent". */
-const RETRO_UNREACHABLE: Readonly<Record<"down" | "unauthorized" | "off", string>> = {
-  down: "Mission Control is not running, so no retro started.",
-  unauthorized: "Mission Control refused this session's token, so no retro started. Run `mctl doctor`.",
-  off: "Mission Control's headless mode is off, so no retro started.",
-};
 
 /** What a resident action did, in v1's words for its notice. */
 const RESIDENT_DONE: Readonly<Record<ResidentAction, string>> = {
@@ -269,15 +239,6 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   let shortcuts = false;
   let chords: ReadonlyMap<string, string> = new Map();
   let sheet = false;
-  /** Tasks whose retro has started, or whose text sits in a prompt box: no button for them, after a close and reopen too. */
-  const retroStarted = new Set<string>();
-  /** What happened to each task's retro, drawn as a line on its row until dismissed. */
-  const retroNotes = new Map<string, RetroNote>();
-  /** The task whose retro is on its way. One at a time. */
-  let retroRunning: string | null = null;
-  /** `/mission-retro` is asking which task. */
-  let picking = false;
-
   const listLoop = loop(deps, () => listDelay(), readList);
   const chatLoop = loop(deps, () => POLL.chatMs, readChat);
 
@@ -323,7 +284,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   }
 
   function regroup(): void {
-    sections = read ? withoutAnswered(groupInbox(read.inbox, read.runs, { launchOrder: shortcuts, retroRows: shortcuts }), answered) : null;
+    sections = read ? withoutAnswered(groupInbox(read.inbox, read.runs, { launchOrder: shortcuts }), answered) : null;
   }
 
   /** Once the daemon stops listing an ask, what was answered or typed for it is let go. */
@@ -588,42 +549,6 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     }
   }
 
-  /**
-   * Starts one task's retro. The daemon decides everything (whether the worker can take it, whether
-   * the skill is on); this keeps one in flight, remembers that a retro started so its button does not
-   * come back, and words the answer for the task's row.
-   */
-  async function runRetro(target: RetroTarget): Promise<void> {
-    if (retroRunning !== null || !shortcuts) return;
-    if (retroStarted.has(target.taskId) && retroNotes.get(target.taskId)?.sticky) return;
-    retroRunning = target.taskId;
-    retroNotes.delete(target.taskId);
-    picking = false;
-    deps.redraw();
-    try {
-      const result = await deps.retro(target.taskId);
-      if (result.kind === "ok" && result.value.ok) {
-        retroStarted.add(target.taskId);
-        retroNotes.set(target.taskId, { tone: "ok", text: retroResultLine(target.title, result.value), sticky: false });
-        // Read the list now: the daemon stops offering the retro, and the task's state may have moved on.
-        listLoop.now();
-      } else if (result.kind === "ok") {
-        const note = retroRefusalNote(result.value);
-        // Text in the prompt box that was not sent: a retry would type it twice, so the button stays gone.
-        if (note.sticky) retroStarted.add(target.taskId);
-        retroNotes.set(target.taskId, note);
-      } else if (result.kind === "error") {
-        const gone = result.status === 404 && result.message === undefined;
-        retroNotes.set(target.taskId, { tone: "error", text: gone ? RETRO_DAEMON_OLDER : (result.message ? plain(result.message) : `Mission Control refused it (status ${result.status}). No retro started.`), sticky: false });
-      } else {
-        retroNotes.set(target.taskId, { tone: "error", text: RETRO_UNREACHABLE[result.kind], sticky: false });
-      }
-    } finally {
-      retroRunning = null;
-      deps.redraw();
-    }
-  }
-
   function leaveChat(): void {
     if (chat) drafts.set(chat.taskId, chat.draft);
     chat = null;
@@ -646,7 +571,6 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       forms: new Map(forms),
       acting,
       fixes: { counts: new Map(fixCounts), confirming: fixConfirming, phrase: fixPhrase, running: fixRunning },
-      retro: { started: new Set(retroStarted), running: retroRunning, notes: new Map(retroNotes), picking },
       shortcuts: shortcuts ? { chords, sheet } : null,
     }),
     selectTab: (next) => {
@@ -684,7 +608,6 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     },
     follow: (target) => {
       sheet = false;
-      picking = false;
       if (chat?.taskId === target.taskId) return deps.redraw();
       leaveChat();
       notice = null;
@@ -706,7 +629,6 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     },
     back: () => {
       leaveChat();
-      picking = false;
       notice = null;
       deps.redraw();
     },
@@ -918,31 +840,6 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       notice = null;
       deps.redraw();
     },
-    runRetro: (target) => runRetro(target),
-    dismissRetro: (taskId) => {
-      if (retroNotes.delete(taskId)) deps.redraw();
-    },
-    retroCommand: async () => {
-      if (!shortcuts) return { kind: "refused", text: "Mission Control's Headless mode is off, so a retro cannot run from here." };
-      const followed = chat;
-      if (followed) {
-        // The worker being followed, as the person sees it: the retro goes to it and nothing else.
-        void runRetro({ taskId: followed.taskId, title: followed.title });
-        return { kind: "started", target: { taskId: followed.taskId, title: followed.title } };
-      }
-      // Read the list now, so a command typed the moment the pane opened lists what is there.
-      if (!(await freshSections())) return { kind: "refused", text: NOT_READ };
-      sheet = false;
-      picking = true;
-      deps.redraw();
-      return { kind: "picker" };
-    },
-    closeRetroPicker: () => {
-      if (!picking) return;
-      picking = false;
-      deps.redraw();
-    },
-    picking: () => picking,
     setShortcuts: (on) => {
       if (!applyShortcuts(on)) return;
       regroup();
@@ -958,9 +855,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       return sheet;
     },
     toList: () => {
-      if (!shortcuts || (chat === null && !sheet && !picking)) return false;
+      if (!shortcuts || (chat === null && !sheet)) return false;
       sheet = false;
-      picking = false;
       leaveChat();
       notice = null;
       deps.redraw();

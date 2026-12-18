@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 test.use({ daemonEnv: { MC_E2E_HOLD_FIRST_TURN: "1" } });
@@ -70,6 +71,7 @@ test("Board sidebar opts into all state groups, persists, navigates and returns 
   });
   expect(backlog.ok).toBe(true);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Board/ }).check();
   const toggle = page.getByRole("checkbox", { name: "Show all sessions in sidebar" });
   await expect(toggle).not.toBeChecked();
@@ -83,6 +85,7 @@ test("Board sidebar opts into all state groups, persists, navigates and returns 
   await expect(page.locator(".board-col.tone-working .tile")).toHaveCount(1);
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   await toggle.check();
   await expect.poll(async () => {
     const res = await fetch(`${daemon.baseURL}/api/ui/config`);
@@ -90,6 +93,7 @@ test("Board sidebar opts into all state groups, persists, navigates and returns 
   }).toBe(true);
   await capture(page, "setting");
   await page.reload();
+  await openDisplaySection(page, "Theme & layout");
   await expect(toggle).toBeChecked();
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.locator(".board-col.tone-attention .tile-name").click();
@@ -128,6 +132,7 @@ test("Board sidebar opts into all state groups, persists, navigates and returns 
 
   // Turning it off restores the original state-scoped sidebar.
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   await toggle.uncheck();
   await expect.poll(async () => {
     const res = await fetch(`${daemon.baseURL}/api/ui/config`);
@@ -145,6 +150,7 @@ test("filtering an open session restores Board keyboard navigation until Enter o
   await hook(daemon, hidden, "Notification");
   await hook(daemon, attention, "Notification");
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Board/ }).check();
   await page.getByRole("checkbox", { name: "Show all sessions in sidebar" }).check();
   await page.goto(`${daemon.baseURL}/#/fleet`);
@@ -186,6 +192,7 @@ test("filtering an open session restores Board keyboard navigation until Enter o
 
 test("Board-only setting stays hidden in Console and rolls back a failed save", async ({ dashboard: page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Board/ }).check();
   const toggle = page.getByRole("checkbox", { name: "Show all sessions in sidebar" });
   await expect(toggle).toBeVisible();
@@ -215,6 +222,7 @@ test("a rail taller than the window scrolls by itself without a scrollbar beside
   const goals = ["Audit routing", "Trim bundle", "Check docs", "Fix flaky test", "Tidy styles", "Probe cache"];
   for (const goal of goals) await dispatch(page, daemon, goal);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Board/ }).check();
   await page.setViewportSize({ width: 1100, height: 420 });
 
@@ -238,6 +246,7 @@ test("a rail taller than the window scrolls by itself without a scrollbar beside
   await page.keyboard.press("Escape");
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   await page.getByRole("checkbox", { name: "Show all sessions in sidebar" }).check();
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.locator(".board-col.tone-working .tile-name").first().click();

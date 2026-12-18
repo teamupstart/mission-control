@@ -1,3 +1,4 @@
+import { liveRun } from "../live-run.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -333,6 +334,7 @@ export async function runAgyOneShot(
     executable = await locateExecutable("agy", preflight);
     preflight.throwIfAborted();
     if (!executable) throw new Error('agent binary "agy" not found in the executable environment. Install the Antigravity CLI and sign in with `agy acp --login`.');
+    liveRun.assertCanStart();
     await requireAgyVersion(executable.path, preflight);
     preflight.throwIfAborted();
   } catch (error) {
@@ -353,6 +355,7 @@ export async function runAgyOneShot(
     cwd = join(stateHome, "workspace");
     mkdirSync(geminiDir, { recursive: true, mode: 0o700 });
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    liveRun.assertCanStart();
     child = spawn(executable.path, [...AGY_HEADLESS_ARGS, "--gemini-dir", geminiDir], {
       ...(GROUPS ? processLifetime.treeRootOptions : {}),
       cwd,
@@ -519,6 +522,7 @@ export async function runAgyOneShot(
       if (level) {
         await step("session/set_config_option", { sessionId, configId: "thought_level", value: level }, "session/set_config_option");
       }
+      liveRun.assertCanStart();
       const answer = asRecord(await step<unknown>("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: prompt }],

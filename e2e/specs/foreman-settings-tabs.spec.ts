@@ -82,13 +82,13 @@ test("each Foreman tab reveals one group while the posture and read-only cards s
     heights.set(name, height);
   }
 
-  // The bound sits between two measured states of this column, not at a target. The compact
-  // Standing guidance card added by the fixed System profile puts the tallest tab near
-  // 1160px locally and 1185px in CI. Printing the per-field prose again would add roughly
-  // 245px, so 1300 still catches that regression while leaving room for CI font metrics.
+  // The bound sits between two measured states of this column, not at a target. With
+  // default-on Gemini adding the fourth backlog-model row to Launches, the tallest tab
+  // sits near 1340px in CI. Printing the per-field prose again would add roughly 245px,
+  // so 1420 still catches that regression while leaving room for CI font metrics.
   expect(Math.max(...heights.values()),
     `a field's explanation is printing under it again: ${JSON.stringify(Object.fromEntries(heights))}`)
-    .toBeLessThan(1_300);
+    .toBeLessThan(1_420);
   if (process.env.MC_E2E_EVIDENCE) {
     console.log(`OBSERVED Foreman control heights: ${JSON.stringify(Object.fromEntries(heights))}`);
   }

@@ -44,6 +44,13 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+// The continuation receipt is witnessed by `sampleCheckoutBoundary`, which loads
+// `dist/native/state-lock.node`. `npm test` builds it in `pretest`; a single-file run does
+// not, and without it every registration silently earns no receipt, so the 18-item
+// continuation cases fail with `continuation` undefined. Provision it here, like every
+// other spec that reaches the addon.
+const { ensureNativeStateLockAddon } = await import("./helpers/native-state-lock.ts");
+ensureNativeStateLockAddon();
 const { closeDb, openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -333,6 +340,7 @@ function wrapupDecision(
     intent: d.registry.getGoal(d.sessionId),
     cfg: WRAPUP_CFG,
     now,
+    automaticBinding: false,
   });
 }
 
@@ -2427,10 +2435,11 @@ test("confirmed SDK relay advances the exact task Goal through idle Foreman and 
   const post = (path: string, body: unknown, h = headers) => app.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
   const act = (command: unknown) => post("/mcp/session-control/act", { sessionId, command }, agent);
   const propose = () => act({ action: "propose_goal_amendment", text: instruction, edit: { replaces: "two minutes", replacement: "five minutes" } });
+  applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: false });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: true }));
   assert.equal((await propose()).status, 409);
   assert.deepEqual(turns, []);
   applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: false }));
   assert.equal((await act({ action: "message", text: instruction })).status, 200);
   assert.equal(registry.getGoal(sessionId)?.objective, original);
   assert.deepEqual(registry.pendingReviews(sessionId), []);

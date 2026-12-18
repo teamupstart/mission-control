@@ -1,7 +1,7 @@
 import { DISPLAY_ANCHORS, SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import { AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FEATURE_FLAGS, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, REPOSITORY_CLONE_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, SETUP_TOURS_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { isFeatureFlagReleased, resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
 //
@@ -63,8 +63,6 @@ export interface SettingsControl {
   backup: SettingsBackupCoverage;
   /** A preview flag the control is drawn under (a gated shortcut's row): off, search leaves it out. */
   featureFlag?: FeatureFlagId;
-  /** False while an unreleased flag's control is hidden from operators. */
-  released?: boolean;
   /** Multiple flags that must all resolve on for this control to appear in search. */
   requiredFlags?: readonly FeatureFlagId[];
   /**
@@ -208,7 +206,6 @@ const FEATURE_FLAG_CONTROLS: SettingsControl[] = (FEATURE_FLAGS as readonly Feat
   id: `feature-flag-${flag.id}`, label: flag.label, description: flag.description,
   category: "feature-flags", anchor: `feature-flags/${flag.id}`,
   keywords: [flag.id, ...flag.keywords], kind: "toggle", backup: backupDomains("feature-flags"),
-  ...(isFeatureFlagReleased(flag) ? {} : { released: false }),
 }));
 
 /**
@@ -1061,8 +1058,6 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     keywords: ["clone", "folder", "github", "repository", "directory"],
     kind: "jump",
     featureFlag: REPOSITORY_CLONE_FLAG_ID,
-    // Phase 3 (the first-run card) draws this row in Setup > Repositories and removes this line.
-    withheld: true,
     // A folder on this machine: a snapshot from another one must not point clones at it.
     backup: backupNotApplicable("machine-local"),
   },
@@ -1835,8 +1830,7 @@ export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsCo
   const titleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, flags);
   return ALL_SETTINGS_CONTROLS
     .filter((control) =>
-      control.released !== false
-      && !control.withheld
+      !control.withheld
       && settingsCategoryAvailable(control.category, flags)
       && (!control.featureFlag || resolveFeatureFlag(control.featureFlag, flags))
       && (!control.requiredFlags || control.requiredFlags.every((flag) => resolveFeatureFlag(flag, flags))))
@@ -1858,5 +1852,5 @@ export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsCo
  * Whether a control can be bound is a fact about the control, so no flag changes it.
  */
 export const BINDABLE_CONTROL_IDS: readonly string[] = ALL_SETTINGS_CONTROLS.filter(
-  (c) => c.released !== false && settingsCategoryInBuild(c.category) && c.kind === "toggle" && !c.risky,
+  (c) => settingsCategoryInBuild(c.category) && c.kind === "toggle" && !c.risky,
 ).map((c) => c.id);

@@ -3,6 +3,7 @@ import type { EngineInterface, RenderElement, UiFocusOrigin } from "claude-code"
 import { WORKFLOW_BAND_HISTORY_DEFAULT, type HomeDispatchWorkflowBandView } from "@shared/home-dispatch-workflow-band.ts";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchWorkflowBandRuns, fetchWorkflowBandView, type DaemonResult } from "../../mod/client.ts";
+import { exclusively } from "./band-lock.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { registrationFailedLine } from "./launcher-command.ts";
 import { BAND_COMMAND_USAGE, CLOSED_VIEW, bandKeyChange, bandTabs, buildBand, parseBandCommand, selectedTab, type BandChange, type BandKey, type BandTab } from "./workflow-band-model.ts";
@@ -190,7 +191,11 @@ export function workflowBandAvailable(): boolean {
  * Headless mode is read fresh from a registration, because flags apply live; turned off, it says so
  * plainly and opens nothing.
  */
-export async function toggleWorkflowBand($: EngineInterface, args: string): Promise<{ text: string; exitCode?: number }> {
+export function toggleWorkflowBand($: EngineInterface, args: string, beforeOpen: () => Promise<void> = async () => undefined): Promise<{ text: string; exitCode?: number }> {
+  return exclusively(() => toggleWorkflowBandNow($, args, beforeOpen));
+}
+
+async function toggleWorkflowBandNow($: EngineInterface, args: string, beforeOpen: () => Promise<void>): Promise<{ text: string; exitCode?: number }> {
   const command = parseBandCommand(args);
   if (command.kind === "invalid") return { text: BAND_COMMAND_USAGE, exitCode: 2 };
   const current = session;
@@ -201,9 +206,16 @@ export async function toggleWorkflowBand($: EngineInterface, args: string): Prom
   }
   const answer = await current.register();
   if (answer.kind !== "ok") return { text: answer.kind === "off" ? WORKFLOW_BAND_FLAG_OFF : registrationFailedLine(answer), exitCode: 1 };
+  // The retro band shares the space above the prompt, so it closes first: one band at a time.
+  await beforeOpen();
   const history = command.kind === "history" ? command.count : WORKFLOW_BAND_HISTORY_DEFAULT;
   await setOpen($, true, history);
   return { text: workflowBandOpened(history) };
+}
+
+/** Closes the band, as `/mission-control-retros` does before it opens: one band is above the prompt at a time. */
+export async function closeWorkflowBand($: EngineInterface): Promise<void> {
+  if ((await read($, viewAtom)).isOpen) await setOpen($, false);
 }
 
 /** Applies what a key changed. A run or round the daemon has not walked yet is fetched at once. */

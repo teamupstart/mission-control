@@ -359,7 +359,7 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
 - **Agent SDK** - the daemon runs the agent itself: Claude Code through
   `@anthropic-ai/claude-agent-sdk`, Codex through `codex app-server` (JSON-RPC over stdio),
   Pi through `@earendil-works/pi-coding-agent`'s own session runtime, and, behind the
-  `gemini-integration` preview flag, Gemini through Google's Antigravity CLI as
+  default-on `gemini-integration` flag, Gemini through Google's Antigravity CLI as
   `agy acp --disable-telemetry` (the Agent Client Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
   or an approval arrives as data, including what is being asked and the exact rows to offer,
   which the session detail renders directly.
@@ -493,8 +493,8 @@ Dispatch re-checks both prerequisites and refuses an SDK launch if either one la
 Turn it on per harness when you want it. [What a managed Pi session does
 differently](#what-a-managed-pi-session-does-differently) is below.
 
-Gemini is a preview harness: nothing about it is offered until the `gemini-integration`
-flag is on. Once it is, a dispatched Gemini session runs on Google's Antigravity CLI (`agy`)
+Gemini is enabled by default under the `gemini-integration` flag (turn it off under
+**Settings → Feature flags → Advanced**). While it is on, a dispatched Gemini session runs on Google's Antigravity CLI (`agy`)
 under your own agy login, on **Agent SDK** only: Gemini has no terminal runtime until the
 migration's optional terminal phase ([Gemini and the terminal](#gemini-and-the-terminal)), and
 a saved `terminal` choice is read as Agent SDK. Mission's server is passed to each ACP session it
@@ -695,8 +695,8 @@ The managed adapter pins `@earendil-works/pi-coding-agent` **0.85.1**. The
 
 A Gemini session runs on the Antigravity CLI you already installed, started as
 `agy acp --disable-telemetry` and driven over the Agent Client Protocol (JSON-RPC over stdio).
-It is measured against agy 1.5.28, the minimum it accepts, and stays behind the
-`gemini-integration` preview flag. Offline Gemini jobs also use Antigravity in headless mode ([Models](models.md)).
+It is measured against agy 1.5.28, the minimum it accepts, and is gated by the default-on
+`gemini-integration` flag. Offline Gemini jobs also use Antigravity in headless mode ([Models](models.md)).
 
 Saved Gemini CLI conversations cannot reopen in Antigravity. Their original chat files
 stay on disk. Mission Control omits their historical messages and model metadata after the switch.
@@ -3053,9 +3053,9 @@ worktrees. A session closes only through `complete`, with its task recorded firs
 
 #### Confirming a relayed Goal amendment
 
-Enable **Relayed Goal amendments** in Settings → Feature flags. A controller with **Control other sessions** can use `read_sessions` on a running Ship or Bugfix session to read its resolved Goal. With `control_session`, choose `propose_goal_amendment`, supply the instruction in `text`, and specify the exact passage in `edit.replaces` and its new wording in `edit.replacement`. The passage must occur once, and the target's bound workflow must still be waiting for its first run. The delivery receipt includes `amendmentReviewId` when the daemon files the confirmation. If delivery succeeded but the request could not be filed, the receipt explains why in `amendmentError`.
+**Relayed Goal amendments** (`relayed-goal-amendments`) is on by default (turn it off under Settings → Feature flags → Advanced). A controller with **Control other sessions** can use `read_sessions` on a running Ship or Bugfix session to read its resolved Goal. With `control_session`, choose `propose_goal_amendment`, supply the instruction in `text`, and specify the exact passage in `edit.replaces` and its new wording in `edit.replacement`. The passage must occur once, and the target's bound workflow must still be waiting for its first run. The delivery receipt includes `amendmentReviewId` when the daemon files the confirmation. If delivery succeeded but the request could not be filed, the receipt explains why in `amendmentError`.
 
-In the desktop attention inbox, compare **Current Goal** and **Proposed Goal**. The sender and delivered instruction have separate fields. Expand **Delivery details** to inspect the target session and task. A pending amendment holds completion while the session remains available for addressed follow-ups. Select **Confirm amendment** and submit. That click advances the Goal revision for Foreman and the next workflow run. The opening ask and the controller's attribution stay in the record. If a workflow starts on the target conversation during delivery, the delivery receipt reports that no confirmation was filed, even if the binding has since been removed. If the proposal is already in the inbox when the workflow starts, the first submission freezes the current Goal. The proposal releases its Foreman hold and stays in the inbox for reference. Pausing, archiving, or removing that binding cannot revive the proposal. A proposal from an earlier preview that lacks a binding record also needs to be filed again before the operator can confirm it. A proposal also releases its hold if its Goal revision or target conversation changes, its task ceases to be the session’s running implementation task, or the preview is turned off. Re-enabling the preview restores the hold for proposals still eligible for confirmation. Other open questions keep their own completion holds. **Keep current Goal** closes a proposal with the current contract in force. If the target conversation, task or Goal has changed, request a fresh proposal to make a further amendment. Ordinary controller messages continue to deliver directly.
+In the desktop attention inbox, compare **Current Goal** and **Proposed Goal**. The sender and delivered instruction have separate fields. Expand **Delivery details** to inspect the target session and task. A pending amendment holds completion while the session remains available for addressed follow-ups. Select **Confirm amendment** and submit. That click advances the Goal revision for Foreman and the next workflow run. The opening ask and the controller's attribution stay in the record. If a workflow starts on the target conversation during delivery, the delivery receipt reports that no confirmation was filed, even if the binding has since been removed. If the proposal is already in the inbox when the workflow starts, the first submission freezes the current Goal. The proposal releases its Foreman hold and stays in the inbox for reference. Pausing, archiving, or removing that binding cannot revive the proposal. A proposal from an earlier preview that lacks a binding record also needs to be filed again before the operator can confirm it. A proposal also releases its hold if its Goal revision or target conversation changes, its task ceases to be the session’s running implementation task, or the flag is turned off. Re-enabling the flag restores the hold for proposals still eligible for confirmation. Other open questions keep their own completion holds. **Keep current Goal** closes a proposal with the current contract in force. If the target conversation, task or Goal has changed, request a fresh proposal to make a further amendment. Ordinary controller messages continue to deliver directly.
 
 ### Blocked sessions
 
@@ -3362,16 +3362,34 @@ The MCP tools are:
   durable work-episode bindings, so running work can report a PR before completion. See
   [MCP task-read access](security.md#mcp-task-reads) for the security contract.
   Neither tool launches, modifies, or reorders work.
-- `get_launch_context(task)` - **read-only operator tool** that shows what Mission Control
-  injected into a task's session at launch: standing instructions, the task skill, task
-  context from shaping and the Mission Control contract, each with its `state`, detail, size,
-  note and text as the daemon stored them. `task` is a call sign, title or id (so "show me what
-  Mission Control injected into Quasar" is one call); a name that fits several tasks is refused
-  with the candidates. It reads `GET /dispatch/launch-context`, the same route as
-  [`mctl describe`](cli.md#mctl-describe), so it works from a hand-started Claude, Codex or Pi
-  session that the registry does not track, for any task in any repository, with no live worker
-  session. A section whose record is gone reads `not kept`, never `none`. It is refused inside a
-  Mission Control worker and needs the Headless mode preview.
+- `get_launch_context(task?, part?, shaper?)` - **read-only operator tool** that shows what
+  Mission Control injected into a task's session at launch, as named parts: `standing`
+  (standing instructions), `skill` (the repository task skill), `contract` (Mission Control's
+  contract and manifest), `context` (a summary: state, entries, bytes, routed skill names and
+  counts), `shapers` (every task shaper that ran, with label, stage, outcome, reason, entries,
+  bytes, duration, truncated and whether a credential value was removed), `skills` (every
+  routed skill with its state, lifecycle point, reason id, router, repositories, verified flag
+  and why it was not announced), `after-work` (the skills that chose the After work and the
+  After work prompt) and `text` (the delivered task context). `part` takes one name or a list;
+  none returns every part. "Show me the task shapers that ran for Quasar and the injected
+  context from the shapers" is one call with `part: ["shapers", "text"]`. The shaping parts
+  read the stored record behind the dashboard's task context card (`GET /api/tasks/:id/shaping`)
+  and never parse the delivered text. That text is stored as one section, so it is never split
+  by shaper: `shaper` narrows `shapers` and `skills` to one shaper and `text` then carries the
+  note "Mission Control stores the delivered context as one section, so this text includes every
+  shaper's entries." `task` is a call sign, part of a title or an id. When it is missing or fits
+  several tasks the answer is the candidates, not an error: running tasks only, newest launch
+  first, each with call sign, title, status, repository and launch time, or the most recently
+  finished tasks marked `finished` when nothing runs. The tool's description tells the model
+  never to guess: offer the first 4 candidates through `AskUserQuestion` in Claude Code (its
+  Other option covers anything else) and as a numbered list on other harnesses. It reads
+  `GET /dispatch/launch-context`, the same route as [`mctl describe`](cli.md#mctl-describe), so
+  it works from a hand-started Claude, Codex or Pi session that the registry does not track, for
+  any task in any repository, with no live worker session. A part whose record is gone reads
+  `not kept`, never `none`. It is refused inside a Mission Control worker and needs the Headless
+  mode preview. In Claude Code the model receives every part in full as JSON and the mod
+  redraws the row (see [Launch context row](headless-mode.md#launch-context-row)); Codex and Pi
+  receive the same parts as labelled plain text.
 - `update_task(taskId, ...)` - edit a task still in the backlog, using the same configuration
   fields and repository selectors as creation, plus `title` and `intent`. Only supplied fields
   change. Null `model` or `effort` restores inheritance; changing `agent` clears either override

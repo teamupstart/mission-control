@@ -132,17 +132,27 @@ export function repliesReadable(options: readonly string[], recommended: string 
   return !multiSelect || shown.every((label) => !label.includes(","));
 }
 
-/**
- * The items waiting on the person, oldest first: what the inbox lists under Needs you, each with the
- * request it waits on. Ties keep the daemon's order.
- */
-export function waitingItems(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">): HomeDispatchInboxItem[] {
+/** The items waiting on the person, oldest first, that have a request. Ties keep the daemon's order. */
+function waitingOnPerson(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">): HomeDispatchInboxItem[] {
   const waiting = new Set(inbox.needsYou);
   return inbox.items
     .filter((item) => waiting.has(item.taskId) && item.pending !== undefined)
     .map((item, index) => ({ item, index }))
     .sort((a, b) => a.item.changedAt - b.item.changedAt || a.index - b.index)
     .map(({ item }) => item);
+}
+
+/**
+ * The items the dialog can line up: what the inbox lists under Needs you, each with the request it
+ * waits on, except a retro's memory review, which the retro band answers (`retroReviewItems`).
+ */
+export function waitingItems(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">): HomeDispatchInboxItem[] {
+  return waitingOnPerson(inbox).filter((item) => item.pending?.retroReview !== true);
+}
+
+/** The retro memory reviews waiting on the person, oldest first: answered in the retro band, never lined up here. */
+export function retroReviewItems(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">): HomeDispatchInboxItem[] {
+  return waitingOnPerson(inbox).filter((item) => item.pending?.retroReview === true);
 }
 
 /** Where the person is in a paged question: the page shown, and what a multi-select has picked on earlier pages. */
@@ -312,6 +322,10 @@ export const sentLine = (worker: string, sent: string): string => `Sent to ${wor
 export function dashboardLine(title: string, link: string | null): string {
   return link ? `"${title}" needs you in the dashboard: ${link}` : `"${title}" needs you in the dashboard.`;
 }
+
+/** A retro's memory review, which waits in the retro band and not in this dialog. */
+export const RETRO_BAND_POINTER = "/mission-control-retros";
+export const retroReviewLine = (title: string): string => `"${title}" has a retro review waiting: answer it in ${RETRO_BAND_POINTER}.`;
 
 /**
  * A question settled while its dialog was open: answered in the dashboard or another session, or

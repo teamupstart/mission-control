@@ -11,6 +11,11 @@ import { expect, test } from "../fixtures/test.ts";
 
 test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", ANTHROPIC_API_KEY: "fixture" } });
 
+// Keep pull-request-writing off so local-inspector workflow runs do not block on PR-draft preflight.
+test.beforeEach(async ({ daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
+});
+
 async function api<T>(daemon: DaemonHandle, path: string, data?: unknown, method = data === undefined ? "GET" : "POST"): Promise<T> {
   const response = await fetch(daemon.baseURL + path, {
     method, ...(data === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(data) }),

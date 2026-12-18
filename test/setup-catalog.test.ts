@@ -8,6 +8,11 @@ import {
   SETUP_DEPENDENCY_DISPLAY_ORDER,
   SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
+  SETUP_FLAG_INPUTS,
+  GH_AUTH_SIGN_IN_REMEDY,
+  setupFlagsKey,
+  setupReadingFlags,
+  setupRemedyFor,
   TERMINAL_PAIR_INFO,
 } from "../src/shared/setup-catalog.ts";
 
@@ -78,4 +83,25 @@ test("each source owns the requirement projected onto a row", () => {
   }
   assert.equal(ENVIRONMENT_ROW_METADATA["upstartclaw-core-setup"].requirement, "optional");
   assert.equal(TERMINAL_PAIR_INFO.requirement, "required");
+});
+
+test("the gh-auth remedy is the guide link until repository-clone is on, then a one-click sign-in", () => {
+  const off = setupRemedyFor("gh-auth", () => false);
+  assert.equal(off, SETUP_DEPENDENCY_INFO["gh-auth"].remedy);
+  assert.equal(off.kind, "link");
+  const on = setupRemedyFor("gh-auth", (flag) => flag === "repository-clone");
+  assert.equal(on, GH_AUTH_SIGN_IN_REMEDY);
+  assert.deepEqual(on.kind === "command" && [on.purpose, on.argv], ["sign-in", ["gh", "auth", "login", "--web", "--hostname", "github.com"]]);
+  // Only gh-auth follows the flag.
+  for (const id of ACTIVE_SETUP_DEPENDENCY_IDS) {
+    if (id !== "gh-auth") assert.equal(setupRemedyFor(id, () => true), SETUP_DEPENDENCY_INFO[id].remedy, id);
+  }
+});
+
+test("a Setup reading is stamped with repository-clone, so a flag switch makes the dashboard re-read", () => {
+  assert.ok(SETUP_FLAG_INPUTS.includes("repository-clone"));
+  assert.equal(setupReadingFlags(() => false), undefined);
+  const on = setupReadingFlags((flag) => flag === "repository-clone");
+  assert.equal(on, setupFlagsKey((flag) => flag === "repository-clone"));
+  assert.notEqual(on, setupFlagsKey(() => false));
 });

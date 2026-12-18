@@ -50,8 +50,13 @@ export const { LocalArtifactChangedError } = await import("../../src/server/git/
 export const { getWorkflowPolicy, setWorkflowPolicy } = await import("../../src/server/workflows/config.ts");
 export const { getForemanConfig } = await import("../../src/server/foreman/config.ts");
 export const { ForemanConfigSchema, PersonaVerdictSchema, WorkflowContextSnapshotSchema, WorkflowInspectorGateStateSchema } = await import("../../src/shared/protocol.ts");
+const { applyFeatureFlagIntent } = await import("../../src/server/feature-flags/index.ts");
+const { PULL_REQUEST_WRITING_FLAG_ID } = await import("../../src/shared/feature-flag-registry.ts");
 
 setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
+// Keep PR-draft preflight off here; downstream action runtime tests focus on delivery/publication
+// and PR-draft preflight itself is covered in workflow-pull-request-writing.test.ts.
+applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 
 export const FULL_COMMIT = /^[0-9a-f]{40}$/;
 

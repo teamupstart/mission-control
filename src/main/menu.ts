@@ -11,6 +11,12 @@
 // that answer changes.
 
 import { app, Menu } from "electron";
+import {
+  VoiceFocusCoordinator,
+  type VoiceFocusHandler,
+  type VoiceFocusHostId,
+  type VoiceFocusTargetReport,
+} from "../shared/voice-focus-runtime.ts";
 import { appMenuTemplate, type AppMenuHandlers, type AppMenuState } from "./menu-template.ts";
 
 export type { AppMenuHandlers };
@@ -23,10 +29,22 @@ export type { AppMenuHandlers };
  */
 let installed: AppMenuHandlers | null = null;
 let state: AppMenuState = { rendererOwnsNumberRow: false };
+const voiceFocus = new VoiceFocusCoordinator();
+
+const focusCoordinatorAction = (): void => {
+  voiceFocus.focusBest();
+};
 
 function build(): void {
   if (!installed) return;
   Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(app.name, installed, state)));
+}
+
+function syncVoiceFocusMenu(): void {
+  const next = voiceFocus.hasTarget() ? focusCoordinatorAction : undefined;
+  if (next === state.focusVoiceConfirmation) return;
+  state = { ...state, focusVoiceConfirmation: next };
+  build();
 }
 
 export function installAppMenu(handlers: AppMenuHandlers): void {
@@ -48,10 +66,30 @@ export function setRendererOwnsNumberRow(owns: boolean): void {
   build();
 }
 
+export function registerVoiceFocusHost(host: VoiceFocusHostId, focus: VoiceFocusHandler): () => void {
+  const unregister = voiceFocus.registerHost(host, focus);
+  syncVoiceFocusMenu();
+  return () => {
+    unregister();
+    syncVoiceFocusMenu();
+  };
+}
+
+export function setVoiceFocusHostVisible(host: VoiceFocusHostId, visible: boolean): void {
+  voiceFocus.setHostVisible(host, visible);
+  syncVoiceFocusMenu();
+}
+
+export function reportVoiceFocusTarget(target: VoiceFocusTargetReport | null): void {
+  voiceFocus.setReportedTarget(target);
+  syncVoiceFocusMenu();
+}
+
+export function focusBestVoiceConfirmation(): boolean {
+  return voiceFocus.focusBest();
+}
+
 export function setVoiceConfirmationFocus(focus: () => void, visible: boolean): void {
-  if (!visible && state.focusVoiceConfirmation !== focus) return;
-  const next = visible ? focus : undefined;
-  if (next === state.focusVoiceConfirmation) return;
-  state = { ...state, focusVoiceConfirmation: next };
-  build();
+  voiceFocus.setLegacyFocus(focus, visible);
+  syncVoiceFocusMenu();
 }

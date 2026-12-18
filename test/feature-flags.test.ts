@@ -77,14 +77,16 @@ test("Guided tours in Setup default on and keep an explicit off", () => {
   assertDefaultOn(registry.SETUP_TOURS_FLAG_ID);
 });
 
-test("Editable intent defaults on independently of the Relayed Goal amendments preview", () => {
+test("Editable intent and Relayed Goal amendments both default on and remain independently toggleable", () => {
   assertDefaultOn(registry.EDITABLE_INTENT_FLAG_ID);
+  assertDefaultOn(registry.RELAYED_GOAL_FLAG);
   const relay = registry.RELAYED_GOAL_FLAG;
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === relay)?.stage, "preview");
-  assert.equal(resolveFeatureFlag(relay, FEATURE_FLAGS_DEFAULTS), false);
-  const config = { enableAll: true, overrides: { [registry.EDITABLE_INTENT_FLAG_ID]: false } };
-  assert.equal(resolveFeatureFlag(relay, config), true);
-  assert.equal(resolveFeatureFlag(registry.EDITABLE_INTENT_FLAG_ID, config), false);
+  const onlyIntentOff = { enableAll: false, overrides: { [registry.EDITABLE_INTENT_FLAG_ID]: false } };
+  assert.equal(resolveFeatureFlag(relay, onlyIntentOff), true);
+  assert.equal(resolveFeatureFlag(registry.EDITABLE_INTENT_FLAG_ID, onlyIntentOff), false);
+  const onlyRelayOff = { enableAll: true, overrides: { [relay]: false } };
+  assert.equal(resolveFeatureFlag(relay, onlyRelayOff), false);
+  assert.equal(resolveFeatureFlag(registry.EDITABLE_INTENT_FLAG_ID, onlyRelayOff), true);
 });
 
 test("Enterprise package recommendations stay a preview: off on an untouched install, on only when chosen", () => {
@@ -95,6 +97,40 @@ test("Enterprise package recommendations stay a preview: off on an untouched ins
   assert.equal(resolveFeatureFlag(id, { enableAll: false, overrides: { [id]: true } }), true);
   assert.equal(resolveFeatureFlag(id, { enableAll: true, overrides: { [id]: false } }), false);
 });
+
+// Promoted to default-on: an untouched install gets each, an explicit off stays off, and none
+// carries an opt-in marker.
+for (const id of [
+  "storage-ledger",
+  registry.INBOX_DIRECT_ANSWERS_FLAG_ID,
+  registry.RELAYED_GOAL_FLAG,
+  registry.AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID,
+  registry.GEMINI_INTEGRATION_FLAG_ID,
+  registry.DISPLAY_SETTINGS_HUB_FLAG_ID,
+  registry.PULL_REQUEST_WRITING_FLAG_ID,
+  registry.RESIDENT_LOOP_SETTINGS_FLAG_ID,
+] as const) {
+  test(`${id} defaults on for an untouched install and respects an explicit off`, () => {
+    const flag = (registry.FEATURE_FLAGS as readonly FeatureFlagDefinition[]).find((entry) => entry.id === id);
+    assert.equal(flag?.stage, "default-on");
+    assert.equal(flag?.optIn, undefined, "a default-on flag carries no opt-in marker");
+    assert.equal(resolveFeatureFlag(id, FEATURE_FLAGS_DEFAULTS), true, "no stored choice resolves on");
+    for (const enableAll of [false, true]) {
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: { [id]: false } }), false, "an explicit off wins");
+      assert.equal(resolveFeatureFlag(id, { enableAll, overrides: {} }), true, "Enable all does not decide it");
+    }
+    assert.deepEqual(
+      explicitlyDisabledFeatureFlags({ enableAll: false, overrides: { [id]: false } }).map((entry) => entry.id),
+      [id],
+    );
+    const cleared = applyFeatureFlagIntent(
+      { enableAll: false, overrides: { [id]: false } },
+      { kind: "master", enabled: true, enableDisabled: true },
+    );
+    assert.ok(cleared.ok);
+    assert.equal(resolveFeatureFlag(id, cleared.config), true);
+  });
+}
 
 // Graduated together in December 2026: an untouched install gets each, an explicit off keeps it
 // off, and none of them is opt-in any more. See docs/feature-flags.md#five-previews-on-by-default.
@@ -270,7 +306,7 @@ test("schemas bound keys and entries while accepting future ids", () => {
 });
 test("shipped registry is data-only, well formed, and disjoint from append-only tombstones", () => {
   assert.deepEqual(Object.keys(registry).sort(), [
-    "ACHIEVEMENTS_FLAG_ID", "AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID", "BACKGROUND_SERVICE_FLAG_ID", "BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "COPILOT_FLAG_ID", "DISPLAY_SETTINGS_HUB_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "ENSEMBLE_LIVE_REVIEW_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "FOCUSED_INBOX_FLAG_ID", "GEMINI_INTEGRATION_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "INBOX_DIRECT_ANSWERS_FLAG_ID", "INBOX_FILE_PREVIEWS_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_RECOVERY_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "PULL_REQUEST_WRITING_FLAG_ID", "RELAYED_GOAL_FLAG", "REPOSITORY_CLONE_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_LOOP_SETTINGS_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID", "SESSION_SCOPED_SKILLS_FLAG_ID", "SETUP_TOURS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "TRUSTED_FOLDERS_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_SESSION_RECOVERY_FLAG_ID",
+    "ACHIEVEMENTS_FLAG_ID", "AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID", "BACKGROUND_SERVICE_FLAG_ID", "BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID", "BUG_FIX_INSPECTOR_FLAG_ID", "COPILOT_FLAG_ID", "DISPLAY_SETTINGS_HUB_FLAG_ID", "EDITABLE_INTENT_FLAG_ID", "ENSEMBLE_LIVE_REVIEW_FLAG_ID", "FACTORY_DROID_PREVIEW_FLAG_ID", "FEATURE_FLAGS", "FOCUSED_INBOX_FLAG_ID", "GEMINI_INTEGRATION_FLAG_ID", "HEADLESS_MODE_FLAG_ID", "INBOX_DIRECT_ANSWERS_FLAG_ID", "INBOX_FILE_PREVIEWS_FLAG_ID", "INBOX_LAUNCH_FAILURES_FLAG_ID", "INBOX_TITLE_BAR_FLAG_ID", "INSPECTOR_RECOVERY_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LEFTOVER_CHECKOUTS_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "OUTCOME_LEDGER_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "PULL_REQUEST_WRITING_FLAG_ID", "RELAYED_GOAL_FLAG", "REPOSITORY_CLONE_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RESIDENT_LOOP_SETTINGS_FLAG_ID", "RESIDENT_MODEL_FALLBACK_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID", "SESSION_SCOPED_SKILLS_FLAG_ID", "SETUP_TOURS_FLAG_ID", "SHAPER_SIGN_IN_FLAG_ID", "TRUSTED_FOLDERS_FLAG_ID", "WORKFLOW_AUTO_SUBMIT_FLAG_ID", "WORKFLOW_DECISION_RECORDING_FLAG", "WORKFLOW_HISTORY_RETENTION_FLAG", "WORKFLOW_MCP_AUTHORING_FLAG_ID", "WORKFLOW_SESSION_RECOVERY_FLAG_ID",
   ]);
   assert.equal(registry.BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, "backlog-delete-close-source");
   assert.equal(
@@ -281,10 +317,10 @@ test("shipped registry is data-only, well formed, and disjoint from append-only 
     resolveFeatureFlag(registry.BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, FEATURE_FLAGS_DEFAULTS),
     false,
   );
-  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.DISPLAY_SETTINGS_HUB_FLAG_ID)?.stage, "preview");
+  assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.DISPLAY_SETTINGS_HUB_FLAG_ID)?.stage, "default-on");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BUG_FIX_INSPECTOR_FLAG_ID)?.stage, "preview");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.LOCAL_INSPECTOR_FLAG_ID)?.stage, "preview");
-  assert.equal(registry.FEATURE_FLAGS.find(flag => flag.id === registry.PULL_REQUEST_WRITING_FLAG_ID)?.optIn, true);
+  assert.equal((registry.FEATURE_FLAGS.find(flag => flag.id === registry.PULL_REQUEST_WRITING_FLAG_ID) as FeatureFlagDefinition | undefined)?.optIn, undefined);
   assert.equal(registry.HEADLESS_MODE_FLAG_ID, "headless-mode");
   assert.deepEqual(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.HEADLESS_MODE_FLAG_ID), {
     id: "headless-mode",

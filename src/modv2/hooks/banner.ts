@@ -1,20 +1,25 @@
 import type { BoxProps, ButtonProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
-import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
+import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type HealthyStatus, type KindCounts, type MissionStatus } from "./status.ts";
 import { BUILD_COMMAND } from "./version.ts";
 
 /**
  * The banner above the prompt, three rows in a bordered card, a blank row under the title:
  *
  *   ╭────────────────────────────────────────────────────────────────────────────────────╮
- *   │ ▀▀ Mission Control                                         3 running · 1 needs you │
+ *   │ ▀▀ Mission Control                                        7 sessions · 1 needs you │
  *   │                                                                                    │
- *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ■ backlog 2   ◆ residents 2         │
+ *   │ ■ ship 2   ■ scout 2   ■ plan 0   ■ bugfix 0   ◆ residents 1   ■ other 2 │ ■ backlog 2 │
  *   │ Health  ● Daemon  ● Foreman  Open app ↗  i Open inbox  l Open launcher  a Answer 2 │
  *   ╰────────────────────────────────────────────────────────────────────────────────────╯
  *
- * Who it is with the two counts that want a glance beside it, the open work by kind (the backlog
- * among them), then the machinery beneath it. Each kind's square is its dashboard accent
+ * Who it is with the two counts that want a glance beside it, then the live sessions by kind, then
+ * the machinery beneath it. The first count is every live session the daemon knows (its `sessions`
+ * block): task-backed or not, residents, Copilot and idle ones included. The kinds on the second row
+ * add up to it; `copilot`, `chat` and `other` are drawn only while non-zero, and the backlog follows a
+ * rule because it counts tasks, not sessions, and is not part of the sum. Against an older daemon with
+ * no `sessions` block the first count is `N running` and the row is the open tasks by kind, backlog
+ * among them, as before. Each kind's square is its dashboard accent
  * (`TASK_KIND_INFO`), so a kind reads the same color in both; the backlog's gray square and the
  * residents' purple diamond are the exceptions.
  * The logo is the dashboard's mark (src/web/public/favicon.svg) in two half-block cells: each `▀`
@@ -85,7 +90,7 @@ export interface Totals {
 }
 
 /** What the second row counts: the open tasks of each kind, and the backlog, which is not a kind. */
-export type RowKind = CountedKind | "backlog";
+export type RowKind = CountedKind | "backlog" | "copilot" | "chat" | "other";
 
 export interface KindStat {
   kind: RowKind;
@@ -94,6 +99,11 @@ export interface KindStat {
   /** The glyph before the name, and its color. */
   mark: string;
   color: string;
+  /**
+   * Set apart from the entries before it, because it counts tasks, not sessions, and is not part of
+   * the row's sum. Only the backlog, and only beside the daemon's session figures.
+   */
+  apart?: true;
 }
 
 /** The second row: open tasks by kind, or why there are no counts to show. */
@@ -172,8 +182,13 @@ const ROW_SHOWN: Record<RowKind, "always" | "when open"> = {
   document: "when open",
   resident: "always",
   pipeline: "when open",
+  copilot: "when open",
+  chat: "when open",
+  other: "when open",
 };
 const ROW_ORDER = Object.keys(ROW_SHOWN) as RowKind[];
+/** The row beside the daemon's session figures: sessions by kind, which sum to the total, then the backlog, which is tasks. */
+const SESSION_ROW_ORDER = ROW_ORDER.filter((kind) => kind !== "backlog");
 
 interface RowLook {
   label: string;
@@ -189,6 +204,9 @@ interface RowLook {
 const ROW_LOOK_OVERRIDES: Partial<Record<RowKind, RowLook>> = {
   backlog: { label: "backlog", mark: "■", color: BRAND.gray },
   resident: { label: "residents", mark: "◆", color: BRAND.purple },
+  copilot: { label: "copilot", mark: "◆", color: BRAND.blue },
+  chat: { label: "chat", mark: "■", color: BRAND.gray },
+  other: { label: "other", mark: "■", color: BRAND.gray },
 };
 
 const rowLook = (kind: RowKind): RowLook =>
@@ -197,6 +215,8 @@ const rowLook = (kind: RowKind): RowLook =>
 const TITLE = "Mission Control";
 /** Cells between the label, each service and the link on the third row. */
 const DAEMON_GAP = 2;
+/** What marks an entry set apart from the sum before it, drawn dim in front of it. */
+const APART_MARK = "│ ";
 /** The least space kept between the title and the totals. */
 const TITLE_GAP = 2;
 /** What the totals draw between entries, full and compact. */
@@ -232,15 +252,27 @@ function linesOf(entries: readonly string[], gap: number, room: number): number 
  */
 function totalsOf(status: MissionStatus, room: number): Totals | null {
   if (status.health !== "healthy") return null;
-  const { counts } = status;
-  const stats = [stat("running", counts.running), stat("needsYou", counts.needsYou)];
+  const { counts, sessions } = status;
+  // The daemon's own session total when it sends one, else the running tasks as before.
+  const first = sessions ? { ...stat("running", sessions.total), label: sessions.total === 1 ? "session" : "sessions" } : stat("running", counts.running);
+  const stats = [first, stat("needsYou", counts.needsYou)];
   const compact = widthOf(stats.map((s) => `${s.count} ${s.label}`), TOTALS_SEPARATOR.full.length) > room;
   return { stats, compact };
 }
 
-function kindStats(kinds: KindCounts, backlog: number): KindStat[] {
-  const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : kinds[kind]);
+function kindStats(status: HealthyStatus, kinds: KindCounts | null): KindStat[] {
+  const { sessions } = status;
+  const backlog = status.counts.backlog;
+  if (sessions) {
+    // Sessions by kind, summing to the total beside the title, then the backlog set apart.
+    const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : sessions.kinds[kind]);
+    const shown = SESSION_ROW_ORDER.filter((kind) => ROW_SHOWN[kind] === "always" || countOf(kind) > 0);
+    return [...shown, "backlog" as const].map((kind) => ({ kind, count: countOf(kind), ...rowLook(kind), ...(kind === "backlog" ? { apart: true as const } : {}) }));
+  }
+  const open = kinds!;
+  const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : kind in open ? open[kind as CountedKind] : 0);
   return ROW_ORDER
+    .filter((kind) => kind !== "copilot" && kind !== "chat" && kind !== "other")
     .filter((kind) => ROW_SHOWN[kind] === "always" || countOf(kind) > 0)
     .map((kind) => ({ kind, count: countOf(kind), ...rowLook(kind) }));
 }
@@ -255,14 +287,15 @@ export const NO_KINDS_TEXT = {
 
 function workRow(status: MissionStatus, room: number): WorkRow {
   if (status.health !== "healthy") return { show: "unavailable", text: status.health === "connecting" ? NO_KINDS_TEXT.connecting : NO_KINDS_TEXT.unhealthy };
-  const { kinds } = status;
-  if (!kinds) return { show: "unavailable", text: NO_KINDS_TEXT.olderDaemon };
-  const stats = kindStats(kinds, status.counts.backlog);
-  const full = stats.map((k) => `${k.mark} ${k.label} ${k.count}`);
+  const { kinds, sessions } = status;
+  if (!kinds && !sessions) return { show: "unavailable", text: NO_KINDS_TEXT.olderDaemon };
+  const stats = kindStats(status, kinds);
+  const lead = (k: KindStat): string => (k.apart ? APART_MARK : "");
+  const full = stats.map((k) => `${lead(k)}${k.mark} ${k.label} ${k.count}`);
   const compact = widthOf(full, KINDS_GAP.full) > room;
   // Even without their marks the entries can outrun a narrow split: they then flow onto more lines
   // instead of running past the edge.
-  const lines = compact ? linesOf(stats.map((k) => `${k.label} ${k.count}`), KINDS_GAP.compact, room) : 1;
+  const lines = compact ? linesOf(stats.map((k) => `${lead(k)}${k.label} ${k.count}`), KINDS_GAP.compact, room) : 1;
   return { show: "kinds", kinds: stats, compact, wrap: lines > 1, lines };
 }
 
@@ -468,9 +501,10 @@ function totalsCells(els: BannerElements, totals: Totals): RenderElement[] {
 function kindEntry(els: BannerElements, k: KindStat, compact: boolean): RenderElement {
   const idle = k.count === 0;
   const count = els.Text({ bold: !idle, dimColor: idle, children: String(k.count) });
+  const apart = k.apart ? [els.Text({ dimColor: true, children: APART_MARK })] : [];
   return compact
-    ? els.Text({ children: [els.Text({ color: k.color, dimColor: idle, children: `${k.label} ` }), count] })
-    : els.Text({ children: [els.Text({ color: k.color, dimColor: idle, children: `${k.mark} ` }), els.Text({ dimColor: true, children: `${k.label} ` }), count] });
+    ? els.Text({ children: [...apart, els.Text({ color: k.color, dimColor: idle, children: `${k.label} ` }), count] })
+    : els.Text({ children: [...apart, els.Text({ color: k.color, dimColor: idle, children: `${k.mark} ` }), els.Text({ dimColor: true, children: `${k.label} ` }), count] });
 }
 
 function workCells(els: BannerElements, work: WorkRow): RenderElement {

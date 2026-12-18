@@ -1,4 +1,5 @@
-import type { TaskStatus } from "./types.ts";
+import type { Session, TaskStatus } from "./types.ts";
+import { stateDisplay } from "./inbox/tone.ts";
 import type {
   HomeDispatchInboxItem,
   HomeDispatchReceipt,
@@ -41,12 +42,28 @@ export function runBlockedReason(run: InboxRunFacts & Pick<WorkflowRunSummary, "
   return run.phase || run.status;
 }
 
+/**
+ * Whether a session needs the person by the dashboard's rule: `stateDisplay` tones it `attention`.
+ * An exited or stopping session never does. The one question the inbox, the banner and the Needs you
+ * count ask of a session, so the daemon cannot count it differently from the dashboard.
+ */
+export function sessionNeedsYou(session: Session | undefined): boolean {
+  if (!session || session.state === "exited" || session.state === "stopping") return false;
+  return stateDisplay(session).tone === "attention";
+}
+
 export interface InboxStateFacts {
   taskStatus: TaskStatus;
   /** Backlog items only: whether Foreman may start it. */
   enabled: boolean;
   /** The task's session has a pending review or question. */
   hasPending: boolean;
+  /**
+   * The task's live session is toned `attention` by the dashboard's own `stateDisplay` (a
+   * permission prompt on screen, an `awaiting_*` reading, a pending question), which needs the person
+   * with or without a `reviews` row. Read through `sessionNeedsYou`. Honoured everywhere `hasPending` is.
+   */
+  sessionNeedsYou: boolean;
   /** The task's after-work run (the one that most needs the person, when it has several), or null with none. */
   run: InboxRunFacts | null;
   /** When the task last moved, for the 7 day and 24 hour windows. */
@@ -62,17 +79,18 @@ export interface InboxStateFacts {
 export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
   const { taskStatus, run } = facts;
   const runBlocked = run !== null && workflowRunWaitsOnOperator(run);
+  const asked = facts.hasPending || facts.sessionNeedsYou;
   const runOpen = run !== null && !ENDED_RUN_STATUSES.includes(run.status);
   switch (taskStatus) {
     case "backlog":
       return facts.enabled ? "queued" : "shelved";
     case "dispatching":
     case "running":
-      if (facts.hasPending) return "waiting";
+      if (asked) return "waiting";
       return runBlocked ? "blocked" : "running";
     case "done":
       // A request still pending on a finished task needs the person, whatever the task's status says.
-      if (facts.hasPending) return "waiting";
+      if (asked) return "waiting";
       // The after-work run belongs to the task: it can still be reviewing, or stuck.
       if (runBlocked) return "blocked";
       if (runOpen) return "running";
@@ -80,11 +98,11 @@ export function inboxStateFor(facts: InboxStateFacts): InboxState | null {
     case "hibernated":
       // The operator stopped its agent on purpose and it resumes only when they say so: parked, like
       // a shelved task, unless a request is still open on it.
-      return facts.hasPending ? "waiting" : "shelved";
+      return asked ? "waiting" : "shelved";
     case "failed":
     case "cancelled":
       // A request still open on a failed or cancelled task is still owed an answer, however old.
-      if (facts.hasPending) return "waiting";
+      if (asked) return "waiting";
       return facts.now - facts.settledAt <= INBOX_FAILED_WINDOW_MS ? "failed" : null;
   }
 }

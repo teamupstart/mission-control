@@ -1,4 +1,4 @@
-import type { HomeDispatchForeman, HomeDispatchInbox, InboxState } from "@shared/home-dispatch.ts";
+import type { HomeDispatchForeman, HomeDispatchInbox, InboxState, SessionFigureKind } from "@shared/home-dispatch.ts";
 import { TASK_KINDS, type TaskKind } from "@shared/types.ts";
 
 /**
@@ -43,6 +43,12 @@ export interface MissionCounts {
   backlog: number;
 }
 
+/** The live sessions by kind, as the daemon counted them: `total` is the sum of `kinds`. */
+export interface SessionCounts {
+  total: number;
+  kinds: Record<SessionFigureKind, number>;
+}
+
 /** The task kinds the banner counts, from the shared registry. Chat is a conversation, not work on the go, so it is not counted. The banner's own `ROW_ORDER` says how they are drawn. */
 export type CountedKind = Exclude<TaskKind, "chat">;
 export const COUNTED_KINDS: readonly CountedKind[] = TASK_KINDS.filter((kind): kind is CountedKind => kind !== "chat");
@@ -67,6 +73,11 @@ export interface HealthyStatus extends StatusBase {
   counts: MissionCounts;
   /** Open tasks by kind, null from a daemon too old to say. */
   kinds: KindCounts | null;
+  /**
+   * The live sessions by kind, which the banner's `N sessions` and second row read. Null from a daemon
+   * too old to send them: the banner then falls back to `counts.running` and `kinds`.
+   */
+  sessions: SessionCounts | null;
   /** Null from a daemon too old to say. */
   foreman: ForemanState | null;
 }
@@ -115,6 +126,11 @@ export function kindsFromInbox(kindCounts: HomeDispatchInbox["kindCounts"]): Kin
   return Object.fromEntries(COUNTED_KINDS.map((kind) => [kind, open(kind)])) as KindCounts;
 }
 
+/** The inbox's live-session figures, or null from a daemon that does not send them. */
+export function sessionsFromInbox(sessions: HomeDispatchInbox["sessions"]): SessionCounts | null {
+  return sessions ? { total: sessions.total, kinds: { ...sessions.kinds } } : null;
+}
+
 export function foremanStateOf(foreman: HomeDispatchForeman | undefined): ForemanState | null {
   if (!foreman) return null;
   if (foreman.running) return "running";
@@ -127,12 +143,17 @@ const sameCounts = (a: MissionCounts, b: MissionCounts): boolean =>
 const sameKinds = (a: KindCounts | null, b: KindCounts | null): boolean =>
   a === null || b === null ? a === b : COUNTED_KINDS.every((k) => a[k] === b[k]);
 
+const sameSessions = (a: SessionCounts | null, b: SessionCounts | null): boolean =>
+  a === null || b === null
+    ? a === b
+    : a.total === b.total && (Object.keys(a.kinds) as Array<keyof typeof a.kinds>).every((k) => a.kinds[k] === b.kinds[k]);
+
 /** Whether two statuses would draw the same, so the poller writes `$.state` only on a real change. */
 export function sameStatus(a: MissionStatus, b: MissionStatus): boolean {
   if (a.daemonUrl !== b.daemonUrl) return false;
   switch (a.health) {
     case "healthy":
-      return b.health === "healthy" && a.foreman === b.foreman && sameCounts(a.counts, b.counts) && sameKinds(a.kinds, b.kinds);
+      return b.health === "healthy" && a.foreman === b.foreman && sameCounts(a.counts, b.counts) && sameKinds(a.kinds, b.kinds) && sameSessions(a.sessions, b.sessions);
     case "degraded":
       return b.health === "degraded" && a.degradedBy === b.degradedBy;
     case "connecting":

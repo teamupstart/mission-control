@@ -104,7 +104,7 @@ import {
  */
 
 // Bump a `shape` tag when that value's shape changes, so a hot reload never reads an old shape.
-const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-7" });
+const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-8" });
 /** `null` until `session.start` has read the person's overrides, so nothing is drawn before then. */
 const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-5" });
 

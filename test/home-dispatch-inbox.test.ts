@@ -122,7 +122,7 @@ const QUESTION = { id: "q", question: "Keep or delete?", options: [{ id: "keep",
 test("inboxStateFor maps task facts to the seven states and drops what has aged out", () => {
   const now = 10 * 24 * 3600 * 1000;
   const f = (over: Partial<Parameters<typeof shared.inboxStateFor>[0]>) =>
-    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, run: null, settledAt: now, now, ...over });
+    shared.inboxStateFor({ taskStatus: "running", enabled: true, hasPending: false, sessionNeedsYou: false, run: null, settledAt: now, now, ...over });
   const run = (status: WorkflowRunStatus, over: Partial<InboxRunFacts> = {}): InboxRunFacts => ({ status, actionWait: null, ...over });
   assert.equal(f({ hasPending: true }), "waiting");
   assert.equal(f({ taskStatus: "dispatching", hasPending: true }), "waiting");
@@ -504,6 +504,8 @@ test("an inactive intent card is not in needs-you, an active one is, and a quest
     // Inactive: turning the preview off makes the real predicate reject the same card.
     assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "editable-intent", enabled: false }).ok, true);
     assert.equal(registry.reviewStillApplies(card), false);
+    // The session's own count follows, as it does in the daemon, so the dashboard's tone for it agrees.
+    (registry as unknown as { refreshAllPendingCounts(): void }).refreshAllPendingCounts();
     const inactive = await inboxFor(h);
     assert.equal(inactive.needsYou.includes("t-card"), false, "an inactive card is not owed an answer");
     assert.equal(inactive.items.find((i) => i.taskId === "t-card")?.pending, undefined);

@@ -2845,7 +2845,8 @@ acknowledgment** both on, the final of a work request speaks the agent's spoken 
 **Sentence by sentence.** A Detailed or Extended answer plays as one job in parts, one sentence
 each: one event key, one at-most-once claim, one handoff and one capture pause. Overly long single
 sentences (more than 35 words or 220 characters) are split into balanced chunks at clause
-boundaries (semicolons, colons, commas, conjunctions, or whitespace fallback) before synthesis
+boundaries (semicolons, colons, commas, conjunctions, whitespace, or internal
+punctuation/character boundaries for a single overlong token) before synthesis
 while keeping sentence-budget counting and abbreviation rules unchanged. The first part is
 prepared within the usual preparation deadline; each later part is synthesized while the one
 before it plays, with up to 15 seconds per attempt (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`,

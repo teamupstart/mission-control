@@ -181,14 +181,74 @@ function splitBoundaryTier(words: readonly string[], index: number): number {
   return 5;
 }
 
+function safeCharBoundary(text: string, index: number): number {
+  if (index <= 0 || index >= text.length) return index;
+  const code = text.charCodeAt(index);
+  const prev = text.charCodeAt(index - 1);
+  if (code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff) {
+    return index - 1;
+  }
+  return index;
+}
+
+function splitOverlongToken(token: string, maxChars: number): string[] {
+  const parts: string[] = [];
+  let remaining = token;
+  while (remaining.length > maxChars) {
+    const chunkCount = Math.ceil(remaining.length / maxChars);
+    const target = Math.ceil(remaining.length / chunkCount);
+    const maxRemaining = (chunkCount - 1) * maxChars;
+    const minBalanced = Math.min(20, Math.floor(remaining.length / 4));
+    const minCut = Math.max(minBalanced, remaining.length - maxRemaining);
+    const maxCut = Math.min(maxChars, remaining.length - minBalanced);
+
+    let bestCut = -1;
+    let bestTier = Number.POSITIVE_INFINITY;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    for (let i = minCut; i <= maxCut; i++) {
+      const ch = remaining[i - 1]!;
+      const tier = ch === ";" || ch === ":" ? 1 : ch === "," ? 2 : ch === "-" || ch === "\u2013" || ch === "\u2014" ? 3 : 0;
+      if (tier === 0) continue;
+      if (ch === "," && i >= 2 && /\d/u.test(remaining[i - 2]!) && /\d/u.test(remaining[i]!)) continue;
+      const distance = Math.abs(i - target);
+      if (tier < bestTier || (tier === bestTier && distance < bestDistance)) {
+        bestTier = tier;
+        bestDistance = distance;
+        bestCut = i;
+      }
+    }
+
+    let cut = bestCut !== -1 ? bestCut : safeCharBoundary(remaining, Math.min(target, maxChars));
+    if (cut < 1) cut = Math.min(2, remaining.length);
+    parts.push(remaining.slice(0, cut));
+    remaining = remaining.slice(cut);
+  }
+  if (remaining) parts.push(remaining);
+  return parts;
+}
+
 function splitLongSpeechSentence(sentence: string, maxWords: number, maxChars: number): string[] {
   const parts: string[] = [];
   let remaining = sentence;
   while (remaining) {
     const words = remaining.split(" ");
-    if (words.length <= 1 || (words.length <= maxWords && remaining.length <= maxChars)) {
+    if (words.length <= maxWords && remaining.length <= maxChars) {
       parts.push(remaining);
       break;
+    }
+    const overlongIndex = words.findIndex(word => word.length > maxChars);
+    if (overlongIndex === 0) {
+      parts.push(...splitOverlongToken(words[0]!, maxChars));
+      remaining = words.slice(1).join(" ");
+      continue;
+    }
+    if (overlongIndex > 0) {
+      const prefix = words.slice(0, overlongIndex).join(" ");
+      if (overlongIndex <= maxWords && prefix.length <= maxChars) {
+        parts.push(prefix);
+        remaining = words.slice(overlongIndex).join(" ");
+        continue;
+      }
     }
     const chunkCount = Math.max(Math.ceil(words.length / maxWords), Math.ceil(remaining.length / maxChars), 2);
     const targetWords = words.length / chunkCount;
@@ -201,16 +261,14 @@ function splitLongSpeechSentence(sentence: string, maxWords: number, maxChars: n
     const candidates: Array<{ index: number; tier: number; balanced: boolean; distance: number }> = [];
     for (let i = 1; i < words.length; i++) {
       leftChars += (i === 1 ? 0 : 1) + words[i - 1]!.length;
+      if (i > maxWords || leftChars > maxChars) break;
       const rightWords = words.length - i;
       const rightChars = remaining.length - leftChars - 1;
-      const leftFits = i <= maxWords && leftChars <= maxChars;
-      if (!leftFits && i > 1) break;
       const balanced = i >= minWords && rightWords >= minWords
         && rightWords <= maxRemainingWords && rightChars <= maxRemainingChars;
       const wordDist = Math.abs(i - targetWords) / Math.max(1, targetWords);
       const charDist = Math.abs(leftChars - targetChars) / Math.max(1, targetChars);
       candidates.push({ index: i, tier: splitBoundaryTier(words, i), balanced, distance: wordDist + charDist });
-      if (!leftFits) break;
     }
 
     const pool = candidates.some(candidate => candidate.balanced)
@@ -228,7 +286,8 @@ function splitLongSpeechSentence(sentence: string, maxWords: number, maxChars: n
  * Synthesis-sized speech parts for multi-part playback. Preserves `spokenSentenceList`'s
  * punctuation and abbreviation boundaries for sentence counting, then splits any sentence longer
  * than `maxWords` words or `maxChars` characters into balanced clause chunks (semicolons/colons,
- * commas, conjunctions, then whitespace fallback) without dropping or altering characters.
+ * commas, conjunctions, whitespace fallback, or internal punctuation/character boundaries for a
+ * single overlong token) without dropping or altering characters.
  */
 export function spokenSpeechParts(
   text: string,

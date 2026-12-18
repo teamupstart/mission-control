@@ -152,6 +152,53 @@ test("spokenSpeechParts enforces exact 35-word and 220-character split boundarie
   assert.equal(split221.join(" "), at221Chars);
 });
 
+test("spokenSpeechParts enforces the character limit for overlong single tokens and oversized leading or middle tokens", () => {
+  const tokenAt220 = "a".repeat(SPEECH_PART_MAX_CHARS);
+  assert.equal(boundedSpokenAnswer(tokenAt220, "detailed"), tokenAt220);
+  assert.deepEqual(spokenSpeechParts(tokenAt220), [tokenAt220], "single 220-character token stays intact");
+
+  const tokenAt221 = "a".repeat(SPEECH_PART_MAX_CHARS + 1);
+  assert.equal(boundedSpokenAnswer(tokenAt221, "detailed"), tokenAt221);
+  const splitSingle = spokenSpeechParts(tokenAt221);
+  assert.equal(splitSingle.length, 2, JSON.stringify(splitSingle));
+  assert.ok(splitSingle.every(part => part.length > 0 && part.length <= SPEECH_PART_MAX_CHARS), JSON.stringify(splitSingle));
+  assert.equal(splitSingle.join(""), tokenAt221);
+
+  // Hyphenated overlong token prefers an internal delimiter near the midpoint rather than cutting mid-word.
+  const hyphenated = `${"token-".repeat(36)}final`;
+  assert.equal(hyphenated.length, SPEECH_PART_MAX_CHARS + 1);
+  const splitHyphenated = spokenSpeechParts(hyphenated);
+  assert.equal(splitHyphenated.length, 2, JSON.stringify(splitHyphenated));
+  assert.ok(splitHyphenated[0]!.endsWith("-"), splitHyphenated[0]);
+  assert.ok(splitHyphenated.every(part => part.length <= SPEECH_PART_MAX_CHARS), JSON.stringify(splitHyphenated));
+  assert.equal(splitHyphenated.join(""), hyphenated);
+
+  // Exact 220-character first token in a longer sentence stays whole as Part 1.
+  const exactLeading = `${tokenAt220} finished cleanly.`;
+  assert.deepEqual(spokenSpeechParts(exactLeading), [tokenAt220, "finished cleanly."]);
+
+  // Oversized first token in a longer sentence is split rather than admitted unchanged.
+  const oversizedLeading = `${tokenAt221} finished cleanly after replay.`;
+  const leadingParts = spokenSpeechParts(oversizedLeading);
+  assert.equal(leadingParts.length, 3, JSON.stringify(leadingParts));
+  assert.ok(leadingParts.every(part => part.length <= SPEECH_PART_MAX_CHARS && spokenWords(part) <= SPEECH_PART_MAX_WORDS), JSON.stringify(leadingParts));
+  assert.equal(`${leadingParts[0]!}${leadingParts[1]!} ${leadingParts[2]!}`, oversizedLeading);
+
+  // Oversized token in the middle of a longer sentence also obeys the character cap.
+  const oversizedMiddle = `Summary before ${"b".repeat(225)} and after.`;
+  const middleParts = spokenSpeechParts(oversizedMiddle);
+  assert.equal(middleParts.length, 4, JSON.stringify(middleParts));
+  assert.ok(middleParts.every(part => part.length <= SPEECH_PART_MAX_CHARS), JSON.stringify(middleParts));
+  assert.equal(`${middleParts[0]!} ${middleParts[1]!}${middleParts[2]!} ${middleParts[3]!}`, oversizedMiddle);
+
+  // Surrogate pairs are never split across character boundaries.
+  const astral = "😀".repeat(11);
+  const astralParts = spokenSpeechParts(astral, { maxChars: 21 });
+  assert.deepEqual(astralParts, ["😀".repeat(5), "😀".repeat(6)]);
+  assert.ok(astralParts.every(part => part.length <= 21), JSON.stringify(astralParts));
+  assert.equal(astralParts.join(""), astral);
+});
+
 test("each normalization row is spoken as words, and paths, links, code and credentials still fail", () => {
   assert.equal(normalizeSpokenSymbols("PR #2075 merged."), "PR number 2075 merged.");
   assert.equal(normalizeSpokenSymbols("Lint passed — tests did not."), "Lint passed, tests did not.");

@@ -244,9 +244,10 @@ browser positions alongside live ghost landmarks and reverts with a keyboard-acc
 - **Silent away notifications for corner pickers**: Corner-placed **Who is this for?** and
   **Held** cards stay inside the Mission Control window without stealing focus. On macOS desktop,
   when Mission Control is unfocused and desktop notifications are enabled and granted, a silent
-  click-to-reveal notification alerts you once per card, stays intact across viewport
-  consolidation/restoration, and dismisses when the card resolves, moves to a floating surface,
-  Mission Control regains focus, or notifications are turned off. Existing **Ask aloud**
+  click-to-reveal notification alerts you once while the card stays anchored in a corner while
+  unfocused, stays intact across viewport consolidation/restoration, and dismisses when the card
+  resolves, moves to a floating surface, Mission Control regains focus, or notifications are
+  turned off. Existing **Ask aloud**
   (`whenUnsure: "ask"`) spoken prompts keep working regardless of corner placement, focus, or
   notification permission.
 - **Collision clearance, operation preservation & cross-window `⌘⌥V` focus**: In-window stacks

@@ -620,4 +620,38 @@ test("bindTranscriptLayout caps lifted transcript max-height below top-zone stac
 
   cleanup();
   assert.equal(elementStyle.getPropertyValue("--vt-max-height"), "");
+
+  // Even without a bottom stack (lift = 0), a top-zone stack overlapping the transcript bounds --vt-max-height
+  const noBottomDoc = {
+    body: {},
+    querySelector: () => null,
+    querySelectorAll: (selector: string) => (selector === ".voice-card-stack[data-zone]" ? [{
+      getAttribute: (name: string) => (name === "data-zone" ? "top-center" : null),
+      hasAttribute: (name: string) => name === "data-zone",
+      style: topStackStyle,
+      getBoundingClientRect: () => ({ left: 200, right: 556, top: 56, bottom: 280, width: 356, height: 224 }),
+      querySelectorAll: () => [{
+        getBoundingClientRect: () => ({ left: 200, right: 556, top: 56, bottom: 280, width: 356, height: 224 }),
+      }],
+    }] : []),
+  };
+  const noBottomEl = {
+    ownerDocument: noBottomDoc,
+    style: elementStyle,
+    getAttribute: () => null,
+    setAttribute: () => {},
+    removeAttribute: () => {},
+    getBoundingClientRect: () => ({ left: 260, right: 510, top: 260, bottom: 360, width: 250, height: 100 }),
+  } as unknown as HTMLElement;
+  const cleanupNoBottom = bindTranscriptLayout({
+    element: noBottomEl,
+    transcriptHost: null,
+    view,
+    ResizeObserverCtor: TestRO as unknown as typeof ResizeObserver,
+    MutationObserverCtor: TestMO as unknown as typeof MutationObserver,
+  });
+  assert.equal(elementStyle.getPropertyValue("--vt-lift"), "");
+  assert.equal(elementStyle.getPropertyValue("--vt-max-height"), "72px");
+  cleanupNoBottom();
+  assert.equal(elementStyle.getPropertyValue("--vt-max-height"), "");
 });

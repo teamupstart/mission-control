@@ -18,7 +18,7 @@ export interface VoiceAwayNotificationEnv {
   showDesktopNotice?: (input: VoiceCardNotice) => Promise<VoiceCardNoticeResult>;
   dismissDesktopNotice?: (id: string) => void;
   showBrowserNotice?: (title: string, body: string, tag: string, remainingMs: number) => (() => void) | null;
-  playInfoChime: () => void;
+  playInfoChime: () => "played" | "rate-limited" | "unavailable" | void;
   now: () => number;
   newId: () => string;
   runCardAction: (
@@ -134,6 +134,7 @@ export class VoiceAwayNotificationController {
   private readonly activeNotices = new Map<string, ActiveNoticeEntry>();
   private readonly announcedChimes = new Map<string, number>();
   private readonly dismissedPickerCards = new Set<string>();
+  private readonly dismissedCountdownCards = new Map<string, number>();
   private latestInput: VoiceAwaySyncInput | null = null;
   private blurCount = 0;
   private disposed = false;
@@ -150,6 +151,12 @@ export class VoiceAwayNotificationController {
     }
     for (const cardId of this.dismissedPickerCards) {
       if (!input.cards.has(cardId)) this.dismissedPickerCards.delete(cardId);
+    }
+    for (const [cardId, wireDeadline] of this.dismissedCountdownCards) {
+      const current = input.cards.get(cardId);
+      if (!current || current.state !== "pending" || current.deadline !== wireDeadline) {
+        this.dismissedCountdownCards.delete(cardId);
+      }
     }
 
     if (!input.enabled) {
@@ -177,8 +184,10 @@ export class VoiceAwayNotificationController {
           continue;
         }
         if (wireDeadline !== null && this.announcedChimes.get(card.id) === wireDeadline) continue;
-        if (wireDeadline !== null) this.announcedChimes.set(card.id, wireDeadline);
-        this.env.playInfoChime();
+        const chimeResult = this.env.playInfoChime();
+        if (chimeResult !== "unavailable" && wireDeadline !== null) {
+          this.announcedChimes.set(card.id, wireDeadline);
+        }
       }
     }
 
@@ -221,6 +230,7 @@ export class VoiceAwayNotificationController {
   onFocus(): void {
     if (this.disposed) return;
     this.dismissedPickerCards.clear();
+    this.dismissedCountdownCards.clear();
     for (const [cardId, active] of this.activeNotices) {
       if (active.kind === "picker") this.dismissOne(cardId);
     }
@@ -240,6 +250,7 @@ export class VoiceAwayNotificationController {
     this.dismissAll();
     this.announcedChimes.clear();
     this.dismissedPickerCards.clear();
+    this.dismissedCountdownCards.clear();
   }
 
   getActiveNoticeIds(): ReadonlyMap<string, { kind: "countdown" | "picker"; noticeId: string }> {
@@ -284,6 +295,7 @@ export class VoiceAwayNotificationController {
         const deadline = voiceCardDeadline(card);
         const wireDeadline = card.deadline;
         if (deadline === null || wireDeadline === null) continue;
+        if (this.dismissedCountdownCards.get(card.id) === wireDeadline) continue;
         const remaining = Math.max(0, deadline - now);
         if (!remaining) continue;
         this.emitCountdown(card, deadline, wireDeadline, remaining);
@@ -325,11 +337,15 @@ export class VoiceAwayNotificationController {
         if (this.activeNotices.get(cardId)?.noticeId === noticeId) {
           this.activeNotices.delete(cardId);
         }
-        if (!choice) return;
         if (choice === "window-focused") {
           if (this.blurCount !== attempt) this.emitEligibleWhenAway();
           return;
         }
+        if (!choice) {
+          this.dismissedCountdownCards.set(cardId, wireDeadline);
+          return;
+        }
+        this.dismissedCountdownCards.set(cardId, wireDeadline);
         const latestCard = this.latestInput?.cards.get(cardId);
         const latestDeadline = latestCard ? voiceCardDeadline(latestCard) : null;
         if (!latestCard || latestCard.state !== "pending" || latestCard.deadline !== wireDeadline || latestDeadline === null) {

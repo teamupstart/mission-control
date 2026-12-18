@@ -22,7 +22,10 @@ async function enablePlacementPreviewViaUi(page: Page, baseURL: string): Promise
   const toggle = page.getByRole("button", { name: /^Independent voice surface placement:/ });
   await expect(toggle).toBeVisible();
   if ((await toggle.getAttribute("aria-pressed")) !== "true") {
-    await toggle.click();
+    await Promise.all([
+      page.waitForResponse((res) => res.request().method() === "PUT" && new URL(res.url()).pathname === "/api/feature-flags" && res.ok()),
+      toggle.click(),
+    ]);
     await expect(toggle).toHaveAttribute("aria-pressed", "true");
   }
 }
@@ -575,8 +578,6 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
     await page.goto(daemon.baseURL + "/#/fleet");
     const listener = await beListener(daemon);
     try {
-      await transcriptSample(daemon, { phase: "words", onset: 1, text: "Steve check the build and keep monitoring" });
-
       // 1. Short compact notice (nothing-to-resend, emitted before any undelivered message) in Top center
       await say(daemon, "Send that to Steve");
       // 2. Expanded not-running card with Relaunch in Top center
@@ -590,6 +591,7 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
       await say(daemon, "Steve, check the build");
       // 5. Recipient picker in Bottom right
       await say(daemon, "Steve, check the build, and Sam, review the PR");
+      await transcriptSample(daemon, { phase: "words", onset: 1, text: "Steve check the build and keep monitoring" });
 
       const topCenter = page.locator('.voice-card-stack[data-zone="top-center"]');
       const bottomRight = page.locator('.voice-card-stack[data-zone="bottom-right"]');
@@ -634,24 +636,48 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
       await compactNotice.click();
       await expect(topCenter.locator(".voice-card.vc-notice-pill")).toHaveCount(0);
 
-      // Keyboard Tab reaches Dismiss and Relaunch on expanded stopped-resident card
+      // Keyboard Tab reaches Relaunch and Dismiss on expanded stopped-resident card
       const relaunchCard = topCenter.locator(".voice-card.vc-not-running").first();
+      const relaunchBtn = relaunchCard.getByRole("button", { name: /^Relaunch / });
       const dismissBtn = relaunchCard.locator("button.vc-dismiss");
-      await dismissBtn.focus();
-      await expect(dismissBtn).toBeFocused();
+      await topCenter.locator(".voice-card.vc-pending button").last().focus();
+      let reachedRelaunch = false;
+      for (let step = 0; step < 6; step++) {
+        await page.keyboard.press("Tab");
+        if (await relaunchBtn.evaluate((el) => document.activeElement === el)) {
+          reachedRelaunch = true;
+          break;
+        }
+      }
+      expect(reachedRelaunch, "Tab must reach Relaunch button on expanded card").toBe(true);
+      let reachedDismiss = false;
+      for (let step = 0; step < 6; step++) {
+        await page.keyboard.press("Tab");
+        if (await dismissBtn.evaluate((el) => document.activeElement === el)) {
+          reachedDismiss = true;
+          break;
+        }
+      }
+      expect(reachedDismiss, "Tab must reach Dismiss button on expanded card").toBe(true);
       await page.keyboard.press("Enter");
       await expect(relaunchCard).toHaveCount(0);
 
       // Clear remaining cards so voiceCards.length === 0 for standalone mute-failure test
       await topCenter.locator(".voice-card.vc-pending").getByRole("button", { name: "Cancel", exact: true }).click();
-      while (await page.locator(".voice-card").count() > 0) {
+      for (let step = 0; step < 12 && (await page.locator(".voice-card").count()) > 0; step++) {
+        const beforeCount = await page.locator(".voice-card").count();
         const card = page.locator(".voice-card").first();
+        const cardId = await card.getAttribute("data-card-id");
         const cancelBtn = card.getByRole("button", { name: "Cancel", exact: true });
         try {
-          if (await cancelBtn.count()) await cancelBtn.click({ timeout: 1_000 });
-          else await card.click({ timeout: 1_000 });
-        } catch {
-          // A settled card may auto-expire and detach between count() and click().
+          if (await cancelBtn.count()) await cancelBtn.click({ timeout: 2_000 });
+          else await card.click({ timeout: 2_000 });
+        } catch (error) {
+          // Only ignore when that exact card already auto-expired and detached mid-click.
+          const stillMounted = cardId
+            ? (await page.locator(`.voice-card[data-card-id="${cardId}"]`).count()) > 0
+            : (await page.locator(".voice-card").count()) >= beforeCount;
+          if (stillMounted) throw error;
         }
       }
       await expect(page.locator(".voice-card")).toHaveCount(0);
@@ -777,15 +803,26 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
             && tr.y + tr.height <= bl.y - 7;
         }).toBe(true);
 
-        // End speaker playback before C6 so speaker-overlay clears and C6 tests 480x340 single-column compact lane cleanly
-        await speaker.end().catch(() => {});
+        // C6 with active Speaker overlay: existing C5 cards consolidate into compactLane clearing both overlay and floating mic
+        await page.setViewportSize({ width: 480, height: 480 });
+        const compactLane = page.locator('.voice-card-stack[data-compact-lane="true"]');
+        await expect(compactLane).toBeVisible();
+        await expect.poll(async () => {
+          const ov = await overlay.boundingBox();
+          const lane = await compactLane.boundingBox();
+          const mic = await floatingMic.boundingBox();
+          if (!ov || !lane || !mic) return false;
+          return lane.height >= 72
+            && !boxesOverlap2D(lane, ov)
+            && lane.y + lane.height <= mic.y - 7;
+        }).toBe(true);
 
-        // C6: narrow short 480x340 single-column consolidated lane above .vi-floating
+        // End speaker playback cleanly and verify Speaker overlay closes before emitting fresh C6 cards at 480x340
+        await speaker.end();
+        await expect(overlay).toHaveCount(0);
         await page.setViewportSize({ width: 480, height: 340 });
         await speaker.say("Steve, run build check");
         await emitNotRunningCard(page, daemon, "Homer", "verify rollout lane", (text) => speaker.say(text));
-        const compactLane = page.locator('.voice-card-stack[data-compact-lane="true"]');
-        await expect(compactLane).toBeVisible();
         await compactLane.locator(".voice-card.vc-not-running button.vc-dismiss").first().focus();
 
         await expect.poll(async () => {
@@ -1036,6 +1073,7 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
     await floatingMic.focus();
     await expect(floatingMic).toBeFocused();
     micBox = (await floatingMic.boundingBox())!;
+    laneBox = (await compactLane.boundingBox())!;
     expect(micBox.x + micBox.width).toBeLessThanOrEqual(49);
     expect(boxesOverlap2D(laneBox, micBox)).toBe(false);
 
@@ -1136,6 +1174,7 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
 
     // Abort the held reply: moved card stays mounted with error feedback and re-enabled Relaunch button
     abortFirstReply.resolve();
+    await expect(tcHomer).toContainText("Temporary launch failure", { timeout: 10_000 });
     await expect(tcHomer.getByRole("button", { name: "Relaunch Homer" })).toBeEnabled({ timeout: 10_000 });
 
     // Retry Relaunch on destination host: sends exact same requestId, then verify daemon reservation replay deduplicates to 1 session
@@ -1171,7 +1210,7 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
     expect(externalLaunch.ok(), await externalLaunch.text()).toBe(true);
     await expect(tcOrion).toHaveCount(0, { timeout: 30_000 });
 
-    // ---- D3: Delayed-success Relaunch across a live host move ----
+    // ---- D3: Delayed-success Relaunch across a live host move (isolated from roster dismissal) ----
     await setPlacementsApi(page, daemon, { notices: "bottom-right" });
     await emitNotRunningCard(page, daemon, "Vega", "run d3 checks");
 
@@ -1180,7 +1219,11 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
     await page.route(`**/api/residents/profiles/${encodeURIComponent(vegaId)}/launch`, async (route) => {
       vegaHeld.resolve();
       await releaseVega.promise;
-      await route.continue();
+      // Fulfill synthetic launched response without starting Vega in the daemon so dismissal is proven from the HTTP callback alone.
+      await route.fulfill({
+        status: 200,
+        json: { state: "launched", runId: "delayed-run", taskId: "delayed-task", sessionId: "delayed-session" },
+      });
     });
 
     const brVega = page.locator('.voice-card-stack[data-zone="bottom-right"] .voice-card.vc-not-running').filter({ hasText: "Vega isn't running" });

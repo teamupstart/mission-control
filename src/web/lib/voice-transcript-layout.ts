@@ -238,15 +238,14 @@ export function bindTranscriptLayout({
       }
 
       let wanted = 0;
-      let nextZonedMaxHeight: number | null = null;
       if (Number.isFinite(minBottomStackTop)) {
         wanted = Math.ceil(Math.max(0, bottom + TRANSCRIPT_TOAST_GAP - minBottomStackTop));
         const room = Math.floor(Math.max(0, bottom - ceilingTop - minTranscriptHeight));
         if (wanted > room) wanted = Math.max(0, room);
-        if (wanted > 0) {
-          nextZonedMaxHeight = Math.max(minTranscriptHeight, Math.floor(bottom - wanted - ceilingTop));
-        }
       }
+      const nextZonedMaxHeight = topBandBottom > 0 || wanted > 0
+        ? Math.max(minTranscriptHeight, Math.floor(bottom - wanted - ceilingTop))
+        : null;
       if (nextZonedMaxHeight !== zonedMaxHeight) {
         zonedMaxHeight = nextZonedMaxHeight;
         if (zonedMaxHeight !== null) element.style.setProperty("--vt-max-height", zonedMaxHeight + "px");

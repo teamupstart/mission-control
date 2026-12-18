@@ -519,12 +519,16 @@ test("VoiceCardNoticeSchema accepts legacy countdown and picker payloads; regist
   assert.equal(await failedPromise, null);
   assert.equal(showCalls, 1, "failed picker notice must not reveal window");
 
-  // Close event resolves null and cleans up the dismiss map (reusing failedId proves cleanup succeeded)
+  // Close event resolves null and cleans up the dismiss map so reopening the same ID succeeds
   const closePromise = invoke({ kind: "picker", id: failedId, title: "Who is this for?", body: "check close event" });
   assert.equal(notices.length, 4);
   notices[3]!.emit("close");
   assert.equal(await closePromise, null);
   assert.equal(showCalls, 1, "closing picker notice must not reveal window");
+  const reopenedAfterClose = invoke({ kind: "picker", id: failedId, title: "Who is this for?", body: "reopened after close" });
+  assert.equal(notices.length, 5, "reusing id after close must create a new notification");
+  sendDismiss(failedId);
+  assert.equal(await reopenedAfterClose, null);
 
   // Legacy countdown payload still creates the countdown notification with Cancel / Send now
   const countdownResult = invoke({
@@ -533,15 +537,15 @@ test("VoiceCardNoticeSchema accepts legacy countdown and picker payloads; regist
     body: "run tests",
     remainingMs: 4000,
   });
-  assert.equal(notices.length, 5);
-  assert.equal(notices[4]!.shown, true);
-  assert.deepEqual(notices[4]!.options.actions, [
+  assert.equal(notices.length, 6);
+  assert.equal(notices[5]!.shown, true);
+  assert.deepEqual(notices[5]!.options.actions, [
     { type: "button", text: "Cancel" },
     { type: "button", text: "Send now" },
   ]);
-  notices[4]!.emit("action", {}, 0);
+  notices[5]!.emit("action", {}, 0);
   assert.equal(await countdownResult, "cancel");
-  assert.equal(notices[4]!.closed, true);
+  assert.equal(notices[5]!.closed, true);
 });
 
 test("released opt-in preview defaults off with 404 on PUT /api/voice/placements and exposes normal operator toggle without test env var", async () => {
@@ -580,6 +584,7 @@ test("released opt-in preview defaults off with 404 on PUT /api/voice/placements
   const catalog = [...flagSettings(), ...specializedSettings({ away: () => { throw new Error("unused"); } })];
   const flagFound = dispatchSetting({ operation: "find", query: "independent voice surface placement" }, catalog, () => null);
   assert.equal(flagFound.ok, true);
+  assert.equal(flagFound.ok ? flagFound.operation : null, "find");
   if (flagFound.ok && flagFound.operation === "find") {
     assert.equal(
       flagFound.matches.some((entry) => entry.key === `featureFlags.${VOICE_SURFACE_PLACEMENT_FLAG}`),
@@ -2141,6 +2146,16 @@ test("createVoiceCardOperationsStore preserves in-flight busy, feedback, and Rel
   store.revive();
   await store.getOperation(cardA).run(() => Promise.resolve({ ok: true }), "Revived ok.");
   assert.equal(store.getOperation(cardA).feedback, "Revived ok.", "revive() must re-enable card operations after StrictMode cleanup");
+
+  // Countdown republished with same card ID and new deadline does not inherit picker's in-flight busy state
+  let resolvePick!: (result: { ok: boolean }) => void;
+  const pickCard = { id: "card-repub", state: "unsure" as const, deadline: null };
+  const pickFlight = store.getOperation(pickCard).run(() => new Promise((resolve) => { resolvePick = resolve; }));
+  assert.equal(store.getOperation(pickCard).busy, true);
+  const republishedCountdown = { id: "card-repub", state: "pending" as const, deadline: 50_000 };
+  assert.equal(store.getOperation(republishedCountdown).busy, false, "republished countdown must not inherit picker busy state");
+  resolvePick({ ok: true });
+  await pickFlight;
   store.dispose();
 });
 
@@ -2625,11 +2640,51 @@ test("solveVoiceStackCollisions covers Branch 1 (top-only mic clearance + bottom
       { zone: "bottom-right", wide: false, topCenterPill: false, priority: 2, naturalHeight: 100 },
     ],
   });
-  assert.ok(fixedPoint.compactLanes.length >= 1);
+  assert.equal(fixedPoint.zones.size, 0, "fixed-point merge must consolidate all colliding zones into compact lanes");
+  assert.equal(fixedPoint.compactLanes.length, 1);
+  assert.deepEqual(
+    fixedPoint.compactLanes[0]!.zones.slice().sort(),
+    ["bottom-left", "bottom-right", "top-left"],
+    "fixed-point compact lane must include all three merged zones",
+  );
   for (const lane of fixedPoint.compactLanes) {
     assert.ok(lane.right <= 630 - 12);
     assert.ok(lane.maxHeight >= MIN_OPERABLE_LANE_HEIGHT);
   }
+
+  // (g) Fractional natural heights must not over-allocate separate budgets, and bottom-only stacks clear top overlays
+  const fractionalSeparate = solveVoiceStackCollisions({
+    viewportWidth: 1280,
+    viewportHeight: 400,
+    safeTop: 50,
+    safeBottom: 399,
+    hasFloatingMic: false,
+    hasStatusLine: false,
+    topOverlays: [],
+    stacks: [
+      { zone: "top-left", wide: false, topCenterPill: false, priority: 3, naturalHeight: 111.125 },
+      { zone: "bottom-left", wide: false, topCenterPill: false, priority: 2, naturalHeight: 111.125 },
+      { zone: "top-center", wide: false, topCenterPill: false, priority: 1, naturalHeight: 112.125 },
+    ],
+  });
+  for (const placed of fractionalSeparate.zones.values()) {
+    assert.ok(placed.top >= 50 && placed.bottom <= 399, "fractional stacks must stay inside safe band");
+  }
+  const bottomUnderOverlay = solveVoiceStackCollisions({
+    viewportWidth: 1280,
+    viewportHeight: 420,
+    safeTop: 60,
+    safeBottom: 400,
+    hasFloatingMic: false,
+    hasStatusLine: false,
+    topOverlays: [{ left: 900, right: 1268, top: 60, bottom: 210 }],
+    stacks: [
+      { zone: "bottom-right", wide: false, topCenterPill: false, priority: 2, naturalHeight: 300 },
+    ],
+  });
+  const brOverlayPlaced = bottomUnderOverlay.zones.get("bottom-right");
+  assert.ok(brOverlayPlaced, "bottom-right stack stays separate under Speaker overlay");
+  assert.ok(brOverlayPlaced.top >= 218, "separate bottom-right stack must not overlap horizontally conflicting top overlay");
 });
 
 test("VoiceAwayNotificationController preserves live corner picker notifications across consolidation/restoration and leaves Ask-aloud intact when notifications are off", async () => {
@@ -2842,6 +2897,57 @@ test("VoiceAwayNotificationController preserves live corner picker notifications
   assert.equal(browserAttempts, 2, "failed browser notice creation must not block subsequent sync attempts");
   browserController.dispose();
 
+  // (d4) Unavailable chime is retried on next sync, and user-dismissed countdown stays suppressed until focus resets
+  let chimeCalls = 0;
+  let chimeMode: "unavailable" | "played" = "unavailable";
+  let countdownShown = 0;
+  let resolveCountdown!: (choice: "cancel" | "send-now" | "window-focused" | null) => void;
+  const countdownController = new VoiceAwayNotificationController({
+    hasFocus: () => false,
+    notificationPermission: () => "granted",
+    showDesktopNotice: () => {
+      countdownShown++;
+      return new Promise((resolve) => { resolveCountdown = resolve; });
+    },
+    dismissDesktopNotice: () => {},
+    playInfoChime: () => {
+      chimeCalls++;
+      return chimeMode;
+    },
+    now: () => 1_000,
+    newId: () => `cd-${countdownShown}`,
+    runCardAction: () => {},
+  });
+  const cdInput = {
+    enabled: true,
+    independentPlacement: true,
+    legacyInWindow: false,
+    desktopFloating: false,
+    desktopVoice: true,
+    placements: { countdown: "bottom-right" as const, notices: "top-center" as const, picker: "bottom-right" as const },
+    cards: new Map([[pendingCard.id, pendingCard]]),
+    notifications: true,
+    sound: true,
+  };
+  countdownController.sync(cdInput);
+  assert.equal(chimeCalls, 1);
+  assert.equal(countdownShown, 1);
+  // Unavailable chime was not recorded, so once audio becomes available it plays once then deduplicates
+  chimeMode = "played";
+  countdownController.sync(cdInput);
+  assert.equal(chimeCalls, 2);
+  countdownController.sync(cdInput);
+  assert.equal(chimeCalls, 2, "played chime must deduplicate on subsequent syncs");
+  // User closes the countdown notice while unfocused -> must not re-emit on sync until focus resets
+  resolveCountdown(null);
+  await Promise.resolve();
+  countdownController.sync(cdInput);
+  assert.equal(countdownShown, 1, "dismissed countdown notice must stay suppressed while still unfocused");
+  countdownController.onFocus();
+  countdownController.onBlur();
+  assert.equal(countdownShown, 2, "regaining focus clears dismissed countdown suppression for a later blur");
+  countdownController.dispose();
+
   // Permission denied also suppresses native picker notice
   permission = "denied";
   controller.sync({ ...baseInput, notifications: true, cards: new Map([[card1.id, card1]]) });
@@ -2857,13 +2963,26 @@ test("cross-window Cmd+Opt+V priority selection and control targeting cover floa
   assert.equal(voiceCardFocusPriority({ state: "not-running", parts: [] }), VOICE_FOCUS_PRIORITIES.settled);
   assert.equal(voiceCardFocusPriority({ state: "sent", parts: [] }), VOICE_FOCUS_PRIORITIES.settled);
 
-  // Target selection across floating-pill, floating-popover, and dashboard (including in-window:top-center)
-  const selected1 = selectVoiceFocusTarget([
-    { host: "dashboard", cardId: "settled-1", priority: VOICE_FOCUS_PRIORITIES.settled, zone: "top-center" },
-    { host: "dashboard", cardId: "picker-1", priority: VOICE_FOCUS_PRIORITIES.unsure, zone: "bottom-right" },
-    { host: "floating-pill", cardId: "pending-1", priority: VOICE_FOCUS_PRIORITIES.pending },
-  ]);
-  assert.deepEqual(selected1, { host: "floating-pill", cardId: "pending-1", priority: 4 });
+  // Target selection across all four competing priority tiers: pending > unsure > held > settled
+  const allFour = [
+    { host: "dashboard" as const, cardId: "settled-1", priority: VOICE_FOCUS_PRIORITIES.settled, zone: "top-center" as const },
+    { host: "dashboard" as const, cardId: "held-1", priority: VOICE_FOCUS_PRIORITIES.held, zone: "bottom-left" as const },
+    { host: "dashboard" as const, cardId: "picker-1", priority: VOICE_FOCUS_PRIORITIES.unsure, zone: "bottom-right" as const },
+    { host: "floating-pill" as const, cardId: "pending-1", priority: VOICE_FOCUS_PRIORITIES.pending },
+  ];
+  assert.deepEqual(selectVoiceFocusTarget(allFour), { host: "floating-pill", cardId: "pending-1", priority: 4 });
+  assert.deepEqual(
+    selectVoiceFocusTarget(allFour.filter((c) => c.cardId !== "pending-1")),
+    { host: "dashboard", cardId: "picker-1", priority: 3, zone: "bottom-right" },
+  );
+  assert.deepEqual(
+    selectVoiceFocusTarget(allFour.filter((c) => c.cardId !== "pending-1" && c.cardId !== "picker-1")),
+    { host: "dashboard", cardId: "held-1", priority: 2, zone: "bottom-left" },
+  );
+  assert.deepEqual(
+    selectVoiceFocusTarget(allFour.filter((c) => c.cardId === "settled-1")),
+    { host: "dashboard", cardId: "settled-1", priority: 1, zone: "top-center" },
+  );
 
   const selectedInWindowTopCenter = selectVoiceFocusTarget([
     { host: "dashboard", cardId: "settled-br", priority: VOICE_FOCUS_PRIORITIES.settled, zone: "bottom-right" },

@@ -168,7 +168,10 @@ function distributeSeparateBudgets(
   // Water-filling across stacks that still need height above their current allocation.
   let hungry = overflowing.filter((s) => s.naturalHeight > (budgets.get(s.zone) ?? 0));
   while (remaining > 0 && hungry.length > 0) {
-    const totalDemand = hungry.reduce((sum, s) => sum + (s.naturalHeight - (budgets.get(s.zone) ?? 0)), 0);
+    const totalDemand = hungry.reduce(
+      (sum, s) => sum + Math.max(0, Math.ceil(s.naturalHeight - (budgets.get(s.zone) ?? 0))),
+      0,
+    );
     if (totalDemand <= 0) break;
     let allocatedThisRound = 0;
     const nextHungry: CanonicalStack[] = [];
@@ -278,11 +281,9 @@ export function solveVoiceStackCollisions(
     const edge: "top" | "bottom" = s.zone.startsWith("top-") ? "top" : "bottom";
 
     let baseTop = safeTop;
-    if (edge === "top") {
-      for (const overlay of topOverlays) {
-        if (horizontallyConflicts(canonicalLeft, canonicalRight, overlay.left, overlay.right)) {
-          baseTop = Math.max(baseTop, Math.ceil(overlay.bottom) + STACK_GAP);
-        }
+    for (const overlay of topOverlays) {
+      if (horizontallyConflicts(canonicalLeft, canonicalRight, overlay.left, overlay.right)) {
+        baseTop = Math.max(baseTop, Math.ceil(overlay.bottom) + STACK_GAP);
       }
     }
 
@@ -370,9 +371,7 @@ export function solveVoiceStackCollisions(
       const nBottom = bottomStacks.length;
       const nTotal = nTop + nBottom;
 
-      const columnTop = nTop > 0
-        ? Math.max(safeTop, ...topStacks.map((s) => s.baseTop))
-        : safeTop;
+      const columnTop = Math.max(safeTop, ...col.stacks.map((s) => s.baseTop));
       const micBottomBound = columnIntersectsFloatingMic
         ? Math.min(safeBottom, undockedMicTop - STACK_GAP)
         : safeBottom;
@@ -694,9 +693,15 @@ function measureSafeBand(doc: Document, viewportHeight: number): { safeTop: numb
   const statusLine = doc.querySelector<HTMLElement>(".app > .vi-status-line");
   const statusRect = statusLine?.getBoundingClientRect();
   const hasStatusLine = Boolean(statusRect && statusRect.height > 0);
-  const safeBottom = hasStatusLine && statusRect
+  let safeBottom = hasStatusLine && statusRect
     ? Math.min(viewportHeight - VIEWPORT_EDGE, Math.floor(statusRect.top) - STACK_GAP)
     : viewportHeight - VIEWPORT_EDGE;
+  const pauseDisclosure = doc.querySelector<HTMLElement>(".vi-call-bar .vi-pause-disclosure");
+  const callBar = pauseDisclosure?.closest<HTMLElement>(".vi-call-bar") ?? pauseDisclosure;
+  const callBarRect = callBar?.getBoundingClientRect();
+  if (callBarRect && callBarRect.height > 0) {
+    safeBottom = Math.min(safeBottom, Math.floor(callBarRect.top) - STACK_GAP);
+  }
 
   const floatingMic = doc.querySelector<HTMLElement>(".app > .vi-floating");
   const hasFloatingMic = Boolean(floatingMic && floatingMic.getBoundingClientRect().height > 0);

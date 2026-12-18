@@ -17,6 +17,7 @@ export interface VoiceCardOperationHandle {
 
 interface CardOperationEntry {
   busy: boolean;
+  busyScope: { state: DashboardVoiceCard["state"]; deadline: number | null } | null;
   actionFeedback: { state: DashboardVoiceCard["state"]; message: string } | null;
   lastAttempt: number;
   retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -24,7 +25,7 @@ interface CardOperationEntry {
 }
 
 export interface VoiceCardOperationsStore {
-  getOperation(card: Pick<DashboardVoiceCard, "id" | "state">): VoiceCardOperationHandle;
+  getOperation(card: Pick<DashboardVoiceCard, "id" | "state"> & { deadline?: number | null }): VoiceCardOperationHandle;
   evictMissing(activeIds: ReadonlySet<string> | ReadonlyMap<string, unknown>): void;
   revive(): void;
   dispose(): void;
@@ -39,6 +40,7 @@ export interface VoiceCardOperationsStore {
  */
 interface CachedCardCallbacks {
   state: DashboardVoiceCard["state"];
+  deadline: number | null;
   getLaunchId: VoiceCardOperationHandle["getLaunchId"];
   run: VoiceCardOperationHandle["run"];
 }
@@ -56,6 +58,7 @@ export function createVoiceCardOperationsStore(
     if (!entry) {
       entry = {
         busy: false,
+        busyScope: null,
         actionFeedback: null,
         lastAttempt: 0,
         retryTimer: undefined,
@@ -77,6 +80,7 @@ export function createVoiceCardOperationsStore(
   const buildRun = (
     cardId: string,
     cardState: DashboardVoiceCard["state"],
+    cardDeadline: number | null,
   ): VoiceCardOperationHandle["run"] =>
     async (
       perform: () => Promise<ActionResult>,
@@ -92,6 +96,7 @@ export function createVoiceCardOperationsStore(
         entry.retryTimer = undefined;
       }
       entry.busy = true;
+      entry.busyScope = { state: cardState, deadline: cardDeadline };
       entry.actionFeedback = null;
       onChange();
       if (retryAfterMs !== undefined) {
@@ -100,6 +105,7 @@ export function createVoiceCardOperationsStore(
           entry.retryTimer = undefined;
           entry.actionFeedback = { state: cardState, message: failure + "Still waiting for the daemon." };
           entry.busy = false;
+          entry.busyScope = null;
           onChange();
         }, retryAfterMs);
       }
@@ -124,14 +130,19 @@ export function createVoiceCardOperationsStore(
             entry.retryTimer = undefined;
           }
           entry.busy = false;
+          entry.busyScope = null;
           onChange();
         }
       }
     };
 
-  const getCallbacks = (cardId: string, cardState: DashboardVoiceCard["state"]): CachedCardCallbacks => {
+  const getCallbacks = (
+    cardId: string,
+    cardState: DashboardVoiceCard["state"],
+    cardDeadline: number | null,
+  ): CachedCardCallbacks => {
     const cached = callbacks.get(cardId);
-    if (cached && cached.state === cardState) return cached;
+    if (cached && cached.state === cardState && cached.deadline === cardDeadline) return cached;
     const getLaunchId = cached?.getLaunchId ?? ((targetKey: string): string => {
       const entry = ensureEntry(cardId);
       const existingId = entry.launchIds.get(targetKey);
@@ -142,8 +153,9 @@ export function createVoiceCardOperationsStore(
     });
     const next: CachedCardCallbacks = {
       state: cardState,
+      deadline: cardDeadline,
       getLaunchId,
-      run: buildRun(cardId, cardState),
+      run: buildRun(cardId, cardState, cardDeadline),
     };
     callbacks.set(cardId, next);
     return next;
@@ -151,12 +163,17 @@ export function createVoiceCardOperationsStore(
 
   return {
     getOperation(card) {
+      const cardDeadline = card.deadline ?? null;
       const existing = entries.get(card.id);
-      const busy = existing?.busy ?? false;
+      const busy = Boolean(
+        existing?.busy
+        && existing.busyScope?.state === card.state
+        && existing.busyScope.deadline === cardDeadline,
+      );
       const feedback = existing?.actionFeedback?.state === card.state
         ? existing.actionFeedback.message
         : "";
-      const { getLaunchId, run } = getCallbacks(card.id, card.state);
+      const { getLaunchId, run } = getCallbacks(card.id, card.state, cardDeadline);
       return { busy, feedback, getLaunchId, run };
     },
     evictMissing(activeIds) {

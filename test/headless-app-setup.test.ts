@@ -260,10 +260,11 @@ test("the installer's flag predicate reads the daemon, and answers every flag un
     (async () => new Response(JSON.stringify(body), { status })) as typeof fetch;
   const on = await featureFlagsAt("http://daemon", reply({ config: { overrides: { "gemini-integration": true } } }));
   assert.equal(on("gemini-integration"), true);
-  const off = await featureFlagsAt("http://daemon", reply({ config: { overrides: {} } }));
+  const off = await featureFlagsAt("http://daemon", reply({ config: { overrides: { "gemini-integration": false } } }));
   assert.equal(off("gemini-integration"), false);
   const empty = await featureFlagsAt("http://daemon", reply({ config: {} }));
-  assert.equal(empty("gemini-integration"), false, "an empty configuration is an answer: every flag at its default");
+  assert.equal(empty("gemini-integration"), true, "an empty configuration resolves default-on flags on");
+  assert.equal(empty("task-shaping"), false, "an empty configuration resolves preview flags off");
   for (const failing of [
     reply({ error: "no" }, 500),
     reply({ config: "not a config" }),

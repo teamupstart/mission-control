@@ -273,6 +273,10 @@ test("cached standalone creation and edits require a refresh, and REST creation 
   const flag = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "pull-request-writing", enabled });
   try {
     setAppConfig(APP_CONFIG_ENTRIES.skills, { enabled: true, defaultSkillEnabled: true, alwaysDraftPr: true, generation: 4, skills: { retro: false } });
+    // Default-on: the settings endpoint answers 200 without enabling the flag first.
+    const defaultOn = await read();
+    assert.equal(defaultOn.status, 200);
+    flag(false);
     assert.equal((await read()).status, 404);
     assert.equal((await app.request("/mcp/pull-request-writing", {
       method: "POST", headers, body: JSON.stringify({ pullRequestUrl: "x".repeat(8 * 1024) }),

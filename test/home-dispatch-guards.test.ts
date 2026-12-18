@@ -282,9 +282,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
   // Promoting storage-ledger, inbox-direct-answers, relayed-goal-amendments, automatic-worktree-cleanup,
   // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
-  // updates GET /api/feature-flags and the newly default-on routes in the oracle.
+  // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
+  // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "ee6512b8fcf15ac1508150360e06202cbf9077f6e241fbae063cb0ab03ae309b");
+    "106b02a6f3be398c6e37dd01a56df83a0248173ec4364448ed9e95b1ed5e8d5b");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -913,7 +913,7 @@ test.describe("on an install with no repositories", () => {
     await startEmpty(dashboard, daemon, {}, { folder: true });
     const failed = {
       id: "full-1", owner: "ada", name: "widgets", directory: "/clones", destination: "/clones/widgets", state: "failed",
-      percent: null, phaseText: "", trust: "none", trusted: false, trustError: null, agentConfig: [], startedAt: 1, endedAt: 2,
+      percent: null, phaseText: "", trust: "none", trusted: false, trustError: null, agentConfig: [], requestIds: [], startedAt: 1, endedAt: 2,
       error: { code: "index-full", message: "The index cannot take another folder (test)." },
     };
     await dashboard.route((url) => url.pathname === "/api/repos/clones", (route) =>

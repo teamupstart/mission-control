@@ -21175,7 +21175,8 @@ export function beginWorkflowUnstartedSubmit(
       cause: input.cause,
       armedAt: storedCurrent?.armedAt ?? null,
       dueAt: storedCurrent?.dueAt ?? null,
-      heldAt: storedCurrent?.heldAt ?? null,
+      // The episode's Hold, from any generation of it: a refused start must not lift it.
+      heldAt: episodeHeldAt(stored, expected),
       state: "submitting",
       runId: null,
       refusal: null,

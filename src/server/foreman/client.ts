@@ -181,6 +181,14 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return (await res.json()) as T;
 }
 
+/**
+ * Deadlines on the worker's unstarted-workflow requests, kept through the body read, so a daemon
+ * that stops answering costs one pass rather than holding it open. A claim that runs out answers
+ * `status: 0`; its deterministic request id makes the next pass's replay return the same run.
+ */
+const UNSTARTED_VIEW_TIMEOUT_MS = 10_000;
+const UNSTARTED_CLAIM_TIMEOUT_MS = 30_000;
+
 async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   return fetch(BASE_URL + path, {
     method,
@@ -1694,7 +1702,8 @@ export class ForemanClient implements ForemanActions {
    * claims nothing this pass.
    */
   async workflowUnstartedViews(): Promise<WorkflowUnstartedView[] | "disabled" | null> {
-    const res = await send("GET", "/api/workflow-unstarted").catch(() => null);
+    const res = await send("GET", "/api/workflow-unstarted", undefined, AbortSignal.timeout(UNSTARTED_VIEW_TIMEOUT_MS))
+      .catch(() => null);
     if (!res) return null;
     if (await isDisabledFeature(res)) return "disabled";
     if (!res.ok) return null;
@@ -1711,8 +1720,8 @@ export class ForemanClient implements ForemanActions {
     | { ok: true; runId: string; idempotent: boolean }
     | { ok: false; status: number; code: string | null; error: string }
   > {
-    const res = await send("POST", `/api/sessions/${enc(sessionId)}/workflow-unstarted/claim`, { expected })
-      .catch(() => null);
+    const res = await send("POST", `/api/sessions/${enc(sessionId)}/workflow-unstarted/claim`, { expected },
+      AbortSignal.timeout(UNSTARTED_CLAIM_TIMEOUT_MS)).catch(() => null);
     if (!res) return { ok: false, status: 0, code: null, error: "the daemon could not be reached" };
     const json = (await res.json().catch(() => null)) as
       | { runId?: string; idempotent?: boolean; code?: string; error?: string }

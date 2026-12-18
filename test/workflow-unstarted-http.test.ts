@@ -899,6 +899,27 @@ test("a refused Submit now after a Hold keeps the Hold for the rest of the episo
   assert.equal(later?.heldAt, heldAt, "the Hold did not reach the next generation after a refusal");
   assert.equal(armWorkflowUnstarted(seeded.noteKey, { ...expected, generation }, "unknown_skip", Date.now(), Date.now() + 60_000),
     null, "a held episode was armed again after a refused Submit now");
+
+  // A Submit now for that later generation, refused too, still carries the episode's Hold.
+  const expectedLater = { ...expected, generation };
+  const laterBegun = beginWorkflowUnstartedSubmit({
+    noteKey: seeded.noteKey,
+    sessionCwd: repo,
+    expected: expectedLater,
+    cause: "unknown_skip",
+    observedRecord: readWorkflowAutoSubmit(seeded.noteKey),
+    consumedOutcome: null,
+    outcome: "operator_submitted",
+    summary: "test",
+    now: Date.now(),
+  });
+  assert.equal(laterBegun.ok, true, JSON.stringify(laterBegun));
+  assert.equal(laterBegun.ok && laterBegun.record.heldAt, heldAt, "a later generation's submit dropped the Hold");
+  const laterRefused = settleWorkflowUnstartedSubmit(seeded.noteKey, expectedLater,
+    { state: "refused", refusal: "A run is already open.", refusalCode: "run_active" }, Date.now());
+  assert.equal(laterRefused?.heldAt, heldAt);
+  assert.equal(armWorkflowUnstarted(seeded.noteKey, { ...expected, generation: generation + 1 }, "unknown_skip", Date.now(), Date.now() + 60_000),
+    null, "the next generation armed after a later refused Submit now");
 });
 
 test("Foreman reads one view per bound session, with the auto-submit authority it needs", async () => {

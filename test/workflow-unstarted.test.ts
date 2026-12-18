@@ -167,10 +167,15 @@ test("every mode-forcing input forces notice", () => {
     ["Foreman not Live or untrusted", { foremanLive: false }],
     ["uninvited", { session: { ...input().session, foremanInvite: null } }],
     ["auto-submit off", { autoSubmitEnabled: false }],
+    // A consumed `artifact_only` completion reaches its cause before these, and still never auto-submits.
+    ["unresolved intent after a consumed completion", { goal: goal({ relationship: "unclear" }) }],
+    ["operator hold after a consumed completion", { operatorHold: true }],
+    ["accepted in Accept intent and start", { acceptedIntent: true }],
   ];
   for (const [label, over] of forcing) {
     const result = workflowUnstarted(input({ autoSubmitEnabled: true, ...over }));
     assert.equal(result?.mode, "notice", label);
+    assert.equal(result?.dueAt, null, label);
   }
 });
 

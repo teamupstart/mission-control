@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { isIdleStall, legacyStallFingerprint, stallFingerprint, type Stall, type StallFacts } from "../src/shared/stall.ts";
 import { inboxStalls, NO_STALLED_DRAWN, NO_STALLED_SESSIONS, stalledSessions } from "../src/web/lib/stalled.ts";
 import { captureStalls, currentStalls, stallsPollSignature } from "../src/web/lib/stalls.ts";
+import { unstartedConfirmationText } from "../src/web/lib/workflow-unstarted.ts";
 import { orderSessions, stalledInOrder } from "../src/web/lib/fleet-order.ts";
 import { attentionDismissalKeys, foldAttention, stallDismissalKey } from "../src/web/lib/attention.ts";
 import type { Session } from "../src/shared/types.ts";
@@ -268,5 +269,17 @@ test("the poll re-renders when an unstarted-workflow row arms or is held under t
   assert.equal(stallsPollSignature([{ ...row, forMs: 120_000 }]), notice, "a row that only ages is unchanged");
   const armed = stallsPollSignature([{ ...row, facts: { ...facts, mode: "auto", dueAt: 61_000 } }]);
   assert.notEqual(armed, notice, "arming the countdown is a change");
-  assert.notEqual(stallsPollSignature([{ ...row, facts: { ...facts, heldAt: 70_000 } }]), armed, "Hold is a change");
+  // Only `heldAt` moves, so a signature that ignored it would read the held row as the armed one.
+  assert.notEqual(stallsPollSignature([{ ...row, facts: { ...facts, mode: "auto", dueAt: 61_000, heldAt: 70_000 } }]), armed,
+    "Hold is a change");
+});
+
+test("the bind dialog's Hold confirmation describes only the instruction it held", () => {
+  const held = { text: "Held auto-submit for this instruction.", episodeKey: "intent:1:1" };
+  assert.equal(unstartedConfirmationText(held, { episodeKey: "intent:1:1" }), held.text);
+  assert.equal(unstartedConfirmationText(held, { episodeKey: "intent:2:2" }), null, "the Hold line outlived its instruction");
+  assert.equal(unstartedConfirmationText(held, null), null);
+  const started = { text: "Accepted the intent and started Review v1.", episodeKey: null };
+  assert.equal(unstartedConfirmationText(started, null), started.text, "an unscoped confirmation hid once the row left");
+  assert.equal(unstartedConfirmationText(null, { episodeKey: "intent:1:1" }), null);
 });

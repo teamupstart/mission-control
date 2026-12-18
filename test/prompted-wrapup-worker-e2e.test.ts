@@ -4031,6 +4031,11 @@ test("the unstarted-workflow due-time pass claims nothing before the due time, o
       until: andThenObserve(() => stub.to("GET", "/api/feature-flags").length >= 2, IDLE_SETTLE_MS),
     });
     await stub.close();
+    // The worker reached the gate under test: two flag reads, and with the preview on, the view.
+    assert.ok(stub.to("GET", "/api/feature-flags").length >= 2, `${variant}: the worker never reached the flag gate\n${out}`);
+    if (variant === "not-due") {
+      assert.ok(stub.to("GET", "/api/workflow-unstarted").length >= 1, `the view was never read, so the due gate was not reached\n${out}`);
+    }
     assert.equal(stub.to("POST", "/api/sessions/s1/workflow-unstarted/claim").length, 0, `${variant}: nothing claimed\n${out}`);
     if (variant === "preview-off") {
       assert.equal(stub.to("GET", "/api/workflow-unstarted").length, 0, `with the preview off the view is never read\n${out}`);

@@ -320,7 +320,12 @@ export function workflowUnstarted(input: WorkflowUnstartedInput): WorkflowUnstar
     : null;
   const cause = unstartedCause(input, generation, episodeKey, cycle.completedAt) ?? recorded;
   if (!cause) return null;
+  // Unresolved intent and an operator hold never auto-submit, whatever cause a consumed
+  // completion reached first: a retired `artifact_only` generation can carry either.
   const notice = NOTICE_ONLY_CAUSES.has(cause)
+    || input.acceptedIntent === true
+    || intentUnresolved(goal)
+    || input.operatorHold
     || task === null
     || task.kind === "resident"
     || session.foremanInvite === null

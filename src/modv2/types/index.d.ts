@@ -37,11 +37,18 @@ declare module "claude-code" {
         issued: number;
       }>;
       /**
-       * The workflow band (hooks/workflow-band.ts): whether it is open, the run, stage and round the person
-       * chose (`null` follows the run), and how many finished runs it lists. The runs and the detail it
-       * draws live in the module.
+       * The workflow band (hooks/workflow-band.ts): whether it is open, the selected tab, its run and
+       * any stage or round choices for that run, and the history limit. The fetched tabs and detail
+       * live in the module.
        */
-      "workflow-band": Shaped<{ isOpen: boolean; runId: string | null; stageIndex: number | null; round: number | null; history: number }>;
+      "workflow-band": Shaped<{
+        isOpen: boolean;
+        tabId: string | null;
+        runId: string | null;
+        stageIndex: number | null;
+        round: number | null;
+        history: number;
+      }>;
     };
   }
 }

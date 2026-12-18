@@ -5,15 +5,13 @@ import { HINT_AT_PROMPT, HINT_FOCUSED, drawWorkflowBand, stageChosenByFocus, typ
 import {
   BAND_COMMAND_USAGE,
   CLOSED_VIEW,
-  NO_RUNS,
-  allRuns,
+  bandTabs,
   bandKeyChange,
   buildBand,
   cycleRound,
   memberLabel,
   parseBandCommand,
   tabWindow,
-  type BandRuns,
   type WorkflowBandView,
 } from "../src/modv2/hooks/workflow-band-model.ts";
 
@@ -37,7 +35,7 @@ const run = (id: string, patch: Partial<HomeDispatchWorkflowBandRun> = {}): Home
   id, status: "running", workflowName: "No-Mistakes Review", sessionName: `session ${id}`, repoRoot: "/work/mission-control",
   inThisRepo: true, round: 2, maxRepairRounds: 15, updatedAt: 1, ...patch,
 });
-const RUNS: BandRuns = { live: [run("a"), run("b", { status: "blocked" })], history: [] };
+const RUNS = bandTabs({ runs: [run("a"), run("b", { status: "blocked" })] });
 const PR = { number: 2465, url: "https://github.com/teamupstart/mission-control/pull/2465" };
 const VIEW: HomeDispatchWorkflowBandView = {
   runId: "a",
@@ -58,16 +56,43 @@ const VIEW: HomeDispatchWorkflowBandView = {
     },
   ],
 };
-const allTabs = allRuns;
-const open = (patch: Partial<WorkflowBandView> = {}): WorkflowBandView => ({ ...CLOSED_VIEW, isOpen: true, ...patch });
+const open = ({ runId = "a", tabId = runId, ...patch }: Partial<WorkflowBandView> = {}): WorkflowBandView =>
+  ({ ...CLOSED_VIEW, isOpen: true, runId, tabId, ...patch });
 const FRAME = { columns: 100, maxRows: 30, isFocused: false };
+
+test("live session tabs show session activity independently of their newest run", () => {
+  const tabs = bandTabs({
+    runs: [run("sibling"), run("open")],
+    liveSessions: [
+      { id: "fixing", sessionName: "Fixing", workflowName: "Review", repoRoot: null, state: "working", tone: "running", run: run("a", { status: "completed" }) },
+      { id: "armed", sessionName: "Armed", workflowName: "Review", repoRoot: null, state: "idle", tone: "waiting", run: null },
+      { id: "reviewing", sessionName: "Reviewing", workflowName: "Review", repoRoot: null, state: "idle", tone: "waiting", run: run("open") },
+    ],
+    sessionGoneRuns: [run("gone", { sessionName: "Gone" })],
+    history: [run("done", { sessionName: "Shipped", status: "completed" })],
+  });
+  const band = buildBand(tabs, VIEW, open({ tabId: null, runId: null }));
+  const draw = (selected: typeof band) => words(drawWorkflowBand(UI, { ...FRAME, columns: 150 }, { band: selected, tabs, problem: null, loaded: true }, () => undefined));
+  assert.deepEqual(tabs.map(({ id }) => id), ["session:fixing", "session:armed", "session:reviewing", "sibling", "gone", "done"]);
+  assert.match(draw(band), /live sessions.*● Fixing.*○ Armed.*│ open runs.*⊘ Gone.*│ history.*✓ Shipped/);
+  assert.match(draw(band), /working · run completed/);
+  assert.match(draw(band), /Round 2 of 16/);
+  assert.deepEqual(bandKeyChange(band, tabs, "right"), { kind: "tab", tab: tabs[1] });
+  const armed = buildBand(tabs, VIEW, open({ tabId: "session:armed" }));
+  assert.match(draw(armed), /idle.*No workflow run yet/);
+  assert.equal(bandKeyChange(armed, tabs, "tab"), null);
+  assert.equal(bandKeyChange(armed, tabs, "down"), null);
+  const gone = buildBand(tabs, { ...VIEW, runId: "gone" }, open({ tabId: "gone", runId: "gone" }));
+  assert.match(draw(gone), /running · session gone/);
+  assert.match(draw(gone), /Round 2 of 16/);
+});
 
 test("the band follows the run until the person chooses: the first run, its stage now, its round as the dashboard counts them", () => {
   const band = buildBand(RUNS, VIEW, open())!;
-  assert.deepEqual([band.run.id, band.stage, band.pullRequestStage], ["a", 0, 1]);
+  assert.deepEqual([band.tab.run?.id, band.stage, band.pullRequestStage], ["a", 0, 1]);
   assert.deepEqual(band.round, { number: 2, total: 16, current: 2, inspectorOnly: false });
   assert.equal(buildBand(RUNS, VIEW, open({ stageIndex: 1 }))!.stage, 1);
-  assert.equal(buildBand(NO_RUNS, VIEW, open()), null, "no run has a tab");
+  assert.equal(buildBand([], VIEW, open()), null, "no run has a tab");
 });
 
 test("a view for another run, or for a round other than the one chosen, draws as loading", () => {
@@ -96,7 +121,7 @@ test("the tab strip is a window around the chosen run that fits the band", () =>
 
 test("the band reads as the question picker: a rule, a filled chip for the chosen run, Round N of T, the stages numbered with a cursor, and a legend", () => {
   const band = buildBand(RUNS, VIEW, open());
-  const tree = drawWorkflowBand(UI, FRAME, { band, runs: RUNS, problem: null, loaded: true }, () => undefined);
+  const tree = drawWorkflowBand(UI, FRAME, { band, tabs: RUNS, problem: null, loaded: true }, () => undefined);
   const text = words(tree);
   assert.match(text, /^─{100}/, "an accent rule on top");
   const chip = walk(tree).find((el) => el.props.key === "workflow-band:tab:a")!;
@@ -113,10 +138,10 @@ test("the band reads as the question picker: a rule, a filled chip for the chose
 });
 
 test("the pull request's step carries its number as a link, and opened shows the whole address to click", () => {
-  const closed = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, VIEW, open()), runs: RUNS, problem: null, loaded: true }, () => undefined);
+  const closed = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, VIEW, open()), tabs: RUNS, problem: null, loaded: true }, () => undefined);
   const links = (tree: unknown) => walk(tree).filter((el) => el.type === "Link").map((el) => [el.props.href, el.props.children]);
   assert.deepEqual(links(closed), [[PR.url, "#2465"]]);
-  const opened = drawWorkflowBand(UI, { ...FRAME, isFocused: true }, { band: buildBand(RUNS, VIEW, open({ stageIndex: 1 })), runs: RUNS, problem: null, loaded: true }, () => undefined);
+  const opened = drawWorkflowBand(UI, { ...FRAME, isFocused: true }, { band: buildBand(RUNS, VIEW, open({ stageIndex: 1 })), tabs: RUNS, problem: null, loaded: true }, () => undefined);
   assert.deepEqual(links(opened), [[PR.url, "#2465"], [PR.url, PR.url]]);
   assert.ok(words(opened).includes(HINT_FOCUSED));
   assert.match(words(opened), /PR #2465/);
@@ -124,7 +149,7 @@ test("the pull request's step carries its number as a link, and opened shows the
 
 test("pressing a stage row chooses that stage", () => {
   const picked: number[] = [];
-  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, VIEW, open()), runs: RUNS, problem: null, loaded: true }, (stage) => picked.push(stage));
+  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, VIEW, open()), tabs: RUNS, problem: null, loaded: true }, (stage) => picked.push(stage));
   const row = walk(tree).find((el) => el.props.key === "workflow-band:stage:1")!;
   assert.equal(row.type, "Button");
   (row.props.onPress as () => void)();
@@ -133,31 +158,31 @@ test("pressing a stage row chooses that stage", () => {
 
 test("an earlier round says which round the run is on now", () => {
   const earlier = { ...VIEW, round: { number: 1, inspectorOnly: false } };
-  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, earlier, open({ round: 1 })), runs: RUNS, problem: null, loaded: true }, () => undefined);
+  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, earlier, open({ round: 1 })), tabs: RUNS, problem: null, loaded: true }, () => undefined);
   assert.match(words(tree), /Round 1 of 16 · now on 2/);
 });
 
 test("with no run to show, the band says whether it is loading, empty or unreachable", () => {
-  const say = (problem: string | null, loaded: boolean) => words(drawWorkflowBand(UI, FRAME, { band: null, runs: NO_RUNS, problem, loaded }, () => undefined));
+  const say = (problem: string | null, loaded: boolean) => words(drawWorkflowBand(UI, FRAME, { band: null, tabs: [], problem, loaded }, () => undefined));
   assert.match(say(null, false), /Loading workflow runs/);
-  assert.match(say(null, true), /No workflow run has a live session right now, and none has finished/);
+  assert.match(say(null, true), /No live bound sessions or workflow runs to show/);
   assert.match(say("Mission Control is not answering.", true), /Mission Control is not answering/);
 });
 
 test("on a surface without links the pull request's number and address are printed", () => {
   const { Link: _link, ...noLinks } = UI;
-  const tree = drawWorkflowBand(noLinks, FRAME, { band: buildBand(RUNS, VIEW, open({ stageIndex: 1 })), runs: RUNS, problem: null, loaded: true }, () => undefined);
+  const tree = drawWorkflowBand(noLinks, FRAME, { band: buildBand(RUNS, VIEW, open({ stageIndex: 1 })), tabs: RUNS, problem: null, loaded: true }, () => undefined);
   assert.equal(walk(tree).some((el) => el.type === "Link"), false);
   assert.ok(words(tree).includes(PR.url));
 });
 
-const WITH_HISTORY: BandRuns = {
-  live: [run("a")],
+const WITH_HISTORY = bandTabs({
+  runs: [run("a")],
   history: [run("done", { status: "completed", sessionName: "Shipped" }), run("oops", { status: "failed", sessionName: "Broke" }), run("stop", { status: "cancelled", sessionName: "Stopped" })],
-};
+});
 
 test("finished runs follow the live ones behind a divider, dim, each with how it ended", () => {
-  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(WITH_HISTORY, VIEW, open()), runs: WITH_HISTORY, problem: null, loaded: true }, () => undefined);
+  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(WITH_HISTORY, VIEW, open()), tabs: WITH_HISTORY, problem: null, loaded: true }, () => undefined);
   const strip = walk(tree).find((el) => el.props.key === "workflow-band:tabs")!;
   const keys = walk(strip).map((el) => el.props.key);
   assert.ok(keys.indexOf("workflow-band:tab:a") < keys.indexOf("workflow-band:tabs:history"), "the divider comes after the live runs");
@@ -173,15 +198,15 @@ test("finished runs follow the live ones behind a divider, dim, each with how it
 test("a chosen finished run is the filled chip and its title says it has finished", () => {
   const view = { ...VIEW, runId: "done" };
   const band = buildBand(WITH_HISTORY, view, open({ runId: "done" }))!;
-  assert.deepEqual([band.run.id, band.finished, band.index], ["done", true, 1]);
-  const tree = drawWorkflowBand(UI, FRAME, { band, runs: WITH_HISTORY, problem: null, loaded: true }, () => undefined);
+  assert.deepEqual([band.tab.run?.id, band.tab.group === "history", band.index], ["done", true, 1]);
+  const tree = drawWorkflowBand(UI, FRAME, { band, tabs: WITH_HISTORY, problem: null, loaded: true }, () => undefined);
   assert.equal(walk(tree).find((el) => el.props.key === "workflow-band:tab:done")!.props.backgroundColor, "suggestion");
   assert.match(words(tree), /completed · finished/);
-  assert.equal(buildBand(WITH_HISTORY, VIEW, open())!.finished, false);
+  assert.equal(buildBand(WITH_HISTORY, VIEW, open())!.tab.group, "open");
 });
 
 test("no divider is drawn when the band lists no finished run", () => {
-  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, VIEW, open()), runs: RUNS, problem: null, loaded: true }, () => undefined);
+  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(RUNS, VIEW, open()), tabs: RUNS, problem: null, loaded: true }, () => undefined);
   assert.equal(walk(tree).some((el) => el.props.key === "workflow-band:tabs:history"), false);
 });
 
@@ -210,8 +235,8 @@ test("nothing the daemon wrote reaches the tree with an escape or a control char
       rows: [{ key: "n1", tone: "failed", title: `$ ${ESC}[32mnpm test${ESC}[0m`, meta: `Failed${ESC}[2K`, note: `${ESC}]0;title\u0007note`, tail: [`${ESC}[31m# fail 1${ESC}[0m`, "bell\u0007"] }],
     }],
   };
-  const runs: BandRuns = { live: [run("a", { workflowName: `${ESC}[1mFlow`, sessionName: `Name${ESC}[0m`, repoRoot: `/work/${ESC}[31mrepo` })], history: [] };
-  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(runs, dirty, open()), runs, problem: null, loaded: true }, () => undefined);
+  const tabs = bandTabs({ runs: [run("a", { workflowName: `${ESC}[1mFlow`, sessionName: `Name${ESC}[0m`, repoRoot: `/work/${ESC}[31mrepo` })] });
+  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(tabs, dirty, open()), tabs, problem: null, loaded: true }, () => undefined);
   const strings = walk(tree).flatMap((el) => (typeof el.props.children === "string" ? [el.props.children] : []));
   // eslint-disable-next-line no-control-regex
   assert.ok(strings.every((text) => !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(text)), "no escape or control character is drawn");
@@ -223,28 +248,28 @@ test("nothing the daemon wrote reaches the tree with an escape or a control char
 
 test("a run whose stages failed to load says why instead of loading forever", () => {
   const band = buildBand(RUNS, null, open())!;
-  const tree = drawWorkflowBand(UI, FRAME, { band, runs: RUNS, problem: "Mission Control answered 500.", loaded: true }, () => undefined);
+  const tree = drawWorkflowBand(UI, FRAME, { band, tabs: RUNS, problem: "Mission Control answered 500.", loaded: true }, () => undefined);
   assert.match(words(tree), /Mission Control answered 500\./);
   assert.doesNotMatch(words(tree), /Loading this run/);
 });
 
 test("the prompt lends the band a key only when the key moves something", () => {
-  const one: BandRuns = { live: [run("a")], history: [] };
+  const one = bandTabs({ runs: [run("a")] });
   const single = { ...VIEW, rounds: [2] };
   const alone = buildBand(one, single, open({ stageIndex: 0 }))!;
-  assert.equal(bandKeyChange(alone, allTabs(one), "left"), null, "one run: nothing to move to");
-  assert.equal(bandKeyChange(alone, allTabs(one), "up"), null, "first stage: up changes nothing");
-  assert.equal(bandKeyChange(alone, allTabs(one), "tab"), null, "one round: nothing to cycle");
-  assert.deepEqual(bandKeyChange(alone, allTabs(one), "down"), { kind: "stage", index: 1 });
+  assert.equal(bandKeyChange(alone, one, "left"), null, "one run: nothing to move to");
+  assert.equal(bandKeyChange(alone, one, "up"), null, "first stage: up changes nothing");
+  assert.equal(bandKeyChange(alone, one, "tab"), null, "one round: nothing to cycle");
+  assert.deepEqual(bandKeyChange(alone, one, "down"), { kind: "stage", index: 1 });
   const last = buildBand(one, single, open({ stageIndex: 1 }))!;
-  assert.equal(bandKeyChange(last, allTabs(one), "down"), null, "last stage: down changes nothing");
+  assert.equal(bandKeyChange(last, one, "down"), null, "last stage: down changes nothing");
   const many = buildBand(RUNS, VIEW, open())!;
-  assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "right"), { kind: "run", runId: "b" });
-  assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "left"), { kind: "run", runId: "b" }, "wraps");
-  assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "tab"), { kind: "round", round: 1 });
-  assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "R"), { kind: "round", round: 1 });
+  assert.deepEqual(bandKeyChange(many, RUNS, "right"), { kind: "tab", tab: RUNS[1] });
+  assert.deepEqual(bandKeyChange(many, RUNS, "left"), { kind: "tab", tab: RUNS[1] }, "wraps");
+  assert.deepEqual(bandKeyChange(many, RUNS, "tab"), { kind: "round", round: 1 });
+  assert.deepEqual(bandKeyChange(many, RUNS, "R"), { kind: "round", round: 1 });
   assert.equal(bandKeyChange(null, [], "left"), null, "no band: nothing");
-  assert.equal(bandKeyChange(buildBand(RUNS, null, open())!, allTabs(RUNS), "down"), null, "stages still loading");
+  assert.equal(bandKeyChange(buildBand(RUNS, null, open())!, RUNS, "down"), null, "stages still loading");
 });
 
 test("only the person's own move of the ring onto a stage row chooses that stage", () => {

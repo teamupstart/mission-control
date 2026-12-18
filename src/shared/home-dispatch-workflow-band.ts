@@ -3,8 +3,8 @@ import { z } from "zod";
 import { HOME_DISPATCH_STAGE_TONES, HomeDispatchStageMemberSchema } from "./home-dispatch.ts";
 
 /**
- * The workflow band's wire contract. `GET /dispatch/workflow-runs?history=N` lists the runs the band gives
- * a tab, live runs and then the newest finished ones;
+ * The workflow band's wire contract. `GET /dispatch/workflow-runs?history=N` lists live bound
+ * sessions, open runs and recent finished runs.
  * `GET /dispatch/workflow-runs/:id?round=N` answers one run's stages at one round, walked by the daemon
  * with the dashboard's own stage fold, so the mod draws them without carrying that fold in its bundle.
  * Both sit behind Headless mode and answer the caller `resolveCaller` accepts. Browser-safe: the daemon and
@@ -50,12 +50,28 @@ export const HomeDispatchWorkflowBandRunSchema = z.object({
 });
 export type HomeDispatchWorkflowBandRun = z.infer<typeof HomeDispatchWorkflowBandRunSchema>;
 
+export const HomeDispatchWorkflowBandSessionSchema = z.object({
+  id: Text,
+  sessionName: z.string(),
+  workflowName: z.string(),
+  repoRoot: z.string().nullable(),
+  /** The dashboard's session label and its corresponding band tone, independent of the run. */
+  state: Text,
+  tone: z.enum(["running", "waiting"]),
+  run: HomeDispatchWorkflowBandRunSchema.nullable(),
+});
+export type HomeDispatchWorkflowBandSession = z.infer<typeof HomeDispatchWorkflowBandSessionSchema>;
+
 export const HomeDispatchWorkflowBandRunsSchema = z.object({
   /** Open runs bound to a live session. */
   runs: z.array(HomeDispatchWorkflowBandRunSchema),
+  /** One entry per live session with an active binding, even before its first run. */
+  liveSessions: z.array(HomeDispatchWorkflowBandSessionSchema).optional(),
+  /** Open runs whose recorded session has exited or is missing, including unbound runs. */
+  sessionGoneRuns: z.array(HomeDispatchWorkflowBandRunSchema).optional(),
   /**
-   * The newest finished runs (completed, failed or cancelled), as many as `history` asked for, ordered as
-   * `runs` is. Optional so an older daemon's answer still parses; absent means none.
+   * The newest finished runs outside the live session group, as many as `history` asked for.
+   * Optional so an older daemon's answer still parses; absent means none.
    */
   history: z.array(HomeDispatchWorkflowBandRunSchema).optional(),
 });

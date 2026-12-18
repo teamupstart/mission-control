@@ -9,7 +9,7 @@ import {
   HomeDispatchWorkflowBandViewSchema,
   workflowBandPullRequest,
 } from "../src/shared/home-dispatch-workflow-band.ts";
-import type { WorkflowRunDetail, WorkflowRunSummary } from "../src/shared/workflow.ts";
+import type { WorkflowBindingSummary, WorkflowRunDetail, WorkflowRunSummary } from "../src/shared/workflow.ts";
 import { LADDER_NODE, LADDER_SUMMARY, attempt, ladderDetail, submission } from "./helpers/workflow-ladder.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -25,7 +25,7 @@ const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { closeDb } = await import("../src/server/db.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
-const { workflowBandHistory, workflowBandRuns, workflowBandView } = await import("../src/server/home-dispatch/workflow-band.ts");
+const { workflowBandList, workflowBandView } = await import("../src/server/home-dispatch/workflow-band.ts");
 
 after(() => {
   closeDb();
@@ -34,23 +34,24 @@ after(() => {
 
 const summary = (patch: Partial<WorkflowRunSummary>): WorkflowRunSummary => ({ ...LADDER_SUMMARY, ...patch });
 
-test("only open runs bound to a live session get a tab, the caller's repository first and each group newest first", () => {
-  const runs = workflowBandRuns([
-    summary({ id: "other-new", sessionId: "s1", repoRoot: "/other", updatedAt: 30 }),
-    summary({ id: "here-old", sessionId: "s1", repoRoot: "/here", updatedAt: 10 }),
-    summary({ id: "here-new", sessionId: "s2", repoRoot: "/here", updatedAt: 20 }),
+test("open runs are ordered by the caller's repository then recency, including runs with a gone session", () => {
+  const { runs, sessionGoneRuns } = workflowBandList([
+    summary({ id: "other-new", sessionId: live.id, repoRoot: "/other", updatedAt: 30 }),
+    summary({ id: "here-old", sessionId: live.id, repoRoot: "/here", updatedAt: 10 }),
+    summary({ id: "here-new", sessionId: fixing.id, repoRoot: "/here", updatedAt: 20 }),
     summary({ id: "dead-session", sessionId: "gone", repoRoot: "/here", updatedAt: 40 }),
     summary({ id: "unbound", sessionId: null, repoRoot: "/here", updatedAt: 50 }),
-    summary({ id: "done", sessionId: "s1", repoRoot: "/here", status: "completed", updatedAt: 60 }),
-  ], new Set(["s1", "s2"]), (root) => root === "/here");
+    summary({ id: "done", sessionId: live.id, repoRoot: "/here", status: "completed", updatedAt: 60 }),
+  ], [live, fixing], [], 3, (root) => root === "/here");
   assert.deepEqual(runs.map((run) => [run.id, run.inThisRepo]), [["here-new", true], ["here-old", true], ["other-new", false]]);
+  assert.deepEqual(sessionGoneRuns?.map((run) => run.id), ["unbound", "dead-session"]);
   assert.deepEqual(
     { round: runs[0]!.round, maxRepairRounds: runs[0]!.maxRepairRounds, workflowName: runs[0]!.workflowName },
     { round: 2, maxRepairRounds: 5, workflowName: "No-Mistakes Review" },
   );
 });
 
-test("history is the newest finished runs, live session or not, the caller's repository first, counted after that order", () => {
+test("history keeps the newest finished runs outside the live session group, caller's repository first", () => {
   const all = [
     summary({ id: "open", status: "running", sessionId: "s1", repoRoot: "/here", updatedAt: 90 }),
     summary({ id: "other-done", status: "completed", sessionId: "gone", repoRoot: "/other", updatedAt: 80 }),
@@ -58,10 +59,10 @@ test("history is the newest finished runs, live session or not, the caller's rep
     summary({ id: "here-cancelled", status: "cancelled", sessionId: null, repoRoot: "/here", updatedAt: 30 }),
     summary({ id: "here-done", status: "completed", sessionId: "s1", repoRoot: "/here", updatedAt: 10 }),
   ];
-  const here = (root: string | null) => root === "/here";
-  assert.deepEqual(workflowBandHistory(all, 3, here).map((run) => run.id), ["here-cancelled", "here-failed", "here-done"]);
-  assert.deepEqual(workflowBandHistory(all, 10, here).map((run) => run.id), ["here-cancelled", "here-failed", "here-done", "other-done"]);
-  assert.deepEqual(workflowBandHistory(all, 0, here), []);
+  const history = (count: number) => workflowBandList(all, [], [], count, (root) => root === "/here").history?.map((run) => run.id);
+  assert.deepEqual(history(3), ["here-cancelled", "here-failed", "here-done"]);
+  assert.deepEqual(history(10), ["here-cancelled", "here-failed", "here-done", "other-done"]);
+  assert.deepEqual(history(0), []);
 });
 
 test("a run's stages read as the dashboard's stage meter reads them, and it opens on the stage it is on", () => {
@@ -174,10 +175,28 @@ test("the stage whose session action opens the pull request is marked, and no ot
 // The routes, through the real app.
 const registry = new Registry();
 const live = registry.registerSdkSession({ id: "sdk:band-live", agent: "claude", name: "band-live", cwd: home, agentSessionId: "agent:band-live" });
+const fixing = registry.registerSdkSession({ id: "sdk:fixing", agent: "claude", name: "Fixing", cwd: home, repoRoot: home });
+const armed = registry.registerSdkSession({ id: "sdk:armed", agent: "claude", name: "Armed", cwd: home, repoRoot: home });
+const exited = registry.registerSdkSession({ id: "sdk:exited", agent: "claude", name: "Exited", cwd: home });
+registry.applyDriverEvent(fixing.id, { kind: "state", state: "working", activity: null });
+registry.applyDriverEvent(armed.id, { kind: "state", state: "idle", activity: null });
+registry.applyDriverEvent(exited.id, { kind: "exited", reason: "done", resumable: false });
+const binding = (sessionId: string, patch: Partial<WorkflowBindingSummary> = {}): WorkflowBindingSummary => ({
+  id: sessionId, sessionId, workflowId: "workflow", workflowVersionId: "version", workflowName: "No-Mistakes Review",
+  workflowVersion: 4, noteKey: sessionId, repoRoot: home, state: "active", triggerMode: "manual", deliveryMode: "preview", updatedAt: 1,
+  ...patch,
+});
+const bindings = [
+  binding(fixing.id), binding(fixing.id, { id: "second-binding" }), binding(armed.id),
+  binding(live.id, { state: "archived" }), binding(exited.id), binding("gone"),
+];
 const detail: WorkflowRunDetail = ladderDetail("gate");
 const runs = [
   summary({ id: "run", sessionId: live.id, repoRoot: home }),
   summary({ id: "stale", sessionId: "gone", repoRoot: home }),
+  summary({ id: "exited-open", sessionId: exited.id, status: "blocked", repoRoot: home, updatedAt: 50 }),
+  summary({ id: "fixing-old", sessionId: fixing.id, status: "failed", repoRoot: home, updatedAt: 60 }),
+  summary({ id: "fixing-latest", sessionId: fixing.id, status: "completed", repoRoot: home, updatedAt: 70 }),
   ...[1, 2, 3, 4].map((n) => summary({ id: `done-${n}`, status: "completed", sessionId: "gone", repoRoot: home, updatedAt: n })),
 ];
 const app = buildApp({
@@ -185,12 +204,29 @@ const app = buildApp({
   reviews: new ReviewManager(registry),
   tasks: new TaskManager(registry),
   queues: new QueueManager(registry),
-  // Only `runs()` and `run(id)` are read by the band's routes; the app reads its plan publications at start.
+  // The app also reads its plan publications at start.
   workflows: {
+    bindingSummaries: () => bindings,
     runs: () => runs,
     run: (id: string) => (id === "run" ? { kind: "found", detail } : { kind: "missing" }),
     localPlanPublication: () => null,
   } as never,
+});
+
+test("the daemon lists live bound sessions between runs and exposes open runs with a gone session", async () => {
+  setFlag("headless-mode", true);
+  const response = await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}`);
+  assert.equal(response.status, 200);
+  const wire: unknown = await response.json();
+  const body = HomeDispatchWorkflowBandRunsSchema.parse(wire);
+  assert.deepEqual(body.liveSessions?.map((session) => [session.id, session.state, session.tone, session.run?.id ?? null]), [
+    [fixing.id, "working", "running", "fixing-latest"],
+    [armed.id, "idle", "waiting", null],
+  ]);
+  assert.deepEqual(body.sessionGoneRuns?.map((run) => run.id), ["exited-open", "stale"]);
+  assert.deepEqual(body.history?.map((run) => run.id), ["done-4", "done-3", "done-2"]);
+  assert.equal(HomeDispatchWorkflowBandRunsSchema.safeParse({ runs: body.runs }).success, true);
+  assert.deepEqual(body, wire);
 });
 // The command line names its repository itself; a home session is resolved from its registration.
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "x-harness-surface": "cli" };

@@ -29,7 +29,7 @@ const VIEW = {
 };
 const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 30, bodyColumns: 100, scroll: { offset: 0, bodyRows: 30 }, view: {} } } as const;
 
-function world(on: On, registration: typeof REGISTRATION | null = REGISTRATION) {
+function world(on: On, registration: typeof REGISTRATION | null = REGISTRATION, list = () => RUNS) {
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -52,7 +52,7 @@ function world(on: On, registration: typeof REGISTRATION | null = REGISTRATION) 
     if (registration === null) return { value: { status: 404, ok: false, headers: {}, text: JSON.stringify({ error: "This feature is disabled.", feature: "headless-mode" }) } };
     if (path.startsWith("/dispatch/sessions")) return ok(registration);
     if (path.startsWith("/dispatch/workflow-runs/")) return ok(VIEW);
-    if (path.startsWith("/dispatch/workflow-runs")) return ok(RUNS);
+    if (path.startsWith("/dispatch/workflow-runs")) return ok(list());
     return ok({ residents: [] });
   });
   on("session.start", (_, e) => ({ cwd: e.cwd }));
@@ -102,6 +102,38 @@ test("with Headless mode off the command says so and opens nothing", async ($, o
   expect(seen.paths.some((path) => path.startsWith("/dispatch/workflow-runs"))).toBe(false);
   const ui = await $.ui.mount(BAND);
   expect(await ui.find({ type: "Text", text: /Mod run gate/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("the mod draws an armed session before its first run and polls the same session through a completed run", async ($, on) => {
+  const history = [{ ...RUNS.runs[0], id: "shipped", sessionName: "Shipped", status: "completed" }];
+  const sessionGoneRuns = [{ ...RUNS.runs[0], id: "gone", sessionName: "Gone" }];
+  let newest = null;
+  const { clock, seen } = world(on, REGISTRATION, () => ({
+    runs: [],
+    liveSessions: [{ id: "s1", sessionName: "Fixing", workflowName: "Review", repoRoot: null, state: "working", tone: "running", run: newest }],
+    sessionGoneRuns,
+    history,
+  }));
+  await start($, clock);
+  await $.command.run({ command: "mission-control-workflows", args: "" });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /live sessions/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /● Fixing/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /No workflow run yet/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /│ history/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /✓ Shipped/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /⊘ Gone/ })).toBeDefined();
+  expect(seen.paths.filter((path) => path.startsWith("/dispatch/workflow-runs/"))).toEqual([]);
+
+  newest = { ...RUNS.runs[0], status: "completed" };
+  await clock.advance(3_000);
+  await clock.settle();
+  expect(seen.paths).toContain("/dispatch/workflow-runs/run-1?session=s1");
+  expect(await ui.find({ type: "Text", text: /● Fixing/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /working · run completed/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /^Round 2$/ })).toBeDefined();
   await ui.unmount();
 });
 

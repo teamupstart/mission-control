@@ -171,7 +171,7 @@ export function fetchInbox(
   });
 }
 
-/** `GET /dispatch/workflow-runs`: the open runs of live sessions, then the newest `history` finished runs, the caller's repository first in each. */
+/** `GET /dispatch/workflow-runs`: live bound sessions, open runs and the newest `history` finished runs. */
 export function fetchWorkflowBandRuns(
   host: Fetcher,
   query: { repoRoot: string | null; sessionId: string; history: number },

@@ -234,6 +234,10 @@ test("groups verified conversation Replies once, preserves originals and drafts 
 
     await peer.setViewportSize({ width: 420, height: 800 });
     const narrowInbox = await openInbox(peer);
+    // The narrow layout opens on whichever entry is first, which is a question when the fake classifier's
+    // intent review has arrived. Go back to the list and pick the Replies group, so the step does not depend on it.
+    await narrowInbox.getByRole("button", { name: "‹ Inbox" }).click();
+    await repliesGroup(narrowInbox).getByRole("option").first().click();
     await expect(narrowInbox.getByRole("button", { name: "Mark 2 read" })).toBeVisible();
     const hasHorizontalOverflow = await narrowInbox.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
     expect(hasHorizontalOverflow).toBe(false);
@@ -304,7 +308,7 @@ test("a gone session says its history is unavailable, a changed conversation ask
     // 1. A Reply from a session that has ended says so, and still shows the stored copy.
     await repliesGroup(inbox).getByRole("option").filter({ hasText: "Heron" }).click();
     await expect(inbox.getByText(/Conversation history is no longer available in this window/)).toBeVisible();
-    await expect(inbox.getByText("Finished the migration and left the notes in the PR.")).toBeVisible();
+    await expect(inbox.getByRole("article", { name: /from Heron/ })).toContainText("Finished the migration and left the notes in the PR.");
 
     // 2. A reply to a conversation that changed waits for confirmation, then carries it.
     await repliesGroup(inbox).getByRole("option").filter({ hasText: "3 unread replies" }).click();

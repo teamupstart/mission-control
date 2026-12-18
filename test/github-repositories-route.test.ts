@@ -424,6 +424,21 @@ test("calls cancelled or timed out after reaching GitHub are charged, so repeati
   assert.equal(graphqlCalls().length, 3, "and a fourth call never starts");
 });
 
+test("a three-string search is admitted only if its extra points fit above the floor: refused at 50 and 51, admitted at 52", async () => {
+  process.env.FAKE_GH_ORGS = Array.from({ length: 150 }, (_, index) => `o${index}`).join(" "); // three search strings
+  const reset = new Date(T0 + 10 * 60 * 1000).toISOString();
+  for (const [remaining, admitted] of [[50, false], [51, false], [52, true]] as const) {
+    forgetGitHubRepositories();
+    forgetRepoCloneViewer();
+    process.env.FAKE_GH_RATE = `${remaining} ${reset}`;
+    await view("/api/github/repositories"); // learns the budget
+    noCalls();
+    const answer = await view(`/api/github/repositories?q=boundary${remaining}`);
+    assert.equal(graphqlCalls().length, admitted ? 1 : 0, `${remaining} remaining: ${admitted ? "admitted" : "refused"}`);
+    assert.equal(answer.paused !== null, !admitted, `${remaining} remaining: paused response`);
+  }
+});
+
 test("a search of three strings reserves three points: concurrent ones cannot start together at 52 remaining", async () => {
   process.env.FAKE_GH_ORGS = Array.from({ length: 150 }, (_, index) => `o${index}`).join(" "); // three search strings
   process.env.FAKE_GH_RATE = `52 ${new Date(T0 + 10 * 60 * 1000).toISOString()}`;

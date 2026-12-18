@@ -474,7 +474,7 @@ test("the real shipped catalog resolves all of No-Mistakes Review's durable vers
     triggerMode: "foreman_complete",
     deliveryMode: "live",
     maxRepairRounds: 15,
-    judgeRepairPolicy: { maxRounds: 7, exhaustion: "skip" },
+    judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" },
   });
   const v8 = store.getWorkflowVersionById("builtin-workflow:no-mistakes-review@8")!;
   assert.deepEqual(v8.completionPolicy, {

@@ -129,7 +129,7 @@ test("Chat about it is laid out with the options, above the text box and aligned
 
   const lastOption = await box(group.locator("label.decision-option").filter({ hasText: "eslint" }));
   const chatRow = await box(group.locator("label.decision-chat"));
-  const textBox = await box(group.getByPlaceholder("Other answer, or add context…"));
+  const textBox = await box(group.getByPlaceholder("Type your own answer directly, or pick an option above…"));
 
   // Directly after the last option, and the text box only after that.
   expect(chatRow.y).toBeGreaterThan(lastOption.y);
@@ -154,7 +154,7 @@ test("an option can be picked with context typed beside it, and both reach the a
   const modal = await openReview(dashboard);
   const group = modal.getByRole("group", { name: LINTER });
   const eslint = group.getByRole("radio", { name: /^eslint/ });
-  const text = group.getByPlaceholder("Other answer, or add context…");
+  const text = group.getByRole("textbox");
 
   await eslint.check();
   await text.click();
@@ -188,7 +188,7 @@ test("Chat about it can carry typed context too", async ({ dashboard, daemon }) 
   const modal = await openReview(dashboard);
   const group = modal.getByRole("group", { name: LINTER });
   const chat = group.getByRole("radio", { name: "Chat about it" });
-  const text = group.getByPlaceholder("Other answer, or add context…");
+  const text = group.getByRole("textbox");
 
   await chat.check();
   await text.fill("does biome cover our import rules?");

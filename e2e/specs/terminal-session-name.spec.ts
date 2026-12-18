@@ -143,6 +143,57 @@ test("a Ghostty dispatch keeps its task name through tab rewrites and daemon res
   }
 });
 
+test("Interrupt and deliver works after a terminal acknowledges the previous message", async ({ dashboard, daemon, request }) => {
+  const url = (path: string) => `${daemon.baseURL}${path}`;
+  const harness = await request.put(url("/api/harnesses/config"), {
+    data: { sessionRuntime: { claude: "terminal" }, terminalBackend: { claude: "ghostty" } },
+  });
+  expect(harness.ok()).toBe(true);
+  const created = await request.post(url("/api/tasks"), { data: {
+    repoRoot: daemon.repo, title: "Interrupt terminal work", intent: "Get ready for a follow-up",
+    kind: "ship", agent: "claude", workflowId: null,
+  } });
+  expect(created.ok()).toBe(true);
+  let session: Session | undefined;
+  await expect.poll(async () => {
+    const tasks = (await (await request.get(url("/api/tasks"))).json()) as Task[];
+    const active = tasks.find(task => task.title === "Interrupt terminal work");
+    if (active?.status !== "running") return false;
+    const sessions = (await (await request.get(url("/api/sessions"))).json()) as Session[];
+    session = sessions.find(candidate => candidate.id === active.sessionId);
+    return session !== undefined;
+  }, { timeout: 30_000 }).toBe(true);
+  const hook = async (event: "Stop" | "UserPromptSubmit", prompt?: string) => {
+    const response = await request.post(url(`/hooks/${event}`), {
+      headers: { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+      data: { agent: "claude", sessionId: "terminal-interrupt-fixture", cwd: session!.cwd, env: {}, prompt },
+    });
+    expect(response.status(), await response.text()).toBe(204);
+  };
+  await hook("Stop");
+  await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: "Interrupt terminal work" }).click();
+  const composer = dashboard.getByPlaceholder(/^Reply to this session/);
+  const input = () => readFileSync(join(daemon.home, "terminal-input.txt"), "utf8");
+  await composer.fill("Please start the first turn");
+  await composer.press("Enter");
+  // The fixture records paste and Enter separately. A hook before Enter would describe
+  // unrelated work and make the daemon correctly refuse to submit into the busy pane.
+  await expect.poll(input).toContain("Please start the first turnenter");
+  await hook("UserPromptSubmit", "Please start the first turn");
+  const first = dashboard.locator(".pending-turn").filter({ hasText: "Please start the first turn" });
+  await expect(first).toHaveCount(0);
+  await composer.fill("Please run the replacement turn");
+  await composer.press("Enter");
+  const next = dashboard.locator(".pending-turn").filter({ hasText: "Please run the replacement turn" });
+  const beforeInterrupt = input().length;
+  const accepted = dashboard.waitForResponse(response => response.url().endsWith("/deliver") && response.request().method() === "POST");
+  await next.getByRole("button", { name: "Interrupt and deliver", exact: true }).click();
+  expect((await accepted).ok()).toBe(true);
+  await expect.poll(() => input().slice(beforeInterrupt)).toContain("escape");
+  await hook("Stop");
+  await expect.poll(() => input().slice(beforeInterrupt)).toContain("Please run the replacement turnenter");
+});
+
 test.describe("an outside Ghostty session", () => {
   test.use({ outsideSessions: true });
 test("an external Ghostty session sharing a pane cwd has no writable destination", async ({ dashboard, daemon }) => {

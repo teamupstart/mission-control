@@ -29,6 +29,10 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
  * accounting path is otherwise untouched.
  */
 
+// Keep the fake Antigravity CLI signed out so Gemini quota runways do not pre-populate
+// the Spend chip before this spec asserts that an unmeasured fleet shows no chip.
+test.use({ daemonEnv: { FAKE_AGY_SIGNED_OUT: "1" } });
+
 const TASK = "write a haiku about flexbox";
 const FOLLOW_UP = "write one more about grid";
 

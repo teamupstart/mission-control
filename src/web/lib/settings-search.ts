@@ -1,5 +1,5 @@
 import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
-import { releasedFeatureFlags, resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
 export * from "@shared/settings-controls.ts";
@@ -77,7 +77,7 @@ export function buildSettingsBindings(sources: {
   }
   if (sources.featureFlags?.ready && !sources.featureFlags.pending) {
     const state = sources.featureFlags;
-    for (const flag of releasedFeatureFlags(FEATURE_FLAGS)) {
+    for (const flag of FEATURE_FLAGS) {
       map.set(`feature-flag-${flag.id}`, { get: () => resolveFeatureFlag(flag.id, state.config),
         set: enabled => { void state.set({ kind: "flag", id: flag.id, enabled }); } });
     }

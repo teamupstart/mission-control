@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import test, { before } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
-import { VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS } from "../src/shared/voice-speech.ts";
+import { VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS } from "../src/shared/voice-speech.ts";
 import { VoiceSpeechManager, type AnnouncementJob, type AnnouncementOutcome } from "../src/server/voice/speech.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -19,12 +19,12 @@ const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve();
 const VOICE = "supertonic-3/F2";
 const ANSWER = "Finch fixed the flaky test. The cause was a race in the scan. It now waits for the write. CI is green on the branch.";
 
-function harness(t: test.TestContext, options: { parts?: boolean; home?: string } = {}) {
+function harness(t: test.TestContext, options: { parts?: boolean; home?: string; now?: () => number; speed?: number } = {}) {
   const home = options.home ?? tempDir("speech-parts-");
   if (!options.home) t.after(() => rmSync(home, { recursive: true, force: true }));
   const { instance, proof } = fixtureVoiceSupervisor();
   const synthesized: string[] = [];
-  const pending: Array<{ text: string; resolve: () => void; reject: () => void }> = [];
+  const pending: Array<{ text: string; signal?: AbortSignal; part?: { index: number; count: number }; resolve: () => void; reject: (error?: Error) => void }> = [];
   const timers = new Map<number, { fn: () => void; ms: number }>();
   let timerId = 0;
   const claims = { admitted: [] as string[], handed: [] as string[],
@@ -32,27 +32,40 @@ function harness(t: test.TestContext, options: { parts?: boolean; home?: string 
     handOff(key: string) { if (this.handed.includes(key)) return false; this.handed.push(key); return true; } };
   const parts = { value: options.parts ?? true };
   const manager = new VoiceSpeechManager({
-    directory: join(home, "voice"), now: Date.now, changed() {}, claims,
+    directory: join(home, "voice"), now: options.now ?? Date.now, changed() {}, claims,
+    speechSpeed: options.speed !== undefined ? () => options.speed! : undefined,
     setTimer: (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; },
     clearTimer: id => { timers.delete(id as number); },
     target: (purpose, voice) => purpose === "announcement" || purpose === "reply"
       ? voice ? { instance, voice, parts: parts.value } : null
       : { instance, voice: { engine: "neural", id: VOICE } },
-    synthesizer: { warm() {}, stop() {}, synthesize: text => new Promise((resolve, reject) => {
+    synthesizer: { warm() {}, stop() {}, synthesize: (text, _voice, opts) => new Promise((resolve, reject) => {
       synthesized.push(text);
-      pending.push({ text, resolve: () => resolve({ wav: new Uint8Array([synthesized.length]), durationMs: 900 }), reject: () => reject(new Error("synthesis failed")) });
+      pending.push({
+        text, signal: opts?.signal, part: opts?.part,
+        resolve: () => resolve({ wav: new Uint8Array([synthesized.length]), durationMs: 900 }),
+        reject: (error = new Error("synthesis failed")) => reject(error),
+      });
     }) },
   });
   t.after(() => manager.dispose());
   manager.supervised(instance, "started", proof("started"));
   const resolveNext = async () => { pending.shift()?.resolve(); await flush(); };
-  const rejectNext = async () => { pending.shift()?.reject(); await flush(); };
+  const rejectNext = async (error?: Error) => { pending.shift()?.reject(error); await flush(); };
   /**
    * Fire the timers armed for exactly `ms`, as a deadline passing would. Over a copy: a fired
-   * deadline can arm another of the same length (the stop confirmation), which must wait its turn.
+   * deadline can arm another of the same length (the stop confirmation or retry), which must wait its turn.
    */
   const fire = (ms: number) => { for (const [id, timer] of Array.from(timers)) if (timer.ms === ms) { timers.delete(id); timer.fn(); } };
   return { manager, instance, synthesized, pending, resolveNext, rejectNext, fire, claims, parts, home };
+}
+
+function captureWarnings(t: test.TestContext): string[] {
+  const lines: string[] = [];
+  const original = console.warn;
+  console.warn = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  t.after(() => { console.warn = original; });
+  return lines;
 }
 
 function answer(eventKey: string, overrides: Partial<AnnouncementJob> = {}) {
@@ -125,20 +138,86 @@ test("a Brief line, and any line to a listener without audioParts, is one part w
   assert.deepEqual(old.synthesized, []);
 });
 
-test("a part that fails to synthesize ends the answer after the last good part, as stopped", async t => {
-  const { manager, instance, resolveNext, rejectNext } = harness(t);
+test("a part that fails to synthesize retries once, logs diagnostics without text, and ends as stopped when retries are exhausted", async t => {
+  assert.equal(VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS, VOICE_SPEECH_PREPARE_LIMIT_MS);
+  let clock = 5_000;
+  const warnings = captureWarnings(t);
+  const { manager, instance, synthesized, resolveNext, rejectNext } = harness(t, { now: () => clock, speed: 1.5 });
   const { job, outcomes } = answer("final:session:s-1:r-2");
   const opened = manager.open("announcement", "", null, job)!;
   await resolveNext();
   playPart(manager, instance, opened.id, 1);
-  await rejectNext();
+  clock += 320;
+  await rejectNext(new Error("Speech helper exited"));
+  assert.equal(synthesized.filter(text => text === "The cause was a race in the scan.").length, 2, "part 2 retried once");
+  clock += 410;
+  await rejectNext(new Error("Speech helper exited"));
+  assert.equal(synthesized.filter(text => text === "The cause was a race in the scan.").length, 2, "no third attempt");
   assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 1), "accepted");
   assert.deepEqual(manager.speak(instance), { id: opened.id, stop: true }, "the listener is told to stop, not given part 2");
   manager.event(opened.id, instance, "ended", "stopped");
   assert.deepEqual(outcomes, ["stopped"]);
+  const synthLogs = warnings.filter(line => line.startsWith("[voice] speech synthesis "));
+  assert.equal(synthLogs.length, 2, synthLogs.join("\n"));
+  assert.match(synthLogs[0]!, /part=2\/4 attempt=1 reason=error retrying=yes elapsedMs=320 limitMs=15000 textChars=33 words=8 speed=1\.5 .* job=/u);
+  assert.match(synthLogs[1]!, /part=2\/4 attempt=2 reason=error retrying=no elapsedMs=410 limitMs=15000 textChars=33 words=8 speed=1\.5 .* job=/u);
+  assert.doesNotMatch(warnings.join("\n"), /Finch|flaky|race|scan/u, "never leak spoken prose in logs");
 });
 
-test("a part still synthesizing at its deadline ends the answer, while the listener waits between parts", async t => {
+test("a transient timeout or error on Part 2 recovers on retry and finishes every part without cutoff", async t => {
+  for (const mode of ["timeout-error", "deadline-timer", "helper-error"] as const) {
+    let clock = 1_000;
+    const warnings = captureWarnings(t);
+    const { manager, instance, synthesized, pending, resolveNext, rejectNext, fire } = harness(t, { now: () => clock, speed: 2 });
+    const { job, outcomes } = answer(`final:session:s-1:recover-${mode}`);
+    const opened = manager.open("announcement", "", null, job)!;
+    await resolveNext();
+    playPart(manager, instance, opened.id, 1);
+    const firstPart2 = pending[0]!;
+    let expectedElapsedMs: number;
+    if (mode === "deadline-timer") {
+      // Part 1 finishes at 900 ms and the listener awaits Part 2 when the 15 s lookahead timer fires.
+      clock += 900;
+      assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 1), "accepted");
+      clock += 14_100;
+      expectedElapsedMs = 15_000;
+      fire(VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS);
+      assert.equal(firstPart2.signal?.aborted, true, "timed-out attempt is aborted so the helper is reaped");
+      pending.shift();
+      await flush();
+    } else if (mode === "timeout-error") {
+      clock += 600;
+      expectedElapsedMs = 600;
+      await rejectNext(new DOMException("Synthesis timed out", "TimeoutError"));
+      assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 1), "accepted");
+    } else {
+      clock += 450;
+      expectedElapsedMs = 450;
+      await rejectNext(new Error("Speech helper exited"));
+      assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 1), "accepted");
+    }
+    assert.equal(synthesized.filter(text => text === "The cause was a race in the scan.").length, 2, `${mode}: retried part 2`);
+    // Attempt 2 resolves while the listener awaits part 2 -> advances immediately.
+    await resolveNext();
+    assert.deepEqual(manager.speak(instance), { id: opened.id, kind: "audio", durationMs: 900, part: 2, last: false }, mode);
+    playPart(manager, instance, opened.id, 2);
+    await resolveNext();
+    assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 2), "accepted");
+    playPart(manager, instance, opened.id, 3);
+    await resolveNext();
+    assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 3), "accepted");
+    playPart(manager, instance, opened.id, 4);
+    assert.equal(manager.event(opened.id, instance, "ended", "finished", false, 4), "accepted");
+    assert.deepEqual(outcomes, ["finished"], mode);
+    const synthLogs = warnings.filter(line => line.startsWith("[voice] speech synthesis "));
+    assert.equal(synthLogs.length, 1, `${mode}: logs only the failed attempt`);
+    const expectedReason = mode === "helper-error" ? "error" : "timeout";
+    assert.match(synthLogs[0]!, new RegExp(`part=2/4 attempt=1 reason=${expectedReason} retrying=yes elapsedMs=${expectedElapsedMs} limitMs=15000 textChars=33 words=8 speed=2 .* job=${opened.id}$`, "u"));
+    assert.doesNotMatch(warnings.join("\n"), /Finch|flaky|race|scan/u, "never leak spoken prose in logs");
+  }
+});
+
+test("a part still synthesizing past both deadline attempts ends the answer while the listener waits between parts", async t => {
   const { manager, instance, resolveNext, fire, pending } = harness(t);
   const { job, outcomes } = answer("final:session:s-1:r-3");
   const opened = manager.open("announcement", "", null, job)!;
@@ -148,13 +227,143 @@ test("a part still synthesizing at its deadline ends the answer, while the liste
   assert.equal(manager.speak(instance)?.id, opened.id);
   assert.equal("stop" in manager.speak(instance)!, false, "waiting for a part that may still arrive in time");
   fire(VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS);
+  assert.equal(pending[0]?.signal?.aborted, true, "attempt 1 aborted on timeout");
+  assert.equal("stop" in manager.speak(instance)!, false, "retry attempt 2 is now in flight");
+  fire(VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS);
+  assert.equal(pending[1]?.signal?.aborted, true, "attempt 2 aborted on timeout");
   assert.deepEqual(manager.speak(instance), { id: opened.id, stop: true });
-  // A late result cannot restart the answer.
+  // Late results from either attempt cannot restart the answer.
+  pending.shift()?.resolve();
   pending.shift()?.resolve();
   await flush();
   assert.deepEqual(manager.speak(instance), { id: opened.id, stop: true });
   manager.event(opened.id, instance, "ended", "stopped");
   assert.deepEqual(outcomes, ["stopped"]);
+});
+
+test("cancellation during Part 2 lookahead aborts promptly without retrying or logging a synthesis failure", async t => {
+  for (const cancel of ["stop", "press", "revalidate", "dispose"] as const) {
+    const warnings = captureWarnings(t);
+    const { manager, instance, synthesized, pending, resolveNext } = harness(t);
+    let valid = true;
+    const { job } = answer(`final:session:s-1:cancel-${cancel}`, { valid: () => valid });
+    const opened = manager.open("announcement", "", null, job)!;
+    await resolveNext();
+    playPart(manager, instance, opened.id, 1);
+    const lookahead = pending.shift()!;
+    assert.equal(lookahead.text, "The cause was a race in the scan.");
+    assert.equal(lookahead.signal?.aborted, false);
+    if (cancel === "stop") manager.stop(opened.id);
+    else if (cancel === "press") manager.interruptForPress();
+    else if (cancel === "revalidate") { valid = false; manager.revalidate(); }
+    else manager.dispose();
+    assert.equal(lookahead.signal?.aborted, true, `${cancel}: lookahead aborted immediately`);
+    lookahead.reject(new DOMException("Aborted", "AbortError"));
+    await flush();
+    assert.equal(synthesized.filter(text => text === "The cause was a race in the scan.").length, 1, `${cancel}: no retry after cancel`);
+    assert.deepEqual(warnings.filter(line => line.startsWith("[voice] speech synthesis ")), [], `${cancel}: no spurious failure log`);
+  }
+});
+
+test("an overly long single-sentence Detailed answer splits into balanced synthesis parts and preserves job text", async t => {
+  const { manager, instance, synthesized, resolveNext } = harness(t);
+  const longSingleSentence =
+    "The deployment finished cleanly across every regional cluster after the queue drained; " +
+    "the worker metrics stayed stable throughout the rollout, while the secondary health probes confirmed zero dropped requests, " +
+    "and all verification checks passed without manual intervention.";
+  const { job, outcomes } = answer("final:session:s-1:long-single", { render: () => longSingleSentence });
+  const opened = manager.open("announcement", "", null, job)!;
+  await resolveNext();
+  assert.equal(opened.text, longSingleSentence, "job.text keeps the original line for revalidation");
+  assert.ok((opened.parts ?? 1) > 1, "long single sentence splits into multiple parts");
+  const totalParts = opened.parts!;
+  for (let part = 1; part <= totalParts; part++) {
+    const directive = manager.speak(instance);
+    assert.deepEqual(directive, { id: opened.id, kind: "audio", durationMs: 900, part, last: part === totalParts });
+    playPart(manager, instance, opened.id, part);
+    if (part < totalParts) {
+      await resolveNext();
+      assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, part), "accepted");
+    } else {
+      assert.equal(manager.event(opened.id, instance, "ended", "finished", false, part), "accepted");
+    }
+  }
+  assert.deepEqual(outcomes, ["finished"]);
+  assert.equal(synthesized.length, totalParts);
+  assert.equal(synthesized.join(" "), longSingleSentence, "every word and punctuation mark is preserved across split parts");
+});
+
+test("yielding to an incoming routing question skips retrying a failed Part 2 lookahead", async t => {
+  const warnings = captureWarnings(t);
+  const { manager, instance, synthesized, resolveNext, rejectNext } = harness(t);
+  const { job, outcomes } = answer("final:session:s-1:yield-no-retry");
+  const opened = manager.open("announcement", "", null, job)!;
+  await resolveNext();
+  playPart(manager, instance, opened.id, 1);
+  assert.ok(manager.open("ask", "Finch or Wren?", "card-yield"));
+  await rejectNext(new Error("Speech helper exited"));
+  assert.equal(synthesized.filter(text => text === "The cause was a race in the scan.").length, 1, "no retry once endAfterPart is set");
+  const synthLogs = warnings.filter(line => line.startsWith("[voice] speech synthesis "));
+  assert.equal(synthLogs.length, 1, synthLogs.join("\n"));
+  assert.match(synthLogs[0]!, /part=2\/4 attempt=1 reason=error retrying=no /u);
+  assert.equal(manager.event(opened.id, instance, "part-ended", undefined, false, 1), "accepted");
+  assert.deepEqual(manager.speak(instance), { id: opened.id, stop: true });
+  manager.event(opened.id, instance, "ended", "stopped");
+  assert.deepEqual(outcomes, ["stopped"]);
+});
+
+test("Part 1 preparation failure logs retry and terminal exhaustion diagnostics without leaking text", async t => {
+  let clock = 4_000;
+  const warnings = captureWarnings(t);
+  const { manager, instance, synthesized, rejectNext } = harness(t, { now: () => clock, speed: 1.5 });
+  const { job, outcomes } = answer("final:session:s-1:part1-fail");
+  const opened = manager.open("announcement", "", null, job)!;
+  assert.equal(synthesized.length, 1);
+
+  clock += 240;
+  await rejectNext(new Error("Speech helper exited"));
+  assert.equal(opened.state, "preparing", "Part 1 retries once within preparation deadline");
+  assert.equal(synthesized.length, 2);
+
+  clock += 310;
+  await rejectNext(new DOMException("Synthesis timed out", "TimeoutError"));
+  assert.equal(synthesized.length, 2, "no third attempt on Part 1");
+  assert.equal(opened.state, "failed");
+  assert.equal(manager.speak(instance), null);
+  assert.deepEqual(outcomes, ["failed"]);
+
+  const synthLogs = warnings.filter(line => line.startsWith("[voice] speech synthesis "));
+  assert.equal(synthLogs.length, 2, synthLogs.join("\n"));
+  assert.match(synthLogs[0]!, new RegExp(`part=1/4 attempt=1 reason=error retrying=yes elapsedMs=240 limitMs=${VOICE_SPEECH_PREPARE_LIMIT_MS} textChars=27 words=5 speed=1\\.5 .* job=${opened.id}$`, "u"));
+  assert.match(synthLogs[1]!, new RegExp(`part=1/4 attempt=2 reason=timeout retrying=no elapsedMs=310 limitMs=${VOICE_SPEECH_PREPARE_LIMIT_MS} textChars=27 words=5 speed=1\\.5 .* job=${opened.id}$`, "u"));
+  assert.doesNotMatch(warnings.join("\n"), /Finch|flaky|race|scan/u, "never leak spoken prose in logs");
+});
+
+test("Part 1 preparation deadline expiry aborts synthesis and logs timeout diagnostics without leaking text", async t => {
+  let clock = 2_000;
+  const warnings = captureWarnings(t);
+  const { manager, instance, synthesized, pending, fire } = harness(t, { now: () => clock, speed: 1.25 });
+  const { job, outcomes } = answer("final:session:s-1:part1-expire");
+  const opened = manager.open("announcement", "", null, job)!;
+  const firstAttempt = pending.shift()!;
+  assert.equal(firstAttempt.signal?.aborted, false);
+
+  clock += VOICE_SPEECH_PREPARE_LIMIT_MS;
+  fire(VOICE_SPEECH_PREPARE_LIMIT_MS);
+  assert.equal(firstAttempt.signal?.aborted, true, "preparation deadline aborts in-flight Part 1 synthesis");
+  assert.equal(opened.state, "failed");
+  assert.equal(manager.speak(instance), null);
+  assert.deepEqual(outcomes, ["failed"]);
+
+  // Late rejection after expiry must neither retry nor emit a duplicate synthesis log.
+  firstAttempt.reject(new DOMException("Aborted", "AbortError"));
+  await flush();
+  assert.equal(synthesized.length, 1);
+
+  const synthLogs = warnings.filter(line => line.startsWith("[voice] speech synthesis "));
+  assert.equal(synthLogs.length, 1, synthLogs.join("\n"));
+  assert.match(synthLogs[0]!, new RegExp(`part=1/4 attempt=1 reason=timeout retrying=no elapsedMs=${VOICE_SPEECH_PREPARE_LIMIT_MS} limitMs=${VOICE_SPEECH_PREPARE_LIMIT_MS} textChars=27 words=5 speed=1\\.25 .* job=${opened.id}$`, "u"));
+  assert.doesNotMatch(warnings.join("\n"), /Finch|flaky|race|scan/u, "never leak spoken prose in logs");
 });
 
 test("ended finished before the last part is not fully spoken", async t => {

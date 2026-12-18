@@ -2,7 +2,6 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
-export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
 export const WORKFLOW_SESSION_RECOVERY_FLAG_ID = "workflow-session-recovery" as const;
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const INSPECTOR_RECOVERY_FLAG_ID = "local-inspector-recovery" as const;
@@ -39,6 +38,8 @@ export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
 export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source" as const;
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
+export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
+export const WORKFLOW_MCP_AUTHORING_FLAG_ID = "workflow-mcp-authoring" as const;
 
 export const FEATURE_FLAGS = [
   { id: "preview-navigation", label: "Preview navigation", description: "Try a new way to move between sessions while keeping your existing workspace, preferences and running tasks exactly where you left them.", stage: "preview", keywords: ["wayfinding"] },

@@ -469,10 +469,14 @@ restoration. Ship keeps the mission's own choice, which starts on None (see
 The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
 other kinds change what the agent is told and what counts as finished.
 
-**bugfix** investigates and repairs a reported issue and produces a reviewable diff. It pauses
-for the operator's chosen fix path via `request_input` before implementing and verifying the
-fix; see [Task completion contract](agent-guides/architecture.md#task-completion-contract) for
-the full sequence and multi-turn handoff boundary. Its default
+**bugfix** performs a deep root-cause investigation and reproduces a reported issue where
+practical before framing options, then produces a reviewable diff. Before proposing approaches
+through `request_input`, it evaluates whether the bug belongs to an unnecessary edge case,
+behavior, or feature that could be removed, simplified, or avoided (including that path with
+tradeoffs when warranted alongside targeted fixes), and pauses for the operator's chosen path
+before implementing and verifying the change; see
+[Task completion contract](agent-guides/architecture.md#task-completion-contract) for the full
+sequence and multi-turn handoff boundary. Its default
 [Bug Fix Review](workflows.md#built-in-workflows) workflow checks root cause, regression proof,
 and code risk before the pull request; explicit workflows and None still win.
 
@@ -626,7 +630,16 @@ same way. Nothing changes on submit, so the daemon still refuses a path that is 
 checkout. A disabled **Dispatch now** or **Add to backlog** says what it is waiting for on hover
 and focus: **Choose a repository first**, then **Describe the task first**. The empty fleet,
 while Setup reports no repository, offers **Dispatch your first agent** and **Set up
-repositories** under its usual sentences.
+repositories** under its usual sentences. With the
+[Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) preview
+on, the empty index shows the first-run clone card in the Repo step instead of the note: a GitHub
+name or address is cloned into a clone folder you confirm, trusted in the same click if you tick
+it, and the checkout then fills the Repo field with the clone's done row, and the agent
+configuration it carries, still under it (Guided resumes at Kind). On any install, a first run
+included, the same preview replaces the GitHub-name note with a clone row under the Repo field,
+and **Dispatch now** becomes **Clone and dispatch**: the repository is cloned first and the task is
+filed against the checkout it lands in; see
+[Clone from the Repo field](configuration.md#clone-repositories-from-github-preview).
 
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,

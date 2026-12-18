@@ -82,6 +82,11 @@ const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.t
 // different files is how they drift.
 const { runGrantNotice, runRefusedCompletionSentence } =
   await import("../src/web/workflows/run-model.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { PULL_REQUEST_WRITING_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+
+// Workflow resumption specs cover non-draft workflow progression unless a test enables pull-request-writing.
+applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 
 const db = openDb();
 

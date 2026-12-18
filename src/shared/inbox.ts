@@ -114,6 +114,15 @@ export const INBOX_ACTIONS = [
   { id: "mark-done", label: "Mark done", spoken: { named: "{name}, mark done", whileOpen: null }, clickOnly: null },
   { id: "resubmit", label: "Resubmit", spoken: { named: "{name}, resubmit", whileOpen: null }, clickOnly: null },
   { id: "push", label: "Tell it to push", spoken: { named: "{name}, push", whileOpen: null }, clickOnly: null },
+  // The unstarted-workflow Stuck row (`foreman-workflow-auto-submit`): start the bound workflow
+  // that has not started, or, for an unresolved intent, accept that intent and then start it.
+  { id: "submit-unstarted", label: "Submit now", spoken: { named: "{name}, submit now", whileOpen: null }, clickOnly: null },
+  {
+    id: "accept-and-start",
+    label: "Accept intent and start workflow",
+    spoken: { named: "{name}, accept intent and start workflow", whileOpen: null },
+    clickOnly: null,
+  },
   { id: "stop", label: "Interrupt", spoken: { named: "{name}, stop", whileOpen: null }, clickOnly: null },
   { id: "message", label: "Send", spoken: { named: "{name}, ...", whileOpen: "reply, ..." }, clickOnly: null },
   { id: "open-session", label: "Open session", spoken: null, clickOnly: "navigation" },
@@ -142,6 +151,13 @@ export const INBOX_ACTIONS = [
   { id: "mute-replies", label: "Mute replies", spoken: null, clickOnly: "dismissal" },
   // Expand or collapse a Reply or Report preview to read its full retained Markdown.
   { id: "toggle-full-text", label: "Show full text", spoken: null, clickOnly: "disclosure" },
+  // Focused Inbox Phase 3: conversation-group disclosure, explicit snapshot batch read, member
+  // selection, user-directed conversation navigation, and replacement-target handoff confirmation.
+  { id: "toggle-originals", label: "Show originals", spoken: null, clickOnly: "disclosure" },
+  { id: "mark-group-read", label: "Mark read", spoken: null, clickOnly: "section-wide" },
+  { id: "open-conversation", label: "Open conversation", spoken: null, clickOnly: "navigation" },
+  { id: "select-original", label: "Select original", spoken: null, clickOnly: "disclosure" },
+  { id: "confirm-handoff", label: "Confirm handoff", spoken: null, clickOnly: "disclosure" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

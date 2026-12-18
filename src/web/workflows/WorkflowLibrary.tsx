@@ -1,5 +1,3 @@
-import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
 import { useWorkflowCommandSlots } from "./useWorkflowCommandSlots.ts";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
@@ -36,8 +34,8 @@ import {
   stageBlockers,
   type StageNode,
 } from "@shared/workflow-stages.ts";
+import { autoLayoutWorkflow } from "@shared/workflow-layout.ts";
 import {
-  autoLayoutWorkflow,
   WorkflowCanvas,
   type WorkflowCanvasHandle,
   type WorkflowSelection,
@@ -202,17 +200,15 @@ export function workflowEditorMode(
 export function WorkflowStateNotice({
   builtin,
   archived,
-  judgeLimits = false,
 }: {
   builtin: boolean;
   archived: boolean;
-  judgeLimits?: boolean;
 }): React.JSX.Element | null {
   if (builtin) {
     return (
       <p className="wf-state builtin">
         Built-in - this workflow ships with Mission Control, always carries the graph this
-        build was made from, and is already published. Only its {judgeLimits ? "repair settings" : "maximum repair rounds"} can be
+        build was made from, and is already published. Only its repair settings can be
         changed here. Duplicate it to make a copy you own and can edit.
       </p>
     );
@@ -300,7 +296,6 @@ export function WorkflowLibrary({
    */
   onBindWorkflow?: (workflow: WorkflowDefinition) => void;
 }): React.JSX.Element {
-  const judgeLimits = useFeatureFlag(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID);
   const ordered = useMemo(() => [...summaries].sort((a, b) => a.name.localeCompare(b.name)), [summaries]);
   const active = ordered.filter((workflow) => workflow.archivedAt === null);
   const [showArchived, setShowArchived] = useState(false);
@@ -1147,7 +1142,6 @@ export function WorkflowLibrary({
             </header>
             <WorkflowStateNotice
               builtin={workflow.builtin}
-              judgeLimits={judgeLimits}
               archived={workflow.archivedAt !== null}
             />
             {mode === "graph" && blockers.length > 0 && (

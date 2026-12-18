@@ -48,11 +48,8 @@ function settle(path: string): void {
   utimesSync(path, hourAgo, hourAgo);
 }
 
-test("automatic cleanup reports in Dry run, holds leftovers when On, restores one, and hides with its preview", async ({ dashboard, daemon }) => {
+test("automatic cleanup reports in Dry run, holds leftovers when On, restores one, and hides when disabled", async ({ dashboard, daemon }) => {
   test.setTimeout(6 * 60_000);
-  expect((await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "automatic-worktree-cleanup", enabled: true },
-  })).ok()).toBe(true);
   // A native pool makes the seeded repository one Mission Control knows about.
   const acquired = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
     data: { repositoryPath: daemon.repo, label: "sweep fixture pool" },

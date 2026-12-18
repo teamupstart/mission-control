@@ -1,5 +1,6 @@
 import { expect, test } from "../fixtures/test.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 
 /**
  * A display item that ships OFF ships off on an UPGRADE, not only on a fresh profile.
@@ -61,6 +62,7 @@ test("an upgraded profile that customised this panel still gets Workflow details
   // The raw `page` fixture, not `dashboard`: that one PUTs preferences of its own on the way
   // in, which would overwrite the very row this spec is about.
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Board cards");
   const panel = page.locator('[data-anchor="display/board-card"]');
   await expect(panel).toBeVisible();
 
@@ -82,6 +84,7 @@ test("an upgraded profile that customised this panel still gets Workflow details
     .getByRole("button", { name: "Show full workflow" })).toBeVisible();
 
   await page.reload();
+  await openDisplaySection(page, "Board cards");
   await expect(page.locator('[data-anchor="display/board-card"]')
     .getByRole("checkbox", { name: ITEM, exact: true })).toBeChecked();
   await expect(page.locator(".board-card-preview-stage")
@@ -91,6 +94,7 @@ test("an upgraded profile that customised this panel still gets Workflow details
   await page.locator('[data-anchor="display/board-card"]')
     .getByRole("checkbox", { name: ITEM, exact: true }).uncheck();
   await page.reload();
+  await openDisplaySection(page, "Board cards");
   await expect(page.locator('[data-anchor="display/board-card"]')
     .getByRole("checkbox", { name: ITEM, exact: true })).not.toBeChecked();
 });

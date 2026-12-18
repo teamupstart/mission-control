@@ -18,6 +18,7 @@ import { validateLlmImages } from "./images.ts";
 import { finishReviewConversation } from "./review-conversation.ts";
 import { ProviderFailure } from "./provider-failure.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
+import { liveRun } from "../live-run.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import type { LlmRunOptions, LlmRunner } from "@shared/llm.ts";
 import { reviewCorrectionSpendId, type LlmSpendReport } from "@shared/llm-spend.ts";
@@ -401,6 +402,7 @@ function codexRun(beforeTurn?: () => void, form?: { account: FormSubscriptionAcc
         const env = form ? { ...form.account.env } : headlessEnv();
         const child = (() => {
           try {
+            liveRun.assertCanStart();
             beforeTurn?.();
             return spawn(executable.path, args, {
               ...processLifetime.treeRootOptions,
@@ -542,6 +544,7 @@ export const codexRunner: LlmRunner = {
   async prepareFormConversation(signal) {
     // This SDK constructs a persistent exec and offers no ephemeral turn option.
     if (resolveCodexTransport() !== "exec") return null;
+    liveRun.assertCanStart();
     const account = await probeFormSubscription("codex", signal);
     if (!account || account === "signed-out") return account;
     return {
@@ -549,6 +552,9 @@ export const codexRunner: LlmRunner = {
       async run(prompt, { schema: _schema, ...opts }) {
         // Codex strict schemas require all properties; a patch contains changed keys only.
         // The form service validates every reply against the live patch schema.
+        // This subscription path does not run through the tracked observedRunner.
+        liveRun.assertCanStart();
+        using _operation = liveRun.track();
         const catalog = await privateCodexCatalog(account, opts.model, opts.signal);
         try {
           const text = await codexRun(undefined, { account, catalog })(prompt, { ...opts, role: "voice:form-fill" });

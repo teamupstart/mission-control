@@ -69,18 +69,10 @@ function lockedFields(detail: Detail) {
   };
 }
 
-async function disableJudgeRepairLimits(dashboard: Page, daemon: DaemonHandle): Promise<void> {
-  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: false },
-  });
-  expect(flag.ok()).toBe(true);
-}
-
 test("a built-in workflow's repair rounds can be changed and saved, and nothing else can", async ({
   dashboard,
   daemon,
 }) => {
-  await disableJudgeRepairLimits(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   const before = await builtinDetail(daemon);
   const shipped = before.workflow.bindingDefaults.maxRepairRounds;
@@ -90,13 +82,13 @@ test("a built-in workflow's repair rounds can be changed and saved, and nothing 
   await dashboard.getByRole("button", { name: BUILTIN_BUTTON }).click();
   await expect(dashboard.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(BUILTIN);
   await expect(dashboard.locator(".wf-state.builtin"))
-    .toContainText("Only its maximum repair rounds can be changed here");
+    .toContainText("Only its repair settings can be changed here");
 
   const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
-  const rounds = rail.getByRole("spinbutton", { name: "Maximum repair rounds" });
-  const save = rail.getByRole("button", { name: "Save rounds" });
+  const rounds = rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true });
+  const save = rail.getByRole("button", { name: "Save repair settings" });
 
-  // Every other workflow setting stays read-only beside the one live field.
+  // Every other workflow setting stays read-only beside the live repair settings.
   await expect(rail.getByRole("textbox", { name: "Name", exact: true })).toBeDisabled();
   await expect(rail.getByRole("textbox", { name: "Description" })).toBeDisabled();
   for (const label of ["Default trigger", "Default delivery", "Final gate"]) {
@@ -108,9 +100,8 @@ test("a built-in workflow's repair rounds can be changed and saved, and nothing 
   await expect(preflight.getByRole("radio", { name: "Criterion mapped" })).toBeChecked();
   await expect(rounds).toBeEnabled();
   await expect(rounds).toHaveValue(String(shipped));
-  await expect(rail).toContainText("The value this build ships.");
   await expect(save).toBeDisabled();
-  await expect(rail.getByRole("button", { name: /^Reset to/ })).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: "Reset repair settings" })).toHaveCount(0);
 
   // Out of range is refused on screen before anything is sent.
   await rounds.fill("0");
@@ -124,8 +115,7 @@ test("a built-in workflow's repair rounds can be changed and saved, and nothing 
     response.url().endsWith("/round-limit") && response.request().method() === "PUT");
   await save.click();
   expect((await put).status()).toBe(200);
-  await expect(rail).toContainText(`Changed from the ${shipped} this build ships.`);
-  await expect(rail.getByRole("button", { name: `Reset to ${shipped}` })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "Reset repair settings" })).toBeVisible();
   await expect(save).toBeDisabled();
   await dashboard.mouse.move(0, 0);
   await shoot(rail, "saved-rounds");
@@ -151,17 +141,16 @@ test("a built-in workflow's repair rounds can be changed and saved, and nothing 
   await expect(rounds).toHaveValue(String(target));
   await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
   const graphRail = dashboard.getByRole("complementary", { name: "Workflow properties and validation" });
-  const graphRounds = graphRail.getByRole("spinbutton", { name: "Maximum repair rounds" });
+  const graphRounds = graphRail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true });
   await expect(graphRounds).toHaveValue(String(target));
   await expect(graphRounds).toBeEnabled();
   await expect(graphRail.getByRole("textbox", { name: "Name", exact: true })).toBeDisabled();
   await shoot(graphRail, "graph-view-rounds");
 
   // Reset returns to the shipped value and stores no override.
-  await graphRail.getByRole("button", { name: `Reset to ${shipped}` }).click();
+  await graphRail.getByRole("button", { name: "Reset repair settings" }).click();
   await expect(graphRounds).toHaveValue(String(shipped));
-  await expect(graphRail.getByRole("button", { name: /^Reset to/ })).toHaveCount(0);
-  await expect(graphRail).toContainText("The value this build ships.");
+  await expect(graphRail.getByRole("button", { name: "Reset repair settings" })).toHaveCount(0);
   const reset = await builtinDetail(daemon);
   expect(reset.workflow.bindingDefaults.maxRepairRounds).toBe(shipped);
   expect(reset.workflow.shippedMaxRepairRounds).toBeUndefined();
@@ -171,29 +160,27 @@ test("another built-in saves both accepted endpoints, 40 and 1, and reads each b
   dashboard,
   daemon,
 }) => {
-  await disableJudgeRepairLimits(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   const name = "General Review";
   const button = /^General Review\s*built-in\b/i;
   const summaries = await (await fetch(`${daemon.baseURL}/api/workflows`)).json() as Array<{ id: string; name: string }>;
   const id = summaries.find((summary) => summary.name === name)!.id;
   const read = async () => (await (await fetch(`${daemon.baseURL}/api/workflows/${encodeURIComponent(id)}`)).json() as Detail);
-  const shipped = (await read()).workflow.bindingDefaults.maxRepairRounds;
 
   await dashboard.goto(`${daemon.baseURL}/#/workflows`);
   await dashboard.getByRole("button", { name: button }).click();
   await expect(dashboard.getByRole("textbox", { name: "Name", exact: true })).toHaveValue(name);
   const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
-  const rounds = rail.getByRole("spinbutton", { name: "Maximum repair rounds" });
+  const rounds = rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true });
 
   for (const value of [40, 1]) {
     await rounds.fill(String(value));
     await expect(rail.getByRole("alert")).toHaveCount(0);
     const put = dashboard.waitForResponse((response) =>
       response.url().endsWith("/round-limit") && response.request().method() === "PUT");
-    await rail.getByRole("button", { name: "Save rounds" }).click();
+    await rail.getByRole("button", { name: "Save repair settings" }).click();
     expect((await put).status()).toBe(200);
-    await expect(rail).toContainText(`Changed from the ${shipped} this build ships.`);
+    await expect(rail.getByRole("button", { name: "Reset repair settings" })).toBeVisible();
     const stored = await read();
     expect(stored.workflow.bindingDefaults.maxRepairRounds).toBe(value);
     expect(stored.versions.every((version) => version.bindingDefaults.maxRepairRounds === value)).toBe(true);
@@ -214,7 +201,6 @@ test("a save in flight blocks a second save or reset, even after switching views
   dashboard,
   daemon,
 }) => {
-  await disableJudgeRepairLimits(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   const shipped = (await builtinDetail(daemon)).workflow.bindingDefaults.maxRepairRounds;
   // Seed an override so Reset is offered, then reopen on that state.
@@ -238,21 +224,21 @@ test("a save in flight blocks a second save or reset, even after switching views
   await dashboard.goto(`${daemon.baseURL}/#/workflows`);
   await dashboard.getByRole("button", { name: BUILTIN_BUTTON }).click();
   const pipelineRail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
-  await expect(pipelineRail.getByRole("spinbutton", { name: "Maximum repair rounds" })).toHaveValue(String(shipped + 2));
-  await pipelineRail.getByRole("spinbutton", { name: "Maximum repair rounds" }).fill(String(shipped + 7));
-  await pipelineRail.getByRole("button", { name: "Save rounds" }).click();
+  await expect(pipelineRail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true })).toHaveValue(String(shipped + 2));
+  await pipelineRail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true }).fill(String(shipped + 7));
+  await pipelineRail.getByRole("button", { name: "Save repair settings" }).click();
   await expect(pipelineRail.getByRole("button", { name: "Saving…" })).toBeDisabled();
 
   // The Graph rail is a fresh field, and it still knows a request is in flight.
   await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
   const graphRail = dashboard.getByRole("complementary", { name: "Workflow properties and validation" });
-  await expect(graphRail.getByRole("button", { name: `Reset to ${shipped}` })).toBeDisabled();
-  await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds" })).toBeDisabled();
-  await graphRail.getByRole("button", { name: `Reset to ${shipped}` }).click({ force: true });
+  await expect(graphRail.getByRole("button", { name: "Reset repair settings" })).toBeDisabled();
+  await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true })).toBeDisabled();
+  await graphRail.getByRole("button", { name: "Reset repair settings" }).click({ force: true });
 
   release();
-  await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds" })).toHaveValue(String(shipped + 7));
-  await expect(graphRail.getByRole("button", { name: `Reset to ${shipped}` })).toBeEnabled();
+  await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true })).toHaveValue(String(shipped + 7));
+  await expect(graphRail.getByRole("button", { name: "Reset repair settings" })).toBeEnabled();
   expect(puts, "exactly one request was sent while the first was in flight").toBe(1);
   expect((await builtinDetail(daemon)).workflow.bindingDefaults.maxRepairRounds).toBe(shipped + 7);
 });
@@ -261,7 +247,6 @@ test("a saved round limit whose version refresh fails is reported as saved, with
   dashboard,
   daemon,
 }) => {
-  await disableJudgeRepairLimits(dashboard, daemon);
   await dashboard.setViewportSize({ width: 1440, height: 900 });
   const before = await builtinDetail(daemon);
   const shipped = before.workflow.bindingDefaults.maxRepairRounds;
@@ -277,7 +262,7 @@ test("a saved round limit whose version refresh fails is reported as saved, with
   await dashboard.goto(`${daemon.baseURL}/#/workflows`);
   await dashboard.getByRole("button", { name: BUILTIN_BUTTON }).click();
   const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
-  await rail.getByRole("spinbutton", { name: "Maximum repair rounds" }).fill(String(shipped + 4));
+  await rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true }).fill(String(shipped + 4));
   // Let the owned save's SSE summary arrive before its HTTP acknowledgement. It
   // must not start a competing detail reload that can erase the stale-history flag.
   let stored = false, competingReads = 0;
@@ -294,7 +279,7 @@ test("a saved round limit whose version refresh fails is reported as saved, with
     await route.fulfill({ response });
   });
   try {
-    await rail.getByRole("button", { name: "Save rounds" }).click();
+    await rail.getByRole("button", { name: "Save repair settings" }).click();
     await expect.poll(() => stored).toBe(true);
     // This is injected acknowledgement latency, giving the real SSE update time to render.
     await dashboard.waitForTimeout(250);
@@ -307,7 +292,7 @@ test("a saved round limit whose version refresh fails is reported as saved, with
   await expect(notice).toBeVisible();
   await expect(notice.getByRole("button", { name: "Retry" })).toBeVisible();
   await shoot(notice, "saved-with-history-retry");
-  await expect(rail).toContainText(`Changed from the ${shipped} this build ships.`);
+  await expect(rail.getByRole("button", { name: "Reset repair settings" })).toBeVisible();
   expect((await builtinDetail(daemon)).workflow.bindingDefaults.maxRepairRounds).toBe(shipped + 4);
 
   failVersions = false;
@@ -321,14 +306,14 @@ test("a saved round limit whose version refresh fails is reported as saved, with
   // Fail again, then let a LATER save's refresh land: that save clears the stale warning and
   // its Retry on its own, with no Retry pressed.
   failVersions = true;
-  await rail.getByRole("spinbutton", { name: "Maximum repair rounds" }).fill(String(shipped + 5));
-  await rail.getByRole("button", { name: "Save rounds" }).click();
+  await rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true }).fill(String(shipped + 5));
+  await rail.getByRole("button", { name: "Save repair settings" }).click();
   await expect(notice).toBeVisible();
   failVersions = false;
-  await rail.getByRole("spinbutton", { name: "Maximum repair rounds" }).fill(String(shipped + 6));
-  await rail.getByRole("button", { name: "Save rounds" }).click();
-  await expect(rail.getByRole("spinbutton", { name: "Maximum repair rounds" })).toHaveValue(String(shipped + 6));
-  await expect(rail.getByRole("button", { name: "Save rounds" })).toBeDisabled();
+  await rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true }).fill(String(shipped + 6));
+  await rail.getByRole("button", { name: "Save repair settings" }).click();
+  await expect(rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true })).toHaveValue(String(shipped + 6));
+  await expect(rail.getByRole("button", { name: "Save repair settings" })).toBeDisabled();
   await expect(notice).toHaveCount(0);
   await expect(dashboard.getByRole("button", { name: "Retry" })).toHaveCount(0);
   expect((await builtinDetail(daemon)).workflow.bindingDefaults.maxRepairRounds).toBe(shipped + 6);
@@ -338,8 +323,8 @@ test("a saved round limit whose version refresh fails is reported as saved, with
   await dashboard.route("**/round-limit", (route) => route.request().method() === "PUT"
     ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"round limit write failed"}' })
     : route.continue());
-  await rail.getByRole("spinbutton", { name: "Maximum repair rounds" }).fill(String(shipped + 7));
-  await rail.getByRole("button", { name: "Save rounds" }).click();
+  await rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true }).fill(String(shipped + 7));
+  await rail.getByRole("button", { name: "Save repair settings" }).click();
   const failure = dashboard.getByRole("alert").filter({ hasText: "round limit write failed" });
   await expect(failure).toBeVisible();
   await expect(failure.getByRole("button", { name: "Retry" })).toHaveCount(0);
@@ -352,23 +337,36 @@ test("built-in judge repair settings use shipped defaults, validate input, and s
   await dashboard.setViewportSize({ width: 1440, height: 900 });
 
   const catalog = await (await dashboard.request.get(`${daemon.baseURL}/api/workflows`)).json() as
-    Array<{ id: string; builtin: boolean }>;
-  expect(catalog.filter(({ builtin }) => builtin).length).toBeGreaterThan(1);
-  for (const { id, builtin } of catalog) {
-    if (!builtin) continue;
+    Array<{ id: string; name: string; builtin: boolean }>;
+  const expectedByName: Record<string, { maxRepairRounds: number; judgeRepairPolicy: { maxRounds: number; exhaustion: "skip" } }> = {
+    "No-Mistakes Review (High Rigor)": { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } },
+    "General Review": { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } },
+    "Bug Fix Review": { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } },
+    "Plan Validation": { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } },
+    "Local Plan Validation": { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } },
+    "Documentation Review": { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } },
+  };
+  const builtins = catalog.filter(({ builtin }) => builtin);
+  expect(builtins).toHaveLength(6);
+  for (const { id, name } of builtins) {
+    const expected = expectedByName[name];
+    expect(expected, name).toBeDefined();
     const { workflow, versions } = await (await dashboard.request.get(
       `${daemon.baseURL}/api/workflows/${encodeURIComponent(id)}`,
     )).json() as Detail;
     for (const { bindingDefaults } of [workflow, ...versions]) {
-      expect(bindingDefaults).toMatchObject({
-        maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 7, exhaustion: "skip" },
-      });
+      expect(bindingDefaults).toMatchObject(expected!);
     }
   }
 
   await dashboard.goto(`${daemon.baseURL}/#/workflows`);
-  await dashboard.getByRole("button", { name: /^General Review\s*built-in\b/i }).click();
+  await dashboard.getByRole("button", { name: /^Plan Validation\s*built-in\b/i }).click();
   const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
+  await expect(rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true })).toHaveValue("10");
+  await expect(rail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" })).toHaveValue("3");
+  await shoot(rail, "plan-validation-defaults");
+
+  await dashboard.getByRole("button", { name: /^General Review\s*built-in\b/i }).click();
   await expect(rail.getByRole("spinbutton", { name: "Maximum repair rounds", exact: true })).toHaveValue("15");
   const perJudge = rail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" });
   const choices = rail.getByRole("group", { name: "When a judge reaches its limit" });
@@ -382,7 +380,7 @@ test("built-in judge repair settings use shipped defaults, validate input, and s
     await expect(skip).toHaveAccessibleDescription("Leave this judge out for the rest of the run.");
     await expect(pause).toHaveAccessibleDescription("Wait for your decision before continuing.");
   };
-  await expect(perJudge).toHaveValue("7");
+  await expect(perJudge).toHaveValue("5");
   await expect(skip).toBeChecked();
   await expectInlineChoices();
   const overallCapHint = "Once the overall repair allowance is used, requesting another repair blocks the workflow. New bindings use these settings.";
@@ -418,7 +416,7 @@ test("built-in judge repair settings use shipped defaults, validate input, and s
   await total.fill("22");
   await graphRail.getByRole("button", { name: "Reset repair settings" }).click();
   await expect(total).toHaveValue("15");
-  await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" })).toHaveValue("7");
+  await expect(graphRail.getByRole("spinbutton", { name: "Maximum repair rounds per judge" })).toHaveValue("5");
   await expect(graphRail.getByRole("radio", { name: "Skip this judge and continue" })).toBeChecked();
 });
 
@@ -474,7 +472,7 @@ test("an authored workflow saves judge settings and restores the saved limit on 
     expect(response.ok()).toBe(true);
     return ((await response.json()) as Detail).workflow.bindingDefaults;
   };
-  await expect(rounds).toHaveValue("7");
+  await expect(rounds).toHaveValue("5");
   await rounds.fill("4");
   await pause.check();
   await expect.poll(readDefaults).toMatchObject({ judgeRepairPolicy: { maxRounds: 4, exhaustion: "pause" } });

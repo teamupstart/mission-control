@@ -185,6 +185,15 @@ test("Local Inspector uses the pinned diff and carries findings, while an oversi
   } });
   assert.equal(failure.kind === "action_required" && failure.localInspector?.status, "blocked");
 
+  await t.test("propagates drain and releases the unspent reservation once", async () => {
+    const { LiveRunDraining } = await import("../src/server/live-run.ts");
+    const releasesBefore = releases;
+    await assert.rejects(runCheck({ ...enabled, localInspector: { ...enabled.localInspector!,
+      review: async () => { throw new LiveRunDraining(); },
+    } }), LiveRunDraining);
+    assert.equal(releases, releasesBefore + 1);
+  });
+
   await t.test("blocks when the resolved head differs from the submitted head and releases the reservation", async () => {
     const callsBefore = calls;
     const releasesBefore = releases;
@@ -269,7 +278,7 @@ test("Local Inspector uses the pinned diff and carries findings, while an oversi
   const oversized = await runCheck(enabled);
   assert.match(oversized.kind === "action_required" ? oversized.reason : "", /diff exceeds the Inspector byte cap/);
   assert.equal(calls, 2);
-  assert.equal(releases, 3);
+  assert.equal(releases, 4);
 });
 
 test("Local Inspector on gpt-6.1-terra reviews 519,847, 597,452, 999,999 and 1,000,000 bytes and blocks 1,000,001", async t => {

@@ -261,7 +261,7 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
   const choice = assigned.voiceId === "supertonic-3/M2" ? "M3" : "M2";
   await picker.selectOption({ label: choice });
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 2. Edits apply");
+  await expect(editor).toContainText("Revision 2. Active hours and wake cadence apply on save. Other edits apply");
   await expect.poll(async () => (await api<ResidentProfile[]>(daemon, "/api/residents/profiles"))
     .find(candidate => candidate.id === profile.id)?.settings.identity.voice).toBe(`supertonic-3/${choice}`);
   await page.reload();
@@ -272,7 +272,7 @@ test("the resident editor offers the ten built-in voices, saves a choice into th
   await mute.check();
   await expect.poll(async () => (await api<SpeakerSummary>(daemon, `/api/voice/speakers?resident=${encodeURIComponent(profile.id)}`)).muted).toBe(true);
   // The mute applies at once and is not a profile edit: the draft stays clean.
-  await expect(editor).toContainText(/Revision 2\. Edits apply/);
+  await expect(editor).toContainText(/Revision 2\. Active hours and wake cadence apply on save\. Other edits apply/);
   await expect(editor).not.toContainText("unsaved changes");
   await capture(identity, "resident-identity");
 });
@@ -1197,6 +1197,81 @@ async function withHeldPlaybackEvents(page: Page, daemon: DaemonHandle,
   } finally { await speaker.exit(); }
 }
 
+type ClockProbe = { sent: number; received?: number; ok?: boolean };
+type LateSnapshot = Window & { snapshotDelivered?: boolean; clockProbes?: ClockProbe[] };
+
+// `pausePlaybackClock` installs the clock at the page's time origin, which restarts `performance`
+// near zero, then pauses it at the current time, which brings it back. On a loaded runner the
+// overlay's first clock probe can still be in flight across the install and land between the two,
+// read earlier than it was sent. Reproduce that every time: reload with the first stream snapshot
+// late, so the handshake is too wide and the overlay probes as soon as the snapshot lands, and
+// release that probe only once the clock is installed. Any later probe waits for the pause, as
+// one sent after the install does on the runner.
+async function pausePlaybackClockAcrossProbe(page: Page) {
+  await page.addInitScript(() => {
+    const win = window as LateSnapshot;
+    const fetch = window.fetch;
+    window.fetch = (input, init) => {
+      if (!win.snapshotDelivered || init?.method !== "HEAD" || String(input) !== "/api/voice/config") return fetch(input, init);
+      // Mark this page's probes, with the origin the clock is installed at.
+      const headers = new Headers(init.headers);
+      headers.set("x-e2e-time-origin", String(performance.timeOrigin));
+      const probe: ClockProbe = { sent: performance.now() };
+      (win.clockProbes ??= []).push(probe);
+      const response = fetch(input, { ...init, headers });
+      void response.then(res => Object.assign(probe, { received: performance.now(), ok: res.ok }),
+        () => Object.assign(probe, { received: performance.now(), ok: false }));
+      return response;
+    };
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        if (String(url) !== "/events") return;
+        let late: MessageEvent[] | undefined;
+        this.addEventListener("message", event => {
+          if (!late && (win.snapshotDelivered || JSON.parse(event.data).type !== "snapshot")) return;
+          event.stopImmediatePropagation();
+          if (late) return void late.push(event);
+          late = [event];
+          setTimeout(() => {
+            win.snapshotDelivered = true;
+            for (const frame of late!.splice(0)) this.onmessage?.(frame);
+            late = undefined;
+          }, 300);
+        });
+      }
+    };
+  });
+  const config = (url: URL) => url.pathname === "/api/voice/config";
+  const installed = Promise.withResolvers<void>();
+  const paused = Promise.withResolvers<void>();
+  let first = true;
+  let pausing = false;
+  await page.route(config, async route => {
+    const origin = route.request().headers()["x-e2e-time-origin"];
+    if (pausing || origin === undefined) return route.fallback();
+    if (first) {
+      first = false;
+      // The probe gives up after 500 ms, so install while holding it rather than after a poll.
+      await page.clock.install({ time: new Date(Number(origin)) });
+      installed.resolve();
+    } else await paused.promise;
+    await route.continue().catch(() => {});
+  });
+  await page.reload();
+  await installed.promise;
+  // The overlay's probe completed across the install: it was read earlier than it was sent.
+  await expect.poll(() => page.evaluate(() => (window as LateSnapshot).clockProbes?.[0]?.received)).toBeDefined();
+  const [probe] = await page.evaluate(() => (window as LateSnapshot).clockProbes!);
+  expect(probe.ok).toBe(true);
+  expect(probe.received).toBeLessThan(probe.sent);
+  await page.clock.pauseAt(new Date());
+  pausing = true;
+  paused.resolve();
+  await page.unroute(config);
+  await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
+}
+
 const playbackWait = "**/api/voice/mute?whileSpeaking=*";
 
 test("speaker overlay waits for the reconnect snapshot before showing a speaker", async ({ dashboard: page, daemon }) => {
@@ -1263,7 +1338,7 @@ for (const source of ["progress read", "playback wait"]) {
       if (!waiting) await page.route(playbackWait, route => route.abort());
       const overlay = page.getByRole("complementary", { name: "Current speaker" });
       const line = overlay.locator("p");
-      await pausePlaybackClock(page);
+      await pausePlaybackClockAcrossProbe(page);
       await page.evaluate(() => { (window as HeldPlaybackEvents).holdOptIn = true; });
       const request = page.waitForRequest(playbackWait);
       await postReport(daemon, wren, "Preview status");
@@ -1716,7 +1791,7 @@ for (const modeEvent of ["held", "delivered", "open wait"]) {
     await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
       const overlay = page.getByRole("complementary", { name: "Current speaker" });
       const line = overlay.locator("p");
-      await pausePlaybackClock(page);
+      await pausePlaybackClockAcrossProbe(page);
       const release = modeEvent === "open wait" ? undefined : await delayPlaybackWait(page);
       const request = page.waitForRequest(playbackWait);
       await postReport(daemon, wren, "Preview status");

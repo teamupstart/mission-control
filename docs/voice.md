@@ -196,6 +196,7 @@ If a countdown interrupts a relaunch, the standalone card keeps the result for u
 while hidden. Returning to the card starts a fresh eight-second reading interval. Switching
 between the dashboard and either standalone route preserves the relaunch progress and feedback.
 Retrying uses the same launch request.
+
 Setup also reports microphone permission and downloads and verifies the speech model.
 
 With the flag off, gated voice endpoints on the server return HTTP 404 and the reconnect
@@ -203,6 +204,61 @@ snapshot omits the `voice` field. The dashboard redirects both `#/voice/pill` an
 `#/voice/popover` to Fleet (`#/fleet`), including when the flag is turned off while either
 view is open. It also hides the Voice settings category, the Voice setup family, and the
 Call sign and Reference name fields. Saved names become available again when the flag is on.
+
+### Independent voice surface placement (preview)
+
+Enable **Independent voice surface placement** (`voice-surface-placement`, an
+[opt-in preview](feature-flags.md#opt-in-flags) requiring **Voice addressing**) in
+**Settings > Feature flags** to place three Voice UI surface groups independently under
+**Settings > Voice > On screen > Voice surfaces placement**:
+
+- **Send countdown & receipts** (`ui.voice.placements.countdown`): active send timers plus
+  **Sent**, **Queued**, and user-**Cancelled** receipts settling in place.
+- **Errors & small notices** (`ui.voice.placements.notices`): delivery errors, small status
+  notices, stopped-agent offers (**Relaunch** / **Start a follow-up task**), and standalone
+  mute-toggle failure alerts.
+- **Recipient picker & larger cards** (`ui.voice.placements.picker`): ambiguous recipient prompts
+  (**Who is this for?**, **Focus which?**, **Which question?**), resolving states, and
+  blocking-question **Held** cards.
+
+Each group accepts any of six positions: **Top left**, **Top center**, **Top right**,
+**Bottom left**, **Bottom right**, or **Tray popover**. Existing saved `ui.voice.confirmation`
+preferences migrate uniformly across all three groups on upgrade, and new installs default to
+**Bottom right**. Turning `voice-surface-placement` off returns Settings and rendering to the
+single **Confirmation card** (`ui.voice.confirmation`) setting while preserving saved independent
+placements for when the flag is turned back on. The Settings preview map shows effective desktop or
+browser positions alongside live ghost landmarks and reverts with a keyboard-accessible **Retry** /
+**Dismiss** alert if a save fails.
+
+- **Floating vs. in-window scope & browser fallbacks**: On macOS desktop with floating windows,
+  **Top center** floats in the pill window and **Tray popover** hangs beneath the menu bar icon;
+  the four corner positions stay inside the Mission Control window. In browsers and non-floating
+  desktop shells, **Top center** renders inside the window below the top bar and **Tray popover**
+  falls back to **Top right** below **Speaker overlay** while preserving the saved preference.
+- **Compact Top-center notices & standalone mute-failure alerts**: Short settled errors, small
+  notices, and mute-toggle failure alerts render as compact bars at **Top center** alongside
+  stacked pending countdowns; notices with preserved spoken words, post-outcome offers, or
+  multi-part details expand to full cards. A mute-toggle failure activates the configured
+  **Errors & small notices** surface even when no other Voice cards are open, while transient
+  "Muting voice..." status stays non-dismissible.
+- **Silent away notifications for corner pickers**: Corner-placed **Who is this for?** and
+  **Held** cards stay inside the Mission Control window without stealing focus. On macOS desktop,
+  when Mission Control is unfocused and desktop notifications are enabled and granted, a silent
+  click-to-reveal notification alerts you once while the card stays anchored in a corner while
+  unfocused, stays intact across viewport consolidation/restoration, and dismisses when the card
+  resolves, moves to a floating surface, Mission Control regains focus, or notifications are
+  turned off. Existing **Ask aloud**
+  (`whenUnsure: "ask"`) spoken prompts keep working regardless of corner placement, focus, or
+  notification permission.
+- **Collision clearance, operation preservation & cross-window `⌘⌥V` focus**: In-window stacks
+  clear fixed chrome, **Speaker overlay**, **Status line**, the **Floating mic button**, and lift
+  **Live transcript** above overlapping bottom stacks, collapsing into scrollable compact lanes on
+  constrained viewports and preserving in-flight card actions (`busy`, feedback, and `Relaunch`
+  idempotency) across host moves. In desktop shells, **⌘⌥V** (**View > Focus Voice Confirmation**)
+  focuses the highest-priority active voice card across floating and in-window surfaces. See the
+  [voice surface placement plan](plans/voice-surface-placement/plan.md) and
+  [Phase 3 runtime positioning, collisions, and Electron](plans/voice-surface-placement/phase-3-runtime-positioning-collisions-and-electron.md)
+  for the exact collision thresholds, compact-lane ordering, and `⌘⌥V` priority rules.
 
 ## Voice form fill (preview)
 
@@ -545,11 +601,24 @@ while the shell key-down report is pending. On release or cancellation it posts
 `{ phase: "closed" }` to the transcript endpoint for that revision to clear the overlay.
 Late samples for the closed hold are ignored.
 
-The daemon accepts a direct release only under the currently valid grant it served to the
-listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
-no later than the current host time. Both the hold duration and the time from key-up to
-submission must be less than the negotiated hold watchdog (330 seconds with configurable capture,
-otherwise 120 seconds). A new hold's key-down must be strictly after
+The daemon accepts a direct release under the currently valid grant it served to the listener,
+or under a recently served grant in its bounded rolling window (up to eight grants for the same
+listener) when an operational change rotated or cleared `localHold` after key-up (such as a
+spoken-reply handoff, a transient push-to-talk session rotation, switching to unmuted Always-on,
+or an unpolled replacement grant). For a retired grant, key-down must precede the grant's
+withdrawal, and key-up must precede withdrawal or match it exactly when the daemon already
+recorded that confirmed key-up (so an unconfirmed partial hold cut off mid-hold is never
+delivered); playback conflict checks (`while-speaking`) still use the original grant's issuance time. Each retired grant keeps
+its own roster binding from when it was retired, so a spoken name passing to another agent evicts
+affected retired grants without blocking a newer grant from re-binding to the current roster.
+Safety and configuration boundaries clear the rolling window immediately: an active grant's
+spoken name passing to another agent, muting or turning Voice off, losing microphone permission,
+changing the input device or capture length, opting out of Direct push-to-talk, switching to an
+Always-on conversation, or replacing the listener. Active holds, live transcript previews, and spoken-Cancel onset checks remain bound
+strictly to the currently armed grant. Key-down must be at or after grant issuance. Key-up must be
+after key-down and no later than the current host time. Both the hold duration and the time from
+key-up to submission must be less than the negotiated hold watchdog (330 seconds with configurable
+capture, otherwise 120 seconds). A new hold's key-down must be strictly after
 the most recent direct key-up the daemon has recorded. The daemon advances this boundary
 when it validates the release, before it checks the audio cutoff or accepts the utterance
 for delivery.
@@ -2855,10 +2924,16 @@ acknowledgment** both on, the final of a work request speaks the agent's spoken 
 **Direct answers** off it stays the generic cue, so the completion slot never carries content.
 
 **Sentence by sentence.** A Detailed or Extended answer plays as one job in parts, one sentence
-each: one event key, one at-most-once claim, one handoff and one capture pause. The first part is
+each: one event key, one at-most-once claim, one handoff and one capture pause. Overly long single
+sentences (more than 35 words or 220 characters) are split into balanced chunks at clause
+boundaries (semicolons, colons, commas, conjunctions, whitespace, or internal
+punctuation/character boundaries for a single overlong token) before synthesis
+while keeping sentence-budget counting and abbreviation rules unchanged. The first part is
 prepared within the usual preparation deadline; each later part is synthesized while the one
-before it plays, within 5 seconds (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`). A part that fails or
-runs late ends the answer after the last good part. The tail "More is in your inbox." is the last
+before it plays, with up to 15 seconds per attempt (`VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS`,
+scaled higher if an individual chunk is unusually long) and one automatic retry on timeout or
+helper failure while playback stays active and uncancelled. A part that still fails or runs late
+after retry ends the answer after the last good part. The tail "More is in your inbox." is the last
 part when [Replies in the inbox](#replies-in-the-inbox-preview) files the rest.
 
 **Interruptions.** Pressing the talk key during a long answer, or during Play, stops it at once
@@ -2979,6 +3054,8 @@ grep -E "Voice call|\[voice\] (call|speech)" ~/.mission-control/daemon.log
 | `[voice] speech opened purpose=... textChars=... call=... job=...` | The daemon, when a routing question, a sample or a focus line opens. These take no row in `voice_announcements`, so this line is their only record. `job` is the line's random identifier, shared with its `started` and `playback` lines and never derived from its words. |
 | `[voice] speech handed purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, when a line is handed to the listener: the same moment `voice_announcements.handed_at` is written, and for every purpose, including routing questions and samples that write no row. A long answer logs one more `handed` line, with its own `part=`, as each later part is handed over; `handed_at` is written once, for the first handoff. It is written at that moment, so a handoff stays discoverable even if no start or outcome follows. It records only that the daemon offered the line to the listener: not that the listener fetched it, started it or played any of it. |
 | `[voice] speech started purpose=... part=... voice=... durationMs=... textChars=... nameChars=... kind=... speaker=... call=... job=...` | The daemon, once when the listener first reports a line started (each later part of a long answer adds its own `started` line, with its own `part=`). It is written at that moment, so a daemon that exits before the line ends still leaves it. It records the listener's report that playback began and nothing more: not which words were audible, and not that audio came out. A start the listener reported only in its end receipt is logged when that receipt arrives, which can be after the call cleared, so it reads `recovered=yes startUs=<the receipt's start time> callAtReceipt=...` in place of `call=`: `callAtReceipt` is what the daemon saw when the receipt arrived, never the state when playback began. |
+| `[voice] speech synthesis purpose=... part=... attempt=... reason=... retrying=... elapsedMs=... limitMs=... textChars=... words=... speed=... voice=... kind=... speaker=... job=...` | The daemon, whenever neural synthesis fails or times out for Part 1 or lookahead synthesis of Parts 2..N, noting `reason` (`timeout` or `error`), whether another attempt will run (`retrying=yes` or `no`), elapsed time, per-attempt limit, chunk length (`textChars`, `words`), playback `speed`, and the shared `job` identifier. Never logs spoken words or error prose. |
+| `[voice] speech-synthesizer failed voice=... part=... attempt=... reason=... retrying=... elapsedMs=... timeoutMs=... textChars=... words=... speed=...` | The daemon's neural synthesizer helper wrapper, when a synthesis request times out (`reason=timeout`), loses its helper process (`helper-exit`, which retries once inside the wrapper), returns an explicit failure (`error`), or returns malformed audio (`invalid-response`). Never logs spoken words. |
 
 `voice_announcements.handed_at` is written before the listener plays a line, so a row says a line
 was handed to speech, not that it was heard. The playback line records what the listener reported
@@ -3039,8 +3116,10 @@ with two CPU threads. The range covers that Mac configuration only.
 [Benchmark conditions and results](plans/voice-spoken-responses/plan.md#how-the-options-were-measured)
 
 The helper loads on demand and exits after ten idle minutes or at daemon shutdown.
-A synthesis request has five seconds,
-including one retry after a helper crash. A resolving card can warm the helper
+A synthesis request has a length-scaled timeout from a 15-second floor (`VOICE_SYNTHESIS_TIMEOUT_MIN_MS`,
+aligned with `VOICE_SPEECH_PREPARE_LIMIT_MS`) up to 30 seconds (`VOICE_SYNTHESIS_TIMEOUT_MAX_MS`),
+calculated at 1x synthesis cost regardless of playback `speed` and including one retry after an
+unexpected helper crash. A resolving card can warm the helper
 when Voice can ask aloud using a neural voice. Speech travels over private IPC as
 16-bit mono PCM WAV. The daemon caches the last 32 text, voice and speed combinations in memory.
 

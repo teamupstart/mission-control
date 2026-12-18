@@ -47262,6 +47262,36 @@ button.vi { cursor: pointer; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) { display: inline; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) svg { color: var(--vi); }
 .vi-floating:is(.vi-muted, .vi-waiting-for-key) { box-shadow: var(--shadow); border-color: var(--border); }
+.app > .vi-floating:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
+.app:has(.voice-card-stack[data-zone], .voice-card-stack[data-compact-lane]) > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+  width: 36px;
+  max-width: 36px;
+  padding: 0;
+  border-radius: 50%;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating,
+.app[data-voice-compact-mic-bottom="true"] > .vi-floating {
+  z-index: 75;
+}
+.app[data-voice-compact-mic-bottom="true"] > .vi-floating,
+.app[data-voice-compact-mic-bottom="true"]:has(> .vi-status-line) > .vi-floating {
+  bottom: 8px;
+  left: 12px;
+}
 .vi-edge-line {
   position: relative; height: 3px; background: var(--vi);
   box-shadow: 0 0 14px 1px color-mix(in oklab, var(--vi) 65%, transparent);
@@ -49238,4 +49268,374 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   flex-wrap: wrap;
   gap: 14px;
   margin-top: 12px;
+}
+
+/* ---- First-run clone card and clone rows (`repository-clone` preview) ---- */
+.first-run-clone {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--panel-2) 70%, transparent);
+}
+.frc-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.frc-lead {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.frc-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.frc-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.frc-folder-row,
+.ri-clone-folder-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+}
+.ri-clone-folder-line {
+  margin-top: 8px;
+}
+.frc-folder-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.frc-folder-edit .field-input {
+  flex: 1;
+  min-width: 0;
+}
+.frc-folder-path {
+  overflow-wrap: anywhere;
+}
+.frc-folder-note,
+.frc-trust-note,
+.frc-gate-reason,
+.frc-status {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.frc-status {
+  margin: 0;
+}
+.frc-trust {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  font-size: 12px;
+}
+.frc-trust-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.frc-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.frc-elsewhere {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.frc-elsewhere .frc-trust-note {
+  margin: 0;
+}
+.frc-elsewhere .settings-link {
+  align-self: flex-start;
+}
+.frc-refusal {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dispatch-first-run {
+  grid-column: 1 / -1;
+}
+.clone-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--panel) 80%, transparent);
+}
+.clone-row.is-failed {
+  border-color: color-mix(in oklab, var(--danger) 55%, var(--border));
+}
+.cr-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.cr-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.cr-line {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.cr-line.is-error,
+.cr-note.is-error {
+  color: var(--danger);
+}
+.cr-line.is-warn {
+  color: var(--attention);
+}
+.cr-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.cr-bar {
+  width: 100%;
+  height: 6px;
+  accent-color: var(--accent, var(--fg));
+}
+.cr-actions,
+.cr-fail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.cr-fail-actions {
+  margin-top: 4px;
+}
+.cr-actions {
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+.cr-config {
+  margin-top: 4px;
+}
+.cr-config-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.cr-config-path {
+  display: block;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.ri-clone-folder,
+.ri-clones {
+  margin-top: 14px;
+}
+.ri-clone-item {
+  list-style: none;
+}
+/* A resolved row's actions can be a long path ("Clone into <folder> instead"): they sit under the
+   summary and wrap, instead of squeezing it out of the row. */
+.clone-row.is-resolved {
+  flex-direction: column;
+}
+.clone-row.is-resolved .cr-actions {
+  justify-content: flex-start;
+  max-width: 100%;
+}
+.cr-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+/* A failed row's own "change the folder, then retry" editor. */
+.cr-folder-edit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+.cr-folder-edit .field-input {
+  flex: 1;
+  min-width: 14rem;
+}
+.cr-folder-trust {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-basis: 100%;
+}
+
+/* The Repo field's clone row (`repository-clone` preview): under the field, a sibling of its label. */
+.repo-field-clone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  grid-column: 1 / -1;
+  margin-top: 6px;
+}
+
+/* Focused Inbox Phase 3: conversation summary cards, expanded originals, and safe handoff guards */
+.voice-reply-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.voice-reply-summary-latest {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.voice-reply-summary-kicker {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-reply-summary-kicker .inbox-written-preview-label {
+  margin-bottom: 0;
+}
+
+.voice-reply-time {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.voice-reply-summary-conflict {
+  border-color: color-mix(in oklab, var(--attention) 44%, var(--border));
+}
+
+.voice-reply-summary-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-reply-summary-timeline-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.4;
+}
+
+.voice-reply-summary-source {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.voice-reply-summary-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.voice-reply-group-actions {
+  margin-top: 2px;
+}
+
+.voice-reply-originals {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.voice-reply-original {
+  background: var(--bg-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-reply-original-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.voice-reply-original-index {
+  font-weight: 600;
+}
+
+.voice-reply-original-tag {
+  color: var(--attention);
+  font-weight: 500;
+}
+
+.voice-reply-original-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-reply-original-actions {
+  margin-top: 0;
+}
+
+.voice-reply-selected-original {
+  border: 1px solid color-mix(in oklab, var(--select) 45%, var(--border));
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-2);
+}
+
+.voice-reply-handoff-guard,
+.voice-reply-batch-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid color-mix(in oklab, var(--attention) 42%, var(--border));
+}
+
+.voice-reply-history-unavailable {
+  font-size: 12px;
 }

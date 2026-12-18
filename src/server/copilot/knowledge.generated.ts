@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 43422 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44043 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -327,18 +327,18 @@ Source: \`docs/ui.md#the-line-the-pipeline-strip-above-the-fleet\`
 
 ### The Line (the pipeline strip above the fleet)
 
-Unless you switch it off, a strip sits above every fleet layout: **intake → backlog →
+When enabled in Settings, a strip sits above every fleet layout: **intake → backlog →
 working → review → decide → shipped**. Six stages, wired left to right, each carrying a
 glyph, a count and one sentence - the fleet's whole pipeline in one glance, in the order work
 actually moves through it. A stage turns **amber when it is waiting on you**, and the wire feeding it lights with it.
 
-It draws at one of two **densities**, or not at all, and the shipped default is the shorter one:
+It ships **Disabled** by default, and when enabled draws at one of two **densities**:
 
 | Density | Band | What it draws |
 |---------|------|---------------|
-| **Condensed** (default) | ~38px | One row of six segments: glyph, name, count. No sentences, no wires. Whatever is amber has its sentence promoted to the right of the row, beside that stage's glyph. |
+| **Disabled** (default) | none | No strip. The fleet starts directly under the top bar, except in a **Console** with no session rail to show (an empty fleet, or a filter that matches no session), where the stage dock sits there first. The **Board** keeps its Backlog column, and the **Console** carries the stage drawers in its rail instead (see [With the Line off](docs/ui.md#with-the-line-off)). |
+| **Condensed** | ~38px | One row of six segments: glyph, name, count. No sentences, no wires. Whatever is amber has its sentence promoted to the right of the row, beside that stage's glyph. |
 | **Expanded** | ~86px | Two rows: the same six stages as cards, each with its sentence underneath, wired left to right. |
-| **Disabled** | none | No strip. The fleet starts directly under the top bar, except in a **Console** with no session rail to show (an empty fleet, or a filter that matches no session), where the stage dock sits there first. The **Board** keeps its Backlog column, and the **Console** carries the stage drawers in its rail instead (see [With the Line off](docs/ui.md#with-the-line-off)). |
 
 The strip is \`flex: none\` inside a shell that does not scroll, so the **~47px** between the
 two is handed straight to the conversation pane below - about 11% more of the window on a
@@ -346,19 +346,26 @@ two is handed straight to the conversation pane below - about 11% more of the wi
 and each stage's sentence stays in its tooltip and in its accessible name.
 
 Fold it with the **caret at the right of the strip**, with <kbd>Shift+L</kbd> from the fleet,
-or from **Settings → Display → Top bar → The Line** (or **Settings → Display → Top bar & Line → The Line**
-when the **Display settings hub** preview flag is enabled). All three write one per-machine preference
+or from **Settings → Display → Top bar & Line → The Line** (or **Settings → Display → Top bar → The Line**
+when the default-on **Display settings hub** flag is switched off). All three write one per-machine preference
 (\`app_config.ui.lineDensity\`), so it survives a reload and cannot disagree with itself.
 The settings section draws a live preview of the strip at the selected density above the
 choices, so you can see what each one changes before leaving the page.
 
-**Disabled** is chosen only in Settings. The caret goes with the strip, and <kbd>Shift+L</kbd>
+**Disabled** is the shipped default and is switched on or off only in Settings. The caret goes with the strip, and <kbd>Shift+L</kbd>
 neither switches the Line off nor back on, so a stray keypress on the fleet cannot undo the
 choice. It is stored as its own preference (\`app_config.ui.lineHidden\`) beside the density,
 so switching the Line back on returns to the density it was switched off from, and an older
 build reading the same state simply draws the strip rather than failing to load your display
 preferences. The See work tour still shows the strip, condensed, for its first stop while the tour
 runs, without changing the stored preference.
+
+A profile saved before the Line shipped Disabled, whether it had the Line on or had never set it,
+is switched to Disabled **once**, the first time it opens on this build. The marker
+\`app_config.ui.lineHiddenDefaultApplied\` records that the reset ran, so a Line you turn back on in
+Settings afterwards stays on and is never reset again, and the reset leaves \`lineDensity\` as it
+was, so the Line returns at the density you last had. A new profile starts with the marker
+already set. It is a migration record rather than a setting: Settings and the API cannot write it.
 
 | Stage | The count is | The sentence says | Amber when |
 |-------|--------------|-------------------|------------|
@@ -376,7 +383,7 @@ dividing a day's spend by a week's pull requests would mean nothing.
 
 **Review shows two attention counts**, such as \`1 needs you · 31 stalled\`. **Needs you**
 counts runs waiting for operator action outside the blocked state. **Stalled** counts all
-blocked runs, including [judge repair pauses](docs/workflows.md#per-judge-repair-limits-preview).
+blocked runs, including [judge repair pauses](docs/workflows.md#per-judge-repair-limits).
 For a judge repair pause, choose **Open run** in the Review drawer, then **Skip judge and
 continue** in Runs to resume. If a run blocked because its session disappeared, the pending
 session action was cancelled. Answering its old prompt leaves the run blocked. The Review
@@ -1015,10 +1022,14 @@ Source: \`docs/dispatch-and-backlog.md#task-kinds\`
 The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
 other kinds change what the agent is told and what counts as finished.
 
-**bugfix** investigates and repairs a reported issue and produces a reviewable diff. It pauses
-for the operator's chosen fix path via \`request_input\` before implementing and verifying the
-fix; see [Task completion contract](docs/agent-guides/architecture.md#task-completion-contract) for
-the full sequence and multi-turn handoff boundary. Its default
+**bugfix** performs a deep root-cause investigation and reproduces a reported issue where
+practical before framing options, then produces a reviewable diff. Before proposing approaches
+through \`request_input\`, it evaluates whether the bug belongs to an unnecessary edge case,
+behavior, or feature that could be removed, simplified, or avoided (including that path with
+tradeoffs when warranted alongside targeted fixes), and pauses for the operator's chosen path
+before implementing and verifying the change; see
+[Task completion contract](docs/agent-guides/architecture.md#task-completion-contract) for the full
+sequence and multi-turn handoff boundary. Its default
 [Bug Fix Review](docs/workflows.md#built-in-workflows) workflow checks root cause, regression proof,
 and code risk before the pull request; explicit workflows and None still win.
 
@@ -1240,10 +1251,13 @@ Source: \`docs/workflows.md#workflow-drafts-and-published-versions\`
 
 ### Workflow drafts and published versions
 
+A session can read drafts and published versions, and validate a candidate draft, through
+[workflow authoring through MCP](docs/workflows.md#workflow-authoring-through-mcp).
+
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
 draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,
 and Pipeline generates the connections. On the ordinary repair path, a failure returns the submission
-to Session. [Per-judge repair limits](docs/workflows.md#per-judge-repair-limits-preview) govern what happens when a
+to Session. [Per-judge repair limits](docs/workflows.md#per-judge-repair-limits) govern what happens when a
 judge reaches its allowance. The last stage's pass reaches End.
 
 There are two kinds of stage, and the difference is what they do to the run:
@@ -1253,7 +1267,7 @@ There are two kinds of stage, and the difference is what they do to the run:
 - An **evaluation** stage holds one or more Persona reviewers and deterministic Checks. They
   all read the same submission. A stage with two or more members uses an all-pass Join that
   waits for a passing result from each member. A judge skipped under
-  [per-judge repair limits](docs/workflows.md#per-judge-repair-limits-preview) supplies its own passing result.
+  [per-judge repair limits](docs/workflows.md#per-judge-repair-limits) supplies its own passing result.
   The Join still waits for passing results from the other members.
 - A **[session action](docs/workflows.md#session-actions)** stage holds exactly one action and no members. It
   does not judge the work - it *sends* an instruction to the bound session, waits for that
@@ -1396,20 +1410,21 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | Flag | Label | Stage | What it does |
 | --- | --- | --- | --- |
 | \`achievements\` | Achievements | on by default | Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done. |
-| \`automatic-worktree-cleanup\` | Automatic worktree cleanup | preview | Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days. |
+| \`automatic-worktree-cleanup\` | Automatic worktree cleanup | on by default | Clean up finished tasks' checkouts, idle pool leases, check residue and leftover folders in the background, holding removed leftovers for a few days. |
 | \`background-service\` | Background service | opt-in preview | Offer to run the daemon and Foreman as login-started background services, so headless mode works with the app closed. |
 | \`backlog-delete-close-source\` | Close source item when deleting backlog tasks | preview | When deleting a backlog task imported from a task source such as GitHub Issues or Jira, offer an optional choice to close or resolve the upstream item with an optional reason. |
 | \`bug-fix-inspector\` | Bug Fix Inspector | preview | Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval. |
 | \`copilot\` | Copilot | on by default | Mission Control's built-in guide: ask how to do something and get an answer that cites the docs. |
-| \`display-settings-hub\` | Display settings hub | preview | Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher. |
+| \`display-settings-hub\` | Display settings hub | on by default | Organize Settings > Display into a six-card overview hub with focused sub-panels and a sibling switcher. |
 | \`editable-intent\` | Editable intent | on by default | Read and edit the intent a session is judged against from its Intent tab, with a History of every change. A task's next conversation starts from its last intent, and changes nobody clicked are listed in Foreman settings. |
 | \`ensemble-live-review\` | Live review for ensemble winners | on by default | Start a Live workflow on the winning session after you confirm the winner in Ensemble. |
 | \`enterprise-packages\` | Enterprise package recommendations | preview | Show your organization’s recommended packages and installation guides under each coding agent in Setup. |
 | \`factory-droid-preview\` | Factory Droid preview | opt-in preview | Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch. |
 | \`focused-inbox\` | Focused Inbox | preview | Control Inbox volume and written detail in one place, with concise previews for Replies and Reports and matching Report writing guidance for new sessions. |
-| \`gemini-integration\` | Gemini via Antigravity CLI | preview | Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers. |
+| \`foreman-workflow-auto-submit\` | Unstarted workflow notices | preview | When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click. |
+| \`gemini-integration\` | Gemini via Antigravity CLI | on by default | Enable Gemini sessions, run on Google's Antigravity CLI (agy), across Setup, Harnesses, Dispatch, and backlog pickers. |
 | \`headless-mode\` | Headless mode | preview | Dispatch work to Mission Control from a Claude Code terminal session. |
-| \`inbox-direct-answers\` | Direct decision answers | preview | Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions. |
+| \`inbox-direct-answers\` | Direct decision answers | on by default | Always permit a direct multiline free-form answer on every request_input and plan decision, with stacked actions on free-text questions. |
 | \`inbox-file-previews\` | Inbox file previews | on by default | Open linked checkout files over the inbox so you can return to your unfinished answer. |
 | \`inbox-launch-failures\` | Did not start in the inbox | on by default | List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next. |
 | \`inbox-title-bar\` | Inbox in the title bar | on by default | Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good. |
@@ -1420,17 +1435,17 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`managed-session-completion\` | Managed session completion | on by default | Keep managed conversations recoverable until you explicitly complete them. |
 | \`outcome-ledger\` | Outcome ledger | preview | Record a learning outcome for every finished task, for headless mode and other harnesses to read. |
 | \`persona-repository-access\` | Persona repository access | on by default | Give selected workflow reviewers read-only access to the submitted checkout. |
-| \`pull-request-writing\` | Pull request writing instructions | opt-in preview | Use personal pull request writing instructions and preserve the draft reviewed by a workflow. |
-| \`relayed-goal-amendments\` | Relayed Goal amendments | preview | Confirm a change to an implementation session's Goal from the attention inbox. |
+| \`pull-request-writing\` | Pull request writing instructions | on by default | Use personal pull request writing instructions and preserve the draft reviewed by a workflow. |
+| \`relayed-goal-amendments\` | Relayed Goal amendments | on by default | Confirm a change to an implementation session's Goal from the attention inbox. |
 | \`repository-clone\` | Clone repositories from GitHub | preview | Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry. |
 | \`resident-card-names\` | Resident names on cards | on by default | Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to. |
-| \`resident-loop-settings\` | Resident loop settings | opt-in preview | Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents. |
+| \`resident-loop-settings\` | Resident loop settings | on by default | Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents. |
 | \`resident-model-fallback\` | Resident model fallback | on by default | Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake. |
 | \`session-scoped-skills\` | Session-scoped skills | on by default | Give each Claude, Codex, Pi and Gemini session Mission Control starts or resumes its enabled skills from a private folder of its own. Mission Control stops installing them for every session on this machine unless Settings > Skills keeps them installed. |
 | \`sessionless-failed-task-history\` | Failed task history in Sitrep | preview | Find and delete failed tasks without a session from Recent outcomes. |
 | \`setup-tours\` | Guided tours in Setup | on by default | Move Help & tours from the Settings sidebar to an illustrated Guided tours tab in Setup. |
 | \`shaper-sign-in\` | Shaper sign-in | preview | Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping. |
-| \`storage-ledger\` | Storage usage ledger | preview | Restore the last known storage usage and full-check schedule after restarting. |
+| \`storage-ledger\` | Storage usage ledger | on by default | Restore the last known storage usage and full-check schedule after restarting. |
 | \`task-shaping\` | Task shaping | preview | Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping. |
 | \`trusted-folders\` | Trusted folders | on by default | Trust a whole folder such as ~/code: every repository inside it, at any depth, gets Foreman, Workflows and GitHub Inspector. Never YOLO merges. |
 | \`voice\` | Voice addressing | on by default | Talk to agents by name, with speech recognized on this machine. Explicitly switching Voice on also allows a decision provider or signed-in Codex to receive unclear sentences as text with candidate names or card choices. |
@@ -1445,9 +1460,10 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`voice-prefix-recovery\` | Voice prefix recovery | on by default | Look for the call sign in the first five words, not only the first: "Yeah. Sidekick, check the build." goes to Sidekick and the stray "Yeah." is dropped. A name that only sounds close asks who it is for. A push-to-talk hold with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before. |
 | \`voice-speaker-overlay\` | Speaker overlay | on by default | Show who is speaking in the top right of the dashboard. Turn on live captions in Voice settings to see the spoken words. Requires Spoken inbox announcements. |
 | \`voice-spoken-replies\` | Spoken inbox announcements | on by default | Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud. |
+| \`voice-surface-placement\` | Independent voice surface placement | opt-in preview | Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen. |
 | \`workflow-decision-recording\` | Workflow decision recording | on by default | Record a decision directly on a live workflow run from the desktop app. |
 | \`workflow-history-retention\` | Workflow history retention | on by default | Expire finished history by age and automatically cancel stale blocked runs. |
-| \`workflow-judge-repair-limits\` | Workflow judge repair limits | on by default | Set a repair-round limit per judge and choose whether to skip that judge or pause the workflow when it reaches the limit. |
+| \`workflow-mcp-authoring\` | Workflow authoring through MCP | preview | Let sessions read the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, and dry-run validation of a draft. |
 | \`workflow-persona-model-fallback\` | Workflow Persona model fallback | on by default | Continue a Persona review on Codex when Claude reaches its account usage limit. |
 | \`workflow-session-recovery\` | Workflow recovery from sessions | on by default | When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows. |
 
@@ -1741,7 +1757,7 @@ Source: docs/workflows.md#workflow-drafts-and-published-versions
 
 ### How do I use Gemini CLI as a harness?
 
-1. Turn on the \`gemini-integration\` preview flag in **Settings > Feature flags**.
+1. Gemini via Antigravity CLI (\`gemini-integration\`) is on by default. If you switched it off, open **Settings > Feature flags**, expand **Advanced**, and switch on **Gemini via Antigravity CLI** (\`gemini-integration\`).
 2. Dispatch with Gemini as the agent.
 
 Gemini sessions start on the Agent SDK unless you choose Terminal for it in **Settings > Harnesses**.
@@ -1858,4 +1874,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "fb18228ac0de08019337be70522d53da431965a2d4e9147346fcdf635e3b2701";
+export const COPILOT_DIGEST_HASH = "541fb4308ab04b1ae010634001d287528adde46efd38f24d2f3f13d774d1b06c";

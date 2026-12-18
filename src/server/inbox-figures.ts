@@ -54,6 +54,8 @@ export interface InboxFiguresInputs {
   voiceReplies?: readonly VoiceReplyItem[];
   /** Speakers whose Replies are muted. */
   replyMutes?: readonly ReplyMute[];
+  /** Whether the `focused-inbox` preview is enabled (groups Replies by verified conversation). */
+  focusedInbox?: boolean;
   /** The daemon's current stalls. Absent means not detected yet: no Stuck rows. */
   stalls?: readonly Stall[];
   /** The UI config fields the fold and the Board order read. */
@@ -180,9 +182,10 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
   const replies = inputs.voiceReplies?.length
     ? { voiceReplies: inputs.voiceReplies, mutedReplySpeakers: new Set((inputs.replyMutes ?? []).map((mute) => mute.sourceKey)) }
     : {};
+  const focusedInbox = inputs.focusedInbox === true;
   let fold: AttentionFold;
   if (dismissed === null || snoozes === null) {
-    fold = foldWhileDismissalsUnknown(inputs.reports, sessions, undefined, { categories, inboxRules: true, ...replies });
+    fold = foldWhileDismissalsUnknown(inputs.reports, sessions, undefined, { categories, inboxRules: true, focusedInbox, ...replies });
   } else {
     // Idle's Stalled section, ordered over the placed fleet with no search filter: the stalls
     // the Stuck rows leave to it (`stalledDrawn` in `App.tsx`).
@@ -200,6 +203,7 @@ function foldInbox(inputs: InboxFiguresInputs): { fold: AttentionFold; held: boo
       ...replies,
       categories,
       inboxRules: true,
+      focusedInbox,
       snoozes,
       now,
       ...(inputs.stalls ? { stalls: inboxStalls(inputs.stalls, stalledDrawn) } : {}),

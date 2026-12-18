@@ -1,10 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import {
-  autoLayoutWorkflow,
-  nextRovingNodeId,
-} from "../src/web/workflows/WorkflowCanvas.tsx";
+import { nextRovingNodeId } from "../src/web/workflows/WorkflowCanvas.tsx";
+import { autoLayoutWorkflow } from "../src/shared/workflow-layout.ts";
 import type { WorkflowDraftGraph } from "../src/shared/workflow.ts";
 import {
   WORKFLOW_NODE_SOURCE_PORTS,

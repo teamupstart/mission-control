@@ -9,6 +9,16 @@ import { canInterrupt, capabilitiesFor } from "./harness-capabilities.ts";
 import { canWriteTo, innermostPane } from "./pane.ts";
 import { WAITING_ON_ANSWER_REASON, heldBySnoozedPlan, waitingOnOpenQuestion } from "./async-input.ts";
 
+/**
+ * A session on its way out, whose questions and nudges can no longer be delivered.
+ *
+ * Shared by the inbox fold, the stall detector, and live stall pruning so every surface
+ * agrees on what "settling" means.
+ */
+export function isSettling(session: Pick<Session, "state">): boolean {
+  return session.state === "exited" || session.state === "stopping";
+}
+
 /** Completion advances the generation. A new start keeps the previous
  * completion visible even if the session never appeared idle. */
 export function lastCompletedWorkGeneration(cycle: WorkCycleSummary): number | null {

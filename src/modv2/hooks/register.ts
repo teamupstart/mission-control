@@ -2,7 +2,7 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, On, PluginOptions } from "claude-code";
 import { fetchInbox, registerSession } from "../../mod/client.ts";
 import { MOD_VERSION } from "../../mod/constants.ts";
-import { answerButton, bannerModel, bannerTree, launcherButton, type BannerActions, type CommandButton, type PaneToggle } from "./banner.ts";
+import { answerButton, bannerModel, bannerTree, launcherButton, workflowsButton, type BannerActions, type CommandButton, type PaneToggle } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
 import type { InboxElements } from "./inbox-draw.ts";
 import {
@@ -52,6 +52,19 @@ import { RETRO_COMMAND, RETRO_FLAG_OFF, RETRO_UNAVAILABLE } from "./retro-comman
 import { noticeText, type Notice } from "./notices.ts";
 import { ADDED_COMMAND, resetBands, showDetails } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
+import {
+  WORKFLOW_BAND_COMMAND,
+  renderWorkflowBand,
+  startWorkflowBand,
+  stopWorkflowBand,
+  toggleWorkflowBand,
+  workflowBandFocus,
+  workflowBandAvailable,
+  workflowBandKey,
+  workflowBandPromptKey,
+  workflowBandRegistered,
+} from "./workflow-band.ts";
+import type { WorkflowBandElements } from "./workflow-band-draw.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import {
   ANSWER_COMMAND,
@@ -135,6 +148,7 @@ function stopWiring(): void {
   stopAnswerDialog();
   stopInbox();
   stopWorkflowFix();
+  stopWorkflowBand();
 }
 
 /**
@@ -224,6 +238,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
       if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
+      await workflowBandRegistered($, answer);
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -234,6 +249,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
+  startWorkflowBand({ fetcher, sessionId, register });
   startInbox($, { fetcher, sessionId, cwd, register });
   startAnswerDialog($, {
     inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
@@ -296,8 +312,8 @@ function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined 
 
 /**
  * The Health row's buttons: the inbox toggle, then, while Headless mode answers, the launcher toggle
- * (the menu `/mission-control-dispatch` opens, closed again while it is up untouched) and Answer
- * (what `/mission-control-answer` opens).
+ * (the menu `/mission-control-dispatch` opens, closed again while it is up untouched), Answer
+ * (what `/mission-control-answer` opens) and Workflows (what `/mission-control-workflows` shows or hides).
  */
 function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
   const pane = inboxToggle($, inboxOpen);
@@ -306,6 +322,7 @@ function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
   // `/mission-control-dispatch` rides on Headless mode alone, so the button does too, not on the launcher's own flag.
   if (headlessOn && launcherSessionId() !== null) commands.push(launcherButton({ open: launcherMenuUp(), onToggle: () => void pressLauncher($) }));
   if (headlessOn && answer) commands.push(answerButton({ waiting: answer.waiting, onPress: () => void pressAnswer($) }));
+  if (headlessOn && workflowBandAvailable()) commands.push(workflowsButton({ onPress: () => void pressWorkflows($) }));
   return { ...(pane ? { pane } : {}), commands };
 }
 
@@ -319,6 +336,12 @@ async function pressLauncher($: EngineInterface): Promise<void> {
 async function pressAnswer($: EngineInterface): Promise<void> {
   const { text } = await answerCommand();
   $.ui.toast(text);
+}
+
+/** The banner's Workflows button: `/mission-control-workflows` alone, its line shown only when it refuses. */
+async function pressWorkflows($: EngineInterface): Promise<void> {
+  const { text, exitCode } = await toggleWorkflowBand($, "");
+  if (exitCode) toastRefusal($, text);
 }
 
 /** Shows or hides one component for this and every later session, as its own command does. */
@@ -494,6 +517,7 @@ export function register(on: On, options: PluginOptions): void {
     await $.command.register(ANSWER_COMMAND);
     await $.command.register(ADDED_COMMAND);
     await $.command.register(RETRO_COMMAND);
+    await $.command.register(WORKFLOW_BAND_COMMAND);
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
     freshStart = true;
     resetRunGate();
@@ -547,10 +571,18 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
 
-  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps.
+  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps. The launcher
+  // answers first: with the workflow band open too, the arrows lent to the band are what the menu leaves.
   on("ui.key", { component: "Prompt" }, async ($, e, next) => {
-    const taken = await launcherKey($, e);
+    const taken = (await launcherKey($, e)) || (await workflowBandPromptKey($, e));
     return taken ? {} : next(e);
+  });
+
+  // The workflow band's own keys, once the ring is on one of its rows.
+  on("ui.key", { component: "AbovePrompt" }, async ($, e, next) => ((await workflowBandKey($, e)) ? {} : next(e)));
+  on("ui.focus", { component: "AbovePrompt" }, async ($, e, next) => {
+    await workflowBandFocus($, e.element, e.origin);
+    return next(e);
   });
 
   // Claude starts a task by running `mctl run` itself: this lets one through only in a turn the operator opened.
@@ -570,6 +602,7 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
   on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
+  on("command.run", { command: WORKFLOW_BAND_COMMAND.name }, async ($, e) => toggleWorkflowBand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
   // Part of Headless mode, read live when it runs (`answer-dialog.ts`); the only way the dialog opens, with the banner's Answer button.
   on("command.run", { command: ANSWER_COMMAND.name }, async () => answerCommand());
@@ -620,9 +653,11 @@ export function register(on: On, options: PluginOptions): void {
       Button: "Button" in els ? els.Button : undefined,
       opensLinks: e.surface === "terminal",
     }, bannerActions($, visibility?.inbox ?? false));
-    if (!banner) return launcher ?? next(e);
-    if (!launcher) return banner;
-    return els.Box({ key: "mission-control", flexDirection: "column", children: [banner, launcher] });
+    const workflows = await renderWorkflowBand($, els as unknown as WorkflowBandElements, { columns: e.props.bodyColumns, maxRows: e.props.maxRows });
+    const drawn = [banner, launcher, workflows].filter((tree) => tree !== null && tree !== undefined);
+    if (drawn.length === 0) return next(e);
+    if (drawn.length === 1) return drawn[0]!;
+    return els.Box({ key: "mission-control", flexDirection: "column", children: drawn });
   });
 
   on("ui.render", { component: "Pane", requestId: INBOX_PANE_ID }, async ($, e, next) => {

@@ -883,8 +883,15 @@ round, and automatically recaptures and reruns Preflight once the session revise
 draft, registers supporting evidence, or submits structured `contestations` for unsupported
 findings. Automatic Preflight repairs are bounded to 3 attempts; if unresolved after the retry
 limit, the run escalates to `blocked` (`pull_request_draft_preflight_exhausted`) with the latest
-findings and any author contestations. Genuine capture failures such as missing staged drafts,
-pin mismatches, or an unavailable assessment model remain distinct in `capture_error`, and an
+findings and any author contestations. When an auto-resuming live binding fails capture only because
+the required pull request draft was not staged or became stale after a checkout edit, the run parks
+in `blocked` (`pull_request_draft_capture`) with bounded `preparationRecovery` (up to 3 attempts, or
+stalling after 15 idle minutes), suppresses generic dashboard-only recovery notes while pending,
+delivers an actionable `pull_request_draft_capture_repair` packet naming the repository slot and
+staging tools, preserves the failed submission's reserved evidence and coverage, and automatically
+resumes in a same-round `pull_request_draft_capture` segment once the session stages the matching
+draft and settles. Non-repairable capture failures such as pin or scope mismatches, missing
+repository slots, or an unavailable assessment model remain distinct in `capture_error`, and an
 unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different
@@ -3788,6 +3795,15 @@ if the request omits retention or supplies an empty retention object. The saved 
 stay in place until an explicit retention edit repairs them.
 
 A full batch or a partial failure schedules an hourly retry, even if only one run failed. Evidence compaction and history deletion each continue past failed rows and return to retry them.
+
+Large runs are processed in [small transactions](database-and-migrations.md). If the
+daemon stops or the retention policy changes during cleanup, committed changes remain.
+History can show a partially cleaned run until a later sweep finds it eligible again.
+If resetting a newer binding interrupts legacy deletion, the next sweep can finish
+the recorded deletion even when fewer intact runs remain. Increasing the keep
+limit protects the run until enough newer intact runs exist. Failed compaction,
+unreleased snapshot claims and unsettled reader attempts prevent deletion of the affected evidence.
+The sweep counts a run only when it finishes that stage.
 
 The binding remembers that it has run after its last history entry expires. Later reviews on that binding still require current evidence when the session continues. A compact receipt keeps each accepted manual request ID and external result key after its review expires. Replaying an expired manual request on the original binding resumes retained sibling captures that are eligible for retry, including when the primary checkout had no changes and only sibling repositories received reviews. A retry can resume an interrupted sibling capture even after the expired lead repository is detached. If none can resume, the request reports that the history expired. An external result stays pinned to its original commit. Resetting the binding removes its receipts.
 

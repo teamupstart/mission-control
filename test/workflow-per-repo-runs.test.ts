@@ -990,16 +990,16 @@ test("a run never vetoes a SIBLING repository's pull request", async () => {
   });
 
   // Both reviews are open, so both repositories' pull requests are held - by their OWN run.
-  assert.equal(f.manager.mergeGate("owner/repo#1"), "pending");
-  assert.equal(f.manager.mergeGate("owner/second#2"), "pending");
+  assert.equal(await f.manager.mergeGate("owner/repo#1"), "pending");
+  assert.equal(await f.manager.mergeGate("owner/second#2"), "pending");
 
   // The attached repo's review finishes. Its pull request is released, and the primary's is
   // still held - independent per-PR merges, which is adopted decision 4.
   const sibling = f.store.activeBindingForNoteRepo(f.agentSessionId, SECOND_ROOT)!;
   const siblingRun = f.store.activeRunForBinding(sibling.id)!;
   f.store.setRunState(siblingRun.id, "completed", "complete", null, Date.now());
-  assert.equal(f.manager.mergeGate("owner/second#2"), "none");
-  assert.equal(f.manager.mergeGate("owner/repo#1"), "pending");
+  assert.equal(await f.manager.mergeGate("owner/second#2"), "none");
+  assert.equal(await f.manager.mergeGate("owner/repo#1"), "pending");
 });
 
 // ---- cross-run delivery serialization ---------------------------------------------------

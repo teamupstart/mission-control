@@ -29,6 +29,7 @@ process.env.MISSION_CODEX_BIN = "/bin/echo";
 process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
 writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 process.env.MISSION_PI_BIN = "/bin/echo";
+process.env.MISSION_AGY_BIN = "/bin/echo";
 // No MCP bundle, which is what lets the terminal case below refuse a dispatch that
 // REQUIRES our tools - and refuse it while assembling the argv, before it would open a
 // terminal home. That matters more than it looks: a test that let the terminal path reach
@@ -48,6 +49,8 @@ const { Registry } = await import("../src/server/registry.ts");
 const { Dispatcher } = await import("../src/server/dispatcher.ts");
 const { closeDb, openDb, getForemanInvite } = await import("../src/server/db.ts");
 const { setHarnessesConfig, resolveDispatchRuntime } = await import("../src/server/harnesses.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { MISSION_MCP_TOOLS } = await import("../src/server/mission-mcp.ts");
 const { withTaskKindContract } = await import("../src/server/task-contract.ts");
 const { taskPlanDiscovery } = await import("../src/server/plans/inputs.ts");
@@ -71,6 +74,7 @@ after(() => {
   delete process.env.MISSION_CLAUDE_BIN;
   delete process.env.MISSION_CODEX_BIN;
   delete process.env.MISSION_PI_BIN;
+  delete process.env.MISSION_AGY_BIN;
   delete process.env.MISSION_MCP_SERVER;
 });
 
@@ -180,6 +184,7 @@ test("a fresh config uses the Agent SDK for harnesses that declare an embedded d
     codex: "sdk",
     pi: "terminal",
     gemini: "sdk",
+    factory: "sdk",
   });
 });
 
@@ -839,4 +844,87 @@ test("a cancel landing mid-launch stops the driver it just started", async () =>
   await dispatcher.dispatch("task-cancel");
   assert.deepEqual(supervisor.stopped, ["sdk:1"]);
   assert.equal(registry.getTask("task-cancel")?.status, "cancelled");
+});
+
+test("dispatching a shelved Gemini task with an effort-suffixed model normalizes to base model and effort while honoring explicit overrides", async (t) => {
+  applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true });
+  t.after(() => {
+    applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: false });
+  });
+
+  // 1. Legacy effort-suffixed pin with null task effort -> base model + suffix effort.
+  {
+    const registry = new Registry();
+    registry.upsertTask(
+      mkTask({
+        id: "task-gemini-legacy",
+        status: "dispatching",
+        repoRoot: seedRepo("gemini-legacy-model-repo"),
+        agent: "gemini",
+        kind: "ship",
+        model: "gemini-4-neon-low",
+        effort: null,
+      }),
+    );
+    const supervisor = fakeSupervisor(registry);
+    await new Dispatcher(registry, async () => {}, {
+      supervisor,
+      missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+      verifyMissionMcpTools: async () => ({ ok: true }),
+    }).dispatch("task-gemini-legacy");
+    assert.equal(supervisor.starts.length, 1);
+    assert.equal(supervisor.starts[0]!.model, "gemini-4-neon");
+    assert.equal(supervisor.starts[0]!.effort, "low");
+  }
+
+  // 2. Explicit task effort wins over the legacy model suffix.
+  {
+    const registry = new Registry();
+    registry.upsertTask(
+      mkTask({
+        id: "task-gemini-explicit-effort",
+        status: "dispatching",
+        repoRoot: seedRepo("gemini-explicit-effort-repo"),
+        agent: "gemini",
+        kind: "ship",
+        model: "gemini-4-neon-low",
+        effort: "xhigh",
+      }),
+    );
+    const supervisor = fakeSupervisor(registry);
+    await new Dispatcher(registry, async () => {}, {
+      supervisor,
+      missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+      verifyMissionMcpTools: async () => ({ ok: true }),
+    }).dispatch("task-gemini-explicit-effort");
+    assert.equal(supervisor.starts.length, 1);
+    assert.equal(supervisor.starts[0]!.model, "gemini-4-neon");
+    assert.equal(supervisor.starts[0]!.effort, "xhigh");
+  }
+
+  // 3. Kind default effort wins over the legacy model suffix when task effort is null.
+  setHarnessesConfig({ kindDefaults: { ship: { agent: "gemini", model: null, effort: "medium" } } });
+  {
+    const registry = new Registry();
+    registry.upsertTask(
+      mkTask({
+        id: "task-gemini-kind-effort",
+        status: "dispatching",
+        repoRoot: seedRepo("gemini-kind-effort-repo"),
+        agent: "gemini",
+        kind: "ship",
+        model: "gemini-4-neon-low",
+        effort: null,
+      }),
+    );
+    const supervisor = fakeSupervisor(registry);
+    await new Dispatcher(registry, async () => {}, {
+      supervisor,
+      missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+      verifyMissionMcpTools: async () => ({ ok: true }),
+    }).dispatch("task-gemini-kind-effort");
+    assert.equal(supervisor.starts.length, 1);
+    assert.equal(supervisor.starts[0]!.model, "gemini-4-neon");
+    assert.equal(supervisor.starts[0]!.effort, "medium");
+  }
 });

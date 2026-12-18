@@ -407,6 +407,21 @@ const ForemanLeaseSchema = z.object({
   expiresAt: z.number(),
 });
 
+const HeldCompletionFenceEntrySchema = z.object({
+  heldLineId: z.string().min(1),
+  requestId: z.string().min(1),
+  conversationKey: z.string().min(1),
+  finishedAt: z.number(),
+  proofEpoch: z.number().int().min(0),
+});
+
+const VoiceReplyFenceSchema = z.object({
+  proofEpoch: z.number().int().min(0).default(0),
+  disabledRequestIds: z.array(z.string()).default([]),
+  disabledBeforeAt: z.number().nullable().default(null),
+  completedHeld: z.array(HeldCompletionFenceEntrySchema).default([]),
+});
+
 /** This installation's telemetry pseudonym and its reset epoch. Never an account or a person. */
 const TelemetryIdentitySchema = z.object({
   installationId: z.string(),
@@ -459,6 +474,14 @@ export const APP_CONFIG_ENTRIES = {
    * later phases read is declared here from the start, so none of them changes this entry.
    */
   voice: { ...fieldsEntry("voice", VoiceConfigSchema, "voice", voiceFields), optionalInSnapshot: true },
+  /**
+   * Monotonic toggle fences for voice replies (`voice-replies.ts` and `call-holds.ts`). Written in
+   * the same SQLite transaction as `featureFlags` whenever `focused-inbox` or `voice-inbox-replies`
+   * turns off so preview rollback and invalidated unfiled rows survive restarts even when
+   * table-specific cleanup or the out-of-band file fence fails. `operational` with no backup
+   * domain: it records this machine's local toggle history.
+   */
+  voiceReplyFence: wholeEntry("voice.replyFence", VoiceReplyFenceSchema, "operational", null),
   residentSkillSources: { ...fieldsEntry("residents.skillSources", ResidentSkillSourcesSchema, "resident-skill-sources", { directories: "setting" }), optionalInSnapshot: true },
   // Custom MCP server DEFINITIONS only. A field marked secret stores its name here and its
   // value in the write-only `resident_mcp_secrets` table, so a snapshot never carries one.
@@ -517,6 +540,15 @@ export const APP_CONFIG_ENTRIES = {
    * machine, and restoring it from another installation could hide the offer or bring it back.
    */
   trustedFoldersOffer: wholeEntry("trustedFolders.offer", z.literal("done"), "operational", null),
+  /**
+   * Whether the operator has set Live delivery (`workflows.liveEnabled`): from the dashboard,
+   * `mctl trust`, `mission_settings`, or `mctl setup`'s first run. `false` means never set, so the
+   * first setup may turn it on; anything else, including an absent row, reads as set, so an
+   * upgraded install is never changed. `createAppConfig` writes it: `false` for a fresh database,
+   * `true` for one that existed. `operational` with no backup domain: it records what happened on
+   * this machine, and a restore from another installation must not make an opt-out look unset.
+   */
+  liveDeliverySet: wholeEntry("workflows.liveDeliverySet", z.boolean(), "operational", null),
   /**
    * Whether the one-time "global skill links removed" notice was raised (`skills/cleanup-notice.ts`).
    * `operational` with no backup domain: it records what happened to this machine's home folders,

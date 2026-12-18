@@ -4,7 +4,7 @@ import {
   type HarnessesConfig,
   type HarnessesConfigPatch,
 } from "@shared/protocol.ts";
-import { resolveSessionRuntime } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, normalizeHarnessModelSelection, resolveSessionRuntime } from "@shared/harness-capabilities.ts";
 import { mergeAdvisor, resolveLaunchAdvisor } from "@shared/advisor.ts";
 import {
   launchEffortFor,
@@ -38,6 +38,7 @@ const LEGACY_SESSION_RUNTIMES: HarnessesConfig["sessionRuntime"] = {
   pi: "terminal",
   // Gemini runs on `agy acp` alone (D12): an upgrade carries its SDK runtime, not a terminal.
   gemini: "sdk",
+  factory: "sdk",
 };
 
 function isPreRuntimeHarnessesConfig(value: unknown): value is Record<string, unknown> {
@@ -49,6 +50,26 @@ function isPreRuntimeHarnessesConfig(value: unknown): value is Record<string, un
   );
 }
 
+function normalizeHarnessesConfig(config: HarnessesConfig): HarnessesConfig {
+  const defaultModel = { ...config.defaultModel };
+  const defaultEffort = { ...config.defaultEffort };
+  for (const agent of AGENT_TYPES) {
+    const normalized = normalizeHarnessModelSelection(agent, defaultModel[agent], defaultEffort[agent]);
+    defaultModel[agent] = normalized.model;
+    defaultEffort[agent] = normalized.effort;
+  }
+  const kindDefaults = { ...config.kindDefaults };
+  for (const kind of Object.keys(kindDefaults) as (keyof HarnessesConfig["kindDefaults"])[]) {
+    const row = kindDefaults[kind];
+    if (!row?.agent || !row.model) continue;
+    const normalized = normalizeHarnessModelSelection(row.agent, row.model, row.effort);
+    if (normalized.model !== row.model || normalized.effort !== row.effort) {
+      kindDefaults[kind] = { ...row, model: normalized.model, effort: normalized.effort };
+    }
+  }
+  return { ...config, defaultModel, defaultEffort, kindDefaults };
+}
+
 /** The current config, with schema defaults applied over whatever was stored. */
 export function getHarnessesConfig(): HarnessesConfig {
   const stored = getAppConfig(CONFIG_ENTRY);
@@ -58,7 +79,7 @@ export function getHarnessesConfig(): HarnessesConfig {
   const input = isPreRuntimeHarnessesConfig(stored)
     ? { ...stored, sessionRuntime: LEGACY_SESSION_RUNTIMES }
     : (stored ?? {});
-  return HarnessesConfigSchema.parse(input);
+  return normalizeHarnessesConfig(HarnessesConfigSchema.parse(input));
 }
 
 /**
@@ -73,6 +94,11 @@ export class HarnessesConfigError extends Error {}
 export function setHarnessesConfig(patch: HarnessesConfigPatch): HarnessesConfig {
   const cur = getHarnessesConfig();
   const kindDefaults = mergeKindDefaults(cur.kindDefaults, patch.kindDefaults);
+  for (const row of Object.values(patch.kindDefaults ?? {})) {
+    if (row?.agent && capabilitiesFor(row.agent).interactiveDispatchOnly) {
+      throw new HarnessesConfigError("Factory Droid cannot be a task kind default; select it in Dispatch.");
+    }
+  }
   // Judged on the MERGE, which is the only place it can be judged. The patch schema catches
   // the contradiction stated in one write (`agent: null` beside a model), but a patch naming
   // only a model is not contradictory on its own - it depends entirely on what the row it
@@ -95,9 +121,12 @@ export function setHarnessesConfig(patch: HarnessesConfigPatch): HarnessesConfig
     // a newer build's id and every model Pi mirrors from its account are legitimate values
     // this build has never heard of, and refusing those would refuse the honest case to catch
     // the impossible one.
-    if (row.model && row.agent && modelBelongsToAnotherHarness(row.agent, row.model)) {
+    const normalized = row.agent
+      ? normalizeHarnessModelSelection(row.agent, row.model, row.effort)
+      : { model: row.model, effort: row.effort };
+    if (normalized.model && row.agent && modelBelongsToAnotherHarness(row.agent, normalized.model)) {
       throw new HarnessesConfigError(
-        `the model ${row.model} belongs to another harness, so the ${kind} kind cannot run it on ${row.agent}`,
+        `the model ${normalized.model} belongs to another harness, so the ${kind} kind cannot run it on ${row.agent}`,
       );
     }
   }
@@ -119,7 +148,7 @@ export function setHarnessesConfig(patch: HarnessesConfigPatch): HarnessesConfig
     terminalBackend: { ...cur.terminalBackend, ...patch.terminalBackend },
     kindDefaults,
   };
-  const next = HarnessesConfigSchema.parse({ ...cur, ...patch, ...merged });
+  const next = normalizeHarnessesConfig(HarnessesConfigSchema.parse({ ...cur, ...patch, ...merged }));
   persistConfigPatch(CONFIG_ENTRY, cur, next, patch, Object.keys(merged));
   return next;
 }
@@ -267,6 +296,9 @@ export function resolveDispatchModelTier(
  */
 export function resolveDispatchRuntime(agent: AgentType): SessionRuntime {
   const resolved = resolveSessionRuntime(agent, getHarnessesConfig().sessionRuntime[agent]);
+  if (capabilitiesFor(agent).interactiveDispatchOnly && (resolved.unsupported || resolved.unknown)) {
+    throw new HarnessesConfigError("Factory Droid only supports the Agent SDK runtime.");
+  }
   if (resolved.unknown) {
     console.warn(
       `[mission-control] the stored session runtime ${JSON.stringify(resolved.unknown)} for ` +

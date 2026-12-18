@@ -63,6 +63,7 @@ const GEMINI_PRICING_ALIASES: Readonly<Record<string, string>> = {
   // level changes how many tokens a turn spends, never the per-token rate, so each id the agy
   // catalog lists maps to its base model. Listed one by one: no suffix is stripped by pattern.
   // agy 1.5.30's API-key catalog opens on 3.1 Pro Low and also offers High.
+  "gemini-3.1-pro": "gemini-3.1-pro-preview",
   "gemini-3.1-pro-low": "gemini-3.1-pro-preview",
   "gemini-3.1-pro-high": "gemini-3.1-pro-preview",
   "gemini-4-neon-low": "gemini-4-neon",
@@ -106,6 +107,65 @@ function nonNegativeInt(value: unknown, optional = false): number | null {
   return value;
 }
 
+function nonNegativeRounded(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+/**
+ * Normalize an Antigravity CLI (`agy acp`) `PromptResponse.usage` object into usage_ledger's
+ * non-overlapping convention (`input`, `cacheRead`, `cacheWrite`, `output`, `reasoningOutput`).
+ *
+ * Measured on agy 1.5.28, counts are disjoint (`totalTokens = inputTokens + cachedReadTokens +
+ * cachedWriteTokens + outputTokens`, with `thoughtTokens` included in `outputTokens`). When
+ * `totalTokens` is present and proves another wire convention - Google GenAI-style inclusive
+ * `inputTokens` (which includes cached reads/writes) or `thoughtTokens` reported outside
+ * `outputTokens` - reconcile using that identity so cached prompt tokens are never double-billed
+ * at the uncached input rate and thinking tokens are neither lost nor double-counted.
+ */
+export function normalizeAgyPromptUsage(raw: unknown): GeminiTokenSplit | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const usage = raw as Record<string, unknown>;
+  const rawInput = nonNegativeRounded(usage.inputTokens);
+  const rawOutput = nonNegativeRounded(usage.outputTokens);
+  const cacheRead = nonNegativeRounded(usage.cachedReadTokens);
+  const cacheWrite = nonNegativeRounded(usage.cachedWriteTokens);
+  const rawThought = nonNegativeRounded(usage.thoughtTokens);
+  const total =
+    typeof usage.totalTokens === "number" && Number.isFinite(usage.totalTokens) && usage.totalTokens >= 0
+      ? Math.round(usage.totalTokens)
+      : null;
+
+  let input = rawInput;
+  let output = rawOutput;
+  let reasoningOutput = Math.min(rawThought, rawOutput);
+
+  const cached = cacheRead + cacheWrite;
+  if (total !== null && total > 0) {
+    // Thoughts larger than output cannot sit inside it, so that payload is not the disjoint shape
+    // even when the sums match (cache equal to thoughts); it falls through to the inclusive checks.
+    if (rawThought <= rawOutput && rawInput + cached + rawOutput === total) {
+      input = rawInput;
+      output = rawOutput;
+      reasoningOutput = Math.min(rawThought, rawOutput);
+    } else if (rawThought > 0 && rawInput + cached + rawOutput + rawThought === total) {
+      input = rawInput;
+      output = rawOutput + rawThought;
+      reasoningOutput = rawThought;
+    } else if (cached > 0 && cached <= rawInput && rawInput + rawOutput === total) {
+      input = rawInput - cached;
+      output = rawOutput;
+      reasoningOutput = Math.min(rawThought, rawOutput);
+    } else if (cached > 0 && rawThought > 0 && cached <= rawInput && rawInput + rawOutput + rawThought === total) {
+      input = rawInput - cached;
+      output = rawOutput + rawThought;
+      reasoningOutput = rawThought;
+    }
+  }
+
+  if (input + output + cacheRead + cacheWrite === 0) return null;
+  return { input, cacheRead, cacheWrite, output, reasoningOutput };
+}
+
 /**
  * Normalize either Google GenAI API fields (`promptTokenCount`, `candidatesTokenCount`,
  * `thoughtsTokenCount`, `cachedContentTokenCount`) or Gemini CLI transcript fields
@@ -143,20 +203,23 @@ export function normalizeGeminiTokenUsage(raw: Record<string, unknown>): GeminiT
 /** Value normalized Gemini token counts at Standard API rates, or null for unverified models. */
 export function estimateGeminiCostUsd(
   modelId: string | null | undefined,
-  tokens: Pick<GeminiTokenSplit, "input" | "cacheRead" | "output">,
+  tokens: Pick<GeminiTokenSplit, "input" | "cacheRead" | "output"> & { cacheWrite?: number },
 ): number | null {
   const price = geminiTokenPrice(modelId);
   if (!price) return null;
   if (tokens.cacheRead > 0 && price.cachedInputPerM === null) return null;
 
-  const fullInput = tokens.input + tokens.cacheRead;
+  const cacheWrite = tokens.cacheWrite ?? 0;
+  // Cache writes are billed at the standard prompt input rate for this price snapshot.
+  const uncachedInput = tokens.input + cacheWrite;
+  const fullInput = uncachedInput + tokens.cacheRead;
   const long = price.longContextAfter !== null && fullInput > price.longContextAfter;
   const inputMultiplier = long ? price.longInputMultiplier : 1;
   const outputMultiplier = long ? price.longOutputMultiplier : 1;
   const perM = 1_000_000;
 
   return (
-    tokens.input * price.inputPerM * inputMultiplier +
+    uncachedInput * price.inputPerM * inputMultiplier +
     tokens.cacheRead * (price.cachedInputPerM ?? 0) * inputMultiplier +
     tokens.output * price.outputPerM * outputMultiplier
   ) / perM;

@@ -18,13 +18,14 @@ test("Factory Droid readiness follows its own switch in an open Setup panel", as
     const result = await page.request.put(`${daemon.baseURL}/api/feature-flags`, { data: body });
     expect(result.ok()).toBe(true);
   };
-  // Factory must remain outside the dispatch request contract in both flag states.
+  // Readiness must not release Factory Dispatch in either flag state.
   const checkDispatchRefused = async () => {
     const response = await page.request.post(`${daemon.baseURL}/api/tasks`, { data: {
       repoRoot: daemon.repo, title: "Factory preview must not dispatch", intent: "Fixture only", agent: "factory",
+      kind: "document", workflowId: null,
     } });
     expect(response.status()).toBe(400);
-    expect(await response.text()).toContain("agent");
+    expect(await response.text()).toContain("Factory Droid is unavailable");
   };
   await expect(family).toHaveCount(0);
   await checkDispatchRefused();

@@ -423,6 +423,30 @@ test("/mission-control-dispatch opens the menu with only Headless mode on, where
   await ui.unmount();
 });
 
+test("the banner's launcher button opens what /mission-control-dispatch opens, and a second press closes the menu", async ($, on) => {
+  const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
+  expect((await ui.find({ key: "launcher-toggle" }))?.props).toMatchObject({ label: "l Open launcher", hotkey: "l" });
+  const registrations = seen.posts.filter((post) => post.path === "/dispatch/sessions").length;
+
+  await ui.press({ key: "launcher-toggle" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
+  // The command's path: the flag is asked for again first, and Headless mode alone opens it.
+  expect(seen.posts.filter((post) => post.path === "/dispatch/sessions").length).toBeGreaterThan(registrations);
+  expect((await ui.find({ key: "launcher-toggle" }))?.props.label).toBe("l Close launcher");
+
+  await ui.press({ key: "launcher-toggle" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
+  // Neither press was refused: the only toast is the version notice every session here gets.
+  expect(seen.toasts.filter((toast) => !toast.startsWith("This mod"))).toEqual([]);
+  await ui.unmount();
+});
+
 test("/mission-control-dispatch with modv2-launcher off carries the launcher through filing", async ($, on) => {
   const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
   solo();
@@ -457,6 +481,8 @@ test("/mission-control-dispatch with Headless mode off is refused by the daemon 
     const ui = await $.ui.mount(BAND);
     expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
     expect(await ui.find({ type: "Text", text: /Ship a change · / })).toBeUndefined();
+    // The banner's launcher button follows the same answer: it is gone with Headless mode.
+    expect(await ui.find({ key: "launcher-toggle" })).toBeUndefined();
     expect(seen.fills).toEqual([]);
     expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
     await ui.unmount();

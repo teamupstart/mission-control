@@ -69,6 +69,7 @@ const SAMPLES: Record<AgentType, DetectionSamples> = {
     ],
     wrapped: ["sh -c agy", "make agy"],
   },
+  factory: { native: [], wrapped: [] },
 };
 
 /** Every harness paired with its samples, which is what every table below walks. */
@@ -78,6 +79,10 @@ const CASES = allHarnesses().map((h) => ({ h, samples: SAMPLES[h.id] }));
 
 test("a real agent binary is detected, and detected as native", () => {
   for (const { h, samples } of CASES) {
+    if (h.interactiveDispatchOnly) {
+      assert.equal(classifyAgent(h.bin.command), null, "an externally started Droid is not a managed session");
+      continue;
+    }
     assert.ok(samples.native.length > 0, `${h.id} needs at least one real argv sample`);
     for (const command of samples.native) {
       assert.equal(classifyAgent(command), h.id, `should be ${h.id}: ${command}`);
@@ -137,7 +142,7 @@ test("a background role named in PROSE is still a session", () => {
 
 test("every declared command is detected, bare and path-qualified", () => {
   for (const { h } of CASES) {
-    assert.ok(h.detect.commands.length > 0, `${h.id} must declare a command name`);
+    if (!h.interactiveDispatchOnly) assert.ok(h.detect.commands.length > 0, `${h.id} must declare a command name`);
     for (const name of h.detect.commands) {
       for (const command of [name, `${name} --resume`, `/usr/local/bin/${name} --flag`]) {
         assert.equal(nativeAgent(command), h.id, `should be native ${h.id}: ${command}`);

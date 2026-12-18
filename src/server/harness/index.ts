@@ -1,4 +1,4 @@
-import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mjs";
+import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV, stateDir } from "@shared/harness-runtime.mjs";
 import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
@@ -55,6 +55,9 @@ import { geminiTui } from "./gemini/tui.ts";
 import { AGY_SHIPPED_MODELS, discoverAgyModels } from "./gemini/model-catalog.ts";
 import { geminiSdk } from "./gemini/sdk.ts";
 import { resolveBinPath } from "../util/exec.ts";
+import { createFactorySdk } from "../factory-droid/sdk.ts";
+import { factoryTranscript } from "../factory-droid/transcript.ts";
+import { discoverFactoryModels, factoryBin, factoryDispatchEnabled } from "./factory.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
 //
@@ -295,6 +298,23 @@ export const HARNESSES: Record<AgentType, Harness> = {
     // `agy acp --disable-telemetry`, the Agent Client Protocol over stdio. There is no terminal
     // runtime: a conversation reopens through the driver's `session/resume`.
     sdk: geminiSdk,
+    resume: null,
+    advisorEnvironment: null,
+    turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    terminalInputGuidance: null,
+  },
+  factory: {
+    ...HARNESS_CAPABILITIES.factory,
+    resumeTools: async () => { throw new Error("Factory Droid does not hand off to a terminal."); },
+    transcript: factoryTranscript,
+    usage: null,
+    hooks: null,
+    detect: { commands: [], argvSignatures: [], background: { subcommands: [], flags: [] } },
+    bin: factoryBin,
+    models: { shipped: [], discover: discoverFactoryModels },
+    tui: null,
+    control: { kind: "stream-json" },
+    sdk: createFactorySdk({ enabled: factoryDispatchEnabled, stateDir, binary: () => resolveBinSpec(factoryBin) }),
     resume: null,
     advisorEnvironment: null,
     turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },

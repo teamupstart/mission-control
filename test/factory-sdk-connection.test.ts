@@ -9,12 +9,13 @@ import { tempDir } from "./temp-root.mjs";
 const testKey = "synthetic-factory-key";
 const framingFailures = [
   "an oversized incomplete response",
+  "an oversized multibyte frame",
   "malformed JSON",
   "an unsolicited permission request",
   "no response",
 ] as const;
 
-type FixtureMode = "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | "ack-only" | "stuck-turn"
+type FixtureMode = "success" | "vendor-error" | "unsupported-protocol" | "catalog-credential-echo" | "text-credential-echo" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | "ack-only" | "stuck-turn"
   | "reported-worktree" | "reload-fallback" | "effort-fallback" | "missing-settings"
   | "oversized-supported-efforts" | "oversized-disabled-efforts" | typeof framingFailures[number];
 
@@ -46,6 +47,8 @@ const { createInterface } = require("node:readline");
 assert.equal(process.env.FACTORY_API_KEY, ${JSON.stringify(testKey)});
 assert.equal(process.env.HOME, ${JSON.stringify(home)});
 assert.equal(process.env.MISSION_FACTORY_FIXTURE_SECRET, undefined);
+assert.equal(process.env.FACTORY_DROID_AUTO_UPDATE_ENABLED, "false");
+assert.equal(process.env.FACTORY_REQUIRE_FOLDER_TRUST, "1");
 assert.equal(process.cwd(), ${JSON.stringify(cwd)});
 assert.deepEqual(process.argv.slice(2), [
   "exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc",
@@ -57,6 +60,7 @@ const session = { messages: [] };
 const defaults = { modelId: "fixture-model", reasoningEffort: "low" };
 let settings = defaults;
 let initialized = false;
+let boundId = sessionId;
 const models = ${JSON.stringify(fixtureModels)};
 if (mode === "oversized-supported-efforts") models[0].supportedReasoningEfforts = Array(65).fill("low");
 if (mode === "oversized-disabled-efforts") models[0].disabledReasoningEfforts = Array(65).fill("medium");
@@ -64,12 +68,16 @@ if (mode === "oversized-disabled-efforts") models[0].disabledReasoningEfforts = 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, factoryApiVersion, factoryProtocolVersion } = JSON.parse(line);
   assert.equal(factoryApiVersion, "1.0.0");
-  const envelope = { type: "response", jsonrpc: "2.0", id, factoryApiVersion, factoryProtocolVersion };
+  assert.equal(factoryProtocolVersion, "1.406.0");
+  const envelope = { type: "response", jsonrpc: "2.0", id, factoryApiVersion, factoryProtocolVersion: "1.473.0" };
   assert.ok(!line.includes(process.env.FACTORY_API_KEY));
   appendFileSync(${JSON.stringify(tracePath)}, JSON.stringify({ method, params, pid: process.pid }) + "\\n");
   switch (mode) {
     case "an oversized incomplete response":
       process.stdout.write("x".repeat(1024 * 1024 + 1));
+      return;
+    case "an oversized multibyte frame":
+      console.log(JSON.stringify({ ...envelope, result: "é".repeat(600_000) }));
       return;
     case "malformed JSON":
       console.log("{");
@@ -83,9 +91,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       setInterval(() => {}, 60_000);
       return;
   }
-  if (mode === "vendor-error") {
+  if (mode === "vendor-error" || mode === "unsupported-protocol") {
+    console.error(process.env.FACTORY_API_KEY);
     console.log(JSON.stringify({ ...envelope, error: {
-      code: -32603, message: process.env.FACTORY_API_KEY,
+      code: mode === "vendor-error" ? -32603 : -32601, message: process.env.FACTORY_API_KEY,
     } }));
     return;
   }
@@ -94,10 +103,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "droid.list_models":
       console.log(JSON.stringify({ ...envelope, id: "another-request", result: { models: [] } }));
       console.log(JSON.stringify({ jsonrpc: "2.0", method: "droid.session_notification", params: {} }));
-      result = { models };
+      result = { models: mode === "catalog-credential-echo" ? [{ ...models[0], displayName: process.env.FACTORY_API_KEY }] : models };
       break;
     case "droid.initialize_session": {
       initialized = true;
+      if (params.sessionId) {
+        assert.equal(params.autonomyLevel, "off");
+        boundId = params.sessionId;
+      }
       assert.equal(params.cwd, process.cwd());
       assert.equal(params.autoRejectPermissionRequests, true);
       const model = models.find(({ id }) => id === (params.modelId ?? defaults.modelId));
@@ -107,17 +120,20 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           : params.reasoningEffort ?? model?.supportedReasoningEfforts?.[0] ?? defaults.reasoningEffort,
       };
       result = {
-        sessionId, session, settings,
+        sessionId: boundId, session, settings: { ...settings, autonomyLevel: "off" },
         worktree: mode === "reported-worktree" ? { path: process.cwd() } : undefined,
       };
       break;
     }
     case "droid.load_session":
-      assert.equal(params.sessionId, sessionId);
+      assert.ok(params.sessionId === boundId || /^[0-9a-f-]{36}$/.test(params.sessionId));
       assert.equal(params.autoRejectPermissionRequests, true);
+      assert.equal(params.loadAllMessages, false);
+      assert.equal(params.messageLimit, 1);
+      assert.equal(params.maxBytes, 512 * 1024);
       result = {
         session,
-        settings: mode === "missing-settings" ? undefined : mode === "reload-fallback" ? defaults : settings,
+        settings: mode === "missing-settings" ? undefined : { ...(mode === "reload-fallback" ? defaults : settings), autonomyLevel: "off" },
         cwd: mode === "wrong-cwd" || (initialized && mode === "wrong-initial-cwd") ? process.env.HOME : process.cwd(),
       };
       break;
@@ -135,6 +151,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       });
       notify(delta("foreign"), "another-session");
       notify(complete("error", "older-turn"));
+      if (mode === "text-credential-echo") {
+        notify(delta(process.env.FACTORY_API_KEY));
+        return;
+      }
       notify(delta("reply to " + params.text));
       if (mode === "ack-only" || mode === "stuck-turn") {
         // A stuck turn keeps the process alive even after stdin closes.
@@ -283,9 +303,9 @@ test("rejects missing or changed settings in the session that would run the turn
   }
 });
 
-test("keeps unpinned probes compatible with a Droid response that omits session settings", async () => {
+test("refuses to report probe success when Droid omits the effective settings", async () => {
   const { options } = await fixture("missing-settings");
-  await probeFactorySession(options);
+  await assert.rejects(probeFactorySession(options), /Factory session creation or operation failed/);
 });
 
 test("checks explicit pins on resume without changing the stored session settings", async () => {
@@ -303,7 +323,10 @@ test("checks explicit pins on resume without changing the stored session setting
     "droid.list_models", "droid.load_session", "droid.close_session",
   ]);
   for (const { params } of requests.filter(({ method }) => method === "droid.load_session")) {
-    assert.deepEqual(params, { sessionId: fixtureSessionId, autoRejectPermissionRequests: true, disableBuiltinSkills: true });
+    assert.deepEqual(params, {
+      sessionId: fixtureSessionId, autoRejectPermissionRequests: true, disableBuiltinSkills: true,
+      loadAllMessages: false, messageLimit: 1, maxBytes: 512 * 1024,
+    });
   }
 });
 
@@ -321,6 +344,22 @@ test("reports a vendor failure without including its potentially sensitive detai
     assert.equal(error.cause, undefined);
     return true;
   });
+});
+
+test("reports an incompatible request using only the stable code", async () => {
+  const { options } = await fixture("unsupported-protocol");
+  await assert.rejects(listFactoryModels(options), { code: "protocol", message: /Check CLI compatibility/ });
+});
+
+test("refuses a credential echoed in a successful catalog or in a text notification", async () => {
+  const catalog = await fixture("catalog-credential-echo");
+  await assert.rejects(listFactoryModels(catalog.options), /Factory model discovery failed/);
+  const turn = await fixture("text-credential-echo");
+  let deltas = 0;
+  await assert.rejects(withFactorySession(turn.options, async ({ sendText }) => {
+    await assert.rejects(sendText("test", { onText: () => { deltas += 1; } }), /without a confirmed result/);
+  }), /Factory session creation or operation failed/);
+  assert.equal(deltas, 0);
 });
 
 test("rejects a resumed session in another directory and closes its child", async () => {
@@ -440,8 +479,8 @@ test("retires an acknowledged Factory turn that outlives its deadline", async (t
       () => assert.fail("a retired session accepted another turn"),
       (error: Error) => { refusal = error; },
     );
-  }), /Factory session creation or operation failed/);
-  assert.match(turnError?.message ?? "", /without a confirmed result/);
+  }), { code: "turn-timeout" });
+  assert.match(turnError?.message ?? "", /timed out without a confirmed result/);
   assert.match(refusal?.message ?? "", /cannot start/);
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
@@ -487,7 +526,8 @@ test("aborting a Factory turn stops a stuck process before the callback returns"
 for (const mode of framingFailures) {
   test(`rejects ${mode} and closes the Droid child`, async () => {
     const { options, calls } = await fixture(mode);
-    await assert.rejects(listFactoryModels(options), /Factory model discovery failed/);
+    const expected = mode.startsWith("an oversized") ? /exceeded the stream frame limit/ : /Factory model discovery failed/;
+    await assert.rejects(listFactoryModels(options), expected);
     const [request] = await calls();
     assert.ok(request);
     assert.throws(() => process.kill(request.pid, 0), { code: "ESRCH" });

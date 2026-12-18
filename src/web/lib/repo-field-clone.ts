@@ -86,20 +86,18 @@ export function repoFieldCloneReadiness(input: {
 
 /**
  * What one footer submission does while the Repo field may name a repository to clone, decided in
- * one place for every door: the buttons, ⌘↵, Guided's final submit and voice.
+ * one place for every door: the buttons, ⌘↵ and Guided's final submit.
  *
  * - `submit`: nothing to clone; the operation goes as it always has.
  * - `clone`: start the clone; the operation follows once it lands (`afterCloneLanded`).
- * - `hold`: send nothing. The row is still being resolved, a clone is running or was refused, or
- *   the request is voice's: a voice claim is a digest of the draft as it is, with the GitHub name
- *   in it, so it can never authorize the checkout the clone lands, and the clone is the form's own.
+ * - `hold`: send nothing. The row is still being resolved, a clone is running, or it was refused.
  *
- * `canSubmit` asks it for voice's projection of the buttons and `submit` asks it for the press in
- * hand, so voice is refused even where the voice form's own repository check would let a draft by.
+ * Voice never gets here with a name to clone: its Repository field accepts only indexed checkouts,
+ * so a draft naming a GitHub repository fails voice's own verification first.
  */
-export function cloneSubmitRoute(readiness: RepoFieldCloneReadiness, voice: boolean): "submit" | "clone" | "hold" {
+export function cloneSubmitRoute(readiness: RepoFieldCloneReadiness): "submit" | "clone" | "hold" {
   if (readiness.kind === "none") return "submit";
-  if (readiness.kind === "blocked" || voice) return "hold";
+  if (readiness.kind === "blocked") return "hold";
   return "clone";
 }
 

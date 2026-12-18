@@ -912,7 +912,9 @@ if the field has come back to the same name by the time the clone is answered; a
 uses it afresh. Nothing is ever filed against
 the name itself: every button stays disabled while `gh` is being asked, a clone is running or the
 row is refused, and voice cannot send the form while it holds a name to clone. A repository already
-on this machine is offered with **Use it**, which makes that checkout the Repo value; a destination
+on this machine is offered with **Use it**, which makes that checkout the Repo value (a checkout
+whose origin git cannot read, kept under a folder named neither `<name>` nor `<owner>-<name>`, is
+skipped, so it can be missed and cloned again; see **Where it lands** below); a destination
 holding something else offers the `<owner>-<name>` folder. Closing the form leaves the clone running;
 reopening it with the same name shows the clone's progress. A clone that finished meanwhile is
 taken back, its checkout made the Repo value with its done row, only if the repository is still
@@ -935,8 +937,8 @@ in the visible terminal you pick, with the daemon's own `HOME` so the sign-in la
    read is "not found, or `<login>` cannot read it", with `gh auth switch` as the remedy; an
    organization that enforces SAML SSO answers `sso` with gh's authorize link. The other codes are
    `gh-missing`, `gh-outdated` (older than 2.100.0), `gh-auth` and `unparseable`.
-2. **Where it lands.** If an indexed checkout already has the repository's GitHub origin, nothing
-   is cloned and the job ends as done at that path. Folders named `<name>` or `<owner>-<name>` are
+2. **Where it lands.** If an indexed checkout whose origin git can read already has the
+   repository's GitHub origin, nothing is cloned and the job ends as done at that path. Folders named `<name>` or `<owner>-<name>` are
    checked first; when none of them is the repository, every other indexed checkout is checked too,
    eight at a time, so a checkout kept under a name of its own is still found. Origins are read
    afresh on every lookup and never cached, because git's answer can change without the checkout's

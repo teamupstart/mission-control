@@ -3054,9 +3054,8 @@ function DispatchModal({
       drop.uploading ||
       repoSetBlocked ||
       // A GitHub name in the Repo field goes out only behind its clone: never while gh is still
-      // being asked, a clone is running, or the row is refused; never through voice, whose claim
-      // digest is of the draft as it is, with the name in it, not the checkout the clone lands.
-      cloneSubmitRoute(cloneReadiness, projectVoiceActions) === "hold" ||
+      // being asked, a clone is running, or the row is refused.
+      cloneSubmitRoute(cloneReadiness) === "hold" ||
       kindUnavailable ||
       (launchesNow && selectedWorkflowBlocked) ||
       Boolean(editing && dispatchNow && selectedDependenciesUnmet) ||
@@ -3096,7 +3095,7 @@ function DispatchModal({
     // Every footer door (the buttons, ⌘↵, Guided's final submit) arrives here. With a GitHub name
     // in the Repo field the clone runs first; the operation follows from the effect below once it
     // lands and the Repo value is its checkout, so the draft that is sent never names the reference.
-    const cloneRoute = cloneSubmitRoute(cloneReadiness, authorize !== undefined);
+    const cloneRoute = cloneSubmitRoute(cloneReadiness);
     if (cloneRoute === "hold") return;
     if (cloneRoute === "clone") {
       await repoFieldClone.start(operation);

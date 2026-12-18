@@ -147,24 +147,13 @@ test("a form that opens again picks up the running or finished clone of its refe
   assert.equal(reopenedCloneJob([running], null), null);
 });
 
-test("a press with a resolved clone target clones first; voice, and a target not ready, send nothing", () => {
-  const readyRow = repoFieldCloneReadiness(ready);
-  const resolving = repoFieldCloneReadiness({ ...ready, resolving: true });
-  const running = repoFieldCloneReadiness({ ...ready, job: { state: "cloning" } });
-  const nothing = repoFieldCloneReadiness({ ...ready, reference: null });
-  // A button, ⌘↵ or Guided's final submit: the clone runs, and the operation follows it.
-  assert.equal(cloneSubmitRoute(readyRow, false), "clone");
-  // Voice can never authorize it: its claim is over the draft with the GitHub name in it, so it is
-  // held even with the row ready, and never starts a clone or files a task.
-  assert.equal(cloneSubmitRoute(readyRow, true), "hold");
-  // Not ready yet: nothing is sent, by any door.
-  for (const voice of [false, true]) {
-    assert.equal(cloneSubmitRoute(resolving, voice), "hold");
-    assert.equal(cloneSubmitRoute(running, voice), "hold");
-  }
-  // Nothing to clone: the form submits as it always has, voice included.
-  assert.equal(cloneSubmitRoute(nothing, false), "submit");
-  assert.equal(cloneSubmitRoute(nothing, true), "submit");
+test("a press with a resolved clone target clones first; a target not ready sends nothing", () => {
+  assert.equal(cloneSubmitRoute(repoFieldCloneReadiness(ready)), "clone");
+  // Still asking gh, or a clone under way: nothing is sent.
+  assert.equal(cloneSubmitRoute(repoFieldCloneReadiness({ ...ready, resolving: true })), "hold");
+  assert.equal(cloneSubmitRoute(repoFieldCloneReadiness({ ...ready, job: { state: "cloning" } })), "hold");
+  // Nothing to clone: the form submits as it always has.
+  assert.equal(cloneSubmitRoute(repoFieldCloneReadiness({ ...ready, reference: null })), "submit");
 });
 
 test("a finished clone picked up on reopen is taken back only if the daemon still places the repository where it landed", () => {

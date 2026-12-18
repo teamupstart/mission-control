@@ -37,6 +37,7 @@ export function InboxAnswer({
   onReply,
   onFollowUp,
   actionRow,
+  sendBlockedReason = null,
 }: {
   /** What the card is, as its copy names it. */
   noun: "report" | "reply";
@@ -50,6 +51,8 @@ export function InboxAnswer({
   onFollowUp: (text: string) => Promise<string | null>;
   /** The card's row, given the answer's own button and whether the box holds words. */
   actionRow: (answer: ReactNode, drafting: boolean) => ReactNode;
+  /** When non-null, prevents sending a reply until an explicit handoff confirmation is granted. */
+  sendBlockedReason?: string | null;
 }): React.JSX.Element {
   const author = useReportAuthorIdentity(storedAuthor);
   const name = spokenNameLabel(author);
@@ -154,11 +157,11 @@ export function InboxAnswer({
               id={sendId}
               name={author}
               className={sendClass}
-              tooltip={`Send this reply to the agent as your message (Cmd+Enter in the reply box). It marks the ${noun} read`}
-              disabled={busy || !draft.trim()}
+              tooltip={sendBlockedReason ?? `Send this reply to the agent as your message (Cmd+Enter in the reply box). It marks the ${noun} read`}
+              disabled={busy || !draft.trim() || Boolean(sendBlockedReason)}
               cardOpen
               onDictate={text => run(onReply, text)}
-              dictateDisabled={busy}
+              dictateDisabled={busy || Boolean(sendBlockedReason)}
               onClick={() => run(onReply, draft)}
             />
           ) : (

@@ -108,6 +108,22 @@ function hasAffirmativeHardFailure(text: string): boolean {
   return HARD_FAILURE_TEST_RE.test(withoutNegated);
 }
 
+/**
+ * Coarse outcome tone for local conversation summaries so conflicting sequences (such as an
+ * earlier blocker or failure followed by a positive update, or a later correction) stay explicit
+ * without ever manufacturing resolution.
+ */
+export type InboxOutcomeTone = "failure" | "positive" | "mixed" | "neutral";
+
+export function classifyInboxOutcomeTone(text: string): InboxOutcomeTone {
+  const hasFailure = hasAffirmativeHardFailure(text);
+  const hasPositive = POSITIVE_OUTCOME_LEAD_RE.test(text);
+  if (hasFailure && hasPositive) return "mixed";
+  if (hasFailure) return "failure";
+  if (hasPositive) return "positive";
+  return "neutral";
+}
+
 function isMaterialQualification(sentence: string, positiveLead: boolean): boolean {
   return MATERIAL_EXCEPTION_RE.test(sentence) || (positiveLead && OPERATIONAL_TARGET_TEST_RE.test(sentence));
 }

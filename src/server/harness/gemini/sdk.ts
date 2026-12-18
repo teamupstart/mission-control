@@ -579,6 +579,7 @@ interface GeminiModeState {
  */
 class GeminiSdkSession implements SdkSessionHandle {
   acceptedPromptFingerprint: string | null = null;
+  acceptedPromptText: string | null = null;
   /** The channel the standing instructions actually took, when the launch carried any. */
   standingInstructionsMechanism?: StandingInstructionsMechanism;
   private readonly out = new EventStream();
@@ -1015,6 +1016,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     const fingerprint = injectionFingerprint(prompt);
     await this.startTurn([{ type: "text", text: prompt }], false, undefined, undefined, fingerprint);
     this.acceptedPromptFingerprint = fingerprint;
+    this.acceptedPromptText = prompt;
   }
 
   // ---- delivery ------------------------------------------------------------------------

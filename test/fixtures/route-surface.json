@@ -481,6 +481,7 @@
   "POST /api/voice/replies/:id/read": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/replies/:id/reply": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/replies/mutes": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "POST /api/voice/replies/read-batch": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/speech/audition": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/speech/model/download": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "POST /api/voice/speech/stop": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",

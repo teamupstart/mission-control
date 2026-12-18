@@ -3709,6 +3709,38 @@ export class WorkflowStore {
     return keys;
   }
 
+  /**
+   * The live consumers that read a Persona's guidance at launch (`PersonaManager.uses`): the
+   * resident profiles that are not archived and whose current revision names it, and the tasks
+   * that name it and are not finished (`endedStatuses`). A failed task counts, because a retry
+   * launches it again with the live Persona. Published versions and ensembles hold frozen
+   * copies and are not uses.
+   */
+  personaUses(personaId: string, endedStatuses: readonly string[]): {
+    residents: Array<{ profileId: string; name: string }>;
+    tasks: Array<{ taskId: string; title: string; status: string }>;
+  } {
+    const residents = this.db.prepare(
+      `SELECT p.id AS profileId, p.name AS name
+         FROM resident_profiles p
+         JOIN resident_profile_revisions r ON r.profile_id = p.id AND r.revision = p.revision
+        WHERE p.archived_at IS NULL
+          AND CASE WHEN json_valid(r.settings_json)
+                THEN json_extract(r.settings_json, '$.persona.personaId') = ? END
+        ORDER BY p.normalized_name, p.id`,
+    ).all(personaId) as Array<{ profileId: string; name: string }>;
+    const ended = endedStatuses.map(() => "?").join(", ");
+    const tasks = this.db.prepare(
+      `SELECT id AS taskId, title, status FROM tasks
+        WHERE persona_id = ? ${ended ? `AND status NOT IN (${ended})` : ""}
+        ORDER BY created_at, id`,
+    ).all(personaId, ...endedStatuses) as Array<{ taskId: string; title: string; status: string }>;
+    return {
+      residents: residents.map(({ profileId, name }) => ({ profileId, name })),
+      tasks: tasks.map(({ taskId, title, status }) => ({ taskId, title, status })),
+    };
+  }
+
   getPersona(id: string): Persona | null {
     const row = this.db.prepare(`SELECT * FROM personas WHERE id = ?`).get(id);
     if (!row) return this.builtinPersona(id);

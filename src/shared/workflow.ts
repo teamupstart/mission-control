@@ -182,6 +182,13 @@ export const WORKFLOW_LIMITS = {
  */
 export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 
+/**
+ * The largest workflow write a request may carry: a whole graph at its byte ceiling with every
+ * character escaped, plus room for the fields beside it. Shared so the Library's routes, the
+ * `workflow_library` MCP route and the MCP client refuse the same size.
+ */
+export const WORKFLOW_BODY_MAX_BYTES = WORKFLOW_LIMITS.graphJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR + 32 * 1024;
+
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
   transcriptTurns: 100,

@@ -205,8 +205,12 @@ export interface StagePipeline {
   stages: Stage[];
 }
 
-/** Coherent with `autoLayout` in `WorkflowCanvas.tsx`: same origin, column and row spacing. */
-const LAYOUT = { originX: 60, originY: 60, columnStride: 280, rowStride: 170 } as const;
+/**
+ * The builder's one layout grid: origin, column and row spacing. `compileStages` places a
+ * pipeline on it, and `autoLayoutWorkflow` and `layoutMissingPositions` in `workflow-layout.ts`
+ * place a graph on it.
+ */
+export const LAYOUT = { originX: 60, originY: 60, columnStride: 280, rowStride: 170 } as const;
 
 const isKind = <K extends StageNode["kind"]>(kind: K) =>
   (node: StageNode): node is Extract<StageNode, { kind: K }> => node.kind === kind;

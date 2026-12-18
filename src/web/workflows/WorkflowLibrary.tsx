@@ -34,8 +34,8 @@ import {
   stageBlockers,
   type StageNode,
 } from "@shared/workflow-stages.ts";
+import { autoLayoutWorkflow } from "@shared/workflow-layout.ts";
 import {
-  autoLayoutWorkflow,
   WorkflowCanvas,
   type WorkflowCanvasHandle,
   type WorkflowSelection,

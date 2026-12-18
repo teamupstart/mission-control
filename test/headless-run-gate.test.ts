@@ -532,3 +532,12 @@ test("review repairs: a conditional reply and a revision leave nothing approved,
   assert.equal(runGateBashRefusal("mctl r\\un fix"), RUN_BASH_LINE);
   assert.equal(runGateBashRefusal("mctl doctor"), null);
 });
+
+test("review repairs 2: imperative requests stay eligible, and a continuation cannot hide mctl run", () => {
+  assert.equal(dispatchIntentFor("Do me a favor and run this in Mission Control"), "now");
+  assert.equal(dispatchIntentFor("Isolate the flaky test and run it in Mission Control"), "now");
+  assert.equal(dispatchIntentFor("Do I run this in Mission Control?"), null);
+  assert.equal(dispatchIntentFor("Is it possible to run this in Mission Control?"), null);
+  assert.equal(runGateBashRefusal("mctl ru\\\nn \"fix it\""), RUN_BASH_LINE);
+  assert.equal(runGateBashRefusal("mctl doctor"), null);
+});

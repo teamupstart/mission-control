@@ -35,6 +35,7 @@ import {
   launcherKey,
   launcherRegistered,
   launcherSubmit,
+  launcherKnownOff,
   launcherLive,
   workerLaunchSections,
   renderLauncherBand,
@@ -467,8 +468,8 @@ export function register(on: On, options: PluginOptions): void {
     if (taken) return taken;
     // The gate opens only for a prompt the operator typed that asks for Mission Control work; that prompt
     // also carries the hint that tells Claude to preview with `run_task` and wait for the reply.
-    // With Headless mode off none of this applies: the gate stays closed and Claude's tools behave as before.
-    const intent = launcherLive() ? runGatePrompt(e) : null;
+    // With Headless mode known to be off none of this applies: the gate stays closed and Claude's tools behave as before.
+    const intent = launcherKnownOff() ? null : runGatePrompt(e);
     // A new dispatch request moves the conversation on: a fix the operator declined must not be approved by the reply to it.
     if (intent) dropPendingWorkflowFix();
     if (intent && launcherLive()) return next({ ...e, context: [...(e.context ?? []), runHint(intent)] });
@@ -484,7 +485,7 @@ export function register(on: On, options: PluginOptions): void {
   // Claude starts a task with `run_task`: a preview in a turn the operator opened, then one real call after their typed
   // reply, with the previewed values. The gate reads the result, so only a call that filed a task spends the request.
   on("tool.call", { tool: RUN_TASK_TOOL }, async ($, e, next) => {
-    if (!launcherLive()) return next(e);
+    if (launcherKnownOff()) return next(e);
     const call = e as unknown as Record<string, unknown>;
     const refusal = runGateTaskRefusal(call);
     if (refusal !== null) return { deny: refusal };
@@ -496,7 +497,7 @@ export function register(on: On, options: PluginOptions): void {
 
   // Claude no longer starts a task from the shell: every `mctl run` it attempts, dry run or not, is refused.
   on("tool.call", { tool: "Bash" }, async ($, e, next) => {
-    const refusal = launcherLive() ? runGateBashRefusal(e.command) : null;
+    const refusal = launcherKnownOff() ? null : runGateBashRefusal(e.command);
     return refusal !== null ? { deny: refusal } : next(e);
   });
 

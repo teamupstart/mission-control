@@ -42,8 +42,8 @@ export const RUN_TASK_CONFIRM_MARKER = "their answer there is the approval:\n";
  * quoted mention is refused too, and `mctl describe`, `get`, `ls` and `doctor` are not.
  */
 export function namesMctlRun(command: string): boolean {
-  // A backslash-newline joins what it splits.
-  const text = command.replace(/\\\r?\n/g, " ");
+  // The shell removes a backslash-newline and joins what it splits (`ru\<newline>n` is `run`).
+  const text = command.replace(/\\\r?\n/g, "");
   const direct = /(^|[^\w.-])mctl(?:\.mjs)?['"]?(?:\s+-\S+)*\s+['"]?run['"]?(?=[\s;&|)'"]|$)/;
   // The shell joins quoted fragments into one word ("r"un is run), so read the text with its quotes and backslashes gone as well.
   if (direct.test(text) || direct.test(text.replace(/["'\\]/g, ""))) return true;

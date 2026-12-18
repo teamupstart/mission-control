@@ -142,6 +142,11 @@ export function launcherLive(): boolean {
   return headlessOn && registered && wiring !== null;
 }
 
+/** Whether the daemon has answered that Headless mode is off. Before it answers the state is unknown, which is not off: the dispatch gate stays in force. */
+export function launcherKnownOff(): boolean {
+  return registered && !headlessOn;
+}
+
 /** The home session this launcher is wired to: the id a Claude `mctl run` names, or `null` before registration. */
 export function launcherSessionId(): string | null {
   return registered ? (wiring?.session.sessionId ?? null) : null;

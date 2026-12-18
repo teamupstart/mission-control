@@ -270,11 +270,18 @@ export function readSessionScoutSubmissionCredential(_cwd) {
 
 /**
  * Capture the terminal env the daemon uses to bind an event to a discovered
- * session (tmux/wezterm pane ids). Values are `undefined` when unset so they
- * drop out of JSON rather than serializing as empty strings.
+ * session (tmux/wezterm pane ids, then the pid it started from for hosts with no pane
+ * env). Values are `undefined` when unset so they drop out of JSON rather than
+ * serializing as empty strings.
+ *
+ * `agentPid` is only where the walk to the agent starts: the hook's parent, or this process
+ * for a caller running inside the agent (`inProcess`, the Pi extension). The ancestry is
+ * resolved by the daemon, and only when no pane key or conversation id already identified the
+ * session, so a one-shot hook never waits on a process-table read.
  */
-export function captureTerminalEnv() {
+export function captureTerminalEnv({ inProcess = false } = {}) {
   return {
+    agentPid: inProcess ? process.pid : process.ppid,
     tmuxPane: process.env.TMUX_PANE || undefined,
     weztermPane: process.env.WEZTERM_PANE || undefined,
     itermSession: process.env.ITERM_SESSION_ID || undefined,

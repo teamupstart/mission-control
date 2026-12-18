@@ -302,6 +302,8 @@ export const EnvSchema = z
     weztermPane: z.string().optional(),
     itermSession: z.string().optional(),
     termProgram: z.string().optional(),
+    /** Where the daemon's walk to the calling agent process starts (the hook's parent, or the agent itself). */
+    agentPid: z.int().positive().optional(),
   })
   .prefault({});
 

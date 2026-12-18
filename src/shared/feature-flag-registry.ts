@@ -52,6 +52,12 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
  * `docs/sessions.md#the-intent-tab`.
  */
 export const EDITABLE_INTENT_FLAG_ID = "editable-intent" as const;
+/**
+ * The one owner of the unstarted-workflow safety net's flag id: the daemon's stall projection, the
+ * Submit now and Accept intent and start workflow routes, the inbox row and the bind chip all gate
+ * on it. See `docs/workflows.md#when-a-bound-workflow-has-not-started`.
+ */
+export const WORKFLOW_AUTO_SUBMIT_FLAG_ID = "foreman-workflow-auto-submit" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const ENSEMBLE_LIVE_REVIEW_FLAG_ID = "ensemble-live-review" as const;
 /**
@@ -665,6 +671,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "read-write",
     keywords: ["display", "settings", "hub", "overview", "sub-panels", "tabs", "layout", "cards"],
+  },
+  {
+    id: WORKFLOW_AUTO_SUBMIT_FLAG_ID,
+    label: "Unstarted workflow notices",
+    description: "When a session's Foreman Complete workflow has not started after its work finished, show a Stuck row in the inbox and the same state on the bind chip, naming the workflow and the cause, with Submit now (or Accept intent and start workflow) to start it in one click.",
+    stage: "preview",
+    sessionSetting: "Only the operator can turn on starting bound workflows from the unstarted-workflow notice.",
+    keywords: ["foreman", "workflow", "stuck", "inbox", "submit", "unstarted", "bind chip", "foreman complete"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

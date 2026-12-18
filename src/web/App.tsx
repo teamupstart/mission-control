@@ -217,6 +217,7 @@ import { hiddenSessionIds, useRepoCollapsed } from "./lib/repo-collapse.ts";
 import { collapsedColumnSessionIds, setColumnWidth } from "./lib/column-width.ts";
 import { reviewChordTarget } from "./lib/review-shortcut.ts";
 import { HeldSessionsContext, heldSessionIds, ownBindingBySession } from "./lib/held.ts";
+import { UnstartedWorkflowsContext, unstartedBySession } from "./lib/workflow-unstarted.ts";
 import { InboxReplyBoxesContext, withInboxReplyBox } from "./lib/inbox-reply-boxes.ts";
 import { foldAttention, foldWhileDismissalsUnknown, launchFailureItemId, stallDismissalKey } from "./lib/attention.ts";
 import { snoozedQuestions } from "./lib/review-snooze.ts";
@@ -625,6 +626,9 @@ export function App(): React.JSX.Element {
   // raise a notification - so they are polled back in here to give the `stuck` alert
   // a delivery path instead of leaving it to the return digest.
   const { reported: reportedStalls, current: stalls } = useStalls(sessions, hasSnapshot ? workflowRuns : undefined);
+  // The unstarted-workflow facts by session, for the bind chip and dialog. Read from the stalls
+  // before any dismissal: dismissing the inbox row hides the row, not the chip's state.
+  const unstartedWorkflows = useMemo(() => unstartedBySession(stalls), [stalls]);
   // Alert titles name an agent by the one naming rule, which reads the resident runs; the
   // daemon's Away watcher passes them too.
   // The runs as the naming rule reads them: each with its profile's current reference name, the
@@ -6218,6 +6222,7 @@ export function App(): React.JSX.Element {
       <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
       <HeldSessionsContext.Provider value={heldIds}>
+      <UnstartedWorkflowsContext.Provider value={unstartedWorkflows}>
       <PausedResidentsContext.Provider value={pausedResidents}>
       <AttentionDismissalsContext.Provider value={attentionDismissals.dismissed}>
       <ResidentNamesContext.Provider value={residentNames}>
@@ -7313,6 +7318,7 @@ export function App(): React.JSX.Element {
       </ResidentNamesContext.Provider>
       </AttentionDismissalsContext.Provider>
       </PausedResidentsContext.Provider>
+      </UnstartedWorkflowsContext.Provider>
       </HeldSessionsContext.Provider>
       </FleetPauseContext.Provider>
       </ModelCatalogProvider>

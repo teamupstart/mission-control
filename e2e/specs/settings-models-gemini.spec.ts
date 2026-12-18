@@ -7,6 +7,7 @@ import type { Locator, Page } from "@playwright/test";
 import type { Task } from "../../src/shared/types.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { openFeatureFlagsAdvanced } from "../fixtures/feature-flags-advanced.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 /**
@@ -92,7 +93,7 @@ function agyRequests(daemon: DaemonHandle, method: string): Array<Record<string,
     .map((frame) => frame.params);
 }
 
-test("Gemini is an offline provider in Settings > Models only while its preview flag is on", async ({
+test("Gemini is an offline provider in Settings > Models by default and hides live when its flag is off", async ({
   dashboard: page,
   context,
   daemon,
@@ -104,22 +105,10 @@ test("Gemini is an offline provider in Settings > Models only while its preview 
     if (frame === page.mainFrame()) navigations++;
   });
 
-  // 1. Off: the picker does not offer it, the transport group is not drawn, and the daemon
-  //    reports it unavailable.
+  // 1. Default-on: Models already offers Gemini and its transport group without enabling the flag first.
   const titleProvider = page.getByRole("combobox", { name: "Task title provider" });
   const appWide = page.getByRole("combobox", { name: "Default provider" });
   await expect(appWide).toBeEnabled();
-  await expect(titleProvider.getByRole("option", { name: "Gemini" })).toHaveCount(0);
-  await expect(appWide.getByRole("option", { name: "Gemini" })).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "Gemini transport" })).toHaveCount(0);
-  expect((await llmStatus(daemon)).runners.find((r) => r.id === "gemini")?.available).toBe(false);
-
-  // 2. On, from a second window: the open Models page gains both without a reload.
-  const flags = await context.newPage();
-  await flags.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  await geminiFlagToggle(flags).click();
-  await expect(geminiFlagToggle(flags)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
-
   await expect(titleProvider.getByRole("option", { name: "Gemini" })).toHaveCount(1);
   await expect(appWide.getByRole("option", { name: "Gemini" })).toHaveCount(1);
   const transport = page.getByRole("combobox", { name: "Gemini transport" });
@@ -127,6 +116,24 @@ test("Gemini is an offline provider in Settings > Models only while its preview 
   await expect(transport.getByRole("option").first()).toHaveText("Default - Antigravity CLI (headless)");
   await expect(page.getByText("Running as: Antigravity CLI (headless)")).toBeVisible();
   await expect(page.getByText("The Antigravity CLI uses its own Google sign-in, with telemetry off and every tool call agy asks permission for refused.", { exact: false })).toBeVisible();
+  expect((await llmStatus(daemon)).runners.find((r) => r.id === "gemini")?.available).toBe(true);
+
+  // 2. Toggle off from a second window under Advanced -> Models drops both live without a reload, then back on restores them live.
+  const flags = await context.newPage();
+  await openFeatureFlagsAdvanced(flags, daemon.baseURL);
+  await geminiFlagToggle(flags).click();
+  await expect(geminiFlagToggle(flags)).toHaveAccessibleName("Gemini via Antigravity CLI: off");
+  await expect(titleProvider.getByRole("option", { name: "Gemini" })).toHaveCount(0);
+  await expect(appWide.getByRole("option", { name: "Gemini" })).toHaveCount(0);
+  await expect(transport).toHaveCount(0);
+  expect((await llmStatus(daemon)).runners.find((r) => r.id === "gemini")?.available).toBe(false);
+  expect(navigations, "Models updated live without navigating").toBe(0);
+
+  await geminiFlagToggle(flags).click();
+  await expect(geminiFlagToggle(flags)).toHaveAccessibleName("Gemini via Antigravity CLI: on");
+  await expect(titleProvider.getByRole("option", { name: "Gemini" })).toHaveCount(1);
+  await expect(appWide.getByRole("option", { name: "Gemini" })).toHaveCount(1);
+  await expect(transport).toBeVisible();
   expect(navigations, "Models updated live without navigating").toBe(0);
 
   // 3. Per-job and app-wide selections, and the transport, persist across a fresh load.

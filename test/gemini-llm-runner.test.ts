@@ -151,6 +151,7 @@ const { AGY_MINIMUM_VERSION, resetAgyVersionGate } = await import("../src/server
 const { AppServerError } = await import("../src/server/harness/codex/app-server/client.ts");
 const { DISPOSABLE_STATE_ROOT } = await import("../src/server/terminal/launch-process.ts");
 const { GEMINI_SDK_NO_CREDENTIAL, geminiAcceptsZeroThinking } = await import("../src/server/llm/gemini-sdk.ts");
+const { LiveRunDraining, withLiveRunAdmission } = await import("../src/server/live-run.ts");
 const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 const { GEMINI_PRICE_VERSION } = await import("../src/shared/gemini-pricing.ts");
@@ -268,6 +269,36 @@ test("the registry files Gemini under its own id with every capability stated", 
   assert.equal(typeof runner.killLiveRuns, "function");
 });
 
+test("headless Gemini rechecks admission after executable discovery", async () => {
+  clearRecording();
+  let expired = false;
+  const run = withLiveRunAdmission(() => {
+    if (expired) throw new LiveRunDraining();
+  }, () => runner.run("work", { model: "gemini-2.5-flash" }));
+  expired = true;
+  await assert.rejects(run, LiveRunDraining);
+  assert.deepEqual(acpLaunches(), []);
+});
+
+test("SDK Gemini rechecks admission after client creation", async () => {
+  const fake = fakeGenAi();
+  let expired = false;
+  await withSdk({
+    ...fake.deps,
+    createClient: async auth => {
+      await Promise.resolve();
+      expired = true;
+      return fake.deps.createClient(auth);
+    },
+  }, async () => {
+    await assert.rejects(withLiveRunAdmission(() => {
+      if (expired) throw new LiveRunDraining();
+    }, () => runner.run("work", { model: "gemini-2.5-flash" })), LiveRunDraining);
+  });
+  assert.equal(fake.auths.length, 1);
+  assert.deepEqual(fake.requests, []);
+});
+
 test("a headless run is a one-shot agy ACP session: telemetry off, private agy dir, no tools", async () => {
   clearRecording();
   const text = await runner.run("summarise this session", { timeoutMs: 30_000 });
@@ -322,6 +353,28 @@ test("a caller's system prompt goes to agy's append slot, not into the prompt", 
   const [opened] = acpRequests("session/new");
   assert.deepEqual(opened?._meta, { antigravity: { systemPrompt: { append: "Answer only JSON." } } });
   assert.deepEqual(acpRequests("session/prompt")[0]?.prompt, [{ type: "text", text: "route this" }]);
+});
+
+test("a headless run states a caller's schema in the prompt, since an ACP prompt has no schema slot", async () => {
+  clearRecording();
+  const schema = {
+    type: "object",
+    properties: { criterionMappings: { type: "array", items: { type: "object", properties: {
+      canonicalCriterionOrdinal: { type: "integer" }, matchedClientCriterionIds: { type: "array", items: { type: "string" } },
+    }, required: ["canonicalCriterionOrdinal", "matchedClientCriterionIds"] } } },
+    required: ["criterionMappings"],
+  };
+  await runner.run("map these criteria", { schema, timeoutMs: 30_000 });
+  const blocks = acpRequests("session/prompt")[0]?.prompt as { text: string }[] | undefined;
+  const sent = blocks?.map((block) => block.text).join("") ?? "";
+  assert.ok(sent.startsWith("map these criteria\n\n"), "the caller's prompt comes first, unchanged");
+  assert.match(sent, /Use these exact property names and include every required property\./);
+  assert.ok(sent.endsWith(JSON.stringify(schema)), "the schema itself is sent, so the model is not left to guess its keys");
+  assert.equal(runner.structuredOutput, null, "stating the schema is not enforcing it: the caller's parse retry still applies");
+
+  clearRecording();
+  await runner.run("no schema asked for", { timeoutMs: 30_000 });
+  assert.deepEqual(acpRequests("session/prompt")[0]?.prompt, [{ type: "text", text: "no schema asked for" }]);
 });
 
 test("a model and effort agy offers are set; a Gemini CLI model id runs on agy's default", async () => {

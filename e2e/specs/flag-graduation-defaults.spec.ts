@@ -6,6 +6,7 @@ import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { beListener, enableVoice } from "../fixtures/voice.ts";
 import { expect, test } from "../fixtures/test.ts";
 
@@ -27,6 +28,14 @@ const GRADUATED = [
   { id: "leftover-checkouts", label: "Leftover checkouts" },
   { id: "resident-card-names", label: "Resident names on cards" },
   { id: "resident-model-fallback", label: "Resident model fallback" },
+  { id: "storage-ledger", label: "Storage usage ledger" },
+  { id: "inbox-direct-answers", label: "Direct decision answers" },
+  { id: "relayed-goal-amendments", label: "Relayed Goal amendments" },
+  { id: "automatic-worktree-cleanup", label: "Automatic worktree cleanup" },
+  { id: "gemini-integration", label: "Gemini via Antigravity CLI" },
+  { id: "display-settings-hub", label: "Display settings hub" },
+  { id: "pull-request-writing", label: "Pull request writing instructions" },
+  { id: "resident-loop-settings", label: "Resident loop settings" },
 ] as const;
 
 async function shoot(target: Page | Locator, name: string): Promise<void> {
@@ -120,6 +129,7 @@ test("a resident's saved name style shows on its Board card without switching th
     await expect(tile.locator(".tile-name-sub")).toHaveText("Release Captain");
 
     await page.evaluate(() => { window.location.hash = "#/settings/display"; });
+    await openDisplaySection(page, "Board cards");
     const picker = page.locator('[data-anchor="display/board-card"]')
       .getByRole("group", { name: "Board card: Resident name with call sign" });
     await picker.scrollIntoViewIfNeeded();

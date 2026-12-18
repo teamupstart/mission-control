@@ -27,6 +27,8 @@ import {
   SessionEndResultSchema,
 } from "../../src/shared/home-dispatch-end.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
+import { HomeDispatchWorkflowBandRunsSchema, HomeDispatchWorkflowBandViewSchema } from "../../src/shared/home-dispatch-workflow-band.ts";
+import { HomeDispatchRetroBandSchema } from "../../src/shared/home-dispatch-retro-band.ts";
 import { HomeDispatchRetroResultSchema } from "../../src/shared/home-dispatch-retro.ts";
 import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
@@ -369,6 +371,12 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/workflow-fixes": json({
     ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: 2, status: "waiting_for_session", phase: "pr_handoff",
   }),
+  "GET /dispatch/workflow-runs": json({
+    runs: [{ id: "run-1", status: "running", workflowName: "No-Mistakes Review", sessionName: "fake", repoRoot: "/fake/repo", inThisRepo: true, round: 1, maxRepairRounds: 5, updatedAt: 1_700_000_000_000 }],
+    history: [],
+  }),
+  "GET /dispatch/workflow-runs/:id": json({ runId: "run-1", rounds: [1], round: { number: 1, inspectorOnly: false }, stages: [], current: null, pullRequest: null }),
+  "GET /dispatch/retros": json({ retros: [], history: [], others: [] }),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -415,6 +423,9 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": HomeDispatchIntentAdoptResultSchema,
   "POST /dispatch/workflow-fixes": HomeDispatchFixResultSchema,
+  "GET /dispatch/workflow-runs": HomeDispatchWorkflowBandRunsSchema,
+  "GET /dispatch/workflow-runs/:id": HomeDispatchWorkflowBandViewSchema,
+  "GET /dispatch/retros": HomeDispatchRetroBandSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */

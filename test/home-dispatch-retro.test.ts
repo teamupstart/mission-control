@@ -33,6 +33,7 @@ const { retroOffer } = await import("../src/web/lib/retro-offer.ts");
 const { HomeDispatchInboxItemSchema } = await import("../src/shared/home-dispatch.ts");
 const { HEADLESS_RETRO_REFUSALS, headlessRetroRefusal, isRetroResponse } = await import("../src/shared/home-dispatch-retro.ts");
 const { noteKeyFor } = await import("../src/server/registry.ts");
+const { retroTaskSessionId } = await import("../src/shared/retro-task.ts");
 
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type QueueManager = import("../src/server/queue.ts").QueueManager;
@@ -276,6 +277,61 @@ test("a worker that cannot receive text gets a retro task filed in the backlog, 
   const filed = f.tasks.get(body.task.id);
   assert.equal(filed?.status, "backlog");
   assert.equal(f.typed.length, 0);
+});
+
+const postNow = (f: Fixture, taskId: string, body: unknown = { startNow: true }) =>
+  f.app.request(`/dispatch/tasks/${taskId}/retro`, { method: "POST", headers, body: JSON.stringify(body) });
+
+test("startNow dispatches the retro task of a worker that cannot receive text at once, and answers started", async () => {
+  const f = fixture();
+  const repo = gitRepo(`start-now-${f.serial}`);
+  const { task } = paneless(f, repo);
+  const launched: Array<{ id: string; tools: readonly string[] | undefined; hold: boolean | undefined }> = [];
+  f.tasks.dispatch = async (id, options) => {
+    launched.push({ id, tools: options?.missionMcp?.tools, hold: options?.overridePauseHold });
+    f.registry.upsertTask({ ...f.tasks.get(id)!, status: "dispatching", updatedAt: Date.now() });
+    return { ok: true as const, task: f.tasks.get(id)! };
+  };
+  const res = await postNow(f, task.id);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as Body;
+  assert.equal(body.outcome, "started");
+  assert.ok(body.task);
+  assert.equal(f.tasks.get(body.task.id)?.status, "dispatching", "the retro is running, not filed in the backlog");
+  assert.deepEqual(launched, [{ id: body.task.id, tools: ["report_retro_outcome"], hold: false }]);
+  // The request carries the machine token, so it is an agent caller: it never lifts Pause all, whatever the forward drops.
+  assert.equal(f.typed.length, 0);
+});
+
+test("startNow does not change a live worker's retro: it is typed in as always", async () => {
+  const f = fixture();
+  const { task } = worker(f, "/repo/start-now-live");
+  const body = (await (await postNow(f, task.id)).json()) as Body;
+  assert.equal(body.outcome, "sent");
+  assert.equal(f.typed.length, 1);
+});
+
+test("a retro that cannot start now is refused and leaves nothing filed in the backlog", async () => {
+  const f = fixture();
+  const repo = gitRepo(`start-now-refused-${f.serial}`);
+  const { session, task } = paneless(f, repo);
+  f.tasks.dispatch = async () => ({ ok: false as const, error: "no free agent slot" });
+  const res = await postNow(f, task.id);
+  assert.equal(res.status, 409);
+  const body = (await res.json()) as Body;
+  assert.equal(body.ok, false);
+  assert.match(body.message, /could not start now: no free agent slot/);
+  assert.deepEqual(f.registry.listTasks().filter((candidate) => retroTaskSessionId(candidate) === session.id), [], "no retro task is left behind");
+});
+
+test("without startNow the same worker's retro is still filed in the backlog, and a bad body is refused", async () => {
+  const f = fixture();
+  const repo = gitRepo(`start-now-off-${f.serial}`);
+  const { task } = paneless(f, repo);
+  const body = (await (await postNow(f, task.id, { startNow: false })).json()) as Body;
+  assert.equal(body.outcome, "filed");
+  const bad = await postNow(f, task.id, { startNow: "yes" });
+  assert.equal(bad.status, 400);
 });
 
 test("a merged pull request starts the follow-up retro task, and asking again reuses it", async () => {

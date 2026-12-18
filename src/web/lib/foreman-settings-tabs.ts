@@ -23,6 +23,7 @@ export const FOREMAN_SETTINGS_TABS = [
       "foreman/backlog-model-claude",
       "foreman/backlog-model-codex",
       "foreman/backlog-model-pi",
+      "foreman/backlog-model-gemini",
     ],
   },
   {

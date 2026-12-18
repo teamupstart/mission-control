@@ -221,7 +221,7 @@ const { INSPECTOR_REVIEW_RECOVERY_FLAG_ID } = await import("../src/shared/featur
 const { buildApp } = await import("../src/server/routes.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
-const { adoptPr, startInspector } = await import("../src/server/inspector/worker.ts");
+const { adoptPr, finalInspectionObservation, startInspector } = await import("../src/server/inspector/worker.ts");
 const { fingerprint, formatMarker } = await import("../src/server/inspector/marker.ts");
 const { findingPublication } = await import("../src/shared/inspector-findings.ts");
 const { resetAuthenticatedLogin } = await import("../src/server/inspector/github.ts");
@@ -718,6 +718,44 @@ test("the real worker abandons a recovered review when Live consent is withdrawn
   assert.equal(getInspectorPr(key)?.cleanReviewHeadSha, null);
   assert.equal((await allowance(key)).completedReviews, 100);
   assert.equal((await allowance(key)).remainingReviews, 1);
+});
+
+test("a live Inspector sweep owns thread publication and its ledger through drain", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const prior = "dc436b4e2f";
+  const marker = formatMarker({ id: "finding-1", fingerprint: prior, round: 4 });
+  writeGithubState({
+    headSha: headA, threadBody: marker,
+    threadComments: [{ databaseId: 101, body: marker, createdAt: "2026-07-23T12:00:00Z", author: { login: "operator" } }],
+  });
+  setInspectorConfig({ enabled: true, mode: "live", repoAllowlist: [project], maxCommentsPerRound: 8 });
+  setShippingConfig({ autoMerge: false, codeRabbitAutoResolve: false });
+  const key = adopt(620);
+  seedReviewedPr(key, prior);
+  process.env.FAKE_RESOLVED = JSON.stringify([prior]);
+  process.env.FAKE_FIRST_FINDINGS = JSON.stringify([
+    { path: "src/example.ts", line: 1, title: "New finding", body: "Needs attention", severity: "major" },
+  ]);
+  const releasePath = join(temp, "release-timed-resolution");
+  process.env.FAKE_RELEASE_RESOLUTION_PATH = releasePath;
+  const sweep = runOneSweep();
+  try {
+    await waitFor("a post-model thread resolution awaiting GitHub", () => readGithubState().threadResolved);
+    admitting = false;
+    assert.equal(liveRun.inFlight, 1, "the sweep still owns the review after its model call ended");
+    assert.equal(getInspectorPr(key)?.round, 5);
+    assert.deepEqual(readGithubState().posts, []);
+  } finally {
+    writeFileSync(releasePath, "");
+    delete process.env.FAKE_RELEASE_RESOLUTION_PATH;
+    await sweep;
+  }
+  assert.equal(getInspectorPr(key)?.round, 6);
+  assert.equal(getInspectorPr(key)?.headSha, headA);
+  assert.deepEqual(readGithubState().actions, ["resolved thread T_1", `accepted review for ${headA}`]);
+  assert.equal(liveRun.inFlight, 0, "publication and durable settlement released the sweep");
 });
 
 test("the real worker reports a post-model GitHub ref lookup failure and preserves the recovery slot", async () => {
@@ -1232,4 +1270,84 @@ test("a finding raised again carries its earlier post until a new one is confirm
     refusals: 0,
     reason: null,
   });
+});
+
+test("the end-of-tick observation follows whichever record is newer, with state and instant from the same side", () => {
+  const fetched = { headSha: "head-fetched", state: "OPEN" as const, at: 100 };
+  const ledger = (observedState: "OPEN" | "MERGED" | "CLOSED" | null, observedAt: number | null) =>
+    ({ observedState, observedAt, observedHeadSha: "head-ledger" });
+
+  // An in-tick Shipping merge: the ledger moved on after the fetched OPEN snapshot.
+  assert.deepEqual(
+    finalInspectionObservation(ledger("MERGED", 150), fetched, 999),
+    { headSha: "head-fetched", state: "MERGED", at: 150 },
+  );
+  // The ledger row written from this very fetch carries the same instant, and still wins.
+  assert.deepEqual(
+    finalInspectionObservation(ledger("MERGED", 100), fetched, 999),
+    { headSha: "head-fetched", state: "MERGED", at: 100 },
+  );
+  // A ledger older than the fetch must not pair its stale state with, or stamp over, the fetch.
+  assert.deepEqual(
+    finalInspectionObservation(ledger("MERGED", 50), fetched, 999),
+    { headSha: "head-fetched", state: "OPEN", at: 100 },
+  );
+  // A ledger that has never recorded a sighting yields to the fetch.
+  assert.deepEqual(
+    finalInspectionObservation(ledger(null, null), fetched, 999),
+    { headSha: "head-fetched", state: "OPEN", at: 100 },
+  );
+  // A tick that fetched nothing reports the ledger as it stands.
+  assert.deepEqual(
+    finalInspectionObservation(ledger("CLOSED", 70), null, 999),
+    { headSha: "head-ledger", state: "CLOSED", at: 70 },
+  );
+  // Neither side observed anything: the signal carries no state and the fallback instant.
+  assert.deepEqual(finalInspectionObservation(ledger(null, null), null, 999), { headSha: "head-ledger", state: null, at: 999 });
+  assert.deepEqual(finalInspectionObservation(null, null, 999), { headSha: null, state: null, at: 999 });
+});
+
+test("an in-tick Shipping merge reaches the end-of-tick Inspector signal as MERGED at the ledger's instant", async () => {
+  const fingerprint = "dc436b4e2f";
+  const marker = formatMarker({ id: "finding-1", fingerprint, round: 4 });
+  process.env.FAKE_REPLY = "You are right - the fix covers it. Dropping the finding.";
+  process.env.FAKE_REPLY_RESOLVED = "1";
+  writeGithubState({
+    headSha: "head-fixed",
+    threadBody: marker,
+    threadResolved: false,
+    threadComments: [
+      { databaseId: 101, body: marker, createdAt: "2026-07-23T12:00:00Z", author: { login: "operator" } },
+      {
+        databaseId: 202,
+        body: "This is handled by the guard three lines up.",
+        createdAt: "2026-07-23T13:00:00Z",
+        author: { login: "author" },
+      },
+    ],
+  });
+  armConsent();
+  const key = adopt(496);
+  seedReviewedPr(key, fingerprint);
+
+  const signals: { state: string | null; at: number | undefined }[] = [];
+  const stop = startInspector(registryStub((prKey, _head, state, at) => {
+    if (prKey === key) signals.push({ state, at });
+  }));
+  try {
+    await waitFor(
+      "the pull request to merge itself and record that merge",
+      () => readGithubState().merged && getInspectorPr(key)?.mergedAt !== null,
+    );
+  } finally {
+    await stopAndSettle(stop);
+  }
+
+  const row = getInspectorPr(key)!;
+  assert.equal(row.observedState, "MERGED", "Shipping flipped the ledger's observation when it merged");
+  // The fetched snapshot of the merging tick still said OPEN. Only the end-of-tick signal,
+  // read back from the ledger, tells subscribers the pull request merged.
+  assert.equal(signals.at(-2)?.state, "OPEN", "the immediate signal reports what GitHub said at the fetch");
+  assert.equal(signals.at(-1)?.state, "MERGED", "the end-of-tick signal reports the merge");
+  assert.equal(signals.at(-1)?.at, row.observedAt, "and stamps it with the ledger's own instant");
 });

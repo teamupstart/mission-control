@@ -5,6 +5,24 @@ export const VOICE_SPEECH_DEFAULT_NEURAL = "supertonic-3/F4";
 export const VOICE_SPEECH_SPEED_INCREASE = { min: 0, max: 100, default: 25 } as const;
 export const SpeechSpeedIncreaseSchema = z.int().min(VOICE_SPEECH_SPEED_INCREASE.min).max(VOICE_SPEECH_SPEED_INCREASE.max);
 export const VOICE_SPEECH_PREPARE_LIMIT_MS = 15_000;
+/** Floor, ceiling and length scaling for one neural synthesis request at 1x synthesis cost. */
+export const VOICE_SYNTHESIS_TIMEOUT_MIN_MS = VOICE_SPEECH_PREPARE_LIMIT_MS;
+export const VOICE_SYNTHESIS_TIMEOUT_MAX_MS = 30_000;
+export const VOICE_SYNTHESIS_TIMEOUT_BASE_CHARS = 200;
+export const VOICE_SYNTHESIS_TIMEOUT_MS_PER_EXTRA_CHAR = 50;
+
+/**
+ * Per-request neural synthesis timeout in milliseconds. Supertonic 3 always synthesizes at 1x
+ * before WSOLA time-stretching, so this scales only with input length and never shrinks at
+ * faster playback speeds.
+ */
+export function synthesisTimeoutMs(text: string): number {
+  const extraChars = Math.max(0, text.trim().length - VOICE_SYNTHESIS_TIMEOUT_BASE_CHARS);
+  return Math.min(
+    VOICE_SYNTHESIS_TIMEOUT_MAX_MS,
+    VOICE_SYNTHESIS_TIMEOUT_MIN_MS + extraChars * VOICE_SYNTHESIS_TIMEOUT_MS_PER_EXTRA_CHAR,
+  );
+}
 export const VOICE_SPEECH_START_LIMIT_MS = 2000;
 export const VOICE_SPEECH_END_MARGIN_MS = 1500;
 export const VOICE_SPEECH_SYSTEM_LIMIT_MS = 10000;
@@ -128,8 +146,8 @@ export interface VoiceSpeechState {
   job: Pick<VoiceSpeechJob, "id" | "purpose" | "state" | "cardId"> | null;
   lastAudition: { id: string; state: "finished" | "stopped" | "failed" | "timed-out" } | null;
 }
-/** How long the daemon gives the synthesis of each later part of a multi-part job. */
-export const VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS = 5000;
+/** How long the daemon gives each attempt to synthesize a later part of a multi-part job. */
+export const VOICE_SPEECH_PART_SYNTHESIS_LIMIT_MS = VOICE_SPEECH_PREPARE_LIMIT_MS;
 /** The longest a listener waits after one part ends for the directive that names the next. */
 export const VOICE_SPEECH_PART_WAIT_MS = VOICE_SPEECH_START_LIMIT_MS + 5000;
 export const SpeakDirectiveSchema = z.union([

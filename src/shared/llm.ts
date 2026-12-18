@@ -485,8 +485,9 @@ export interface LlmRunOptions {
    *
    * This guarantees the reply's input shape only. Callers must still run their own Zod
    * parse because transforms, preprocessing and cross-field refinements are not JSON
-   * Schema constraints. A runner without structured-output support ignores this option:
-   * losing the guarantee costs a retry, unlike silently weakening a tool grant.
+   * Schema constraints. A runner without structured-output support states the schema in
+   * the prompt instead (Gemini's headless ACP transport has no schema slot): losing the
+   * guarantee costs a retry, unlike silently weakening a tool grant.
    */
   schema?: Record<string, unknown>;
   /**

@@ -260,7 +260,7 @@ test("Markdown preview wraps bold prose and keeps the draft on missing links whi
     writeFileSync(join(cwd, "guide.md"), "Wrong root file");
   });
   await page.context().route(url, route => route.fulfill({ contentType: "text/html", body: "<h1>Web notes</h1>" }));
-  const draft = inbox.getByPlaceholder("Other answer, or add context…");
+  const draft = inbox.getByPlaceholder("Type your own answer directly, or pick an option above…");
   await draft.fill("Retain my feedback");
   const index = inbox.getByRole("link", { name: "Index" });
   const dashboardUrl = page.url();
@@ -346,7 +346,7 @@ for (const failure of [
 ] as const) {
   test(`inbox preview reports a file read with ${failure.name} and preserves the draft`, async ({ dashboard: page, daemon }) => {
     const { session, inbox, preview, back } = await openPreviewForm(page, daemon, "input");
-    const draft = inbox.getByPlaceholder("Other answer, or add context…");
+    const draft = inbox.getByPlaceholder("Type your own answer directly, or pick an option above…");
     await draft.fill("Keep the original layout");
     const url = `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(INTENT)}`;
     await page.route(url, route => "status" in failure
@@ -367,7 +367,7 @@ for (const failure of [
 
 test("dismissing a pending checkout read keeps the preview closed and restores link focus and draft", async ({ dashboard: page, daemon }) => {
   const { session, inbox, preview, back } = await openPreviewForm(page, daemon, "input");
-  const draft = inbox.getByPlaceholder("Other answer, or add context…");
+  const draft = inbox.getByPlaceholder("Type your own answer directly, or pick an option above…");
   await draft.fill("Keep the original layout");
   const link = inbox.getByRole("link", { name: "The Intent view" });
   const url = `${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/file?path=${encodeURIComponent(INTENT)}`;
@@ -426,7 +426,7 @@ for (const kind of ["plan-decisions", "input"] as const) {
     const { session, inbox, preview } = await openPreviewForm(page, daemon, kind);
     const choice = inbox.getByRole("radio", { name: /A dialog/ });
     await choice.check();
-    const draft = inbox.getByPlaceholder("Other answer, or add context…");
+    const draft = inbox.getByPlaceholder("Add constraints, tweaks, or a note for the agent (optional)…");
     await draft.fill("Keep the decision visible");
     const link = inbox.getByRole("link", { name: "The Intent view" });
     await link.focus();

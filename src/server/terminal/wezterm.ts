@@ -127,7 +127,7 @@ export function weztermEmulator(exec: TerminalExec = defaultExec): TerminalEmula
   });
   const targetOperation = <T>(target: EmulatorTarget, operation: (socket: WeztermSocket) => Promise<T>) =>
     target.incarnation ? withWeztermSocket(exec, target.incarnation, operation) : Promise.resolve(null);
-  const cmd = async (target: EmulatorTarget, args: string[], fail: string, opts: { input?: string } = {}) =>
+  const cmd = async (target: EmulatorTarget, args: string[], fail: string, opts: Parameters<WeztermSocket["exec"]>[1] = {}) =>
     await targetOperation(target, async (socket) => toResult(await socket.exec(args, opts), fail)) ?? unavailable();
 
   /** Enumerate through the pinned endpoint; a failed observation is unknown inventory. */
@@ -150,14 +150,14 @@ export function weztermEmulator(exec: TerminalExec = defaultExec): TerminalEmula
    * argument cannot be parsed as one, so the hazard is gone by construction instead of by
    * remembering a flag.
    */
-  const sendText = (target: EmulatorTarget, text: string, literal: boolean, fail: string) =>
+  const sendText = (target: EmulatorTarget, text: string, literal: boolean, fail: string, beforePaste?: () => void) =>
     cmd(
       target,
       // Omitting `--no-paste` is what makes wezterm send the text as a bracketed paste, so
       // the flag is the difference between typing and pasting rather than a formality.
       ["send-text", "--pane-id", target.paneId, ...(literal ? ["--no-paste"] : [])],
       fail,
-      { input: text },
+      { input: text, ...(beforePaste ? { beforeSpawn: beforePaste } : {}) },
     );
 
   /**
@@ -191,8 +191,8 @@ export function weztermEmulator(exec: TerminalExec = defaultExec): TerminalEmula
         sendText(t, keys.map((k) => KEY_SEQS[k]).join(""), true, "wezterm send-text failed"),
       // `--no-paste` omitted, so wezterm brackets the payload itself and the composer keeps
       // it - no Enter rides along, which is what `heldInComposer` states.
-      paste: async (t, text) =>
-        heldInComposer(await sendText(t, text, false, "wezterm send-text failed")),
+      paste: async (t, text, beforePaste) =>
+        heldInComposer(await sendText(t, text, false, "wezterm send-text failed", beforePaste)),
     },
 
     capture: async (t) => {
@@ -222,7 +222,7 @@ export function weztermEmulator(exec: TerminalExec = defaultExec): TerminalEmula
             ...(spec.cwd ? ["--cwd", spec.cwd] : []),
             "--",
             ...spec.argv,
-          ]);
+          ], spec.beforeSpawn ? { beforeSpawn: spec.beforeSpawn } : undefined);
           // The spawn's own outcome, never a guess. A `wezterm cli spawn` that was killed
           // rather than answering may have died AFTER the compositor opened the tab, and
           // reporting that as a clean failure is how the focus fallback opens a second one.

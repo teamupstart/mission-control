@@ -17,6 +17,8 @@
 import type { Context, Hono } from "hono";
 import {
   RepoCloneConfigPutSchema,
+  RepoCloneRequestIdSchema,
+  type RepoCloneRequestCancelled,
   RepoCloneResolveSchema,
   RepoCloneStartSchema,
   type RepoCloneError,
@@ -112,9 +114,14 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
     if (who === "forbidden") return c.json({ error: "forbidden" }, 403);
     const parsed = await parseBody(c, RepoCloneStartSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
-    const { repository, directory: requested, layout, trust } = parsed.data;
+    const { repository, directory: requested, layout, trust, requestId } = parsed.data;
     // Before anything else: an agent or a CLI never grants trust, whatever else the request says.
     if (who === "agent" && trust !== "none") return fail(c, 403, NOT_OPERATOR_TRUST);
+
+    // A retry of a start the daemon still holds the job for is answered with that job, before the folder is chosen or
+    // judged again: the folder may have stopped passing the rules since, and the retry asks for nothing new.
+    const retained = requestId ? jobs.retainedJob(requestId) : null;
+    if (retained) return c.json({ job: retained, joined: true } satisfies RepoCloneStarted, 200);
 
     const reference = parseGitHubRepositoryReference(repository);
     if (!reference) {
@@ -126,7 +133,7 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
     const folder = await chooseCloneDirectory(requested);
     if (!folder.ok) return fail(c, statusForRepoCloneError(folder.error), folder.error);
 
-    const started = jobs.start({ owner: reference.owner, name: reference.name, directory: folder.directory, layout, trust });
+    const started = jobs.start({ owner: reference.owner, name: reference.name, directory: folder.directory, layout, trust, ...(requestId ? { requestId } : {}) });
     if (!started.ok) return fail(c, started.status, started.error);
     // The operator confirming the suggestion is how the folder gets saved (D3). Only after the
     // request was accepted, so a refused start never saves a folder the operator did not get to use.
@@ -134,6 +141,16 @@ export function registerRepoCloneRoutes(app: Hono, deps: RepoCloneRouteDeps): Re
       saveCloneDirectory(folder.directory);
     }
     return c.json({ job: started.job, joined: started.joined } satisfies RepoCloneStarted, started.joined ? 200 : 202);
+  });
+
+  // Cancel by the id the client sent with its start: the job that request made, or, when there is none yet,
+  // a note that refuses the start if it arrives. How a client that never got the start answer cancels exactly its own clone.
+  app.post("/api/repos/clone/requests/:requestId/cancel", gate, async (c) => {
+    if (!loopbackOriginOnly(c)) return c.json({ error: "forbidden" }, 403);
+    if (caller(c) === "forbidden") return c.json({ error: "forbidden" }, 403);
+    const id = RepoCloneRequestIdSchema.safeParse(c.req.param("requestId"));
+    if (!id.success) return c.json({ error: id.error.issues[0]?.message ?? "That is not a request id." }, 400);
+    return c.json((await jobs.cancelByRequest(id.data)) satisfies RepoCloneRequestCancelled);
   });
 
   app.get("/api/repos/clones", gate, (c) => c.json({ jobs: jobs.list() } satisfies RepoClonesView));

@@ -1,5 +1,4 @@
-import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
+import { scrubRunnerError } from "./context-call-failure.ts";
 import { PullRequestDraftContestationSchema, PullRequestDraftScopeSchema, PullRequestDraftCandidateSchema, PullRequestWritingSchema } from "@shared/pull-request-writing.ts";
 import { writingDigest } from "../pull-request-writing-digest.ts";
 import { externalOwnsReview } from "./external-binding.ts";
@@ -2394,7 +2393,7 @@ export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt
       row.id,
       "operator_directive_json",
       row.operator_directive_json ?? null,
-      WorkflowPersonaDirectiveSnapshotSchema,
+      WorkflowPersonaDirectiveSnapshotSchema.nullable(),
       WORKFLOW_LIMITS.personaDirectiveBytes + 1_000,
     ),
     reviewRejections: parseNullableJson("workflow_node_attempts", row.id, "review_rejections_json", row.review_rejections_json,
@@ -5647,10 +5646,8 @@ export class WorkflowStore {
     return this.mutate(() => {
       const judgeRepairPolicy = input.judgeRepairPolicy !== undefined
         ? input.judgeRepairPolicy
-        : featureEnabled(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID)
-          ? this.getWorkflowVersionById(input.workflowVersionId)?.bindingDefaults.judgeRepairPolicy
-            ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY
-          : null;
+        : this.getWorkflowVersionById(input.workflowVersionId)?.bindingDefaults.judgeRepairPolicy
+          ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
       this.db.prepare(
         `INSERT INTO workflow_bindings (
            id, workflow_version_id, note_key, session_id, session_agent, session_name,
@@ -11744,10 +11741,12 @@ export class WorkflowStore {
     effortUnsupported: ThinkingLevel | null = null,
   ): WorkflowNodeAttempt | null {
     return this.mutate(() => {
-      const initial = this.getAttempt(id);
-      if (!initial || !["queued", "retry_wait"].includes(initial.state)) return null;
-      let snapshot = initial.operatorDirective ?? null;
-      if (initial.persona && !snapshot) {
+      const row = this.db.prepare("SELECT * FROM workflow_node_attempts WHERE id = ?").get(id);
+      if (!row) return null;
+      const initial = parseWorkflowNodeAttemptRow(row);
+      if (!["queued", "retry_wait"].includes(initial.state)) return null;
+      let snapshot: WorkflowPersonaDirectiveSnapshot | null = null;
+      if (initial.persona && row.operator_directive_json == null) {
         const submission = this.getSubmission(initial.submissionId);
         const run = submission ? this.getRun(submission.runId) : null;
         const active = run?.personaDirectives?.find((item) => item.nodeId === initial.nodeId);
@@ -11772,6 +11771,29 @@ export class WorkflowStore {
       );
       return Number(result.changes) === 1 ? this.getAttempt(id) : null;
     }, (result) => result ? { kind: "attempt", id: result.id, now } : null);
+  }
+
+  /**
+   * Release an unstarted execution at the instance deadline without consuming its retry state.
+   * If an earlier execution used no directive, store JSON null for that frozen absence.
+   * SQL NULL lets the first execution capture the operator's current directive.
+   */
+  deferAttempt(id: string, previous: WorkflowNodeAttempt, options: { keepClaimedDirective?: boolean } = {}): void {
+    this.mutate(() => {
+      this.db.prepare(`UPDATE workflow_node_attempts
+        SET state = ?, retry_at = ?, started_at = ?, finished_at = ?, error = ?,
+            runner_id = ?, model_id = ?, effort = ?, effort_unsupported = ?,
+            operator_directive_json = CASE
+              WHEN ? OR operator_directive_json = 'null' THEN COALESCE(operator_directive_json, 'null')
+              ELSE ?
+            END
+        WHERE id = ? AND state = 'running'`).run(
+        previous.state, previous.retryAt, previous.startedAt, previous.finishedAt, previous.error,
+        previous.runner, previous.model, previous.effort ?? null, previous.effortUnsupported ?? null,
+        options.keepClaimedDirective && previous.persona ? 1 : 0,
+        previous.operatorDirective ? JSON.stringify(previous.operatorDirective) : null, id,
+      );
+    }, () => ({ kind: "attempt", id, now: Date.now() }));
   }
 
   finishAttempt(
@@ -12984,16 +13006,25 @@ export class WorkflowStore {
       .get(operationId) as { n: number }).n;
   }
 
+  /** A provider refusal can freeze prompt inputs even when it did not spend a correction. */
+  personaOperationHasExecution(operationId: string): boolean {
+    return this.db.prepare(`SELECT 1 FROM workflow_llm_calls c
+      JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
+      WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
+        AND c.error_code IS NOT 'live_run_draining' LIMIT 1`).get(operationId) !== undefined;
+  }
+
   /**
    * Provider refusals have their own elapsed retry window, not a correction execution, and a
-   * call the host slept through is not evidence about the call at all.
+   * call the host slept through or refused at live drain does not spend an execution.
    */
   personaOperationCorrectionCalls(operationId: string): number {
     return (this.db.prepare(`SELECT count(*) AS n FROM workflow_llm_calls c
       JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
       WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
         AND c.error_code IS NOT 'persona_provider_retryable'
-        AND c.error_code IS NOT 'persona_host_suspended'`)
+        AND c.error_code IS NOT 'persona_host_suspended'
+        AND c.error_code IS NOT 'live_run_draining'`)
       .get(operationId) as { n: number }).n;
   }
 
@@ -13904,6 +13935,9 @@ export class WorkflowStore {
         duration_ms: updated.duration_ms,
         output_bytes: outputBytes,
         error: errorCode,
+        // The provider's own bounded error, for a call that failed before it answered: a
+        // ledger code alone cannot say whether agy timed out, was rate limited or replied empty.
+        ...(state !== "succeeded" && providerDiagnostic ? { message: scrubRunnerError(providerDiagnostic) } : {}),
       });
 
     }, () => ({ kind: "call", id, now }));

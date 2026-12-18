@@ -631,7 +631,11 @@ repositories** under its usual sentences. With the
 on, the empty index shows the first-run clone card in the Repo step instead of the note: a GitHub
 name or address is cloned into a clone folder you confirm, trusted in the same click if you tick
 it, and the checkout then fills the Repo field with the clone's done row, and the agent
-configuration it carries, still under it (Guided resumes at Kind).
+configuration it carries, still under it (Guided resumes at Kind). On any install, a first run
+included, the same preview replaces the GitHub-name note with a clone row under the Repo field,
+and **Dispatch now** becomes **Clone and dispatch**: the repository is cloned first and the task is
+filed against the checkout it lands in; see
+[Clone from the Repo field](configuration.md#clone-repositories-from-github-preview).
 
 That Setup family is also where the index is maintained; see
 [Repositories in the setup guide](setup.md#repositories). This same repository picker is reused by Dispatch,

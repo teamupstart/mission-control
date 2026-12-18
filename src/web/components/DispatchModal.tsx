@@ -158,6 +158,10 @@ import { useGuidedDispatch } from "../lib/guided-dispatch.ts";
 import { DISPATCH_DRAFT_GAP_REASON, dispatchDraftGap, dispatchRepoNote } from "../lib/dispatch-repo-notes.ts";
 import { DispatchFirstRunCard, dispatchRepoCount } from "./DispatchFirstRunCard.tsx";
 import { firstRunCardVisible } from "../lib/first-run-clone.ts";
+import { cloneSubmitRoute, repoFieldCloneReference } from "../lib/repo-field-clone.ts";
+import { CLONE_OPERATION_LABELS } from "../lib/repo-clone-copy.ts";
+import { useRepoFieldClone } from "../useRepoFieldClone.ts";
+import { RepoFieldCloneRow } from "./RepoFieldCloneRow.tsx";
 import { openSetupFor } from "../lib/clone-setup-link.ts";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import {
@@ -1872,6 +1876,40 @@ function DispatchModal({
   }).length;
   const selectedDependenciesUnmet = unmetDependencyCount > 0;
   const primaryOperation = dispatchOperation(true, selectedDependenciesUnmet);
+  const firstRunRepoCount = dispatchRepoCount({ repos, loading: reposLoading, unavailable: reposUnavailable });
+  // With the clone preview on and nothing indexed, the first-run card stands in for phase 1's
+  // "No repositories on this machine yet." note.
+  const firstRunCard = firstRunCardVisible({ flagOn: repositoryCloneOn, repoCount: firstRunRepoCount, holdsClone: false });
+  // Clone from the Repo field: a GitHub name typed or pasted there is cloned in front of the
+  // footer's operation, so no task is ever filed against a repository that is not on disk.
+  const repoFieldClone = useRepoFieldClone({
+    enabled: repositoryCloneOn,
+    reference: repoFieldCloneReference({
+      flagOn: repositoryCloneOn,
+      // The tour's demo form sends nothing; every other form sends what the field holds.
+      sends: mode.kind !== "tour",
+      value: draft.repoRoot,
+      repos,
+    }),
+    value: draft.repoRoot,
+    onLanded: (job) => update({ repoRoot: job.destination }),
+  });
+  const cloneReadiness = repoFieldClone.readiness;
+  // The clone a footer button started has landed with nothing for the operator to read first, and
+  // the Repo value is now its checkout: send the operation that button named, from the draft that
+  // holds the checkout. A clone that carries agent configuration stops at its done row instead (G6),
+  // and the button, back to its own label, sends it on one more click.
+  const { pendingSubmit, consumePendingSubmit } = repoFieldClone;
+  useEffect(() => {
+    if (!pendingSubmit || draft.repoRoot.trim() !== pendingSubmit.destination) return;
+    consumePendingSubmit();
+    // An Ensemble's follow-up is the plan review; its Launch stays a second press on that plan.
+    if (pendingSubmit.operation === "review") void ensembleLaunch.review();
+    else void submit(pendingSubmit.operation);
+    // `submit` and the review read the render's draft, which is the one this effect saw holding
+    // the checkout.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSubmit, draft.repoRoot]);
   const publishedWorkflows = useMemo(
     () =>
       workflowSummaries.filter(
@@ -3015,6 +3053,9 @@ function DispatchModal({
       pinPreviewRequired ||
       drop.uploading ||
       repoSetBlocked ||
+      // A GitHub name in the Repo field goes out only behind its clone: never while gh is still
+      // being asked, a clone is running, or the row is refused.
+      cloneSubmitRoute(cloneReadiness) === "hold" ||
       kindUnavailable ||
       (launchesNow && selectedWorkflowBlocked) ||
       Boolean(editing && dispatchNow && selectedDependenciesUnmet) ||
@@ -3051,6 +3092,15 @@ function DispatchModal({
 
   async function submit(operation: DispatchOperation, authorize?: (binding: DispatchClaimBinding) => Promise<string | undefined>): Promise<void> {
     if (submitting.current || !canSubmit(operation)) return;
+    // Every footer door (the buttons, ⌘↵, Guided's final submit) arrives here. With a GitHub name
+    // in the Repo field the clone runs first; the operation follows from the effect below once it
+    // lands and the Repo value is its checkout, so the draft that is sent never names the reference.
+    const cloneRoute = cloneSubmitRoute(cloneReadiness);
+    if (cloneRoute === "hold") return;
+    if (cloneRoute === "clone") {
+      await repoFieldClone.start(operation);
+      return;
+    }
     // Voice resolves native preparation while the attempt is still revocable.
     // Claim it immediately before the shared submission takes the draft.
     const prepared = authorize ? await settledWorkflowId(draft, true) : undefined;
@@ -3345,17 +3395,16 @@ function DispatchModal({
   }
 
   const uncertain = (id: string) => voiceFill?.unsure.includes(id) || undefined;
-  const firstRunRepoCount = dispatchRepoCount({ repos, loading: reposLoading, unavailable: reposUnavailable });
-  // With the clone preview on and nothing indexed, the first-run card stands in for phase 1's
-  // "No repositories on this machine yet." note; a typed GitHub name keeps its own note.
-  const firstRunCard = firstRunCardVisible({ flagOn: repositoryCloneOn, repoCount: firstRunRepoCount, holdsClone: false });
   const dispatchedRepoNote = dispatchRepoNote({
     value: draft.repoRoot,
     repos,
     loading: reposLoading,
     unavailable: reposUnavailable,
   });
-  const repoNote = firstRunCard && dispatchedRepoNote === "empty" ? null : dispatchedRepoNote;
+  // Under the preview the clone row replaces phase 1's GitHub note, and the first-run card its
+  // empty note. Off, both notes are as they were.
+  const repoNote = (firstRunCard && dispatchedRepoNote === "empty") || (repoFieldClone.shown && dispatchedRepoNote === "github")
+    ? null : dispatchedRepoNote;
   // The brief - repo, title, task - is shared by both modes but arranged differently:
   // Single leads repo-then-task with the title folded into Backlog details, Ensemble puts
   // repo and title side by side above the shared composer. One JSX definition each, so the
@@ -3771,6 +3820,16 @@ function DispatchModal({
         ) : (
           repoField
         )}
+        {/* The Repo field's own clone row, directly under the field it belongs to and ahead of the
+            first-run card. Like the card, a sibling of the Repo `<label>`, never inside it. */}
+        <RepoFieldCloneRow
+          clone={repoFieldClone}
+          // Part of the Repo field: lit with it at the Repo question, dimmed with it at the others.
+          className={guidedDimUnless("repo")}
+          disabled={busy}
+          onUseCheckout={(path) => { formClient?.edited("repository"); update({ repoRoot: path }); }}
+          onOpenSetup={(code) => { onClose(); openSetupFor(code); }}
+        />
         {/* A sibling of the Repo `<label>`, never inside it: a label names its control from its
             own text, and the card's fields would rewrite the Repo field's accessible name. */}
         <DispatchFirstRunCard
@@ -4575,6 +4634,8 @@ function DispatchModal({
             label={
               draftGap ? DISPATCH_DRAFT_GAP_REASON[draftGap]
                 : pinPreviewRequired ? pinPreviewHint
+                : cloneReadiness.kind === "blocked" ? cloneReadiness.reason
+                : cloneReadiness.kind === "ready" ? "Clone this repository from GitHub, then file the task against the checkout"
                 : editing ? "Keep it in the backlog" : "Shelve it without launching an agent"
             }
           >
@@ -4587,10 +4648,10 @@ function DispatchModal({
             {editing
               ? pending === "shelve"
                 ? "Saving…"
-                : "Save"
+                : cloneReadiness.kind === "none" ? "Save" : CLONE_OPERATION_LABELS.save
               : pending === "shelve"
                 ? "Shelving…"
-                : dispatchOperations.backlog.label}
+                : cloneReadiness.kind === "none" ? dispatchOperations.backlog.label : CLONE_OPERATION_LABELS.backlog}
             </button>
           </Tooltip>
         )}
@@ -4612,7 +4673,23 @@ function DispatchModal({
             Cancel
           </button>
         </Tooltip>
-        {ensembleMode ? (
+        {ensembleMode && cloneReadiness.kind !== "none" ? (
+          // A GitHub name in the Repo field: Review launch clones first, then reviews the plan
+          // against the checkout it landed in. Launch is the same second press it always is.
+          <Tooltip label={cloneReadiness.kind === "blocked" ? cloneReadiness.reason
+            : "Clone this repository from GitHub, then review the launch plan in the checkout (⌘/Ctrl+Enter)"}>
+            <button
+              type="button"
+              data-dialog-default
+              className="btn btn-primary"
+              disabled={cloneReadiness.kind !== "ready" || repoFieldClone.starting || !draft.intent.trim() || drop.uploading}
+              onClick={() => void repoFieldClone.start("review")}
+            >
+              {repoFieldClone.starting || (repoFieldClone.job !== null && repoFieldClone.job.state !== "done" && cloneReadiness.kind === "blocked")
+                ? "Cloning…" : CLONE_OPERATION_LABELS.review}
+            </button>
+          </Tooltip>
+        ) : ensembleMode ? (
           // The Ensemble two-step lives in the primary slot: Review until the plan
           // verifies, then a Reviewed chip beside Launch. One action row, like Single.
           <EnsembleLaunchControls launch={ensembleLaunch} />
@@ -4624,6 +4701,9 @@ function DispatchModal({
                 ? "Dependencies must complete first; schedule this in the backlog"
                 : selectedWorkflowBlocked
                   ? "Resolve the after-work Workflow requirement before dispatching"
+                : cloneReadiness.kind === "blocked" ? cloneReadiness.reason
+                : cloneReadiness.kind === "ready"
+                  ? "Clone this repository from GitHub, then launch the agent in the checkout (⌘/Ctrl+Enter)"
                 : "Provision a worktree and launch the agent now (⌘/Ctrl+Enter)"
             }
           >
@@ -4638,7 +4718,10 @@ function DispatchModal({
               ? "Dispatching…"
               : drop.uploading
                 ? "Uploading…"
-                : selectedDependenciesUnmet && editing ? "Waiting for dependencies" : dispatchOperations[primaryOperation].label}
+                : selectedDependenciesUnmet && editing ? "Waiting for dependencies"
+                : repoFieldClone.starting || cloneReadiness.kind === "blocked" && repoFieldClone.job !== null && repoFieldClone.job.state !== "done"
+                  ? "Cloning…"
+                : cloneReadiness.kind === "none" ? dispatchOperations[primaryOperation].label : CLONE_OPERATION_LABELS[primaryOperation]}
             </button>
           </Tooltip>
         )}

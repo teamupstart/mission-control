@@ -47,6 +47,33 @@ export async function checkoutGitHubRemote(repoRoot: string): Promise<CheckoutRe
   return pickCheckoutRemote(remotes.remotes, repoRoot);
 }
 
+/**
+ * The GitHub repository `checkout`'s `origin` is configured to be, and whether git actually
+ * answered. It reads the configured URL (`git config --local --includes --get remote.origin.url`),
+ * included files followed, and not the URL git would fetch from: a `url.<base>.insteadOf` rewrite,
+ * global or local, changes where git connects - a mirror, a local copy - not which repository
+ * the checkout is, and `checkoutGitHubRepository` reads remotes the same way.
+ *
+ * `answered: true` is a definite reading: the GitHub `owner/name` (lower-cased), or null for an
+ * origin not on GitHub, a checkout with no `origin` (exit 1), or a folder that is not a git
+ * checkout at all (exit 128). `answered: false` is no reading: git timed out, could not start, or
+ * failed some other way, and the checkout's origin is still unknown.
+ */
+export async function readCheckoutGitHubOrigin(
+  checkout: string,
+  timeoutMs = 400,
+): Promise<{ answered: true; identity: string | null } | { answered: false }> {
+  const result = await run("git", ["config", "--local", "--includes", "--get", "remote.origin.url"], { cwd: checkout, timeoutMs });
+  if (result.outcomeUnknown) return { answered: false };
+  if (result.code === 1 && !result.stderr.trim()) return { answered: true, identity: null };
+  if (result.code === 128 && /(not a git repository|can only be used inside a git repository)/i.test(result.stderr)) {
+    return { answered: true, identity: null };
+  }
+  if (result.code !== 0) return { answered: false };
+  const identity = parseGitHubRemoteUrl(result.stdout.trim());
+  return { answered: true, identity: identity ? `${identity.owner}/${identity.repo}`.toLowerCase() : null };
+}
+
 /** The origin named by the PR publication command, within the hook's decision deadline. */
 export async function checkoutGitHubOrigin(checkout: string): Promise<string | null> {
   const result = await run("git", ["remote", "get-url", "origin"], { cwd: checkout, timeoutMs: 400 });

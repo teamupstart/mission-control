@@ -49428,3 +49428,12 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   gap: 3px;
   flex-basis: 100%;
 }
+
+/* The Repo field's clone row (`repository-clone` preview): under the field, a sibling of its label. */
+.repo-field-clone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  grid-column: 1 / -1;
+  margin-top: 6px;
+}

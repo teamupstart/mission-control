@@ -13,10 +13,10 @@ All requirements below are settled and binding across every phase:
 1. **Inbox surface & counting:** Dedicated live `worktree_cleanup` item in **To answer** (counts `1` in `asks`), replacing static `reports.postNotice` Markdown notices.
 2. **UI layout:** Finalized **Variant B: Compact Triage Table** (`docs/mockups/inbox-worktree-cleanup/compact-triage-table.html`) - aligned 5-column table (`Sel`, `Task / Worktree`, `Task Status`, `Why Automatic Cleanup Skipped`, `Size`), quick-select links, and expandable bounded file/commit previews (zero LLM tokens).
 3. **Disposal & confirmation:** Direct removal/reset (no holding area detour) with **no second confirmation click** and clear inline red permanent-deletion warning text.
-4. **Checkbox defaults & active tasks:** Pre-check only Completed (`done`) tasks by default; leave incomplete (`failed`/`cancelled`) and unowned/edge items unchecked; show active (`running`/`dispatching`) quarantined slots with an Active badge, disabled checkbox, excluded from "Clean up all", and `Open session` / Settings link.
-5. **Snapshot-bound "Clean up all" & full edge-class support:** Send fixed `itemIds[]` rendered on the card (no wildcard) across all 6 classes: `task-checkout`, `pool-slot`, `leftover`, `registered-leftover` (unlock + force remove), `unknown-repository` (containment-verified `removeTree`), and `holding-entry` (`forcePurge`).
-6. **"Respond with question" 3rd action:** Freeform question textarea + `Respond with question` button that illuminates and binds `Cmd+Enter` when text is entered; submitting saves checkbox selections and temporarily clears/advances the card from **To answer**, inspects all flagged rows read-only (prioritizing named or checked rows for deep diffs/snippets), runs a dedicated fast daemon LLM job (`worktree-cleanup-qa` with deterministic Git fallback), and resurfaces the card in **To answer** with the answer inline.
-7. **Settings & flag:** Add dedicated `worktreeCleanup` category toggle in Settings > Inbox (on by default); ship directly under existing default-on `automatic-worktree-cleanup` flag.
+4. **Checkbox defaults & non-terminal tasks:** Pre-check only Completed (`done`) tasks by default; leave incomplete terminal (`failed`/`cancelled`) and unowned/edge items unchecked; show non-terminal (`running`/`dispatching`/`hibernated`/`backlog`) task worktrees with their status badge, disabled checkbox, excluded from "Clean up all" via one shared `isInboxCleanableTaskStatus` (`isTerminalTask`) predicate, and `Open session` / Settings link.
+5. **Snapshot-bound "Clean up all" & full edge-class support:** Send fixed `itemIds[]` rendered on the card (no wildcard) across all 6 classes: `task-checkout`, `pool-slot`, `leftover`, `registered-leftover` (unlock + force remove), `unknown-repository` (containment-verified `removeTree`), and `holding-entry` (`forcePurge`). Safety checks live in their domain owners (`WorktreeLeftovers`, `WorktreeOperationsService`, `WorktreeHolding`, `TaskManager`); Settings > Worktrees UI/routes remain unchanged in Phase 2.
+6. **"Respond with question" 3rd action:** Freeform question textarea + `Respond with question` button that illuminates and binds `Cmd+Enter` when text is entered; submitting saves checkbox selections and temporarily clears/advances the card from **To answer**, inspects all flagged rows read-only via the shared Phase 1 helper (reusing `HEAD --not --remotes=origin` and excluding secret-bearing files from previews/diffs, listing them by filename only), runs a dedicated fast daemon LLM job (`worktree-cleanup-qa` with deterministic Git fallback), and resurfaces the card in **To answer** with the answer inline.
+7. **Settings & flag (explicit preview-flag exception):** Add dedicated `worktreeCleanup` category toggle in Settings > Inbox (on by default); ship directly under existing default-on `automatic-worktree-cleanup` flag per operator Interview Round 1 exception (rollback via Settings > Inbox toggle, disabling `automatic-worktree-cleanup`, or reverting Phase 4).
 
 ---
 
@@ -73,13 +73,16 @@ flowchart TD
 
 - **Deterministic issue IDs (owned by Phase 1, consumed by Phases 2, 3, 4):**
   - `task:<taskId>`, `slot:<slotId>`, `leftover:<root>/<name>`, `registered:<root>/<name>`, `unknown:<root>/<name>`, `holding:<holdingId>`.
-- **`WorktreeSweep` state mutation API (owned by Phase 1, called by Phases 2 & 3):**
+- **Shared cleanability predicate & read-only Git helper (owned by Phase 1, consumed by Phases 2, 3, 4):**
+  - `isInboxCleanableTaskStatus(status)` in `src/shared/worktree-automatic-cleanup.ts` (delegating to `isTerminalTask(status)`).
+  - `src/server/worktrees/cleanup-preview-facts.ts` (single hardened read-only Git runner + `HEAD --not --remotes=origin` unpushed-commit helper reused by both Phase 1 sweep previews and Phase 3 Q&A).
+- **`WorktreeSweep` state mutation API (single source of truth; owned by Phase 1, called by Phases 2 & 3):**
   - `attentionState()`, `revalidateAttention()`, `beginQuestion({ id, question, selectedIds, now })`, `completeQuestion(exchange)`, `clearPendingQuestion()`, `clearStalePendingOnBoot()`.
 - **HTTP Endpoints:**
   - `POST /api/worktrees/inbox-cleanup` (owned by Phase 2, consumed by Phase 4) - accepts `{ itemIds: string[] }` (1..128), returns `{ cleaned, failed, state }`.
   - `POST /api/worktrees/inbox-cleanup/question` (owned by Phase 3, consumed by Phase 4) - accepts `{ question, itemIds, selectedIds }`, returns `202 Accepted` `{ ok: true, questionId, state }`.
 - **SSE Event & Snapshot (owned by Phase 1, consumed by Phase 4):**
-  - `Registry.snapshot().worktreeCleanupAttention` and `ServerEvent` `{ type: "worktree_cleanup_changed", state }`, exposed on `useEventStream().worktreeCleanupAttention`.
+  - `Registry.snapshot().worktreeCleanupAttention` (reads directly from `WorktreeSweep` via a registered reader, never a shadow copy) and `ServerEvent` `{ type: "worktree_cleanup_changed", state }` emitted via `Registry.emitWorktreeCleanupChanged(state)`, exposed on `useEventStream().worktreeCleanupAttention`.
 
 ---
 

@@ -16,12 +16,13 @@ Deliver the asynchronous, strictly read-only **"Respond with question"** investi
 - Append `"worktree-cleanup-qa"` to `LLM_JOB_IDS` and `LLM_JOB_SPECS` in `src/shared/llm-jobs.ts` (append-only invariant!), configurable in Settings > Models (`MISSION_WORKTREE_CLEANUP_QA_MODEL`, fast fallback `claude-haiku-4-5`, gated by `previewFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID`).
 - New module `src/server/worktrees/inbox-cleanup-qa.ts`:
   - **Prioritized read-only Git/FS inspection:** Summarizes all flagged worktrees in `itemIds[]` and selects up to 4 priority worktrees for deeper inspection (matching any task title, repo name, branch, or folder name mentioned in `question` first, followed by `selectedIds[]`, or all flagged items if <= 4 total).
-  - Strictly read-only inspection (`isolatedGitEnvironment()`, `--no-optional-locks`, `-c core.fsmonitor=false`, 15s per command timeout, canonical root containment checks, never following symlinks, skipping binary files):
-    - `git status --porcelain=v1 -uall` (up to 40 entries)
-    - `git diff --stat` + bounded diff snippets (up to 4 KiB per priority worktree)
-    - Short UTF-8 head previews of small untracked text files (up to 2 KiB, checking `lstat` is regular file, never symlink)
-    - `git log --oneline --stat origin/<default>..HEAD` (up to 10 commits)
+  - Strictly read-only inspection reusing Phase 1's shared `src/server/worktrees/cleanup-preview-facts.ts` helper (`runReadOnlyWorktreeGit`, `inspectWorktreeStatus`, `inspectUnpushedCommits` using `isolatedGitEnvironment()`, `--no-optional-locks`, `-c core.fsmonitor=false`, canonical root containment checks, never following symlinks, skipping binary files, 15s per command timeout):
+    - Status via `inspectWorktreeStatus(path, { limit: 40, timeoutMs: 15_000 })` (`git status --porcelain=v1 -uall`)
+    - `git diff --stat` + bounded diff snippets via `runReadOnlyWorktreeGit` (up to 4 KiB per priority worktree, excluding secret-bearing files)
+    - Short UTF-8 head previews of small untracked regular text files (up to 2 KiB, checking `lstat` is regular file, never symlink, excluding secret-bearing files)
+    - Unpushed commits via `inspectUnpushedCommits(path, { limit: 10, includeStat: true, timeoutMs: 15_000 })` using the single shared `HEAD --not --remotes=origin` definition matching `worktreeReturnBlocker` (`src/server/git/worktree-return-safety.ts#L157`)
     - Bounded top-level directory listing (names + sizes) for non-Git `leftover`, `unknown-repository`, or `holding-entry` items
+    - **Secret-bearing file exclusion (hard rule):** Files whose name or path matches environment files (`.env`, `.env.*`, `*.env`), private keys/keystores (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.ppk`), certificates (`*.crt`, `*.cer`, `*.der`), or credential stores (`.npmrc`, `.pypirc`, `.netrc`, `credentials.json`, `service-account*.json`, `.aws/credentials`, `.kube/config`, `*secret*`, `*token*`, `*credential*`) MUST be **listed by relative path (and byte size) only, never content-previewed and never included in diff snippets**.
     - Total evidence payload capped at 24 KiB.
   - **LLM invocation & spend accounting:** Calls `runJob("worktree-cleanup-qa", prompt, { timeoutMs: 45_000 })` (with injectable `runJob` seam for tests so tests never spend model tokens!).
   - **Guaranteed deterministic fallback:** On LLM error, unavailability, or timeout, formats the collected read-only Git/FS evidence directly into concise Markdown with `fallbackReason` populated so the card ALWAYS resurfaces.
@@ -39,7 +40,7 @@ Deliver the asynchronous, strictly read-only **"Respond with question"** investi
 
 ## 4. Repository Findings & Inherited Contracts
 
-- Inherits `InboxWorktreeQuestionRequestSchema`, `InboxWorktreeQuestionAccepted`, `WorktreeCleanupQaExchange`, `WorktreeSweep.beginQuestion` / `completeQuestion` / `clearPendingQuestion`, and `Registry.emitWorktreeCleanupChanged` from Phase 1.
+- Inherits `InboxWorktreeQuestionRequestSchema`, `InboxWorktreeQuestionAccepted`, `WorktreeCleanupQaExchange`, `WorktreeSweep.beginQuestion` / `completeQuestion` / `clearPendingQuestion`, `Registry.emitWorktreeCleanupChanged`, and the shared read-only Git helper `src/server/worktrees/cleanup-preview-facts.ts` (`runReadOnlyWorktreeGit`, `inspectWorktreeStatus`, `inspectUnpushedCommits` with `HEAD --not --remotes=origin`) from Phase 1.
 - `LLM_JOB_IDS` in `src/shared/llm-jobs.ts` is strictly append-only (never rename or reorder existing IDs); `src/server/llm/status.ts`, `src/server/session-settings-owners.ts`, and `src/shared/protocol.ts` derive their config schemas automatically from `LLM_JOB_IDS`.
 - `runJob` in `src/server/llm/jobs.ts` resolves the configured provider, model, effort, and thinking level from `getLlmConfig()` at call time and rejects on spawn/timeout/exit failure, which matches our deterministic fallback pattern.
 
@@ -50,7 +51,8 @@ Deliver the asynchronous, strictly read-only **"Respond with question"** investi
    - Add `LLM_JOB_SPECS["worktree-cleanup-qa"]` (`envKey: "WORKTREE_CLEANUP_QA_MODEL"`, `envVar: "MISSION_WORKTREE_CLEANUP_QA_MODEL"`, `fallback: "claude-haiku-4-5"`, `label: "Worktree cleanup Q&A"`, `blurb: "Inspects flagged worktrees read-only to answer your questions from the Attention Inbox."`, `previewFlag: AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID`).
 2. **Read-only Git/FS inspector & prompt builder (`src/server/worktrees/inbox-cleanup-qa.ts`):**
    - Implement target prioritization: score flagged `WorktreeCleanupIssue` entries by case-insensitive match against `question` (task title, repo name, branch, folder basename) first, then membership in `selectedIds`, picking up to 4 priority targets for deep inspection while including concise metadata for every flagged item.
-   - Implement read-only inspection per target kind (`task-checkout` / `pool-slot` / `registered-leftover` via Git + regular-file preview; `leftover` / `unknown-repository` / `holding-entry` via bounded `opendir`/`lstat` listing).
+   - Implement read-only inspection per target kind by calling Phase 1's shared `cleanup-preview-facts.ts` helpers (`inspectWorktreeStatus`, `inspectUnpushedCommits`, `runReadOnlyWorktreeGit`) rather than duplicating Git hardening or unpushed-commit logic, adding Q&A-specific regular-file previews and diff snippets for Git worktrees and bounded `opendir`/`lstat` listings for non-Git `leftover` / `unknown-repository` / `holding-entry` items.
+   - Enforce a dedicated secret-file matcher (`isSecretBearingWorktreePath(relPath)`) before reading any untracked file preview or packing any `git diff` hunk (filtering diff paths and omitting excluded files' hunks) so environment files, private keys, certificates, and credential stores are listed by filename/size only and never sent to the model or persisted in `qaHistory`.
    - Enforce strict byte budgets (4 KiB diff per worktree, 2 KiB per untracked file snippet, 24 KiB total evidence cap) and strip/redact binary content (`NUL` byte check).
    - Build a tight, deterministic Markdown prompt instructing the model to answer the operator's question concisely using ONLY the inspected evidence, naming exact files and commit SHAs, and stating clearly when something could not be inspected.
    - Format a clean deterministic Markdown fallback function (`formatDeterministicQaFallback`) from the same collected evidence in case `runJob` throws or times out.
@@ -74,7 +76,7 @@ Deliver the asynchronous, strictly read-only **"Respond with question"** investi
   - Rejects cross-site (403), disabled flag (404), blank question (400), and concurrent second question while `pendingQuestion` is active (409).
   - Verifies `202 Accepted` sets `pendingQuestion`, persists `savedSelectedIds`, and emits `worktree_cleanup_changed` before background completion.
   - Verifies prioritization inspects worktrees named in the question even when unchecked, and inspects `selectedIds` next.
-  - Verifies read-only safety: symlinks outside checkout and binary files are skipped; worktree files and git index are completely unchanged after inspection.
+  - Verifies read-only safety and secret exclusions: symlinks outside checkout and binary files are skipped; worktree files and git index are completely unchanged after inspection; a dirty worktree containing untracked and tracked secret-bearing files (for example `.env.local`, `id_rsa`, `credentials.json`) queried with `"what is this untracked file?"` passes their filenames into the fake `runJob` prompt while strictly omitting all file contents and diff hunks.
   - Verifies LLM answer attaches to `qaHistory`, clears `pendingQuestion`, bumps `resurfaceRevision`, and broadcasts `worktree_cleanup_changed`.
   - Verifies deterministic fallback resurfaces the card with `fallbackReason` when `runJob` throws or times out.
   - Verifies `LLM_JOB_IDS` append-only contract and Settings > Models job resolution.

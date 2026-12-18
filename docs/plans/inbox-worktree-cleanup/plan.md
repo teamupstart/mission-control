@@ -21,14 +21,14 @@ Every product, UX, safety, and architecture boundary below was settled directly 
 | **Scope & default checkbox state** | List all `needsOperator` worktrees (tasks + unowned/edge leftovers), **pre-checking only Completed (`done`) tasks** by default. |
 | **Edge classes (`registered` leftovers, `unknown-repository`, holding failures)** | Add direct cleanup support for **every** class, including dirty/locked `registered` leftovers, `unknown-repository` folders (with strong red warning), and stuck holding-area entries. |
 | **"Clean up all" scope** | Remove **every removable item currently flagged on the card** (snapshot-bound fixed ID list, never removing anything unflagged or newly added after render). |
-| **Active task quarantined slots** | Show honestly with an **Active task** badge, disabled checkbox, excluded from "Clean up all", and a link to open its session / Settings > Worktrees. |
+| **Active / non-terminal task slots** | Show honestly with their non-terminal status badge (`Active · Running`, `Active · Dispatching`, `Hibernated`, or `Backlog`), disabled checkbox, excluded from "Clean up all" via one shared `isInboxCleanableTaskStatus` (`isTerminalTask`) predicate, and a link to open the session / Settings > Worktrees. |
 | **Row expand details** | Show bounded untracked/dirty file names and unpushed commit titles (plus worktree path) inline on row expand (zero LLM tokens), alongside the freeform question flow. |
 | **Three footer actions & illumination** | **Clean up selected**, **Clean up all flagged (N)**, and **Respond with question** (muted while the question text box is empty; illuminates as primary accent and binds `Cmd+Enter` as soon as the operator types text). |
 | **Question answering engine** | Read-only Git/FS inspection + fast daemon LLM job (`worktree-cleanup-qa` in `LLM_JOB_SPECS`, configurable in Settings > Models), with deterministic Git fallback if the model is unavailable. |
 | **Q&A card lifecycle** | Submitting a question temporarily clears/advances the card out of **To answer** while investigating (preserving checkbox selections), then resurfaces the card in **To answer** with the answer attached inline. |
 | **Q&A inspection scope** | Inspect all flagged worktrees on the card, prioritizing rows named in the question or currently checked for deeper file/diff snippets. |
 | **Settings > Inbox category** | Add a dedicated `worktreeCleanup` category toggle in Settings > Inbox (on by default), gated on `automatic-worktree-cleanup`. |
-| **Feature flag rollout** | Ship directly under the existing default-on `automatic-worktree-cleanup` flag (no new preview flag). |
+| **Feature flag rollout** | **Explicit operator-approved exception to AGENTS.md's preview-flag rule** (Interview Round 1, review `cd83e62d-be24-40d5-a7d5-088ac604d2cc`): ship directly under the existing default-on `automatic-worktree-cleanup` flag because this replaces that feature's existing Inbox notice. **Rollback story:** (1) per-operator mute via Settings > Inbox > Worktree cleanup (leaves sweeps running), (2) runtime kill switch via disabling `automatic-worktree-cleanup` (returns 404 on both new routes, hides the card and LLM job, and stops sweeps), or (3) reverting Phase 4 alone cleanly restores static `postNotice` notices while leaving Phases 1-3 inert. |
 
 ---
 
@@ -55,7 +55,7 @@ Every product, UX, safety, and architecture boundary below was settled directly 
 
 4. **Backend Cleanup Gaps Found During Investigation:**
    - **Gap 1 - `registered` leftovers:** `LeftoverCheckoutView.removable` is `false` for `kind === "registered"`, so neither Inbox nor Settings > Worktrees can manually remove a dirty or locked registered leftover today.
-   - **Gap 2 - `unknown-repository` folders:** Listed with `removable: false` and refused by `LeftoverManager.preview()`.
+   - **Gap 2 - `unknown-repository` folders:** Listed with `removable: false` and refused by `WorktreeLeftovers.preview()`.
    - **Gap 3 - Stuck holding-area entries (`unrepaired` / `unpurged`):** `WorktreeHolding` only exposes aggregate integer counts (`unrepaired`, `unpurged`) during `reconcile` and has no operator force-purge method.
 
 ---
@@ -72,8 +72,8 @@ flowchart LR
   end
 
   subgraph After["After (Proposed)"]
-    S2["WorktreeSweep.sweep()"] --> P2["WorktreeCleanupAttentionState\n(issues[], blockingFiles, commits, qaHistory)"]
-    P2 --> REG["Registry live state + SSE\n(snapshot & worktree_cleanup_changed)"]
+    S2["WorktreeSweep.sweep()"] --> P2["WorktreeCleanupAttentionState\n(single source of truth on WorktreeSweep)"]
+    P2 --> REG["Registry snapshot reader + SSE\n(reads WorktreeSweep & broadcasts worktree_cleanup_changed)"]
     REG --> FOLD["foldAttention() -> worktree_cleanup\n(To answer / asks, category toggle)"]
     FOLD --> UI2["Compact Triage Table Card\n(checkboxes, expand details, question box)"]
     UI2 -->|"POST /api/worktrees/inbox-cleanup\n(fixed itemIds[])"| API["Direct Cleanup Dispatcher"]
@@ -113,9 +113,10 @@ export type WorktreeCleanupOwnership =
       kind: "task";
       taskId: string;
       taskTitle: string;
-      taskStatus: TaskStatus;          // "done" | "failed" | "cancelled" | "running" | "dispatching" | ...
+      taskStatus: TaskStatus;          // "done" | "failed" | "cancelled" | "running" | "dispatching" | "hibernated" | "backlog"
       completed: boolean;              // true strictly when taskStatus === "done"
       active: boolean;                 // true when isActiveTask(taskStatus)
+      terminal: boolean;               // true when isTerminalTask(taskStatus)
       sessionId: string | null;
       prUrl: string | null;
       prNumber: number | null;
@@ -159,7 +160,7 @@ export interface WorktreeCleanupIssue {
   blockingFilesTotal: number;
   unpushedCommits: WorktreeUnpushedCommit[];
   unpushedCommitsTotal: number;
-  /** False for active running tasks (checkbox disabled, excluded from Clean up all). */
+  /** True when ownership.kind !== "task" || isInboxCleanableTaskStatus(ownership.taskStatus) (i.e. terminal tasks only; false for running, dispatching, hibernated, and backlog). */
   cleanable: boolean;
   /** True strictly when cleanable && ownership.kind === "task" && ownership.completed. */
   defaultSelected: boolean;
@@ -202,7 +203,7 @@ export interface WorktreeCleanupAttentionState {
 
 ### SSE & Snapshot Contract (`src/shared/types.ts`, `src/server/registry.ts`, `src/web/useEventStream.ts`)
 
-- Add `worktreeCleanupAttention: WorktreeCleanupAttentionState` to the initial SSE `snapshot` payload (empty state when `automatic-worktree-cleanup` is disabled).
+- Add `worktreeCleanupAttention: WorktreeCleanupAttentionState` to the initial SSE `snapshot` payload. `WorktreeSweep` is the **single source of truth**: `Registry.snapshot()` reads live state from `WorktreeSweep` via a registered reader callback (returning `EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE` when `automatic-worktree-cleanup` is disabled), and `Registry.emitWorktreeCleanupChanged(state)` broadcasts updates over SSE without maintaining a second shadow copy on `Registry`.
 - Add a new `ServerEvent` variant: `{ type: "worktree_cleanup_changed"; state: WorktreeCleanupAttentionState }`.
 - Handle `worktree_cleanup_changed` exhaustively in `src/web/useEventStream.ts` and feed `worktreeCleanupAttention` into `AttentionInput` in both `src/web/App.tsx` and `src/server/inbox-figures.ts` so desktop tray/dock counts match the dashboard 1:1.
 
@@ -286,12 +287,12 @@ flowchart TD
   }
   ```
 
-- **Per-Class Execution & New Edge-Class Removers** (all serialized on `worktreeOperations.exclusive(...)` with `reserveWorktreeCleanup([path])`):
-  1. **`task-checkout` (`task:<taskId>`):** Re-reads task from SQLite, refuses if `!isTerminalTask(task.status)`, verifies zero live process occupancy, calls `tasks.reclaim(taskId)` with direct disposal (bypassing the holding area for explicit manual Inbox cleanup), and drops the retention row.
-  2. **`pool-slot` (`slot:<slotId>`):** Re-reads slot & owning task, refuses if owned by an active task (`isActiveTask`) or occupied, executes direct slot reset/destroy via `WorktreeOperationsService`.
-  3. **`leftover` (`leftover:<root>/<name>`):** Verifies canonical containment under `WORKTREES_DIR` / `CHECK_WORKTREES_DIR`, ownerlessness, and zero occupancy, then removes directly via `removeTree(path)`.
-  4. **`registered-leftover` (`registered:<root>/<name>`) - New:** Verifies ownerlessness and zero occupancy; unlocks if locked (`git -C <repoRoot> worktree unlock <path>`); runs `git -C <repoRoot> worktree remove --force <path>` (falling back to containment-verified `removeTree(path)` + `git worktree prune` only if admin metadata is broken). Shared with Settings > Worktrees.
-  5. **`unknown-repository` (`unknown:<root>/<name>`) - New:** Verifies strict canonical containment directly inside `WORKTREES_DIR` / `CHECK_WORKTREES_DIR`, ownerlessness, and zero occupancy, then removes via symlink-safe `removeTree(path)`.
+- **Per-Class Execution & Domain-Owned Edge-Class Removers** (all serialized by `src/server/worktrees/inbox-cleanup.ts` on `worktreeOperations.exclusive(...)` with `reserveWorktreeCleanup([path])`; each safety check stays inside its domain owner rather than being duplicated in `inbox-cleanup.ts`, while existing Settings > Worktrees UI/routes stay unchanged in this rollout and can later wire directly into the same domain methods):
+  1. **`task-checkout` (`task:<taskId>`):** Re-reads task from SQLite, refuses with `active-task` if `!isInboxCleanableTaskStatus(task.status)` (shared `isTerminalTask` predicate), verifies zero live process occupancy, calls `tasks.reclaim(taskId, { bypassHolding: true })` for direct disposal, and drops the retention row.
+  2. **`pool-slot` (`slot:<slotId>`):** Re-reads slot & owning task, refuses with `active-task` if owned by a non-terminal task (`!isInboxCleanableTaskStatus(task.status)`) or occupied, executes direct slot reset/destroy via `WorktreeOperationsService`.
+  3. **`leftover` (`leftover:<root>/<name>`):** Delegates to `WorktreeLeftovers.removeDirectLeftover(...)`, which reuses its existing canonical containment (`WORKTREES_DIR` / `CHECK_WORKTREES_DIR`), ownerlessness, and zero-occupancy checks before calling `removeTree(path)`.
+  4. **`registered-leftover` (`registered:<root>/<name>`) - New (`WorktreeLeftovers.removeRegisteredLeftover`):** Reuses `WorktreeLeftovers` ownerlessness and zero-occupancy checks; unlocks if locked (`git -C <repoRoot> worktree unlock <path>`); runs `git -C <repoRoot> worktree remove --force <path>` (falling back to containment-verified `removeTree(path)` + `git worktree prune` only if admin metadata is broken).
+  5. **`unknown-repository` (`unknown:<root>/<name>`) - New (`WorktreeLeftovers.removeUnknownRepositoryLeftover`):** Reuses `WorktreeLeftovers` strict canonical containment directly inside `WORKTREES_DIR` / `CHECK_WORKTREES_DIR`, ownerlessness, and zero-occupancy checks, then removes via symlink-safe `removeTree(path)`.
   6. **`holding-entry` (`holding:<id>`) - New (`WorktreeHolding.forcePurge(id)`):** Runs on `WorktreeHolding`'s serialized chain for stuck `moving`/`restoring`/`purging` entries; runs best-effort `git worktree remove --force` + `prune` when readable, unconditionally removes `<entry>/content` via `removeTree`, and drops the manifest directory.
 
 ### Endpoint 2: `POST /api/worktrees/inbox-cleanup/question`
@@ -315,9 +316,10 @@ flowchart TD
 
 - **Background Read-Only Investigation (`src/server/worktrees/inbox-cleanup-qa.ts`):**
   1. **Target Prioritization:** Builds bounded summary context for all flagged worktrees in `itemIds[]`, and selects up to 4 priority worktrees for deep inspection: any worktree whose task title, repo name, branch, or folder name is mentioned in `question`, followed by worktrees in `selectedIds[]` (or all flagged worktrees if <= 4 total).
-  2. **Strictly Read-Only Git/FS Inspection:**
-     - Uses `isolatedGitEnvironment()`, `--no-optional-locks`, `-c core.fsmonitor=false`, bounded timeouts (15s per command), and strict canonical path checks.
-     - Collects for priority worktrees: `git status --porcelain=v1 -uall` (up to 40 entries), `git diff --stat` + bounded diff snippets (up to 4 KiB per worktree), short UTF-8 head previews of small untracked text files (up to 2 KiB, skipping binaries and symlinks), `git log --oneline --stat origin/<default>..HEAD` (up to 10 commits), and for non-Git / unknown-repo / holding entries a bounded top-level directory listing (file names and sizes only, never following symlinks).
+  2. **Strictly Read-Only Git/FS Inspection (Shared Helper + Secret Exclusions):**
+     - Reuses the single hardened read-only Git helper in `src/server/worktrees/cleanup-preview-facts.ts` (`isolatedGitEnvironment()`, `--no-optional-locks`, `-c core.fsmonitor=false`, canonical root containment checks) and the exact same unpushed-commit rule as `worktreeReturnBlocker` (`HEAD --not --remotes=origin`, `src/server/git/worktree-return-safety.ts#L157`), with Q&A bounds (15s per command timeout).
+     - Collects for priority worktrees: `git status --porcelain=v1 -uall` (up to 40 entries), `git diff --stat` + bounded diff snippets (up to 4 KiB per worktree), short UTF-8 head previews of small untracked regular text files (up to 2 KiB, skipping binaries and symlinks), `git log --oneline --stat HEAD --not --remotes=origin` (up to 10 commits), and for non-Git / unknown-repo / holding entries a bounded top-level directory listing (file names and sizes only, never following symlinks).
+     - **Secret-bearing file exclusion:** Any file whose name or path matches environment files (`.env`, `.env.*`, `*.env`), private keys/keystores (`*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `*.ppk`), certificates (`*.crt`, `*.cer`, `*.der`), or credential stores (`.npmrc`, `.pypirc`, `.netrc`, `credentials.json`, `service-account*.json`, `.aws/credentials`, `.kube/config`, `*secret*`, `*token*`, `*credential*`) is **listed by relative path (and byte size) only, never content-previewed and never included in diff snippets**.
      - Total prompt evidence payload capped at 24 KiB to keep latency and token usage low.
   3. **Daemon LLM Job (`worktree-cleanup-qa`):**
      - Appends `"worktree-cleanup-qa"` to `LLM_JOB_IDS` in `src/shared/llm-jobs.ts` (append-only invariant preserved!) with `LLM_JOB_SPECS["worktree-cleanup-qa"]`:
@@ -332,11 +334,11 @@ flowchart TD
 
 ### Non-Negotiable Safety Invariants
 
-- **Never touch active tasks:** Any worktree whose owning task is `running` or `dispatching` has `cleanable: false`, renders with a disabled checkbox, is excluded from "Clean up all", and is rejected server-side (`active-task`).
+- **Never touch active or non-terminal tasks:** Client and server share one browser-safe predicate (`isInboxCleanableTaskStatus(status)` = `isTerminalTask(status)`). Any worktree whose owning task is non-terminal (`running`, `dispatching`, `hibernated`, `backlog`) has `cleanable: false`, renders with a disabled checkbox, is excluded from "Clean up all", and is rejected server-side (`active-task`).
 - **Never delete under live processes:** Process occupancy (`inspectWorktreeOccupancy`) is re-checked synchronously inside the cleanup lock immediately before every removal. Occupied or unknown-occupancy directories fail cleanly while remaining items continue.
 - **Strict path containment & symlink safety:** Every filesystem read and removal validates canonical root containment and never follows symlinks (`removeTree` for deletes; `lstat` checks before reading untracked file previews).
 - **Snapshot-bound batching:** The server only attempts the exact `itemIds[]` supplied by the client; newly flagged worktrees are never swept into an in-flight "Clean up all".
-- **Q&A is strictly read-only:** The Q&A inspector never writes to a worktree, never runs repository hooks/scripts, never unlocks or modifies Git refs, and always resurfaces the card even on LLM failure or daemon restart.
+- **Q&A is strictly read-only and secret-safe:** The Q&A inspector never writes to a worktree, never runs repository hooks/scripts, never unlocks or modifies Git refs, never reads or diffs secret-bearing file contents (environment files, keys, certificates, credential stores are listed by filename only), and always resurfaces the card even on LLM failure or daemon restart.
 
 ---
 

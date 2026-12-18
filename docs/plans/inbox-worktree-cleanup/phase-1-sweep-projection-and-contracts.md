@@ -13,17 +13,17 @@ Establish the shared browser-safe data contracts, persisted `WorktreeCleanupAtte
 
 ### In Scope
 - Browser-safe shared types & Zod schemas in `src/shared/worktree-automatic-cleanup.ts`:
-  - `WorktreeCleanupTargetKind`, `WorktreeCleanupOwnership`, `WorktreeCleanupRiskFlag`, `WorktreeBlockingFile`, `WorktreeUnpushedCommit`, `WorktreeCleanupIssue`, `WorktreeCleanupQaExchange`, `WorktreeCleanupAttentionState`, `EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE`.
+  - `WorktreeCleanupTargetKind`, `WorktreeCleanupOwnership`, `WorktreeCleanupRiskFlag`, `WorktreeBlockingFile`, `WorktreeUnpushedCommit`, `WorktreeCleanupIssue`, `WorktreeCleanupQaExchange`, `WorktreeCleanupAttentionState`, `EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE`, and shared predicate `isInboxCleanableTaskStatus(status)` (delegating to `isTerminalTask` from `src/shared/task-status.ts`).
   - HTTP request/response schemas & types for Phases 2 and 3 (`InboxWorktreeCleanupRequestSchema`, `InboxWorktreeCleanupResult`, `InboxWorktreeQuestionRequestSchema`, `InboxWorktreeQuestionAccepted`).
   - Backward-compatible optional `attention` field on `SweepStateSchema`.
 - `ServerEvent` addition `{ type: "worktree_cleanup_changed"; state: WorktreeCleanupAttentionState }` in `src/shared/types.ts`.
 - `WorktreeHolding.listStuck()` in `src/server/worktrees/holding.ts` exposing individual stuck manifests (`moving`, `restoring`, `purging`) rather than only integer totals.
 - Structured `WorktreeCleanupIssue[]` projection in `src/server/worktrees/automatic-cleanup.ts` and `src/server/worktrees/automatic-cleanup-daemon.ts`, including:
-  - Joining `task-checkout` and `pool-lease` items to `Task` (task title, status, `completed: status === "done"`, `active: isActiveTask(status)`, sessionId, PR URL/number/state, repo name/root, branch, `checkoutCount`, disk bytes).
+  - Joining `task-checkout` and `pool-lease` items to `Task` (task title, status, `completed: status === "done"`, `active: isActiveTask(status)`, `terminal: isTerminalTask(status)`, sessionId, PR URL/number/state, repo name/root, branch, `checkoutCount`, disk bytes).
   - Honest `deleted-task` and `unowned` ownership for orphaned slots, `leftover`, `registered-leftover`, `unknown-repository`, and `holding-entry`.
   - Bounded read-only file/commit preview collection (`blockingFiles` <= 10, `unpushedCommits` <= 5 per issue, with a short per-worktree timeout and symlink-safe reads).
   - `WorktreeSweep` attention state methods: `attentionState()`, `revalidateAttention()`, `beginQuestion(...)`, `completeQuestion(...)`, `clearPendingQuestion()`, and `clearStalePendingOnBoot()`.
-- Live wiring in `src/server/registry.ts` (`snapshot().worktreeCleanupAttention`, `emitWorktreeCleanupChanged(state)`, `invalidatesReportCounts` case) and `src/server/index.ts` (seeding initial state, clearing stale `pendingQuestion` on boot, triggering cheap `revalidateAttention()` on worktree/task mutations).
+- Live wiring in `src/server/registry.ts` (`setWorktreeCleanupAttentionReader(fn)` so `snapshot().worktreeCleanupAttention` always reads live state from `WorktreeSweep` with no duplicate shadow copy, `emitWorktreeCleanupChanged(state)` to broadcast SSE updates, and `invalidatesReportCounts` case) and `src/server/index.ts` (clearing stale `pendingQuestion` on boot, registering the reader on `Registry`, and triggering cheap `revalidateAttention()` on worktree/task mutations).
 - Exhaustive `ServerEvent` handling in `src/web/useEventStream.ts` (storing `worktreeCleanupAttention` from `snapshot` and `worktree_cleanup_changed`).
 - Focused unit tests in `test/worktree-automatic-cleanup.test.ts` (and `test/worktree-holding.test.ts`).
 
@@ -42,8 +42,9 @@ Establish the shared browser-safe data contracts, persisted `WorktreeCleanupAtte
 
 ## 5. Implementation Steps (Execution Order)
 
-1. **Shared schemas & types (`src/shared/worktree-automatic-cleanup.ts`):**
+1. **Shared schemas, predicate & types (`src/shared/worktree-automatic-cleanup.ts`):**
    - Define deterministic issue ID helpers (`taskCleanupIssueId`, `slotCleanupIssueId`, `leftoverCleanupIssueId`, `registeredCleanupIssueId`, `unknownRepoCleanupIssueId`, `holdingCleanupIssueId`).
+   - Export the single shared cleanability predicate `isInboxCleanableTaskStatus(status: TaskStatus): boolean` returning `isTerminalTask(status)` (imported from `./task-status.ts`), so both server guards and UI rows agree on all 7 `TaskStatus` values (`done`, `failed`, `cancelled` are cleanable; `running`, `dispatching`, `hibernated`, `backlog` are not).
    - Add Zod schemas for `WorktreeBlockingFile`, `WorktreeUnpushedCommit`, `WorktreeCleanupIssue` (bounding `blockingFiles` to 10, `unpushedCommits` to 5, `reason` to 200 chars), `WorktreeCleanupQaExchange` (max 5 in `qaHistory`), `WorktreeCleanupAttentionState` (max 128 issues), `InboxWorktreeCleanupRequestSchema`, and `InboxWorktreeQuestionRequestSchema`.
    - Extend `SweepStateSchema` with defaulted `attention` field and confirm `readSweepState({})` and legacy blobs without `attention` parse cleanly.
 2. **SSE contract (`src/shared/types.ts`):**
@@ -52,19 +53,20 @@ Establish the shared browser-safe data contracts, persisted `WorktreeCleanupAtte
 3. **Holding stuck manifest listing (`src/server/worktrees/holding.ts`):**
    - Export `StuckHoldingEntry` (`id`, `kind`, `class`, `originalPath`, `repoRoot`, `bytes`, `state: "moving" | "restoring" | "purging"`).
    - Add `listStuck(): Promise<StuckHoldingEntry[]>` reading `this.manifests(true)` filtered to `state !== "held"`.
-4. **Read-only row-expand preview helper (`src/server/worktrees/cleanup-preview-facts.ts`):**
-   - Create a focused helper using `isolatedGitEnvironment()`, `--no-optional-locks`, `-c core.fsmonitor=false`, and a 5-second per-worktree timeout to collect:
-     - `blockingFiles` (up to 10) + `blockingFilesTotal` from `git status --porcelain=v1 -uall` (checkout-relative paths only, never absolute paths) or top-level non-Git residue files.
-     - `unpushedCommits` (up to 5) + `unpushedCommitsTotal` from `git log --format=%h%x09%s --max-count=50 <upstream-or-origin-default>..HEAD`.
+4. **Shared read-only Git inspection helper (`src/server/worktrees/cleanup-preview-facts.ts`):**
+   - Create the single read-only Git helper module (reused by both Phase 1 sweep previews and Phase 3 Q&A) encapsulating `isolatedGitEnvironment()`, `--no-optional-locks`, `-c core.fsmonitor=false`, and configurable timeout/limit options:
+     - `runReadOnlyWorktreeGit(path, args, { timeoutMs })`: shared hardened read-only Git executor.
+     - `inspectWorktreeStatus(path, { limit, timeoutMs })`: runs `git status --porcelain=v1 -uall` (checkout-relative paths only, never absolute paths) or top-level non-Git residue listing; Phase 1 calls it with `limit: 10, timeoutMs: 5_000`.
+     - `inspectUnpushedCommits(path, { limit, includeStat, timeoutMs })`: runs `git log --format=%h%x09%s HEAD --not --remotes=origin` (the exact same `HEAD --not --remotes=origin` rule `worktreeReturnBlocker` uses in `src/server/git/worktree-return-safety.ts#L157`) with total count; Phase 1 calls it with `limit: 5, includeStat: false, timeoutMs: 5_000`.
    - Fail open (empty arrays) on error or timeout so sweeps never stall or fail.
 5. **Sweep issue projection & attention state methods (`src/server/worktrees/automatic-cleanup.ts`, `automatic-cleanup-daemon.ts`):**
    - Capture every `needsOperator` item during `classifyOwnedCheckouts`, `planLeftovers`, `planRegisteredLeftovers`, and `holding.listStuck()` into structured `WorktreeCleanupIssue` entries (preserving `detectedAt` from prior state for unchanged IDs).
-   - Compute `cleanable = !(ownership.kind === "task" && ownership.active)` and `defaultSelected = cleanable && ownership.kind === "task" && ownership.completed`.
+   - Compute `cleanable = ownership.kind !== "task" || isInboxCleanableTaskStatus(ownership.taskStatus)` (matching server cleanup guards 1:1 across `running`, `dispatching`, `hibernated`, and `backlog`) and `defaultSelected = cleanable && ownership.kind === "task" && ownership.completed`.
    - Implement `attentionState()`, `revalidateAttention()` (verifying live tasks, slots, paths, and stuck holding entries without running a full Git fetch sweep; clearing `qaHistory`/`savedSelectedIds`/`pendingQuestion` when issues reach 0), `beginQuestion(...)`, `completeQuestion(...)` (appending to `qaHistory` capped at 5, clearing `pendingQuestion`, incrementing `resurfaceRevision`), `clearPendingQuestion()`, and `clearStalePendingOnBoot()`.
    - Keep existing `this.deps.notice(...)` intact in Phase 1 (retired in Phase 4).
 6. **Registry & daemon wiring (`src/server/registry.ts`, `src/server/index.ts`):**
-   - Store current `worktreeCleanupAttention` on `Registry`, include it in `snapshot()`, expose `setWorktreeCleanupAttention(state)` / `emitWorktreeCleanupChanged(state)`, and add `case "worktree_cleanup_changed"` to `invalidatesReportCounts`.
-   - On daemon startup in `src/server/index.ts`, call `worktreeSweep.clearStalePendingOnBoot()`, seed `registry.setWorktreeCleanupAttention(worktreeSweep.attentionState())`, and subscribe to `worktrees_changed` (non-`automatic_cleanup` source) and task updates/removals to trigger debounced `worktreeSweep.revalidateAttention()`.
+   - Keep `WorktreeSweep` as the **single source of truth** (do NOT store a second copy of `WorktreeCleanupAttentionState` on `Registry`). Add `setWorktreeCleanupAttentionReader(read: () => WorktreeCleanupAttentionState)` on `Registry` so `Registry.snapshot()` reads live state from `WorktreeSweep` on every snapshot (returning `EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE` when `automatic-worktree-cleanup` is disabled or no reader is registered), add `emitWorktreeCleanupChanged(state)` to broadcast SSE updates, and add `case "worktree_cleanup_changed"` to `invalidatesReportCounts`.
+   - On daemon startup in `src/server/index.ts`, call `worktreeSweep.clearStalePendingOnBoot()`, register `registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState())`, and subscribe to `worktrees_changed` (non-`automatic_cleanup` source) and task updates/removals to trigger debounced `worktreeSweep.revalidateAttention()` followed by `registry.emitWorktreeCleanupChanged(nextState)`.
 7. **Browser SSE receiver (`src/web/useEventStream.ts`):**
    - Read `worktreeCleanupAttention` from initial `snapshot` (defaulting to `EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE`) and update state on `case "worktree_cleanup_changed":`.
    - Expose `worktreeCleanupAttention` from `useEventStream`.
@@ -79,7 +81,7 @@ Establish the shared browser-safe data contracts, persisted `WorktreeCleanupAtte
 ## 7. Tests and Verification Commands
 
 - Add/extend unit tests:
-  - `test/worktree-automatic-cleanup.test.ts`: structured projection across all 6 target kinds, task/PR enrichment, `defaultSelected` strictly for completed tasks, `cleanable: false` for active quarantined slots, bounded `blockingFiles`/`unpushedCommits`, `revalidateAttention()` dropping externally resolved items and clearing `qaHistory` at 0, `beginQuestion`/`completeQuestion`/`clearStalePendingOnBoot()`, and backward-compatible `readSweepState`.
+  - `test/worktree-automatic-cleanup.test.ts`: structured projection across all 6 target kinds, task/PR enrichment, `defaultSelected` strictly for completed tasks, `cleanable: false` for every non-terminal task status (`running`, `dispatching`, `hibernated`, `backlog`) via `isInboxCleanableTaskStatus`, bounded `blockingFiles`/`unpushedCommits` (against `HEAD --not --remotes=origin`), `revalidateAttention()` dropping externally resolved items and clearing `qaHistory` at 0, `beginQuestion`/`completeQuestion`/`clearStalePendingOnBoot()`, `Registry.snapshot()` reflecting live `WorktreeSweep` state after cleanup and during a pending question, and backward-compatible `readSweepState`.
   - `test/worktree-holding.test.ts`: `listStuck()` returning `moving`, `restoring`, `purging` entries and excluding `held`.
 - Verification commands:
   ```sh
@@ -100,8 +102,9 @@ Establish the shared browser-safe data contracts, persisted `WorktreeCleanupAtte
 
 - **Phases 2, 3, and 4** rely on:
   - Exact ID prefixes (`task:`, `slot:`, `leftover:`, `registered:`, `unknown:`, `holding:`).
+  - Shared `isInboxCleanableTaskStatus(status)` predicate and shared read-only Git helper `src/server/worktrees/cleanup-preview-facts.ts` (`runReadOnlyWorktreeGit`, `inspectWorktreeStatus`, `inspectUnpushedCommits` using `HEAD --not --remotes=origin`).
   - Exact request/response schemas (`InboxWorktreeCleanupRequestSchema`, `InboxWorktreeQuestionRequestSchema`, `WorktreeCleanupAttentionState`).
-  - Exact `WorktreeSweep` methods (`attentionState`, `revalidateAttention`, `beginQuestion`, `completeQuestion`, `clearPendingQuestion`) and `Registry.emitWorktreeCleanupChanged`.
+  - Exact `WorktreeSweep` methods (`attentionState`, `revalidateAttention`, `beginQuestion`, `completeQuestion`, `clearPendingQuestion`) as the single source of truth read by `Registry.snapshot()`, plus `Registry.emitWorktreeCleanupChanged`.
   - `useEventStream().worktreeCleanupAttention`.
 - Later phases must NOT rename or break these ID formats or persisted `SweepState.attention` keys.
 

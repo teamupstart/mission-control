@@ -32,9 +32,9 @@ Complete the user-facing experience end to end: wire live `worktree_cleanup` ite
     - Toolbar with quick-select buttons (`Completed (N)`, `All removable (N)`, `None`) and total reclaimable disk bytes.
     - Dense 5-column aligned table (`Sel` | `Task / Worktree` | `Task Status` | `Why Automatic Cleanup Skipped` | `Size`) with color-coded left row borders:
       - Pre-checks Completed (`done`) tasks only on first appearance; restores `savedSelectedIds` cleanly after Q&A resurface; preserves operator manual toggles across live SSE refreshes.
-      - Displays task name, PR chip (`Merged`/`Open`/`Closed`), completion status (`Completed`/`Failed`/`Cancelled`/`Active · Running`), or honest unowned badges (`Unowned · Registered`, `Unknown repo`, `Holding error`).
+      - Displays task name, PR chip (`Merged`/`Open`/`Closed`), completion status (`Completed`/`Failed`/`Cancelled`), non-terminal status (`Active · Running`/`Active · Dispatching`/`Hibernated`/`Backlog`), or honest unowned badges (`Unowned · Registered`, `Unknown repo`, `Holding error`).
       - Expandable `<details>` per row listing bounded blocking files (`M`/`??`/etc.), unpushed commit SHAs & subjects, and full worktree path.
-      - Active task rows render with a disabled checkbox, excluded from "Clean up all flagged", and an `Open session` button (plus Settings fallback if no session).
+      - Non-terminal task rows (`!issue.cleanable`, driven by the shared `isInboxCleanableTaskStatus` predicate) render with a disabled checkbox, excluded from "Clean up all flagged", and an `Open session` button (plus Settings fallback if no session).
     - Freeform question textarea (`Ask a question about these worktrees (optional)`), inline red permanent-deletion warning strip (no second confirmation click), and three actions:
       - **Clean up selected** (danger button; disabled when 0 checked or busy)
       - **Clean up all flagged (N)** (danger-outline button; sends fixed array of all currently rendered `cleanable` IDs)
@@ -107,7 +107,7 @@ node scripts/check-doc-links.mjs
 
 ## 9. Downstream Handoff
 
-- Final implementation phase of `inbox-worktree-cleanup`. Upon merge, the full feature is live under the default-on `automatic-worktree-cleanup` flag.
+- Final implementation phase of `inbox-worktree-cleanup`. Upon merge, the full feature ships directly under the existing default-on `automatic-worktree-cleanup` flag per the operator-approved preview-flag exception recorded in `plan.md` (Interview Round 1, review `cd83e62d-be24-40d5-a7d5-088ac604d2cc`). Rollback paths: toggle **Settings > Inbox > Worktree cleanup** off per operator (keeps sweeps active), disable `automatic-worktree-cleanup` to kill-switch the Inbox card, both endpoints, Q&A job, and sweeps, or revert Phase 4 alone to restore legacy static `postNotice` notices while leaving Phases 1-3 inert.
 
 ## 10. Cross-Phase Audit Record
 

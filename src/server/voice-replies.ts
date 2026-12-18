@@ -17,6 +17,10 @@ import {
   type SpokenAnswerLevel,
 } from "@shared/voice-direct-answers.ts";
 import {
+  replyBatchSnapshotToken,
+  voiceReplyGroupKey,
+} from "@shared/inbox/reply-groups.ts";
+import {
   boundedReplyText,
   longestSuppliedVersion,
   MAX_REPLY_DELIVERY_FAILURES,
@@ -26,6 +30,7 @@ import {
   REPLY_IN_CONVERSATION,
   REPLY_IN_INBOX,
   REPLY_MORE_IN_INBOX,
+  VOICE_REPLY_READ_BATCH_LIMIT,
   replyComplete,
   replyPlaybackVersion,
   replyTitle,
@@ -37,6 +42,7 @@ import {
   type ReplyMute,
   type ReplySpokenVersion,
   type VoiceReplyItem,
+  type VoiceReplyReadBatchRequest,
 } from "@shared/voice-replies.ts";
 import type { VoiceSpeechJob } from "@shared/voice-speech.ts";
 import { openDb } from "./db.ts";
@@ -172,12 +178,25 @@ interface PendingStorageRetry {
 /** How far a chain of replies to Replies is followed when deciding scope. Rows are capped by retention anyway. */
 const SCOPE_CHAIN_LIMIT = 32;
 
-/** Why a Reply's reply was refused, with its status. */
+/** Why a Reply's reply was refused, with its status and optional structured metadata. */
 export class ReplyRefusal extends Error {
-  constructor(message: string, readonly status: 404 | 409) {
+  constructor(
+    message: string,
+    readonly status: 404 | 409,
+    readonly details?: Record<string, unknown>,
+  ) {
     super(message);
   }
 }
+
+export type ReplyBatchReadResult =
+  | { ok: true; clearedIds: string[]; alreadyHandledIds: string[] }
+  | {
+      ok: false;
+      status: 400 | 404 | 409;
+      code?: "stale-snapshot" | "group-mismatch" | "expired" | "hidden" | "protected";
+      error: string;
+    };
 
 const NOT_LISTED = "This reply is not in the inbox.";
 
@@ -572,6 +591,8 @@ export class ReplyManager {
   private readonly discardRetries = new Map<string, { timer: unknown; generation: number }>();
   /** Bounded retry timer to finish durable proof cleanup after a failed preview rollback write. */
   private proofCleanupTimer: unknown;
+  /** Request IDs with an accepted reply or follow-up mutation currently in flight (protected against bulk clear). */
+  private readonly protectedActionIds = new Set<string>();
   private wasEnabled: boolean;
   private wasFocusedInbox: boolean;
   private retentionDays: number;
@@ -2230,13 +2251,19 @@ export class ReplyManager {
   }
 
   /**
-   * One speaker's Replies as the inbox lists them: filed, not handled, and not muted. The one
-   * answer to "which Replies can this agent's mark read mean", so the voice target and its notice agree.
+   * One speaker's Replies as the inbox lists them: filed, not handled, not muted, and visible under
+   * the current Inbox category settings. The one answer to "which Replies can this agent's mark
+   * read mean", so the voice target and its notice agree.
    */
   listedFor(sourceKey: string): VoiceReplyItem[] {
-    if (!this.enabled || this.replyMuted(sourceKey)) return [];
+    if (!this.enabled || !this.repliesVisibleInInbox(sourceKey)) return [];
     return items(openDb().prepare("SELECT * FROM voice_replies WHERE state = 'filed' AND speaker_key = ? ORDER BY filed_at, request_id")
       .all(sourceKey) as unknown as Row[]);
+  }
+
+  /** Whether a filed Reply is currently visible in the Inbox (not muted and Replies category enabled). */
+  isListedVisible(reply: Pick<VoiceReplyItem, "author">): boolean {
+    return this.enabled && this.repliesVisibleInInbox(reply.author.key);
   }
 
   get(requestId: string): VoiceReplyItem | null {
@@ -2250,6 +2277,154 @@ export class ReplyManager {
     const row = readRow(requestId);
     if (row?.state !== "filed") return null;
     return this.handle(requestId, "read") ? item(row) : null;
+  }
+
+  /**
+   * Transactional batch mark-read (`POST /api/voice/replies/read-batch`, Focused Inbox Phase 3).
+   *
+   * Validates the explicit named subset (at most 1,000 distinct IDs), opaque group identity, and
+   * bounded snapshot token inside one SQLite `BEGIN IMMEDIATE` transaction without requiring the
+   * rest of the live group to remain unchanged (fresh arrivals survive untouched). Already-handled
+   * rows in the same group are treated idempotently; missing/expired, hidden/muted, wrong-group,
+   * newly protected (active reply or follow-up), or stale-snapshot rows roll back with 409/404 and
+   * zero side effects. Emits existing `voice_reply_remove` events only after `COMMIT`.
+   */
+  markReadBatch(input: VoiceReplyReadBatchRequest): ReplyBatchReadResult {
+    if (!this.enabled || !focusedInboxEnabled()) {
+      return { ok: false, status: 404, error: NOT_LISTED };
+    }
+    const { ids, groupKey, snapshotToken } = input;
+    if (ids.length === 0 || ids.length > VOICE_REPLY_READ_BATCH_LIMIT || new Set(ids).size !== ids.length) {
+      return { ok: false, status: 400, error: "Invalid reply batch." };
+    }
+    const d = openDb();
+    const now = this.now();
+    const cutoff = now - settings().replyRetentionDays * REPLY_DAY_MS;
+    const toClear: string[] = [];
+    const alreadyHandled: string[] = [];
+    let committed = false;
+
+    d.exec("BEGIN IMMEDIATE");
+    try {
+      const placeholders = ids.map(() => "?").join(", ");
+      const rows = d.prepare(`SELECT * FROM voice_replies WHERE request_id IN (${placeholders})`).all(...ids) as unknown as Row[];
+      if (rows.length === 0) {
+        d.exec("ROLLBACK");
+        return { ok: false, status: 404, error: "None of those replies were found in the inbox." };
+      }
+      if (rows.length < ids.length) {
+        d.exec("ROLLBACK");
+        return {
+          ok: false,
+          status: 409,
+          code: "stale-snapshot",
+          error: "One or more replies expired or changed. Refresh and try again.",
+        };
+      }
+      const byId = new Map(rows.map(row => [row.request_id, row]));
+      const capturedItems: VoiceReplyItem[] = [];
+      for (const id of ids) {
+        const row = byId.get(id)!;
+        if (row.state !== "filed" && row.state !== "handled") {
+          d.exec("ROLLBACK");
+          return {
+            ok: false,
+            status: 409,
+            code: "stale-snapshot",
+            error: "One or more replies are not listed in the inbox. Refresh and try again.",
+          };
+        }
+        const replyItem = item(row);
+        if (voiceReplyGroupKey(replyItem) !== groupKey) {
+          d.exec("ROLLBACK");
+          return {
+            ok: false,
+            status: 409,
+            code: "group-mismatch",
+            error: "One or more replies belong to a different conversation. Refresh and try again.",
+          };
+        }
+        if (row.filed_at === null || Number(row.filed_at) <= cutoff) {
+          d.exec("ROLLBACK");
+          return {
+            ok: false,
+            status: 409,
+            code: "expired",
+            error: "One or more replies expired. Refresh and try again.",
+          };
+        }
+        if (row.state === "handled") {
+          alreadyHandled.push(id);
+          capturedItems.push(replyItem);
+          continue;
+        }
+        if (!row.speaker_key || !this.repliesVisibleInInbox(row.speaker_key)) {
+          d.exec("ROLLBACK");
+          return {
+            ok: false,
+            status: 409,
+            code: "hidden",
+            error: "These replies are currently hidden or muted. Refresh and try again.",
+          };
+        }
+        if (row.follow_up_task_id !== null || row.reply_request_id !== null || this.protectedActionIds.has(id)) {
+          d.exec("ROLLBACK");
+          return {
+            ok: false,
+            status: 409,
+            code: "protected",
+            error: "One or more replies have an active reply or follow-up task and were not cleared. Refresh and try again.",
+          };
+        }
+        toClear.push(id);
+        capturedItems.push(replyItem);
+      }
+
+      const expectedToken = replyBatchSnapshotToken(groupKey, capturedItems);
+      if (expectedToken !== snapshotToken) {
+        d.exec("ROLLBACK");
+        return {
+          ok: false,
+          status: 409,
+          code: "stale-snapshot",
+          error: "Your view of these replies is out of date. Refresh and try again.",
+        };
+      }
+
+      if (toClear.length > 0) {
+        const clearPlaceholders = toClear.map(() => "?").join(", ");
+        const updated = d.prepare(`UPDATE voice_replies
+          SET state = 'handled', handled_at = ?, handled_by = 'read', held_line_id = NULL
+          WHERE request_id IN (${clearPlaceholders})
+            AND state = 'filed'
+            AND follow_up_task_id IS NULL
+            AND reply_request_id IS NULL
+            AND filed_at > ?`).run(now, ...toClear, cutoff);
+        if (Number(updated.changes) !== toClear.length) {
+          d.exec("ROLLBACK");
+          return {
+            ok: false,
+            status: 409,
+            code: "stale-snapshot",
+            error: "One or more replies changed while marking read. Refresh and try again.",
+          };
+        }
+      }
+
+      d.exec("COMMIT");
+      committed = true;
+    } catch (error) {
+      if (!committed) {
+        try { d.exec("ROLLBACK"); } catch { /* already rolled back */ }
+      }
+      throw error;
+    }
+
+    if (toClear.length > 0) {
+      this.options.callHolds?.().clearProofForRequests(toClear);
+      for (const id of toClear) this.registry.removeVoiceReply(id, "read");
+    }
+    return { ok: true, clearedIds: toClear, alreadyHandledIds: alreadyHandled };
   }
 
   private handle(requestId: string, by: ReplyHandledBy): boolean {
@@ -2275,26 +2450,78 @@ export class ReplyManager {
    * busy session queues the message and the Reply is handled all the same; a target that cannot
    * take it refuses, and the Reply stays. The request the outbox assigned is recorded on the Reply,
    * so its answer is in scope whenever the Reply's own request is, and files as a fresh row.
+   *
+   * Under `focused-inbox`, if the originating conversation changed (for example after a reset,
+   * task reassignment, or relaunched replacement resident) without verified transfer continuity,
+   * refuse a silent send unless the caller explicitly confirmed `confirmTargetSessionId`.
    */
-  reply(requestId: string, words: string, submit: SubmitOperatorTurn): { reply: VoiceReplyItem; sessionId: string; pendingTurn: PendingTurn | null } {
-    const row = this.enabled ? readRow(requestId) : undefined;
-    if (!row || (row.state !== "filed" && row.state !== "handled")) throw new ReplyRefusal(NOT_LISTED, 404);
-    if (row.state === "handled") throw new ReplyRefusal("This reply has already left the inbox.", 409);
-    const reply = item(row);
-    const target = this.replyTargetFor(reply);
-    if (target.kind !== "live") throw new ReplyRefusal(replyRefusal(target, reportAuthorLabel(reply.author)), 409);
-    const sent = submit(target.sessionId, voiceReplyText(reply, words, this.now()));
-    if (!sent.ok) throw new ReplyRefusal(sent.error ?? "the message could not be queued", 409);
-    // Accepted: handled now, whatever happens to the message next, and the request it became is
-    // the one whose answer inherits this Reply's scope.
-    const pendingTurn = sent.pendingTurn ?? null;
-    const handled = openDb().prepare(`UPDATE voice_replies SET state = 'handled', handled_at = ?, handled_by = 'reply', reply_request_id = ?, held_line_id = NULL
-      WHERE request_id = ? AND state = 'filed'`).run(this.now(), pendingTurn?.id ?? null, requestId).changes > 0;
-    if (handled) {
-      this.options.callHolds?.().clearProofForRequests([requestId]);
-      this.registry.removeVoiceReply(requestId, "reply");
+  reply(
+    requestId: string,
+    words: string,
+    submit: SubmitOperatorTurn,
+    options: { confirmTargetSessionId?: string } = {},
+  ): { reply: VoiceReplyItem; sessionId: string; pendingTurn: PendingTurn | null } {
+    this.protectedActionIds.add(requestId);
+    try {
+      const row = this.enabled ? readRow(requestId) : undefined;
+      if (!row || (row.state !== "filed" && row.state !== "handled")) throw new ReplyRefusal(NOT_LISTED, 404);
+      if (row.state === "handled") throw new ReplyRefusal("This reply has already left the inbox.", 409);
+      const reply = item(row);
+      const target = this.replyTargetFor(reply);
+      if (target.kind !== "live") throw new ReplyRefusal(replyRefusal(target, reportAuthorLabel(reply.author)), 409);
+      if (focusedInboxEnabled()) {
+        const storedKey = row.conversation_key ?? resolveLegacyConversationKey(row);
+        const targetSession = this.registry.getSession(target.sessionId);
+        const liveResidentRun = targetSession?.task?.id
+          ? this.registry.listResidentRuns().find(run => run.taskId === targetSession.task!.id)
+          : undefined;
+        const liveIdentity = this.registry.operatorReplyIdentity(target.sessionId) ?? null;
+        const liveKey = liveIdentity
+          ? deriveConversationKey(
+              target.sessionId,
+              "__live__",
+              liveIdentity,
+              liveResidentRun?.id ?? null,
+              reply.author.residentProfileId !== null,
+            )
+          : null;
+        const verifiedSameConversation =
+          storedKey.startsWith("conv:")
+          && liveKey !== null
+          && liveKey.startsWith("conv:")
+          && liveKey === storedKey;
+        const targetChanged =
+          target.sessionId !== reply.sessionId
+            ? !verifiedSameConversation
+            : (storedKey.startsWith("conv:") && !verifiedSameConversation);
+        if (targetChanged && options.confirmTargetSessionId !== target.sessionId) {
+          const currentTargetName = targetSession?.name || reportAuthorLabel(reply.author);
+          throw new ReplyRefusal(
+            `The originating conversation changed. ${reportAuthorLabel(reply.author)} is now running in "${currentTargetName}". Confirm handoff before sending.`,
+            409,
+            {
+              code: "target-changed",
+              currentTargetSessionId: target.sessionId,
+              currentTargetName,
+            },
+          );
+        }
+      }
+      const sent = submit(target.sessionId, voiceReplyText(reply, words, this.now()));
+      if (!sent.ok) throw new ReplyRefusal(sent.error ?? "the message could not be queued", 409);
+      // Accepted: handled now, whatever happens to the message next, and the request it became is
+      // the one whose answer inherits this Reply's scope.
+      const pendingTurn = sent.pendingTurn ?? null;
+      const handled = openDb().prepare(`UPDATE voice_replies SET state = 'handled', handled_at = ?, handled_by = 'reply', reply_request_id = ?, held_line_id = NULL
+        WHERE request_id = ? AND state = 'filed'`).run(this.now(), pendingTurn?.id ?? null, requestId).changes > 0;
+      if (handled) {
+        this.options.callHolds?.().clearProofForRequests([requestId]);
+        this.registry.removeVoiceReply(requestId, "reply");
+      }
+      return { reply, sessionId: target.sessionId, pendingTurn };
+    } finally {
+      this.protectedActionIds.delete(requestId);
     }
-    return { reply, sessionId: target.sessionId, pendingTurn };
   }
 
   /**
@@ -2316,9 +2543,14 @@ export class ReplyManager {
    */
   async followUp(requestId: string, words: string, port: FollowUpTaskPort): Promise<FollowUpRun<VoiceReplyItem>> {
     if (!this.enabled) return { ok: false, status: 404, error: NOT_LISTED, item: null, taskId: null };
-    const outcome = await this.followUps.run(requestId, words, port);
-    const reply = outcome.item ? item(outcome.item) : null;
-    return outcome.ok ? { ok: true, item: reply!, taskId: outcome.taskId } : { ...outcome, item: reply };
+    this.protectedActionIds.add(requestId);
+    try {
+      const outcome = await this.followUps.run(requestId, words, port);
+      const reply = outcome.item ? item(outcome.item) : null;
+      return outcome.ok ? { ok: true, item: reply!, taskId: outcome.taskId } : { ...outcome, item: reply };
+    } finally {
+      this.protectedActionIds.delete(requestId);
+    }
   }
 
   /**

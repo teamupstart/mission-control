@@ -25,6 +25,7 @@ import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-fail
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
+import { projectVisibleReplyGroups } from "./reply-groups.ts";
 
 /**
  * The one display rule for a session correlated with a Pipeline commission.
@@ -229,12 +230,18 @@ export type AttentionItem =
        * a Reply copies at filing so the row reads after its session has gone.
        */
       kind: "voice_replies";
-      /** `voice-replies:<speakerKey>`. */
+      /** `voice-replies:<speakerKey>` in legacy mode, or `voice-reply-group:<groupKey>` under Focused Inbox. */
       id: string;
       speakerKey: string;
       authorName: string;
-      /** This speaker's Replies, oldest filed first. */
+      /** Ordered Replies, oldest filed first (`filedAt`, tie-broken by `id`). */
       replies: VoiceReplyItem[];
+      /** Set under `focused-inbox`: opaque conversation key (`conv:<hash>` or isolated `reply:<id>`). */
+      groupKey?: string;
+      /** Set under `focused-inbox`: marks this row as one conversation summary counted once in `toRead`. */
+      conversationGrouped?: boolean;
+      /** Set under `focused-inbox`: bounded snapshot token over the currently visible members. */
+      snapshotToken?: string;
     }
   | {
       /**
@@ -468,6 +475,19 @@ export interface AttentionInput {
    * under any other rule shows the row at once.
    */
   snoozes?: ReadonlyMap<string, { rule: string; until: number }>;
+  /**
+   * The `focused-inbox` preview flag: groups visible standalone unread voice Replies by verified
+   * opaque conversation key (isolating uncertain history per request), counts each conversation
+   * group once in `toRead`, and exposes stable group keys and snapshot tokens.
+   */
+  focusedInbox?: boolean;
+  /**
+   * Phase 4 seam: Reply IDs paired with visible Reports are excluded from standalone grouping
+   * before partitioning. Absent in Phase 3.
+   */
+  pairedReplyIds?: ReadonlySet<string>;
+  /** Optional expiry cutoff timestamp (`filedAt <= replyExpiresBefore` is excluded before grouping). */
+  replyExpiresBefore?: number;
   /**
    * The clock `until` is compared with. Absent, every snooze passed in counts as active: the
    * daemon's sweep deletes a snooze once it is due, and its broadcast is what brings the row
@@ -985,20 +1005,46 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     }
   }
 
-  // (10) Filed voice Replies, one row per speaker, speakers ordered by their oldest Reply.
-  const repliesBySpeaker = new Map<string, VoiceReplyItem[]>();
-  for (const reply of input.voiceReplies ?? []) {
-    if (input.mutedReplySpeakers?.has(reply.author.key)) continue;
-    const group = repliesBySpeaker.get(reply.author.key);
-    if (group) group.push(reply);
-    else repliesBySpeaker.set(reply.author.key, [reply]);
-  }
-  const byFiling = (a: VoiceReplyItem, b: VoiceReplyItem) => a.filedAt - b.filedAt || (a.id < b.id ? -1 : 1);
-  for (const [speakerKey, replies] of [...repliesBySpeaker.entries()]
-    .map(([key, group]) => [key, [...group].sort(byFiling)] as const)
-    .sort(([keyA, a], [keyB, b]) => byFiling(a[0]!, b[0]!) || (keyA < keyB ? -1 : 1))) {
-    const newest = replies.at(-1)!;
-    items.push({ kind: "voice_replies", id: "voice-replies:" + speakerKey, speakerKey, authorName: reportAuthorLabel(newest.author), replies });
+  // (10) Filed voice Replies.
+  // Under `focused-inbox`, filter visibility/mutes/paired/expiry first and partition by verified
+  // opaque conversation key (isolating uncertain history per request), ordering cards by oldest
+  // unread and counting each conversation group once. With `focused-inbox` off, preserve the
+  // legacy per-speaker grouping and per-Reply count.
+  if (input.focusedInbox) {
+    const replyGroups = projectVisibleReplyGroups({
+      voiceReplies: input.voiceReplies,
+      mutedReplySpeakers: input.mutedReplySpeakers,
+      categories: input.categories,
+      pairedReplyIds: input.pairedReplyIds,
+      replyExpiresBefore: input.replyExpiresBefore,
+    });
+    for (const group of replyGroups) {
+      items.push({
+        kind: "voice_replies",
+        id: group.cardKey,
+        speakerKey: group.speakerKey,
+        authorName: group.authorName,
+        replies: [...group.replies],
+        groupKey: group.groupKey,
+        conversationGrouped: true,
+        snapshotToken: group.snapshotToken,
+      });
+    }
+  } else {
+    const repliesBySpeaker = new Map<string, VoiceReplyItem[]>();
+    for (const reply of input.voiceReplies ?? []) {
+      if (input.mutedReplySpeakers?.has(reply.author.key)) continue;
+      const group = repliesBySpeaker.get(reply.author.key);
+      if (group) group.push(reply);
+      else repliesBySpeaker.set(reply.author.key, [reply]);
+    }
+    const byFiling = (a: VoiceReplyItem, b: VoiceReplyItem) => a.filedAt - b.filedAt || (a.id < b.id ? -1 : 1);
+    for (const [speakerKey, replies] of [...repliesBySpeaker.entries()]
+      .map(([key, group]) => [key, [...group].sort(byFiling)] as const)
+      .sort(([keyA, a], [keyB, b]) => byFiling(a[0]!, b[0]!) || (keyA < keyB ? -1 : 1))) {
+      const newest = replies.at(-1)!;
+      items.push({ kind: "voice_replies", id: "voice-replies:" + speakerKey, speakerKey, authorName: reportAuthorLabel(newest.author), replies });
+    }
   }
 
   // (11) Agent reports waiting to be read, one row per author. A report that replaced another keeps
@@ -1051,7 +1097,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   let toRead = 0;
   for (const item of visible) {
     if (item.kind === "agent_reports") toRead += item.reports.length;
-    else if (item.kind === "voice_replies") toRead += item.replies.length;
+    else if (item.kind === "voice_replies") toRead += item.conversationGrouped ? 1 : item.replies.length;
     // Counted by the top bar's own `did not start` figure, never as an answer owed.
     else if (item.kind !== "launch_failure") total += item.kind === "session_reviews" ? item.reviews.length : 1;
   }
@@ -1095,6 +1141,7 @@ export function foldWhileDismissalsUnknown(
   rules?: {
     categories?: InboxCategories; inboxRules?: boolean; launchFailureTasks?: readonly Task[];
     voiceReplies?: readonly VoiceReplyItem[]; mutedReplySpeakers?: ReadonlySet<string>;
+    focusedInbox?: boolean; pairedReplyIds?: ReadonlySet<string>; replyExpiresBefore?: number;
   },
 ): AttentionFold {
   const heldReports = rules?.inboxRules || !inboxCategoryOn(rules?.categories, "reports") ? undefined : reports;
@@ -1107,6 +1154,9 @@ export function foldWhileDismissalsUnknown(
     ...(mutedAuthors ? { mutedAuthors } : {}),
     ...(rules?.launchFailureTasks ? { tasks: rules.launchFailureTasks, launchFailures: true } : {}),
     ...(heldReplies ? { voiceReplies: heldReplies, ...(rules?.mutedReplySpeakers ? { mutedReplySpeakers: rules.mutedReplySpeakers } : {}) } : {}),
+    ...(rules?.focusedInbox ? { focusedInbox: true } : {}),
+    ...(rules?.pairedReplyIds ? { pairedReplyIds: rules.pairedReplyIds } : {}),
+    ...(rules?.replyExpiresBefore !== undefined ? { replyExpiresBefore: rules.replyExpiresBefore } : {}),
   });
   const requests = inboxCategoryOn(rules?.categories, "sessionControl") ? controlRequestItems(controlRequestSessions) : [];
   const held = { ...reportFold, items: [...requests, ...reportFold.items], total: requests.length };

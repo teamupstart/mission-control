@@ -1,8 +1,9 @@
 import type { Hono, MiddlewareHandler } from "hono";
-import { ReportFollowUpSchema, ReportReplySchema } from "@shared/protocol.ts";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ReportFollowUpSchema, VoiceReplyAnswerSchema } from "@shared/protocol.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
-import { ReplyMuteRequestSchema, VOICE_INBOX_REPLIES_FLAG } from "@shared/voice-replies.ts";
+import { ReplyMuteRequestSchema, VOICE_INBOX_REPLIES_FLAG, VoiceReplyReadBatchSchema } from "@shared/voice-replies.ts";
 import { disabledFeatureResponse } from "./feature-flags/index.ts";
 import { loopbackOriginOnly } from "./loopback.ts";
 import type { FollowUpTaskPort } from "./follow-ups.ts";
@@ -43,6 +44,7 @@ export function registerVoiceReplyRoutes(
   const gate: MiddlewareHandler = async (c, next) => disabledFeatureResponse(c, VOICE_FLAG)
     ?? disabledFeatureResponse(c, VOICE_SPOKEN_REPLIES_FLAG) ?? disabledFeatureResponse(c, VOICE_INBOX_REPLIES_FLAG)
     ?? (replies ? next() : c.json({ error: "Replies are unavailable." }, 503));
+  const focusedGate: MiddlewareHandler = async (c, next) => disabledFeatureResponse(c, FOCUSED_INBOX_FLAG_ID) ?? next();
   // Play, Mark read and the mutes change state: a page on another site cannot reach them.
   const write: MiddlewareHandler = async (c, next) => loopbackOriginOnly(c) ? next() : c.json({ error: "forbidden" }, 403);
   // Reply and follow-up speak for the operator: an agent or Foreman never sends one.
@@ -78,6 +80,14 @@ export function registerVoiceReplyRoutes(
     return result.ok ? c.json({ id: result.jobId }) : c.json({ error: result.reason, reason: result.reason }, result.status);
   });
 
+  app.post("/api/voice/replies/read-batch", gate, focusedGate, write, operator, async c => {
+    const parsed = await parseBody(c, VoiceReplyReadBatchSchema, { strict: true });
+    if (!parsed.ok) return bodyRefusal(c, parsed);
+    const outcome = replies!.markReadBatch(parsed.data);
+    if (outcome.ok) return c.json({ clearedIds: outcome.clearedIds, alreadyHandledIds: outcome.alreadyHandledIds });
+    return c.json({ error: outcome.error, ...(outcome.code ? { code: outcome.code } : {}) }, outcome.status);
+  });
+
   app.post("/api/voice/replies/:id/read", gate, write, c => {
     const reply = replies!.markRead(c.req.param("id"));
     return reply ? c.json({ reply }) : c.json({ error: "This reply is not in the inbox." }, 404);
@@ -97,12 +107,16 @@ export function registerVoiceReplyRoutes(
   // typed message is, and it handles the Reply only once the outbox accepted it.
   app.post("/api/voice/replies/:id/reply", gate, write, operator, async c => {
     if (!answers.submit) return c.json(unavailable, 503);
-    const parsed = await parseBody(c, ReportReplySchema, { strict: true });
+    const parsed = await parseBody(c, VoiceReplyAnswerSchema, { strict: true });
     if (!parsed.ok) return bodyRefusal(c, parsed);
     try {
-      return c.json(replies!.reply(c.req.param("id"), parsed.data.text, answers.submit));
+      return c.json(replies!.reply(c.req.param("id"), parsed.data.text, answers.submit, {
+        confirmTargetSessionId: parsed.data.confirmTargetSessionId,
+      }));
     } catch (error) {
-      if (error instanceof ReplyRefusal) return c.json({ error: error.message }, error.status);
+      if (error instanceof ReplyRefusal) {
+        return c.json({ error: error.message, ...error.details }, error.status);
+      }
       throw error;
     }
   });

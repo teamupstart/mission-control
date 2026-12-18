@@ -4096,7 +4096,13 @@ answers, and spoken answer length stay unchanged.
   ordinary operator message, but its text is built from the report: a line naming it, the report
   restated, then your words (see the format in
   [Answering a report](attention-and-alerts.md#answering-a-report)).
-  Messages you type in the composer are unchanged: nothing is added to them.
+  Messages you type in the composer are unchanged: nothing is added to them. Under
+  [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), replying to a filed voice Reply
+  whose originating conversation has changed (after a session reset or when a resident has been
+  relaunched in a new run) refuses a silent send and asks for explicit handoff confirmation naming
+  the current target session before delivering the draft. When a Reply's session is no longer open
+  and no local transcript history is cached, the Inbox keeps the stored Reply copy available and
+  states whether it is complete or truncated at the 64 KiB cap.
 - **A muted agent.** Muting an agent never refuses its posts and never changes its conversation:
   every report it posts is an entry here, waiting to be read, while the inbox leaves it out and no
   notification is raised for it.

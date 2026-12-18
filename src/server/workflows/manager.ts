@@ -4925,7 +4925,8 @@ export class WorkflowManager {
         && inspectorPosture(getInspectorConfig(), s.cwd, s.repoRoot) === "live"
         && this.registry.getQueue(sessionId)?.promptedDecision?.outcome === "workflow_claimed"
         && !!goal?.relationship && goal.relationship !== "unclear" && !goal.pendingPrompts.length
-        && !automaticWrapupBlock({ taskKind: task.kind, workflowId: task.workflowId, objective: goal.objective,
+        && !automaticWrapupBlock({ taskKind: task.kind, workflowId: task.workflowId,
+          automaticBinding: owner?.triggerMode === "foreman_complete", objective: goal.objective,
           skipScoutWrapup: false, skipReviewArtifactWrapup: false })
         && goal.objectiveVersion === source.objectiveVersion && goal.promptRevision === source.promptRevision
         && goal.resolvedPromptRevision === source.promptRevision && !!episode?.promptedAt

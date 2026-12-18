@@ -44,6 +44,13 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+// The continuation receipt is witnessed by `sampleCheckoutBoundary`, which loads
+// `dist/native/state-lock.node`. `npm test` builds it in `pretest`; a single-file run does
+// not, and without it every registration silently earns no receipt, so the 18-item
+// continuation cases fail with `continuation` undefined. Provision it here, like every
+// other spec that reaches the addon.
+const { ensureNativeStateLockAddon } = await import("./helpers/native-state-lock.ts");
+ensureNativeStateLockAddon();
 const { closeDb, openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -333,6 +340,7 @@ function wrapupDecision(
     intent: d.registry.getGoal(d.sessionId),
     cfg: WRAPUP_CFG,
     now,
+    automaticBinding: false,
   });
 }
 

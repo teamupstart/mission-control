@@ -24,6 +24,12 @@ export interface AutomaticWrapupInput {
   taskKind: TaskKind | null;
   /** The task's resolved Workflow selection, or null when completion belongs to the human. */
   workflowId: string | null;
+  /**
+   * Whether the session has an active `foreman_complete` Workflow binding, such as one attached
+   * from the console bind chip. That binding is the operator's explicit Workflow choice even
+   * though it never writes `task.workflowId`. Omitted means false, today's answer.
+   */
+  automaticBinding?: boolean;
   /** The resolved completion contract Foreman is about to claim. */
   objective: string | null;
   /** Repo-relative paths from the completed diff, when that evidence is available. */
@@ -366,6 +372,15 @@ const KIND_REQUIRES_EXPLICIT_WORKFLOW: Record<TaskKind, boolean> = {
   resident: true,
 };
 
+/**
+ * True when a task of this kind completes automatically only through an explicit Workflow: a
+ * `workflowId` selected at dispatch, or an active Foreman Complete binding (`automaticBinding`).
+ * Callers read it to decide whether the binding is worth looking up at all.
+ */
+export function kindRequiresExplicitWorkflow(kind: TaskKind | null | undefined): boolean {
+  return kind != null && KIND_REQUIRES_EXPLICIT_WORKFLOW[kind];
+}
+
 /** A session with no linked task has no kind to answer for it, so it reads all the evidence. */
 function reviewArtifactEvidence(kind: TaskKind | null): ReviewArtifactEvidence {
   return kind === null ? "objective_and_diff" : KIND_REVIEW_ARTIFACT_EVIDENCE[kind];
@@ -399,10 +414,13 @@ export function automaticWrapupBlock(input: AutomaticWrapupInput): AutomaticWrap
 
 /** The completions no automatic handoff may claim, whatever the operator reserved. */
 function completionIneligibility(input: AutomaticWrapupInput): AutomaticWrapupBlock | null {
+  // A chip-bound chat has no `workflowId`: the bind chip attaches a binding in the workflow
+  // store and leaves the task row alone. Its active Foreman Complete binding is still the
+  // operator's explicit choice that this completion be reviewed, so it counts as one.
   if (
-    input.taskKind !== null &&
-    KIND_REQUIRES_EXPLICIT_WORKFLOW[input.taskKind] &&
-    input.workflowId === null
+    kindRequiresExplicitWorkflow(input.taskKind) &&
+    input.workflowId === null &&
+    input.automaticBinding !== true
   ) {
     return {
       kind: "human_ended",

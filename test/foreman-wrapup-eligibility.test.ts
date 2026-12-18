@@ -65,6 +65,40 @@ test("chat stays human-ended unless an explicit Workflow is selected", () => {
   );
 });
 
+test("an active Foreman Complete binding counts as a chat or resident task's explicit Workflow", () => {
+  // The console bind chip attaches a binding without writing `task.workflowId`.
+  for (const taskKind of ["chat", "resident"] as const) {
+    assert.equal(block({ taskKind, workflowId: null, automaticBinding: true }), null, taskKind);
+    const unbound = block({ taskKind, workflowId: null, automaticBinding: false });
+    assert.equal(unbound?.kind, "human_ended", taskKind);
+    assert.equal(unbound?.reason, `the linked ${taskKind} task has no explicit Workflow`, taskKind);
+    assert.equal(block({ taskKind, workflowId: null })?.kind, "human_ended", `${taskKind}: omitted means false`);
+  }
+  // The binding opts the completion into review; it does not lift any other safeguard.
+  assert.equal(
+    block({ taskKind: "chat", workflowId: null, automaticBinding: true, changedPaths: ["docs/mockups/a.html"] })?.kind,
+    "review_artifact",
+  );
+  assert.equal(
+    block({ taskKind: "chat", workflowId: null, automaticBinding: true, objective: "Implement the fix. Do not open a PR." })?.kind,
+    "operator_hold",
+  );
+});
+
+test("automaticBinding changes no answer for kinds that never needed an explicit Workflow", () => {
+  const cases = [
+    { taskKind: "ship" as const, objective: "Implement retry handling in the uploader.", changedPaths: ["src/a.ts"] },
+    { taskKind: "ship" as const, objective: "Implement it.", changedPaths: ["docs/mockups/a.html"] },
+    { taskKind: "scout" as const, objective: "Investigate the uploader.", changedPaths: null },
+    { taskKind: "scout" as const, objective: "Output: mockups", changedPaths: null, skipScoutWrapup: false },
+    { taskKind: null, objective: "Output: mockups", changedPaths: null },
+    { taskKind: "bugfix" as const, objective: "Fix it. Do not open a PR.", changedPaths: ["src/a.ts"] },
+  ];
+  for (const c of cases) {
+    assert.deepEqual(block({ ...c, automaticBinding: true }), block({ ...c, automaticBinding: false }), JSON.stringify(c));
+  }
+});
+
 test("the scout and review-artifact safeguards can be disabled independently", () => {
   assert.equal(
     block({

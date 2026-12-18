@@ -3,6 +3,7 @@ import { persistConfigPatch } from "./config-patch-storage.ts";
 import { randomUUID } from "node:crypto";
 import {
   seedHiddenDisplayItems,
+  seedLineHiddenDefault,
   SkinIdSchema,
   UI_CONFIG_DEFAULTS,
   UiConfigSchema,
@@ -257,14 +258,16 @@ export function getUiConfig(persistMigration = true): UiConfig {
     const voice = reconcileVoiceForPreview(defaults.voice);
     return voice === defaults.voice ? defaults : { ...defaults, voice };
   }
-  // `seedHiddenDisplayItems` is shared rather than written here, for the reason its own
-  // comment gives: the browser's `localStorage` copy is what the FIRST PAINT reads, so a
-  // migration only the daemon performed would show the item switched on for one frame and
-  // then correct itself. Runs on the raw record, like the two above, so the absence of its
-  // marker still means "written before this build".
-  const migrated = migrateVoicePlacements(seedHiddenDisplayItems(migrateOnboarding(
-    migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
-  )));
+  // `seedHiddenDisplayItems` and `seedLineHiddenDefault` are shared rather than written here,
+  // for the reason their own comments give: the browser's `localStorage` copy is what the
+  // FIRST PAINT reads, so a migration only the daemon performed would show the old state for
+  // one frame and then correct itself. Both run on the raw record, like the ones above, so the
+  // absence of their markers still means "written before this build".
+  const migrated = migrateVoicePlacements(seedLineHiddenDefault(
+    seedHiddenDisplayItems(migrateOnboarding(
+      migrateGuidedTour(migrateHiddenLineDensity(migrateRetiredLayout(stored))),
+    )),
+  ));
   const parsed = UiConfigSchema.parse(migrated);
   const voice = reconcileVoiceForPreview(parsed.voice);
   const config = voice === parsed.voice ? parsed : { ...parsed, voice };

@@ -63,7 +63,25 @@ async function runGemini(prompt: string, opts: LlmRunOptions = {}): Promise<stri
       reportGeminiSpend(opts, runId, models));
     return result.text.trim();
   }
-  return runAgyOneShot(prompt, opts, (runId, models) => reportGeminiSpend(opts, runId, models));
+  return runAgyOneShot(withPromptSchema(prompt, opts.schema), opts, (runId, models) => reportGeminiSpend(opts, runId, models));
+}
+
+/**
+ * The prompt an ACP turn sends when the caller asked for a schema.
+ *
+ * An ACP prompt has no schema slot, so dropping `schema` here left the model to guess property
+ * names the caller's prompt never spelled out: every workflow criterion mapping on this transport
+ * came back as valid JSON with the wrong keys. Stating the schema in the prompt does not make the
+ * shape a guarantee (`structuredOutput` stays null and the caller's parse retry still applies),
+ * but it gives the model the contract the SDK transport enforces.
+ */
+export function withPromptSchema(prompt: string, schema: Record<string, unknown> | undefined): string {
+  if (!schema) return prompt;
+  return [
+    prompt,
+    "Reply with ONLY one JSON object, with no prose and no Markdown fence, that conforms to the following JSON Schema. Use these exact property names and include every required property.",
+    JSON.stringify(schema),
+  ].join("\n\n");
 }
 
 const SDK_STRUCTURED_OUTPUT: LlmStructuredOutputSpec = { guaranteesInputShape: true };

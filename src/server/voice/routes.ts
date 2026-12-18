@@ -1145,8 +1145,7 @@ export function registerVoiceUtteranceRoutes(
     const pushToTalk = releaseUs !== undefined || getVoiceConfig().listeningMode === "push-to-talk" ||
       voiceStateStore.grantWithdrawnDuringHold(revision);
     // A direct hold always posts with its key-up: one without it was refused before key-up, by protocol.
-    const grant = voiceStateStore.directive().localHold?.grant;
-    const beforeKeyUp = releaseUs === undefined && !!grant && !!revision?.startsWith(grant + ":");
+    const beforeKeyUp = releaseUs === undefined && voiceStateStore.isDirectHoldRevision(revision);
     if (!pushToTalk || beforeKeyUp || noticed.has(utterance.id) || (!afterFocus && admitted.has(utterance.id)) ||
       router.heard.has(utterance.id)) return;
     noticed.add(utterance.id);

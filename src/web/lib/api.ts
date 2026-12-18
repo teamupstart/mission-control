@@ -1773,6 +1773,10 @@ const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
 const del = (path: string) => request("DELETE", path);
 
+/** How long a batch mark-read may wait for the daemon (`markVoiceRepliesReadBatch`). */
+const voiceReplyBatchRequestMs = 30_000;
+type VoiceReplyBatchResult = ActionResult & { clearedIds?: string[]; alreadyHandledIds?: string[]; code?: string };
+
 const pullRequestWritingPath = "/api/skills/pull-request-writing";
 const pullRequestWritingRequestMs = 5000;
 type PullRequestWritingSettingsResult = ActionResult & Partial<PullRequestWritingSettings>;
@@ -2790,9 +2794,26 @@ export const api = {
   unmuteReports: (authorKey: string) => del(`/api/reports/mutes/${encodeURIComponent(authorKey)}`),
   /** Mark a voice Reply read: it leaves the inbox. Its stored text stays until the retention cap. */
   markVoiceReplyRead: (id: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/read`),
+  /** Mark a captured subset of unread Replies in one conversation group read (Focused Inbox Phase 3). */
+  markVoiceRepliesReadBatch: async (
+    input: { ids: readonly string[]; groupKey: string; snapshotToken: string },
+    deadlineMs = voiceReplyBatchRequestMs,
+  ): Promise<VoiceReplyBatchResult> => {
+    const deadline = AbortSignal.timeout(deadlineMs);
+    const result = await post<VoiceReplyBatchResult>("/api/voice/replies/read-batch", input, { signal: deadline });
+    // Settled, never left pending: the card re-enables its controls and Retry remaining sends only the
+    // captured ids still unread (a batch that did commit answers them as already handled).
+    return deadline.aborted
+      ? { ok: false, error: "Marking these replies read took too long. Retry to mark the ones still unread." }
+      : result;
+  },
   dismissVoiceReplyFailure: (id: string) => del(`/api/voice/replies/failures/${encodeURIComponent(id)}`),
   /** Send reply: the operator's words to a Reply's agent, through its outbox. Takes the Reply out of the inbox. */
-  replyToVoiceReply: (id: string, text: string) => post(`/api/voice/replies/${encodeURIComponent(id)}/reply`, { text }),
+  replyToVoiceReply: (id: string, text: string, confirmTargetSessionId?: string) =>
+    post<ActionResult & { code?: string; currentTargetSessionId?: string; currentTargetName?: string }>(
+      `/api/voice/replies/${encodeURIComponent(id)}/reply`,
+      confirmTargetSessionId ? { text, confirmTargetSessionId } : { text },
+    ),
   /**
    * Start a Reply's follow-up task, or dispatch the one an earlier press created. A failure after
    * the task was created still names it (`taskId`).

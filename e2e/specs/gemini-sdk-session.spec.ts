@@ -1167,7 +1167,7 @@ test("Google OAuth without an ACP tier still shows quota only in Spend", async (
   await shoot(page, "google-oauth-no-tier");
 });
 
-test("Spend changes fleet estimates to partial and clears the quota-only row when switching to the paid Gemini session", async ({ dashboard: page, daemon }) => {
+test("Spend keeps the paid fleet estimate exact beside a quota-only Google session and clears the quota-only row when switching to the paid Gemini session", async ({ dashboard: page, daemon }) => {
   const state = join(daemon.recordDir, "fake-agy-state.json");
   const model = "gemini-4-neon";
   writeFileSync(state, JSON.stringify({ apiKey: true }));
@@ -1195,8 +1195,10 @@ test("Spend changes fleet estimates to partial and clears the quota-only row whe
     await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: task.title }).click();
     await expect(page.locator(".console-detail .cost-chip").first()).toHaveText(cost);
     await spend.click();
-    await expect(row("Fleet today").locator(".spend-v")).toHaveText("partial");
-    await expect(row("Rate now").locator(".spend-v")).toHaveText("partial");
+    // The quota-only turn spends plan quota, not API dollars, so it adds tokens but no unknown price:
+    // the fleet dollar estimate stays the paid session's exact amount instead of turning partial.
+    await expect(row("Fleet today").locator(".spend-v")).toHaveText("≈<$0.01");
+    await expect(row("Rate now").locator(".spend-v")).toHaveText("<$0.01/hr");
     // Both turns contribute 1,440 tokens regardless of which session is selected.
     await expect(row("Tokens today").locator(".spend-v")).toHaveText("3k");
     await expect(row("Tokens today")).toHaveAccessibleDescription(/^2,880 tokens since midnight/);

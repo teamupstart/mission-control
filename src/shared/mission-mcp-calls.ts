@@ -23,6 +23,7 @@ export const MISSION_MCP_CALLER_HEADER = "x-mission-mcp-caller";
  */
 export const MISSION_MCP_PER_ACTION_TOOLS: Readonly<Record<string, string>> = {
   mission_settings: "operation",
+  workflow_library: "operation",
 };
 
 /** The tag a call is made under: the tool name, or `<tool>:<action>` for a per-action tool. */

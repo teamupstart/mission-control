@@ -243,7 +243,7 @@ flowchart TD
   subgraph CleanupFlow["Snapshot-Bound Direct Cleanup"]
     CleanReq --> Val1["Loopback + Flag + Zod\nFixed itemIds (<= 128, no wildcard)"]
     Val1 --> Queue["Worktree Cleanup Queue Lock\n(per-item execution + occupancy & active guards)"]
-    Queue --> C1["task-checkout -> TaskManager.reclaim(direct)"]
+    Queue --> C1["task-checkout -> TaskManager.reclaim()\n(direct; drop retention only on ok:true)"]
     Queue --> C2["pool-slot -> Direct slot destroy/return"]
     Queue --> C3["leftover -> Contained removeTree()"]
     Queue --> C4["registered-leftover -> unlock + remove --force"]
@@ -288,7 +288,7 @@ flowchart TD
   ```
 
 - **Per-Class Execution & Domain-Owned Edge-Class Removers** (all serialized by `src/server/worktrees/inbox-cleanup.ts` on `worktreeOperations.exclusive(...)` with `reserveWorktreeCleanup([path])`; each safety check stays inside its domain owner rather than being duplicated in `inbox-cleanup.ts`, while existing Settings > Worktrees UI/routes stay unchanged in this rollout and can later wire directly into the same domain methods):
-  1. **`task-checkout` (`task:<taskId>`):** Re-reads task from SQLite, refuses with `active-task` if `!isInboxCleanableTaskStatus(task.status)` (shared `isTerminalTask` predicate), verifies zero live process occupancy, calls `tasks.reclaim(taskId, { bypassHolding: true })` for direct disposal, and drops the retention row.
+  1. **`task-checkout` (`task:<taskId>`):** Re-reads task from SQLite, refuses with `active-task` if `!isInboxCleanableTaskStatus(task.status)` (shared `isTerminalTask` predicate), verifies zero live process occupancy across all primary and attached checkout paths (both live occupants and `unknown-occupancy` report `code: "occupied"`), and calls the existing manual `tasks.reclaim(taskId)` (`src/server/tasks.ts#L8660`, with durable SQLite lookup fallback). Manual `reclaim()` already runs `teardownWorktree` directly without checkout holding or `worktreeReturnBlocker`, while preserving `withCleanupReservation`, `quiesceLaunchedAgentBeforeCapture`, `settleArchivesBeforeTeardown`, and partial multi-repo release tracking (`releasedTaskResources(partial, reclaimedFrom(error))`). `deleteTaskWorktreeRetention(taskId)` is called **only when `reclaim()` returns `{ ok: true }`**; on partial failure the retention row and surviving checkout records stay intact for safe retry.
   2. **`pool-slot` (`slot:<slotId>`):** Re-reads slot & owning task, refuses with `active-task` if owned by a non-terminal task (`!isInboxCleanableTaskStatus(task.status)`) or occupied, executes direct slot reset/destroy via `WorktreeOperationsService`.
   3. **`leftover` (`leftover:<root>/<name>`):** Delegates to `WorktreeLeftovers.removeDirectLeftover(...)`, which reuses its existing canonical containment (`WORKTREES_DIR` / `CHECK_WORKTREES_DIR`), ownerlessness, and zero-occupancy checks before calling `removeTree(path)`.
   4. **`registered-leftover` (`registered:<root>/<name>`) - New (`WorktreeLeftovers.removeRegisteredLeftover`):** Reuses `WorktreeLeftovers` ownerlessness and zero-occupancy checks; unlocks if locked (`git -C <repoRoot> worktree unlock <path>`); runs `git -C <repoRoot> worktree remove --force <path>` (falling back to containment-verified `removeTree(path)` + `git worktree prune` only if admin metadata is broken).
@@ -329,7 +329,7 @@ flowchart TD
        - `blurb`: `"Inspects flagged worktrees read-only to answer your questions from the Attention Inbox."`
        - `previewFlag`: `AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID`
      - Calls `runJob("worktree-cleanup-qa", prompt, { timeoutMs: 45_000 })` (tool-less, strictly read-only over the pre-collected Git/FS evidence) and records spend via `recordSpendReport`.
-     - **Guaranteed Resurface Fallback:** Wrapped in `try / finally` with a 45s timeout. If the LLM runner is unavailable, errors, or times out, formats the deterministic read-only Git/FS findings directly as Markdown with `fallbackReason` populated so the card ALWAYS resurfaces and never gets stuck hidden.
+     - **Guaranteed Resurface Fallback & Concurrent-Cleanup Idempotency:** Wrapped in `try / finally` with a 45s timeout. If the LLM runner is unavailable, errors, or times out, formats the deterministic read-only Git/FS findings directly as Markdown with `fallbackReason` populated so the card ALWAYS resurfaces when issues remain. Before completing, `completeQuestion(exchange)` checks the live state: if `issues.length === 0`, `pendingQuestion === null`, or `pendingQuestion.id !== exchange.id` (for example, all flagged items were cleaned up via the cleanup API or Settings > Worktrees while the question was in flight), `completeQuestion` is a strict no-op (drops the stale exchange and never resurfaces an empty card). If some items were removed mid-flight while others remain, `completeQuestion` intersects `exchange.inspectedIds` and `savedSelectedIds` against the surviving live (and cleanable) issue IDs before resurfacing.
      - Also on daemon startup, any stale `pendingQuestion` persisted before a crash is cleared on load so the card never stays hidden across restarts.
 
 ### Non-Negotiable Safety Invariants
@@ -370,7 +370,7 @@ The finalized interactive Variant B mock-up (git-ignored session artifact) lives
 
 ## Phased Implementation Plan
 
-See [phased-plan.md](phased-plan.md) for the audited 4-phase merge-aware decomposition and dependency graph:
+See [phased-plan.md](phased-plan.md) for the agent-authored 4-phase merge-aware decomposition (consolidating the approved Revision 2 6-step outline into 4 phases covering the exact same scope) and dependency graph:
 
 1. **Phase 1 - Foundation Contracts, Structured Sweep Projection & Live SSE State** ([phase-1-sweep-projection-and-contracts.md](phase-1-sweep-projection-and-contracts.md))
 2. **Phase 2 - Snapshot-Bound Direct Cleanup API & Edge-Class Removers** ([phase-2-direct-cleanup-api.md](phase-2-direct-cleanup-api.md))
@@ -383,8 +383,8 @@ See [phased-plan.md](phased-plan.md) for the audited 4-phase merge-aware decompo
 
 - **Unit & HTTP tests (`node --test --import ./test/setup-state.mjs --import tsx ...`):**
   - `test/worktree-automatic-cleanup.test.ts`: structured issue projection for all 6 classes, PR/status enrichment, bounded file/commit previews, `defaultSelected` / `cleanable` flags, live re-validation.
-  - `test/worktree-inbox-cleanup.test.ts`: `POST /api/worktrees/inbox-cleanup` validation, loopback guard, snapshot-bound isolation, all 6 class removers, occupancy & active-task refusals, partial failures.
-  - `test/worktree-inbox-cleanup-qa.test.ts`: `POST /api/worktrees/inbox-cleanup/question`, read-only Git/FS inspection bounds, symlink safety, fake LLM runner answer + deterministic fallback, `pendingQuestion` hide/resurface & `savedSelectedIds` restoration, startup crash recovery.
+  - `test/worktree-inbox-cleanup.test.ts`: `POST /api/worktrees/inbox-cleanup` validation, loopback guard, snapshot-bound isolation, all 6 class removers, occupancy (`occupied` + `unknown-occupancy`) & non-terminal task refusals, scout archive settlement refusal, multi-repo mid-reclaim partial failure (retention row preserved until full success), and batch partial failures.
+  - `test/worktree-inbox-cleanup-qa.test.ts`: `POST /api/worktrees/inbox-cleanup/question`, read-only Git/FS inspection bounds, symlink & secret-bearing file exclusions, fake LLM runner answer + deterministic fallback, `pendingQuestion` hide/resurface & `savedSelectedIds` restoration, concurrent-cleanup/resolved-meanwhile idempotency, and startup crash recovery.
   - `test/attention-fold.test.ts` & `test/inbox-figures.test.ts`: `worktree_cleanup` ordering, `asks` parity, `pendingQuestion` hiding, `resurfaceRevision` resurfacing, `worktreeCleanup` category toggle, auto-withdrawal.
   - `test/worktree-cleanup-inbox-card.test.tsx`: `renderToStaticMarkup` checks for table markup, expandable details, Q&A banner, illuminated Respond with question button, active-task lock state, and red warning text.
 - **Playwright E2E (`npm run build && npx playwright test e2e/specs/inbox-worktree-cleanup.spec.ts`):**

@@ -30,7 +30,7 @@ Deliver the asynchronous, strictly read-only **"Respond with question"** investi
   - Enforces `trustedLoopbackJsonRequest`, `disabledFeatureResponse(c, AUTOMATIC_WORKTREE_CLEANUP_FLAG_ID)`, and `parseBody(c, InboxWorktreeQuestionRequestSchema)`.
   - Returns `409 Conflict` if `worktreeSweep.attentionState().pendingQuestion !== null`.
   - Synchronously calls `worktreeSweep.beginQuestion(...)` (saving `savedSelectedIds` and setting `pendingQuestion`), emits `registry.emitWorktreeCleanupChanged(state)` so the card advances immediately, kicks off background investigation, and returns `202 Accepted` `{ ok: true, questionId, state }`.
-  - When investigation settles (in `try / finally`), calls `worktreeSweep.completeQuestion(exchange)` (clearing `pendingQuestion`, appending to `qaHistory`, incrementing `resurfaceRevision`) and emits `registry.emitWorktreeCleanupChanged(nextState)`.
+  - When investigation settles (in `try / finally`), calls `worktreeSweep.completeQuestion(exchange)` (which re-validates live issues first: if `issues.length === 0`, `pendingQuestion === null`, or `pendingQuestion.id !== exchange.id` because worktrees were cleaned up via `POST /api/worktrees/inbox-cleanup` or Settings > Worktrees while pending, it is an idempotent no-op that drops the stale exchange and never resurfaces an empty card; otherwise it intersects `exchange.inspectedIds` and `savedSelectedIds` against surviving live/cleanable issues, clears `pendingQuestion`, appends to `qaHistory`, and increments `resurfaceRevision`) and emits `registry.emitWorktreeCleanupChanged(nextState)` when state changed.
 - Focused unit & HTTP tests in `test/worktree-inbox-cleanup-qa.test.ts` (strictly using fake LLM seam, zero real tokens).
 
 ### Explicit Non-Goals
@@ -62,7 +62,7 @@ Deliver the asynchronous, strictly read-only **"Respond with question"** investi
      - Validate loopback, feature flag, and `InboxWorktreeQuestionRequestSchema` via `parseBody`.
      - Return `409` if `pendingQuestion` is active or `400` if none of `itemIds` match currently flagged issues.
      - Call `worktreeSweep.beginQuestion(...)` + `registry.emitWorktreeCleanupChanged(state)` synchronously before returning `202 Accepted`.
-     - Run background inspection + `runJob` inside `try / catch / finally`, always finishing with `worktreeSweep.completeQuestion(exchange)` (or `clearPendingQuestion()` if all issues were already resolved meanwhile) and `registry.emitWorktreeCleanupChanged(...)`.
+     - Run background inspection + `runJob` inside `try / catch / finally`, always calling `worktreeSweep.completeQuestion(exchange)` (with `exchange.id === questionId`). `completeQuestion` enforces the concurrency/idempotency rule: if all issues were resolved meanwhile (`issues.length === 0`) or `pendingQuestion?.id !== questionId`, it drops the stale exchange as a no-op without resurfacing; if a subset of issues was cleaned up while the question ran, it intersects `exchange.inspectedIds` and `savedSelectedIds` with surviving live/cleanable issues before appending `qaHistory`, clearing `pendingQuestion`, and bumping `resurfaceRevision`, then emits `registry.emitWorktreeCleanupChanged(nextState)`.
 
 ## 6. Data, API, and Compatibility Details
 
@@ -79,6 +79,7 @@ Deliver the asynchronous, strictly read-only **"Respond with question"** investi
   - Verifies read-only safety and secret exclusions: symlinks outside checkout and binary files are skipped; worktree files and git index are completely unchanged after inspection; a dirty worktree containing untracked and tracked secret-bearing files (for example `.env.local`, `id_rsa`, `credentials.json`) queried with `"what is this untracked file?"` passes their filenames into the fake `runJob` prompt while strictly omitting all file contents and diff hunks.
   - Verifies LLM answer attaches to `qaHistory`, clears `pendingQuestion`, bumps `resurfaceRevision`, and broadcasts `worktree_cleanup_changed`.
   - Verifies deterministic fallback resurfaces the card with `fallbackReason` when `runJob` throws or times out.
+  - Verifies concurrent-cleanup / resolved-meanwhile idempotency: (a) when all flagged issues are removed via cleanup or `revalidateAttention` while `runJob` is in flight, `pendingQuestion` clears immediately and the late `completeQuestion` call is a no-op (`issues: []`, `qaHistory: []`, card does not resurface); (b) when 1 of 2 flagged issues is removed while `runJob` is in flight, `completeQuestion` resurfaces with only the surviving issue and intersects `savedSelectedIds` and `exchange.inspectedIds` to live/cleanable IDs.
   - Verifies `LLM_JOB_IDS` append-only contract and Settings > Models job resolution.
 - Verification commands:
   ```sh

@@ -4,7 +4,7 @@ import type { DaemonResult } from "../src/mod/client.ts";
 import type { HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchReceipt } from "../src/shared/home-dispatch.ts";
 import { HOME_DISPATCH_ALREADY_SETTLED } from "../src/shared/home-dispatch-inbox.ts";
 import { createAnswerDialog, type AnswerDialogDeps } from "../src/modv2/hooks/answer-dialog-controller.ts";
-import { NOTHING_WAITING, NOT_READ, RECOMMENDED_SUFFIX, moreLabel, settledLine } from "../src/modv2/hooks/answer-dialog-model.ts";
+import { HEADLESS_OFF, NOTHING_WAITING, NOT_READ, RECOMMENDED_SUFFIX, moreLabel, settledLine } from "../src/modv2/hooks/answer-dialog-model.ts";
 import { EMPTY_QUEUE, lineUp, takeNext } from "../src/modv2/hooks/answer-dialog-queue.ts";
 import type { InboxAnswerRequest } from "../src/modv2/hooks/inbox-controller.ts";
 import { inbox, item } from "./helpers/modv2-inbox-fixtures.ts";
@@ -37,7 +37,7 @@ function harness(overrides: Partial<AnswerDialogDeps> = {}) {
   const pending: { resolve: (answer: string) => void; reject: (error: Error) => void }[] = [];
   const sent: InboxAnswerRequest[] = [];
   const notices: string[] = [];
-  const daemon = { items: [] as HomeDispatchInboxItem[], down: false };
+  const daemon = { items: [] as HomeDispatchInboxItem[], down: false, off: false };
   let receipt: (request: InboxAnswerRequest) => DaemonResult<HomeDispatchReceipt> = (request) => {
     daemon.items = daemon.items.filter((it) => it.pending?.reviewId !== request.reviewId);
     return {
@@ -50,7 +50,7 @@ function harness(overrides: Partial<AnswerDialogDeps> = {}) {
       asked.push({ question, ...options });
       return new Promise((resolve, reject) => pending.push({ resolve, reject }));
     },
-    inbox: async () => (daemon.down ? { kind: "down" } : { kind: "ok", value: inboxOf(daemon.items) }),
+    inbox: async () => (daemon.off ? { kind: "off" } : daemon.down ? { kind: "down" } : { kind: "ok", value: inboxOf(daemon.items) }),
     answer: async (request) => {
       sent.push(request);
       return receipt(request);
@@ -215,6 +215,38 @@ test("a question settled while its dialog is open sends nothing, on a pick or on
   assert.equal(h.open(), 0);
   assert.deepEqual(h.sent, []);
   assert.deepEqual(h.notices, [settledLine("task pick"), settledLine("task paged")]);
+});
+
+test("Headless mode turned off under an open dialog: the pick is not sent, and nothing more opens", async () => {
+  const h = harness();
+  const options = Array.from({ length: 5 }, (_, i) => `Option ${i + 1}`);
+  h.daemon.items = [waiting("paged", 1, { options }), waiting("next", 2)];
+  await h.command();
+  h.daemon.off = true;
+  await h.reply(moreLabel(2));
+  assert.equal(h.asked.length, 1, "neither the next page nor the next question opens");
+  assert.equal(h.open(), 0);
+  assert.deepEqual(h.sent, []);
+  assert.deepEqual(h.notices, [HEADLESS_OFF]);
+  assert.equal(h.dialog.waiting(), 0, "what it last read is dropped");
+});
+
+test("a stop that lands while a page is read again opens no next page", async () => {
+  let reads = 0;
+  let stop: () => void = () => undefined;
+  const h = harness({
+    inbox: async () => {
+      reads += 1;
+      // The command's read and the question's own; the re-read after the first page stops the dialog.
+      if (reads === 3) stop();
+      return { kind: "ok", value: inboxOf([waiting("paged", 1, { options: Array.from({ length: 5 }, (_, i) => `Option ${i + 1}`) })]) };
+    },
+  });
+  stop = () => h.dialog.stop();
+  await h.command();
+  await h.reply(moreLabel(2));
+  assert.equal(h.asked.length, 1);
+  assert.equal(h.open(), 0);
 });
 
 test("a lined-up question answered elsewhere before its turn does not open", async () => {

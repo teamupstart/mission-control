@@ -321,6 +321,9 @@ export const settledLine = (title: string): string => `Already answered elsewher
 
 export const NOTHING_WAITING = "Nothing needs you right now.";
 
+/** Headless mode turned off while a question was open or in line: what was picked is not sent. */
+export const HEADLESS_OFF = "Mission Control headless mode is turned off. Nothing was sent.";
+
 /** `/mission-control-answer` when the daemon did not answer its read of the inbox. */
 export const NOT_READ = "Mission Control did not answer, so nothing opened. Try again in a moment.";
 

@@ -4,6 +4,7 @@ import type { DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
 import {
   FIRST_PAGE,
+  HEADLESS_OFF,
   NOT_READ,
   askOptionsOf,
   dashboardLine,
@@ -63,15 +64,25 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
   let open: string | null = null;
   let running = false;
   let stopped = false;
+  /** The last read was refused with Headless mode off. */
+  let off = false;
 
   function read(inbox: HomeDispatchInbox): void {
     if (!stopped) latest = inbox;
   }
 
-  /** Reads the inbox now. A read that fails keeps the last one, which the daemon's refusal still guards. */
+  /**
+   * Reads the inbox now. A read that fails keeps the last one, which the daemon's refusal still
+   * guards. One refused with Headless mode off drops it and the line, so nothing more opens.
+   */
   async function refresh(): Promise<boolean> {
     try {
       const result = await deps.inbox();
+      off = result.kind === "off";
+      if (off) {
+        latest = null;
+        queue = EMPTY_QUEUE;
+      }
       if (result.kind !== "ok") return false;
       read(result.value);
       return true;
@@ -152,10 +163,12 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
         return;
       }
       if (!(await stillWaiting(question.reviewId))) {
-        deps.notify(settledLine(question.title));
+        deps.notify(off ? HEADLESS_OFF : settledLine(question.title));
         return;
       }
       if (outcome.kind === "next") {
+        // Stopped during the read: the session moved on, so no page opens in it.
+        if (stopped) return;
         state = outcome.state;
         continue;
       }

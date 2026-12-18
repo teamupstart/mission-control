@@ -145,6 +145,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/usage/automation accepts workflow:persona in its spend role enum.
   // POST /voice/listener/onset-check returns 404 with Voice off.
   // Managed session history adds the list, end, and resume routes.
+  // GET /api/health reports `liveRun: "unbounded"` when no live duration is configured.
   // Storage adds GET /api/storage/reconciles for the local walk history.
   // Recovery diffs add POST /api/recovery-items/:id/restore, which refuses a request that is not
   // a trusted loopback JSON request with 403 before reading its body.
@@ -272,6 +273,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
   // dialog's confirm button, which answers 404 for an unknown session.
   // The automation spend validator now lists voice:form-fill among its accepted roles.
+  // GET /api/health reports the daemon's live-run state (unbounded by default).
   // `copilot` and `achievements` are on by default, so their routes answer in the default build
   // instead of 404 (no route added or removed).
   // The oracle pins Voice off for stable listener state. GET /api/feature-flags reflects that
@@ -292,7 +294,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "8424a51f28e8ddea5414febaadf0363f25631c8795755f7357cf4b6edd54d616");
+    "9c4c2f938164eeb8fd67ded6ef5a2e59e85f236a5e01671473de34de30fe0016");
 });
 
 function sourceFiles(dir: string): string[] {

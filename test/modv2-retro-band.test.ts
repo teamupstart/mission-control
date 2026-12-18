@@ -339,6 +339,8 @@ test("the done view lists each memory's final pill and file, then where it lande
   assert.match(nothing, /No memory changes {2}· {2}you skipped every memory/);
   const unconfirmed = words(draw(band([], [retro("e", { stage: "done", done: { memories: [{ id: "m1", title: "Warm it", decision: "commit", file: null }], landed: null, nothing: "the retro ended before the memories were recorded as written" } })]), open()));
   assert.match(unconfirmed, /Not confirmed as written {2}· {2}the retro ended before/);
+  assert.match(unconfirmed, / Not confirmed /, "the pill does not claim Committed");
+  assert.doesNotMatch(unconfirmed, / Committed /);
   assert.doesNotMatch(unconfirmed, /No memory changes/, "a Committed pill never sits above No memory changes");
 });
 

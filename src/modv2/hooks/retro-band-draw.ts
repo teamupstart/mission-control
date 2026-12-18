@@ -451,7 +451,10 @@ function drawDone(ui: RetroBandElements, inner: number, retro: HomeDispatchRetro
           t(`${k}:number`, `  ${i + 1}  `, { dimColor: true }),
           t(`${k}:title`, clip(plain(memory.title), titleWidth).padEnd(titleWidth)),
           t(`${k}:gap`, "  "),
-          drawPill(ui, `${KEY}:${k}:pill`, memory.decision, true),
+          // A kept memory with no file was never confirmed as written: it does not read as committed.
+          kept && !memory.file
+            ? ui.Text({ key: `${KEY}:${k}:pill`, backgroundColor: "inactive", color: "inverseText", bold: true, children: " Not confirmed " })
+            : drawPill(ui, `${KEY}:${k}:pill`, memory.decision, true),
           ...(kept && memory.file ? [t(`${k}:file`, `  ${plain(memory.file)}`, { color: "permission" })] : []),
         ], { wrap: "truncate" });
       }),

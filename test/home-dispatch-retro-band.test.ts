@@ -19,13 +19,14 @@ const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+const dbs = await import("../src/server/db.ts");
 const { closeDb, openDb, recordRetroTask, bindTaskWorkEpisode } = await import("../src/server/db.ts");
 const { insertRetroReport, insertTaskOutcome } = await import("../src/server/outcome-ledger/store.ts");
 const { OUTCOME_LEDGER_FLAG_ID } = await import("../src/shared/outcome-ledger.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
 const { buildInbox } = await import("../src/server/home-dispatch/inbox.ts");
-const { COMMIT_GRACE_MS, STALL_MS, buildRetroBand, readRetro } = await import("../src/server/home-dispatch/retro-band.ts");
+const { COMMIT_GRACE_MS, COMMIT_IDLE_MS, STALL_MS, buildRetroBand, readRetro } = await import("../src/server/home-dispatch/retro-band.ts");
 const { RETRO_SESSION_INTENT_LEAD, RETRO_TASK_TITLE_PREFIX } = await import("../src/shared/retro-task.ts");
 
 after(() => {
@@ -243,6 +244,56 @@ test("a retro review stays on the band, and marked in the inbox, after its worke
   assert.equal(marked, true, "and the Answer dialog still leaves it to the band");
 });
 
+/** A worker with a linked retro task of its own, a pending-or-answered review on the retro's session, the worker's row then removed. */
+function removedWorkerRetro(s: Scene) {
+  const w = worker(s, "/repo/orphan", "Vega");
+  s.registry.markRetroStarted(w.session.id);
+  const retro = s.tasks.create({ repoRoot: "/repo/orphan", title: `${RETRO_TASK_TITLE_PREFIX}Vega`, kind: "ship", agent: "claude", backlog: true, intent: "x" });
+  const retroSession = s.registry.registerSdkSession({ id: `sdk:retro-band:orphan:${retro.id}`, agent: "claude", name: "Retro", cwd: "/repo/orphan", agentSessionId: `agent:orphan:${retro.id}` });
+  s.registry.upsertTask({ ...s.registry.getTask(retro.id)!, status: "running", sessionId: retroSession.id, updatedAt: Date.now() });
+  recordRetroTask(w.session.id, retro.id, Date.now());
+  (s.registry as unknown as { remove(id: string, reason: string): void }).remove(w.session.id, "retired");
+  return { w, retro, retroSession };
+}
+
+test("a start kept for a running retro task is released when that task finishes or is deleted", () => {
+  const s = scene();
+  const a = removedWorkerRetro(s);
+  assert.equal(dbs.loadRetroStarts().has(a.w.session.id), true, "kept while its retro task runs");
+  s.registry.upsertTask({ ...s.registry.getTask(a.retro.id)!, status: "done", completedAt: Date.now(), updatedAt: Date.now() });
+  assert.equal(dbs.loadRetroStarts().has(a.w.session.id), false, "released when the retro task is terminal");
+  const b = removedWorkerRetro(s);
+  assert.equal(dbs.loadRetroStarts().has(b.w.session.id), true);
+  s.registry.removeTask(b.retro.id);
+  assert.equal(dbs.loadRetroStarts().has(b.w.session.id), false, "released when the retro task is deleted");
+});
+
+test("a retro whose linked task was deleted, with its worker still present, is not a Started tab with a running clock", () => {
+  const s = scene();
+  const r = retroing(s);
+  recordRetroTask(r.session.id, "task-that-is-gone", Date.now() - 1_000);
+  const got = readRetro(s.deps, { ...r.subject(), retroTaskId: "task-that-is-gone" }, Date.now());
+  assert.equal(got.stage, "done");
+});
+
+test("a finished retro task whose session row is gone still shows the memories that were approved", () => {
+  const s = scene();
+  const w = worker(s, "/repo/hist", "Vega");
+  s.registry.markRetroStarted(w.session.id);
+  const retro = s.tasks.create({ repoRoot: "/repo/hist", title: `${RETRO_TASK_TITLE_PREFIX}Vega`, kind: "ship", agent: "claude", backlog: true, intent: "x" });
+  const retroSession = s.registry.registerSdkSession({ id: "sdk:retro-band:hist", agent: "claude", name: "Retro", cwd: "/repo/hist", agentSessionId: "agent:hist" });
+  s.registry.upsertTask({ ...s.registry.getTask(retro.id)!, status: "running", sessionId: retroSession.id, updatedAt: Date.now() });
+  bindTaskWorkEpisode({ taskId: retro.id, episodeId: "episode-hist", sessionId: retroSession.id, agentSessionId: "agent:hist", branch: "retro/hist", prUrl: null, prHeadSha: null, mergedAt: null, boundAt: Date.now() - 2_000, updatedAt: Date.now() });
+  const review = s.reviews.create(retroSession.id, "plan-decisions", "Retro", BODY, DECISIONS);
+  s.reviews.resolve(review.id, "answer", "answered", "human", DECISIONS.map((d) => ({ decisionId: d.id, selected: ["add"], other: null })));
+  s.registry.upsertTask({ ...s.registry.getTask(retro.id)!, status: "done", completedAt: Date.now(), updatedAt: Date.now() });
+  (s.registry as unknown as { remove(id: string, reason: string): void }).remove(retroSession.id, "retired");
+  const subject = { task: s.registry.getTask(w.task.id)!, session: s.registry.getSession(w.session.id)!, startedAt: Date.now() - 5_000, retroTaskId: retro.id };
+  const got = readRetro(s.deps, subject, Date.now() + COMMIT_GRACE_MS * 2);
+  assert.equal(got.stage, "done");
+  assert.deepEqual(got.done?.memories.map((m) => m.decision), ["commit", "commit"], "the approved memories are not read as none proposed");
+});
+
 // ---- the whole answer -------------------------------------------------------------------
 
 test("offers carry the daemon's reasons and what starting will do; the caller's repository comes first", () => {
@@ -387,14 +438,33 @@ function answeredAdd(s: Scene) {
   return { r, review };
 }
 
-test("with the ledger on, a retro that has not reported what it wrote stays Committing, however long the worker is idle", () => {
+test("with the ledger on, a retro that has not reported stays Committing while the worker is recently idle, then reads as not confirmed", () => {
   ledgerOn(true);
   try {
     const s = scene();
     const { r, review } = answeredAdd(s);
     patchSession(s, r.session.id, { state: "idle" });
-    const later = s.registry.getReview(review.id)!.resolvedAt! + COMMIT_GRACE_MS * 10;
-    assert.equal(read(s, r, later).stage, "committing", "no report yet, and the retro has not ended");
+    const resolvedAt = s.registry.getReview(review.id)!.resolvedAt!;
+    patchSession(s, r.session.id, { state: "idle", lastActivity: resolvedAt });
+    assert.equal(read(s, r, resolvedAt + COMMIT_GRACE_MS * 10).stage, "committing", "no report yet, and the retro has not ended");
+    const stale = read(s, r, resolvedAt + COMMIT_IDLE_MS + 1);
+    assert.equal(stale.stage, "done", "idle past the bound with nothing reported");
+    assert.match(stale.done?.nothing ?? "", /ended before the memories were recorded as written/);
+  } finally {
+    ledgerOn(false);
+  }
+});
+
+test("with the ledger on, an unreported typed retro whose work task is done reads as not confirmed at once", () => {
+  ledgerOn(true);
+  try {
+    const s = scene();
+    const { r } = answeredAdd(s);
+    patchSession(s, r.session.id, { state: "idle" });
+    s.registry.upsertTask({ ...s.registry.getTask(r.task.id)!, status: "done", completedAt: Date.now(), updatedAt: Date.now() });
+    const done = readRetro(s.deps, { ...r.subject(), task: s.registry.getTask(r.task.id)! }, Date.now() + COMMIT_GRACE_MS * 2);
+    assert.equal(done.stage, "done");
+    assert.equal(done.done?.landed, null);
   } finally {
     ledgerOn(false);
   }

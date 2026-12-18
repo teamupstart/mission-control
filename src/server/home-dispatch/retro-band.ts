@@ -20,6 +20,7 @@ import type { PlanDecisionAnswer, ReviewItem, Session, Task } from "@shared/type
 import {
   retroFollowupForSource,
   retroPrPostureForTask,
+  taskWorkEpisodeForTask,
   taskWorkEpisodeForSession,
 } from "../db.ts";
 import { NO_CHANGE_SETTLEMENT, REPORT_SETTLEMENT } from "../outcome-ledger/classify.ts";
@@ -50,6 +51,12 @@ export const COMMIT_GRACE_MS = 15_000;
  * went quiet, so a worker that is working or waiting on someone is never read as finished.
  */
 export const STALL_MS = 90_000;
+
+/**
+ * How long a worker may sit idle after its answer, with the ledger on and nothing reported, before the retro is
+ * read as ended without confirming its memories. Long enough for a commit and a push; not forever.
+ */
+export const COMMIT_IDLE_MS = 10 * 60_000;
 /** The most recent tasks `+ Any task` lists, so the answer stays small. */
 export const OTHERS_MAX = 40;
 
@@ -76,6 +83,8 @@ interface Vehicle {
   session: Session | undefined;
   /** A retro task, not the worker: its review is answered against that task. */
   isTask: boolean;
+  /** The start names a retro task that no longer exists, so the retro cannot be running. */
+  missing?: boolean;
 }
 
 /** The sessions a retro was started for, each with the task it is about. A retro task is never the subject. */
@@ -129,14 +138,17 @@ function retroTaskFor(deps: Pick<HomeDispatchDeps, "registry">, subject: Subject
 
 function vehicleOf(deps: Pick<HomeDispatchDeps, "registry">, subject: Subject): Vehicle {
   const retroTask = retroTaskFor(deps, subject);
+  if (!retroTask && subject.retroTaskId) return { task: subject.task, session: undefined, isTask: true, missing: true };
   if (!retroTask) return { task: subject.task, session: subject.session, isTask: false };
   return { task: retroTask, session: retroTask.sessionId ? deps.registry.getSession(retroTask.sessionId) : undefined, isTask: true };
 }
 
 /** The retro's memory reviews, oldest first: those its vehicle filed (after the start, when it is the worker itself). */
 function memoryReviews(deps: Pick<HomeDispatchDeps, "registry">, vehicle: Vehicle, startedAt: number): ReviewItem[] {
-  if (!vehicle.session) return [];
-  return deps.registry.reviewsFor(vehicle.session.id)
+  // A retro task's session row may be gone while its review is not: the work binding still names the session.
+  const sessionId = vehicle.session?.id ?? (vehicle.isTask && !vehicle.missing ? taskWorkEpisodeForTask(vehicle.task.id)?.sessionId : undefined);
+  if (!sessionId) return [];
+  return deps.registry.reviewsFor(sessionId)
     .filter((review) => hasMemoryReviewShape(review) && (vehicle.isTask || review.createdAt >= startedAt) && !REVIEW_NOT_WAITING.has(review.status))
     .sort((a, b) => a.createdAt - b.createdAt);
 }
@@ -272,7 +284,7 @@ function answerableReview(deps: Pick<HomeDispatchDeps, "registry">, review: Revi
 
 /** Whether the worker or retro task has ended, so nothing more will come of the retro. */
 function vehicleEnded(vehicle: Vehicle): boolean {
-  return (vehicle.isTask && isTerminalTask(vehicle.task.status)) || vehicle.session?.state === "exited";
+  return vehicle.missing === true || (vehicle.isTask && isTerminalTask(vehicle.task.status)) || vehicle.session?.state === "exited";
 }
 
 /**
@@ -322,7 +334,9 @@ export function readRetro(deps: Pick<HomeDispatchDeps, "registry">, subject: Sub
     // With the ledger on, the retro is committing until it reports what it wrote: a report that waits for its task's
     // completion counts, and so does the retro ending.
     const unreported = outcomeLedgerEnabled() && waiting === undefined;
-    if (writes && (working || unreported) && !vehicleEnded(vehicle)) return { stage: "committing", stageAt: resolvedAt, review: null, done: null };
+    // Unreported work ends with its work task, or after the worker has sat idle for COMMIT_IDLE_MS.
+    const abandoned = unreported && ((!vehicle.isTask && isTerminalTask(subject.task.status)) || idleForMs(vehicle.session, resolvedAt, now) > COMMIT_IDLE_MS);
+    if (writes && (working || (unreported && !abandoned)) && !vehicleEnded(vehicle)) return { stage: "committing", stageAt: resolvedAt, review: null, done: null };
     return done(resolvedAt);
   }
   if (vehicleEnded(vehicle)) return done(vehicle.task.completedAt ?? subject.startedAt);

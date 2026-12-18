@@ -11150,6 +11150,12 @@ export function retroTaskIdForSession(sessionId: string): string | null {
   return row?.retro_task_id ?? null;
 }
 
+/** The sessions whose start names this task as their retro task. */
+export function retroStartSessionsLinkedTo(retroTaskId: string): string[] {
+  const rows = openDb().prepare(`SELECT session_id FROM session_retro_starts WHERE retro_task_id = ?`).all(retroTaskId) as Array<{ session_id: string }>;
+  return rows.map((row) => row.session_id);
+}
+
 /** Drop the record when the session row itself goes. */
 export function forgetRetroStarted(sessionId: string): void {
   openDb().prepare(`DELETE FROM session_retro_starts WHERE session_id = ?`).run(sessionId);

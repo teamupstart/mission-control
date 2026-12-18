@@ -562,9 +562,10 @@ in this order:
   no task, check or slot owns. You can preview and remove folders, dead registrations and empty
   pool folders here. The list shows checkouts Git still registers, but only Git can remove them.
   See [Leftover checkouts](#leftover-checkouts).
-- **Automatic cleanup** follows the retention settings while its separate preview is on. It shows
+- **Automatic cleanup** follows the retention settings while the default-on `automatic-worktree-cleanup`
+  flag is on (turn it off under **Settings > Feature flags > Advanced**). It shows
   the sweep's mode and holding period, what the last sweep reclaimed and skipped, and the holding
-  area. Once its checks pass, [automatic worktree cleanup](#automatic-worktree-cleanup-preview)
+  area. Once its checks pass, [automatic worktree cleanup](#automatic-worktree-cleanup)
   handles the same folders, registrations and empty pool folders. It can also move an unowned
   registered checkout into the holding area with `git worktree move`.
 
@@ -685,7 +686,7 @@ Deleting a task, re-cloning a main checkout or stopping a check before it record
 leave files on disk without an owner. **Leftover checkouts** (`leftover-checkouts`) is on by
 default. In **Settings > Worktrees**, listing these files removes nothing. Manual removal requires
 Preview followed by Execute. Turn the list off under **Settings > Feature flags > Advanced**.
-[Automatic worktree cleanup](#automatic-worktree-cleanup-preview) has its own switch.
+[Automatic worktree cleanup](#automatic-worktree-cleanup) has its own switch.
 `GET /api/worktrees` then carries a bounded `leftovers` view, also served alone at
 `GET /api/worktrees/leftovers`. While the flag is off the field is omitted and that route answers
 404.
@@ -787,10 +788,11 @@ Turning the flag off hides the group, the pool control and Storage's link, and r
 previews and the execution of previews already accepted. It deletes nothing and leaves every
 folder as it is.
 
-### Automatic worktree cleanup (preview)
+### Automatic worktree cleanup
 
-Turn on **Automatic worktree cleanup** (`automatic-worktree-cleanup`) in **Settings > Feature
-flags** to clean up checkouts continually as tasks ship, without opening Leftover checkouts. It
+**Automatic worktree cleanup** (`automatic-worktree-cleanup`) is on by default (turn it off under
+**Settings > Feature flags > Advanced**) and cleans up checkouts continually as tasks ship, without
+opening Leftover checkouts. It
 is one sweep over four classes of checkout, and each class is acted on by the code that already
 owns it. The sweep is never a second remover.
 
@@ -1008,7 +1010,7 @@ same view as `automaticCleanup`, with the newest 50 held entries.
 `GET /api/worktrees/automatic-cleanup/held?offset=&limit=` pages through all of them, newest
 first. `POST /api/worktrees/automatic-cleanup/run` and
 `POST /api/worktrees/automatic-cleanup/held/:id/restore` back **Run now** and **Restore**. The
-automatic cleanup routes answer only while the preview is on. Each sweep writes a `[worktrees]` `automatic_cleanup` JSON event
+automatic cleanup routes answer only while the flag is on. Each sweep writes a `[worktrees]` `automatic_cleanup` JSON event
 with its counts, and no paths.
 
 **How it relates to the rest.** [Lease-owned slot state](#lease-owned-slot-state) decides
@@ -1137,7 +1139,7 @@ The daemon environment setting `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` ev
 checkouts against read-only evidence, including locally available origin refs, and returns
 nothing. An unrecognized nonempty value also selects report-only. `enforce`, or no value, is the
 normal behavior. The modes preserve the stored Worktrees retention setting. The
-[Automatic worktree cleanup](#automatic-worktree-cleanup-preview) modes do not change them.
+[Automatic worktree cleanup](#automatic-worktree-cleanup) modes do not change them.
 
 The existing local `GET /api/worktrees` diagnostics include `retention` with eligibility times
 and blockers, and `disposable` with a bounded, read-only census of the task and check roots.
@@ -1702,7 +1704,7 @@ also what is on disk (staged and then edited, or staged and then deleted), and a
 slot. A refused or failed archive resets nothing; the failure is retried on the ordinary 1 hour, doubling
 to a day, schedule.
 
-**While [automatic worktree cleanup](#automatic-worktree-cleanup-preview) is on**, the window no
+**While [automatic worktree cleanup](#automatic-worktree-cleanup) is on**, the window no
 longer returns a slot over work that fails the sweep's proofs. At the deadline every native slot
 must pass the same proof as an early return: clean, and every commit published against a
 refreshed `origin`. A slot with local work or a local-only commit, even one on a named branch, is

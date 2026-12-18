@@ -199,7 +199,7 @@ test("the tour advertises Agent Shepherd, walks authoring, and hands over the op
   await expect(step).toContainText("Keeps working on a loop, or Wakes only when I talk to it, which is on call.");
   const editor = page.getByRole("region", { name: "Resident profile Agent Shepherd" });
   await expectSpotlight(editor.locator(".resident-editor-head"));
-  await expect(editor).toContainText("ships with Mission Control and is read-only");
+  await expect(editor).toContainText("This editor is read-only.");
   await shoot(page, "residents-tour-profile");
 
   await step.getByRole("button", { name: "Next" }).click();

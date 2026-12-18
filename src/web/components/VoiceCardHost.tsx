@@ -29,7 +29,8 @@ function Card({ card, actions, surface, zone, originZone, hidden, fading, notify
   onActivate?: () => void;
 }) {
   const effectiveOperation = operations.getOperation(card);
-  const run = effectiveOperation.run;
+  const runRef = useRef(effectiveOperation.run);
+  runRef.current = effectiveOperation.run;
   const { id: cardId, state, reason } = card;
   const deadline = voiceCardDeadline(card);
   const wireDeadline = card.deadline;
@@ -83,7 +84,7 @@ function Card({ card, actions, surface, zone, originZone, hidden, fading, notify
             const pending = pendingNotice.current;
             if (!pending || pending.wireDeadline !== wireDeadline) return;
             const label = choice === "cancel" ? "Cancel" : "Send now";
-            void run(() => api.voiceCardAction(cardId, choice, { deadline: pending.deadline, answerCompanion: reason === "voice-answer" }), "",
+            void runRef.current(() => api.voiceCardAction(cardId, choice, { deadline: pending.deadline, answerCompanion: reason === "voice-answer" }), "",
               `Desktop ${label} was not confirmed. `, voiceCardRetryDelay(pending.deadline));
           }, allowRetry);
           return () => { active = false; shell.dismissVoiceCardNotice?.(id); };
@@ -117,7 +118,7 @@ function Card({ card, actions, surface, zone, originZone, hidden, fading, notify
       document.removeEventListener("visibilitychange", notifyWhenAway);
       dismiss?.();
     };
-  }, [cardId, wireDeadline, deadline, card.windowMs, card.provisionalDeadline, state, reason, waiting.length, recipient, body, scope, notify, notifications, disableHostNotifications, run]);
+  }, [cardId, wireDeadline, deadline, card.windowMs, card.provisionalDeadline, state, reason, waiting.length, recipient, body, scope, notify, notifications, disableHostNotifications]);
   return <VoiceCardView surface={surface} zone={zone} originZone={originZone} card={card} actions={actions} hidden={hidden} fading={fading} operation={effectiveOperation} onActivate={onActivate} />;
 }
 

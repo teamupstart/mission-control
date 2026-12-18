@@ -2109,6 +2109,9 @@ test("createVoiceCardOperationsStore preserves in-flight busy, feedback, and Rel
   const cardA = { id: "card-relaunch", state: "not-running" as const };
   let resolveLaunch!: (result: { ok: boolean; error?: string }) => void;
   const opBeforeMove = store.getOperation(cardA);
+  const opSameRender = store.getOperation(cardA);
+  assert.equal(opSameRender.run, opBeforeMove.run, "run callback must remain referentially stable across renders for the same card and state");
+  assert.equal(opSameRender.getLaunchId, opBeforeMove.getLaunchId, "getLaunchId callback must remain referentially stable across renders");
   const firstId = opBeforeMove.getLaunchId("resident:r1");
   assert.equal(firstId, "req-1");
   const inflight = opBeforeMove.run(() => new Promise((resolve) => { resolveLaunch = resolve; }), "Relaunch requested.");

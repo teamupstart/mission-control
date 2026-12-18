@@ -36,11 +36,18 @@ export interface VoiceCardOperationsStore {
  * `launchIds` across `<VoiceCardHost>` moves and compact-lane consolidation/restoration,
  * releasing entries ONLY when `card.id` is evicted from `voiceCards`.
  */
+interface CachedCardCallbacks {
+  state: DashboardVoiceCard["state"];
+  getLaunchId: VoiceCardOperationHandle["getLaunchId"];
+  run: VoiceCardOperationHandle["run"];
+}
+
 export function createVoiceCardOperationsStore(
   onChange: () => void,
   idFactory: () => string = newRequestId,
 ): VoiceCardOperationsStore {
   const entries = new Map<string, CardOperationEntry>();
+  const callbacks = new Map<string, CachedCardCallbacks>();
   let disposed = false;
 
   const ensureEntry = (cardId: string): CardOperationEntry => {
@@ -66,6 +73,81 @@ export function createVoiceCardOperationsStore(
     }
   };
 
+  const buildRun = (
+    cardId: string,
+    cardState: DashboardVoiceCard["state"],
+  ): VoiceCardOperationHandle["run"] =>
+    async (
+      perform: () => Promise<ActionResult>,
+      success = "",
+      failure = "",
+      retryAfterMs?: number,
+    ): Promise<void> => {
+      if (disposed) return;
+      const entry = ensureEntry(cardId);
+      const attempt = ++entry.lastAttempt;
+      if (entry.retryTimer !== undefined) {
+        clearTimeout(entry.retryTimer);
+        entry.retryTimer = undefined;
+      }
+      entry.busy = true;
+      entry.actionFeedback = null;
+      onChange();
+      if (retryAfterMs !== undefined) {
+        entry.retryTimer = setTimeout(() => {
+          if (disposed || entries.get(cardId) !== entry || entry.lastAttempt !== attempt) return;
+          entry.retryTimer = undefined;
+          entry.actionFeedback = { state: cardState, message: failure + "Still waiting for the daemon." };
+          entry.busy = false;
+          onChange();
+        }, retryAfterMs);
+      }
+      try {
+        const result = await perform();
+        if (disposed || entries.get(cardId) !== entry || entry.lastAttempt !== attempt) return;
+        const message = result.ok
+          ? success
+          : failure + (result.error ?? "The card changed before that action completed.");
+        entry.actionFeedback = { state: cardState, message };
+      } catch {
+        if (!disposed && entries.get(cardId) === entry && entry.lastAttempt === attempt) {
+          entry.actionFeedback = {
+            state: cardState,
+            message: failure + "Mission Control could not complete that action.",
+          };
+        }
+      } finally {
+        if (!disposed && entries.get(cardId) === entry && entry.lastAttempt === attempt) {
+          if (entry.retryTimer !== undefined) {
+            clearTimeout(entry.retryTimer);
+            entry.retryTimer = undefined;
+          }
+          entry.busy = false;
+          onChange();
+        }
+      }
+    };
+
+  const getCallbacks = (cardId: string, cardState: DashboardVoiceCard["state"]): CachedCardCallbacks => {
+    const cached = callbacks.get(cardId);
+    if (cached && cached.state === cardState) return cached;
+    const getLaunchId = cached?.getLaunchId ?? ((targetKey: string): string => {
+      const entry = ensureEntry(cardId);
+      const existingId = entry.launchIds.get(targetKey);
+      if (existingId) return existingId;
+      const created = idFactory();
+      entry.launchIds.set(targetKey, created);
+      return created;
+    });
+    const next: CachedCardCallbacks = {
+      state: cardState,
+      getLaunchId,
+      run: buildRun(cardId, cardState),
+    };
+    callbacks.set(cardId, next);
+    return next;
+  };
+
   return {
     getOperation(card) {
       const existing = entries.get(card.id);
@@ -73,73 +155,14 @@ export function createVoiceCardOperationsStore(
       const feedback = existing?.actionFeedback?.state === card.state
         ? existing.actionFeedback.message
         : "";
-      const cardId = card.id;
-      const cardState = card.state;
-      return {
-        busy,
-        feedback,
-        getLaunchId(targetKey: string): string {
-          const entry = ensureEntry(cardId);
-          const existingId = entry.launchIds.get(targetKey);
-          if (existingId) return existingId;
-          const created = idFactory();
-          entry.launchIds.set(targetKey, created);
-          return created;
-        },
-        async run(
-          perform: () => Promise<ActionResult>,
-          success = "",
-          failure = "",
-          retryAfterMs?: number,
-        ): Promise<void> {
-          if (disposed) return;
-          const entry = ensureEntry(cardId);
-          const attempt = ++entry.lastAttempt;
-          if (entry.retryTimer !== undefined) {
-            clearTimeout(entry.retryTimer);
-            entry.retryTimer = undefined;
-          }
-          entry.busy = true;
-          entry.actionFeedback = null;
-          onChange();
-          if (retryAfterMs !== undefined) {
-            entry.retryTimer = setTimeout(() => {
-              if (disposed || entries.get(cardId) !== entry || entry.lastAttempt !== attempt) return;
-              entry.retryTimer = undefined;
-              entry.actionFeedback = { state: cardState, message: failure + "Still waiting for the daemon." };
-              entry.busy = false;
-              onChange();
-            }, retryAfterMs);
-          }
-          try {
-            const result = await perform();
-            if (disposed || entries.get(cardId) !== entry || entry.lastAttempt !== attempt) return;
-            const message = result.ok
-              ? success
-              : failure + (result.error ?? "The card changed before that action completed.");
-            entry.actionFeedback = { state: cardState, message };
-          } catch {
-            if (!disposed && entries.get(cardId) === entry && entry.lastAttempt === attempt) {
-              entry.actionFeedback = {
-                state: cardState,
-                message: failure + "Mission Control could not complete that action.",
-              };
-            }
-          } finally {
-            if (!disposed && entries.get(cardId) === entry && entry.lastAttempt === attempt) {
-              if (entry.retryTimer !== undefined) {
-                clearTimeout(entry.retryTimer);
-                entry.retryTimer = undefined;
-              }
-              entry.busy = false;
-              onChange();
-            }
-          }
-        },
-      };
+      const { getLaunchId, run } = getCallbacks(card.id, card.state);
+      return { busy, feedback, getLaunchId, run };
     },
     evictMissing(activeIds) {
       let changed = false;
+      for (const cardId of callbacks.keys()) {
+        if (!activeIds.has(cardId)) callbacks.delete(cardId);
+      }
       for (const [cardId, entry] of entries) {
         if (!activeIds.has(cardId)) {
           clearEntry(entry);
@@ -151,6 +174,7 @@ export function createVoiceCardOperationsStore(
     },
     dispose() {
       disposed = true;
+      callbacks.clear();
       for (const entry of entries.values()) clearEntry(entry);
       entries.clear();
     },

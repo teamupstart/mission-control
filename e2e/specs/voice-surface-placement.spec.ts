@@ -169,6 +169,64 @@ test("default daemon keeps voice-surface-placement off with legacy 3-radio picke
     expect(muteRes.ok(), await muteRes.text()).toBe(true);
     await expect(inlineAlert).toHaveCount(0);
     await page.unroute("**/api/voice/mute");
+
+    // Flag-off legacy countdown away notification must not tear down and re-post on unrelated App re-renders
+    const uiCfg = (await (await page.request.get(daemon.baseURL + "/api/ui/config")).json()).config;
+    expect((await page.request.put(daemon.baseURL + "/api/ui/config", { data: {
+      alerts: { ...uiCfg.alerts, notifications: true, sound: false },
+    } })).ok()).toBe(true);
+    const windowRes = await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false, cancelWindow: { enabled: true, seconds: 30 } } });
+    expect(windowRes.ok(), await windowRes.text()).toBe(true);
+    await runningAgent(page, daemon, "Steve");
+    await page.evaluate(() => {
+      const log = { created: 0, closed: 0, open: 0 };
+      (window as unknown as { __awayCountdownLog: typeof log }).__awayCountdownLog = log;
+      Object.defineProperty(document, "hasFocus", { configurable: true, value: () => false });
+      class FakeBrowserNotification {
+        static permission = "granted";
+        onclick: (() => void) | null = null;
+        private readonly isVoice: boolean;
+        constructor(_title: string, options?: NotificationOptions) {
+          this.isVoice = (options?.tag ?? "").startsWith("voice-");
+          if (this.isVoice) {
+            log.created++;
+            log.open++;
+          }
+        }
+        close() {
+          if (this.isVoice) {
+            log.closed++;
+            log.open = Math.max(0, log.open - 1);
+          }
+        }
+      }
+      Object.defineProperty(window, "Notification", { configurable: true, value: FakeBrowserNotification });
+    });
+    await say(daemon, "Steve, check the countdown notice");
+    const pendingCard = page.locator(".voice-card-stack .voice-card.vc-pending");
+    await expect(pendingCard).toBeVisible();
+    await expect.poll(() =>
+      page.evaluate(() => (window as unknown as { __awayCountdownLog: { created: number; closed: number; open: number } }).__awayCountdownLog.open),
+    ).toBe(1);
+    const beforeRerender = await page.evaluate(
+      () => ({ ...(window as unknown as { __awayCountdownLog: { created: number; closed: number; open: number } }).__awayCountdownLog }),
+    );
+    // Trigger unrelated SSE updates (re-rendering App and Card) while the countdown stays live
+    const transcript = page.locator('aside[aria-label="Live voice transcript"]');
+    await transcriptSample(daemon, { phase: "words", onset: 1, text: "unrelated speech while away" });
+    await expect(transcript).toContainText("unrelated speech while away");
+    await transcriptSample(daemon, { phase: "words", onset: 2, text: "more unrelated speech while away" });
+    await expect(transcript).toContainText("more unrelated speech while away");
+    const afterRerender = await page.evaluate(
+      () => ({ ...(window as unknown as { __awayCountdownLog: { created: number; closed: number; open: number } }).__awayCountdownLog }),
+    );
+    expect(afterRerender.created).toBe(beforeRerender.created);
+    expect(afterRerender.closed).toBe(beforeRerender.closed);
+    expect(afterRerender.open).toBe(1);
+    await pendingCard.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.poll(() =>
+      page.evaluate(() => (window as unknown as { __awayCountdownLog: { open: number } }).__awayCountdownLog.open),
+    ).toBe(0);
   } finally {
     listener.stop();
   }

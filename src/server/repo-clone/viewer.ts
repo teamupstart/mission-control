@@ -57,7 +57,9 @@ async function readViewer(): Promise<ViewerResult> {
 
   // Organizations are best-effort: an organization that enforces SAML SSO for an unauthorized
   // token answers an error here, which must not stop a clone of the viewer's own repositories.
-  const orgs = await runGh(["api", "user/orgs", "--paginate", "--jq", ".[].login"], { timeoutMs: API_TIMEOUT_MS });
+  // One request for the first hundred organizations, never a walk through every page: the picker's
+  // search covers about ninety owners at most (three search strings), and `owner/name` reaches any other.
+  const orgs = await runGh(["api", "user/orgs?per_page=100", "--jq", ".[].login"], { timeoutMs: API_TIMEOUT_MS });
   return { ok: true, viewer: { login, organizations: orgs.code === 0 ? logins(orgs.stdout) : [] } };
 }
 

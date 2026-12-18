@@ -62,7 +62,7 @@ const NO_REPOSITORY_ARGV = new Set([
   '["auth", "status", "--hostname", host]',
   '["api", "user", "--jq", ".login"]',
   // The clone service's viewer: the token's own organizations, read beside its login.
-  '["api", "user/orgs", "--paginate", "--jq", ".[].login"]',
+  '["api", "user/orgs?per_page=100", "--jq", ".[].login"]',
   // The picker's GitHub group: GitHub's own rate-limit figure, and the signed-in account's own
   // repositories (`viewer.repositories`) or a name search scoped by `user:` and `org:` qualifiers.
   '["api", "rate_limit"]',
@@ -97,7 +97,7 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
   "src/server/repo-clone/viewer.ts": [
     { fn: "readViewer", argv: '["--version"]', how: "none", why: "the installed gh's own version" },
     { fn: "readViewer", argv: '["api", "user", "--jq", ".login"]', how: "none", why: "the token's own login" },
-    { fn: "readViewer", argv: '["api", "user/orgs", "--paginate", "--jq", ".[].login"]', how: "none", why: "the token's own organizations" },
+    { fn: "readViewer", argv: '["api", "user/orgs?per_page=100", "--jq", ".[].login"]', how: "none", why: "the token's own organizations, one page of at most a hundred" },
   ],
   "src/server/github/branch-update.ts": [
     { fn: "readBranchSnapshot", argv: '["api", "graphql", "-f", `query=${QUERY}`, "-F", `owner=${pr.owner}`, "-F", `name=${pr.repo}`, "-F", `number=${pr.number}`]', how: "explicit", why: "owner and name parsed from the PR URL" },

@@ -823,7 +823,7 @@ if (argv[0] === "--version") {
 } else if (cloneScripted && argv[0] === "api" && argv[1] === "user") {
   if (clone.signedOut) signedOutExit();
   process.stdout.write((clone.login || "ada") + "\\n");
-} else if (cloneScripted && argv[0] === "api" && argv[1] === "user/orgs") {
+} else if (cloneScripted && argv[0] === "api" && argv[1].startsWith("user/orgs")) {
   if (clone.signedOut) signedOutExit();
   for (const org of clone.orgs || []) process.stdout.write(org + "\\n");
 } else if (command.startsWith("repo view") && (argv[argv.indexOf("--json") + 1] || "").includes("viewerPermission")) {

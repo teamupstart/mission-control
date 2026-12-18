@@ -195,7 +195,7 @@ case "${1:-}" in
         exit 0
         ;;
       user) [ -n "${FAKE_GH_API_MARK:-}" ] && : > "$FAKE_GH_API_MARK"; [ -n "${FAKE_GH_API_DELAY:-}" ] && sleep "$FAKE_GH_API_DELAY"; echo "${FAKE_GH_LOGIN:-ada}"; exit 0 ;;
-      user/orgs) for org in ${FAKE_GH_ORGS:-}; do echo "$org"; done; exit 0 ;;
+      user/orgs*) for org in ${FAKE_GH_ORGS:-}; do echo "$org"; done; exit 0 ;;
     esac
     echo "fake gh: unhandled api call $2" >&2
     exit 1

@@ -510,6 +510,17 @@ test("an account with few points left is held before any GraphQL call: the budge
   assert.equal(graphqlCalls().length, 0);
 });
 
+test("a cold identity read asks for one page of organizations and never paginates through GitHub", async () => {
+  process.env.FAKE_GH_ORGS = Array.from({ length: 12 }, (_, index) => `o${index}`).join(" ");
+  forgetRepoCloneViewer(); // cold: the identity is read from gh, not the cache
+  await view("/api/github/repositories?q=widgets");
+  await view("/api/github/repositories");
+  const asked = readFileSync(log, "utf8").split("\n").filter((line) => line.startsWith("ARGV: "));
+  assert.equal(asked.filter((line) => line.includes("user/orgs")).length, 1, "the organizations were read once, then cached");
+  assert.ok(asked.some((line) => line.includes("api user/orgs?per_page=100 ")), "as one page of at most a hundred");
+  assert.equal(asked.filter((line) => line.includes("--paginate") || line.includes("--slurp")).length, 0, "and no call walks pages");
+});
+
 test("with a plentiful budget the first call is preceded by exactly one free read, and later calls by none", async () => {
   await view("/api/github/repositories");
   await view("/api/github/repositories?q=widgets");

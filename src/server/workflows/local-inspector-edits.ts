@@ -55,6 +55,7 @@ export function maskStringsAndComments(data: Buffer): string {
   const templateBraces: number[] = [];
   const parenStack: ("for" | "control" | "other")[] = [];
   let lastKeyword: string | null = null;
+  let afterDot = false;
   let regexAllowed = true;
   let i = 0;
 
@@ -71,6 +72,7 @@ export function maskStringsAndComments(data: Buffer): string {
         out[i++] = 32;
         regexAllowed = false;
         lastKeyword = null;
+        afterDot = false;
         return;
       }
       if (c === 36 && out[i + 1] === 123) {
@@ -79,6 +81,7 @@ export function maskStringsAndComments(data: Buffer): string {
         templateBraces.push(0);
         regexAllowed = true;
         lastKeyword = null;
+        afterDot = false;
         return;
       }
       if (c !== 10) out[i] = 32;
@@ -139,11 +142,13 @@ export function maskStringsAndComments(data: Buffer): string {
         while (i < n && ((out[i]! >= 65 && out[i]! <= 90) || (out[i]! >= 97 && out[i]! <= 122))) out[i++] = 32;
         regexAllowed = false;
         lastKeyword = null;
+        afterDot = false;
         continue;
       }
       i++;
       regexAllowed = true;
       lastKeyword = null;
+      afterDot = false;
       continue;
     }
     // Single-quoted or double-quoted string (terminates on unescaped LF to avoid desync).
@@ -161,12 +166,14 @@ export function maskStringsAndComments(data: Buffer): string {
       if (i < n && out[i] === quote) out[i++] = 32;
       regexAllowed = false;
       lastKeyword = null;
+      afterDot = false;
       continue;
     }
     // Backtick template literal with nested ${...} support.
     if (c === 96) {
       out[i++] = 32;
       lastKeyword = null;
+      afterDot = false;
       scanTemplate();
       continue;
     }
@@ -176,6 +183,7 @@ export function maskStringsAndComments(data: Buffer): string {
         templateBraces[templateBraces.length - 1]!++;
         regexAllowed = true;
         lastKeyword = null;
+        afterDot = false;
         i++;
         continue;
       }
@@ -185,12 +193,14 @@ export function maskStringsAndComments(data: Buffer): string {
           templateBraces.pop();
           out[i++] = 32;
           lastKeyword = null;
+          afterDot = false;
           scanTemplate();
           continue;
         }
         templateBraces[templateBraces.length - 1] = depth - 1;
         regexAllowed = false;
         lastKeyword = null;
+        afterDot = false;
         i++;
         continue;
       }
@@ -199,8 +209,14 @@ export function maskStringsAndComments(data: Buffer): string {
       const start = i++;
       while (i < n && isIdentPart(out[i]!)) i++;
       const word = out.toString("latin1", start, i);
-      regexAllowed = REGEX_PRECEDING_KEYWORDS.has(word) || (word === "of" && parenStack.at(-1) === "for");
-      lastKeyword = word;
+      if (afterDot) {
+        regexAllowed = false;
+        lastKeyword = null;
+        afterDot = false;
+      } else {
+        regexAllowed = REGEX_PRECEDING_KEYWORDS.has(word) || (word === "of" && parenStack.at(-1) === "for");
+        lastKeyword = word;
+      }
       continue;
     }
     if (c >= 48 && c <= 57) {
@@ -208,12 +224,14 @@ export function maskStringsAndComments(data: Buffer): string {
       while (i < n && (isIdentPart(out[i]!) || out[i] === 46)) i++;
       regexAllowed = false;
       lastKeyword = null;
+      afterDot = false;
       continue;
     }
     if (c === 40) {
       parenStack.push(lastKeyword === "for" ? "for" : lastKeyword && CONTROL_HEADER_KEYWORDS.has(lastKeyword) ? "control" : "other");
       regexAllowed = true;
       lastKeyword = null;
+      afterDot = false;
       i++;
       continue;
     }
@@ -221,12 +239,14 @@ export function maskStringsAndComments(data: Buffer): string {
       const kind = parenStack.pop();
       regexAllowed = kind === "control" || kind === "for";
       lastKeyword = null;
+      afterDot = false;
       i++;
       continue;
     }
     // Punctuation: closing brackets disallow regex; operators/delimiters allow it.
     regexAllowed = c !== 93;
     lastKeyword = null;
+    afterDot = c === 46;
     i++;
   }
   return out.toString("latin1");

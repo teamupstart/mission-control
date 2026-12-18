@@ -179,6 +179,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       // `operational` with NO backup domain: it tracks this daemon's local database rows.
       "voice.replyFence",
       "workflows",
+      // Whether the operator has set Live delivery, so `mctl setup` turns it on only the first time.
+      // `operational` with NO backup domain: a restore must not make an opt-out look unset.
+      "workflows.liveDeliverySet",
       "worktrees",
       // Automatic worktree cleanup's run history, last-day totals, restored paths and notice
       // digest. `operational`, never restored: it records what happened to this machine's disk.
@@ -256,6 +259,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.liveDeliverySet.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.liveDeliverySet.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.shapingSignIn.classification.valueClass, "operational");

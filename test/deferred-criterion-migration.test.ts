@@ -5,12 +5,12 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { tempDir } from "./temp-root.mjs";
 
-test("the version 165 recovery point predates the deferred criteria table", async (t) => {
+test("the version 166 recovery point predates the deferred criteria table", async (t) => {
   const home = tempDir("mission-deferred-migration-");
   process.env.MISSION_HOME = home;
   const { openDb, closeDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
   t.after(closeDb);
-  openDb().exec("DROP TABLE workflow_deferred_criteria; PRAGMA user_version = 165");
+  openDb().exec("DROP TABLE workflow_deferred_criteria; PRAGMA user_version = 166");
   closeDb();
 
   const migrated = openDb();
@@ -22,7 +22,7 @@ test("the version 165 recovery point predates the deferred criteria table", asyn
   assert.equal(files.length, 1);
   const snapshot = new DatabaseSync(join(backups, files[0]!), { readOnly: true });
   try {
-    assert.equal(snapshot.prepare("PRAGMA user_version").get()?.user_version, 165);
+    assert.equal(snapshot.prepare("PRAGMA user_version").get()?.user_version, 166);
     assert.equal(snapshot.prepare(table).get(), undefined);
   } finally {
     snapshot.close();

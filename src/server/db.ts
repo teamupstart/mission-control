@@ -542,9 +542,11 @@ let checkpointer: WalCheckpointer | undefined;
 //      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
 // 164: index workflow lookups and remember the keep limit when paged deletion starts.
 // 165: a partial index for ordered, paged sessionless failed-task history.
-// 166: retain deferred workflow criteria and their deployment proof approvals
+// 166: the `workflows.liveDeliverySet` marker: `false` on a fresh database, `true` on an existing
+//      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
+// 167: retain deferred workflow criteria and their deployment proof approvals
 //      (`workflow_deferred_criteria`, a new empty table).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 166;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 167;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -687,6 +689,12 @@ function createAppConfig(d: DatabaseSync): void {
     // Store the marker separately so a missing UI row still allows legacy preference adoption.
     d.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)")
       .run(APP_CONFIG_ENTRIES.predatesNamePrompt.key, JSON.stringify(!fresh));
+  }
+  if (version < 166) {
+    // An install that existed before this marker counts as already set, so upgrading changes
+    // nothing for anyone; only a database created now starts unset. Ignored when the row exists.
+    d.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.liveDeliverySet.key, JSON.stringify(!fresh));
   }
   if (!fresh) return;
 

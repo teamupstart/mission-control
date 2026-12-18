@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isIdleStall, legacyStallFingerprint, stallFingerprint, type Stall, type StallFacts } from "../src/shared/stall.ts";
 import { inboxStalls, NO_STALLED_DRAWN, NO_STALLED_SESSIONS, stalledSessions } from "../src/web/lib/stalled.ts";
-import { captureStalls, currentStalls } from "../src/web/lib/stalls.ts";
+import { captureStalls, currentStalls, stallsPollSignature } from "../src/web/lib/stalls.ts";
 import { orderSessions, stalledInOrder } from "../src/web/lib/fleet-order.ts";
 import { attentionDismissalKeys, foldAttention, stallDismissalKey } from "../src/web/lib/attention.ts";
 import type { Session } from "../src/shared/types.ts";
@@ -250,4 +250,23 @@ test("board and inbox honor the old reason hash only for a fingerprintless daemo
     assert.equal(fold.items.some(item => item.kind === "session_stuck"), visible);
     assert.notEqual(stallDismissalKey(session.id, stalls[0]!).occurrence, "f782ee25");
   }
+});
+
+test("the poll re-renders when an unstarted-workflow row arms or is held under the same dismissal key", () => {
+  // The row keeps its episode's dismissal key and its sentence while its countdown arms and is
+  // held, so only its facts say what changed. A poll that ignored them drew the stale notice.
+  const facts: Extract<StallFacts, { kind: "workflow-unstarted" }> = {
+    kind: "workflow-unstarted", bindingId: "b1", workflowVersionId: "v1", workflowName: "Review", workflowVersion: 1,
+    episodeKey: "intent:1:1", generation: 1, cause: "artifact_only", mode: "notice", dueAt: null, heldAt: null,
+    refusal: null, refusalCode: null, objective: "Ship it", foremanRunning: true,
+  };
+  const row: Stall = {
+    sessionId: "s", kind: "workflow-unstarted", forMs: 60_000, since: 1, reason: "Review v1 has not started",
+    fingerprint: "episode-key", facts,
+  };
+  const notice = stallsPollSignature([row]);
+  assert.equal(stallsPollSignature([{ ...row, forMs: 120_000 }]), notice, "a row that only ages is unchanged");
+  const armed = stallsPollSignature([{ ...row, facts: { ...facts, mode: "auto", dueAt: 61_000 } }]);
+  assert.notEqual(armed, notice, "arming the countdown is a change");
+  assert.notEqual(stallsPollSignature([{ ...row, facts: { ...facts, heldAt: 70_000 } }]), armed, "Hold is a change");
 });

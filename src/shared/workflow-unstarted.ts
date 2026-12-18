@@ -45,6 +45,17 @@ export type WorkflowUnstartedMode = "auto" | "notice";
 /** The causes Foreman never submits on its own, whatever the authority. */
 const NOTICE_ONLY_CAUSES: ReadonlySet<WorkflowUnstartedCause> = new Set(["unresolved_intent", "operator_hold"]);
 
+/**
+ * The auto-mode causes whose precondition is the shepherd's `workflow_unstarted` continuation.
+ * Cause `held` has its own precondition, the first held-gap relay, and is not sent a continuation.
+ */
+export const UNSTARTED_CONTINUATION_CAUSES: ReadonlySet<WorkflowUnstartedCause> = new Set([
+  "artifact_only",
+  "human_ended",
+  "stale_signal",
+  "unknown_skip",
+]);
+
 /** The states of the daemon's auto-submit record (`foreman_queues.workflow_auto_submit`). */
 export const WORKFLOW_AUTO_SUBMIT_STATES = ["armed", "submitting", "submitted", "held", "refused"] as const;
 export type WorkflowAutoSubmitState = (typeof WORKFLOW_AUTO_SUBMIT_STATES)[number];
@@ -55,9 +66,10 @@ export const WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX = 300;
 export const WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX = 80;
 
 /**
- * The daemon's record of one unstarted episode. Written only by the daemon, in one transaction
- * with the completion decision it settles. Phase 2 writes `submitting`, `submitted` and `refused`;
- * the auto-submit phase adds `armed` and `held` with `armedAt`, `dueAt` and `heldAt`.
+ * The daemon's record of one unstarted episode. Written only by the daemon. A submit writes
+ * `submitting`, then `submitted` or `refused`, in one transaction with the completion decision it
+ * settles. Delivering the precondition (the continuation, or the first held-gap relay) writes
+ * `armed` with `armedAt` and `dueAt`; the operator's **Hold** writes `held` with `heldAt`.
  */
 export const WorkflowAutoSubmitRecordSchema = z.object({
   bindingId: z.string().min(1).max(200),
@@ -128,6 +140,43 @@ export function recordFor(
   return record && matchesUnstartedExpected(record, identity) ? record : null;
 }
 
+/**
+ * Whether a stored record belongs to this binding, version and intent episode at this work
+ * generation or an earlier one. Arming and Hold are about the episode, not one generation: the
+ * continuation's own turn completes a later generation of the same episode, and a Hold lasts until
+ * a new accepted human prompt opens a new episode.
+ */
+function sameEpisode(
+  record: WorkflowAutoSubmitRecord,
+  identity: WorkflowUnstartedExpected,
+): boolean {
+  return record.bindingId === identity.bindingId
+    && record.workflowVersionId === identity.workflowVersionId
+    && record.episodeKey === identity.episodeKey
+    && record.generation <= identity.generation;
+}
+
+/**
+ * The armed record that covers this identity: armed for this generation, or for an earlier
+ * generation of the same episode. Null when the episode is not armed.
+ */
+export function armedRecordFor(
+  record: WorkflowAutoSubmitRecord | null,
+  identity: WorkflowUnstartedExpected,
+): WorkflowAutoSubmitRecord | null {
+  return record && record.state === "armed" && sameEpisode(record, identity) ? record : null;
+}
+
+/** When the operator held auto-submit for this identity's episode, or null when it is not held. */
+export function episodeHeldAt(
+  record: WorkflowAutoSubmitRecord | null,
+  identity: WorkflowUnstartedExpected,
+): number | null {
+  return record && record.state === "held" && record.heldAt !== null && sameEpisode(record, identity)
+    ? record.heldAt
+    : null;
+}
+
 /** The body of both operator routes. */
 export const WorkflowUnstartedSubmitSchema = z.object({ expected: WorkflowUnstartedExpectedSchema }).strict();
 
@@ -187,8 +236,8 @@ export interface WorkflowUnstartedInput {
   /** Foreman is enabled, Live, and the repository is trusted (`foremanMayActLive`). */
   foremanLive: boolean;
   /**
-   * Whether Foreman may submit on its own. The auto-submit phase computes it as the preview flag
-   * and the setting; until then every caller passes `false`, so every row is a notice.
+   * Whether Foreman may submit on its own: the `foreman-workflow-auto-submit` preview flag and the
+   * `autoSubmitUnstartedWorkflows` setting. False forces every row to a notice.
    */
   autoSubmitEnabled: boolean;
   /** The quiet window, `shipRecoveryMinutes`, in ms. */
@@ -207,8 +256,10 @@ export interface WorkflowUnstartedInput {
 export interface WorkflowUnstarted {
   cause: WorkflowUnstartedCause;
   mode: WorkflowUnstartedMode;
-  /** When Foreman submits on its own; null in notice mode or before the record is armed. */
+  /** When Foreman submits on its own; null in notice mode, before the record is armed, or while held. */
   dueAt: number | null;
+  /** When the operator held auto-submit for this episode, or null. A held row never counts down. */
+  heldAt: number | null;
   bindingId: string;
   workflowVersionId: string;
   episodeKey: string;
@@ -254,8 +305,8 @@ export function workflowUnstarted(input: WorkflowUnstartedInput): WorkflowUnstar
   });
   if (current?.state === "submitting" || current?.state === "submitted") return null;
 
-  // A refused (or, later, held or armed) record for this generation keeps its row even after its
-  // own submit consumed the generation: the refusal is the news, and Submit now must stay reachable.
+  // A refused, held or armed record for this generation keeps its row even after its own submit
+  // consumed the generation: the refusal is the news, and Submit now must stay reachable.
   const recorded = current?.state === "refused" || current?.state === "held" || current?.state === "armed"
     ? current.cause
     : null;
@@ -268,16 +319,36 @@ export function workflowUnstarted(input: WorkflowUnstartedInput): WorkflowUnstar
     || !input.foremanLive
     || !input.autoSubmitEnabled;
   const mode: WorkflowUnstartedMode = notice ? "notice" : "auto";
-  const armed = mode === "auto" && current?.state === "armed";
+  const identity = { bindingId: binding.id, workflowVersionId: binding.workflowVersionId, episodeKey, generation };
+  const heldAt = episodeHeldAt(record, identity);
   return {
     cause,
     mode,
-    dueAt: armed ? current.dueAt : null,
+    dueAt: mode === "auto" && heldAt === null ? armedDueAt(record, identity, cycle.completedAt, input.quietMs) : null,
+    heldAt,
     bindingId: binding.id,
     workflowVersionId: binding.workflowVersionId,
     episodeKey,
     generation,
   };
+}
+
+/**
+ * When an armed episode submits this generation. Armed for this generation, it is the record's own
+ * `dueAt`. Armed for an earlier generation of the same episode - the continuation's own turn
+ * completed this one, and Foreman's pass still did not start the workflow - it is one quiet window
+ * after this completion, and never sooner than the record's own due time: the continuation is sent
+ * once per episode, and the agent's answer gets the same grace the first completion did.
+ */
+function armedDueAt(
+  record: WorkflowAutoSubmitRecord | null,
+  identity: WorkflowUnstartedExpected,
+  completedAt: number,
+  quietMs: number,
+): number | null {
+  const armed = armedRecordFor(record, identity);
+  if (!armed || armed.dueAt === null) return null;
+  return armed.generation === identity.generation ? armed.dueAt : Math.max(armed.dueAt, completedAt + quietMs);
 }
 
 function unstartedCause(
@@ -314,6 +385,50 @@ function heldGapsRelayed(recovery: PromptedRecoveryState | null, generation: num
     && recovery.decisionGeneration === generation
     && recovery.lastDelivery !== "confirmed_undelivered";
 }
+
+/**
+ * Whether the shepherd admits this session for the unstarted-workflow net although its ordinary
+ * gate (`heldGapRecoveryApplies`) does not: an invited chat session whose active Foreman Complete
+ * binding may be auto-submitted. That covers a Dispatch-selected Workflow and a chip-bound one.
+ * Resident sessions never qualify: they get the notice only.
+ */
+export function unstartedAdmitsChat(kind: string | null | undefined, autoBound: boolean): boolean {
+  return kind === "chat" && autoBound;
+}
+
+/**
+ * The recovery reasons a session admitted only by `unstartedAdmitsChat` may be sent: the
+ * continuation, and the held-gap relay that is cause `held`'s precondition. Every other reason
+ * keeps the ordinary gate.
+ */
+export const UNSTARTED_CHAT_RECOVERY_REASONS: ReadonlySet<string> = new Set(["workflow_unstarted", "held_gaps"]);
+
+/**
+ * The daemon's answer to the Foreman worker about one session (`GET /api/workflow-unstarted`):
+ * whether its active Foreman Complete binding may be auto-submitted at all, and the classifier's
+ * answer with the names the continuation quotes. Advisory only: every claim recomputes it.
+ */
+export const WorkflowUnstartedViewSchema = z.object({
+  sessionId: z.string().min(1).max(200),
+  /** The session has an active Foreman Complete binding, and the preview flag and setting are on. */
+  autoBound: z.boolean(),
+  result: z.object({
+    cause: z.enum(WORKFLOW_UNSTARTED_CAUSES),
+    mode: z.enum(["auto", "notice"]),
+    dueAt: z.number().nullable(),
+    heldAt: z.number().nullable(),
+    /** The episode is armed, whether or not its countdown has run out. */
+    armed: z.boolean(),
+    bindingId: z.string().min(1).max(200),
+    workflowVersionId: z.string().min(1).max(200),
+    episodeKey: z.string().min(1).max(200),
+    generation: z.number().int().positive(),
+    workflowName: z.string().max(500),
+    workflowVersion: z.number().int(),
+  }).nullable(),
+});
+export type WorkflowUnstartedView = z.infer<typeof WorkflowUnstartedViewSchema>;
+export const WorkflowUnstartedViewsSchema = z.object({ items: z.array(WorkflowUnstartedViewSchema) });
 
 /**
  * The cause in plain words, for the inbox row, the bind chip and the away alert. Each reads as

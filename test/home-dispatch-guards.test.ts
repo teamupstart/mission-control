@@ -262,8 +262,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
   // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
   // /accept-and-start, which answer 404 with its preview off, and `workflow-unstarted` joins the
-  // snooze rules POST /api/attention/snoozes validates.
-  assert.equal(others.length, 633);
+  // snooze rules POST /api/attention/snoozes validates. Its automatic start adds GET
+  // /api/workflow-unstarted and POST /api/sessions/:id/workflow-unstarted/hold and /claim, which
+  // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
+  assert.equal(others.length, 636);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -289,7 +291,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "fa2b32975fcee3c6fe9ee48d8347dff819abfcf1ee69ce2f1b5e27fe1aebb49b");
+    "f084243ea71280992b83e6eb218589311732ed0b596867650acd081405582d91");
 });
 
 function sourceFiles(dir: string): string[] {

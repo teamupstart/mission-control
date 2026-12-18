@@ -43,3 +43,23 @@ export function unstartedExpected(facts: UnstartedStallFacts): WorkflowUnstarted
     generation: facts.generation,
   };
 }
+
+/** Whether the row counts down to Foreman's own start: armed, in auto mode, and not held. */
+export function unstartedCountingDown(facts: Pick<UnstartedStallFacts, "mode" | "dueAt" | "heldAt">): boolean {
+  return facts.mode === "auto" && facts.dueAt !== null && facts.heldAt === null;
+}
+
+/**
+ * The countdown sentence the row and the chip share, in whole minutes rounded up, so it never
+ * reads zero while time remains. Past its due time it says the start is imminent: the worker
+ * claims it on its next pass.
+ */
+export function unstartedCountdownText(dueAt: number, now: number): string {
+  const minutes = Math.ceil((dueAt - now) / 60_000);
+  return minutes > 0
+    ? `Starts automatically in ${minutes} min`
+    : "Starts automatically any moment now";
+}
+
+/** The held row's sentence, shared by the row and the chip. */
+export const UNSTARTED_HELD_TEXT = "Auto-submit held for this instruction";

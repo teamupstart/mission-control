@@ -5,11 +5,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { ForemanSettingsPanel } from "../src/web/components/ForemanSettingsPanel.tsx";
 import {
+  FOREMAN_FLAGGED_ANCHORS,
   FOREMAN_SETTINGS_TABS,
   foremanTabForAnchor,
+  foremanVisibleAnchors,
 } from "../src/web/lib/foreman-settings-tabs.ts";
 import { ALL_SETTINGS_CONTROLS as SETTINGS_CONTROLS } from "../src/web/lib/settings-search.ts";
 import type { ForemanState } from "../src/web/useForeman.ts";
+import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
+import { WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const OUTSIDE_TABS = new Set([
   "foreman/live-repos",
@@ -28,8 +32,12 @@ function renderPanel(): string {
     refresh: async () => {},
     error: null,
   };
+  // A preview-gated row is grouped too, so the panel renders with those previews on: the
+  // auto-submit setting draws only under its flag, and search hides it with the flag off.
+  const flags = { enableAll: false, overrides: { [WORKFLOW_AUTO_SUBMIT_FLAG_ID]: true } };
   return renderToStaticMarkup(
-    createElement(ForemanSettingsPanel, { state, onNavigate: () => {} }),
+    createElement(FeatureFlagsContext.Provider, { value: flags },
+      createElement(ForemanSettingsPanel, { state, onNavigate: () => {} })),
   );
 }
 
@@ -94,4 +102,21 @@ test("each tab states how many settings it holds, derived from the group table",
       `the ${group.id} tab's description does not announce its count`,
     );
   }
+});
+
+test("a tab counts a preview-gated row only while its flag draws it", () => {
+  const safety = FOREMAN_SETTINGS_TABS.find((group) => group.id === "safety")!;
+  const gated = Object.keys(FOREMAN_FLAGGED_ANCHORS);
+  assert.ok(gated.includes("foreman/auto-submit-unstarted-workflows"));
+  assert.equal(foremanVisibleAnchors(safety, () => true).length, safety.anchors.length);
+  assert.deepEqual(
+    foremanVisibleAnchors(safety, () => false),
+    safety.anchors.filter((anchor) => !gated.includes(anchor)),
+  );
+  const off = renderToStaticMarkup(createElement(ForemanSettingsPanel, {
+    state: { config: null, status: null, backlogPlan: null, episodes: [], update: async () => true, refresh: async () => {}, error: null },
+    onNavigate: () => {},
+  }));
+  assert.ok(!off.includes('data-anchor="foreman/auto-submit-unstarted-workflows"'), "the row drew with its preview off");
+  assert.match(off, new RegExp(`Safety<span class="sc-tab-count" aria-hidden="true">${safety.anchors.length - 1}</span>`));
 });

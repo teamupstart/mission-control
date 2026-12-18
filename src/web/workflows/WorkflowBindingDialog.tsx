@@ -20,7 +20,12 @@ import { Tooltip } from "../components/Tooltip.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import { api } from "../lib/api.ts";
 import { workflowCompletionStallReason } from "../lib/held.ts";
-import { unstartedExpected, useUnstartedWorkflow, type UnstartedStallFacts } from "../lib/workflow-unstarted.ts";
+import {
+  unstartedCountingDown,
+  unstartedExpected,
+  useUnstartedWorkflow,
+  type UnstartedStallFacts,
+} from "../lib/workflow-unstarted.ts";
 import { WorkflowApiError, workflowRequest } from "./workflowApi.ts";
 import {
   WorkflowEvidenceComposer,
@@ -196,7 +201,20 @@ export function WorkflowCompletionStallNotice({
       ? `The intent was accepted, but the workflow did not start: ${error}.`
       : `Nothing changed: ${error}.`);
   }
+  async function hold(facts: UnstartedStallFacts): Promise<void> {
+    setAccepting(true);
+    setAcceptError(null);
+    setStarted(null);
+    const res = await api.holdUnstartedWorkflow(sessionId, unstartedExpected(facts));
+    setAccepting(false);
+    if (res.ok) {
+      setStarted("Held auto-submit for this instruction. Submit bound version below still starts it.");
+      return;
+    }
+    setAcceptError(`Nothing changed: ${(res.error ?? "The request failed").replace(/[.\s]+$/, "")}.`);
+  }
   const offerAcceptAndStart = unstarted?.cause === "unresolved_intent" && hasObjective;
+  const offerHold = unstarted !== null && unstartedCountingDown(unstarted);
   return (
     <section className="modal-bleed workflow-binding-stall" role="status" aria-label="Workflow waiting on the goal">
       <p>{reason}</p>
@@ -221,6 +239,18 @@ export function WorkflowCompletionStallNotice({
             onClick={() => void acceptAndStart(unstarted)}
           >
             Accept intent and start workflow
+          </button>
+        </Tooltip>
+      )}
+      {offerHold && unstarted && (
+        <Tooltip label={`Stop Foreman from starting ${unstarted.workflowName} v${unstarted.workflowVersion} on its own for this instruction`}>
+          <button
+            type="button"
+            className="btn"
+            disabled={disabled || accepting}
+            onClick={() => void hold(unstarted)}
+          >
+            Hold
           </button>
         </Tooltip>
       )}

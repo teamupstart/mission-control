@@ -171,8 +171,17 @@ import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes,
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
 import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { WorkflowUnstartedSubmitSchema } from "@shared/workflow-unstarted.ts";
-import { acceptAndStartUnstartedWorkflow, submitUnstartedWorkflow } from "./workflow-unstarted.ts";
+import { unstartedAdmitsChat, WorkflowUnstartedSubmitSchema } from "@shared/workflow-unstarted.ts";
+import {
+  acceptAndStartUnstartedWorkflow,
+  armUnstartedAfterRecoveryClaim,
+  holdUnstartedWorkflow,
+  settleUnstartedArmDelivery,
+  submitUnstartedWorkflow,
+  type UnstartedDeps,
+  unstartedView,
+  unstartedViews,
+} from "./workflow-unstarted.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -8558,6 +8567,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Claim one exact pre-PR recovery attempt before Foreman types. The worker's earlier
   // snapshot is never authority: re-read every live owner and the checkout diff here, then
   // let the database compare-and-set the exact current recovery sequence.
+  // The unstarted-workflow wrappers' one set of deps. A record write emits no registry event, so
+  // each wrapper reports it through `onRecordChanged`, and the away watcher re-reads the Stuck
+  // rows and chips at once instead of on its next one-minute pass.
+  const unstartedRecordChanged = { onRecordChanged: () => away?.tick() };
+  const unstartedDepsFor = (workflows: NonNullable<ReturnType<typeof workflowManager>>): UnstartedDeps => ({
+    registry,
+    workflows,
+    ...unstartedRecordChanged,
+  });
+
   app.post("/api/sessions/:id/queue/ship-recovery/claim", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
@@ -8571,11 +8590,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // `foreman_complete` workflow still waits on Foreman's completion claim.
     const planStartsWorkflow = task?.kind === "plan"
       && planStartsWorkflowOnCompletion(task, manager.planPublicationContext(session.id));
+    // The unstarted-workflow net's own read (`foreman-workflow-auto-submit`): it admits a bound chat
+    // session for its continuation and held-gap relay, and names the cause the shepherd sends for.
+    const unstartedDeps = unstartedDepsFor(manager);
+    const unstarted = unstartedView(unstartedDeps, session);
     if (
       !queue
       || !task
       || session.task?.id !== task.id
-      || !heldGapRecoveryApplies(task.kind, planStartsWorkflow)
+      || !(heldGapRecoveryApplies(task.kind, planStartsWorkflow) || unstartedAdmitsChat(task.kind, unstarted?.autoBound ?? false))
       || !isActiveTask(task.status)
     ) {
       return c.json({ error: "the managed task is no longer current" }, 409);
@@ -8592,7 +8615,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // ownership so a stale foreman_complete answer cannot authorize this attempt.
     const livePlanStartsWorkflow = task.kind === "plan"
       && planStartsWorkflowOnCompletion(task, manager.planPublicationContext(session.id));
-    if (!heldGapRecoveryApplies(task.kind, livePlanStartsWorkflow)) {
+    const liveUnstarted = unstartedView(unstartedDeps, live);
+    if (!(heldGapRecoveryApplies(task.kind, livePlanStartsWorkflow) || unstartedAdmitsChat(task.kind, liveUnstarted?.autoBound ?? false))) {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     const cfg = getForemanConfig();
@@ -8613,6 +8637,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       featureEnabled: cfg.keepShipTasksMoving,
       mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
       recoveryMinutes: cfg.shipRecoveryMinutes,
+      unstarted: liveUnstarted,
       now: Date.now(),
     };
     const decision = parsed.data.deliveryRoute === "immediate-held"
@@ -8631,9 +8656,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     const claimed = registry.claimPromptedRecovery(session.id, parsed.data);
-    return claimed
-      ? c.json(claimed)
-      : c.json({ error: "the ship recovery state changed before it could be claimed" }, 409);
+    if (!claimed) return c.json({ error: "the ship recovery state changed before it could be claimed" }, 409);
+    // The unstarted-workflow precondition was just sent: arm its countdown. A failed arm costs the
+    // auto-submit for this send, never the send itself.
+    try {
+      armUnstartedAfterRecoveryClaim(unstartedDeps, session.id, parsed.data);
+    } catch (error) {
+      console.error(`[workflow-unstarted] could not arm ${session.id}:`, error);
+    }
+    return c.json(claimed);
   });
 
   // A success confirms the audit projection. Only positive evidence that nothing reached
@@ -8645,9 +8676,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, PromptedRecoveryDeliverySchema);
     if (!parsed.ok) return parsed.res;
     const resolved = registry.resolvePromptedRecoveryDelivery(session.id, parsed.data);
-    return resolved
-      ? c.json(resolved)
-      : c.json({ error: "no matching current ship recovery claim" }, 409);
+    if (!resolved) return c.json({ error: "no matching current ship recovery claim" }, 409);
+    try {
+      settleUnstartedArmDelivery(unstartedRecordChanged, session, parsed.data);
+    } catch (error) {
+      console.error(`[workflow-unstarted] could not follow the delivery for ${session.id}:`, error);
+    }
+    return c.json(resolved);
   });
 
   // The full intent record, including its durable objective and latest human prompt.
@@ -8686,9 +8721,40 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // The unstarted-workflow safety net (docs/workflows.md#when-a-bound-workflow-has-not-started):
-  // the inbox row's Submit now, and Accept intent and start workflow for an unresolved intent.
-  // The operator's alone: Foreman's own submit is a later phase with its own route. Each names the
-  // episode it was drawn for, and the daemon recomputes the classification before acting.
+  // the inbox row's Submit now and Hold, and Accept intent and start workflow for an unresolved
+  // intent, which are the operator's; and Foreman's view and claim, which are the worker's. Each
+  // action names the episode it was drawn for, and the daemon recomputes the classification first.
+  app.get("/api/workflow-unstarted", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), (c) => {
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    return c.json({ items: unstartedViews(unstartedDepsFor(manager), registry.sessionList()) });
+  });
+  // Foreman's own submit at the end of the countdown. The worker's due list is never authority:
+  // `submitUnstartedWorkflow` re-reads every condition and wins only an `armed` record.
+  app.post("/api/sessions/:id/workflow-unstarted/claim", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman claims an unstarted workflow." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = submitUnstartedWorkflow(
+      unstartedDepsFor(manager), c.req.param("id"), parsed.data.expected, "foreman",
+    );
+    return result.ok
+      ? c.json({ record: result.record, runId: result.runId, idempotent: result.idempotent }, result.idempotent ? 200 : 202)
+      : c.json({ error: result.error, code: result.code, record: result.record }, result.status);
+  });
+  app.post("/api/sessions/:id/workflow-unstarted/hold", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can hold this workflow." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = holdUnstartedWorkflow(unstartedDepsFor(manager), c.req.param("id"), parsed.data.expected);
+    return result.ok
+      ? c.json({ record: result.record, idempotent: result.idempotent })
+      : c.json({ error: result.error, code: result.code }, result.status);
+  });
   app.post("/api/sessions/:id/workflow-unstarted/submit", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
     if (!isIntentOperator(c)) return c.json({ error: "Only the operator can start this workflow from here." }, 403);
     const manager = workflowManager();
@@ -8696,7 +8762,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
     if (!parsed.ok) return parsed.res;
     const result = submitUnstartedWorkflow(
-      { registry, workflows: manager }, c.req.param("id"), parsed.data.expected, "operator",
+      unstartedDepsFor(manager), c.req.param("id"), parsed.data.expected, "operator",
     );
     return result.ok
       ? c.json({ record: result.record, runId: result.runId, idempotent: result.idempotent }, result.idempotent ? 200 : 202)
@@ -8714,7 +8780,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
     if (!parsed.ok) return parsed.res;
     const result = acceptAndStartUnstartedWorkflow(
-      { registry, workflows: manager },
+      unstartedDepsFor(manager),
       c.req.param("id"),
       parsed.data.expected,
       featureEnabled(EDITABLE_INTENT_FLAG_ID),

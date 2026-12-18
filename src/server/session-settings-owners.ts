@@ -313,6 +313,7 @@ export function typedSettings(
       ["backlogRespectOpenPrs", "Keep open pull requests out of autopilot"],
       ["skipScoutWrapup", "Exclude Scouts from automatic wrap-up", "foreman-skip-scout-wrapup"],
       ["skipReviewArtifactWrapup", "Exclude review artifacts from automatic wrap-up", "foreman-skip-review-artifact-wrapup"],
+      ["autoSubmitUnstartedWorkflows", "Auto-submit idle bound workflows", "foreman-auto-submit-unstarted-workflows"],
     ] as const).map(([id, label, control]) => ({
       key: `foreman.${id}`, control, label, keywords: ["automation", "Foreman"],
       access: "protected" as const, destination: "Settings > Foreman",

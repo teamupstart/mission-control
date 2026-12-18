@@ -1,3 +1,6 @@
+import { WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
+
 // The Foreman settings groups, in the order the strip renders and the keyboard walks them.
 //
 // This is the one answer to which tab owns a settings anchor. There is no Models group any
@@ -33,9 +36,29 @@ export const FOREMAN_SETTINGS_TABS = [
       "foreman/skip-scout-wrapup",
       "foreman/skip-review-artifact-wrapup",
       "foreman/ship-recovery-minutes",
+      "foreman/auto-submit-unstarted-workflows",
     ],
   },
 ] as const;
+
+/**
+ * Grouped anchors the panel draws only under a preview flag. A tab counts one only while its flag
+ * is on, so the badge never promises a row the panel leaves out.
+ */
+export const FOREMAN_FLAGGED_ANCHORS: Readonly<Partial<Record<string, FeatureFlagId>>> = {
+  "foreman/auto-submit-unstarted-workflows": WORKFLOW_AUTO_SUBMIT_FLAG_ID,
+};
+
+/** The group's anchors the panel draws under the given flags. */
+export function foremanVisibleAnchors(
+  group: (typeof FOREMAN_SETTINGS_TABS)[number],
+  flagOn: (id: FeatureFlagId) => boolean,
+): readonly string[] {
+  return (group.anchors as readonly string[]).filter((anchor) => {
+    const flag = FOREMAN_FLAGGED_ANCHORS[anchor];
+    return flag === undefined || flagOn(flag);
+  });
+}
 
 export type ForemanSettingsTabId = (typeof FOREMAN_SETTINGS_TABS)[number]["id"];
 

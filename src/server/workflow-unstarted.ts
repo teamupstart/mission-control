@@ -2,30 +2,41 @@
 // classifier needs, projects one row per bound session whose Foreman Complete workflow has not
 // started after finished work, and owns the submit that starts it.
 //
-// The Foreman worker never calls this module: it is the daemon's, and the only writer of the
-// record and the completion decision it settles. See
+// The Foreman worker never imports this module: it reaches it over the daemon's routes (the view,
+// the recovery claim that arms a countdown, the claim that submits at its end). The daemon is the
+// only writer of the record and the completion decision it settles. See
 // docs/plans/foreman-unstarted-workflow-safety-net/plan.md, sections 5.2 to 5.4.
 
+import { WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { hasOperatorHandoffHold } from "@shared/goal.ts";
+import type { ForemanConfig, PromptedRecoveryClaim, PromptedRecoveryDelivery } from "@shared/protocol.ts";
+import { settledIdle } from "@shared/session.ts";
 import type { WorkflowUnstartedFacts } from "@shared/stall.ts";
 import type { PromptedCompletionOutcome, Session } from "@shared/types.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
 import {
+  armedRecordFor,
   matchesUnstartedExpected,
   recordFor,
+  UNSTARTED_CONTINUATION_CAUSES,
   unstartedRequestId,
   workflowUnstarted,
   type WorkflowAutoSubmitRecord,
   type WorkflowUnstarted,
   type WorkflowUnstartedExpected,
+  type WorkflowUnstartedView,
 } from "@shared/workflow-unstarted.ts";
 import {
+  armWorkflowUnstarted,
   beginWorkflowUnstartedSubmit,
   getQueueRow,
+  holdWorkflowUnstarted,
   readWorkflowAutoSubmit,
+  settleWorkflowUnstartedArm,
   settleWorkflowUnstartedSubmit,
 } from "./db.ts";
-import { recordCompletionDecision } from "./foreman/decision-log.ts";
+import { featureEnabled } from "./feature-flags/index.ts";
+import { recordCompletionDecision, recordUnstartedWorkflowEvent } from "./foreman/decision-log.ts";
 import { getForemanConfig, leaderAlive } from "./foreman/config.ts";
 import { followupPrs } from "./foreman/review-followup.ts";
 import { foremanMayActLive } from "./foreman/verdict.ts";
@@ -44,6 +55,23 @@ export type UnstartedRegistry = Pick<
 export interface UnstartedDeps {
   registry: UnstartedRegistry;
   workflows: Pick<WorkflowManager, "store" | "enqueueSubmit">;
+  /**
+   * Told after any write that moves a session's auto-submit record: arm, delivery settle, Hold
+   * and every submit outcome. The record lives outside the registry, so its writes emit no
+   * event, and the rows drawn from it (the Stuck row, the chip) would wait for the next clock
+   * pass. The daemon passes the away watcher's stall pass. Each wrapper below owns this call, so
+   * no route has to remember it.
+   */
+  onRecordChanged?: () => void;
+}
+
+/** Tell the deps the record moved. A failed listener costs only the early redraw. */
+function recordChanged(deps: Pick<UnstartedDeps, "onRecordChanged">): void {
+  try {
+    deps.onRecordChanged?.();
+  } catch (error) {
+    console.error("[workflow-unstarted] could not refresh the rows after a record change:", error);
+  }
 }
 
 /** Everything the projection read for one session, so a submit can compare against it. */
@@ -95,9 +123,7 @@ function readUnstarted(
     operatorHold: hasOperatorHandoffHold(objective) || Boolean(explicitHandoffRestriction(objective)),
     hasTaskOwnedOpenPr: followupPrs(session).length > 0,
     foremanLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
-    // Phase 2 builds the notice only. The auto-submit phase replaces this constant with the
-    // preview flag and the `autoSubmitUnstartedWorkflows` setting, and adds arming.
-    autoSubmitEnabled: false,
+    autoSubmitEnabled: autoSubmitEnabled(cfg),
     quietMs: cfg.shipRecoveryMinutes * 60_000,
     record,
     acceptedIntent,
@@ -117,6 +143,15 @@ function readUnstarted(
   };
 }
 
+/**
+ * Whether Foreman may submit an unstarted workflow on its own at all: the preview flag and the
+ * `autoSubmitUnstartedWorkflows` setting. Either off forces every row to a notice, refuses the
+ * Foreman claim, and sends no continuation.
+ */
+export function autoSubmitEnabled(cfg: Pick<ForemanConfig, "autoSubmitUnstartedWorkflows">): boolean {
+  return featureEnabled(WORKFLOW_AUTO_SUBMIT_FLAG_ID) && cfg.autoSubmitUnstartedWorkflows;
+}
+
 /** The stall facts one reading draws: what the row, the chip and the alert say. */
 function projectionOf(reading: UnstartedReading, foremanRunning: boolean): WorkflowUnstartedFacts {
   const { result, record } = reading;
@@ -131,10 +166,11 @@ function projectionOf(reading: UnstartedReading, foremanRunning: boolean): Workf
     generation: result.generation,
     cause: result.cause,
     // An `auto` result with no armed record is drawn exactly like a notice: Submit now, no
-    // countdown. Nothing arms a record before the auto-submit phase.
+    // countdown, until the shepherd's precondition send arms it. A held one is too, with its
+    // held line.
     mode: result.dueAt === null ? "notice" : result.mode,
     dueAt: result.dueAt,
-    heldAt: current?.heldAt ?? null,
+    heldAt: result.heldAt,
     refusal: current?.state === "refused" ? current.refusal : null,
     refusalCode: current?.state === "refused" ? current.refusalCode : null,
     objective: objective && objective.length > OBJECTIVE_QUOTE_MAX
@@ -171,7 +207,7 @@ export function unstartedProjections(
   return out;
 }
 
-export type UnstartedSubmitOrigin = "operator";
+export type UnstartedSubmitOrigin = "operator" | "foreman";
 
 export type UnstartedSubmitResult =
   | { ok: true; record: WorkflowAutoSubmitRecord; runId: string; idempotent: boolean }
@@ -191,9 +227,13 @@ const STALE = "This session's workflow is no longer waiting on the same finished
  * Start the bound workflow that Foreman's own pass did not, for one session.
  *
  * 1. Recompute the classification from live state and compare `bindingId`, `workflowVersionId`,
- *    `episodeKey` and `generation` with what the caller saw.
+ *    `episodeKey` and `generation` with what the caller saw. For `origin: "foreman"` also require
+ *    the preview flag and the setting, Foreman Live in a trusted repository, auto mode, no Hold,
+ *    an armed countdown that has run out, and a session settled idle for a whole quiet window
+ *    (`foremanSubmitRefusal`). A refusal there changes nothing.
  * 2. Win the record in one transaction (`beginWorkflowUnstartedSubmit`), settling the
- *    generation's completion decision with `operator_submitted` in the same transaction. That
+ *    generation's completion decision with the origin's outcome (`operator_submitted`, or
+ *    `auto_submitted` for Foreman, which may move only an armed record) in the same transaction. That
  *    decision records the operator's request, not its result: the record and the `foreman.log`
  *    line say whether the run started, and a refused start keeps the row with Submit now.
  * 3. Submit through the existing bound-version path with the deterministic request id, so a
@@ -242,7 +282,11 @@ export function submitUnstartedWorkflow(
   if (!reading || !matchesUnstartedExpected(reading.result, expected)) {
     return { ok: false, status: 409, code: "stale_expectation", error: STALE, record: readWorkflowAutoSubmit(noteKey) };
   }
-  const outcome = "operator_submitted" as const;
+  if (origin === "foreman") {
+    const refused = foremanSubmitRefusal(reading, getForemanConfig(), now);
+    if (refused) return { ok: false, status: 409, ...refused, record: reading.record };
+  }
+  const outcome = origin === "foreman" ? "auto_submitted" as const : "operator_submitted" as const;
   const begun = beginWorkflowUnstartedSubmit({
     noteKey,
     sessionCwd: session.cwd,
@@ -251,7 +295,9 @@ export function submitUnstartedWorkflow(
     observedRecord: reading.record,
     consumedOutcome: reading.consumedOutcome,
     outcome,
-    summary: `the operator asked to start ${reading.workflowName} v${reading.workflowVersion}`,
+    summary: origin === "foreman"
+      ? `Foreman started ${reading.workflowName} v${reading.workflowVersion} at the end of its countdown`
+      : `the operator asked to start ${reading.workflowName} v${reading.workflowVersion}`,
     now,
   });
   if (!begun.ok) {
@@ -274,8 +320,8 @@ export function submitUnstartedWorkflow(
     episodeKey: expected.episodeKey,
     outcome,
     summary: runId
-      ? `operator started the unstarted workflow (${reading.result.cause})`
-      : `operator submit refused (${reading.result.cause})`,
+      ? `${origin} started the unstarted workflow (${reading.result.cause})`
+      : `${origin} submit refused (${reading.result.cause})`,
     gaps: [],
     origin,
     ...(reading.consumedOutcome ? { previousOutcome: reading.consumedOutcome } : {}),
@@ -293,6 +339,7 @@ export function submitUnstartedWorkflow(
       refusal: "The workflow could not be started. Try again.",
       refusalCode: "submit_failed",
     }, now);
+    recordChanged(deps);
     const logged = decisionLine(undefined, "submit_failed");
     if (logged) console.warn(`[workflow-unstarted] could not record the failed submit in foreman.log: ${logged}`);
     throw error;
@@ -303,6 +350,7 @@ export function submitUnstartedWorkflow(
       refusal: result.message,
       refusalCode: result.reason,
     }, now);
+    recordChanged(deps);
     const logged = decisionLine(undefined, result.reason);
     if (logged) console.warn(`[workflow-unstarted] could not record the refusal in foreman.log: ${logged}`);
     const reviewId = result.reason === "intent_proposal_open"
@@ -321,10 +369,235 @@ export function submitUnstartedWorkflow(
   const runId = result.value.run.id;
   const record = settleWorkflowUnstartedSubmit(noteKey, expected, { state: "submitted", runId }, now)
     ?? begun.record;
+  recordChanged(deps);
   const logged = decisionLine(runId);
   if (logged) console.warn(`[workflow-unstarted] could not record the submit in foreman.log: ${logged}`);
   console.log(`[workflow-unstarted] ${session.name}: ${origin} submitted ${reading.workflowName} run ${runId}`);
   return { ok: true, record, runId, idempotent: result.idempotent ?? false };
+}
+
+/**
+ * Why Foreman may not submit this reading on its own now, or null when it may. Each check is the
+ * daemon's own live read, never the worker's snapshot. None of them writes: an early, held,
+ * unsettled or no-longer-authorized claim leaves the record as it is, and the row redraws from the
+ * same live state (a setting turned off mid-countdown drops the countdown on the next pass).
+ */
+function foremanSubmitRefusal(
+  reading: UnstartedReading,
+  cfg: ForemanConfig,
+  now: number,
+): { code: string; error: string } | null {
+  const { result, session } = reading;
+  if (!featureEnabled(WORKFLOW_AUTO_SUBMIT_FLAG_ID)) {
+    return { code: "auto_submit_disabled", error: "The foreman-workflow-auto-submit preview is off." };
+  }
+  if (!cfg.autoSubmitUnstartedWorkflows) {
+    return { code: "auto_submit_off", error: "Auto-submit idle bound workflows is off." };
+  }
+  if (!foremanMayActLive(cfg, session.cwd, session.repoRoot)) {
+    return { code: "not_live", error: "Foreman is not Live in a trusted repository." };
+  }
+  if (result.mode !== "auto") {
+    return { code: "notice_only", error: "Only the operator can start this workflow." };
+  }
+  if (result.heldAt !== null) {
+    return { code: "held", error: "Auto-submit is held for this instruction." };
+  }
+  const armed = armedRecordFor(reading.record, result);
+  if (!armed || result.dueAt === null) {
+    return { code: "not_armed", error: "Foreman has not sent this session its continuation yet." };
+  }
+  if (now < result.dueAt) {
+    return { code: "not_due", error: "The countdown has not run out." };
+  }
+  // Settled idle for a whole quiet window: a session that did anything since it was armed (or since
+  // the completion the countdown now waits on) waits out the window again before Foreman acts.
+  if (!settledIdle(session, now, cfg.shipRecoveryMinutes * 60_000)) {
+    return { code: "not_settled", error: "The session has been active since auto-submit was armed." };
+  }
+  return null;
+}
+
+/**
+ * The view the Foreman worker reads for one session (`GET /api/workflow-unstarted`): whether its
+ * active Foreman Complete binding may be auto-submitted at all, which is what admits a bound chat
+ * session to the shepherd, and the classifier's answer with the names the continuation quotes.
+ * Null for a session with no active Foreman Complete binding.
+ */
+export function unstartedView(
+  deps: UnstartedDeps,
+  session: Session,
+  now = Date.now(),
+): WorkflowUnstartedView | null {
+  if (session.state === "exited") return null;
+  const binding = deps.workflows.store.activeBindingForNote(noteKeyFor(session));
+  if (!binding || binding.triggerMode !== "foreman_complete") return null;
+  const cfg = getForemanConfig();
+  const reading = readUnstarted(deps, session, now);
+  const result = reading?.result ?? null;
+  return {
+    sessionId: session.id,
+    autoBound: autoSubmitEnabled(cfg) && session.task?.kind !== "resident",
+    result: result && reading
+      ? {
+          cause: result.cause,
+          mode: result.mode,
+          dueAt: result.dueAt,
+          heldAt: result.heldAt,
+          armed: armedRecordFor(reading.record, result) !== null,
+          bindingId: result.bindingId,
+          workflowVersionId: result.workflowVersionId,
+          episodeKey: result.episodeKey,
+          generation: result.generation,
+          workflowName: reading.workflowName,
+          workflowVersion: reading.workflowVersion,
+        }
+      : null,
+  };
+}
+
+/** Every live session's view; a failed read for one session costs only its entry. */
+export function unstartedViews(
+  deps: UnstartedDeps,
+  sessions: readonly Session[],
+  now = Date.now(),
+): WorkflowUnstartedView[] {
+  const out: WorkflowUnstartedView[] = [];
+  for (const session of sessions) {
+    try {
+      const view = unstartedView(deps, session, now);
+      if (view) out.push(view);
+    } catch (error) {
+      console.error(`[workflow-unstarted] could not read ${session.id} for Foreman:`, error);
+    }
+  }
+  return out;
+}
+
+/**
+ * Arm the countdown once the shepherd claimed its precondition send: the `workflow_unstarted`
+ * continuation (causes 1, 2, 3 and unknown) or a held-gap relay (cause 6). A claimed send counts
+ * as delivered until its worker positively releases it, so a lost response cannot loop sends; the
+ * delivery confirmation re-stamps the time. Arms only an `auto` reading for exactly the claimed
+ * generation and episode, and never over a Hold or a submit. Returns the armed record, or null.
+ */
+export function armUnstartedAfterRecoveryClaim(
+  deps: UnstartedDeps,
+  sessionId: string,
+  claim: Pick<PromptedRecoveryClaim, "reason" | "generation" | "episodeKey">,
+  now = Date.now(),
+): WorkflowAutoSubmitRecord | null {
+  if (claim.reason !== "workflow_unstarted" && claim.reason !== "held_gaps") return null;
+  const session = deps.registry.getSession(sessionId);
+  if (!session) return null;
+  const reading = readUnstarted(deps, session, now);
+  if (!reading) return null;
+  const { result } = reading;
+  const precondition = claim.reason === "held_gaps"
+    ? result.cause === "held"
+    : UNSTARTED_CONTINUATION_CAUSES.has(result.cause);
+  if (
+    !precondition
+    || result.mode !== "auto"
+    || result.heldAt !== null
+    || result.generation !== claim.generation
+    || result.episodeKey !== claim.episodeKey
+  ) {
+    return null;
+  }
+  const quietMs = getForemanConfig().shipRecoveryMinutes * 60_000;
+  const armed = armWorkflowUnstarted(reading.noteKey, {
+    bindingId: result.bindingId,
+    workflowVersionId: result.workflowVersionId,
+    episodeKey: result.episodeKey,
+    generation: result.generation,
+  }, result.cause, now, now + quietMs);
+  if (!armed) return null;
+  recordChanged(deps);
+  const logged = recordUnstartedWorkflowEvent({
+    at: now,
+    event: "armed",
+    origin: "foreman",
+    sessionId: session.id,
+    sessionName: session.name,
+    generation: armed.generation,
+    episodeKey: armed.episodeKey,
+    cause: armed.cause,
+    dueAt: armed.dueAt,
+  });
+  if (logged) console.warn(`[workflow-unstarted] could not record the arming in foreman.log: ${logged}`);
+  return armed;
+}
+
+/**
+ * Follow a recovery send's delivery onto the countdown it armed (`settleWorkflowUnstartedArm`).
+ * Returns whether a countdown was re-stamped or disarmed. It needs no workflow manager, so it
+ * takes only the record-changed listener.
+ */
+export function settleUnstartedArmDelivery(
+  deps: Pick<UnstartedDeps, "onRecordChanged">,
+  session: Session,
+  delivery: Pick<PromptedRecoveryDelivery, "reason" | "generation" | "episodeKey" | "delivery">,
+  now = Date.now(),
+): boolean {
+  if (delivery.reason !== "workflow_unstarted" && delivery.reason !== "held_gaps") return false;
+  const changed = settleWorkflowUnstartedArm(
+    noteKeyFor(session),
+    { episodeKey: delivery.episodeKey, generation: delivery.generation },
+    delivery.delivery,
+    now,
+    getForemanConfig().shipRecoveryMinutes * 60_000,
+  ) !== null;
+  if (changed) recordChanged(deps);
+  return changed;
+}
+
+export type HoldUnstartedResult =
+  | { ok: true; record: WorkflowAutoSubmitRecord; idempotent: boolean }
+  | { ok: false; status: 404 | 409; code: string; error: string };
+
+/**
+ * The operator's **Hold**: stop Foreman's auto-submit for this instruction. It recomputes the
+ * classification, requires the row the operator clicked, and records `held` for its episode. It
+ * stops only the unattended submit: **Submit now** stays, and a new accepted human prompt opens a
+ * new episode the Hold does not reach.
+ */
+export function holdUnstartedWorkflow(
+  deps: UnstartedDeps,
+  sessionId: string,
+  expected: WorkflowUnstartedExpected,
+  now = Date.now(),
+): HoldUnstartedResult {
+  const session = deps.registry.getSession(sessionId);
+  if (!session || session.state === "exited") {
+    return { ok: false, status: 404, code: "session_unavailable", error: "No such live session" };
+  }
+  const reading = readUnstarted(deps, session, now);
+  if (!reading || !matchesUnstartedExpected(reading.result, expected)) {
+    return { ok: false, status: 409, code: "stale_expectation", error: STALE };
+  }
+  if (reading.result.mode !== "auto") {
+    return { ok: false, status: 409, code: "notice_only", error: "Foreman would not start this workflow on its own." };
+  }
+  const held = holdWorkflowUnstarted(reading.noteKey, expected, reading.result.cause, now);
+  if (!held.ok) {
+    return { ok: false, status: 409, code: "submit_in_progress", error: "This workflow is already starting." };
+  }
+  if (!held.idempotent) {
+    recordChanged(deps);
+    const logged = recordUnstartedWorkflowEvent({
+      at: now,
+      event: "held",
+      origin: "operator",
+      sessionId: session.id,
+      sessionName: session.name,
+      generation: expected.generation,
+      episodeKey: expected.episodeKey,
+      cause: reading.result.cause,
+    });
+    if (logged) console.warn(`[workflow-unstarted] could not record the hold in foreman.log: ${logged}`);
+  }
+  return { ok: true, record: held.record, idempotent: held.idempotent };
 }
 
 export type AcceptAndStartResult =

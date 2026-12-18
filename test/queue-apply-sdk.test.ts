@@ -59,6 +59,7 @@ const LIVE_CFG: ForemanConfig = {
   trackCiFailures: true,
   keepShipTasksMoving: true,
   shipRecoveryMinutes: 20,
+  autoSubmitUnstartedWorkflows: true,
   triage: "off",
   maxFixAttempts: 3,
   maxFixRounds: 10,

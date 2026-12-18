@@ -42,6 +42,8 @@ import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
 import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlags } from "@shared/feature-flags.ts";
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
+  armedRecordFor,
+  episodeHeldAt,
   matchesUnstartedExpected,
   parseWorkflowAutoSubmitRecord,
   recordFor,
@@ -21001,7 +21003,10 @@ export interface BeginWorkflowUnstartedSubmitInput {
    * generation was unconsumed. A consumed generation stays consumed and keeps this decision.
    */
   consumedOutcome: PromptedCompletionOutcome | null;
-  /** The completion outcome this origin records. Only `operator_submitted` is written today. */
+  /**
+   * The completion outcome this origin records: `operator_submitted` for the operator, and
+   * `auto_submitted` for Foreman, which may move only an `armed` record.
+   */
   outcome: Extract<PromptedCompletionOutcome, "operator_submitted" | "auto_submitted">;
   summary: string;
   now: number;
@@ -21015,12 +21020,46 @@ export type BeginWorkflowUnstartedSubmitResult =
 const OPERATOR_SUBMITTABLE: ReadonlySet<WorkflowAutoSubmitRecord["state"]> = new Set(["armed", "held", "refused"]);
 
 /**
+ * Whether the stored record lets this submit win, compared against what the recompute read.
+ *
+ * - The operator: the record for exactly this identity, or none, on both sides, in a state an
+ *   operator may move (absent, `armed`, `held` or `refused`).
+ * - Foreman: the episode's armed record (`armedRecordFor`, this generation or an earlier one of
+ *   the same episode) on both sides, at the same generation. Every other stored state loses,
+ *   absent included: Foreman submits only what it armed.
+ */
+function unstartedSubmitWins(
+  stored: WorkflowAutoSubmitRecord | null,
+  observed: BeginWorkflowUnstartedSubmitInput["observedRecord"],
+  expected: WorkflowUnstartedExpected,
+  outcome: BeginWorkflowUnstartedSubmitInput["outcome"],
+): { ok: true; carried: WorkflowAutoSubmitRecord | null } | { ok: false } {
+  if (outcome === "auto_submitted") {
+    const armed = armedRecordFor(stored, expected);
+    const observedArmed = observed !== null
+      && observed.state === "armed"
+      && observed.bindingId === expected.bindingId
+      && observed.workflowVersionId === expected.workflowVersionId
+      && observed.episodeKey === expected.episodeKey
+      && observed.generation <= expected.generation;
+    if (!armed || !observedArmed || armed.generation !== observed.generation) return { ok: false };
+    return { ok: true, carried: armed };
+  }
+  const storedCurrent = recordFor(stored, expected);
+  const observedCurrent = observed && matchesUnstartedExpected(observed, expected) ? observed : null;
+  if ((storedCurrent?.state ?? null) !== (observedCurrent?.state ?? null)) return { ok: false };
+  if (storedCurrent && !OPERATOR_SUBMITTABLE.has(storedCurrent.state)) return { ok: false };
+  return { ok: true, carried: storedCurrent };
+}
+
+/**
  * Win the right to submit one unstarted workflow, in one transaction.
  *
- * The compare is the stored record against what the recompute read: the same binding, version,
- * episode, generation and state, or no record (or one for another binding, version, episode or
- * generation) on both sides. The set moves it to `submitting`, from absent, `armed`, `held` or `refused`; a record
- * already `submitting` or `submitted` loses. That transition, not the generation consume, is the
+ * The compare is the stored record against what the recompute read (`unstartedSubmitWins`). For
+ * the operator: the same binding, version, episode, generation and state, or no record (or one for
+ * another binding, version, episode or generation) on both sides, moved from absent, `armed`,
+ * `held` or `refused`. For Foreman: the episode's `armed` record, and nothing else. A record
+ * already `submitting` or `submitted` always loses. That transition, not the generation consume, is the
  * single winner of any race between two clicks, two dashboards, or a click and Foreman.
  *
  * In the same transaction the generation's completion decision is settled. An unconsumed
@@ -21040,18 +21079,12 @@ export function beginWorkflowUnstartedSubmit(
       .get(input.noteKey) as unknown as (QueueRow & { workflow_auto_submit: string | null }) | undefined;
     const stored = parseWorkflowAutoSubmitRecord(row?.workflow_auto_submit);
     const { expected } = input;
-    const storedCurrent = recordFor(stored, expected);
-    const observedCurrent = input.observedRecord && matchesUnstartedExpected(input.observedRecord, expected)
-      ? input.observedRecord
-      : null;
-    if ((storedCurrent?.state ?? null) !== (observedCurrent?.state ?? null)) {
+    const wins = unstartedSubmitWins(stored, input.observedRecord, expected, input.outcome);
+    if (!wins.ok) {
       d.exec("ROLLBACK");
       return { ok: false, reason: "record_changed" };
     }
-    if (storedCurrent && !OPERATOR_SUBMITTABLE.has(storedCurrent.state)) {
-      d.exec("ROLLBACK");
-      return { ok: false, reason: "record_changed" };
-    }
+    const storedCurrent = wins.carried;
     if (input.consumedOutcome === null) {
       const consumed = consumePromptedGeneration({
         noteKey: input.noteKey,
@@ -21152,6 +21185,146 @@ export function settleWorkflowUnstartedSubmit(
     }
     throw error;
   }
+}
+
+/** Write one record, inside the caller's transaction. */
+function writeWorkflowAutoSubmit(d: DatabaseSync, noteKey: string, record: WorkflowAutoSubmitRecord | null, now: number): void {
+  d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
+    .run(record ? JSON.stringify(WorkflowAutoSubmitRecordSchema.parse(record)) : null, now, noteKey);
+}
+
+/** Run `body` in one immediate transaction; a null answer rolls it back. */
+function inAutoSubmitTransaction<T>(d: DatabaseSync, body: () => T | null): T | null {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    const result = body();
+    d.exec(result === null ? "ROLLBACK" : "COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK");
+    } catch {
+      // The transaction already ended.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Arm auto-submit for one unstarted episode, once its precondition was sent: the shepherd's
+ * `workflow_unstarted` continuation, or the first held-gap relay. `armedAt` is the claim, because a
+ * claimed send counts as delivered until its worker positively releases it; the delivery
+ * confirmation re-stamps it (`settleWorkflowUnstartedArm`).
+ *
+ * It never overrides the operator or a submit: a Hold for the episode, or a record for exactly
+ * this identity that is `submitting`, `submitted`, `refused` or `held`, leaves the row as it is and
+ * answers null. A record already armed for this identity is re-stamped. Anything else - no record,
+ * or one for an earlier generation, episode or binding - is replaced.
+ */
+export function armWorkflowUnstarted(
+  noteKey: string,
+  identity: WorkflowUnstartedExpected,
+  cause: WorkflowUnstartedCause,
+  armedAt: number,
+  dueAt: number,
+  d: DatabaseSync = openDb(),
+): WorkflowAutoSubmitRecord | null {
+  return inAutoSubmitTransaction(d, () => {
+    const stored = readWorkflowAutoSubmit(noteKey, d);
+    if (episodeHeldAt(stored, identity) !== null) return null;
+    const current = recordFor(stored, identity);
+    if (current && current.state !== "armed") return null;
+    const record: WorkflowAutoSubmitRecord = {
+      ...identity,
+      cause,
+      armedAt,
+      dueAt,
+      heldAt: null,
+      state: "armed",
+      runId: null,
+      refusal: null,
+      refusalCode: null,
+    };
+    const changed = d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
+      .run(JSON.stringify(WorkflowAutoSubmitRecordSchema.parse(record)), armedAt, noteKey);
+    return Number(changed.changes) === 1 ? record : null;
+  });
+}
+
+/**
+ * Follow a precondition send's delivery onto its armed record. `delivered` re-stamps `armedAt`
+ * at the confirmation and `dueAt` one quiet window after it. `confirmed_undelivered` means nothing
+ * reached the session, so the record is disarmed and the shepherd's retry of the same attempt arms
+ * it again. Only a record armed for exactly this episode and generation moves. Answers the
+ * re-stamped record, `disarmed`, or null when no armed record matched.
+ */
+export function settleWorkflowUnstartedArm(
+  noteKey: string,
+  sent: { episodeKey: string | null | undefined; generation: number },
+  delivery: "delivered" | "confirmed_undelivered",
+  now: number,
+  quietMs: number,
+  d: DatabaseSync = openDb(),
+): WorkflowAutoSubmitRecord | "disarmed" | null {
+  return inAutoSubmitTransaction(d, () => {
+    const stored = readWorkflowAutoSubmit(noteKey, d);
+    if (
+      stored?.state !== "armed"
+      || stored.episodeKey !== sent.episodeKey
+      || stored.generation !== sent.generation
+    ) {
+      return null;
+    }
+    if (delivery === "confirmed_undelivered") {
+      writeWorkflowAutoSubmit(d, noteKey, null, now);
+      return "disarmed" as const;
+    }
+    const restamped: WorkflowAutoSubmitRecord = { ...stored, armedAt: now, dueAt: now + quietMs };
+    writeWorkflowAutoSubmit(d, noteKey, restamped, now);
+    return restamped;
+  });
+}
+
+export type HoldWorkflowUnstartedResult =
+  | { ok: true; record: WorkflowAutoSubmitRecord; idempotent: boolean }
+  | { ok: false; reason: "submit_in_progress" };
+
+/**
+ * The operator's **Hold**: stop auto-submit for this episode. It records `held` with `heldAt` for
+ * this identity, keeping an armed record's `armedAt` and `dueAt` for the audit. A Hold already
+ * standing for the episode answers with it. A submit already `submitting` or `submitted` for this
+ * identity has won the race, and refuses the Hold.
+ *
+ * The Hold is scoped to `episodeKey`: a later generation of the same episode reads it as held
+ * (`episodeHeldAt`), and a new accepted human prompt opens a new episode that it does not reach.
+ */
+export function holdWorkflowUnstarted(
+  noteKey: string,
+  identity: WorkflowUnstartedExpected,
+  cause: WorkflowUnstartedCause,
+  now: number,
+  d: DatabaseSync = openDb(),
+): HoldWorkflowUnstartedResult {
+  return inAutoSubmitTransaction<HoldWorkflowUnstartedResult>(d, () => {
+    const stored = readWorkflowAutoSubmit(noteKey, d);
+    if (stored && episodeHeldAt(stored, identity) !== null) return { ok: true, record: stored, idempotent: true };
+    const current = recordFor(stored, identity);
+    if (current?.state === "submitting" || current?.state === "submitted") return { ok: false, reason: "submit_in_progress" };
+    const armed = armedRecordFor(stored, identity);
+    const record: WorkflowAutoSubmitRecord = {
+      ...identity,
+      cause,
+      armedAt: armed?.armedAt ?? null,
+      dueAt: armed?.dueAt ?? null,
+      heldAt: now,
+      state: "held",
+      runId: null,
+      refusal: null,
+      refusalCode: null,
+    };
+    writeWorkflowAutoSubmit(d, noteKey, record, now);
+    return { ok: true, record, idempotent: false };
+  }) ?? { ok: false, reason: "submit_in_progress" };
 }
 
 /** The message a start the previous daemon never settled is refused with. */

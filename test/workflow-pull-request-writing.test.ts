@@ -521,8 +521,9 @@ test("unavailable Preflight blocks review and retries the same capture with the 
   const requestId = "submit-unavailable-assessment";
   const submitted = await h.manager.submit(binding.id, { requestId });
   assert.equal(submitted.ok, false);
-  assert.match(submitted.message, /Pull request draft Preflight could not verify the reviewed content\. Retry the review\./);
-  assert.equal(prompts.length, 1);
+  // The capture error names what failed, and a transient failure was retried once before blocking.
+  assert.match(submitted.message, /Pull request draft Preflight could not verify the reviewed content: the assessment failed: Fixture assessor unavailable\. Retry the review\./);
+  assert.equal(prompts.length, 2);
   const run = h.store.activeRunForBinding(binding.id)!;
   assert.equal(run.status, "blocked");
   assert.equal(run.currentPhase, "capture_error");
@@ -557,9 +558,76 @@ test("unavailable Preflight blocks review and retries the same capture with the 
   const captured = WorkflowContextSnapshotSchema.parse(retried.value.submission.context);
   assert.equal(captured.evidence.contentTreeOid, h.contentTree.oid);
   assert.deepEqual(captured.pullRequestDraft, { ...raw.pullRequestDraft, candidate: restaged });
-  assert.equal(prompts.length, 2);
-  assert.match(prompts[1]!, /Retain the repaired response/);
-  assert.doesNotMatch(prompts[1]!, /Keep the response stable/);
+  assert.equal(prompts.length, 3);
+  assert.match(prompts[2]!, /Retain the repaired response/);
+  assert.doesNotMatch(prompts[2]!, /Keep the response stable/);
+});
+
+test("a Preflight provider failure reaches the run's model-call ledger and its capture error through the manager", async t => {
+  const checkout = tempDir("provider-failure-pr-preflight-");
+  allowFixtureCheckout(t, checkout);
+  preview(true);
+  changeWriting("Use a Customer impact heading.");
+  const { setLlmConfig } = await import("../src/server/llm/config.ts");
+  const { LLM_RUNNERS } = await import("../src/server/llm/index.ts");
+  const { ProviderFailure } = await import("../src/server/llm/provider-failure.ts");
+  const originalRun = LLM_RUNNERS.codex.run;
+  const storedLlm = openDb().prepare("SELECT value FROM app_config WHERE key = 'llm'").get() as { value: string } | undefined;
+  // Codex stands in for headless Gemini: neither guarantees the reply's shape, and the stub
+  // answers like a provider refusing under load, so no real provider is reached.
+  setLlmConfig({ runners: { "workflow-context": "codex" } });
+  let calls = 0;
+  LLM_RUNNERS.codex.run = async () => {
+    calls++;
+    throw new ProviderFailure("agy session/prompt: RESOURCE_EXHAUSTED", null, "retryable");
+  };
+  t.after(() => {
+    LLM_RUNNERS.codex.run = originalRun;
+    if (storedLlm) openDb().prepare("UPDATE app_config SET value = ? WHERE key = 'llm'").run(storedLlm.value);
+    else openDb().prepare("DELETE FROM app_config WHERE key = 'llm'").run();
+    changeWriting(null);
+    preview(false);
+  });
+  const h = await harness("workflow-preflight-provider-failure", {
+    pullRequest: true, checkout, publicationEvidence: true, preflightThroughJobRunner: true,
+  });
+  t.after(() => h.stop());
+  const { binding } = await stageReviewedCandidate(h, {
+    title: "fix(api): keep the reviewed response",
+    body: "## Customer impact\n\nKeep the response stable.",
+  });
+  const logged: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { logged.push(args.map(String).join(" ")); };
+  let submitted: Awaited<ReturnType<typeof h.manager.submit>>;
+  try {
+    submitted = await h.manager.submit(binding.id, { requestId: "submit-provider-failure" });
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.equal(submitted.ok, false);
+  const finished = logged.filter((line) => line.includes("event=model_call_finished")
+    && line.includes("error=pull_request_draft_preflight_provider_retryable"));
+  assert.equal(finished.length, 2);
+  for (const line of finished) {
+    assert.match(line, /message="ProviderFailure: agy session\/prompt: RESOURCE_EXHAUSTED"/,
+      "the manager forwards the runner's own error to the daemon log");
+  }
+  assert.equal(calls, 2, "a retryable provider refusal is retried once before the capture blocks");
+
+  const run = h.store.activeRunForBinding(binding.id)!;
+  assert.equal(run.currentPhase, "capture_error");
+  const preflight = h.store.listLlmCallPage(run.id, null, 50).items
+    .filter((call) => call.purpose === "pull_request_draft_preflight");
+  assert.deepEqual(preflight.map((call) => ({ attempt: call.attempt, state: call.state, runner: call.runner, errorCode: call.errorCode })), [
+    { attempt: 1, state: "failed", runner: "codex", errorCode: "pull_request_draft_preflight_provider_retryable" },
+    { attempt: 2, state: "failed", runner: "codex", errorCode: "pull_request_draft_preflight_provider_retryable" },
+  ], "each execution has its own row, and the provider's verdict replaces the blanket _infrastructure code");
+  const model = preflight[0]!.model;
+  const expected = `Pull request draft Preflight could not verify the reviewed content: the assessment on codex ${model} failed (provider capacity or rate limit): Workflow pull request draft Preflight failed: ProviderFailure: agy session/prompt: RESOURCE_EXHAUSTED. Retry the review.`;
+  assert.equal(submitted.message, `Workflow evidence capture failed: ${expected}`);
+  assert.deepEqual(run.gateState, { error: expected, code: "pull_request_draft_preflight_unavailable" },
+    "the dashboard's capture failure carries the cause and keeps the code its Retry recognizes");
 });
 
 test("a frozen action gets the exact staged draft after reset, rollback, and restart", async () => {

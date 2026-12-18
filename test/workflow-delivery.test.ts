@@ -963,7 +963,7 @@ test("a pause that lands while the packet is being typed holds it the same way, 
   await pausedPacketRound("typing", "typing");
 });
 
-test("Gemini SDK workflow delivery records durable provenance for started and queued packets while keeping human repeats and leaving Pi deferred", async () => {
+test("Gemini and Pi SDK workflow deliveries record durable provenance for started and queued packets while keeping human repeats", async () => {
   const { appendFileSync, readFileSync, renameSync, writeFileSync } = await import("node:fs");
   const { join } = await import("node:path");
   const { openDb } = await import("../src/server/db.ts");
@@ -1019,12 +1019,12 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
     "queued-rejected-before-accept",
     "competing",
     "two-turns",
-    "pi-untouched",
+    "pi-started",
   ] as const) {
     const db = openDb();
     const suffix = `prov-${mode}`;
     const store = seededStore(suffix);
-    const agent = mode === "pi-untouched" ? "pi" : "gemini";
+    const agent = mode === "pi-started" ? "pi" : "gemini";
     const sessionId = `sdk:${agent}-${suffix}`;
     const noteKey = `${agent}-note-${mode}`;
     const transcriptPath = join(home, `${agent}-${suffix}.jsonl`);
@@ -1118,7 +1118,8 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
           noteOtherSend({ key: noteKey, transcript: null }, turn.text);
         }
         if (agent === "pi") {
-          assert.equal(turn.turnLifecycle, undefined, "Pi SDK provenance must remain untouched/deferred");
+          assert.ok(turn.turnLifecycle?.beforeStart && turn.turnLifecycle?.onSettled, "Pi SDK must arm turnLifecycle");
+          turn.turnLifecycle.beforeStart({ priorSameFingerprint: 0 });
           appendFileSync(transcriptPath, JSON.stringify({
             type: "message",
             id: "pi-1",
@@ -1126,6 +1127,8 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
             timestamp: new Date(now).toISOString(),
             message: { role: "user", content: [{ type: "text", text: turn.text }] },
           }) + "\n");
+          turn.turnLifecycle.onSettled("accepted", true);
+          turn.turnLifecycle.onSettled("finished", true);
           return "started" as const;
         }
         if (
@@ -1173,8 +1176,15 @@ test("Gemini SDK workflow delivery records durable provenance for started and qu
     assert.equal(res.ok && res.value.state, "delivered");
 
     const initialAnchors = new WorkflowStore(db).listDeliveredTranscriptAnchors(sessionId, noteKey);
-    if (mode === "competing" || mode === "two-turns" || mode === "pi-untouched") {
+    if (mode === "competing" || mode === "two-turns") {
       assert.deepEqual(initialAnchors, [], `${mode} must not fabricate a durable transcriptTurn receipt`);
+      continue;
+    }
+    if (mode === "pi-started") {
+      assert.equal(initialAnchors.length, 1);
+      assert.equal(initialAnchors[0]?.turn?.id, "pi-1");
+      assert.ok(initialAnchors[0]?.turn?.fileId);
+      assert.equal(initialAnchors[0]?.transcriptPath, transcriptPath);
       continue;
     }
 
@@ -3519,6 +3529,482 @@ test("Gemini direct delivery persists pending anchor when finished fires before 
         assert.equal(captured.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length, 1);
       } finally {
         await manager.stop();
+        clearResolvedPendingTurnCache();
+        rmSync(transcriptPath, { force: true });
+      }
+    }
+  } finally {
+    setWorkflowPolicy({ liveEnabled: false, repoAllowlist: [] });
+  }
+});
+
+test("Pi SDK workflow deliveries persist durable transcriptTurn provenance and preserve later verbatim human repeats and replacement transcripts", async () => {
+  const { appendFileSync, existsSync } = await import("node:fs");
+  const { openDb } = await import("../src/server/db.ts");
+  const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
+  const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
+  const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const { runtimePromptInjector } = await import("../src/server/sdk/deliver.ts");
+  const { piSdkSpec } = await import("../src/server/harness/pi/sdk.ts");
+  const { forgetInjections } = await import("../src/server/injections.ts");
+  const { forgetDeliveryBindingState } = await import("../src/server/delivery-binding.ts");
+  const { transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+  const {
+    clearResolvedPendingTurnCache,
+    readWorkflowContextRaw,
+    readWorkflowIntentSnapshot,
+  } = await import("../src/server/workflows/context.ts");
+  const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
+  const { FakePiSdk, FakePiSession, collect, fakePiSdkDeps, launchOptions, settle } = await import(
+    "./helpers/pi-sdk-fake.ts"
+  );
+  const { seedGitRepo } = await import("./helpers/git-fixture.ts");
+
+  const repo = join(home, "pi-sdk-wf-provenance-repo");
+  seedGitRepo(repo, { branch: "main" });
+
+  const piHeader = (sessionId: string, cwd: string, ts: number) =>
+    JSON.stringify({ type: "session", version: 3, id: sessionId, cwd, timestamp: new Date(ts).toISOString() }) + "\n";
+  const piMessage = (id: string, parentId: string | null, role: "user" | "assistant", text: string, ts: number) =>
+    JSON.stringify({
+      type: "message",
+      id,
+      parentId,
+      timestamp: new Date(ts).toISOString(),
+      message: { role, content: [{ type: "text", text }], ...(role === "assistant" ? { stopReason: "stop" } : {}) },
+    }) + "\n";
+
+  const setupPiRun = async (suffix: string, transcriptPath: string, createInitialFile: boolean) => {
+    const db = openDb();
+    const sessionId = `sdk:pi-${suffix}`;
+    const agentSessionId = `pi-session-${suffix}`;
+    if (createInitialFile) {
+      const startTs = Date.now() - 10_000;
+      writeFileSync(
+        transcriptPath,
+        piHeader(agentSessionId, repo, startTs)
+          + piMessage("p-0", null, "user", "Opening Pi ask", startTs),
+      );
+    } else {
+      rmSync(transcriptPath, { force: true });
+    }
+    const fakeSession = new FakePiSession(agentSessionId, { sessionFile: transcriptPath });
+    const fakeSdk = new FakePiSdk(fakeSession);
+    const handle = await piSdkSpec(fakePiSdkDeps(fakeSdk)).launch(launchOptions({ cwd: repo, prompt: "" }));
+    const stream = collect(handle);
+    await settle();
+
+    const registry = new Registry();
+    registry.registerSdkSession({
+      id: sessionId,
+      agent: "pi",
+      name: `pi-${suffix}`,
+      cwd: repo,
+      gitRoot: repo,
+      repoRoot: repo,
+    });
+    registry.applyDriverEvent(sessionId, {
+      kind: "bound",
+      agentSessionId,
+      transcriptPath,
+      modelId: null,
+      pid: null,
+    });
+    const live = registry.getSession(sessionId)!;
+    const noteKey = noteKeyFor(live);
+    const store = seededStore(suffix, { noteKey, sessionAgent: "pi", sessionCwd: repo });
+    store.reattachBinding(`binding-${suffix}`, {
+      noteKey,
+      sessionId,
+      sessionAgent: "pi",
+      sessionName: `pi-${suffix}`,
+      sessionCwd: repo,
+      sessionRepoRoot: repo,
+    }, 3);
+    const supervisor = {
+      async send(
+        id: string,
+        turn: import("../src/server/harness/types.ts").SdkTurn,
+        beforeSend?: () => string | null,
+      ) {
+        assert.equal(id, sessionId);
+        const refused = beforeSend?.();
+        if (refused) throw new Error(refused);
+        return await handle.send(turn);
+      },
+    } as unknown as import("../src/server/sdk/supervisor.ts").SdkSupervisor;
+    const manager = new WorkflowManager(registry, store, { inject: runtimePromptInjector(supervisor) });
+    return { db, store, registry, manager, handle, fakeSession, stream, sessionId, agentSessionId, noteKey };
+  };
+
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repo] });
+  try {
+    // Sub-case 1: Direct "started" Pi SDK workflow delivery with delayed flush (matching real Pi
+    // where SessionManager.appendMessage writes after preflightResult), later verbatim human repeat,
+    // simulated restart, and replacement transcript at the same path (new inode/fileId).
+    {
+      const suffix = "pi-direct-prov";
+      const transcriptPath = join(home, `${suffix}.jsonl`);
+      const ctx = await setupPiRun(suffix, transcriptPath, true);
+      const originalSnap = transcriptSnapshot(transcriptPath)!;
+      const packet = "Workflow review failed. Fix the missing provenance.";
+      const del = ctx.store.prepareDelivery({
+        id: `del-${suffix}`,
+        runId: `run-${suffix}`,
+        submissionId: `submission-${suffix}`,
+        sessionId: ctx.sessionId,
+        noteKey: ctx.noteKey,
+        kind: "persona_feedback",
+        payload: packet,
+        payloadSha256: "b".repeat(64),
+      }).delivery;
+      ctx.store.setDeliveryState(del.id, "refused", "ready_for_sdk_retry", 4);
+      clearResolvedPendingTurnCache();
+      try {
+        // 1) Deliver while idle -> Pi accepts via preflightResult before writing the JSONL line.
+        const res = await ctx.manager.retryDelivery(del.id, {
+          requestId: `send-${suffix}`,
+          expectedSessionId: ctx.sessionId,
+          expectedNoteKey: ctx.noteKey,
+        }, 10);
+        assert.equal(res.ok && res.value.state, "delivered");
+
+        // Mid-turn (before finish), durable pendingTurn is already persisted in SQLite.
+        const midTurnAnchors = new WorkflowStore(ctx.db).listDeliveredTranscriptAnchors(ctx.sessionId, ctx.noteKey);
+        assert.equal(midTurnAnchors.length, 1);
+        assert.equal(midTurnAnchors[0]?.pendingDispatchedTurn?.fileId, originalSnap.fileId);
+
+        // 2) Pi writes the user message and assistant reply, then settles the turn.
+        const turnTs = Date.now();
+        appendFileSync(
+          transcriptPath,
+          piMessage("p-wf", "p-0", "user", packet, turnTs)
+            + piMessage("p-wf-reply", "p-wf", "assistant", "Fixed the issue", turnTs + 10),
+        );
+        ctx.fakeSession.emit({ type: "message_end", assistant: null, user: true });
+        ctx.fakeSession.emit({ type: "agent_settled" });
+        ctx.fakeSession.finish();
+        await settle();
+
+        // Durable transcriptTurn is now confirmed in SQLite with exact native id and fileId.
+        const confirmedAnchors = new WorkflowStore(ctx.db).listDeliveredTranscriptAnchors(ctx.sessionId, ctx.noteKey);
+        assert.equal(confirmedAnchors.length, 1);
+        assert.equal(confirmedAnchors[0]?.turn?.id, "p-wf");
+        assert.equal(confirmedAnchors[0]?.turn?.fileId, originalSnap.fileId);
+
+        // 3) Later verbatim human repeat arrives with the EXACT same packet text.
+        const repeatTs = turnTs + 1_000;
+        appendFileSync(
+          transcriptPath,
+          piMessage("p-human-repeat", "p-wf-reply", "user", packet, repeatTs)
+            + piMessage("p-human-reply", "p-human-repeat", "assistant", "Acknowledged repeat", repeatTs + 10),
+        );
+
+        // 4) Clear ALL in-memory attribution to simulate a full daemon restart.
+        forgetInjections(ctx.sessionId);
+        forgetDeliveryBindingState();
+        clearResolvedPendingTurnCache();
+
+        const binding = ctx.store.getBinding(`binding-${suffix}`)!;
+        const liveIntent = readWorkflowIntentSnapshot(ctx.registry, binding, confirmedAnchors)!;
+        assert.deepEqual(
+          liveIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["p-0", "p-human-repeat"],
+          "Pi SDK live humanDecisions must exclude workflow packet p-wf and preserve later verbatim human repeat",
+        );
+
+        const captured = await readWorkflowContextRaw(ctx.registry, binding, [], confirmedAnchors);
+        const parsed = WorkflowContextSnapshotSchema.parse(captured.context);
+        assert.deepEqual(
+          parsed.humanDecisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["p-0", "p-human-repeat"],
+        );
+        assert.deepEqual(
+          parsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+          [
+            { role: "user", content: "Opening Pi ask" },
+            { role: "assistant", content: "Fixed the issue" },
+            { role: "user", content: packet },
+            { role: "assistant", content: "Acknowledged repeat" },
+          ],
+          "Pi SDK frozen evidence.transcript must exclude workflow turn p-wf and keep later verbatim human repeat",
+        );
+
+        // 5) Replacement transcript at the SAME path (new inode/fileId), even reusing the same turn id
+        //    and timestamp: must NOT inherit the old file's workflow exclusion!
+        rmSync(transcriptPath, { force: true });
+        writeFileSync(
+          transcriptPath,
+          piHeader(ctx.agentSessionId, repo, turnTs)
+            + piMessage("p-wf", null, "user", packet, turnTs)
+            + piMessage("p-repl-reply", "p-wf", "assistant", "Handled replacement turn", turnTs + 10),
+        );
+        const replacementSnap = transcriptSnapshot(transcriptPath)!;
+        assert.notEqual(replacementSnap.fileId, originalSnap.fileId, "replacement file must have a distinct fileId");
+        clearResolvedPendingTurnCache();
+
+        const replacementIntent = readWorkflowIntentSnapshot(ctx.registry, binding, confirmedAnchors)!;
+        assert.deepEqual(
+          replacementIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["p-wf"],
+          "replacement transcript with different fileId must preserve operator turn even with same id and text",
+        );
+        const replacementCaptured = await readWorkflowContextRaw(ctx.registry, binding, [], confirmedAnchors);
+        const replacementParsed = WorkflowContextSnapshotSchema.parse(replacementCaptured.context);
+        assert.deepEqual(
+          replacementParsed.evidence.transcript.map((t) => ({ role: t.role, content: t.content })),
+          [
+            { role: "user", content: packet },
+            { role: "assistant", content: "Handled replacement turn" },
+          ],
+          "replacement transcript frozen evidence must preserve the turn",
+        );
+      } finally {
+        await ctx.manager.stop();
+        await ctx.handle.stop();
+        forgetInjections(ctx.sessionId);
+        forgetDeliveryBindingState();
+        clearResolvedPendingTurnCache();
+        rmSync(transcriptPath, { force: true });
+      }
+    }
+
+    // Sub-case 2: Brand-new Pi session whose transcript file does not exist on disk yet at send time.
+    {
+      const suffix = "pi-new-file-prov";
+      const transcriptPath = join(home, `${suffix}.jsonl`);
+      const ctx = await setupPiRun(suffix, transcriptPath, false);
+      assert.equal(existsSync(transcriptPath), false);
+      const packet = "First turn workflow packet before Pi creates session file";
+      const del = ctx.store.prepareDelivery({
+        id: `del-${suffix}`,
+        runId: `run-${suffix}`,
+        submissionId: `submission-${suffix}`,
+        sessionId: ctx.sessionId,
+        noteKey: ctx.noteKey,
+        kind: "persona_feedback",
+        payload: packet,
+        payloadSha256: "c".repeat(64),
+      }).delivery;
+      ctx.store.setDeliveryState(del.id, "refused", "ready_for_sdk_retry", 4);
+      clearResolvedPendingTurnCache();
+      try {
+        const res = await ctx.manager.retryDelivery(del.id, {
+          requestId: `send-${suffix}`,
+          expectedSessionId: ctx.sessionId,
+          expectedNoteKey: ctx.noteKey,
+        }, 10);
+        assert.equal(res.ok && res.value.state, "delivered");
+
+        const pendingAnchors = new WorkflowStore(ctx.db).listDeliveredTranscriptAnchors(ctx.sessionId, ctx.noteKey);
+        assert.equal(pendingAnchors.length, 1);
+        assert.equal(pendingAnchors[0]?.pendingDispatchedTurn?.fileId, null);
+        assert.equal(pendingAnchors[0]?.pendingDispatchedTurn?.offset, 0);
+
+        // Pi creates the session file on first user message, then settles the turn.
+        const turnTs = Date.now();
+        writeFileSync(
+          transcriptPath,
+          piHeader(ctx.agentSessionId, repo, turnTs)
+            + piMessage("p-first", null, "user", packet, turnTs)
+            + piMessage("p-first-reply", "p-first", "assistant", "Done", turnTs + 10),
+        );
+        ctx.fakeSession.emit({ type: "agent_settled" });
+        ctx.fakeSession.finish();
+        await settle();
+
+        const createdSnap = transcriptSnapshot(transcriptPath)!;
+        const confirmedAnchors = new WorkflowStore(ctx.db).listDeliveredTranscriptAnchors(ctx.sessionId, ctx.noteKey);
+        assert.equal(confirmedAnchors.length, 1);
+        assert.equal(confirmedAnchors[0]?.turn?.id, "p-first");
+        assert.equal(confirmedAnchors[0]?.turn?.fileId, createdSnap.fileId);
+
+        // Later verbatim human repeat is preserved after simulated restart.
+        appendFileSync(
+          transcriptPath,
+          piMessage("p-human-second", "p-first-reply", "user", packet, turnTs + 1_000),
+        );
+        forgetInjections(ctx.sessionId);
+        forgetDeliveryBindingState();
+        clearResolvedPendingTurnCache();
+
+        const binding = ctx.store.getBinding(`binding-${suffix}`)!;
+        const liveIntent = readWorkflowIntentSnapshot(ctx.registry, binding, confirmedAnchors)!;
+        assert.deepEqual(
+          liveIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["p-human-second"],
+        );
+        const captured = await readWorkflowContextRaw(ctx.registry, binding, [], confirmedAnchors);
+        assert.equal(
+          captured.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length,
+          1,
+        );
+      } finally {
+        await ctx.manager.stop();
+        await ctx.handle.stop();
+        forgetInjections(ctx.sessionId);
+        forgetDeliveryBindingState();
+        clearResolvedPendingTurnCache();
+        rmSync(transcriptPath, { force: true });
+      }
+    }
+
+    // Sub-case 3: Steered Pi SDK workflow delivery while streaming (with an earlier identical
+    // operator turn preserved, plus an aborted unconsumed steer leaving no bogus pendingTurn).
+    {
+      const suffix = "pi-steered-prov";
+      const transcriptPath = join(home, `${suffix}.jsonl`);
+      const ctx = await setupPiRun(suffix, transcriptPath, true);
+      const packet = "Steered workflow packet text";
+      const del = ctx.store.prepareDelivery({
+        id: `del-${suffix}`,
+        runId: `run-${suffix}`,
+        submissionId: `submission-${suffix}`,
+        sessionId: ctx.sessionId,
+        noteKey: ctx.noteKey,
+        kind: "persona_feedback",
+        payload: packet,
+        payloadSha256: "e".repeat(64),
+      }).delivery;
+      ctx.store.setDeliveryState(del.id, "refused", "ready_for_sdk_retry", 4);
+      clearResolvedPendingTurnCache();
+      try {
+        // 1) Operator starts an active turn with the EXACT same text (not yet flushed to disk).
+        assert.equal(await ctx.handle.send({ text: packet }), "started");
+
+        // 2) WorkflowManager delivers the same packet while Pi is streaming -> "steered".
+        const res = await ctx.manager.retryDelivery(del.id, {
+          requestId: `send-${suffix}`,
+          expectedSessionId: ctx.sessionId,
+          expectedNoteKey: ctx.noteKey,
+        }, 10);
+        assert.equal(res.ok && res.value.state, "delivered");
+
+        // Before the steer is consumed, NO durable anchor is persisted yet.
+        assert.deepEqual(
+          new WorkflowStore(ctx.db).listDeliveredTranscriptAnchors(ctx.sessionId, ctx.noteKey),
+          [],
+        );
+
+        // 3) Operator's turn flushes, then steered workflow turn flushes and emits message_end(user:true).
+        const opTs = Date.now();
+        appendFileSync(
+          transcriptPath,
+          piMessage("p-op-first", "p-0", "user", packet, opTs)
+            + piMessage("p-op-reply", "p-op-first", "assistant", "Handled operator turn", opTs),
+        );
+        ctx.fakeSession.emit({ type: "message_end", assistant: null, user: true });
+
+        const steeredTs = Date.now();
+        appendFileSync(
+          transcriptPath,
+          piMessage("p-wf-steered", "p-op-reply", "user", packet, steeredTs)
+            + piMessage("p-wf-steered-reply", "p-wf-steered", "assistant", "Handled steered packet", steeredTs),
+        );
+        ctx.fakeSession.emit({ type: "message_end", assistant: null, user: true });
+        await settle();
+
+        // Steered workflow turn is confirmed immediately after its user message_end!
+        const confirmedAnchors = new WorkflowStore(ctx.db).listDeliveredTranscriptAnchors(ctx.sessionId, ctx.noteKey);
+        assert.equal(confirmedAnchors.length, 1);
+        assert.equal(confirmedAnchors[0]?.turn?.id, "p-wf-steered");
+
+        ctx.fakeSession.emit({ type: "agent_settled" });
+        ctx.fakeSession.finish();
+        await settle();
+
+        // 4) Later verbatim human repeat arrives -> both earlier and later operator turns stay preserved!
+        appendFileSync(
+          transcriptPath,
+          piMessage("p-op-later", "p-wf-steered-reply", "user", packet, steeredTs + 1_000),
+        );
+        forgetInjections(ctx.sessionId);
+        forgetDeliveryBindingState();
+        clearResolvedPendingTurnCache();
+
+        const binding = ctx.store.getBinding(`binding-${suffix}`)!;
+        const liveIntent = readWorkflowIntentSnapshot(ctx.registry, binding, confirmedAnchors)!;
+        assert.deepEqual(
+          liveIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["p-0", "p-op-first", "p-op-later"],
+          "steered Pi delivery must exclude only p-wf-steered and preserve both earlier and later operator turns",
+        );
+        const captured = await readWorkflowContextRaw(ctx.registry, binding, [], confirmedAnchors);
+        assert.equal(
+          captured.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length,
+          2,
+        );
+      } finally {
+        await ctx.manager.stop();
+        await ctx.handle.stop();
+        forgetInjections(ctx.sessionId);
+        forgetDeliveryBindingState();
+        clearResolvedPendingTurnCache();
+        rmSync(transcriptPath, { force: true });
+      }
+    }
+
+    // Sub-case 4: Aborted unconsumed steered Pi SDK delivery persists NO durable pendingTurn
+    // or transcriptTurn, so a later verbatim human repeat is preserved as an operator turn.
+    {
+      const suffix = "pi-steered-aborted-prov";
+      const transcriptPath = join(home, `${suffix}.jsonl`);
+      const ctx = await setupPiRun(suffix, transcriptPath, true);
+      const packet = "Aborted steered workflow packet text";
+      const del = ctx.store.prepareDelivery({
+        id: `del-${suffix}`,
+        runId: `run-${suffix}`,
+        submissionId: `submission-${suffix}`,
+        sessionId: ctx.sessionId,
+        noteKey: ctx.noteKey,
+        kind: "persona_feedback",
+        payload: packet,
+        payloadSha256: "d".repeat(64),
+      }).delivery;
+      ctx.store.setDeliveryState(del.id, "refused", "ready_for_sdk_retry", 4);
+      clearResolvedPendingTurnCache();
+      try {
+        assert.equal(await ctx.handle.send({ text: "Active operator turn" }), "started");
+        const res = await ctx.manager.retryDelivery(del.id, {
+          requestId: `send-${suffix}`,
+          expectedSessionId: ctx.sessionId,
+          expectedNoteKey: ctx.noteKey,
+        }, 10);
+        assert.equal(res.ok && res.value.state, "delivered");
+
+        // Active turn is interrupted BEFORE the steered workflow packet was consumed or flushed.
+        await ctx.handle.interrupt();
+        await settle();
+
+        const anchors = new WorkflowStore(ctx.db).listDeliveredTranscriptAnchors(ctx.sessionId, ctx.noteKey);
+        assert.deepEqual(anchors, [], "aborted unconsumed steered delivery must persist no durable turn anchor");
+
+        // Later human types the exact same text verbatim: must stay preserved as an operator turn!
+        const laterTs = Date.now() + 1_000;
+        appendFileSync(
+          transcriptPath,
+          piMessage("p-human-after-abort", "p-0", "user", packet, laterTs),
+        );
+        forgetInjections(ctx.sessionId);
+        forgetDeliveryBindingState();
+        clearResolvedPendingTurnCache();
+
+        const binding = ctx.store.getBinding(`binding-${suffix}`)!;
+        const liveIntent = readWorkflowIntentSnapshot(ctx.registry, binding, anchors)!;
+        assert.deepEqual(
+          liveIntent.decisions.filter((d) => d.source.kind === "transcript").map((d) => d.source.id),
+          ["p-0", "p-human-after-abort"],
+        );
+        const captured = await readWorkflowContextRaw(ctx.registry, binding, [], anchors);
+        assert.equal(
+          captured.context.evidence.transcript.filter((t) => t.role === "user" && t.content === packet).length,
+          1,
+        );
+      } finally {
+        await ctx.manager.stop();
+        await ctx.handle.stop();
+        forgetInjections(ctx.sessionId);
+        forgetDeliveryBindingState();
         clearResolvedPendingTurnCache();
         rmSync(transcriptPath, { force: true });
       }

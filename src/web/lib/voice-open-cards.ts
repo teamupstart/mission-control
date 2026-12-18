@@ -6,7 +6,7 @@ import type { ServerEvent } from "@shared/types.ts";
 import { focusedDictationField, DictationEditor } from "./voice-dictation.ts";
 import { drawnVoiceCards, receiveInboxEvent } from "./voice-inbox.ts";
 import { fetchVoiceCardTime } from "./api.ts";
-import { refineVoiceCardClock, VoiceCardClock, type DashboardVoiceAnswer } from "./voice-card-clock.ts";
+import { probeVoiceCardClock, refineVoiceCardClock, VoiceCardClock, type DashboardVoiceAnswer } from "./voice-card-clock.ts";
 
 export const VoiceAnswersContext = createContext<{ planFormsByVoice?: boolean; answers: ReadonlyMap<string, DashboardVoiceAnswer>; windowId?: string } | null>(null);
 
@@ -44,11 +44,7 @@ export function useVoiceOpenCards(windowId: string | undefined, dashboard: boole
     const cardClock = new VoiceCardClock();
     let calibration: Promise<void> | undefined;
     let refining: Promise<void> | undefined;
-    async function sampleOnce() {
-      const sent = performance.now();
-      const stamp = await fetchVoiceCardTime(AbortSignal.any([controller.signal, AbortSignal.timeout(500)]), VOICE_MONOTONIC_TIME_HEADER);
-      return stamp === null ? null : { sent, received: performance.now(), stamp };
-    }
+    const sampleOnce = () => probeVoiceCardClock(signal => fetchVoiceCardTime(signal, VOICE_MONOTONIC_TIME_HEADER), controller.signal);
     async function sampleClock() {
       // A slow outbound trip and a slow return trip have opposite clock errors.
       // Intersect an independent sample before relying on a wide interval.

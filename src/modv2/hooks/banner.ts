@@ -53,9 +53,10 @@ export const COMPACT_DAEMON_BELOW = 90;
 /**
  * Where the common commands give way, each by its own width so the one added last can go first.
  * In a card, with the longest words (`Foreman stopped`, `Close inbox`, a two-digit count), the row
- * takes 97 columns with every button whole, 91 with the launcher shortened to `l Launcher`, 79
- * without the launcher and 66 without Answer too.
+ * takes 110 columns with every button whole, 97 without Workflows, 91 with the launcher shortened to
+ * `l Launcher`, 79 without the launcher and 66 without Answer too.
  */
+export const WORKFLOWS_HIDE_BELOW = 111;
 export const LAUNCHER_SHORT_BELOW = 100;
 export const LAUNCHER_HIDE_BELOW = 92;
 export const ANSWER_HIDE_BELOW = 80;
@@ -407,6 +408,19 @@ export function answerButton(answer: { waiting: number; onPress: () => void }): 
     hideBelow: ANSWER_HIDE_BELOW,
     quiet: answer.waiting === 0,
     onPress: answer.onPress,
+  };
+}
+
+/** Workflows, what `/mission-control-workflows` opens and closes. */
+export const WORKFLOWS_HOTKEY = "w";
+
+export function workflowsButton(workflows: { onPress: () => void }): CommandButton {
+  return {
+    key: "workflows",
+    hotkey: WORKFLOWS_HOTKEY,
+    label: `${WORKFLOWS_HOTKEY} Workflows`,
+    hideBelow: WORKFLOWS_HIDE_BELOW,
+    onPress: workflows.onPress,
   };
 }
 

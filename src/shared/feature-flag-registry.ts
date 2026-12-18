@@ -177,8 +177,6 @@ export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
  */
 export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 
-export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
-
 /**
  * The one owner of the backlog-delete source-close preview flag's id. While it is on,
  * deleting a backlog task linked to a task source offers an optional choice to close or
@@ -203,14 +201,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Only the operator can let sessions use the workflow library through MCP.",
     keywords: ["workflow", "mcp", "library", "authoring", "persona", "session action", "validate"],
-  },
-  {
-    id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
-    label: "Workflow judge repair limits",
-    description: "Set a repair-round limit per judge and choose whether to skip that judge or pause the workflow when it reaches the limit.",
-    stage: "default-on",
-    sessionSetting: "Only the operator can change whether per-judge repair limits are enabled.",
-    keywords: ["workflow", "persona", "judge", "repair", "rounds"],
   },
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
@@ -730,4 +720,5 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "lease-owned-slot-state",
   "pooled-ignored-sweep",
   "task-proposal-card",
+  "workflow-judge-repair-limits",
 ] as const;

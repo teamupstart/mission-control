@@ -1,7 +1,6 @@
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { usageFallbackRunner, isUsageExhaustion, ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
-import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
 import { getInspectorConfig, liveInspectorExecution } from "../inspector/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
@@ -1769,7 +1768,7 @@ export class WorkflowEngine {
       this.onRunChanged(run.id);
       return;
     }
-    const repairLimit = verdict.verdict === "fail" && featureEnabled(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID)
+    const repairLimit = verdict.verdict === "fail"
       ? this.exhaustedJudgePolicy(latestRun, submission, node.id)
       : null;
     const routedVerdict = repairLimit?.exhaustion === "skip"

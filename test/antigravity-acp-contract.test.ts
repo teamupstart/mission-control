@@ -310,6 +310,12 @@ test("agy's transcript holds per-step tokens and the model, in a line format a r
   };
   assert.equal(transcript.path, "<home>/.gemini/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript.jsonl");
   assert.deepEqual(Object.keys(transcript.shapes).sort(), ["GENERIC", "PLANNER_RESPONSE", "USER_INPUT"]);
+  const fullTranscript = RECORDS.find((r) => r.step === "transcript-full" && r.dir === "file")!.frame as {
+    path: string;
+    shapes: Record<string, string[]>;
+  };
+  assert.equal(fullTranscript.path, "<home>/.gemini/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript_full.jsonl");
+  assert.deepEqual(Object.keys(fullTranscript.shapes).sort(), ["GENERIC", "PLANNER_RESPONSE", "USER_INPUT"]);
   const planner = transcript.sample.find((l) => l.type === "PLANNER_RESPONSE" && l.model === PROBE_MODEL);
   assert.ok(planner);
   for (const key of ["input_tokens", "output_tokens", "cache_read_tokens", "step_index", "created_at"]) {

@@ -818,7 +818,12 @@ export class SdkSupervisor {
         handle,
         stateHome,
         acceptedInitialPrompt: deferResidentOpening ? undefined : input.acceptedGoalPrompt ?? input.prompt,
-        launchPresentation: input.launchPresentation,
+        launchPresentation: input.launchPresentation
+          ? {
+              ...input.launchPresentation,
+              prompt: handle.acceptedPromptText ?? input.launchPresentation.prompt,
+            }
+          : undefined,
         durable: {
           driverInstance: childOwner.driverInstance,
           trackedChildDaemon: childOwner.trackedChildDaemon,

@@ -317,7 +317,7 @@ test("new workflow drafts default submission to Foreman complete with Live deliv
     triggerMode: "foreman_complete",
     deliveryMode: "live",
     maxRepairRounds: 15,
-    judgeRepairPolicy: { maxRounds: 7, exhaustion: "skip" },
+    judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" },
   });
 });
 

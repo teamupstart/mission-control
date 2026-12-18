@@ -47,9 +47,10 @@ The workflow flags [Live review for ensemble winners](ensembles.md#the-workflow-
 are on by default. See [Inbox and workflow flags on by default](#inbox-and-workflow-flags-on-by-default).
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`.
-`lease-owned-slot-state` and `pooled-ignored-sweep` are retired. Saved choices for them are
-ignored and dropped on the next flag write. Native pools always use
-[lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state).
+`lease-owned-slot-state`, `pooled-ignored-sweep` and `workflow-judge-repair-limits` are retired.
+Saved choices for them are ignored and dropped on the next flag write. Native pools always use
+[lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state), and
+[per-judge repair limits](workflows.md#per-judge-repair-limits) are always active by default.
 
 **Local Inspector** (`local-inspector-opt-in`) exposes the pre-PR workflow stage, its Command
 tuning and the Local review setting in GitHub Inspector. It uses the repository workload
@@ -114,13 +115,6 @@ See [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview).
 
 See [when cards appear](ui.md#whats-new-cards) and
 [how card acknowledgments work](event-stream.md#card-acknowledgments).
-
-## Workflow judge repair limits
-
-[Workflow judge repair limits](workflows.md#per-judge-repair-limits-preview)
-(`workflow-judge-repair-limits`) adds a per-judge allowance and a skip-or-pause choice to
-Workflow settings and is on by default. Its switch is under **Advanced**. Only the operator
-can change it because it can let a workflow continue after a judge ran out of repairs.
 
 ## Guided tours in Setup
 
@@ -672,7 +666,7 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `voice-answer-length` | default-on | The Brief, Detailed and Extended answer lengths, "in detail" for one message, and sentence-by-sentence playback that the talk key stops. Needs `voice` and `voice-spoken-replies` | [Spoken answer length](voice.md#spoken-answer-length-preview) |
 | `editable-intent` | default-on | Session Intent tab, proposals and their completion holds, Foreman mismatch cards and change list, workflow adoption and task carry-over. An explicit off disables these features while keeping history and prior adoptions. | [Upgrade behavior](#editable-intent-on-upgrade), [The Intent tab](sessions.md#the-intent-tab) |
 | `gemini-integration` | preview | Exposes Gemini on Google's Antigravity CLI across Setup (`agy-cli` and `agy-auth` for the Antigravity CLI's install, version and sign-in, plus `agy-mcp-trust` under Agent extensions to allow `mcp(mission-control/*)` in `~/.gemini/antigravity-cli/settings.json`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini sessions on `agy acp --disable-telemetry`, its only runtime. On, it also offers Gemini as an Ensemble candidate and as a Resident harness (with agy's `mcp_config.json` servers in the Resident catalog), and delivers enabled skills to sessions, with optional global links in `~/.gemini/skills`. Nothing is registered machine-wide: each session receives Mission Control's MCP server at launch. Off, Gemini is hidden from new-selection controls, `agy-mcp-trust` is hidden and refused with 404, Gemini is refused at dispatch and refused when a Resident profile is saved or launched while stored choices remain retained and readable, and Mission Control's skill links are taken back out of `~/.gemini/skills` | [Configuration](configuration.md) |
-| `repository-clone` | preview | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its Settings row and search entry arrive in a later phase), and the `repo_clone_changed` event. Off, every route answers 404 and nothing is cloned. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) |
+| `repository-clone` | preview | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its **Clone folder** row in Setup > Repositories, and its search entry), the first-run clone card, shown in Dispatch's Repo step and in Setup > Repositories and reached from the empty fleet, the Repo field's clone row with **Clone and dispatch** and **Clone and add to backlog**, Setup's one-click **Sign in with gh** on the `gh-auth` row, and the `repo_clone_changed` event. Off, every route answers 404 and nothing is cloned. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) |
 | `display-settings-hub` | preview | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.

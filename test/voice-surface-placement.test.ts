@@ -921,6 +921,7 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
     if (event.type === "feature_flags" || event.type === "voice_indicators") flagEvents.push(event);
   });
   try {
+    const versionBeforeEnable = uiConfigView().voiceIndicatorVersion;
     // Enable via HTTP PUT /api/feature-flags
     const enableRes = await json("/api/feature-flags", "PUT", {
       kind: "flag",
@@ -938,12 +939,24 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
           && resolveFeatureFlags(event.config)[VOICE_SURFACE_PLACEMENT_FLAG] === true,
       ),
     );
-
     const defaultPlacements = {
       countdown: "bottom-right",
       notices: "bottom-right",
       picker: "bottom-right",
     };
+    // Turning voice-surface-placement on while voice is already active must broadcast voice_indicators
+    // with the advanced revision and migrated placements so connected dashboards do not 409 on first edit.
+    const activationIndicator = flagEvents.find(
+      (event): event is Extract<ServerEvent, { type: "voice_indicators" }> => event.type === "voice_indicators",
+    );
+    assert.ok(activationIndicator, "enabling voice-surface-placement while voice is on must emit voice_indicators");
+    const versionAfterEnable = uiConfigView().voiceIndicatorVersion;
+    assert.ok(versionBeforeEnable, "voiceIndicatorVersion should exist before enabling voice-surface-placement");
+    assert.ok(versionAfterEnable, "voiceIndicatorVersion should exist after enabling voice-surface-placement");
+    assert.ok(versionAfterEnable.revision > versionBeforeEnable.revision, "enabling voice-surface-placement advances voiceIndicatorVersion");
+    assert.deepEqual(activationIndicator.voiceIndicatorVersion, versionAfterEnable);
+    assert.deepEqual(activationIndicator.placements, defaultPlacements);
+
     assert.deepEqual(resolvedVoicePlacements(getUiConfig().voice), defaultPlacements, "fresh installs use the bottom-right default");
 
     // Shared SSE frame reader used for opening snapshots, live voice_indicators, and reconnect tests.

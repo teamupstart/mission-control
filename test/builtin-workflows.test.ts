@@ -244,9 +244,19 @@ test("ids are prefixed, versions ascend, and the definition names the newest", (
       versions[versions.length - 1]!.completionPolicy,
       "the definition exposes the newest version's completion policy",
     );
+    const expectedRoundLimits: Record<string, { maxRepairRounds: number; judgeRepairPolicy: { maxRounds: number; exhaustion: "skip" } }> = {
+      "no-mistakes-review": { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } },
+      "general-review": { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } },
+      "bug-fix-review": { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } },
+      "plan-validation": { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } },
+      "local-plan-validation": { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } },
+      "documentation-review": { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } },
+    };
     const { triggerMode, deliveryMode } = versions[versions.length - 1]!.bindingDefaults;
+    assert.ok(expectedRoundLimits[slug], `unexpected built-in workflow slug ${slug}`);
     assert.deepEqual(definition.bindingDefaults, {
       ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+      ...expectedRoundLimits[slug],
       triggerMode,
       deliveryMode,
     });
@@ -1295,6 +1305,11 @@ test("the review presets ship the agreed judges and delivery boundaries", () => 
       ["action:builtin:pull-request"],
     ],
   };
+  const expectedRoundLimits: Record<string, { maxRepairRounds: number; judgeRepairPolicy: { maxRounds: number; exhaustion: "skip" } }> = {
+    "general-review": { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } },
+    "bug-fix-review": { maxRepairRounds: 15, judgeRepairPolicy: { maxRounds: 5, exhaustion: "skip" } },
+    "plan-validation": { maxRepairRounds: 10, judgeRepairPolicy: { maxRounds: 3, exhaustion: "skip" } },
+  };
   for (const [slug, stages] of Object.entries(expected)) {
     const builtin = BUILTIN_WORKFLOWS.find((entry) => entry.definition.id === builtinWorkflowId(slug))!;
     assert.ok(builtin, slug);
@@ -1302,6 +1317,7 @@ test("the review presets ship the agreed judges and delivery boundaries", () => 
     assert.deepEqual(builtin.definition.completionPolicy, { kind: "none" });
     assert.deepEqual(builtin.definition.bindingDefaults, {
       ...DEFAULT_WORKFLOW_BINDING_DEFAULTS,
+      ...expectedRoundLimits[slug],
     });
   }
 });

@@ -38,6 +38,9 @@ test("an unset key reads as the shipped defaults", () => {
   const config = getUiConfig();
   assert.equal(config.layout, "board");
   assert.equal(config.conversationView, "terminal");
+  assert.equal(config.lineDensity, "condensed");
+  assert.equal(config.lineHidden, true);
+  assert.equal(config.lineHiddenDefaultApplied, true);
   assert.equal(config.richText, true);
   assert.deepEqual(config.alerts, {
     notifications: false,
@@ -435,9 +438,63 @@ test("Disabled Line is stored as its own key, so a daemon from before it still o
 
   // What this build wrote, read by the schema of a build that never had `lineHidden`.
   const written = getAppConfig(APP_CONFIG_ENTRIES.ui);
-  const older = UiConfigSchema.omit({ lineHidden: true }).parse(written);
+  const older = UiConfigSchema.omit({ lineHidden: true, lineHiddenDefaultApplied: true }).parse(written);
   assert.equal(older.lineDensity, "expanded");
   assert.equal("lineHidden" in older, false);
+});
+
+test("an existing profile with the Line enabled is switched to Disabled once on upgrade, preserving lineDensity", () => {
+  // Pre-upgrade profile with explicit `lineHidden: false` and `lineDensity: "expanded"`, no marker.
+  setAppConfig(APP_CONFIG_ENTRIES.ui, {
+    layout: "board",
+    lineHidden: false,
+    lineDensity: "expanded",
+  });
+  const upgraded = getUiConfig();
+  assert.equal(upgraded.lineHidden, true);
+  assert.equal(upgraded.lineDensity, "expanded", "one-time disable reset must preserve lineDensity");
+  assert.equal(upgraded.lineHiddenDefaultApplied, true);
+
+  // Persisted to app_config so the reset never runs a second time.
+  const stored = getAppConfig(APP_CONFIG_ENTRIES.ui) as Record<string, unknown>;
+  assert.equal(stored.lineHidden, true);
+  assert.equal(stored.lineDensity, "expanded");
+  assert.equal(stored.lineHiddenDefaultApplied, true);
+
+  // Re-enabling after the migration restores the preserved density and sticks across restarts.
+  setUiConfig({ lineHidden: false });
+  closeDb();
+  const reenabled = getUiConfig();
+  assert.equal(reenabled.lineHidden, false, "re-enabling after migration must not be overridden");
+  assert.equal(reenabled.lineDensity, "expanded", "re-enabling restored the previous density");
+  assert.equal(reenabled.lineHiddenDefaultApplied, true);
+});
+
+test("an existing profile with lineHidden unset is also switched to Disabled once, and re-enabling sticks", () => {
+  setAppConfig(APP_CONFIG_ENTRIES.ui, {
+    layout: "console",
+    lineDensity: "expanded",
+  });
+  const upgraded = getUiConfig();
+  assert.equal(upgraded.lineHidden, true);
+  assert.equal(upgraded.lineDensity, "expanded");
+  assert.equal(upgraded.lineHiddenDefaultApplied, true);
+
+  setUiConfig({ lineHidden: false, lineDensity: "condensed" });
+  closeDb();
+  const after = getUiConfig();
+  assert.equal(after.lineHidden, false);
+  assert.equal(after.lineDensity, "condensed");
+  assert.equal(after.lineHiddenDefaultApplied, true);
+});
+
+test("UiConfigPatchSchema does not let external callers reset lineHiddenDefaultApplied", async () => {
+  const { UiConfigPatchSchema } = await import("../src/shared/protocol.ts");
+  assert.equal(UiConfigPatchSchema.safeParse({ lineHiddenDefaultApplied: false }).success, false);
+  assert.deepEqual(
+    UiConfigPatchSchema.parse({ lineHidden: false, lineHiddenDefaultApplied: false }),
+    { lineHidden: false },
+  );
 });
 
 test("a Disabled Line stored as lineDensity \"hidden\" by #1399 is moved to lineHidden, not refused", () => {
@@ -602,6 +659,9 @@ test("a fresh profile is born fully seeded and never migrates", () => {
   const fresh = getUiConfig();
   assert.deepEqual(fresh.hiddenDisplayItems, ["worktree", "workflowDetails"]);
   assert.equal(fresh.hiddenDisplayItemsSeed, DISPLAY_ITEM_SEEDS.length);
+  assert.equal(fresh.lineHidden, true);
+  assert.equal(fresh.lineDensity, "condensed");
+  assert.equal(fresh.lineHiddenDefaultApplied, true);
   assert.equal(
     getAppConfig(APP_CONFIG_ENTRIES.ui),
     undefined,

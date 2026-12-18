@@ -265,6 +265,11 @@ test("an ambiguous name lists every match, past the cap a missing name keeps", a
   assert.equal(named.candidates.length, total, "every match carries the id the notice asks for");
   assert.ok(named.candidates.some((c) => c.id === "rev-0"), "the oldest match is not dropped");
   registry.upsertTask(mkTask({ ...registry.getTask("quasar")!, status: "done", completedAt: 1 }));
+  // A matching task that never launched (backlog) is a match too, and has an id to name.
+  registry.upsertTask(mkTask({ id: "rev-backlog", title: "Review backlog item", callSign: null as never, status: "backlog", kind: "ship", sessionId: null as never }));
+  const withBacklog = HomeDispatchLaunchContextCandidatesSchema.parse(await (await read("task=Review")).json());
+  assert.ok(withBacklog.candidates.some((c) => c.id === "rev-backlog" && !c.finished), "a never-launched match keeps its id");
+  assert.equal(withBacklog.finished, false, "the notice does not call a mixed list all finished");
   const missing = HomeDispatchLaunchContextCandidatesSchema.parse(await (await read("")).json());
   assert.equal(missing.candidates.length, LAUNCH_CONTEXT_CANDIDATE_LIMIT, "no name keeps the cap");
 });

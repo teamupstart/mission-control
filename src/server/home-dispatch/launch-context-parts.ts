@@ -168,11 +168,11 @@ function candidateFor(task: Task, finished: boolean): HomeDispatchLaunchCandidat
 
 /**
  * Who the operator may mean. Running tasks only, newest launch first; when none is running, the
- * most recently finished tasks that did launch, marked finished. The list is capped unless `uncapped`
- * (an ambiguous name). `pool` narrows the search to the
+ * most recently finished tasks that did launch, marked finished. With `uncapped` (an ambiguous name)
+ * every task in `pool` is listed, never launched ones included. `pool` narrows the search to the
  * tasks a name fit when it was ambiguous.
  */
-export function launchCandidates(pool: readonly Task[], options: { withFinished?: boolean; uncapped?: boolean } = {}): { candidates: HomeDispatchLaunchCandidate[]; finished: boolean } {
+export function launchCandidates(pool: readonly Task[], options: { uncapped?: boolean } = {}): { candidates: HomeDispatchLaunchCandidate[]; finished: boolean } {
   // A name that fit several tasks lists every match, so none is left without an id to retry with.
   const cap = (list: HomeDispatchLaunchCandidate[]) => (options.uncapped ? list : list.slice(0, LAUNCH_CONTEXT_CANDIDATE_LIMIT));
   const newest = (a: Task, b: Task) => (b.dispatchedAt ?? b.createdAt) - (a.dispatchedAt ?? a.createdAt);
@@ -180,10 +180,16 @@ export function launchCandidates(pool: readonly Task[], options: { withFinished?
   const ended = pool
     .filter((task) => (task.status === "done" || task.status === "failed" || task.status === "cancelled") && hasLaunched(task))
     .sort((a, b) => (b.completedAt ?? b.updatedAt) - (a.completedAt ?? a.updatedAt));
-  if (running.length > 0) {
-    // An ambiguous name keeps its finished matches after the running ones, so the operator can still name one by id.
-    const rest = options.withFinished ? ended : [];
-    return { candidates: cap([...running.map((task) => candidateFor(task, false)), ...rest.map((task) => candidateFor(task, true))]), finished: false };
+  if (options.uncapped) {
+    // An ambiguous name lists every match, running first, then finished, then those that never launched
+    // (a backlog task has an id too), so the operator can name any of them.
+    const endedIds = new Set(ended.map((task) => task.id));
+    const others = pool.filter((task) => task.status !== "running" && !endedIds.has(task.id)).sort(newest);
+    return {
+      candidates: [...running.map((task) => candidateFor(task, false)), ...ended.map((task) => candidateFor(task, true)), ...others.map((task) => candidateFor(task, false))],
+      finished: running.length === 0 && others.length === 0 && ended.length > 0,
+    };
   }
+  if (running.length > 0) return { candidates: cap(running.map((task) => candidateFor(task, false))), finished: false };
   return { candidates: cap(ended.map((task) => candidateFor(task, true))), finished: true };
 }

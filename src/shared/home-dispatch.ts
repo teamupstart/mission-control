@@ -1001,7 +1001,10 @@ export type HomeDispatchLaunchContextCandidates = z.infer<typeof HomeDispatchLau
 /** How many candidates one answer lists. A caller offers the first few of them. */
 export const LAUNCH_CONTEXT_CANDIDATE_LIMIT = 8;
 
-/** Why `GET /dispatch/launch-context` refused. A name that fits several tasks answers 409 with `candidates`. */
+/**
+ * Why `GET /dispatch/launch-context` refused: 403 `worker_refused`, 404 `no_such_task`, 409 `not_launched`.
+ * A missing or ambiguous name is not a refusal: it answers 200 with the candidates.
+ */
 export const TASK_LAUNCH_CONTEXT_CODES = {
   workerRefused: "worker_refused",
   noSuchTask: "no_such_task",

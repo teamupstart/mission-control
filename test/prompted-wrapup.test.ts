@@ -180,6 +180,7 @@ function decide(over: Partial<PromptedInput> = {}) {
     intent: mkIntent(),
     cfg: CFG,
     now: NOW,
+    automaticBinding: false,
     ...over,
   });
 }
@@ -291,6 +292,15 @@ test("a prompted chat retires before verification unless it selected a Workflow"
   assert.equal(withWorkflow.kind, "check");
 });
 
+test("a chip-bound chat reaches verification through its active Foreman Complete binding", () => {
+  // The bind chip attaches a binding and never writes `task.workflowId`.
+  const session = mkSession({ task: mkTaskSummary({ kind: "chat", workflowId: null }) });
+  assert.equal(decide({ session, automaticBinding: true }).kind, "check");
+  const unbound = decide({ session, automaticBinding: false });
+  assert.equal(unbound.kind, "retire");
+  assert.equal(unbound.kind === "retire" ? unbound.why : "", "the linked chat task has no explicit Workflow");
+});
+
 test("a prompted mockup output retires without a Workflow or PR action", () => {
   const objective = "Explore the navigation layout.\n\nOutput: mockups";
   const r = decide({ intent: mkIntent({ objective }) });
@@ -341,6 +351,7 @@ test("the prompted decision and the worker's diff check agree on every kind and 
     objective: string;
     first: "check" | RegExp;
     second: { diff: readonly string[]; block: null | RegExp };
+    automaticBinding?: boolean;
   }> = [];
   for (const kind of ["ship", "bugfix"] as const) {
     for (const workflowId of [null, WORKFLOW]) {
@@ -364,14 +375,17 @@ test("the prompted decision and the worker's diff check agree on every kind and 
     { name: "chat without a Workflow", task: mkTaskSummary({ kind: "chat", workflowId: null }), objective: SCOUT_REVIEW, first: /chat/, second: { diff: SOURCE_DIFF, block: /chat/ } },
     { name: "chat with a Workflow, review wording", task: mkTaskSummary({ kind: "chat", workflowId: WORKFLOW }), objective: SCOUT_REVIEW, first: "check", second: { diff: SOURCE_DIFF, block: null } },
     { name: "chat with a Workflow, persona-review intent", task: mkTaskSummary({ kind: "chat", workflowId: WORKFLOW }), objective: PERSONA_REVIEW_BUG_INTENT, first: "check", second: { diff: SOURCE_DIFF, block: null } },
+    { name: "chat bound from the chip", task: mkTaskSummary({ kind: "chat", workflowId: null }), objective: SCOUT_REVIEW, first: "check", second: { diff: SOURCE_DIFF, block: null }, automaticBinding: true },
+    { name: "chat bound from the chip, artifact-only diff", task: mkTaskSummary({ kind: "chat", workflowId: null }), objective: SCOUT_REVIEW, first: "check", second: { diff: ARTIFACT_DIFF, block: /diff contains only review artifacts/ }, automaticBinding: true },
+    { name: "resident bound from the chip", task: mkTaskSummary({ kind: "resident", workflowId: null }), objective: SCOUT_REVIEW, first: "check", second: { diff: SOURCE_DIFF, block: null }, automaticBinding: true },
     { name: "chat with a Workflow, artifact-only diff", task: mkTaskSummary({ kind: "chat", workflowId: WORKFLOW }), objective: SCOUT_REVIEW, first: "check", second: { diff: ARTIFACT_DIFF, block: /diff contains only review artifacts/ } },
     { name: "no task, persona-review intent", task: null, objective: PERSONA_REVIEW_BUG_INTENT, first: /review artifact/, second: { diff: SOURCE_DIFF, block: /review artifact/ } },
   );
 
   for (const c of cases) {
     const session = mkSession({ task: c.task });
-    const first = decide({ session, intent: mkIntent({ objective: c.objective }) });
-    const second = promptedWrapupBlock(session, c.objective, CFG, c.second.diff);
+    const first = decide({ session, intent: mkIntent({ objective: c.objective }), automaticBinding: c.automaticBinding ?? false });
+    const second = promptedWrapupBlock(session, c.objective, CFG, c.automaticBinding ?? false, c.second.diff);
     if (c.first === "check") {
       assert.equal(first.kind, "check", `${c.name}: first ask`);
     } else {
@@ -464,9 +478,22 @@ test("a STALE overlay skips outright here - it does not degrade to an ask", () =
   // the freshness IS the event: with no recent signal there is no evidence the agent
   // ever stopped, and a card asking "ship this?" about a possibly-mid-turn session is a
   // question nobody can answer correctly.
-  const r = decide({ session: mkSession({ instrumented: false }) });
+  const r = decide({ session: mkSession({ instrumented: false, stateConfirmed: false }) });
   assert.equal(r.kind, "skip");
   assert.match(r.kind === "skip" ? r.why : "", /no recent signal/);
+});
+
+test("a transcript-observed idle stands in for a lapsed hook", () => {
+  // Hooks quiet past the overlay TTL, or every session just after a daemon restart: the
+  // passive poller's fresh transcript state is still an observed stop, so it is judged.
+  const passive = decide({ session: mkSession({ instrumented: false, stateConfirmed: true }) });
+  assert.equal(passive.kind, "check");
+  // ...still behind the settle window.
+  const unsettled = decide({ session: mkSession({ instrumented: false, stateConfirmed: true, lastActivity: NOW - 1000 }) });
+  assert.deepEqual(unsettled, { kind: "skip", why: "still working" });
+  // ...and never for a session that has never had a hook.
+  const hookless = decide({ session: mkSession({ instrumented: false, stateConfirmed: true, hooksSeen: false }) });
+  assert.deepEqual(hookless, { kind: "skip", why: "the session is not hook-instrumented" });
 });
 
 test("a session that has not settled is still working", () => {
@@ -963,6 +990,14 @@ test("tickTargets selects a prompted candidate that has no queue at all", () => 
   assert.deepEqual(tickTargets([s], []), []);
 });
 
+test("tickTargets selects a passive-idle session whose hooks went quiet", () => {
+  // `promptedWantsATick` must accept the same freshness `decidePromptedWrapup` step 6 does,
+  // or the session the machine now admits is never asked about.
+  const s = mkSession({ id: "passive", instrumented: false, stateConfirmed: true });
+  assert.deepEqual(tickTargets([s], ["prompted"]).map((t) => t.id), ["passive"]);
+  assert.equal(decide({ session: s }).kind, "check", "the machine agrees with its selector");
+});
+
 test("the selector skips sessions the machine would certainly reject", () => {
   const q = (over: Partial<SessionQueueSummary>): SessionQueueSummary => ({
     openCount: 0,
@@ -982,7 +1017,7 @@ test("the selector skips sessions the machine would certainly reject", () => {
   const cases: Array<[string, Session]> = [
     ["working", mkSession({ state: "working" })],
     ["no hooks", mkSession({ hooksSeen: false })],
-    ["stale overlay", mkSession({ instrumented: false })],
+    ["stale overlay, no passive state", mkSession({ instrumented: false, stateConfirmed: false })],
     ["no goal yet", mkSession({ goal: null })],
     // A DRAINED queue is still the drain trigger's - `totalCount`, not `openCount`.
     ["a drained queue", mkSession({ queue: q({ totalCount: 2, drained: true }) })],

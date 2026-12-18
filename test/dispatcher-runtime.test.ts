@@ -3,7 +3,7 @@ import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { seedGitRepo } from "./helpers/git-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -846,6 +846,139 @@ test("a cancel landing mid-launch stops the driver it just started", async () =>
   assert.equal(registry.getTask("task-cancel")?.status, "cancelled");
 });
 
+test("a drain-refused SDK startup keeps its original refusal when cleanup fails", async t => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const descriptor = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => Object.defineProperty(liveRun, "deadline", descriptor));
+  const registry = new Registry();
+  const repoRoot = seedRepo("drain-startup-cleanup-fails");
+  const task = mkTask({ id: "drain-startup-cleanup-fails", status: "dispatching", repoRoot });
+  registry.upsertTask(task);
+  const supervisor = fakeSupervisor(registry);
+  const originalStart = supervisor.start.bind(supervisor);
+  t.mock.method(supervisor, "start", async (input: Parameters<SdkSupervisor["start"]>[0]) => {
+    const session = await originalStart(input);
+    Object.defineProperty(session, "acceptedPromptFingerprint", { value: Promise.reject(new LiveRunDraining()) });
+    return session;
+  });
+  const stopped = t.mock.method(supervisor, "stop", async () => { throw new Error("cleanup refused"); });
+  const dispatcher = new Dispatcher(registry, undefined, { supervisor, resolveRuntime: () => "sdk",
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  await dispatcher.dispatch(task.id);
+  assert.ok(stopped.mock.callCount() > 0);
+  assert.equal(registry.getTask(task.id)?.status, "backlog");
+});
+
+for (const sessionKept of [false, true]) test(`a drained retry restores its earlier launch failure with session kept=${sessionKept}`, async () => {
+  const { newLaunchFailure } = await import("../src/shared/launch-failure.ts");
+  const registry = new Registry();
+  const before = mkTask({ id: "failed-launch-retry-drain", status: "failed" });
+  before.launchFailure = newLaunchFailure(before, 100, null);
+  const latest = { ...before, status: "dispatching" as const, launchFailure: null };
+  registry.upsertTask(latest);
+  const dispatcher = new Dispatcher(registry);
+  const defer = dispatcher as unknown as { recordDeferredLaunch(before: ReturnType<typeof mkTask>, latest: ReturnType<typeof mkTask>, error: string, sessionKept: boolean): void };
+  defer.recordDeferredLaunch(before, latest, "draining", sessionKept);
+  assert.equal(registry.getTask(before.id)?.status, "failed");
+  assert.deepEqual(registry.getTask(before.id)?.launchFailure, { ...before.launchFailure, sessionKept });
+});
+
+for (const committedDuringPreparation of [false, true]) test(`drain defers launch with ${committedDuringPreparation ? "operator commits" : "an untouched fallback branch"}`, async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const registry = new Registry();
+  const repo = seedRepo(`duration-repo-${committedDuringPreparation}`);
+  const task = mkTask({ id: `duration-preparing-${committedDuringPreparation}`, status: "dispatching", repoRoot: repo, title: "Deadline preparation" });
+  registry.upsertTask(task);
+  const supervisor = fakeSupervisor(registry);
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  let branch: string | null = null;
+  let operatorHead: string | null = null;
+  const worktrees = new WorktreeManager(undefined, {
+    resolvePolicy: () => ({ enabled: false, maxSlots: 1, setupArgv: null }),
+  });
+  const dispatcher = new Dispatcher(registry, undefined, {
+    supervisor,
+    worktrees,
+    missionMcpDescriptor: async () => {
+      if (branch === null) {
+        const provisioned = registry.getTask(task.id);
+        assert.equal(provisioned?.provider, "git");
+        branch = provisioned?.branch ?? null;
+        if (committedDuringPreparation) {
+          assert.ok(provisioned?.worktreePath);
+          gitIn(provisioned.worktreePath, "commit", "--allow-empty", "-qm", "operator work during preparation");
+          operatorHead = gitIn(provisioned.worktreePath, "rev-parse", "HEAD");
+          assert.notEqual(operatorHead, provisioned.baseSha);
+        }
+        admitting = false;
+      }
+      return MISSION_DESCRIPTOR;
+    },
+    verifyMissionMcpTools: async () => ({ ok: true }),
+  });
+  await dispatcher.dispatch(task.id);
+  assert.ok(branch, "a real fallback branch was created before expiry");
+  assert.equal(registry.getTask(task.id)?.worktreePath, null);
+  assert.equal(gitIn(repo, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`), operatorHead ?? "");
+  assert.equal(registry.getTask(task.id)?.status, "backlog");
+  assert.equal(registry.getTask(task.id)?.error, task.error);
+  assert.deepEqual(supervisor.starts, [], "no SDK driver starts after preparation exceeds the deadline");
+  const before = registry.getTask(task.id);
+  await dispatcher.dispatch(task.id);
+  assert.deepEqual(registry.getTask(task.id), before, "queued work is preserved throughout drain");
+  assert.equal(liveRun.inFlight, 0);
+  if (!committedDuringPreparation) {
+    admitting = true;
+    await dispatcher.dispatch(task.id);
+    assert.equal(registry.getTask(task.id)?.status, "running", "restart can recreate the untouched branch");
+    assert.equal(supervisor.starts.length, 1);
+  }
+});
+
+for (const scheduled of [false, true]) {
+  for (const expiresDuringPreparation of [false, true]) {
+    test(`drain ${scheduled ? "defers scheduled" : "records an interrupted manual"} chat ${expiresDuringPreparation ? "during preparation" : "before dispatch"}`, async t => {
+      const { liveRun } = await import("../src/server/live-run.ts");
+      const registry = new Registry();
+      const id = `drain-chat-${scheduled}-${expiresDuringPreparation}`;
+      const repo = seedRepo(id);
+      const task = mkTask({ id, kind: "chat", status: "dispatching", repoRoot: repo,
+        scheduleId: scheduled ? "chat-mission" : null });
+      registry.upsertTask(task);
+      const supervisor = fakeSupervisor(registry);
+      let admitting = expiresDuringPreparation;
+      let prepared = false;
+      t.mock.method(liveRun, "allowsStart", () => admitting);
+      const dispatcher = new Dispatcher(registry, undefined, {
+        supervisor,
+        resolveRuntime: () => "sdk",
+        worktrees: new WorktreeManager(undefined, {
+          resolvePolicy: () => ({ enabled: false, maxSlots: 1, setupArgv: null }),
+        }),
+        missionMcpDescriptor: async () => {
+          prepared = true;
+          admitting = false;
+          return MISSION_DESCRIPTOR;
+        },
+        verifyMissionMcpTools: async () => ({ ok: true }),
+      });
+      await dispatcher.dispatch(id);
+      assert.equal(prepared, expiresDuringPreparation);
+      assert.deepEqual(supervisor.starts, []);
+      const result = registry.getTask(id);
+      assert.equal(result?.status, scheduled ? "backlog" : "failed");
+      if (scheduled) assert.equal(result?.error, task.error);
+      else {
+        assert.match(result?.error ?? "", /draining after its live duration/);
+        assert.ok(result?.launchFailure);
+      }
+    });
+  }
+}
 test("dispatching a shelved Gemini task with an effort-suffixed model normalizes to base model and effort while honoring explicit overrides", async (t) => {
   applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true });
   t.after(() => {

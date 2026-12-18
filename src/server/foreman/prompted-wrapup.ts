@@ -68,11 +68,13 @@ export function promptedWrapupBlock(
   session: Pick<Session, "task">,
   objective: string | null,
   cfg: Pick<PromptedConfig, "skipScoutWrapup" | "skipReviewArtifactWrapup">,
+  automaticBinding: boolean,
   changedPaths: readonly string[] | null = null,
 ): AutomaticWrapupBlock | null {
   return automaticWrapupBlock({
     taskKind: session.task?.kind ?? null,
     workflowId: session.task?.workflowId ?? null,
+    automaticBinding,
     objective,
     changedPaths,
     skipScoutWrapup: cfg.skipScoutWrapup,
@@ -93,6 +95,12 @@ export interface PromptedInput {
   intent: SessionGoal | null;
   cfg: PromptedConfig;
   now: number;
+  /**
+   * Whether an active Foreman Complete binding stands in for the task's explicit Workflow
+   * (`AutomaticWrapupInput.automaticBinding`). The worker resolves it once per decision and
+   * hands the same value to the with-diff ask, so the two asks cannot disagree about it.
+   */
+  automaticBinding: boolean;
 }
 
 /** Step 1's answer: spend a model call on this session, or say why not. */
@@ -255,7 +263,19 @@ export function decidePromptedWrapup(input: PromptedInput): PromptedCandidate {
   //    with no recent signal there is no evidence the agent ever stopped, and the card
   //    would be asking "shall I ship this?" about a session that may have been mid-turn
   //    for an hour. An ask nobody can answer correctly is worse than silence.
-  if (!session.instrumented) return { kind: "skip", why: "no recent signal from this session" };
+  //
+  //    A fresh signal is a fresh hook (`instrumented`) OR a fresh transcript read by the
+  //    passive poller (`stateConfirmed`). The registry sets `stateConfirmed` only from one
+  //    of those two, so a session whose hooks went quiet for the overlay TTL - which is
+  //    what a finished session looks like, and what every session looks like right after
+  //    a daemon restart - is still judged when its transcript says it stopped. That is
+  //    evidence, not an absence of it: the passive state is an observed `idle`, and the
+  //    rebuild default it replaces is `working`, never `idle`. `settledIdle` below still
+  //    asks for the settle window, and the daemon re-checks `idle` before it reserves a
+  //    claim, so a stale read cannot start a run on a session that went back to work.
+  if (!session.instrumented && !session.stateConfirmed) {
+    return { kind: "skip", why: "no recent signal from this session" };
+  }
   if (!settledIdle(session, now, cfg.settleMs)) return { kind: "skip", why: "still working" };
 
   // 7. Nowhere to type. Unlike the queue - which escalates an undeliverable item so it
@@ -346,7 +366,7 @@ export function decidePromptedWrapup(input: PromptedInput): PromptedCandidate {
   // output is ready, not when it has become a PR. Retire the episode without spending a
   // verifier call: no verdict can make an ineligible completion safe to hand to a Workflow
   // or the direct shipping prompt.
-  const block = promptedWrapupBlock(session, objective, cfg);
+  const block = promptedWrapupBlock(session, objective, cfg, input.automaticBinding);
   if (block?.kind === "operator_hold") return { kind: "skip", why: block.reason, operatorHold: true };
   if (block) {
     return {

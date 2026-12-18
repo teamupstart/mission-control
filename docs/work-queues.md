@@ -102,7 +102,11 @@ The prompted trigger doesn't fire on idleness alone, because idle isn't finished
 the same verifier queued items get - a fresh tool-less model call reading the branch diff
 against the reconciled durable objective - and acts only on a **complete** verdict; an empty diff
 decides itself without a model call. A session that still needs you is left alone, and a
-checkout that *has* a work queue belongs to the drain trigger, which wins. It fires once
+checkout that *has* a work queue belongs to the drain trigger, which wins. It needs a recent
+signal that the agent stopped: a fresh hook, or a fresh idle state the transcript poller
+read from disk. A session whose hooks went quiet for 30 minutes, or any session just after a
+daemon restart, is therefore still judged once its transcript shows it idle and settled. A
+session that has never reported a hook is never judged. It fires once
 per completed **work cycle**. Mission Control records work starting and the matching turn
 completion as a durable generation, and Foreman consumes that exact generation before it asks,
 ships, or claims a Workflow. Repeated ticks and daemon restarts therefore stay quiet on the same

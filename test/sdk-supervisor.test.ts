@@ -6,7 +6,8 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
@@ -36,7 +37,7 @@ const { MAX_RESUME_DEFERRALS, RESTART_CONTINUATION_PROMPT, SdkSupervisor } = awa
 const { CAPACITY_CONTINUATION_PROMPT, CAPACITY_RETRY_MAX_ATTEMPTS, capacityRetryPlan } = await import(
   "../src/server/sdk/capacity-retry.ts"
 );
-const { getSdkSession, listSdkSessions, upsertSdkSession, getSdkSessionProcess, recordSdkSessionContextFixed } = await import(
+const { getSdkSession, listSdkSessions, upsertSdkSession, getSdkSessionProcess, recordSdkSessionContextFixed, setSdkSessionTurnInProgress } = await import(
   "../src/server/sdk/store.ts"
 );
 const { HARNESSES } = await import("../src/server/harness/index.ts");
@@ -618,7 +619,7 @@ for (const harness of [
     record(home: string, thread: string, tokens: number): void {
       const dir = join(home, ".gemini", "antigravity-cli", "brain", thread, ".system_generated", "logs");
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "transcript.jsonl"), JSON.stringify({
+      writeFileSync(join(dir, "transcript_full.jsonl"), JSON.stringify({
         type: "PLANNER_RESPONSE", step_index: 1, status: "DONE", created_at: "2026-12-15T10:00:00.000Z",
         model: "gemini-3.1-pro", input_tokens: tokens - 1_000, cache_read_tokens: 1_000,
       }) + "\n");
@@ -2237,6 +2238,33 @@ test("a prompt queued before mission completion cannot reach the concluded SDK d
   await supervisor.stop(session.id);
 });
 
+test("SDK startup releases drain ownership even when refused launch cleanup throws", async (t) => {
+  const { LiveRunDraining } = await import("../src/server/live-run.ts");
+  const refusal = new LiveRunDraining();
+  let stateHome: string | undefined;
+  const fake = withFakeDriver(async (options) => { stateHome = options.stateHome; throw refusal; });
+  t.after(fake.restore);
+  const originalRm = fs.rmSync;
+  let cleanupThrew = false;
+  const rm = t.mock.method(fs, "rmSync", (...args: Parameters<typeof originalRm>) => {
+    if (args[0] === stateHome) {
+      cleanupThrew = true;
+      throw new Error("state home cleanup unavailable");
+    }
+    originalRm(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    rm.mock.restore();
+    syncBuiltinESMExports();
+    if (stateHome) originalRm(stateHome, { recursive: true, force: true });
+  });
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  await assert.rejects(supervisor.start(START), error => error === refusal);
+  assert.equal(cleanupThrew, true, "the refusal survived a real cleanup exception");
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
 test("idle-only delivery rolls back its durable reservation when the driver became busy", async () => {
   const handle = fakeHandle();
   const fake = withFakeDriver(async () => handle);
@@ -2263,6 +2291,30 @@ test("idle-only delivery rolls back its durable reservation when the driver beca
   } finally {
     fake.restore();
   }
+});
+
+test("a busy idle-only send preserves driver work observed while it checks acceptance", async (t) => {
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start(START);
+  t.after(() => supervisor.stop(session.id));
+  handle.push({ kind: "turn_done", usage: null });
+  await waitFor(() => getSdkSession(session.id)?.turnInProgress === false);
+  handle.sendIfIdle = async () => {
+    handle.push({ kind: "state", state: "working", activity: "turn already started" });
+    await waitFor(() => registry.getSession(session.id)?.activity === "turn already started");
+    return null;
+  };
+
+  assert.equal(await supervisor.sendWhenIdle(session.id, { text: "do not steer" }), null);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  handle.push({ kind: "turn_done", usage: null });
+  await waitFor(() => getSdkSession(session.id)?.turnInProgress === false);
+  assert.equal(supervisor.hasInFlightWork(), false);
 });
 
 // The other half of the contract the Claude driver broke. A driver that folds a follow-up
@@ -2305,6 +2357,37 @@ test("a steered follow-up leaves no completion outstanding once the turn ends", 
     fake.restore();
   }
 });
+
+for (const observed of [true, false]) {
+  test(`drain finishes when a ${observed ? "tracked" : "newly observed"} turn ends before its steer acknowledgement`, async (t) => {
+    const handle = fakeHandle();
+    const fake = withFakeDriver(async () => handle);
+    t.after(fake.restore);
+    const registry = new Registry();
+    const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    t.after(() => supervisor.stopAll());
+    const session = await supervisor.start({ ...START, prompt: "" });
+    const id = session.id;
+    const signalWorking = async () => {
+      handle.push({ kind: "state", state: "working", activity: null });
+      await waitFor(() => registry.getSession(id)?.workCycle?.active === true);
+    };
+    if (observed) await signalWorking();
+    handle.send = async () => {
+      if (!observed) await signalWorking();
+      handle.push({ kind: "turn_done", usage: null });
+      await waitFor(() => registry.getSession(id)?.workCycle?.generation === 1);
+      assert.equal(supervisor.hasInFlightWork(), true, "drain waits for the pending acknowledgement");
+      return "steered";
+    };
+
+    assert.equal(await supervisor.send(id, { text: "add a follow-up" }), "steered");
+    assert.equal(supervisor.hasInFlightWork(), false, "the acknowledgement does not resurrect the completed turn");
+    assert.equal(getSdkSession(id)?.turnInProgress, false);
+    assert.equal(registry.getSession(id)?.state, "idle");
+    assert.equal(registry.getSession(id)?.workCycle?.generation, 1, "the idle projection does not count a second completion");
+  });
+}
 
 // The durable half of the race above: an idle-only delivery accepted in the gap between a
 // `result` and the first frame of a turn the CLI started for itself, which then absorbs it.
@@ -3178,6 +3261,62 @@ test("a deferral interrupted by shutdown is not counted toward the bound", async
   }
 });
 
+test("live expiry before a restore launches does not spend its last allowed deferral", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "sdk:resume-live-drain";
+  upsertSdkSession({
+    id, agent: "claude", agentSessionId: "agent-live-drain", cwd: "/repo/live-drain", taskId: null,
+    model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: true,
+  });
+  openDb().prepare("UPDATE sdk_sessions SET resume_deferrals = ? WHERE id = ?").run(MAX_RESUME_DEFERRALS - 1, id);
+  const fake = withFakeDriver(async () => assert.fail("the restore must not launch during drain"));
+  t.after(fake.restore);
+  const registry = new Registry();
+  await new SdkSupervisor(registry, {
+    ...MISSION_TEST_MCP_DEPS,
+    verifyMissionMcpTools: async () => {
+      admitting = false;
+      return MISSION_TEST_MCP_DEPS.verifyMissionMcpTools();
+    },
+  }).restore();
+  assert.equal(admitting, false, "the restore reached its asynchronous preparation");
+  assert.equal(fake.calls.length, 0);
+  assert.equal(getSdkSession(id)?.status, "suspended");
+  assert.equal(getSdkSession(id)?.turnInProgress, true);
+  assert.equal(openDb().prepare("SELECT resume_deferrals FROM sdk_sessions WHERE id = ?").get(id)?.resume_deferrals,
+    MAX_RESUME_DEFERRALS - 1);
+});
+
+test("a driver that resumes an active turn keeps drain open before its first working event", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "sdk:resume-active-at-drain";
+  upsertSdkSession({
+    id, agent: "claude", agentSessionId: "native-active-at-drain", cwd: "/repo/active-at-drain", taskId: null,
+    model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: true,
+  });
+  const handle = Object.assign(fakeHandle(), { hasActiveTurn: true });
+  const fake = withFakeDriver(async () => {
+    admitting = false;
+    return handle;
+  });
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  await supervisor.restore();
+  assert.equal(supervisor.handleFor(id), handle);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  assert.deepEqual(handle.sent, []);
+  handle.push({ kind: "state", state: "working", activity: null });
+  handle.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(getSdkSession(id)?.turnInProgress, false);
+  assert.equal(supervisor.hasInFlightWork(), false, "one completion settles the adopted turn");
+});
+
 test("a resume that goes through starts the count of deferrals over", async (t) => {
   // Deferral counting for an ordinary SDK session. With `managed-session-completion` on (the
   // default), the confirmed resume enrolls the session, and the simulated restart below would
@@ -3493,10 +3632,9 @@ test("a refused continuation records no authorship, so a later turn keeps its ow
       "a refused delivery must leave no authorship record",
     );
     assert.equal(registry.getGoal("sdk:continue-refused"), null);
-    // `send` rolls back the slot it reserved for a turn the driver refused, so the durable
-    // bit is clear. Asserted to keep the authorship boundary honest about the state it
-    // leaves behind rather than assuming a retry it does not arrange.
-    assert.equal(getSdkSession("sdk:continue-refused")?.turnInProgress, false);
+    // The refused send owns no new turn or authorship, but the earlier interrupted turn
+    // remains owed. The next startup can retry without attributing this refused delivery.
+    assert.equal(getSdkSession("sdk:continue-refused")?.turnInProgress, true);
   } finally {
     fake.restore();
   }
@@ -4831,6 +4969,668 @@ test("a capacity failure with a queued turn keeps the cycle open until that turn
   assert.equal(card?.state, "idle", "the queued turn's completion settles the card");
   assert.equal(card?.workCycle?.active, false);
   assert.equal(card?.workCycle?.generation, generation! + 1);
+});
+
+for (const continuing of [true, false]) {
+  test(`a capacity result before a steer acknowledgement preserves ${continuing ? "the observed continuation" : "durable retry ownership"}`, async (t) => {
+    const { handle, registry, supervisor, session, continuations } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    const id = session.id;
+    const generation = registry.getSession(id)?.workCycle?.generation;
+    handle.send = async (turn) => {
+      handle.sent.push(turn);
+      handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+      await drain();
+      assert.equal(getSdkSession(id)?.turnInProgress, true, "the provisional send still owns the pending work");
+      if (continuing) {
+        handle.push({ kind: "state", state: "working", activity: "reading the follow-up" });
+        await drain();
+        assert.equal(registry.getSession(id)?.activity, "reading the follow-up");
+      }
+      return "steered";
+    };
+
+    assert.equal(await supervisor.send(id, { text: "then run the tests" }), "steered");
+    assert.equal(getSdkSession(id)?.turnInProgress, true, "the acknowledgement keeps the work recoverable");
+    assert.equal(registry.getSession(id)?.workCycle?.generation, generation);
+    assert.equal(supervisor.hasInFlightWork(), continuing);
+    t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+    await drain();
+    assert.equal(continuations(), continuing ? 0 : 1, "only a steer folded into the failed turn needs a retry");
+    assert.equal(supervisor.hasInFlightWork(), true);
+
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    assert.equal(registry.getSession(id)?.workCycle?.generation, generation! + 1);
+    assert.equal(getSdkSession(id)?.turnInProgress, false);
+    assert.equal(supervisor.hasInFlightWork(), false);
+  });
+}
+
+for (const expiry of ["during preparation", "before the timer"] as const) test(`drain retains a capacity retry when expiry is ${expiry}`, async (t) => {
+  const expiresWhilePreparing = expiry === "during preparation";
+  const { liveRun } = await import("../src/server/live-run.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"], now: 1_000_000 });
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start(START);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  admitting = false;
+  await assert.rejects(supervisor.send(session.id, { text: "must remain unsent" }), /draining/);
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  assert.equal(supervisor.hasInFlightWork(), false, "a pending retry is not an active call");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true, "unfinished retry is durable across shutdown");
+  const sends = handle.sent.length;
+  let prepared = false;
+  if (expiresWhilePreparing) {
+    admitting = true;
+    handle.sendIfIdle = async (_turn, assertCanSubmit) => {
+      prepared = true;
+      admitting = false;
+      assertCanSubmit?.();
+      return "started";
+    };
+  }
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(prepared, expiresWhilePreparing);
+  assert.equal(handle.sent.length, sends, "deadline blocks the retry's send");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), false, "deferred retry does not block daemon shutdown");
+  await assert.rejects(supervisor.withIdleCheckout(session.id, async () => assert.fail("checkout is still owned")), /turn to finish/);
+});
+
+test("expiry during driver preparation refuses a serialized send and rolls back its durable reservation", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const handle = fakeHandle();
+  const handoff = async (turn: SdkTurn, assertCanSubmit?: () => void) => {
+    await Promise.resolve();
+    admitting = false;
+    assertCanSubmit?.();
+    handle.sent.push(turn);
+    return "started" as const;
+  };
+  handle.send = handoff;
+  handle.sendIfIdle = handoff;
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, prompt: "" });
+  for (const method of ["send", "sendWhenIdle"] as const) {
+    admitting = true;
+    await assert.rejects(supervisor[method](session.id, { text: "wait for next startup" }), LiveRunDraining);
+    assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+    assert.equal(supervisor.hasInFlightWork(), false);
+    assert.equal(handle.sent.length, 0);
+  }
+});
+
+test("SDK expiry during driver preparation declines turn one before adopting a session", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const id = "sdk:expired-during-driver-start";
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const fake = withFakeDriver(async (opts) => {
+    await Promise.resolve();
+    admitting = false;
+    opts.assertCanStart?.();
+    return fakeHandle();
+  });
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  await assert.rejects(supervisor.start({ ...START, sessionId: id }), LiveRunDraining);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(supervisor.hasInFlightWork(), false);
+  assert.equal(registry.getSession(id), undefined);
+  assert.equal(getSdkSession(id), null);
+});
+
+test("live expiry at the serialized capacity retry send leaves the original turn unfinished", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start(START);
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  let checks = 0;
+  t.mock.method(liveRun, "allowsStart", () => ++checks === 1);
+  const sends = handle.sent.length;
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.ok(checks >= 2, "the retry reached the serialized admission gate");
+  assert.equal(handle.sent.length, sends);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+});
+
+test("a capacity retry refused at the final admission gate remains unfinished until restart", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  handle.push({ kind: "bound", agentSessionId: "native-late-capacity-retry", transcriptPath: null, modelId: null, pid: null });
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  let driverRefusals = 0;
+  handle.sendIfIdle = async (turn, assertCanSubmit) => {
+    assert.equal(turn.text, CAPACITY_CONTINUATION_PROMPT);
+    await Promise.resolve();
+    admitting = false;
+    try {
+      assertCanSubmit?.();
+    } catch (error) {
+      if (error instanceof LiveRunDraining) driverRefusals++;
+      throw error;
+    }
+    handle.sent.push(turn);
+    return "started";
+  };
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(driverRefusals, 1);
+  assert.equal(continuations(), 0);
+  assert.equal(supervisor.hasInFlightWork(), false, "deferred recovery leaves shutdown free to proceed");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true, "the refused retry did not finish the earlier turn");
+  await supervisor.stopAll();
+  assert.equal(getSdkSession(session.id)?.status, "suspended");
+  const restoredHandle = fakeHandle();
+  const replacement = withFakeDriver(async () => restoredHandle);
+  const restarted = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  try {
+    admitting = true;
+    await restarted.restore();
+    assert.deepEqual(restoredHandle.sent.map(turn => turn.text), [RESTART_CONTINUATION_PROMPT]);
+  } finally {
+    await restarted.stopAll();
+    replacement.restore();
+  }
+});
+
+test("an ordinary refused send keeps a pending capacity retry durable", async t => {
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  handle.send = async () => { throw new Error("driver refused"); };
+  await assert.rejects(supervisor.send(session.id, { text: "Try a smaller task" }), /driver refused/);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(continuations(), 1);
+});
+
+test("a refused human send preserves an existing capacity recovery marker", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const { handle, supervisor, session } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  handle.send = async (_turn, assertCanSubmit) => {
+    admitting = false;
+    assertCanSubmit?.();
+    return "started";
+  };
+  await assert.rejects(supervisor.send(session.id, { text: "Try a smaller task" }), LiveRunDraining);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
+for (const path of ["send", "sendWhenIdle"] as const) {
+  test(`${path}: a drain-refused replacement keeps the interrupted turn's checkout intact`, async t => {
+    const { LiveRun, liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+    let now = 0;
+    const run = new LiveRun(100, () => now);
+    t.mock.method(liveRun, "allowsStart", () => run.allowsStart());
+    const { handle, supervisor, session } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    const refuse = async (_turn: SdkTurn, assertCanSubmit?: () => void) => {
+      // The older turn fails while the new turn owns a provisional slot. The pump does not
+      // schedule a retry because it expects that slot to replace the failed turn.
+      handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+      await drain();
+      now = 100;
+      assertCanSubmit?.();
+      return "started" as const;
+    };
+    handle.send = refuse;
+    handle.sendIfIdle = refuse;
+    await assert.rejects(supervisor[path](session.id, { text: "Replacement" }), LiveRunDraining);
+    assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+    assert.equal(supervisor.hasInFlightWork(), false, "owed recovery must not block timed shutdown");
+    await assert.rejects(supervisor.withIdleCheckout(session.id, async () => {
+      assert.fail("the recovery turn still owns the checkout");
+    }), /turn to finish/);
+  });
+
+  test(`${path}: a capacity completion before the new turn acknowledgement keeps its retry`, async t => {
+    const { handle, supervisor, session, continuations } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    const send = async () => {
+      handle.push({ kind: "state", state: "working", activity: null });
+      handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+      await drain();
+      return "started" as const;
+    };
+    const original = handle.sendIfIdle;
+    handle.send = send;
+    handle.sendIfIdle = send;
+    assert.equal(await supervisor[path](session.id, { text: "Start a fast turn" }), "started");
+    assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+    handle.sendIfIdle = original;
+    t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+    await drain();
+    assert.equal(continuations(), 1);
+  });
+
+  test(`${path}: a refused send restores the older turn's deferred idle`, async t => {
+    const { handle, registry, supervisor, session } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    const refuse = async () => {
+      handle.push({ kind: "turn_done", usage: null });
+      await drain();
+      assert.equal(registry.getSession(session.id)?.state, "working");
+      throw new Error("driver refused");
+    };
+    handle.send = refuse;
+    handle.sendIfIdle = refuse;
+    await assert.rejects(supervisor[path](session.id, { text: "Not accepted" }), /driver refused/);
+    assert.equal(registry.getSession(session.id)?.state, "idle");
+    assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  });
+}
+
+for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: late refusal cannot resurrect a driver whose event stream ended`, async t => {
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, prompt: "" });
+  const refuse = async () => {
+    handle.push({ kind: "state", state: "working", activity: null });
+    await drain();
+    handle.end();
+    await drain();
+    assert.equal(supervisor.handleFor(session.id), null);
+    assert.equal(supervisor.hasInFlightWork(), false);
+    throw new Error("ended driver refused");
+  };
+  handle.send = refuse;
+  handle.sendIfIdle = refuse;
+  await assert.rejects(supervisor[path](session.id, { text: "not accepted" }), /ended driver refused/);
+  assert.equal(supervisor.hasInFlightWork(), false, "an ended handle cannot reacquire live drain ownership");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true, "the observed turn remains recoverable");
+});
+
+test("a late steer acknowledgement cannot change a replacement driver", async t => {
+  const old = fakeHandle();
+  const fake = withFakeDriver(async () => old);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start(START);
+  const entered = deferred();
+  const release = deferred();
+  t.after(release.resolve);
+  old.send = async () => { entered.resolve(); await release.promise; return "steered"; };
+  const pending = supervisor.send(session.id, { text: "old steer" });
+  await entered.promise;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  old.end();
+  await drain();
+  t.mock.timers.tick(9_000);
+  assert.equal(registry.getSession(session.id), undefined);
+  const replacement = fakeHandle();
+  supervisor.adopt({ registration: { id: session.id, agent: "claude", name: "replacement", cwd: START.cwd },
+    handle: replacement, durable: { taskId: null, model: null, effort: null, turnInProgress: true } });
+  assert.equal(supervisor.hasInFlightWork(), true);
+  release.resolve();
+  assert.equal(await pending, "steered");
+  assert.equal(supervisor.handleFor(session.id), replacement);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  replacement.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
+test("a refused send cannot revive recovery already completed by a driver turn", async t => {
+  const { handle, supervisor, session } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  const id = session.id;
+  const finishDriverTurn = async () => {
+    // A driver can start its own follow-up while the caller is awaiting acceptance.
+    handle.push({ kind: "state", state: "working", activity: null });
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    assert.equal(getSdkSession(id)?.turnInProgress, false, "the driver completed the older work");
+  };
+  for (const path of ["send", "sendWhenIdle"] as const) {
+    handle.push({ kind: "state", state: "working", activity: null });
+    handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+    await drain();
+    assert.equal(getSdkSession(id)?.turnInProgress, true);
+    assert.equal(supervisor.hasInFlightWork(), false);
+    handle.send = async () => { await finishDriverTurn(); throw new Error("driver refused"); };
+    handle.sendIfIdle = async () => { await finishDriverTurn(); return null; };
+    if (path === "send") await assert.rejects(supervisor.send(id, { text: "Follow-up" }), /driver refused/);
+    else assert.equal(await supervisor.sendWhenIdle(id, { text: "Follow-up" }), null);
+    assert.equal(getSdkSession(id)?.turnInProgress, false, path);
+    const restore = t.mock.fn(async () => {});
+    await supervisor.withIdleCheckout(id, restore);
+    assert.equal(restore.mock.callCount(), 1);
+  }
+});
+
+test("recovery owed by a resumed SDK session survives errors and idle-only refusal", async t => {
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  setSdkSessionTurnInProgress(session.id, true);
+  assert.equal(supervisor.hasInFlightWork(), false);
+  const refuse = async () => { throw new Error("driver refused"); };
+  handle.send = refuse;
+  handle.sendIfIdle = refuse;
+  for (const path of ["send", "sendWhenIdle"] as const) {
+    await assert.rejects(supervisor[path](session.id, { text: "Continue" }), /driver refused/);
+    assert.equal(getSdkSession(session.id)?.turnInProgress, true, path);
+  }
+  handle.sendIfIdle = async () => null;
+  assert.equal(await supervisor.sendWhenIdle(session.id, { text: "Continue" }), null);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
+for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a refusal cannot revive recovery from a cleared conversation`, async t => {
+  // Claude can accept /clear before the CLI reports the new conversation identity.
+  const clearContext = t.mock.fn(async () => {});
+  const handle = Object.assign(fakeHandle(), { clearContext });
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  const id = session.id;
+  handle.push({ kind: "bound", agentSessionId: "before-clear", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  // A resumed session whose continuation was refused owes durable recovery but has no live turn.
+  setSdkSessionTurnInProgress(id, true);
+  assert.equal(supervisor.hasInFlightWork(), false);
+  assert.equal(await supervisor.clearContext(id), true);
+  assert.equal(clearContext.mock.callCount(), 1);
+  assert.equal(getSdkSession(id)?.turnInProgress, true, "clear has not bound its replacement yet");
+
+  const consumeClear = async () => {
+    handle.push({ kind: "bound", cleared: true, agentSessionId: "after-clear", transcriptPath: null, modelId: null, pid: null });
+    await drain();
+    assert.equal(getSdkSession(id)?.agentSessionId, "after-clear");
+    assert.equal(getSdkSession(id)?.turnInProgress, true, "the pending send still owns its provisional slot");
+  };
+  const replacement = "not accepted in the replacement conversation";
+  if (path === "send") {
+    t.mock.method(handle, "send", async () => { await consumeClear(); throw new Error("driver refused"); });
+    await assert.rejects(supervisor.send(id, { text: replacement }), /driver refused/);
+  } else {
+    t.mock.method(handle, "sendIfIdle", async () => { await consumeClear(); return null; });
+    assert.equal(await supervisor.sendWhenIdle(id, { text: replacement }), null);
+  }
+  assert.equal(getSdkSession(id)?.turnInProgress, false, "rollback must not revive the older conversation's recovery");
+});
+
+for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a cleared binding cannot restore the older capacity failure`, async t => {
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  const refuse = async () => {
+    handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+    await drain();
+    handle.push({ kind: "bound", cleared: true, agentSessionId: "cleared-after-capacity", transcriptPath: null, modelId: null, pid: null });
+    await drain();
+    throw new Error("new conversation send refused");
+  };
+  handle.send = refuse;
+  handle.sendIfIdle = refuse;
+  await assert.rejects(supervisor[path](session.id, { text: "not accepted after clear" }), /new conversation send refused/);
+  assert.equal(getSdkSession(session.id)?.agentSessionId, "cleared-after-capacity");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false, "the old failed turn is not recovery for the new context");
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(continuations(), 0, "no old continuation enters the replacement conversation");
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
+for (const path of ["send", "sendWhenIdle"] as const) test(`${path}: a delayed clear binding keeps the new accepted turn owned`, async t => {
+  const handle = Object.assign(fakeHandle(), { clearContext: async () => {} });
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  const id = session.id;
+  handle.push({ kind: "bound", agentSessionId: "accepted-before-clear", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  setSdkSessionTurnInProgress(id, true);
+  assert.equal(await supervisor.clearContext(id), true);
+  const accept = async () => {
+    handle.push({ kind: "bound", cleared: true, agentSessionId: "accepted-after-clear", transcriptPath: null, modelId: null, pid: null });
+    await drain();
+    assert.equal(getSdkSession(id)?.turnInProgress, true, "the new send retains its durable provisional slot");
+    return "started" as const;
+  };
+  handle.send = accept;
+  handle.sendIfIdle = accept;
+  assert.equal(await supervisor[path](id, { text: "accepted in the new conversation" }), "started");
+  assert.equal(supervisor.hasInFlightWork(), true, "drain cannot exit between acceptance and the first driver frame");
+  handle.push({ kind: "state", state: "working", activity: null });
+  handle.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(getSdkSession(id)?.turnInProgress, false);
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
+for (const [path, retireWithResults] of [
+  ["send", false], ["sendWhenIdle", false], ["send", true], ["sendWhenIdle", true],
+] as const) test(`${path}: an acknowledged replacement survives a delayed clear (${retireWithResults ? "old results" : "no old results"})`, async t => {
+  const handle = Object.assign(fakeHandle(), { clearContext: async () => {} });
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  const id = session.id;
+  const oldKey = `${path}-${retireWithResults}-before-late-clear`;
+  const newKey = `${path}-${retireWithResults}-after-late-clear`;
+  handle.push({ kind: "bound", agentSessionId: oldKey, transcriptPath: null, modelId: null, pid: null });
+  handle.push({ kind: "state", state: "working", activity: null });
+  await drain();
+  const oldCycle = workCycleFor(oldKey)!;
+  assert.equal(oldCycle.active, true);
+
+  assert.equal(await supervisor.clearContext(id), true);
+  assert.equal(await supervisor[path](id, { text: "Accepted before the clear binding was observed" }), "started");
+  assert.equal(getSdkSession(id)?.agentSessionId, oldKey, "the replacement send settled first");
+  if (retireWithResults) {
+    // The driver can already be idle when it accepts the new turn while the supervisor
+    // has not processed the preceding result yet.
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    assert.equal(getSdkSession(id)?.turnInProgress, true, "the old result spends only its own slot");
+    assert.equal(supervisor.hasInFlightWork(), true);
+  }
+  handle.push({ kind: "bound", cleared: true, agentSessionId: newKey, transcriptPath: null, modelId: null, pid: null });
+  await drain();
+
+  assert.equal(getSdkSession(id)?.agentSessionId, newKey);
+  assert.equal(getSdkSession(id)?.turnInProgress, true, "restart still owes the accepted turn");
+  assert.equal(supervisor.hasOutstandingTurn(id), true);
+  assert.equal(supervisor.hasInFlightWork(), true, "drain still owns the accepted turn");
+  await assert.rejects(supervisor.withIdleCheckout(id, async () => {}), /Wait for the winning SDK turn/);
+  assert.equal(workCycleFor(oldKey)?.generation, oldCycle.generation + 1);
+  assert.equal(workCycleFor(oldKey)?.active, false);
+  assert.equal(workCycleFor(newKey)?.active ?? false, false, "binding does not invent a work cycle");
+
+  handle.push({ kind: "state", state: "working", activity: null });
+  await drain();
+  const newCycle = workCycleFor(newKey)!;
+  assert.equal(newCycle.active, true);
+  assert.equal(getSdkSession(id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  handle.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(getSdkSession(id)?.turnInProgress, false);
+  assert.equal(supervisor.hasOutstandingTurn(id), false);
+  assert.equal(supervisor.hasInFlightWork(), false);
+  assert.equal(workCycleFor(newKey)?.generation, newCycle.generation + 1);
+  assert.equal(workCycleFor(newKey)?.active, false);
+  assert.equal(workCycleFor(oldKey)?.generation, oldCycle.generation + 1, "only the replacement completes now");
+});
+
+test("a completed send does not keep drain open when an acknowledged clear never binds", async t => {
+  const handle = Object.assign(fakeHandle(), { clearContext: async () => {} });
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  assert.equal(await supervisor.clearContext(session.id), true);
+  assert.equal(await supervisor.send(session.id, { text: "Accepted without a reported rotation" }), "started");
+  handle.push({ kind: "state", state: "working", activity: null });
+  handle.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  assert.equal(supervisor.hasInFlightWork(), false, "an unreported clear is not itself live work");
+  handle.push({ kind: "bound", cleared: true, agentSessionId: "clear-after-completion", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false, "binding cannot resurrect a completed turn");
+  assert.equal(supervisor.hasOutstandingTurn(session.id), false);
+});
+
+test("a retiring capacity failure cannot retry after an acknowledged clear, even if the next send is refused before binding", async t => {
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  handle.clearContext = async () => {};
+  assert.equal(await supervisor.clearContext(session.id), true);
+  const refuse = async () => {
+    handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+    await drain();
+    throw new Error("replacement send refused");
+  };
+  handle.send = refuse;
+  await assert.rejects(supervisor.send(session.id, { text: "Not accepted" }), /replacement send refused/);
+  assert.equal(supervisor.hasOutstandingTurn(session.id), false);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(continuations(), 0, "no retry of the retired work while the reported binding is delayed");
+});
+
+test("a steer before a delayed clear consumes only the retiring turn's result", async t => {
+  const handle = Object.assign(fakeHandle(), { clearContext: async () => {} });
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start({ ...START, prompt: "" });
+  t.after(() => supervisor.stopAll());
+  assert.equal(await supervisor.clearContext(session.id), true);
+  handle.send = async () => {
+    handle.push({ kind: "state", state: "working", activity: null });
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    return "steered" as const;
+  };
+  assert.equal(await supervisor.send(session.id, { text: "Added to the retiring turn" }), "steered");
+  assert.equal(supervisor.hasInFlightWork(), false, "a steer that already completed never starts a second turn");
+  handle.push({ kind: "bound", cleared: true, agentSessionId: "after-steering-clear", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  assert.equal(supervisor.hasOutstandingTurn(session.id), false);
+});
+
+test("a late clear acknowledgement cannot carry retiring work over to a replacement driver", async t => {
+  const old = fakeHandle();
+  const entered = deferred();
+  const release = deferred();
+  t.after(release.resolve);
+  old.clearContext = async () => { entered.resolve(); await release.promise; };
+  const fake = withFakeDriver(async () => old);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const { id } = await supervisor.start(START);
+  const clearing = supervisor.clearContext(id);
+  await entered.promise;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  old.end();
+  await drain();
+  t.mock.timers.tick(9_000);
+  assert.equal(registry.getSession(id), undefined);
+
+  const replacement = Object.assign(fakeHandle(), { clearContext: async () => {} });
+  supervisor.adopt({ registration: { id, agent: "claude", name: "replacement", cwd: START.cwd },
+    handle: replacement, durable: { taskId: null, model: null, effort: null, turnInProgress: false } });
+  assert.equal(await supervisor.clearContext(id), true);
+  assert.equal(await supervisor.send(id, { text: "Accepted by the replacement handle" }), "started");
+  release.resolve();
+  assert.equal(await clearing, true);
+  replacement.push({ kind: "bound", cleared: true, agentSessionId: "replacement-handle-clear", transcriptPath: null, modelId: null, pid: null });
+  await drain();
+  assert.equal(supervisor.handleFor(id), replacement);
+  assert.equal(getSdkSession(id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  replacement.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
+test("a successful active SDK turn persists completion after live expiry before shutdown", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const handle = fakeHandle();
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  const session = await supervisor.start(START);
+  t.after(() => supervisor.stopAll());
+  t.mock.method(liveRun, "allowsStart", () => false);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  handle.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(handle.stopped, false, "expiry cannot cancel the active handle");
+  assert.equal(supervisor.hasInFlightWork(), false);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  await supervisor.stopAll();
+  assert.equal(getSdkSession(session.id)?.status, "suspended");
 });
 
 test("a pidless SDK shutdown stays pending after a failed stop until the driver confirms closure", async t => {

@@ -186,6 +186,11 @@ test("the session tools read the intent and file a proposal for the calling sess
 
   const same = await post("/mcp/intent/propose", { ...caller, proposedIntent: "Ship the parser", reason: "no change" }, own);
   assert.equal(same.status, 409);
+  // Re-spacing the current wording changes nothing either: it is refused, and does not join the open card.
+  const respaced = await post("/mcp/intent/propose", { ...caller, proposedIntent: "  Ship  the parser\r\n", reason: "no change" }, own);
+  assert.equal(respaced.status, 409);
+  assert.match(((await respaced.json()) as { error: string }).error, /already the intent/);
+  assert.deepEqual(registry.getReview(open!.reviewId)?.intentProposal?.alternatives, []);
   setFlag("editable-intent", false);
   assert.equal((await post("/mcp/intent/read", caller, agent)).status, 404);
   assert.equal((await post("/mcp/intent/propose", { ...caller, proposedIntent: "Other", reason: "why" }, own)).status, 404);

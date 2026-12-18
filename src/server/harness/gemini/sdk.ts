@@ -60,7 +60,7 @@ import {
 import { defaultGeminiSdkDeps, type GeminiSdkDeps } from "./sdk-deps.ts";
 import { agySessionParams, prepareGeminiAcpLaunch, type GeminiAcpLaunch } from "./acp-launch.ts";
 import { prepareAgyGeminiDir } from "./agy-home.ts";
-import { GEMINI_PRICE_VERSION, estimateGeminiCostUsd } from "@shared/gemini-pricing.ts";
+import { GEMINI_PRICE_VERSION, estimateGeminiCostUsd, normalizeAgyPromptUsage } from "@shared/gemini-pricing.ts";
 import { geminiResidentAcpServers, geminiUnsupportedRemoteServers } from "./resident-mcp.ts";
 import { agyContextWindowSize } from "./meta.ts";
 import { isPromptOverflow } from "../../llm/provider-failure.ts";
@@ -220,30 +220,21 @@ export function thoughtActivity(text: string): string {
   return clip(subject ? `Thinking: ${subject}` : "Thinking") ?? "Thinking";
 }
 
-function tokens(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
-}
-
 /**
  * A turn's usage, for the card's chip and, with a `turnId`, for `usage_ledger`.
  *
- * agy's counts already follow the ledger's non-overlapping convention (spike answer 14): input
- * EXCLUDES cached reads and writes, and output carries any thinking tokens, which are also
+ * Normalized through `normalizeAgyPromptUsage` into the ledger's non-overlapping convention:
+ * input excludes cached reads and writes, and output carries any thinking tokens, which are also
  * reported as `reasoningOutput`. Only an explicitly metered session gets a Standard API
  * estimate. Cache writes are billed as prompt input. A refusal without usage writes no row.
  */
 export function usageFrom(
   response: AcpPromptResponse, modelId: string | null, turnId?: string, billing: AgyBilling = "unknown",
 ): SdkUsage | null {
-  const usage = response.usage;
-  if (!usage || typeof usage !== "object") return null;
-  const input = tokens(usage.inputTokens);
-  const output = tokens(usage.outputTokens);
-  const cacheRead = tokens(usage.cachedReadTokens);
-  const cacheWrite = tokens(usage.cachedWriteTokens);
-  const reasoningOutput = tokens(usage.thoughtTokens);
-  if (input + output + cacheRead + cacheWrite === 0) return null;
-  const costUsd = billing === "api" ? estimateGeminiCostUsd(modelId, { input: input + cacheWrite, cacheRead, output }) : null;
+  const split = normalizeAgyPromptUsage(response.usage);
+  if (!split) return null;
+  const { input, output, cacheRead, cacheWrite, reasoningOutput } = split;
+  const costUsd = billing === "api" ? estimateGeminiCostUsd(modelId, { input, cacheRead, cacheWrite, output }) : null;
   const apiEquivalent = costUsd === null ? {} : { apiEquivalent: { costUsd, pricingVersion: GEMINI_PRICE_VERSION } };
   return {
     input,
@@ -588,6 +579,7 @@ interface GeminiModeState {
  */
 class GeminiSdkSession implements SdkSessionHandle {
   acceptedPromptFingerprint: string | null = null;
+  acceptedPromptText: string | null = null;
   /** The channel the standing instructions actually took, when the launch carried any. */
   standingInstructionsMechanism?: StandingInstructionsMechanism;
   private readonly out = new EventStream();
@@ -1024,6 +1016,7 @@ class GeminiSdkSession implements SdkSessionHandle {
     const fingerprint = injectionFingerprint(prompt);
     await this.startTurn([{ type: "text", text: prompt }], false, undefined, undefined, fingerprint);
     this.acceptedPromptFingerprint = fingerprint;
+    this.acceptedPromptText = prompt;
   }
 
   // ---- delivery ------------------------------------------------------------------------

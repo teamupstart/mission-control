@@ -2,8 +2,8 @@ import { envVar } from "../config.ts";
 import { unref } from "../util/timers.ts";
 import { detectAlerts, stuckAlert } from "@shared/alerts.ts";
 import type { Alert, AlertScope } from "@shared/alerts.ts";
-import { detectStalls, NO_UNPUSHED } from "@shared/stall.ts";
-import type { Stall } from "@shared/stall.ts";
+import { detectStalls, NO_UNPUSHED, NO_UNSTARTED, stallStillAppliesToSession } from "@shared/stall.ts";
+import type { Stall, UnstartedBySession } from "@shared/stall.ts";
 import type { UnpushedObserver } from "./unpushed-observer.ts";
 import {
   closeBuffer,
@@ -108,6 +108,14 @@ export interface AwayDeps {
    * reaches the tray.
    */
   stallsChanged?: () => void;
+  /**
+   * The bound sessions whose Foreman Complete workflow has not started after finished work, by
+   * session id (`unstartedProjections`), for the `workflow-unstarted` stall. Injected because
+   * reading them means reading the queue rows and the bindings, which this module must not
+   * import. The daemon answers an empty map while the `foreman-workflow-auto-submit` preview is
+   * off, and an embedder that wires nothing gets the same.
+   */
+  unstartedWorkflows?: (sessions: readonly Session[], now: number) => UnstartedBySession;
   /**
    * One `achievement` alert per unlock still waiting for the digest, rebuilt from the achievements
    * store each pass. Folded into the open window only, so the away card's summary counts them;
@@ -227,6 +235,17 @@ export function startAwayWatcher(
     }
   };
 
+  const announceStallsChanged = (): void => {
+    const signature = stallsSignature(stalls);
+    if (signature === stallsSeen) return;
+    stallsSeen = signature;
+    try {
+      deps.stallsChanged?.();
+    } catch (err) {
+      console.error("[away] announcing changed stalls failed:", err);
+    }
+  };
+
   /** One pass: re-run the stall rules, reconcile the window, fold what changed. */
   const pass = (closing = false): void => {
     try {
@@ -251,19 +270,18 @@ export function startAwayWatcher(
       if (cfg.detectStalls) {
         deps.unpushedObserver?.observe(workflowRuns);
         const unpushed = deps.unpushedObserver?.snapshot() ?? NO_UNPUSHED;
-        stalls = detectStalls(snap.sessions, workflowRuns, unpushed, t, stallThresholds(cfg));
+        let unstarted: UnstartedBySession = NO_UNSTARTED;
+        try {
+          unstarted = deps.unstartedWorkflows?.(snap.sessions, t) ?? NO_UNSTARTED;
+        } catch (err) {
+          // A failed read costs these rows for one pass, never the rest of the fleet's stalls.
+          console.error("[away] reading unstarted workflows failed:", err);
+        }
+        stalls = detectStalls(snap.sessions, workflowRuns, unpushed, t, stallThresholds(cfg), unstarted);
       } else {
         stalls = [];
       }
-      const signature = stallsSignature(stalls);
-      if (signature !== stallsSeen) {
-        stallsSeen = signature;
-        try {
-          deps.stallsChanged?.();
-        } catch (err) {
-          console.error("[away] announcing changed stalls failed:", err);
-        }
-      }
+      announceStallsChanged();
 
       const scope: AlertScope = {
         sessions: snap.sessions,
@@ -370,10 +388,31 @@ export function startAwayWatcher(
     if (!stopped) clockTimer = unref(setTimeout(tick, STALL_CLOCK_MS));
   };
 
+  /**
+   * Immediately drop stalls that a live session event has already cleared, without waiting out the
+   * 5-second change debounce. Delegates to the shared `stallStillAppliesToSession` predicate so
+   * `/api/away/stalls` and the Inbox counts stream stay aligned with `detectStall`.
+   */
+  const pruneClearedStallsForSession = (session: Session): void => {
+    if (stalls.length === 0) return;
+    const remaining = stalls.filter(
+      (stall) => stall.sessionId !== session.id || stallStillAppliesToSession(stall, session),
+    );
+    if (remaining.length === stalls.length) return;
+    stalls = remaining;
+    announceStallsChanged();
+  };
+
   const scheduleChange = (): void => {
     if (!stopped && changeTimer === null) changeTimer = unref(setTimeout(tick, AWAY_POLL_MS));
   };
   const unsubscribe = registry.subscribe((event) => {
+    if (event.type === "session_upsert") {
+      pruneClearedStallsForSession(event.session);
+    } else if (event.type === "session_remove" && stalls.some((stall) => stall.sessionId === event.id)) {
+      stalls = stalls.filter((stall) => stall.sessionId !== event.id);
+      announceStallsChanged();
+    }
     if (AWAY_INPUT_EVENTS.has(event.type) || (event.type === "settings_config_changed" && event.domain === "away")) {
       scheduleChange();
     }

@@ -195,7 +195,7 @@ test("a task's decision reaches the operator with its context and tradeoffs, and
     await expect(group.getByRole("radio", { name: /^eslint/ })).toHaveAccessibleName(/recommended/i);
 
     await group.getByRole("radio", { name: /^eslint/ }).check();
-    const answerBox = group.getByRole("textbox", { name: /^Other answer or context/ });
+    const answerBox = group.getByRole("textbox", { name: /^Optional context/ });
     await expect(answerBox).toBeVisible();
     await answerBox.fill("Please keep the flat config.");
     await evidence(modal, "decision-with-typed-context");
@@ -225,7 +225,7 @@ test("a legacy allowOther false still lets the operator submit a typed answer by
     const group = modal.getByRole("group", { name: QUESTION });
     await expect(group.getByRole("radio", { name: "biome" })).toBeVisible();
     await expect(group.getByRole("radio", { name: "Chat about it" })).toBeVisible();
-    const typed = group.getByRole("textbox", { name: /^Other answer or context/ });
+    const typed = group.getByRole("textbox", { name: /^Your answer/ });
     await expect(typed).toBeVisible();
     const submit = modal.getByRole("button", { name: "Submit" });
     await expect(submit).toBeDisabled();

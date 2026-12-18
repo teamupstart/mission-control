@@ -21,7 +21,7 @@ import type { LlmRunner } from "../src/shared/llm.ts";
 import { tempDir } from "./temp-root.mjs";
 import { requestInputReview } from "../src/shared/request-input.ts";
 import { recoveryQuestionMarker } from "../src/shared/workflow-recovery-moves.ts";
-import { HEADLESS_MODE_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID, PULL_REQUEST_WRITING_FLAG_ID, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 
 const home = tempDir("mission-mcp-workflow-");
 const successfulActions = new Set<string>();
@@ -37,6 +37,8 @@ await new Promise<void>((resolve, reject) => reservation.close((err) => err ? re
 process.env.MISSION_PORT = String(port);
 
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+applyFeatureFlagIntent({ kind: "flag", id: PULL_REQUEST_WRITING_FLAG_ID, enabled: false });
 const { Registry } = await import("../src/server/registry.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");

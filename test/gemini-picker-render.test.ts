@@ -24,8 +24,8 @@ import type { TaskSourcesState } from "../src/web/useTaskSources.ts";
 
 function renderWithGeminiFlag(enabled: boolean, element: React.ReactElement): string {
   const value = enabled
-    ? { ...FEATURE_FLAGS_DEFAULTS, overrides: { [GEMINI_INTEGRATION_FLAG_ID]: true } }
-    : FEATURE_FLAGS_DEFAULTS;
+    ? FEATURE_FLAGS_DEFAULTS
+    : { ...FEATURE_FLAGS_DEFAULTS, overrides: { [GEMINI_INTEGRATION_FLAG_ID]: false } };
   return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value }, element));
 }
 

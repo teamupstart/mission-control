@@ -59,3 +59,28 @@ test("a schema 35 database upgrades through 36 additively and keeps its rows", (
   assert.equal((reopened.prepare("SELECT text FROM session_standing_instructions").get() as { text: string }).text, "kept");
   closeDb();
 });
+
+test("a schema 167 database gains the retro task link on its retro starts and keeps every start", async () => {
+  const { loadRetroStarts, recordRetroStarted, recordRetroTask, retroTaskIdForSession } = await import("../src/server/db.ts");
+  openDb();
+  closeDb();
+  const old = new DatabaseSync(dbPath);
+  old.exec("ALTER TABLE session_retro_starts DROP COLUMN retro_task_id");
+  old.prepare("INSERT OR REPLACE INTO session_retro_starts (session_id, started_at) VALUES ('before', 5)").run();
+  old.exec("PRAGMA user_version = 167");
+  old.close();
+
+  const upgraded = openDb();
+  assert.ok(columns(upgraded, "session_retro_starts").includes("retro_task_id"));
+  assert.deepEqual(loadRetroStarts().get("before"), { startedAt: 5, retroTaskId: null }, "an older start keeps its time and has no link");
+
+  // Linking as the task is created, then the route's own start, which must not move the time or drop the link.
+  recordRetroTask("after", "task-1", 10);
+  recordRetroStarted("after", 99);
+  assert.deepEqual(loadRetroStarts().get("after"), { startedAt: 10, retroTaskId: "task-1" });
+  assert.equal(retroTaskIdForSession("after"), "task-1");
+  assert.equal(retroTaskIdForSession("nobody"), null);
+  closeDb();
+  assert.ok(columns(openDb(), "session_retro_starts").includes("retro_task_id"), "a second open adds nothing");
+  closeDb();
+});

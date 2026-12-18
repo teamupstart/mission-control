@@ -444,7 +444,7 @@ test("sameStatus sees a change in the sessions block alone, so the banner redraw
   moreTotal.sessions!.total += 1;
   assert.equal(sameStatus(base, moreTotal), false, "only the total differs");
   const moved = copy();
-  moved.sessions!.kinds.copilot += 1;
+  moved.sessions!.kinds.copilot = (moved.sessions!.kinds.copilot ?? 0) + 1;
   assert.equal(sameStatus(base, moved), false, "only one kind differs");
   assert.equal(sameStatus(base, { ...base, sessions: null }), false, "present against absent");
   assert.equal(sameStatus({ ...base, sessions: null }, base), false, "absent against present");

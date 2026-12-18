@@ -265,7 +265,7 @@ function kindStats(status: HealthyStatus, kinds: KindCounts | null): KindStat[] 
   const backlog = status.counts.backlog;
   if (sessions) {
     // Sessions by kind, summing to the total beside the title, then the backlog set apart.
-    const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : sessions.kinds[kind]);
+    const countOf = (kind: RowKind): number => (kind === "backlog" ? backlog : sessions.kinds[kind] ?? 0);
     const shown = SESSION_ROW_ORDER.filter((kind) => ROW_SHOWN[kind] === "always" || countOf(kind) > 0);
     return [...shown, "backlog" as const].map((kind) => ({ kind, count: countOf(kind), ...rowLook(kind), ...(kind === "backlog" ? { apart: true as const } : {}) }));
   }

@@ -1,6 +1,6 @@
 import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
-import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG, VOICE_SURFACE_PLACEMENT_RELEASED } from "./voice.ts";
+import { VOICE_CONVERSATION_FLAG, VOICE_FORM_FILL_FLAG, VOICE_CARD_FILL_FLAG, VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG, VOICE_SURFACE_PLACEMENT_FLAG } from "./voice.ts";
 import { VOICE_ANSWER_LENGTH_FLAG, VOICE_SPEAKER_OVERLAY_FLAG, VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 import { VOICE_INBOX_REPLIES_FLAG } from "./voice-replies.ts";
 import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
@@ -580,7 +580,6 @@ export const FEATURE_FLAGS = [
     description: "Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen.",
     stage: "preview",
     optIn: true,
-    released: VOICE_SURFACE_PLACEMENT_RELEASED,
     sessionSetting: "Only the operator can enable the independent voice surface placement preview.",
     keywords: ["voice", "placement", "countdown", "picker", "errors", "toast", "pill", "corner"],
   },

@@ -47268,6 +47268,36 @@ button.vi { cursor: pointer; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) { display: inline; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) svg { color: var(--vi); }
 .vi-floating:is(.vi-muted, .vi-waiting-for-key) { box-shadow: var(--shadow); border-color: var(--border); }
+.app > .vi-floating:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
+.app:has(.voice-card-stack[data-zone], .voice-card-stack[data-compact-lane]) > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+  width: 36px;
+  max-width: 36px;
+  padding: 0;
+  border-radius: 50%;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating,
+.app[data-voice-compact-mic-bottom="true"] > .vi-floating {
+  z-index: 75;
+}
+.app[data-voice-compact-mic-bottom="true"] > .vi-floating,
+.app[data-voice-compact-mic-bottom="true"]:has(> .vi-status-line) > .vi-floating {
+  bottom: 8px;
+  left: 12px;
+}
 .vi-edge-line {
   position: relative; height: 3px; background: var(--vi);
   box-shadow: 0 0 14px 1px color-mix(in oklab, var(--vi) 65%, transparent);

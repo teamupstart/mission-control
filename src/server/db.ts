@@ -9273,7 +9273,7 @@ export function episodesFor(noteKey: string, limit = 100): ForemanEpisode[] {
 
 /**
  * The newest episode that is still waiting on someone (`resolved_at` null) for each of `noteKeys`, in
- * one query, so a read that needs it for many sessions (the inbox) runs no query per session.
+ * one query that returns one row per key, so a read that needs it for many sessions (the inbox) runs no query per session.
  */
 export function openEpisodesByKey(noteKeys: readonly string[]): Map<string, ForemanEpisode> {
   const out = new Map<string, ForemanEpisode>();
@@ -9282,14 +9282,18 @@ export function openEpisodesByKey(noteKeys: readonly string[]): Map<string, Fore
   const rows = openDb()
     .prepare(
       `SELECT ${EPISODE_COLUMNS}
-         FROM foreman_episodes WHERE resolved_at IS NULL AND note_key IN (${marks})
-         ORDER BY created_at DESC, id DESC`,
+         FROM foreman_episodes
+        WHERE id IN (
+          SELECT id FROM (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY note_key ORDER BY created_at DESC, id DESC) AS rn
+              FROM foreman_episodes WHERE resolved_at IS NULL AND note_key IN (${marks})
+          ) WHERE rn = 1
+        )`,
     )
     .all(...noteKeys) as unknown as Array<Record<string, unknown>>;
   for (const row of rows) {
     const episode = episodeFromRow(row);
-    // Rows arrive newest first, so the first one seen for a key is its latest.
-    if (!out.has(episode.noteKey)) out.set(episode.noteKey, episode);
+    out.set(episode.noteKey, episode);
   }
   return out;
 }

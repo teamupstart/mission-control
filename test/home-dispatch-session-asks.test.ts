@@ -182,6 +182,10 @@ test("Foreman's recommendation is the summary while its latest unresolved episod
   const newer = { sessions: [live("s1", { state: "idle", paneDialog: { ...PROMPT, prompt: "Run rm -rf build?", options: [{ number: 1, label: "Run" }, { number: 2, label: "Skip" }] } })], tasks: fleet.tasks };
   write("m1b", { recommendation: "Approve: the write is inside the worktree." });
   assert.equal(inboxOf(newer).items[0]!.pending!.summary, undefined, "an episode about another prompt is not this ask's recommendation");
+  // The same Yes and No rows under a different question is a different prompt.
+  const sameRows = { sessions: [live("s1", { state: "idle", paneDialog: { ...PROMPT, prompt: "Delete production?" } })], tasks: fleet.tasks };
+  assert.equal(inboxOf(sameRows).items[0]!.pending!.summary, undefined, "the same rows under another question are not this ask");
+  assert.equal(inboxOf(fleet).items[0]!.pending!.summary, "Approve: the write is inside the worktree.", "the matching prompt still shows it");
   write("m2", { disposition: "answered", recommendation: "Yes", createdAt: 3_000 });
   assert.equal(inboxOf(fleet).items[0]!.pending!.summary, undefined, "an answered episode is not an escalation");
 });

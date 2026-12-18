@@ -491,12 +491,16 @@ export const SESSION_ASK_PREFIX = "session:";
  */
 function episodeIsAboutPrompt(episode: ForemanEpisode, dialog: ReturnType<typeof activePaneDialog>): boolean {
   if (!dialog) return episode.menu === null;
-  if (episode.menu) {
-    const shown = dialog.options.map((o) => o.label);
-    return episode.menu.options.length === shown.length && episode.menu.options.every((o, i) => o.label === shown[i]);
-  }
   const prompt = dialog.prompt?.trim();
-  return Boolean(prompt) && episode.question.includes(prompt!);
+  const sameQuestion = prompt ? episode.question.includes(prompt) : false;
+  if (episode.menu) {
+    // Rows alone do not identify a prompt ("Delete staging?" and "Delete production?" both offer
+    // Yes and No), so the question must also be the one on screen whenever the screen names it.
+    const shown = dialog.options.map((o) => o.label);
+    const sameRows = episode.menu.options.length === shown.length && episode.menu.options.every((o, i) => o.label === shown[i]);
+    return sameRows && (!prompt || sameQuestion);
+  }
+  return sameQuestion;
 }
 
 /** The latest unresolved Foreman episode of each session that needs the person, in one query. */

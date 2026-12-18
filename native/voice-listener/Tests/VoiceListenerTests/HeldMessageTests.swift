@@ -188,6 +188,141 @@ final class HeldMessageTests: XCTestCase {
         XCTAssertNil(hold.finish(at: 100), "A hold missing speech is never delivered in part")
     }
 
+    @MainActor func testCancelledPhraseDecodePropagatesWithoutLoggingOrContinuing() async throws {
+        let phrases = (0..<3).map {
+            Segment(samples: Array(repeating: 0, count: 8000), startNs: Int64($0) * 1_000_000_000,
+                    capturedAt: Int64($0) * 1000, firstVoicedSample: 0)
+        }
+        let suspended = expectation(description: "second phrase is decoding")
+        var resume: CheckedContinuation<Void, Never>?
+        var calls: [Int] = []
+        var logs: [String] = []
+        let hold = Task { @MainActor in
+            var cache = PhraseDecodes<Utterance>()
+            return try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, phrase in
+                calls.append(i)
+                if i == 1 {
+                    await withCheckedContinuation {
+                        resume = $0
+                        suspended.fulfill()
+                    }
+                    throw CaptureError.format
+                }
+                return Utterance(text: "first", words: [], capturedAt: phrase.capturedAt)
+            }
+        }
+        await fulfillment(of: [suspended], timeout: 2)
+        hold.cancel()
+        resume?.resume()
+        do {
+            _ = try await hold.value
+            XCTFail("Cancelled hold returned a transcript")
+        } catch is CancellationError {}
+        XCTAssertEqual(calls, [0, 1])
+        XCTAssertTrue(logs.isEmpty)
+    }
+
+    @MainActor func testPhraseFailuresPreserveOrderOffsetsAndRedactUnsafeDomains() async throws {
+        let phrases = (0..<4).map {
+            Segment(samples: Array(repeating: 0, count: $0 == 3 ? 80 : 8000), startNs: Int64($0) * 1_000_000_000,
+                    capturedAt: 1234 + Int64($0) * 1000, firstVoicedSample: 0)
+        }
+        for failed in [[1, 3], [0], [0, 1, 2, 3]] {
+            var cache = PhraseDecodes<Utterance>()
+            var logs: [String] = []
+            let message = try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, phrase in
+                if failed.contains(i) {
+                    let domain = i == 3 ? "private-marker words" : "Decoder.Test"
+                    throw NSError(domain: domain, code: -3, userInfo: [NSLocalizedDescriptionKey: "private words"])
+                }
+                let word = TimedWord(text: "private\(i)", startMs: 1, endMs: 4)
+                return Utterance(text: word.text, words: [word], capturedAt: phrase.capturedAt)
+            }
+            XCTAssertTrue(cache.hadFailure)
+            XCTAssertEqual(logs, failed.map { i in
+                "Voice listener dictation event=phrase-failed reason=decode-failed revision=hold" +
+                " phraseIndex=\(i + 1) phrases=4 audioMs=\(i == 3 ? 5 : 500)" +
+                " errorDomain=\(i == 3 ? "unknown" : "Decoder.Test") errorCode=-3 errorType=NSError"
+            })
+            XCTAssertFalse(logs.joined().contains("private-marker"))
+            let kept = phrases.indices.filter { !failed.contains($0) }
+            if kept.isEmpty { XCTAssertNil(message); continue }
+            XCTAssertEqual(message?.capturedAt, phrases[0].capturedAt)
+            XCTAssertEqual(message?.text, kept.map { "private\($0)" }.joined(separator: " "))
+            XCTAssertEqual(message?.words.map(\.startMs), kept.map { Double($0 * 1000 + 1) })
+        }
+    }
+
+    @MainActor func testClippingKeepsAnUnchangedFailedPhraseCached() async throws {
+        let phrases = (0..<3).map {
+            Segment(samples: Array(repeating: 0, count: 8000), startNs: Int64($0) * 1_000_000_000,
+                    capturedAt: Int64($0) * 1000, firstVoicedSample: 0)
+        }
+        var cache = PhraseDecodes<Utterance>()
+        var logs: [String] = []
+        var calls: [Int] = []
+        let first = try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, phrase in
+            calls.append(i)
+            if i == 1 { throw CaptureError.format }
+            return Utterance(text: i == 0 ? "first" : "full tail", words: [], capturedAt: phrase.capturedAt)
+        }
+        XCTAssertEqual(first?.text, "first full tail")
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(cache.hadFailure)
+        let clipped = try await cache.message(phrases.compactMap { $0.through(2200) }, revision: "hold",
+                                              log: { logs.append($0) }) { i, phrase in
+            calls.append(i)
+            XCTAssertEqual(phrase.endedAt, 2200)
+            return Utterance(text: "short tail", words: [], capturedAt: phrase.capturedAt)
+        }
+        XCTAssertEqual(calls, [0, 1, 2, 2])
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(cache.hadFailure)
+        XCTAssertEqual(clipped?.text, "first short tail")
+    }
+
+    @MainActor func testClippingRemovesFailedTailAndReusesEmptyPrefix() async throws {
+        let phrases = [0, 1].map { Segment(samples: Array(repeating: 0, count: 8000),
+                                          startNs: Int64($0) * 1_000_000_000, capturedAt: 0, firstVoicedSample: 0) }
+        var cache = PhraseDecodes<Utterance>()
+        var logs: [String] = []
+        let first = try await cache.message(phrases, revision: "hold", log: { logs.append($0) }) { i, _ in
+            if i == 1 { throw CaptureError.format }
+            return nil
+        }
+        XCTAssertNil(first)
+        XCTAssertTrue(cache.hadFailure)
+        XCTAssertEqual(logs.count, 1)
+
+        let prefix = phrases.compactMap { $0.through(1000) }
+        XCTAssertEqual(prefix.count, 1)
+        let clipped = try await cache.message(prefix, revision: "hold", log: { logs.append($0) }) { _, _ in
+            XCTFail("The unchanged empty prefix was already decoded")
+            return nil
+        }
+        XCTAssertNil(clipped)
+        XCTAssertFalse(cache.hadFailure)
+        XCTAssertEqual(logs.count, 1)
+    }
+
+    @MainActor func testClippingReplacesOnlyTheFailedTailAndClearsItsFailure() async throws {
+        let phrases = [0, 1].map { Segment(samples: Array(repeating: 0, count: 8000),
+                                          startNs: Int64($0) * 1_000_000_000, capturedAt: 0, firstVoicedSample: 0) }
+        var cache = PhraseDecodes<Utterance>()
+        let first = try await cache.message(phrases, revision: "hold", log: { _ in }) { i, _ in
+            if i == 1 { throw CaptureError.format }
+            return Utterance(text: "kept", words: [], capturedAt: 0)
+        }
+        XCTAssertEqual(first?.text, "kept")
+        let clipped = try await cache.message(phrases.compactMap { $0.through(1200) }, revision: "hold") { i, phrase in
+            XCTAssertEqual(i, 1)
+            XCTAssertEqual(phrase.endedAt, 1200)
+            return Utterance(text: "tail", words: [], capturedAt: 0)
+        }
+        XCTAssertEqual(clipped?.text, "kept tail")
+        XCTAssertFalse(cache.hadFailure)
+    }
+
     func testHeldMessageJoinsPhrasesInSpokenOrderWithTimingsFromTheFirstPhrase() throws {
         func phrase(at seconds: Int64, samples: Int) -> Segment {
             Segment(samples: Array(repeating: 0, count: samples), startNs: seconds * 1_000_000_000, capturedAt: 50_000 + seconds * 1000,

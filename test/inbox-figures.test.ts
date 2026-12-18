@@ -75,10 +75,10 @@ function review(over: Partial<ReviewItem> & { id: string; sessionId: string }): 
 function stall(sessionId: string, over: Partial<Stall> = {}): Stall {
   return {
     sessionId,
-    kind: "silent-working",
+    kind: "escalated",
     forMs: 12 * 60_000,
-    reason: "working 12m with no activity",
-    fingerprint: `{"kind":"silent-working","s":"${sessionId}"}`,
+    reason: "escalated to you 12m ago, still unanswered",
+    fingerprint: `{"kind":"escalated","s":"${sessionId}"}`,
     ...over,
   };
 }
@@ -122,7 +122,7 @@ function residentRun(taskId: string, pin: boolean): ResidentRunSummary {
 function fixture() {
   const asking = mkSession({ id: "s-ask", name: "Asking", state: "awaiting_input", pendingReviews: 3 });
   const busy = mkSession({ id: "s-busy", name: "Busy", state: "working", stateConfirmed: true });
-  const snoozedStuck = mkSession({ id: "s-snoozed", name: "Snoozed stuck", state: "working" });
+  const snoozedStuck = mkSession({ id: "s-snoozed", name: "Snoozed stuck", state: "idle" });
   // An idle stall Idle's Stalled section draws: never a Stuck row.
   const idleStalled = mkSession({ id: "s-idle", name: "Idle stalled", state: "idle" });
   // A resident in Drawer placement with an idle stall: off the fleet, so not drawn in Idle, and so
@@ -155,7 +155,7 @@ function fixture() {
   const dismissals: AttentionDismissal[] = [{
     ...shared.reportDismissalKey("r-dismissed"), dismissedAt: T, revision: 1,
   }];
-  const snoozes: AttentionSnooze[] = [{ itemId: "stuck:s-snoozed", rule: "silent-working", until: T + HOUR, snoozedAt: T }];
+  const snoozes: AttentionSnooze[] = [{ itemId: "stuck:s-snoozed", rule: "escalated", until: T + HOUR, snoozedAt: T }];
   const ui: Pick<UiConfig, "inbox" | "residentPlacement" | "groupBoardByRepo" | "blockedPlacement"> = {
     inbox: { ...UI_CONFIG_DEFAULTS.inbox, categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, pipelines: false } },
     residentPlacement: "drawer",
@@ -273,7 +273,19 @@ test("the daemon's assembler folds the fixture fleet to the browser's figures", 
     working: columns.working.sessions,
   });
   assert.equal(daemon.needYou, 1);
-  assert.equal(daemon.working, 2);
+  assert.equal(daemon.working, 1);
+});
+
+test("computeInboxFigures and sessionsHoldingAsks never count nudges while a session is working", () => {
+  const f = fixture();
+  // Even if away.stalls() still holds a stale idle or escalated stall for a session that just
+  // entered working, it must not leak into inbox.asks or sessionsHoldingAsks.
+  const workingIdle = f.sessions.map((s) => (s.id === "s-idle" || s.id === "s-resident" ? { ...s, state: "working" as const } : s));
+  const figures = computeInboxFigures(daemonInputs(f, { sessions: workingIdle }));
+  const holding = sessionsHoldingAsks(daemonInputs(f, { sessions: workingIdle }));
+  assert.equal(figures.asks, 4, "s-resident's Stuck row drops while s-ask and s-busy questions stay");
+  assert.equal(figures.stillWorking, 1, "s-busy's explicit message-mode question stays counted");
+  assert.deepEqual([...holding].sort(), ["s-ask", "s-busy"]);
 });
 
 test("sessionsHoldingAsks names exactly the sessions the fold counts an open ask for", () => {
@@ -482,7 +494,7 @@ test("a saved UI config change reaches the counts: the Inbox categories move the
   const registry = new Registry();
   const id = "sdk:inbox-figures-ui";
   registry.registerSdkSession({ id, agent: "claude", name: "quiet", cwd: "/repo/quiet", agentSessionId: "thread:quiet" });
-  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: null });
+  registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
   registry.configureInboxFigures({ stalls: () => [stall(id)], now: () => T });
   const unfollow = registry.followUiConfig();
   let fired = 0;
@@ -606,11 +618,11 @@ test("a Stuck snooze the sweep clears, and a question it wakes, raise the figure
   const registry = new Registry();
   const id = "sdk:inbox-figures-stuck";
   registry.registerSdkSession({ id, agent: "claude", name: "stuck", cwd: "/repo/stuck", agentSessionId: "thread:stuck" });
-  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: null });
+  registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
   const persisting = stall(id);
   registry.configureInboxFigures({ stalls: () => [persisting], now: () => T });
   const reviews = new ReviewManager(registry);
-  snoozeStore.snoozeAttentionItem({ itemId: `stuck:${id}`, rule: "silent-working", until: T + HOUR, snoozedAt: T });
+  snoozeStore.snoozeAttentionItem({ itemId: `stuck:${id}`, rule: "escalated", until: T + HOUR, snoozedAt: T });
   registry.invalidateReportCounts();
 
   const stream = await countsStream(registry);

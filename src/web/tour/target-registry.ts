@@ -185,10 +185,20 @@ export function tourTargetOwner(id: string): GuidedTourId | null {
 export interface TourTargetRegistry {
   get(id: TourTargetId): HTMLElement | null;
   register(id: TourTargetId, element: HTMLElement): () => void;
+  /**
+   * Hear about every registration, with the id that just mounted.
+   *
+   * A tour stop waits only so long for its target, and a surface that mounts after that wait
+   * (a run reader still fetching its record) would otherwise leave the stop on its waiting
+   * copy for good. Only mounts are announced: a target leaving is already handled by the
+   * runtime reconcile that unmounted it.
+   */
+  subscribe(listener: (id: TourTargetId) => void): () => void;
 }
 
 export function createTourTargetRegistry(): TourTargetRegistry {
   const targets = new Map<TourTargetId, { element: HTMLElement; token: symbol }>();
+  const listeners = new Set<(id: TourTargetId) => void>();
 
   return {
     get(id) {
@@ -197,8 +207,15 @@ export function createTourTargetRegistry(): TourTargetRegistry {
     register(id, element) {
       const token = Symbol(id);
       targets.set(id, { element, token });
+      for (const listener of listeners) listener(id);
       return () => {
         if (targets.get(id)?.token === token) targets.delete(id);
+      };
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
       };
     },
   };

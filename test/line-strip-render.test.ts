@@ -327,10 +327,10 @@ test("the settings panel offers all three choices over a live preview of the str
   for (const value of ["expanded", "condensed", "hidden"]) {
     assert.match(html, new RegExp(`name="line-density"( checked="")? value="${value}"`));
   }
+  assert.match(html, /name="line-density" checked="" value="hidden"/);
   assert.match(html, /<span class="layout-option-label">Disabled<\/span>/);
-  // The preview is the real strip, at the shipped default, carrying the fixture's stages -
-  // and kept out of the accessibility tree so the page does not grow a second Line.
+  // The preview is kept out of the accessibility tree so the page does not grow a second Line,
+  // and at the shipped default (Disabled) explains that no strip is drawn.
   assert.match(html, /class="line-preview-stage"[^>]*inert=""[^>]*aria-hidden="true"/);
-  assert.match(html, /<nav class="line is-condensed" aria-label="The Line">/);
-  assert.match(html, /aria-label="Backlog, 5 tasks waiting/);
+  assert.match(html, /class="line-preview-off">Nothing is drawn here\. The fleet starts directly under the top bar\.</);
 });

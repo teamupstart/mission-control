@@ -4851,6 +4851,29 @@ export function seedHiddenDisplayItems(raw: unknown): unknown {
 }
 
 /**
+ * Disable the Line once for existing profiles upgrading from builds where it shipped enabled.
+ *
+ * Takes and returns the RAW stored record so absence of `lineHiddenDefaultApplied: true`
+ * identifies a pre-upgrade record before schema defaults run. Returns the input unchanged
+ * once the marker is set, so callers persist on identity and a user who re-enables the Line
+ * afterwards keeps that choice. Preserves `lineDensity` so switching the Line back on
+ * restores their previous density cleanly.
+ *
+ * Shared between `server/ui-config.ts` (durable store) and `web/lib/uiCache.ts` (first-paint
+ * cache) so an upgrading browser never flashes the strip before hydration lands.
+ */
+export function seedLineHiddenDefault(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return raw;
+  const stored = raw as Record<string, unknown>;
+  if (stored.lineHiddenDefaultApplied === true) return raw;
+  return {
+    ...stored,
+    lineHidden: true,
+    lineHiddenDefaultApplied: true,
+  };
+}
+
+/**
  * Tours the startup tour picker features once to a profile that existed before they shipped.
  *
  * Append-only, oldest first: every id is a web `TourId`, and `src/web/tour/announcements.ts`
@@ -4903,8 +4926,15 @@ export const UI_CONFIG_DEFAULTS = {
    * which is a hover or a click away. That trade was put to the operator and taken.
    */
   lineDensity: "condensed",
-  /** The Line is drawn. `true` is Display > Top bar > The Line > Disabled. */
-  lineHidden: false,
+  /** The Line ships Disabled. `false` shows it (Display > Top bar > The Line > Condensed / Expanded). */
+  lineHidden: true,
+  /**
+   * One-time upgrade marker recording that the Line-disabled default has been applied.
+   * Fresh profiles are born with this `true`; existing records missing it have `lineHidden`
+   * switched to `true` once on first read (preserving `lineDensity`) so re-enabling the Line
+   * afterwards persists.
+   */
+  lineHiddenDefaultApplied: true,
   /**
    * Headless mode's band above the Claude Code prompt shows `Mission Control  3 running · 4/20 slots`
    * while nothing needs the person. `true` hides that idle row for someone who already puts the count
@@ -5097,13 +5127,15 @@ export const UiConfigSchema = z.object({
    */
   lineDensity: LineDensitySchema.default(UI_CONFIG_DEFAULTS.lineDensity),
   /**
-   * Whether the operator switched the Line off. A separate key rather than a third density,
-   * so that a daemon from before it - a downgrade, or a worktree build sharing this state
-   * dir - strips it and draws the strip instead of failing to parse this whole record (see
-   * `LINE_DENSITIES`). `lineDensity` keeps the density to come back to when it is switched
-   * on again.
+   * Whether the Line strip is hidden. Defaults to `true` (Disabled) for all profiles; a separate
+   * key rather than a third density, so that a daemon from before it - a downgrade, or a worktree
+   * build sharing this state dir - strips it and draws the strip instead of failing to parse this
+   * whole record (see `LINE_DENSITIES`). `lineDensity` keeps the density to come back to when it
+   * is switched on again.
    */
   lineHidden: z.boolean().default(UI_CONFIG_DEFAULTS.lineHidden),
+  /** See `UI_CONFIG_DEFAULTS.lineHiddenDefaultApplied`. A migration marker, never an operator choice. */
+  lineHiddenDefaultApplied: z.boolean().default(UI_CONFIG_DEFAULTS.lineHiddenDefaultApplied),
   /** Hides headless mode's idle band row; see `UI_CONFIG_DEFAULTS.idleBandHidden`. */
   idleBandHidden: z.boolean().default(UI_CONFIG_DEFAULTS.idleBandHidden),
   /**
@@ -5424,7 +5456,7 @@ export const UiConfigPatchSchema = z.preprocess(
     }
     return bridgeLineDensityPatch(raw);
   },
-  partialPatch(UiConfigSchema.omit({ namePromptSeen: true, whatsNewSeen: true })).extend({
+  partialPatch(UiConfigSchema.omit({ namePromptSeen: true, whatsNewSeen: true, lineHiddenDefaultApplied: true })).extend({
     // Strict, unlike the stored field's `.catch`: a `.partial()` of that would quietly turn
     // `{ skin: "nope" }` into a successful write of Default.
     skin: SkinIdSchema.optional(),

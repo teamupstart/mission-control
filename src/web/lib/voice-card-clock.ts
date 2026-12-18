@@ -70,6 +70,24 @@ export const VOICE_CARD_CLOCK_REFINE_DELAYS_MS: readonly number[] = [0, 100, 250
 
 export type VoiceClockSample = { sent: number; received: number; stamp: number };
 
+/** How long one clock probe may take before it is abandoned. */
+const VOICE_CARD_CLOCK_PROBE_TIMEOUT_MS = 500;
+
+/**
+ * One independent round trip for this page's monotonic clock against the daemon's `stamp`.
+ *
+ * A response read earlier than its request was sent means this page's clock stepped backwards
+ * mid-request (a replaced or reset `performance` clock). Such a sample bounds nothing, and kept,
+ * `VoiceCardClock.observe` would take it for a clock step and adopt it, so it is dropped.
+ */
+export async function probeVoiceCardClock(stamp: (signal: AbortSignal) => Promise<number | null>,
+  signal: AbortSignal): Promise<VoiceClockSample | null> {
+  const sent = performance.now();
+  const at = await stamp(AbortSignal.any([signal, AbortSignal.timeout(VOICE_CARD_CLOCK_PROBE_TIMEOUT_MS)]));
+  const received = performance.now();
+  return at === null || received < sent ? null : { sent, received, stamp: at };
+}
+
 /** Narrow a usable but wide calibration in the background. `sampled` runs after each sample,
  * so the caller can re-report a focus observation whose bounds this clock just narrowed. */
 export async function refineVoiceCardClock(clock: VoiceCardClock, sample: () => Promise<VoiceClockSample | null>,

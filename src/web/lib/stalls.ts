@@ -3,7 +3,7 @@ import type { Session } from "@shared/types.ts";
 import { workflowRunParkedOnSession, type WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   hasOpenStallTask, isIdleStall, legacyStallFingerprint, openStallQueueCount, stallFingerprint,
-  workflowOwnsNextMove, type ObservedStall, type Stall,
+  stallStillAppliesToSession, workflowOwnsNextMove, type ObservedStall, type Stall,
 } from "@shared/stall.ts";
 import { fetchAwayStalls } from "./api.ts";
 
@@ -32,8 +32,13 @@ export function captureStalls(stalls: Stall[], sessions: readonly Session[]): Ob
 /** Keep a polled stall's controls and dismissal key in sync with live session updates. */
 function currentStall(stall: ObservedStall, session: Session | undefined): ObservedStall | null {
   if (!session) return stall.legacy ? null : stall;
+  // Withdraw nudges immediately when the session is actively working/starting or the stall no
+  // longer applies under the shared detector rules: SSE session updates arrive ahead of the
+  // 5-second `/api/away/stalls` poll, and Inbox/Stalled must never surface a nudge while working.
+  if (session.state === "working" || session.state === "starting" || !stallStillAppliesToSession(stall, session)) {
+    return null;
+  }
   const activity = session.lastActivity ?? session.firstSeen;
-  if (isIdleStall(stall) && stall.since !== undefined && activity > stall.since) return null;
   const facts = stall.facts;
   if (facts?.kind !== "unfinished-work") {
     return stall.legacy && legacyStallFingerprint(stall, session) !== stall.fingerprint ? null : stall;

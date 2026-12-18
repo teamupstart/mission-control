@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { VoiceCard } from "../src/shared/voice-routing.ts";
-import { receiveVoiceCard, refineVoiceCardClock, VOICE_CARD_CLOCK_TIGHT_MS, VoiceCardClock, voiceCountdownSeconds } from "../src/web/lib/voice-card-clock.ts";
+import { probeVoiceCardClock, receiveVoiceCard, refineVoiceCardClock, VOICE_CARD_CLOCK_TIGHT_MS, VoiceCardClock, voiceCountdownSeconds } from "../src/web/lib/voice-card-clock.ts";
 
 test("a reconnect and a clock refinement share the first receipt's cap for the same window", () => {
   const card: VoiceCard = { id: "one", state: "pending", deadline: 24_000, windowMs: 4000,
@@ -23,6 +23,20 @@ test("a stream spanning a backward daemon clock step moves its bounds while a ne
   assert.equal(afterStep.offset, initial.offset + 60_000);
   const reconnect = clock.observeStream(6000, 6005, 45_000, 45_002);
   assert.equal(reconnect.offset, afterStep.offset);
+});
+
+test("a probe across a backward step of the page clock is dropped and a forward probe is kept", async t => {
+  // A replaced or reset monotonic clock (Playwright installing its fake clock under a probe in
+  // flight) can read lower at the response than at the request. Handed to a calibrated clock,
+  // such a sample reads as a clock step and moves the offset seconds early, so a speaker fade
+  // deadline lands in the past. The probe returns null for it and the full sample otherwise.
+  let now = 2500;
+  t.mock.method(performance, "now", () => now);
+  const signal = new AbortController().signal;
+  assert.equal(await probeVoiceCardClock(async () => { now = 40; return 10_510; }, signal), null);
+  now = 3000;
+  assert.deepEqual(await probeVoiceCardClock(async () => { now = 3004; return 11_002; }, signal),
+    { sent: 3000, received: 3004, stamp: 11_002 });
 });
 
 // The daemon's monotonic clock reads 8000 ms ahead of this page's in every sample below.

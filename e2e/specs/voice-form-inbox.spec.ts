@@ -103,6 +103,14 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
     { id: "db", question: "Which storage?", allowOther: true, options: [{ id: "cloud", label: "Cloud" }] },
     { id: "tools", question: "Which tools?", multiSelect: true, options: ["Build", "Test", "Ship"].map(label => ({ id: label, label })) },
   ] });
+  // This test covers the legacy two-field (Other + Note) layout when inbox-direct-answers is off;
+  // the next test covers the default-on unified textarea.
+  const flagOff = await fetch(`${daemon.baseURL}/api/feature-flags`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled: false }),
+  });
+  expect(flagOff.ok, await flagOff.text()).toBe(true);
   const { dialog, say, posts, status } = await start(page, daemon);
   await page.locator("button.pulse-seg", { hasText: "to answer" }).click();
   await expectContentClearsBorder(dialog);
@@ -136,12 +144,6 @@ test("keyboard selection, local multi-select correction, Other and typed notes s
 });
 
 test("a manual edit to the unified textarea wins over a delayed voice update to the same field", async ({ dashboard: page, daemon }) => {
-  const flagRes = await fetch(`${daemon.baseURL}/api/feature-flags`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ kind: "flag", id: "inbox-direct-answers", enabled: true }),
-  });
-  expect(flagRes.ok, await flagRes.text()).toBe(true);
   const session = await runningAgent(page, daemon, "Luna");
   const id = await ask(daemon, session, "Storage plan", { kind: "plan-decisions", decisions: [
     { id: "db", question: "Which storage?", allowOther: true, options: [{ id: "cloud", label: "Cloud" }] },
@@ -207,7 +209,7 @@ test("spoken select commands apply locally to the Inbox checkbox draft", async (
   for (const label of options) {
     await expect(dialog.getByRole("checkbox", { name: new RegExp(label) })).toBeChecked({ checked: label === "Lint" || label === "Smoke" });
   }
-  await expect(dialog.getByRole("textbox", { name: /Other answer or context/ })).toHaveValue("");
+  await expect(dialog.getByRole("textbox", { name: /^Optional context/ })).toHaveValue("");
   expect(formTurns(daemon)).toHaveLength(0);
   expect((await review(daemon, id)).status).toBe("pending");
   await capture(dialog, "checkbox-question-shortcut");
@@ -232,7 +234,7 @@ test("an unavailable badge in a spoken Inbox checkbox command leaves the draft u
   const lint = group.getByRole("checkbox", { name: /Lint/ });
   await expect(lint).toBeChecked();
   await expect(group.getByRole("checkbox", { name: /Smoke/ })).toBeChecked();
-  const other = group.getByRole("textbox", { name: /Other answer or context/ });
+  const other = group.getByRole("textbox", { name: /^Optional context/ });
   await other.fill("Run on the release branch");
   await lint.focus();
 
@@ -262,7 +264,7 @@ test("an exact Inbox radio label can look like a checkbox command", async ({ das
   await expect(status).toContainText("Local shortcut");
   await expect(dialog.getByRole("radio", { name: /Select A B/ })).toBeChecked();
   await expect(dialog.getByRole("radio", { name: /Keep defaults/ })).not.toBeChecked();
-  await expect(dialog.getByRole("textbox", { name: /Other answer or context/ })).toHaveValue("");
+  await expect(dialog.getByRole("textbox", { name: /^Optional context/ })).toHaveValue("");
   expect(formTurns(daemon)).toHaveLength(0);
   await capture(dialog, "radio-question-exact-label");
 
@@ -288,7 +290,7 @@ test("a local badge correction keeps the withdrawn preview out of the next provi
   await expect(status).toContainText("Local shortcut");
   releaseTurn(daemon);
   await say("other answer");
-  await expect(dialog.getByPlaceholder("Other answer, or add context…")).toHaveValue("Local disk");
+  await expect(dialog.getByPlaceholder("Type your own answer directly, or pick an option above…")).toHaveValue("Local disk");
   expect(formTurns(daemon).map(turn => turn.speech)).toEqual([
     [{ sequence: 0, status: "new", text: "slow use the right layout" }],
     [{ sequence: 2, status: "new", text: "other answer" }],
@@ -301,7 +303,7 @@ test("a local badge correction keeps the withdrawn preview out of the next provi
   expect(response.ok(), await response.text()).toBe(true);
   expect(response.request().postDataJSON().selections).toEqual([
     { decisionId: "layout", selected: ["left"], other: null },
-    { decisionId: "db", selected: [], other: "Local disk", note: "Keep the index" },
+    { decisionId: "db", selected: [], other: "Local disk" },
   ]);
   expect(posts).toHaveLength(1);
 });
@@ -467,7 +469,7 @@ test("a withdrawn plan's pending send cannot submit its revision or carry the dr
   await expect(status).toBeHidden();
   await expect(dialog.getByText("Revision 2", { exact: true }).first()).toBeVisible();
   releaseTurn(daemon);
-  await expect(dialog.getByPlaceholder("Other answer, or add context…")).toHaveValue("");
+  await expect(dialog.getByPlaceholder("Type your own answer directly, or pick an option above…")).toHaveValue("");
   expect((await review(daemon, replacement)).status).toBe("pending");
   expect(posts).toHaveLength(0);
 });

@@ -35,6 +35,8 @@ test("Check again completes an eligible duplicate and settles its merged task", 
   await api("/api/foreman/config", { enabled: true, mode: "dry-run", trackCiFailures: true, autoBacklog: false }, "PUT");
   await api("/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
   await api("/api/inspector/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
+  // Keep pull-request-writing off so duplicate publication recovery runs without staging a PR draft.
+  await api("/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
   const persona = await api<{ id: string }>("/api/personas", {
     name: "Publication reviewer", guidanceMarkdown: "Review the queued change. E2E_PASS_VERDICT",
   });

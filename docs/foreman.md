@@ -199,7 +199,9 @@ implementation is, because that clause was deferred - and nothing else about the
 The Ship/Bugfix contract comes from the task's durable `Kind`, never from transcript prose.
 See [Task completion contract](agent-guides/architecture.md#task-completion-contract) for the
 shared per-kind requirements and deferred shipping boundary.
-Personal sessions retain their ordinary completion boundary. See
+Personal sessions retain their ordinary completion boundary. Prompted completion judges a
+hook-instrumented session once it has stopped, by a fresh hook or by a fresh idle state the
+transcript poller observed, so a session whose hooks went quiet is still picked up. See
 [work queues](work-queues.md) for the whole prompted path.
 
 <a id="workflow-decision-history"></a>
@@ -457,8 +459,16 @@ confirmed misclassification and honor any outstanding stop or no-PR instruction.
 its completion boundary, but it retires that automatic pass without offering or sending a
 shipping action. The agent remains available for another conversational turn until you choose
 **Complete**. Explicitly selecting a Workflow in Dispatch opts that chat into the ordinary
-completion path. Like a ship task, it is then judged by the review-artifact safeguard's
-diff check alone, never by its wording.
+completion path. So does binding a **Foreman complete** Workflow to its session from the
+console bind chip, which attaches the binding without changing the task: while that binding is
+active it counts as the chat's explicit Workflow, and the same applies to a resident task.
+Either way, like a ship task, it is then judged by the review-artifact safeguard's diff check
+alone, never by its wording, and the bound Workflow starts from Foreman's completion claim.
+If Foreman cannot read whether a binding owns the session, for example because the binding
+is paused, it leaves the completion pending rather than retiring it, writes `automatic wrap-up
+held - the workflow binding's ownership could not be read` to `foreman.log` once per completed
+turn, and asks again on the next pass. A Manual binding does not count: it waits for your
+submit, so the chat stays human-ended.
 
 **A `plan` task is exempt from the second safeguard**, and only from that one. Its objective
 says "write a plan" and its diff lands entirely under `docs/plans/`, so it would match both

@@ -165,7 +165,7 @@ test("Pi queue acceptance survives a fast turn, refusal retries, questions block
     await waitFor(() => registry.getSession(started.id)?.agentSessionId === "pi-session-1");
     const current = () => registry.getSession(started.id)!;
     const tick = () => decideQueueTick({ session: current(), bucket: reportBucket(current()),
-      queue: queues.get(started.id)!, intent: null, cfg, mayActLive: true, now: Date.now() + 10 });
+      queue: queues.get(started.id)!, intent: null, cfg, mayActLive: true, now: Date.now() + 10, automaticBinding: false });
     let fast = false;
     const actions: import("../src/server/foreman/queue-apply.ts").QueueActions = {
       sessions: async () => [current()],

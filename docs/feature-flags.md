@@ -4,26 +4,29 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Bug Fix Inspector](residents.md#built-in-residents),
 **Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
-[Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
-[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) (`automatic-worktree-cleanup`),
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
-[Background service](background-service.md#the-preview-flag) (`background-service`),
-**Direct decision answers** (`inbox-direct-answers`),
-[Display settings hub](ui.md#layout-console-or-board-in-settings) (`display-settings-hub`) and
+[Background service](background-service.md#the-preview-flag) (`background-service`) and
 [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) (`repository-clone`) as previews.
 [Editable intent](#editable-intent-on-upgrade) (`editable-intent`),
+[Relayed Goal amendments](sessions.md#confirming-a-relayed-goal-amendment) (`relayed-goal-amendments`),
 [Session-scoped skills](skills-and-settings.md#session-scoped-skills) (`session-scoped-skills`),
 [Achievements](achievements.md) (`achievements`), [Copilot](copilot.md) (`copilot`),
 [Trusted folders](configuration.md#trusted-folders) (`trusted-folders`),
 [Guided tours in Setup](#guided-tours-in-setup) (`setup-tours`),
 [Managed session completion](#managed-session-completion) (`managed-session-completion`),
 [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) (`leftover-checkouts`),
+[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) (`automatic-worktree-cleanup`),
+[Storage usage ledger](storage.md#saved-usage-and-walk-history) (`storage-ledger`),
+[Gemini via Antigravity CLI](configuration.md) (`gemini-integration`),
+[Display settings hub](ui.md#layout-console-or-board-in-settings) (`display-settings-hub`),
+[Pull request writing instructions](skills-and-settings.md#edit-the-pull-request-skill) (`pull-request-writing`),
 [Resident names on cards](residents.md#finding-a-resident) (`resident-card-names`),
-[Resident model fallback](residents.md#model-fallback) (`resident-model-fallback`) and
+[Resident model fallback](residents.md#model-fallback) (`resident-model-fallback`),
+[Resident loop settings](residents.md#resident-loop-settings) (`resident-loop-settings`) and
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) are on by default.
 The voice flags [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
@@ -36,8 +39,9 @@ The voice flags [Voice addressing](voice.md) (`voice`),
 [Spoken answer length](voice.md#spoken-answer-length-preview) (`voice-answer-length`) are on by default.
 See [Voice is on by default](#voice-is-on-by-default) for what that does and does not start.
 The inbox flags [Inbox in the title bar](attention-and-alerts.md#inbox-in-the-title-bar) (`inbox-title-bar`),
-[Inbox file previews](attention-and-alerts.md) (`inbox-file-previews`) and
-[Did not start in the inbox](attention-and-alerts.md#did-not-start) (`inbox-launch-failures`) are on by default.
+[Inbox file previews](attention-and-alerts.md) (`inbox-file-previews`),
+[Did not start in the inbox](attention-and-alerts.md#did-not-start) (`inbox-launch-failures`) and
+**Direct decision answers** (`inbox-direct-answers`) are on by default.
 The workflow flags [Live review for ensemble winners](ensembles.md#the-workflow-handoff) (`ensemble-live-review`),
 [Workflow decision recording](workflows.md#operator-decision-cutoff) (`workflow-decision-recording`),
 [Workflow recovery from sessions](workflows.md#recovery-from-a-session) (`workflow-session-recovery`),
@@ -68,9 +72,11 @@ may add provider cost. It also requires Local Inspector, Local review and the
 repository's Commands grant. Turning it off prevents new automatic reviews and
 holds any unfinished automatic review. See [Automatic recovery](workflows.md#automatic-local-inspector-recovery).
 
-**Pull request writing instructions** (`pull-request-writing`) is opt-in. It enables the scoped
+**Pull request writing instructions** (`pull-request-writing`) is on by default (and is no longer
+opt-in). It enables the scoped
 writing reader and the [Markdown editor in Settings → Skills](skills-and-settings.md#edit-the-pull-request-skill).
-Turning it off returns new drafts to the shipped instructions and keeps the saved personal copy
+Turning it off under **Settings > Feature flags > Advanced** returns new drafts to the shipped
+instructions and keeps the saved personal copy
 available when re-enabled. Already reviewed workflow drafts retain their pinned instructions.
 See [Pull Request workflow phases](workflows.md#pull-request-actions).
 
@@ -84,9 +90,9 @@ Enable all and Alpha updates leave it off. Only the operator can opt in to sendi
 the four eligible Dispatch fields and available choices to model providers. Turning off either
 flag stops active filling in every window and leaves the draft available for manual editing.
 
-**Direct decision answers** (`inbox-direct-answers`) starts off as a preview. Turn it on in
-**Settings > Feature flags** individually or through **Enable all feature flags** (and **Alpha
-updates**). While it is on, every `request_input` choice question and every individual plan
+**Direct decision answers** (`inbox-direct-answers`) is on by default. Turn it off under
+**Settings > Feature flags > Advanced** to return to the legacy option-only controls. While it is
+on, every `request_input` choice question and every individual plan
 decision (including final-bundle approval) offers one multiline answer/context textarea that can
 submit text directly without selecting an option or **Chat about it**, and free-text-only
 `request_input` cards stack a larger textarea above their action buttons. Selection-only
@@ -149,14 +155,14 @@ section.
 
 ## Automatic worktree cleanup
 
-[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview)
-(`automatic-worktree-cleanup`) ships as an ordinary preview whose mode starts **On**. The
+[Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup)
+(`automatic-worktree-cleanup`) is on by default, and its mode starts **On**. The
 operator chose this over Dry run in December 2026. Every class it acts on is acted on only after
 its owner's proofs pass. Whatever is removed goes to a restorable holding area first, except an
-empty pool folder, which holds nothing to restore and is removed outright. An installation with
-**Enable all** or **Alpha updates** on therefore starts cleaning up at upgrade. Others start when
-they switch the flag on. The next release moves it to default-on, and a later one retires it,
-following [three pull requests per flag](#three-pull-requests-per-flag).
+empty pool folder, which holds nothing to restore and is removed outright. An installation that
+never switched the flag off therefore starts cleaning up on upgrade; an explicit off choice stays
+off, and its switch now lives under **Settings > Feature flags > Advanced**. A later release
+retires the flag, following [three pull requests per flag](#three-pull-requests-per-flag).
 
 There are two off switches. **Settings > Worktrees > Automatic cleanup > Mode** offers **Dry run**,
 in which the sweep runs every proof and reports without acting, and **Off**, in which no sweep
@@ -584,8 +590,9 @@ authority require an operator. Each new feature flag declares its session policy
 **Editable intent** is on by default on fresh installs and upgrades. No settings migration runs.
 A missing choice now resolves on with either value of **Enable all**. An explicit on or off
 still wins, including an off seeded at installation. Change it under
-**Settings > Feature flags > Advanced**. **Relayed Goal amendments** stays a separate preview
-with its own choice. Enabling Editable intent gives no permission to amend another session's Goal.
+**Settings > Feature flags > Advanced**. **Relayed Goal amendments** (`relayed-goal-amendments`)
+is a separate default-on flag with its own choice under **Advanced**. Enabling Editable intent gives
+no permission to amend another session's Goal.
 
 - **Existing conversations.** Open the [Intent tab](sessions.md#the-intent-tab) with Shift+I or
   the Goal line. The upgrade leaves the current objective and its history alone. It creates no
@@ -638,9 +645,14 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `inbox-file-previews` | default-on | Opens checkout links in questions and plans over the inbox. Off, links open the session’s Files tab. | [Attention inbox](attention-and-alerts.md) |
 | `inbox-launch-failures` | default-on | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start](attention-and-alerts.md#did-not-start) |
 | `session-scoped-skills` | default-on | The private per-session skill folder for Claude, Codex, Pi and Gemini sessions Mission Control launches or resumes: Claude's `--add-dir` on terminal launch and resume and `additionalDirectories` on SDK launch, relaunch and restore, with the one-time Claude folder-trust record for the folder root; Codex's `skills/extraRoots/set` call on SDK launch and restore, and its private `CODEX_HOME` on terminal launch and resume; Pi's `--skill` on terminal launch and resume and `additionalSkillPaths` on SDK launch; Antigravity's private `--gemini-dir` with a real `skills` folder; the required-skill gate's per-session answer; the removal of Mission Control's links from the global skills folders of every harness with per-session delivery, with the one-time attention-inbox notice; and the Settings > Skills switch that writes them back. Off, no folder is made, the global links are written as before, and launches and gates are unchanged; a running session keeps the folder it started with. Not gated: updating and sweeping folders that already exist | [Session-scoped skills](skills-and-settings.md#session-scoped-skills) |
-| `leftover-checkouts` | default-on | The Leftover checkouts group in Settings > Worktrees, `leftovers` in `GET /api/worktrees` and `GET /api/worktrees/leftovers`, the `removeLeftovers`, `pruneRegistrations` and `removeEmptyOrdinals` previews and their execution, a pool's **Remove N empty folders**, and Storage's link to the group. Listing reads only. Manual removal requires Preview and then Execute, which rechecks owners, occupancy and Git state. Off, the group, the pool control and the link are hidden, the route answers 404, and the server refuses manual previews and executions. The separate automatic cleanup preview is unchanged | [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) |
+| `leftover-checkouts` | default-on | The Leftover checkouts group in Settings > Worktrees, `leftovers` in `GET /api/worktrees` and `GET /api/worktrees/leftovers`, the `removeLeftovers`, `pruneRegistrations` and `removeEmptyOrdinals` previews and their execution, a pool's **Remove N empty folders**, and Storage's link to the group. Listing reads only. Manual removal requires Preview and then Execute, which rechecks owners, occupancy and Git state. Off, the group, the pool control and the link are hidden, the route answers 404, and the server refuses manual previews and executions. Automatic worktree cleanup is unchanged | [Leftover checkouts](worktrees-and-checks.md#leftover-checkouts) |
 | `managed-session-completion` | default-on | Enrolling new and observed sessions in managed work episodes, the Board's Session history with Resume and Complete, Complete in place of Kill for an enrolled session, recovery diffs and guarded checkout return for ended episodes. Off, no new episode is enrolled and Kill is offered as before; enrolled episodes and their return obligations are kept and still processed | [Managed session completion](#managed-session-completion) |
-| `automatic-worktree-cleanup` | preview | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the settings keys `worktrees.automaticCleanup.mode`, `.holdDays` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup-preview) |
+| `inbox-direct-answers` | default-on | Multiline direct free-form answer/context textarea on every `request_input` choice and individual plan decision, plus stacked actions on free-text `request_input` cards. Off, choice questions keep their option-only controls and draft text stays intact | [Feature flags](#feature-flags) |
+| `storage-ledger` | default-on | Persists allocated storage usage and full-check schedules across daemon restarts. Off, measurement runs walk-only without reading or updating the ledger | [Saved usage and walk history](storage.md#saved-usage-and-walk-history) |
+| `relayed-goal-amendments` | default-on | Exposes a running implementation session's resolved Goal to verified controllers and lets them propose Goal amendments confirmed in the attention inbox. Off, `read_sessions` omits `goal` and `propose_goal_amendment` is refused | [Confirming a relayed Goal amendment](sessions.md#confirming-a-relayed-goal-amendment) |
+| `automatic-worktree-cleanup` | default-on | The background sweep that runs after every task worktree retention pass and when a task ends, over finished task checkouts, pool slot leases, check worktrees and leftover folders and registrations; moving leftovers into the holding area and purging it after **Keep removed leftovers**; Settings > Worktrees > **Automatic cleanup** with **Run now** and **Restore**; `automaticCleanup` in `GET /api/worktrees`, `POST /api/worktrees/automatic-cleanup/run` and `POST /api/worktrees/automatic-cleanup/held/:id/restore`; the settings keys `worktrees.automaticCleanup.mode`, `.holdDays` and the read-only `.summary`; the inbox notice; retention's removal of a disposable checkout going to the holding area instead; and a running task whose session is provably gone being settled so retention can return its slot. Off, no sweep runs, the group, keys and routes are gone (404), retention removes checkouts as it always has, and held items stay restorable once it is on again. Not gated: the [checkout use rule](worktrees-and-checks.md#task-worktree-retention) that stopped ancestor folders holding every checkout | [Automatic worktree cleanup](worktrees-and-checks.md#automatic-worktree-cleanup) |
+| `pull-request-writing` | default-on | Personal pull request writing instructions editor in Settings > Skills, `/api/skills/pull-request-writing`, and scoped workflow draft pinning and readback. Off, new drafts use shipped instructions while keeping any saved personal copy intact | [Edit the Pull Request skill](skills-and-settings.md#edit-the-pull-request-skill) |
+| `resident-loop-settings` | default-on | Exposes `residents.<profile-id>.loopSchedule` in `mission_settings` and applies saved schedule edits to running residents live. Off, schedule keys are hidden and running residents adopt edited hours on restart | [Resident loop settings](residents.md#resident-loop-settings) |
 | `workflow-decision-recording` | default-on | Direct decision recording in the desktop run's Intent tab and its write endpoint. Off, the control is hidden and the endpoint answers 403 | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `workflow-session-recovery` | default-on | A hidden note to the session that owns a blocked or spent workflow run, the `recoveryChoices` on `get_workflow_run`, and the withdrawal of the session's open question once the dashboard acts first. Off, no note is sent and no new field appears | [Recovery from a session](workflows.md#recovery-from-a-session) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
@@ -664,9 +676,9 @@ upgrades for intent history, cards and run adoptions (127, 131 and 132) run rega
 | `voice-speaker-overlay` | default-on | The speaker pill below the title bar while a session or resident speaks, and its Speaker overlay and Live captions rows. Needs `voice` and `voice-spoken-replies` | [Speaker overlay](voice.md#speaker-overlay-preview) |
 | `voice-answer-length` | default-on | The Brief, Detailed and Extended answer lengths, "in detail" for one message, and sentence-by-sentence playback that the talk key stops. Needs `voice` and `voice-spoken-replies` | [Spoken answer length](voice.md#spoken-answer-length-preview) |
 | `editable-intent` | default-on | Session Intent tab, proposals and their completion holds, Foreman mismatch cards and change list, workflow adoption and task carry-over. An explicit off disables these features while keeping history and prior adoptions. | [Upgrade behavior](#editable-intent-on-upgrade), [The Intent tab](sessions.md#the-intent-tab) |
-| `gemini-integration` | preview | Exposes Gemini on Google's Antigravity CLI across Setup (`agy-cli` and `agy-auth` for the Antigravity CLI's install, version and sign-in, plus `agy-mcp-trust` under Agent extensions to allow `mcp(mission-control/*)` in `~/.gemini/antigravity-cli/settings.json`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini sessions on `agy acp --disable-telemetry`, its only runtime. On, it also offers Gemini as an Ensemble candidate and as a Resident harness (with agy's `mcp_config.json` servers in the Resident catalog), and delivers enabled skills to sessions, with optional global links in `~/.gemini/skills`. Nothing is registered machine-wide: each session receives Mission Control's MCP server at launch. Off, Gemini is hidden from new-selection controls, `agy-mcp-trust` is hidden and refused with 404, Gemini is refused at dispatch and refused when a Resident profile is saved or launched while stored choices remain retained and readable, and Mission Control's skill links are taken back out of `~/.gemini/skills` | [Configuration](configuration.md) |
-| `repository-clone` | preview | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its Settings row and search entry arrive in a later phase), and the `repo_clone_changed` event. Off, every route answers 404 and nothing is cloned. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) |
-| `display-settings-hub` | preview | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
+| `gemini-integration` | default-on | Exposes Gemini on Google's Antigravity CLI across Setup (`agy-cli` and `agy-auth` for the Antigravity CLI's install, version and sign-in, plus `agy-mcp-trust` under Agent extensions to allow `mcp(mission-control/*)` in `~/.gemini/antigravity-cli/settings.json`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new Gemini sessions on `agy acp --disable-telemetry`, its only runtime. On, it also offers Gemini as an Ensemble candidate and as a Resident harness (with agy's `mcp_config.json` servers in the Resident catalog), and delivers enabled skills to sessions, with optional global links in `~/.gemini/skills`. Nothing is registered machine-wide: each session receives Mission Control's MCP server at launch. Off, Gemini is hidden from new-selection controls, `agy-mcp-trust` is hidden and refused with 404, Gemini is refused at dispatch and refused when a Resident profile is saved or launched while stored choices remain retained and readable, and Mission Control's skill links are taken back out of `~/.gemini/skills` | [Configuration](configuration.md) |
+| `repository-clone` | preview | The clone routes (`/api/repos/clone/config`, `/api/repos/clone/resolve`, `/api/repos/clone`, `/api/repos/clones` and `/api/repos/clones/:id/cancel`), the `repoClone.directory` clone folder (its **Clone folder** row in Setup > Repositories, and its search entry), the first-run clone card, shown in Dispatch's Repo step and in Setup > Repositories and reached from the empty fleet, the Repo field's clone row with **Clone and dispatch** and **Clone and add to backlog**, Setup's one-click **Sign in with gh** on the `gh-auth` row, and the `repo_clone_changed` event. Off, every route answers 404 and nothing is cloned. On, a repository is cloned by `owner/name` through your `gh` into the clone folder as a job that can be cancelled or retried, indexed, and trusted only as you choose; an agent or CLI caller may clone without trust only | [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview) |
+| `display-settings-hub` | default-on | Organizes **Settings > Display** into a six-card overview hub with drill-in sub-panels | [Layout (console or board in Settings)](ui.md#layout-console-or-board-in-settings) |
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.
 `e2e/specs/feature-flags.spec.ts` covers the shipped rows, and
@@ -827,9 +839,10 @@ Retry **Resume** or **Retry shutdown** in history. The daemon
 rechecks the live birth and every other possible child. When no independent evidence
 identifies a survivor, the episode continues waiting for verified departure.
 
-`storage-ledger` is a preview controlled by the operator and readable by sessions.
+`storage-ledger` is a default-on flag controlled by the operator and readable by sessions
+(turn it off under **Settings > Feature flags > Advanced**).
 Off, Storage measures on the existing schedule and writes a history row for each
-walk. On restart with the preview enabled, Storage restores the saved sizes and
+walk. On restart with the flag enabled, Storage restores the saved sizes and
 uses the previous daemon's final scheduling handoff. Without a handoff, an
 existing installation waits six hours from startup. See [Storage](storage.md).
 Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.

@@ -180,11 +180,13 @@ function RunButton({
   opening,
   onClick,
   purpose = "install",
+  label = "Run in a terminal",
 }: {
   disabled: boolean;
   opening: boolean;
   onClick(): void;
   purpose?: SetupCommandPurpose;
+  label?: string;
 }): React.JSX.Element {
   return (
     <Tooltip label={`Open this daemon-owned ${purpose === "sign-in" ? "sign-in" : "install"} command in the selected visible terminal`}>
@@ -194,7 +196,7 @@ function RunButton({
         disabled={disabled}
         onClick={onClick}
       >
-        {opening ? "Opening..." : "Run in a terminal"}
+        {opening ? "Opening..." : label}
       </button>
     </Tooltip>
   );
@@ -206,12 +208,15 @@ function CommandRemedy({
   purpose,
   argv,
   note,
+  actionLabel,
 }: {
   id: SetupDependencyId;
   label: string;
   purpose: SetupCommandPurpose;
   argv: readonly string[];
   note: string;
+  /** What the run button says, when the remedy names it. */
+  actionLabel?: string;
 }): React.JSX.Element {
   const terminal = useTerminalChoice();
   const [opening, setOpening] = useState(false);
@@ -238,6 +243,7 @@ function CommandRemedy({
           opening={opening}
           onClick={() => void launch()}
           purpose={purpose}
+          label={actionLabel}
         />
       </div>
       <LaunchNotice result={result} purpose={purpose} />
@@ -670,7 +676,7 @@ function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }):
   }
   if (remedy.kind === "command") {
     return row.rowId.source === "dependency"
-      ? <CommandRemedy id={row.rowId.id} label={row.label} purpose={remedy.purpose} argv={remedy.argv} note={remedy.note} />
+      ? <CommandRemedy id={row.rowId.id} label={row.label} purpose={remedy.purpose} argv={remedy.argv} note={remedy.note} actionLabel={remedy.actionLabel} />
       : <CopyCommand argv={remedy.argv} note={remedy.note} />;
   }
   if (remedy.kind === "provider-installer") {

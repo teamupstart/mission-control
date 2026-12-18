@@ -281,8 +281,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch (404 with Voice off).
   // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
+  // Promoting storage-ledger, inbox-direct-answers, relayed-goal-amendments, automatic-worktree-cleanup,
+  // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
+  // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
+  // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "7071ada0557e49b2af2485f7d95dd6e650970eb2ffbdfff08566f73b7dff5f7f");
+    "2ba77236672950c23fe7bcc889cf23a70b45d7d26f0d165f818feeffedeb5e96");
 });
 
 function sourceFiles(dir: string): string[] {

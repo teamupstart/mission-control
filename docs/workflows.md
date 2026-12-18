@@ -863,7 +863,7 @@ repository has no changes to publish. Duplicating it keeps
 that completion and that skill, so you can rewrite the instruction without losing the adoption
 proof.
 
-The opt-in `pull-request-writing` preview lets the operator
+The default-on `pull-request-writing` flag lets the operator
 [edit or import the active skill](skills-and-settings.md#edit-the-pull-request-skill) in Settings.
 For example, a team can use `fix(api): preserve the response (MC-42)`, replace the shipped
 headings with **Impact** and **Verification**, require a migration note, and place screenshot

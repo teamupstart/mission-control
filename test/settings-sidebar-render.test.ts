@@ -180,8 +180,7 @@ test("with its flag off, Task shaping is not drawn and naming it renders Display
   const html = render("task-shaping", { settingsStatus: status(), flags: FLAGS_OFF });
   assert.doesNotMatch(railMarkup(html), />Task shaping</, "no rail row");
   assert.doesNotMatch(html, /aria-label="Task shaping"/, "no panel");
-  assert.match(html, LAYOUT_ONLY, "the default stacked Display panel instead");
-  assert.doesNotMatch(html, DISPLAY_HUB, "preview Display hub stays off when previews are off");
+  assert.match(html, DISPLAY_HUB, "the default Display hub renders instead");
   assert.equal((railMarkup(html).match(/role="tab"/g) ?? []).length, visibleSettingsCategories(FLAGS_OFF).length);
   assert.ok(!visibleSettingsCategories(FLAGS_OFF).some((c) => c.id === "task-shaping"));
 });
@@ -385,21 +384,10 @@ function renderDisplaySection(jumpAnchor: string): string {
   );
 }
 
-// Display retains the stacked layout while its preview flag is off, and switches to the
-// six-card overview hub when the `display-settings-hub` preview flag is enabled.
-test("Display retains the stacked view by default and switches to the overview hub behind its preview flag", () => {
-  const offHtml = render("display", { flags: FLAGS_OFF });
-  assert.doesNotMatch(offHtml, DISPLAY_HUB);
-  assert.match(offHtml, LAYOUT_ONLY);
-  assert.match(offHtml, CONVERSATION_ONLY);
-  assert.match(offHtml, APPEARANCE_ONLY);
-  assert.doesNotMatch(offHtml, KEYBOARD_ONLY);
-
-  const onFlags: FeatureFlagsConfig = {
-    enableAll: false,
-    overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: true },
-  };
-  const hubHtml = render("display", { flags: onFlags });
+// Display opens on the six-card overview hub by default, and restores the stacked layout
+// when the `display-settings-hub` flag is explicitly switched off.
+test("Display opens on the overview hub by default and restores the stacked view when its flag is off", () => {
+  const hubHtml = render("display", { flags: FLAGS_OFF });
   assert.match(hubHtml, DISPLAY_HUB);
   assert.doesNotMatch(hubHtml, LAYOUT_ONLY);
   assert.doesNotMatch(hubHtml, KEYBOARD_ONLY);
@@ -412,6 +400,17 @@ test("Display retains the stacked view by default and switches to the overview h
   const convoHtml = renderDisplaySection("display/conversation-view");
   assert.match(convoHtml, CONVERSATION_ONLY);
   assert.match(convoHtml, APPEARANCE_ONLY);
+
+  const offFlags: FeatureFlagsConfig = {
+    enableAll: false,
+    overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: false },
+  };
+  const offHtml = render("display", { flags: offFlags });
+  assert.doesNotMatch(offHtml, DISPLAY_HUB);
+  assert.match(offHtml, LAYOUT_ONLY);
+  assert.match(offHtml, CONVERSATION_ONLY);
+  assert.match(offHtml, APPEARANCE_ONLY);
+  assert.doesNotMatch(offHtml, KEYBOARD_ONLY);
 });
 
 test("the conversation picker offers both renderings, with terminal the shipped default", () => {

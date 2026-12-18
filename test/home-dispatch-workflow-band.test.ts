@@ -1,0 +1,212 @@
+// The workflow band's daemon side: which runs get a tab, the stages one run reads at one round (walked
+// with the dashboard's own fold), its pull request, and the two `/dispatch/workflow-runs` routes behind
+// Headless mode and the band's own preview.
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { after, test } from "node:test";
+import {
+  HomeDispatchWorkflowBandRunsSchema,
+  HomeDispatchWorkflowBandViewSchema,
+  workflowBandPullRequest,
+} from "../src/shared/home-dispatch-workflow-band.ts";
+import type { WorkflowRunDetail, WorkflowRunSummary } from "../src/shared/workflow.ts";
+import { LADDER_NODE, LADDER_SUMMARY, attempt, ladderDetail, submission } from "./helpers/workflow-ladder.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// Above the imports: `openDb` refuses a state dir this file did not name.
+const home = tempDir("mission-home-dispatch-workflow-band-");
+process.env.MISSION_HOME = home;
+
+const { buildApp } = await import("../src/server/routes.ts");
+const { Registry } = await import("../src/server/registry.ts");
+const { ReviewManager } = await import("../src/server/reviews.ts");
+const { QueueManager } = await import("../src/server/queue.ts");
+const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+const { closeDb } = await import("../src/server/db.ts");
+const { ensureToken } = await import("../src/server/auth.ts");
+const flags = await import("../src/server/feature-flags/index.ts");
+const { workflowBandHistory, workflowBandRuns, workflowBandView } = await import("../src/server/home-dispatch/workflow-band.ts");
+
+after(() => {
+  closeDb();
+  rmSync(home, { recursive: true, force: true });
+});
+
+const summary = (patch: Partial<WorkflowRunSummary>): WorkflowRunSummary => ({ ...LADDER_SUMMARY, ...patch });
+
+test("only open runs bound to a live session get a tab, the caller's repository first and each group newest first", () => {
+  const runs = workflowBandRuns([
+    summary({ id: "other-new", sessionId: "s1", repoRoot: "/other", updatedAt: 30 }),
+    summary({ id: "here-old", sessionId: "s1", repoRoot: "/here", updatedAt: 10 }),
+    summary({ id: "here-new", sessionId: "s2", repoRoot: "/here", updatedAt: 20 }),
+    summary({ id: "dead-session", sessionId: "gone", repoRoot: "/here", updatedAt: 40 }),
+    summary({ id: "unbound", sessionId: null, repoRoot: "/here", updatedAt: 50 }),
+    summary({ id: "done", sessionId: "s1", repoRoot: "/here", status: "completed", updatedAt: 60 }),
+  ], new Set(["s1", "s2"]), (root) => root === "/here");
+  assert.deepEqual(runs.map((run) => [run.id, run.inThisRepo]), [["here-new", true], ["here-old", true], ["other-new", false]]);
+  assert.deepEqual(
+    { round: runs[0]!.round, maxRepairRounds: runs[0]!.maxRepairRounds, workflowName: runs[0]!.workflowName },
+    { round: 2, maxRepairRounds: 5, workflowName: "No-Mistakes Review" },
+  );
+});
+
+test("history is the newest finished runs, live session or not, the caller's repository first, counted after that order", () => {
+  const all = [
+    summary({ id: "open", status: "running", sessionId: "s1", repoRoot: "/here", updatedAt: 90 }),
+    summary({ id: "other-done", status: "completed", sessionId: "gone", repoRoot: "/other", updatedAt: 80 }),
+    summary({ id: "here-failed", status: "failed", sessionId: "gone", repoRoot: "/here", updatedAt: 20 }),
+    summary({ id: "here-cancelled", status: "cancelled", sessionId: null, repoRoot: "/here", updatedAt: 30 }),
+    summary({ id: "here-done", status: "completed", sessionId: "s1", repoRoot: "/here", updatedAt: 10 }),
+  ];
+  const here = (root: string | null) => root === "/here";
+  assert.deepEqual(workflowBandHistory(all, 3, here).map((run) => run.id), ["here-cancelled", "here-failed", "here-done"]);
+  assert.deepEqual(workflowBandHistory(all, 10, here).map((run) => run.id), ["here-cancelled", "here-failed", "here-done", "other-done"]);
+  assert.deepEqual(workflowBandHistory(all, 0, here), []);
+});
+
+test("a run's stages read as the dashboard's stage meter reads them, and it opens on the stage it is on", () => {
+  const view = workflowBandView(ladderDetail("changes"), undefined, 0);
+  assert.equal(HomeDispatchWorkflowBandViewSchema.safeParse(view).success, true);
+  assert.deepEqual(view.round, { number: 2, inspectorOnly: false });
+  assert.deepEqual(view.stages?.map((stage) => stage.tone), ["passed", "passed", "failed"]);
+  assert.equal(view.current, 2);
+  const reviewer = view.stages![2]!.rows.find((row) => row.tone === "failed")!;
+  assert.match(reviewer.meta, /reviewer/, "a reviewer's line names its model");
+  assert.equal(reviewer.note?.length ? true : false, true, "a reviewer's line carries its verdict summary");
+});
+
+test("a check's line is its command, its exit code and its run time, with the tail of a failure's output", () => {
+  const detail = ladderDetail("reviewing");
+  detail.attempts = detail.attempts.map((a) => a.nodeId === LADDER_NODE.test
+    ? attempt(LADDER_NODE.test, {
+      verdict: { verdict: "fail" },
+      startedAt: 0,
+      finishedAt: 252_000,
+      output: { status: "failed", slot: "test", command: ["npm", "test"], exitCode: 1, output: "a\nb\n\nc\nd\n", truncatedBytes: 0, note: "The command exited 1." },
+    })
+    : a);
+  const checks = workflowBandView(detail, undefined, 0).stages![0]!;
+  const failed = checks.rows.find((row) => row.title === "$ npm test")!;
+  assert.equal(failed.tone, "failed");
+  assert.equal(failed.meta, "Failed · exit 1 · 4m12s");
+  assert.deepEqual(failed.tail, ["b", "c", "d"], "the last three lines that say something");
+  const passed = checks.rows.find((row) => row.title === "$ npm run typecheck")!;
+  assert.deepEqual(passed.tail, [], "a passed command shows no output");
+});
+
+test("an earlier round walks that round's submission, and a round the run never had falls back to the newest", () => {
+  const detail = ladderDetail("changes");
+  const first = submission({ id: "round-1", round: 1, status: "completed" });
+  detail.submissions = [first, ...detail.submissions];
+  detail.attempts = [...detail.attempts, attempt(LADDER_NODE.typecheck, { id: "early", submissionId: "round-1", state: "running", verdict: null, finishedAt: null })];
+  const earlier = workflowBandView(detail, 1, 0);
+  assert.deepEqual(earlier.rounds, [1, 2]);
+  assert.equal(earlier.round?.number, 1);
+  assert.equal(earlier.stages?.[0]?.tone, "running");
+  assert.equal(workflowBandView(detail, 9, 0).round?.number, 2);
+});
+
+test("an Inspector-only round runs no stages, and the band opens on the newest round that does", () => {
+  const detail = ladderDetail("gate");
+  const prior = detail.submissions[0]!;
+  detail.submissions = [prior, { ...prior, id: "inspector-only", round: prior.round + 1, mode: "inspector_only" }];
+  assert.equal(workflowBandView(detail, undefined, 0).round?.number, prior.round);
+  const inspector = workflowBandView(detail, prior.round + 1, 0);
+  assert.deepEqual([inspector.round, inspector.stages], [{ number: prior.round + 1, inspectorOnly: true }, null]);
+});
+
+test("the pull request comes from the Inspector gate, numbered by its key, and only an https address passes", () => {
+  assert.deepEqual(workflowBandView(ladderDetail("gate"), undefined, 0).pullRequest, { number: 301, url: "https://example.test/pull/301" });
+  assert.equal(workflowBandView(ladderDetail("reviewing"), undefined, 0).pullRequest, null);
+  assert.deepEqual(workflowBandPullRequest({ prKey: null, prUrl: "https://github.com/o/r/pull/2465" }), { number: 2465, url: "https://github.com/o/r/pull/2465" });
+  assert.equal(workflowBandPullRequest({ prKey: "o/r#7", prUrl: "javascript:alert(1)" }), null);
+  assert.equal(workflowBandPullRequest({ prKey: "o/r#7", prUrl: "http://github.com/o/r/pull/7" }), null);
+  assert.equal(workflowBandPullRequest(null), null);
+});
+
+test("the stage whose session action opens the pull request is marked, and no other", () => {
+  const detail = ladderDetail("gate");
+  const graph = detail.version!.graph;
+  const end = graph.nodes.find((node) => node.kind === "end")!;
+  const into = graph.edges.find((edge) => edge.target === end.id)!;
+  const action = "40000000-0000-4000-8000-000000000001";
+  graph.nodes.push({
+    id: action, kind: "session_action", position: { x: 0, y: 0 },
+    action: { sourceSessionActionId: "action-pr", sourceRevision: 1, name: "Open pull request", description: "", promptMarkdown: "x", requiredSkillId: null, completion: { kind: "pull_request" } },
+  } as never);
+  graph.edges = [
+    ...graph.edges.filter((edge) => edge !== into),
+    { ...into, target: action, targetPort: "activate" },
+    { id: "40000000-0000-4000-8000-000000000002", source: action, sourcePort: "complete", target: end.id, targetPort: "terminal" } as never,
+  ];
+  const stages = workflowBandView(detail, undefined, 0).stages!;
+  assert.deepEqual(stages.map((stage) => stage.opensPullRequest), [...Array(stages.length - 1).fill(false), true]);
+});
+
+// The routes, through the real app.
+const registry = new Registry();
+const live = registry.registerSdkSession({ id: "sdk:band-live", agent: "claude", name: "band-live", cwd: home, agentSessionId: "agent:band-live" });
+const detail: WorkflowRunDetail = ladderDetail("gate");
+const runs = [
+  summary({ id: "run", sessionId: live.id, repoRoot: home }),
+  summary({ id: "stale", sessionId: "gone", repoRoot: home }),
+  ...[1, 2, 3, 4].map((n) => summary({ id: `done-${n}`, status: "completed", sessionId: "gone", repoRoot: home, updatedAt: n })),
+];
+const app = buildApp({
+  registry,
+  reviews: new ReviewManager(registry),
+  tasks: new TaskManager(registry),
+  queues: new QueueManager(registry),
+  // Only `runs()` and `run(id)` are read by the band's routes; the app reads its plan publications at start.
+  workflows: {
+    runs: () => runs,
+    run: (id: string) => (id === "run" ? { kind: "found", detail } : { kind: "missing" }),
+    localPlanPublication: () => null,
+  } as never,
+});
+// The command line names its repository itself; a home session is resolved from its registration.
+const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "x-harness-surface": "cli" };
+const get = (path: string) => app.request(path, { headers });
+
+function setFlag(id: string, enabled: boolean): void {
+  assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
+}
+
+test("with the band's preview off, both routes answer the flag-off reply that names it", async () => {
+  setFlag("headless-mode", true);
+  setFlag("headless-workflow-band", false);
+  for (const path of [`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}`, "/dispatch/workflow-runs/run"]) {
+    const res = await get(path);
+    assert.equal(res.status, 404, path);
+    assert.equal(((await res.json()) as { feature?: string }).feature, "headless-workflow-band", path);
+  }
+});
+
+test("with the preview on, the list holds the live session's run and the detail is its stage view", async () => {
+  setFlag("headless-mode", true);
+  setFlag("headless-workflow-band", true);
+  const listed = await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}`);
+  assert.equal(listed.status, 200);
+  const body = HomeDispatchWorkflowBandRunsSchema.parse(await listed.json());
+  assert.deepEqual(body.runs.map((run) => run.id), ["run"]);
+  assert.deepEqual(body.history?.map((run) => run.id), ["done-4", "done-3", "done-2"], "three finished runs unless asked");
+  const ten = HomeDispatchWorkflowBandRunsSchema.parse(await (await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}&history=10`)).json());
+  assert.equal(ten.history?.length, 4);
+  assert.equal((await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}&history=21`)).status, 400);
+
+  const viewed = await get("/dispatch/workflow-runs/run?round=3");
+  assert.equal(viewed.status, 200);
+  const view = HomeDispatchWorkflowBandViewSchema.parse(await viewed.json());
+  assert.deepEqual([view.runId, view.round?.number, view.pullRequest?.number], ["run", 3, 301]);
+
+  assert.equal((await get("/dispatch/workflow-runs/nope")).status, 404);
+  assert.equal((await get("/dispatch/workflow-runs/run?round=x")).status, 400);
+});
+
+test("with Headless mode off, the whole group is off whatever the band's preview says", async () => {
+  setFlag("headless-workflow-band", true);
+  setFlag("headless-mode", false);
+  const res = await get("/dispatch/workflow-runs/run");
+  assert.equal(res.status, 404);
+  assert.equal(((await res.json()) as { feature?: string }).feature, "headless-mode");
+});

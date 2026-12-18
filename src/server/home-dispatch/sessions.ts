@@ -20,7 +20,7 @@ import { isTerminalTask } from "@shared/task-status.ts";
 import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
-import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID, HEADLESS_WORKFLOW_BAND_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
 // Owner: P3. `POST /dispatch/sessions` registers a home session (spec 7.2), and this file holds
@@ -350,6 +350,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     offerLauncher: offered,
     launcherMenu: featureEnabled(HEADLESS_MODE_FLAG_ID),
     keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
+    workflowBand: featureEnabled(HEADLESS_WORKFLOW_BAND_FLAG_ID),
     counts,
     global,
     daemonVersion: SERVICE_VERSION,

@@ -24,6 +24,13 @@ import {
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
 import { HomeDispatchRetroResultSchema, type HomeDispatchRetroResult } from "@shared/home-dispatch-retro.ts";
+import {
+  HomeDispatchWorkflowBandRunsSchema,
+  HomeDispatchWorkflowBandViewSchema,
+  type HomeDispatchWorkflowBandRuns,
+  type HomeDispatchWorkflowBandView,
+} from "@shared/home-dispatch-workflow-band.ts";
+import { HEADLESS_WORKFLOW_BAND_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { RunRequest } from "@shared/home-dispatch-run.ts";
 import { readRunStatus, type RunStatusReading } from "@shared/run-status-reading.ts";
 import type { TaskKind } from "@shared/types.ts";
@@ -47,6 +54,7 @@ export const INBOX_PATH = "/dispatch/inbox";
 export const ANSWERS_PATH = "/dispatch/answers";
 export const RESIDENTS_PATH = "/dispatch/residents";
 export const WORKFLOW_FIXES_PATH = "/dispatch/workflow-fixes";
+export const WORKFLOW_RUNS_PATH = "/dispatch/workflow-runs";
 export const taskPath = (taskId: string, tail: "transcript" | "send" | "launch-context" | "retro"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
 
 export type DaemonResult<T> =
@@ -87,10 +95,11 @@ export async function checkHealth(host: Fetcher): Promise<DaemonResult<null>> {
  * Whether a daemon reply is the "flag is off" answer: while the headless-mode flag is off the whole
  * `/dispatch/*` group answers 404 `{ feature: "headless-mode" }`. The one definition of that contract,
  * used by every daemon call the mod makes (this file's and the flows'), so a missing route is never
- * read as the flag being off.
+ * read as the flag being off. A route behind a flag of its own as well passes that flag's id as `feature`
+ * to its `call`, and its off answer reads the same way.
  */
-export function isFlagOffAnswer(status: number, body: unknown): boolean {
-  return status === 404 && body !== null && typeof body === "object" && (body as { feature?: unknown }).feature === "headless-mode";
+export function isFlagOffAnswer(status: number, body: unknown, feature: string = "headless-mode"): boolean {
+  return status === 404 && body !== null && typeof body === "object" && (body as { feature?: unknown }).feature === feature;
 }
 
 /** The daemon's refusal text (`{ error }`), so a stale plan or a settled question can be told to the person. */
@@ -118,6 +127,7 @@ async function call<T>(
   path: string,
   init: ModFetchInit,
   parse: (value: unknown) => T | null,
+  ownFlag?: string,
 ): Promise<DaemonResult<T>> {
   let reply;
   try {
@@ -133,7 +143,8 @@ async function call<T>(
   }
   // Any other 404 (a route that is not there, a session the daemon forgot) is an error, not the flag being
   // off; the daemon's own refusal text, when it sent one, travels with it.
-  if (reply.status === 404) return isFlagOffAnswer(reply.status, body) ? { kind: "off" } : { kind: "error", status: 404, ...messageOf(reply.text) };
+  const off = isFlagOffAnswer(reply.status, body) || (ownFlag !== undefined && isFlagOffAnswer(reply.status, body, ownFlag));
+  if (reply.status === 404) return off ? { kind: "off" } : { kind: "error", status: 404, ...messageOf(reply.text) };
   if (reply.status === 401) return { kind: "unauthorized" };
   if (reply.status !== 200) return { kind: "error", status: reply.status, ...messageOf(reply.text) };
   if (body === undefined) return { kind: "error", status: reply.status };
@@ -162,6 +173,30 @@ export function fetchInbox(
     const parsed = HomeDispatchInboxSchema.safeParse(v);
     return parsed.success ? parsed.data : null;
   });
+}
+
+/** `GET /dispatch/workflow-runs`: the open runs of live sessions, then the newest `history` finished runs, the caller's repository first in each. */
+export function fetchWorkflowBandRuns(
+  host: Fetcher,
+  query: { repoRoot: string | null; sessionId: string; history: number },
+): Promise<DaemonResult<HomeDispatchWorkflowBandRuns>> {
+  const params = new URLSearchParams();
+  if (query.repoRoot) params.set("repo", query.repoRoot);
+  params.set("session", query.sessionId);
+  params.set("history", String(query.history));
+  return call(host, `${WORKFLOW_RUNS_PATH}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchWorkflowBandRunsSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  }, HEADLESS_WORKFLOW_BAND_FLAG_ID);
+}
+
+/** `GET /dispatch/workflow-runs/{id}?round=N`: one run's stages at one round, walked by the daemon. `null` walks its default round. */
+export function fetchWorkflowBandView(host: Fetcher, runId: string, round: number | null): Promise<DaemonResult<HomeDispatchWorkflowBandView>> {
+  const query = round === null ? "" : `?round=${round}`;
+  return call(host, `${WORKFLOW_RUNS_PATH}/${encodeURIComponent(runId)}${query}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchWorkflowBandViewSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  }, HEADLESS_WORKFLOW_BAND_FLAG_ID);
 }
 
 /** `POST /dispatch/answers`: the person's answer, approval or request for changes (7.8). */

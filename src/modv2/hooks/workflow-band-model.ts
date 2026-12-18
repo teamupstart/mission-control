@@ -1,0 +1,180 @@
+import type { HOME_DISPATCH_STAGE_TONES } from "@shared/home-dispatch.ts";
+import { WORKFLOW_BAND_HISTORY_DEFAULT, WORKFLOW_BAND_HISTORY_MAX } from "@shared/home-dispatch-workflow-band.ts";
+import type {
+  HomeDispatchWorkflowBandPullRequest,
+  HomeDispatchWorkflowBandRun,
+  HomeDispatchWorkflowBandStage,
+  HomeDispatchWorkflowBandView,
+} from "@shared/home-dispatch-workflow-band.ts";
+
+/**
+ * The workflow band's view model (`/mission-control-workflows`): what to draw, decided without the
+ * engine, so it is tested under node. The daemon walks the stages with the dashboard's own fold
+ * (`src/server/home-dispatch/workflow-band.ts`); this file decides only which run, stage and round are
+ * shown, and the glyphs and layout.
+ */
+
+type Tone = (typeof HOME_DISPATCH_STAGE_TONES)[number];
+
+/** What the person has chosen in the band. `null` follows the run: its default round, its current stage. */
+export interface WorkflowBandView {
+  isOpen: boolean;
+  runId: string | null;
+  stageIndex: number | null;
+  round: number | null;
+  /** How many finished runs follow the live ones, for this open of the band (`history N`). */
+  history: number;
+}
+
+export const CLOSED_VIEW: WorkflowBandView = { isOpen: false, runId: null, stageIndex: null, round: null, history: WORKFLOW_BAND_HISTORY_DEFAULT };
+
+/** The runs with a tab: the live ones, then the finished ones the band's history holds. */
+export interface BandRuns {
+  live: readonly HomeDispatchWorkflowBandRun[];
+  history: readonly HomeDispatchWorkflowBandRun[];
+}
+
+export const NO_RUNS: BandRuns = { live: [], history: [] };
+
+/** Every tab in strip order. */
+export const allRuns = (runs: BandRuns): HomeDispatchWorkflowBandRun[] => [...runs.live, ...runs.history];
+
+export const GLYPH: Record<Tone, string> = {
+  passed: "✓",
+  running: "●",
+  waiting: "○",
+  stopped: "–",
+  failed: "✗",
+  skipped: "–",
+};
+
+/** A tone as a theme colour; `undefined` draws in the default text colour. The glyph carries the meaning too. */
+export type Role = "success" | "claude" | "inactive" | "error" | undefined;
+export const ROLE: Record<Tone, Role> = {
+  passed: "success",
+  running: "claude",
+  waiting: "inactive",
+  stopped: "inactive",
+  failed: "error",
+  skipped: "inactive",
+};
+
+/** What each glyph means, for the band's legend. `stopped` shares the dash with `skipped`. */
+export const LEGEND: ReadonlyArray<{ tone: Tone; words: string }> = [
+  { tone: "passed", words: "passed" },
+  { tone: "running", words: "running" },
+  { tone: "waiting", words: "waiting" },
+  { tone: "skipped", words: "skipped" },
+  { tone: "failed", words: "failed" },
+];
+
+/**
+ * A run's state in the tab strip, in the stage glyphs so one legend reads both. A finished run shows how
+ * it ended: completed, failed or cancelled.
+ */
+export function runMark(status: string): { glyph: string; role: Role } {
+  if (status === "completed") return { glyph: GLYPH.passed, role: ROLE.passed };
+  if (status === "cancelled") return { glyph: GLYPH.stopped, role: ROLE.stopped };
+  if (status === "blocked" || status === "failed") return { glyph: GLYPH.failed, role: ROLE.failed };
+  if (status === "running" || status === "capturing") return { glyph: GLYPH.running, role: ROLE.running };
+  return { glyph: GLYPH.waiting, role: ROLE.waiting };
+}
+
+/** `text` cut to `columns`, ending in `…` when cut. */
+export function clip(text: string, columns: number): string {
+  return text.length <= columns ? text : columns <= 1 ? "…" : `${text.slice(0, columns - 1)}…`;
+}
+
+/** The widest a tab's name is drawn. */
+export const TAB_NAME_COLUMNS = 30;
+
+/** What stands between the live tabs and the finished ones. */
+export const HISTORY_DIVIDER = "│ history";
+
+/**
+ * The runs the tab strip shows: a window around the selected one that fits `columns`, as the question
+ * picker's tabs do. A tab is a space, its glyph, a space, its clipped name and a space, then a gap; the
+ * first finished tab (`dividerAt`) also carries the divider before it.
+ */
+export function tabWindow(names: readonly string[], selected: number, columns: number, dividerAt: number | null = null): { start: number; end: number } {
+  const width = (i: number) => 2 + Math.min(TAB_NAME_COLUMNS, names[i]!.length) + 3 + (i === dividerAt ? HISTORY_DIVIDER.length + 1 : 0);
+  // The arrows and a `+NN` count each side.
+  let room = columns - 12 - width(selected);
+  let start = selected;
+  let end = selected + 1;
+  for (let grew = true; grew;) {
+    grew = false;
+    if (end < names.length && width(end) <= room) { room -= width(end); end++; grew = true; }
+    if (start > 0 && width(start - 1) <= room) { room -= width(start - 1); start--; grew = true; }
+  }
+  return { start, end };
+}
+
+/** The round `delta` steps from `round`, wrapping, as `r` and `R` cycle them. */
+export function cycleRound(rounds: readonly number[], round: number, delta: number): number | undefined {
+  if (rounds.length === 0) return undefined;
+  const at = Math.max(0, rounds.indexOf(round));
+  return rounds[(((at + delta) % rounds.length) + rounds.length) % rounds.length];
+}
+
+export interface BandRound {
+  /** The round shown, as the dashboard numbers it. */
+  number: number;
+  /** The most rounds the run may take: its repair rounds plus the first, as the dashboard says. */
+  total: number;
+  /** The round the run is on now. */
+  current: number;
+  inspectorOnly: boolean;
+}
+
+export interface Band {
+  run: HomeDispatchWorkflowBandRun;
+  /** The run's place among every tab, live and finished. */
+  index: number;
+  /** The run has ended: it is one of the band's history. */
+  finished: boolean;
+  /** Null while the run's stages load, or before its first round. */
+  round: BandRound | null;
+  /** The run's round numbers, oldest first, which `r` cycles. */
+  rounds: number[];
+  /** Null for a round that runs no stages. */
+  stages: HomeDispatchWorkflowBandStage[] | null;
+  stage: number | null;
+  pullRequest: HomeDispatchWorkflowBandPullRequest | null;
+  /** The stage whose session action opens the pull request, or null when the workflow has none. */
+  pullRequestStage: number | null;
+}
+
+/**
+ * The band for the chosen run, at the chosen round and stage. Null when no run has a tab. A view for
+ * another run, or for a round other than the one chosen, is still on its way: the run draws as loading.
+ */
+export function buildBand(tabs: BandRuns, view: HomeDispatchWorkflowBandView | null, choice: WorkflowBandView): Band | null {
+  const runs = allRuns(tabs);
+  if (runs.length === 0) return null;
+  const index = Math.max(0, runs.findIndex((run) => run.id === choice.runId));
+  const run = runs[index]!;
+  const loading: Band = { run, index, finished: index >= tabs.live.length, round: null, rounds: [], stages: null, stage: null, pullRequest: null, pullRequestStage: null };
+  if (!view || view.runId !== run.id || (choice.round !== null && view.round?.number !== choice.round)) return loading;
+  const base = { ...loading, rounds: view.rounds, pullRequest: view.pullRequest };
+  if (!view.round) return base;
+  const round: BandRound = { number: view.round.number, total: run.maxRepairRounds + 1, current: run.round, inspectorOnly: view.round.inspectorOnly };
+  const stages = view.stages;
+  if (!stages || stages.length === 0) return { ...base, round };
+  const stage = choice.stageIndex !== null && choice.stageIndex < stages.length ? choice.stageIndex : view.current ?? stages.length - 1;
+  const pullRequestStage = stages.findIndex((s) => s.opensPullRequest);
+  return { ...base, round, stages, stage, pullRequestStage: pullRequestStage >= 0 ? pullRequestStage : null };
+}
+
+/** What `/mission-control-workflows` was asked: show or hide the band, or open it with `history N` finished runs. */
+export type BandCommand = { kind: "toggle" } | { kind: "history"; count: number } | { kind: "invalid" };
+
+export const BAND_COMMAND_USAGE = `Usage: /mission-control-workflows [history N], N from 0 to ${WORKFLOW_BAND_HISTORY_MAX}`;
+
+export function parseBandCommand(args: string): BandCommand {
+  const words = args.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return { kind: "toggle" };
+  if (words.length !== 2 || words[0]!.toLowerCase() !== "history" || !/^\d+$/.test(words[1]!)) return { kind: "invalid" };
+  const count = Number(words[1]);
+  return count <= WORKFLOW_BAND_HISTORY_MAX ? { kind: "history", count } : { kind: "invalid" };
+}

@@ -23,6 +23,7 @@ import { sessionListHandler, sessionStreamHandler } from "./session-list.ts";
 import { runHandler, runStatusHandler, type RunSeams } from "./run.ts";
 import { runWatchHandler } from "./run-watch.ts";
 import { registerSessionHandler } from "./sessions.ts";
+import { workflowBandDetailHandler, workflowBandRunsHandler } from "./workflow-band.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 /**
@@ -61,6 +62,8 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/inbox", inboxHandler(deps));
   app.post("/dispatch/answers", answersHandler(deps));
   app.post("/dispatch/workflow-fixes", workflowFixHandler(deps, app));
+  app.get("/dispatch/workflow-runs", workflowBandRunsHandler(deps));
+  app.get("/dispatch/workflow-runs/:id", workflowBandDetailHandler(deps));
   app.get("/dispatch/config", configHandler(deps));
   app.post("/dispatch/dispatch-options", dispatchOptionsHandler(deps));
   app.post("/dispatch/launcher/repos", launcherReposHandler(deps));

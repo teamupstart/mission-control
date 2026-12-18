@@ -112,6 +112,11 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
+  /**
+   * Whether the workflow band preview is on: the modv2 plugin registers `/mission-control-workflows`
+   * only then. Optional so an older daemon's answer still parses; absent means off.
+   */
+  workflowBand: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */

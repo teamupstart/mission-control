@@ -390,6 +390,16 @@ This build draws no band under a started task. A task started from the launcher 
 
 The daemon side is unchanged: `GET /dispatch/workers/{workerSessionId}/launch-context` returns what Mission Control added to a worker's launch, and the draft confirm result (`POST /dispatch/drafts/{draftId}/confirm`, which only an older v1 mod still calls) carries an optional `workerSessionId`, set only when `started` is true and the launch has bound a session. The unwired state and drawing are in `src/modv2/hooks/launch-band*.ts`, covered by `test/modv2-launch-band.test.ts`, for a later change to feed from `mctl run`.
 
+## The workflow band (preview)
+
+`/mission-control-workflows` shows workflow runs above the prompt, in the question picker's frame. It needs Headless mode and the **Workflow band in Claude Code** preview (`headless-workflow-band`); with the preview off the command says so and opens nothing. Run it again to close the band.
+
+The top row is one tab per run. It shows the open runs whose session is still live, then a dim `│ history` divider and the newest finished runs (completed, failed or cancelled), drawn dim with how each ended. Runs in this repository come first in each group. The band lists 3 finished runs; `/mission-control-workflows history N` opens it with N, from 0 to 20, for that open. Under the tabs are the run's workflow, its round as the dashboard counts it (`Round 2 of 16`), and its stages as a numbered list. The stage the run is on opens under its row: each check's command, status, exit code and run time, with the last lines of a failed or running command, and each reviewer's model, calls, time, cost and verdict. The stage that opens the pull request carries its number as a link, and opened shows the whole address.
+
+At an empty prompt ←/→ change run, ↑/↓ change stage and Tab cycles rounds. Once the band has the keyboard (Claude Code's `abovePrompt:focus` chord, `ctrl+x tab` by default, or a click), `r`/`R` cycle rounds and Esc closes it. The band polls every three seconds only while it is open.
+
+The daemon walks the stages with the dashboard's own fold: `GET /dispatch/workflow-runs?history=N` lists the runs and `GET /dispatch/workflow-runs/{runId}?round=N` answers one run's stages at one round, redacted as every session's read of a run is (`src/server/home-dispatch/workflow-band.ts`, covered by `test/home-dispatch-workflow-band.test.ts`). The mod draws them (`src/modv2/hooks/workflow-band*.ts`, covered by `test/modv2-workflow-band.test.ts` and `src/modv2/engine-tests/workflow-band.test.ts`).
+
 ## The packaged app
 
 With the `headless-mode` flag on, the desktop app stages its bundled mod to `{stateDir}/mod/` each time it starts, by writing a sibling folder and renaming it into place. Staging does not install the mod. If the installed version differs from the staged one, `mctl doctor` reports `mod-current` as failed and `mctl setup` replaces the install.

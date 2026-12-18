@@ -49,6 +49,18 @@ import { RETRO_COMMAND, RETRO_FLAG_OFF, RETRO_UNAVAILABLE } from "./retro-comman
 import { noticeText, type Notice } from "./notices.ts";
 import { ADDED_COMMAND, resetBands, showDetails } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
+import {
+  WORKFLOW_BAND_COMMAND,
+  renderWorkflowBand,
+  startWorkflowBand,
+  stopWorkflowBand,
+  toggleWorkflowBand,
+  workflowBandFocus,
+  workflowBandKey,
+  workflowBandPromptKey,
+  workflowBandRegistered,
+} from "./workflow-band.ts";
+import type { WorkflowBandElements } from "./workflow-band-draw.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
 import { guardRegistration } from "./version.ts";
@@ -111,6 +123,7 @@ function stopWiring(): void {
   poller = null;
   stopInbox();
   stopWorkflowFix();
+  stopWorkflowBand();
 }
 
 /**
@@ -194,6 +207,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
       if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
+      if (answer.kind === "ok") await workflowBandRegistered($, answer.value);
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -204,6 +218,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
+  await startWorkflowBand($, { fetcher, sessionId, register });
   startInbox($, { fetcher, sessionId, cwd, register });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
@@ -423,6 +438,7 @@ export function register(on: On, options: PluginOptions): void {
     await $.command.register(CONTROL_DISPATCH_COMMAND);
     await $.command.register(ADDED_COMMAND);
     await $.command.register(RETRO_COMMAND);
+    await $.command.register(WORKFLOW_BAND_COMMAND);
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
     freshStart = true;
     resetRunGate();
@@ -476,10 +492,18 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
 
-  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps.
+  // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the steps. The launcher
+  // answers first: with the workflow band open too, the arrows lent to the band are what the menu leaves.
   on("ui.key", { component: "Prompt" }, async ($, e, next) => {
-    const taken = await launcherKey($, e);
+    const taken = (await launcherKey($, e)) || (await workflowBandPromptKey($, e));
     return taken ? {} : next(e);
+  });
+
+  // The workflow band's own keys, once the ring is on one of its rows.
+  on("ui.key", { component: "AbovePrompt" }, async ($, e, next) => ((await workflowBandKey($, e)) ? {} : next(e)));
+  on("ui.focus", { component: "AbovePrompt" }, async ($, e, next) => {
+    await workflowBandFocus($, e.element);
+    return next(e);
   });
 
   // Claude starts a task by running `mctl run` itself: this lets one through only in a turn the operator opened.
@@ -499,6 +523,7 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
   on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
+  on("command.run", { command: WORKFLOW_BAND_COMMAND.name }, async ($, e) => toggleWorkflowBand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
 
   on("turn.complete", async ($, e, next) => {
@@ -547,9 +572,11 @@ export function register(on: On, options: PluginOptions): void {
       Button: "Button" in els ? els.Button : undefined,
       opensLinks: e.surface === "terminal",
     }, inboxToggle($, visibility?.inbox ?? false));
-    if (!banner) return launcher ?? next(e);
-    if (!launcher) return banner;
-    return els.Box({ key: "mission-control", flexDirection: "column", children: [banner, launcher] });
+    const workflows = await renderWorkflowBand($, els as unknown as WorkflowBandElements, { columns: e.props.bodyColumns, maxRows: e.props.maxRows });
+    const drawn = [banner, launcher, workflows].filter((tree) => tree !== null && tree !== undefined);
+    if (drawn.length === 0) return next(e);
+    if (drawn.length === 1) return drawn[0]!;
+    return els.Box({ key: "mission-control", flexDirection: "column", children: drawn });
   });
 
   on("ui.render", { component: "Pane", requestId: INBOX_PANE_ID }, async ($, e, next) => {

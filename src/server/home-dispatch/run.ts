@@ -15,6 +15,7 @@ import {
   type RunTask,
 } from "@shared/home-dispatch-run.ts";
 import { HOME_DISPATCH_KINDS, UNAVAILABLE_WORKFLOW_LABEL } from "@shared/dispatch-options.ts";
+import { matchNaturalName } from "@shared/natural-names.ts";
 import { dispatchPhase } from "@shared/session.ts";
 import { normalizeSpokenName, soundsLikeReason } from "@shared/voice-names.ts";
 import { isTerminalTask } from "@shared/task-status.ts";
@@ -138,23 +139,38 @@ export function planRun(request: RunRequest, facts: RunFacts): ({ ok: true } & P
   const ineligible = kindRefusal(kind, facts.conductorEnabled);
   if (ineligible) return invalid(ineligible);
 
-  const agent = request.agent ?? facts.defaultAgent(kind);
-  const agentLabel = AGENT_IDENTITY[agent].label;
-  if (request.agent !== undefined) {
+  let agent: AgentType;
+  if (request.agent === undefined) {
+    agent = facts.defaultAgent(kind);
+  } else {
+    const named = matchNaturalName(request.agent, AGENT_TYPES, (id) => [id, AGENT_IDENTITY[id].label]);
+    const listed = (ids: readonly AgentType[]) => ids.map((id) => AGENT_IDENTITY[id].label).join(", ");
+    if (named.kind === "none") return invalid(`"${request.agent}" is not an agent. The choices are: ${listed(AGENT_TYPES)}`);
+    if (named.kind === "many") return invalid(`"${request.agent}" names more than one agent. The choices are: ${listed(named.items)}`);
+    agent = named.item;
     const why = facts.agentUnavailable(agent);
     if (why) return invalid(why);
   }
+  const agentLabel = AGENT_IDENTITY[agent].label;
 
   const models = facts.modelChoices(agent);
-  if (request.model !== undefined && !models.some((choice) => choice.id === request.model)) {
-    const elsewhere = AGENT_TYPES.find(
-      (other) => other !== agent && facts.modelChoices(other).some((choice) => choice.id === request.model),
-    );
-    const why = elsewhere ? `is not a ${agentLabel} model` : `is not a model ${agentLabel} offers`;
-    return invalid(`"${request.model}" ${why}. The choices are: ${models.map((choice) => choice.label).join(", ")}`);
+  let requestedModel: string | undefined;
+  if (request.model !== undefined) {
+    const named = matchNaturalName(request.model, models, (choice) => [choice.id, choice.label]);
+    if (named.kind === "many") {
+      return invalid(`"${request.model}" names more than one ${agentLabel} model. The choices are: ${named.items.map((choice) => choice.label).join(", ")}`);
+    }
+    if (named.kind === "none") {
+      const elsewhere = AGENT_TYPES.find(
+        (other) => other !== agent && matchNaturalName(request.model!, facts.modelChoices(other), (choice) => [choice.id, choice.label]).kind !== "none",
+      );
+      const why = elsewhere ? `is not a ${agentLabel} model` : `is not a model ${agentLabel} offers`;
+      return invalid(`"${request.model}" ${why}. The choices are: ${models.map((choice) => choice.label).join(", ")}`);
+    }
+    requestedModel = named.item.id;
   }
   const defaultModel = facts.defaultModel(agent, kind);
-  const model = request.model ?? defaultModel;
+  const model = requestedModel ?? defaultModel;
 
   const levels = effortPickerLevels(agent, model) as readonly string[];
   if (request.effort !== undefined && !levels.includes(request.effort)) {
@@ -263,6 +279,40 @@ function callingSession(deps: HomeDispatchDeps, sessionId: string): HomeSessionR
   return home.ok ? home.session : null;
 }
 
+/**
+ * The dashboard's dispatch for a planned run. Only what the operator set is passed on (an absent
+ * agent, model, effort or After work is resolved at launch), using the planner's resolved names so
+ * a natural name reaches the checks as the id it means. Shared by `POST /dispatch/run` and `run_task`.
+ */
+export function dispatchFromPlan(request: RunRequest, planned: PlannedRun) {
+  return DispatchSchema.safeParse({
+    repoRoot: request.repo,
+    intent: request.prompt,
+    kind: planned.kind,
+    ...(request.agent === undefined ? {} : { agent: planned.agent }),
+    ...(request.model === undefined || planned.plan.model.value === null ? {} : { model: planned.plan.model.value }),
+    ...(request.effort === undefined ? {} : { effort: request.effort }),
+    ...(request.workflowId === undefined ? {} : { workflowId: request.workflowId }),
+    ...(request.shelve ? { backlog: true } : {}),
+    ...(request.dependsOn?.length ? { dependencies: request.dependsOn.map((taskId) => ({ type: "task" as const, taskId })) } : {}),
+    ...(request.priority === undefined ? {} : { priority: request.priority }),
+    ...(request.labels === undefined ? {} : { labels: request.labels }),
+    ...(request.attach?.length ? { extraRepoRoots: [...request.attach] } : {}),
+    ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
+    ...(request.callSign === undefined ? {} : { callSign: request.callSign }),
+  });
+}
+
+/** What a new task still waits on, as the daemon holds it: an unmet dependency made it a waiting backlog task. */
+export function waitingOnOf(deps: HomeDispatchDeps, task: Task): Array<{ id: string; name: string }> {
+  return task.dependencies
+    .filter((edge) => edge.satisfiedAt === null)
+    .map((edge) => ({
+      id: edge.type === "task" ? edge.taskId : edge.type === "session" ? edge.sessionId : edge.title,
+      name: (edge.type === "task" ? deps.registry.getTask(edge.taskId)?.callSign : undefined) ?? edge.title,
+    }));
+}
+
 export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => async (c) => {
   const parsed = await parseBody(c, RunRequestSchema);
   if (!parsed.ok) return parsed.res;
@@ -278,23 +328,7 @@ export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => 
   const planned = planRun(request, await liveRunFacts(deps));
   if (!planned.ok) return c.json(planned.refusal, 400);
 
-  const data = DispatchSchema.safeParse({
-    repoRoot: request.repo,
-    intent: request.prompt,
-    kind: planned.kind,
-    // Only what the operator set: an absent agent, model, effort or After work is resolved at launch.
-    ...(request.agent === undefined ? {} : { agent: request.agent }),
-    ...(request.model === undefined ? {} : { model: request.model }),
-    ...(request.effort === undefined ? {} : { effort: request.effort }),
-    ...(request.workflowId === undefined ? {} : { workflowId: request.workflowId }),
-    ...(request.shelve ? { backlog: true } : {}),
-    ...(request.dependsOn?.length ? { dependencies: request.dependsOn.map((taskId) => ({ type: "task" as const, taskId })) } : {}),
-    ...(request.priority === undefined ? {} : { priority: request.priority }),
-    ...(request.labels === undefined ? {} : { labels: request.labels }),
-    ...(request.attach?.length ? { extraRepoRoots: [...request.attach] } : {}),
-    ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
-    ...(request.callSign === undefined ? {} : { callSign: request.callSign }),
-  });
+  const data = dispatchFromPlan(request, planned);
   if (!data.success) {
     return c.json({ error: data.error.issues.map((issue) => issue.message).join("; "), code: "invalid" } satisfies RunRefusal, 400);
   }
@@ -317,14 +351,8 @@ export const runHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler => 
   }
   if (caller) stampTaskOrigin(created.task.id, "home-session", caller.repoRoot, caller.sessionId);
   else stampTaskOrigin(created.task.id, "mctl", null, null);
-  // What the new task still waits on, as the daemon holds it: an unmet dependency made it a waiting backlog task.
   const live = deps.registry.getTask(created.task.id) ?? created.task;
-  const waitingOn = live.dependencies
-    .filter((edge) => edge.satisfiedAt === null)
-    .map((edge) => ({
-      id: edge.type === "task" ? edge.taskId : edge.type === "session" ? edge.sessionId : edge.title,
-      name: (edge.type === "task" ? deps.registry.getTask(edge.taskId)?.callSign : undefined) ?? edge.title,
-    }));
+  const waitingOn = waitingOnOf(deps, live);
   return c.json({
     preview: false,
     plan: planned.plan,

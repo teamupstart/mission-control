@@ -27,6 +27,7 @@ const { getWorkflowPolicy, patchWorkflowPolicy } = await import("../src/server/w
 const run = await import("../src/shared/home-dispatch-run.ts");
 const runTask = await import("../src/shared/home-dispatch-run-task.ts");
 const { driftOf } = await import("../src/server/home-dispatch/run-task.ts");
+const { requestInputReview } = await import("../src/shared/request-input.ts");
 const { matchNaturalName } = await import("../src/shared/natural-names.ts");
 
 after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
@@ -34,7 +35,8 @@ after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
 const registry = new Registry();
 const tasks = new TaskManager(registry);
 const workflows = new WorkflowManager(registry, new PersonaManager(registry).store);
-const app = buildApp({ registry, reviews: new ReviewManager(registry), tasks, queues: new QueueManager(registry), workflows });
+const reviews = new ReviewManager(registry);
+const app = buildApp({ registry, reviews, tasks, queues: new QueueManager(registry), workflows });
 const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
 const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers, body: JSON.stringify(body) });
 
@@ -56,6 +58,21 @@ const holdCreation = () => {
   const create = tasks.create.bind(tasks);
   mock.method(tasks, "create", (...args: Parameters<typeof tasks.create>) =>
     create({ ...args[0], backlog: true, enabled: false }, ...(args.slice(1) as [never, never, never, never, never])));
+};
+
+
+/** The operator answers the attention-inbox card the daemon asked for. `choice` 0 approves, 1 declines. */
+const answerCard = (ask: { question: string; context: string }, choice = 0): string => {
+  const card = requestInputReview({ question: ask.question, context: ask.context, options: [{ label: runTask.RUN_TASK_APPROVE_LABEL }, { label: runTask.RUN_TASK_DECLINE_LABEL }] });
+  const review = reviews.create("approver-session", card.kind, card.title, card.body, card.decisions ?? null, { bodyIsContext: true });
+  reviews.resolve(review.id, "answer", choice === 0 ? runTask.RUN_TASK_APPROVE_LABEL : runTask.RUN_TASK_DECLINE_LABEL, "human", [{ decisionId: "q", selected: [`o${choice}`], other: null }]);
+  return review.id;
+};
+/** A real call as the tool makes it: the daemon asks for approval, the operator approves, the call repeats with the card. */
+const startApproved = async (body: Record<string, unknown>) => {
+  const first = await post("/dispatch/run-task", body);
+  if (first.status !== 202) return first;
+  return post("/dispatch/run-task", { ...body, approvalId: answerCard(await first.json() as never) });
 };
 
 beforeEach(() => {
@@ -156,7 +173,7 @@ test("an untrusted repository is said to be untrusted, the real call needs trust
   assert.equal(registry.listTasks().length, before, "nothing was created");
   assert.deepEqual(getWorkflowPolicy().repoAllowlist, [], "nothing was trusted silently");
 
-  const started = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm });
+  const started = await startApproved({ cwd: repo, ...preview.confirm });
   assert.equal(started.status, 200, await started.clone().text());
   const answer = runTask.RunTaskAnswerSchema.parse(await started.json());
   assert.equal(answer.trustedRepo, true);
@@ -218,7 +235,7 @@ test("shelve saves to the backlog, and a real call that leaves a previewed value
   assert.match(((await partial.json()) as { error: string }).error, /every previewed value explicitly\. Missing: model/);
   assert.equal(registry.listTasks().length, before);
 
-  const filed = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm });
+  const filed = await startApproved({ cwd: repo, ...preview.confirm });
   assert.equal(filed.status, 200, await filed.clone().text());
   const answer = runTask.RunTaskAnswerSchema.parse(await filed.json());
   assert.equal(answer.shelved, true);
@@ -231,7 +248,7 @@ test("a previewed value that is no longer valid is refused, never substituted", 
   const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null, agent: "codex", model: "gpt 6.2 sol" })).text));
   const before = registry.listTasks().length;
   // The model left the catalog between the preview and the call.
-  const gone = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm, model: "gpt-6.2-removed" });
+  const gone = await startApproved({ cwd: repo, ...preview.confirm, model: "gpt-6.2-removed" });
   assert.equal(gone.status, 400);
   assert.match(((await gone.json()) as { error: string }).error, /is not a model Codex offers/);
   assert.equal(registry.listTasks().length, before, "the call created no task");
@@ -266,4 +283,129 @@ test("the route is behind the headless-mode flag and the token, and refuses unkn
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: false }).ok, true);
   const off = await post("/dispatch/run-task", { cwd: repo, prompt: "x" });
   assert.equal(off.status, 404);
+});
+
+test("a real call without the operator's inbox approval files a card and creates and trusts nothing", async () => {
+  const before = registry.listTasks().length;
+  const { text } = await previewOf({ kind: "scout", workflowId: null });
+  const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse(text));
+  const first = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm });
+  assert.equal(first.status, 202);
+  const ask = runTask.RunTaskApprovalAskSchema.parse(await first.json());
+  assert.match(ask.context, /Approval code: [0-9a-f]{16}/);
+  assert.ok(ask.context.includes("fix the flaky login test"), "the card shows the whole preview, prompt included");
+  assert.equal(registry.listTasks().length, before);
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, [], "no trust before approval");
+
+  // A card nobody answered, a declined one, and one made for other values are all refused.
+  const pending = reviews.create("approver-session", "input", ask.question, ask.context, null, { bodyIsContext: true });
+  for (const approvalId of [pending.id, answerCard(ask, 1), answerCard({ ...ask, context: ask.context.replace("flaky", "stable") })]) {
+    const refused = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm, approvalId });
+    assert.equal(refused.status, 409, await refused.clone().text());
+  }
+  assert.equal(registry.listTasks().length, before);
+  assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
+
+  // An approved card starts it once and cannot be used again.
+  holdCreation();
+  const approvalId = answerCard(ask);
+  const started = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm, approvalId });
+  assert.equal(started.status, 200, await started.clone().text());
+  const again = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm, approvalId });
+  assert.equal(again.status, 409);
+  assert.match(((await again.json()) as { error: string }).error, /already used/);
+});
+
+test("confirmation names the previewed ids: a natural name no longer resolves a removed model to another", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null, agent: "codex", model: "gpt 6.2 sol" })).text));
+  const before = registry.listTasks().length;
+  // "GPT-6.2 Sol" is the label of a live model, so a natural name would land on it. A real call must send the id.
+  for (const named of [{ model: "GPT-6.2 Sol" }, { agent: "Codex" }]) {
+    const res = await startApproved({ cwd: repo, ...preview.confirm, ...named });
+    assert.equal(res.status, 400, await res.clone().text());
+    assert.match(((await res.json()) as { error: string }).error, /must name the previewed ids/);
+  }
+  assert.equal(registry.listTasks().length, before);
+});
+
+test("a task with an unfinished prerequisite previews as waiting, and the answer says it waits", async () => {
+  holdCreation();
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const dependency = tasks.create({ repoRoot: repo, intent: "migrate the billing tables", kind: "scout", backlog: true, enabled: false, workflowId: null });
+  const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null, dependsOn: [dependency.id] })).text));
+  assert.equal(preview.start.value, "waiting");
+  assert.match(preview.start.label, /starts when .* finish/);
+  const started = await startApproved({ cwd: repo, ...preview.confirm });
+  const answer = runTask.RunTaskAnswerSchema.parse(await started.json());
+  assert.equal(answer.waiting, true);
+  assert.equal(answer.waitingOn?.length, 1);
+});
+
+test("a failure after the trust grant says the repository stayed trusted", async () => {
+  const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null })).text));
+  const { TaskHarnessUnavailableError } = await import("../src/server/tasks.ts");
+  mock.method(tasks, "create", () => { throw new TaskHarnessUnavailableError("launch refused"); });
+  const failing = await startApproved({ cwd: repo, ...preview.confirm });
+  assert.equal(failing.status, 400);
+  const body = (await failing.json()) as { error: string; trustedRepo?: boolean };
+  assert.match(body.error, /launch refused.*was trusted for workflows before this failed and stays trusted/);
+  assert.equal(body.trustedRepo, true);
+  assert.ok(getWorkflowPolicy().repoAllowlist.includes(repo), "the grant took effect");
+});
+
+test("an unshelved confirmation launches the task with the confirmed settings", async () => {
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const launched: Array<{ id: string; options: unknown }> = [];
+  // The fake agent: the dispatcher records the launch instead of starting a real one.
+  const dispatcher = (tasks as unknown as { dispatcher: { dispatch: (id: string, options?: unknown) => Promise<unknown> } }).dispatcher;
+  mock.method(dispatcher, "dispatch", async (id: string, options?: unknown) => { launched.push({ id, options }); return { ok: true }; });
+  const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null, agent: "codex", model: "gpt 6.2 sol" })).text));
+  assert.equal(preview.start.value, "now");
+  const started = await startApproved({ cwd: repo, ...preview.confirm });
+  assert.equal(started.status, 200, await started.clone().text());
+  const answer = runTask.RunTaskAnswerSchema.parse(await started.json());
+  assert.equal(answer.shelved, undefined);
+  assert.equal(launched.length, 1, "confirmation launches the task");
+  assert.equal(launched[0]!.id, answer.task!.id);
+  const task = registry.getTask(answer.task!.id)!;
+  assert.deepEqual([task.agent, task.model, task.kind], ["codex", "gpt-6.2-sol", "scout"]);
+  assert.notEqual(task.status, "backlog", "it was not filed as a held backlog row");
+});
+
+test("a ready preview's confirm block must be a valid real call", () => {
+  const preview = {
+    preview: true, ready: true, blockers: [], prompt: "x", repo: { path: "/r", name: "r", default: true, label: "r" },
+    plan: { kind: { value: "scout", label: "Scout", default: false }, afterWork: { value: null, label: "None", default: false }, provider: { value: "claude", label: "Claude", default: true }, model: { value: null, label: "harness default", default: true }, effort: { value: null, label: "harness default", default: true } },
+    start: { value: "now", label: "starts now", default: true }, trust: { state: "trusted", label: "trusted" }, adds: [],
+    confirm: { prompt: "x", repo: "/r", kind: "scout", agent: "claude", model: null, effort: null, workflowId: null, shelve: false },
+  };
+  assert.equal(runTask.RunTaskPreviewSchema.safeParse(preview).success, true);
+  assert.equal(runTask.RunTaskPreviewSchema.safeParse({ ...preview, confirm: { ...preview.confirm, shelve: "no" } }).success, false);
+  const { workflowId: _omit, ...missing } = preview.confirm;
+  assert.equal(runTask.RunTaskPreviewSchema.safeParse({ ...preview, confirm: missing }).success, false);
+  assert.equal(runTask.RunTaskPreviewSchema.safeParse({ ...preview, ready: false, confirm: {} }).success, true, "a blocked preview carries no call to make");
+});
+
+test("shelve reaches creation as a backlog save that is never launched, and unshelved does not", async () => {
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const filed: Array<{ backlog?: boolean }> = [];
+  const create = tasks.create.bind(tasks);
+  // Pass creation through untouched: what the daemon asked for is what is recorded.
+  mock.method(tasks, "create", (...args: Parameters<typeof tasks.create>) => { filed.push(args[0]); return create(...args); });
+  const dispatcher = (tasks as unknown as { dispatcher: { dispatch: (id: string, options?: unknown) => Promise<unknown> } }).dispatcher;
+  const launched: string[] = [];
+  mock.method(dispatcher, "dispatch", async (id: string) => { launched.push(id); return { ok: true }; });
+
+  const shelved = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null, shelve: true })).text));
+  const saved = runTask.RunTaskAnswerSchema.parse(await (await startApproved({ cwd: repo, ...shelved.confirm })).json());
+  assert.equal(filed.at(-1)?.backlog, true, "shelve is forwarded to creation");
+  assert.equal(saved.shelved, true);
+  assert.equal(registry.getTask(saved.task!.id)?.status, "backlog");
+  assert.deepEqual(launched, [], "a saved task is not launched");
+
+  const now = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null })).text));
+  await startApproved({ cwd: repo, ...now.confirm });
+  assert.notEqual(filed.at(-1)?.backlog, true, "an unshelved start is not filed as a backlog row");
 });

@@ -103,7 +103,7 @@ import {
   WorkflowMcpActionSchema,
   workflowRunTooLargeResult,
 } from "@shared/workflow-mcp.ts";
-import { RunTaskAnswerSchema, RunTaskPreviewSchema, RunTaskRequestSchema, renderRunTaskPreview } from "@shared/home-dispatch-run-task.ts";
+import { RUN_TASK_APPROVE_LABEL, RUN_TASK_DECLINE_LABEL, RunTaskAnswerSchema, RunTaskApprovalAskSchema, RunTaskPreviewSchema, RunTaskRequestSchema, renderRunTaskPreview } from "@shared/home-dispatch-run-task.ts";
 
 // This runs as a stdio MCP server in one of two provenance modes. An SDK launch carries
 // Mission Control's exact session id and must not also claim an inherited terminal pane,
@@ -1225,7 +1225,8 @@ server.registerTool(
       "agent, model, effort, After work, start now or backlog, trust state, and what Mission Control adds at launch, each marked as set by the " +
       "operator or a default. Show the operator the WHOLE preview, including the full prompt verbatim, then stop and wait. Make the real call " +
       "(dryRun false or omitted) only after the operator replies to approve it, with exactly the previewed values: the preview ends with a " +
-      "\"confirm with\" block to pass back unchanged. A value that is no longer valid is refused, never substituted. " +
+      "\"confirm with\" block to pass back unchanged; send ids, not natural names, in the real call. A value that is no longer valid is refused, never substituted. " +
+      "The real call then files a card in the operator's Mission Control attention inbox showing the whole start (trust included) and waits for them to approve it there; nothing is trusted or created before that, and a decline ends the call. " +
       "Write the prompt as a standalone brief, because the worker sees nothing of this conversation: the outcome wanted, the relevant files, and the verification bar. " +
       "Leave out any secret, token or credential, and tell the operator you did. " +
       "Agent and model take natural names (\"codex\", \"gpt 6.2 sol\"); case, spaces and hyphens do not matter, and an ambiguous name is refused with the choices. " +
@@ -1234,20 +1235,38 @@ server.registerTool(
       "run_task cannot turn on Live delivery; if the After work needs it and it is off, the preview refuses and says where to turn it on. " +
       "It starts now unless shelve is true (save to the backlog). Name the task to the operator by its title or call sign, never by an id.",
     inputSchema: {
-      ...RunTaskRequestSchema.omit({ cwd: true }).shape,
+      ...RunTaskRequestSchema.omit({ cwd: true, approvalId: true }).shape,
       prompt: z.string().min(1).describe("The task's brief, as a standalone brief for a worker that sees nothing of this conversation. No secrets."),
       dryRun: z.boolean().optional().describe("true previews and creates nothing. Preview first; omit or false only after the operator approved the preview."),
     },
   },
-  async (input) => {
+  async (input, extra) => {
     try {
-      const res = await http("/dispatch/run-task", "POST", { ...input, cwd: process.cwd() }, false, AbortSignal.timeout(60_000));
-      const text = await res.text();
+      let res = await http("/dispatch/run-task", "POST", { ...input, cwd: process.cwd() }, false, AbortSignal.timeout(60_000));
+      let text = await res.text();
       let body: unknown;
       try { body = JSON.parse(text); } catch { body = null; }
+      // A real call needs the operator's approval in the attention inbox, bound to these exact values.
+      const ask = res.status === 202 ? RunTaskApprovalAskSchema.safeParse(body) : null;
+      if (ask?.success) {
+        const card = requestInputReview({
+          question: ask.data.question,
+          context: ask.data.context,
+          options: [{ label: RUN_TASK_APPROVE_LABEL, recommended: true }, { label: RUN_TASK_DECLINE_LABEL }],
+        });
+        const created = await postReview({ kind: card.kind, title: card.title, ...(card.question ? { question: card.question } : {}), ...(card.bodyIsContext ? { bodyIsContext: true } : {}), body: card.body, decisions: card.decisions });
+        const review = await waitForResolution(created.id, extra);
+        const choice = review.selections?.[0];
+        const approved = review.status === "answered" && choice?.other === null && choice.selected.length === 1 && choice.selected[0] === "o0";
+        if (!approved) return textResult("The operator did not approve the start in Mission Control. Nothing was created and nothing was trusted.", true);
+        res = await http("/dispatch/run-task", "POST", { ...input, cwd: process.cwd(), approvalId: created.id }, false, AbortSignal.timeout(60_000));
+        text = await res.text();
+        try { body = JSON.parse(text); } catch { body = null; }
+      }
       if (!res.ok) {
         const reason = body && typeof body === "object" && "error" in body && typeof body.error === "string" ? body.error : text;
-        return textResult(`Mission Control refused: ${reason}${res.status === 404 && /disabled/i.test(text) ? " Turn on Headless mode in Settings > Feature flags." : ""} Nothing was created.`, true);
+        const trusted = body && typeof body === "object" && "trustedRepo" in body && body.trustedRepo === true;
+        return textResult(`Mission Control refused: ${reason}${res.status === 404 && /disabled/i.test(text) ? " Turn on Headless mode in Settings > Feature flags." : ""} ${trusted ? "The repository was trusted before the failure." : res.status < 500 ? "Nothing was created." : "The task may already exist: check the backlog before running this again."}`, true);
       }
       const preview = RunTaskPreviewSchema.safeParse(body);
       if (preview.success) {
@@ -1261,14 +1280,14 @@ server.registerTool(
       const answer = RunTaskAnswerSchema.safeParse(body);
       if (answer.success && answer.data.task) {
         const name = answer.data.task.callSign ?? answer.data.task.title;
-        const waiting = answer.data.waitingOn?.length ? ` It waits on ${answer.data.waitingOn.map((task) => task.name).join(", ")}.` : "";
-        return textResult(
-          `${answer.data.shelved ? "Saved to the backlog" : "Started"}: ${name}.${answer.data.trustedRepo ? ` Trusted ${answer.data.plan.repo.name} for workflows.` : ""}${waiting}`,
-        );
+        const waiting = answer.data.waitingOn?.length ? ` It waits on ${answer.data.waitingOn.map((task) => task.name).join(", ")} and starts when they finish.` : "";
+        const headline = answer.data.shelved ? "Saved to the backlog" : answer.data.waiting ? "Saved as waiting (not started yet)" : "Started";
+        return textResult(`${headline}: ${name}.${answer.data.trustedRepo ? ` Trusted ${answer.data.plan.repo.name} for workflows.` : ""}${waiting}`);
       }
       return textResult(text);
     } catch (err) {
-      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+      if (err instanceof AskRefused) return textResult(err.message, true);
+      return textResult(`Could not reach Mission Control: ${String(err)}. If this was the real call, the task may already exist: check the backlog before running this again.`, true);
     }
   },
 );

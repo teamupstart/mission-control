@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isAbsolute, basename } from "node:path";
 import type { Handler } from "hono";
 import { repoAllowlisted } from "@shared/allowlist.ts";
@@ -7,14 +8,19 @@ import {
   type RunRefusal,
   type RunRequest,
 } from "@shared/home-dispatch-run.ts";
+import { isTerminalTask } from "@shared/task-status.ts";
 import {
   RUN_TASK_ADDED_AT_LAUNCH,
+  RunTaskConfirmSchema,
   RunTaskRequestSchema,
+  renderRunTaskPreview,
+  type RunTaskApprovalAsk,
   type RunTaskAnswer,
   type RunTaskPreview,
   type RunTaskRequest,
 } from "@shared/home-dispatch-run-task.ts";
 import { naturalKey } from "@shared/natural-names.ts";
+import { REQUEST_INPUT_DECISION_ID, requestInputOptionId } from "@shared/request-input.ts";
 import { parseBody } from "../http-body.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { existingWriterBroadEntryRefusal } from "../trust/folder-validation.ts";
@@ -37,6 +43,33 @@ import type { HomeDispatchDeps } from "./stub.ts";
 
 type Failure = { status: 400 | 409; refusal: RunRefusal };
 const refuse = (error: string, status: 400 | 409 = 409, code: RunRefusal["code"] = "refused"): Failure => ({ status, refusal: { error, code } });
+
+/** Approvals this daemon already honored: one card approves one start. */
+const spentApprovals = new Set<string>();
+
+/** The digest an approval card is bound to: the real call's resolved values, every one. */
+export const approvalDigest = (confirm: Record<string, unknown>): string =>
+  createHash("sha256").update(JSON.stringify(Object.keys(confirm).sort().map((key) => [key, confirm[key]]))).digest("hex").slice(0, 16);
+
+const APPROVAL_QUESTION = "Start this Mission Control task?";
+const approvalContext = (preview: RunTaskPreview, digest: string): string => `${renderRunTaskPreview(preview)}\n\nApproval code: ${digest}`;
+
+/**
+ * Why the card does not approve this start, or null. The card must be one whose text is exactly
+ * what this call would show (so it is bound to every resolved value, trust included), answered
+ * with the first option by the operator, and not already spent.
+ */
+function approvalProblem(deps: HomeDispatchDeps, id: string, expectedContext: string): string | null {
+  const review = deps.registry.getReview(id);
+  if (!review || review.kind !== "input") return "that approval does not exist. Nothing was created.";
+  if (spentApprovals.has(id)) return "that approval was already used. Nothing was created.";
+  const choice = review.selections?.[0];
+  const approved = review.status === "answered" && choice?.decisionId === REQUEST_INPUT_DECISION_ID && choice.other === null &&
+    choice.selected.length === 1 && choice.selected[0] === requestInputOptionId(0);
+  if (!approved) return "the operator has not approved this start. Nothing was created.";
+  if (review.body.trim() !== expectedContext.trim()) return "the approval was for different values than this call. Preview and ask again. Nothing was created.";
+  return null;
+}
 
 /** The one sentence for a delivery that needs Live while Live is off. run_task cannot turn it on. */
 export const liveOffRefusal = (workflow: string): string =>
@@ -93,8 +126,10 @@ function previewOf(args: {
   trusted: boolean;
   guard: string | null;
   nearby?: RunTaskPreview["nearby"];
+  /** Prerequisites still unfinished, by name, for a start that is not a backlog save. */
+  waitingOn: readonly string[];
 }): RunTaskPreview {
-  const { request, planned, root, repoDefault, trusted, guard, nearby } = args;
+  const { request, planned, root, repoDefault, trusted, guard, nearby, waitingOn } = args;
   const { repo: _repo, ...plan } = planned.plan;
   const blockers: string[] = [];
   if (root === null) blockers.push("Repo is not set. Name a repository, or run this from inside one.");
@@ -127,6 +162,7 @@ function previewOf(args: {
     ...(request.personaId === undefined ? {} : { personaId: request.personaId }),
     ...(root !== null && !trusted ? { trustRepo: true } : {}),
   };
+  if (blockers.length === 0) RunTaskConfirmSchema.parse(confirm);
   return {
     preview: true,
     ready: blockers.length === 0,
@@ -134,7 +170,11 @@ function previewOf(args: {
     prompt: request.prompt,
     repo: { path: root, name, default: repoDefault, label: repoLabel },
     plan,
-    start: request.shelve ? { value: "backlog", label: "saved to the backlog", default: false } : { value: "now", label: "starts now", default: request.shelve === undefined },
+    start: request.shelve
+      ? { value: "backlog", label: "saved to the backlog", default: false }
+      : waitingOn.length > 0
+        ? { value: "waiting", label: `saved as waiting; starts when ${waitingOn.join(", ")} finish${waitingOn.length === 1 ? "es" : ""}`, default: request.shelve === undefined }
+        : { value: "now", label: "starts now", default: request.shelve === undefined },
     trust,
     adds: [...RUN_TASK_ADDED_AT_LAUNCH],
     ...(nearby ? { nearby } : {}),
@@ -173,7 +213,11 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   }
 
   const { trusted, guard } = trustState(root, policy.repoAllowlist);
-  const preview = previewOf({ request, planned, root, repoDefault, trusted, guard, nearby });
+  const unfinished = request.shelve ? [] : (planned.plan.dependsOn ?? []).filter((dep) => {
+    const task = deps.registry.getTask(dep.id);
+    return task !== undefined && !isTerminalTask(task.status);
+  }).map((dep) => dep.name);
+  const preview = previewOf({ request, planned, root, repoDefault, trusted, guard, nearby, waitingOn: unfinished });
 
   if (request.dryRun) {
     if (root !== null) {
@@ -194,6 +238,11 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   if (root === null) return fail(refuse("Repo is not set, so nothing was started. Name a repository.", 400, "invalid"));
   const drift = driftOf(request, planned.plan);
   if (drift) return fail(refuse(drift, 400, "invalid"));
+  // Natural names belong to the preview. A real call names the previewed ids, so a removed model
+  // can never resolve to another one that happens to spell the same.
+  if (request.agent !== planned.plan.provider.value || (request.model !== null && request.model !== planned.plan.model.value)) {
+    return fail(refuse(`the real call must name the previewed ids (agent ${planned.plan.provider.value}, model ${planned.plan.model.value ?? "harness default"}); "${request.agent}"${request.model ? ` and "${request.model}"` : ""} are not them. Preview again.`, 400, "invalid"));
+  }
   if (!trusted) {
     if (guard) return fail(refuse(`${root} cannot be trusted: ${guard}`));
     if (request.trustRepo !== true) {
@@ -209,6 +258,15 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
     const error = typeof checked.body.error === "string" ? checked.body.error : "the dispatch was refused";
     return fail(refuse(error, checked.status === 400 ? 400 : 409, checked.status === 400 ? "invalid" : "refused"));
   }
+  // The operator's approval in the attention inbox, bound to these exact values, comes before any
+  // trust grant or task. Without one the daemon answers with the card to file.
+  const expected = approvalContext(preview, approvalDigest(preview.confirm));
+  if (request.approvalId === undefined) {
+    return c.json({ approvalRequired: true, question: APPROVAL_QUESTION, context: expected } satisfies RunTaskApprovalAsk, 202);
+  }
+  const unapproved = approvalProblem(deps, request.approvalId, expected);
+  if (unapproved) return fail(refuse(unapproved));
+  spentApprovals.add(request.approvalId);
   let trustedNow = false;
   if (!trusted) {
     try {
@@ -221,7 +279,9 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   const created = await seams.create(data.data);
   if (!created.ok) {
     const error = typeof created.body.error === "string" ? created.body.error : "the dispatch was refused";
-    return fail(refuse(error, created.status === 400 ? 400 : 409, created.status === 400 ? "invalid" : "refused"));
+    // The grant is already made: say so, so the operator sees which change took effect.
+    const kept = trustedNow ? ` ${preview.repo.name} was trusted for workflows before this failed and stays trusted.` : "";
+    return c.json({ ...refuse(error + kept, created.status === 400 ? 400 : 409, created.status === 400 ? "invalid" : "refused").refusal, ...(trustedNow ? { trustedRepo: true } : {}) }, created.status === 400 ? 400 : 409);
   }
   // The origin vocabulary has no MCP value and a new one needs a migration (the Operator control
   // redesign replaces origin recording), so this is the sessionless "mctl" origin. The operation
@@ -236,5 +296,6 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
     ...(request.shelve ? { shelved: true } : {}),
     ...(waitingOn.length > 0 ? { waitingOn } : {}),
     ...(trustedNow ? { trustedRepo: true } : {}),
+    ...(live.status === "backlog" && !request.shelve ? { waiting: true } : {}),
   } satisfies RunTaskAnswer & RunAnswer);
 };

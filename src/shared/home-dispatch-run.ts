@@ -1,6 +1,6 @@
 import { RUN_STATUS_OUTCOMES } from "./run-status-reading.ts";
 import { z } from "zod";
-import { MAX_TASK_DEPENDENCIES, MAX_TASK_EXTRA_REPOS, TASK_PRIORITIES } from "./task.ts";
+import { MAX_LABELS, MAX_TASK_DEPENDENCIES, MAX_TASK_EXTRA_REPOS, TASK_PRIORITIES } from "./task.ts";
 import { AGENT_TYPES, TASK_KINDS } from "./types.ts";
 
 /**
@@ -32,7 +32,7 @@ export const RunRequestSchema = z.strictObject({
   dependsOn: z.array(z.string().min(1)).max(MAX_TASK_DEPENDENCIES).optional(),
   priority: z.enum(TASK_PRIORITIES).optional(),
   /** Labels as typed; the daemon normalizes them the way the dashboard does. */
-  labels: z.array(z.string()).optional(),
+  labels: z.array(z.string()).max(MAX_LABELS).optional(),
   /** Repository roots attached beyond `repo`, in the order given. */
   attach: z.array(z.string().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
   /** A Library Persona's id. */

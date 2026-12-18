@@ -1,16 +1,19 @@
 import { createPortal } from "react-dom";
 import { spokenNameLabel } from "@shared/voice-names.ts";
 import { VOICE_SURFACE_CATEGORY_PRIORITY, voiceCardSurfaceCategory, type VoiceInWindowZone } from "@shared/voice.ts";
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties } from "react";
+import { VOICE_MUTE_FAILURE_CARD_ID } from "@shared/voice-focus-runtime.ts";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type CSSProperties } from "react";
 import { voiceCardDeadline, voiceCardRetryDelay, type DashboardVoiceCard } from "../lib/voice-card-clock.ts";
-import type { VoiceCardOperationsStore } from "../lib/voice-card-operations.ts";
+import { useVoiceCardOperations, type VoiceCardOperationsStore } from "../lib/voice-card-operations.ts";
 import { useVoiceTranscriptHost } from "../lib/voice-transcript-host.ts";
 import { bindVoiceStackDialogLayout } from "../lib/voice-transcript-layout.ts";
 import { Tooltip } from "./Tooltip.tsx";
-import { CountdownAnnouncement, VoiceCardView, VoiceIcon, type VoiceCardActions } from "./VoiceCardView.tsx";
-import { api, type ActionResult } from "../lib/api.ts";
+import { CountdownAnnouncement, VoiceCardView, VoiceIcon, useClickToDismiss, type VoiceCardActions } from "./VoiceCardView.tsx";
+import { api } from "../lib/api.ts";
 import { playChime } from "../lib/chime.ts";
 import { newRequestId } from "../lib/request-id.ts";
+
+const EMPTY_VOICE_CARDS: ReadonlyMap<string, DashboardVoiceCard> = new Map();
 
 export interface VoiceMuteFailureNotice {
   message: string;
@@ -21,45 +24,11 @@ export interface VoiceMuteFailureNotice {
 function Card({ card, actions, surface, zone, originZone, hidden, fading, notify, sound, notifications, announcedDeadlines, operations, disableHostNotifications, onActivate }: {
   card: DashboardVoiceCard; actions: VoiceCardActions; surface?: "pill" | "popover"; zone?: VoiceInWindowZone; originZone?: VoiceInWindowZone; hidden: boolean; fading: boolean; notify: boolean; sound: boolean; notifications: boolean;
   announcedDeadlines: React.MutableRefObject<Map<string, number>>;
-  operations?: VoiceCardOperationsStore;
+  operations: VoiceCardOperationsStore;
   disableHostNotifications?: boolean;
   onActivate?: () => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [actionFeedback, setActionFeedback] = useState<{ state: DashboardVoiceCard["state"]; message: string } | null>(null);
-  const feedback = actionFeedback?.state === card.state ? actionFeedback.message : "";
-  const lastAttempt = useRef(0);
-  const retryTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => {
-    lastAttempt.current++;
-    window.clearTimeout(retryTimer.current);
-  }, []);
-  const localRun = useCallback(async (perform: () => Promise<ActionResult>, success = "", failure = "", retryAfterMs?: number) => {
-    const attempt = ++lastAttempt.current;
-    window.clearTimeout(retryTimer.current);
-    setBusy(true);
-    setActionFeedback(null);
-    if (retryAfterMs !== undefined) retryTimer.current = window.setTimeout(() => {
-      if (lastAttempt.current !== attempt) return;
-      setActionFeedback({ state: card.state, message: failure + "Still waiting for the daemon." });
-      setBusy(false);
-    }, retryAfterMs);
-    try {
-      const result = await perform();
-      if (lastAttempt.current !== attempt) return;
-      const message = result.ok ? success : failure + (result.error ?? "The card changed before that action completed.");
-      setActionFeedback({ state: card.state, message });
-    } catch {
-      if (lastAttempt.current === attempt) setActionFeedback({ state: card.state, message: failure + "Mission Control could not complete that action." });
-    } finally {
-      if (lastAttempt.current === attempt) {
-        window.clearTimeout(retryTimer.current);
-        setBusy(false);
-      }
-    }
-  }, [card.state]);
-  const liftedOperation = operations?.getOperation(card);
-  const effectiveOperation = liftedOperation ?? { busy, feedback, run: localRun };
+  const effectiveOperation = operations.getOperation(card);
   const run = effectiveOperation.run;
   const { id: cardId, state, reason } = card;
   const deadline = voiceCardDeadline(card);
@@ -185,6 +154,9 @@ export function VoiceCardHost({
   sound: boolean;
   notifications: boolean;
 }) {
+  const fallbackOperations = useVoiceCardOperations(operations ? EMPTY_VOICE_CARDS : cards);
+  const activeOperations = operations ?? fallbackOperations;
+  const bindMuteFailureClickToDismiss = useClickToDismiss();
   const [, reselect] = useReducer((revision: number) => revision + 1, 0);
   const [selection, setSelection] = useState<{ id: string; openWindows: Map<string, number | null>; fromStack?: boolean } | null>(null);
   const now = performance.now();
@@ -249,14 +221,17 @@ export function VoiceCardHost({
     return bindVoiceStackDialogLayout({ stack: stackEl, transcriptHost });
   }, [surface, zone, compactLane, transcriptHost, hasVisibleCards]);
   const isTopCenter = surface === "pill" || zone === "top-center";
+  const muteFailureClick = bindMuteFailureClickToDismiss(muteFailure?.onDismiss);
   const muteFailureEl = muteFailure ? (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events -- Settled status notice follows the shared click-to-dismiss rule; its Dismiss button is the keyboard path.
     <article
-      data-card-id="__voice-mute-failure__"
+      data-card-id={VOICE_MUTE_FAILURE_CARD_ID}
       data-card-state="failed"
       data-origin-zone={muteFailure.originZone ?? zone}
       data-voice-mute-failure="true"
       data-pill={isTopCenter ? "" : undefined}
       className={`voice-card vc-failed vc-mute-failure${isTopCenter ? " vc-notice-pill" : ""}`}
+      {...muteFailureClick}
     >
       <div className={isTopCenter ? "vc-notice-pill-row" : "vc-row"}>
         <VoiceIcon name="warn" />
@@ -299,7 +274,7 @@ export function VoiceCardHost({
       sound={sound}
       notifications={notifications}
       announcedDeadlines={announcedDeadlines}
-      operations={operations}
+      operations={activeOperations}
       disableHostNotifications={disableHostNotifications}
       onActivate={stacked ? () => { if (selection?.id !== card.id || !selection.fromStack) select(card.id, true); } : undefined}
     />)}

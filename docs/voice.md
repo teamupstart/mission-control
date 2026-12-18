@@ -197,6 +197,14 @@ while hidden. Returning to the card starts a fresh eight-second reading interval
 between the dashboard and either standalone route preserves the relaunch progress and feedback.
 Retrying uses the same launch request.
 
+Setup also reports microphone permission and downloads and verifies the speech model.
+
+With the flag off, gated voice endpoints on the server return HTTP 404 and the reconnect
+snapshot omits the `voice` field. The dashboard redirects both `#/voice/pill` and
+`#/voice/popover` to Fleet (`#/fleet`), including when the flag is turned off while either
+view is open. It also hides the Voice settings category, the Voice setup family, and the
+Call sign and Reference name fields. Saved names become available again when the flag is on.
+
 ### Independent voice surface placement (preview)
 
 Enable **Independent voice surface placement** (`voice-surface-placement`, an
@@ -250,14 +258,6 @@ browser positions alongside live ghost landmarks and reverts with a keyboard-acc
   [voice surface placement plan](plans/voice-surface-placement/plan.md) and
   [Phase 3 runtime positioning, collisions, and Electron](plans/voice-surface-placement/phase-3-runtime-positioning-collisions-and-electron.md)
   for the exact collision thresholds, compact-lane ordering, and `⌘⌥V` priority rules.
-
-Setup also reports microphone permission and downloads and verifies the speech model.
-
-With the flag off, gated voice endpoints on the server return HTTP 404 and the reconnect
-snapshot omits the `voice` field. The dashboard redirects both `#/voice/pill` and
-`#/voice/popover` to Fleet (`#/fleet`), including when the flag is turned off while either
-view is open. It also hides the Voice settings category, the Voice setup family, and the
-Call sign and Reference name fields. Saved names become available again when the flag is on.
 
 ## Voice form fill (preview)
 

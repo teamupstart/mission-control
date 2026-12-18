@@ -1,7 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { voiceCardSurfaceCategory, type VoiceInWindowZone } from "@shared/voice.ts";
-import { voiceCardCanExpire, type VoiceCard } from "@shared/voice-routing.ts";
+import type { VoiceInWindowZone } from "@shared/voice.ts";
 import type { DashboardVoiceCard } from "./voice-card-clock.ts";
+import {
+  isCompactTopCenterNotice,
+  isTopCenterPillCard,
+  isWideVoiceCard,
+} from "./voice-card-presentation.ts";
+
+export { isCompactTopCenterNotice, isTopCenterPillCard, isWideVoiceCard };
 
 export const MIN_STACK_HEIGHT = 72;
 export const MIN_OPERABLE_LANE_HEIGHT = 44;
@@ -16,55 +22,6 @@ export const MIC_EXPANDED_MAX_WIDTH = 220;
 export const MIC_EXPANDED_RIGHT = RESTING_MIC_LEFT + MIC_EXPANDED_MAX_WIDTH; // 232px
 export const COMPACT_RESTORE_HYSTERESIS = 16;
 export const COMPACT_TRIM_MIN_WIDTH = 180;
-
-const UNAVAILABLE = "The selected session is unavailable.";
-
-/**
- * Pure predicate deciding whether a settled error/notice card renders in the compact horizontal
- * pill/bar shape at Top center (`surface === "pill"` or in-window `zone === "top-center"`),
- * vs. expanding to a full card for preserved transcript words, Relaunch/follow-up offers, or splits.
- */
-export function isCompactTopCenterNotice(
-  card: Pick<VoiceCard, "state" | "reason" | "parts" | "candidates" | "detail" | "mentions">,
-): boolean {
-  if (voiceCardSurfaceCategory(card) !== "notices") return false;
-  if (!voiceCardCanExpire(card)) return false;
-  if (card.parts.length > 1 || (card.mentions?.length ?? 0) > 0) return false;
-  const first = card.parts[0];
-  if (card.state === "not-running") {
-    return !first?.target || first.detail === UNAVAILABLE;
-  }
-  if (card.reason === "resend-expired" && first) return false;
-  if (card.reason === "unaddressed-hold" && card.detail && first?.text) return false;
-  if (card.reason === "not-sent" && card.detail && first?.text) return false;
-  if (card.reason === "focus-notice" && card.detail) {
-    if (first?.text) return false;
-    if (first?.target?.kind === "resident" && first.target.state === "not-running") return false;
-  }
-  return true;
-}
-
-export function isWideVoiceCard(
-  card: Pick<VoiceCard, "state" | "parts" | "mentions">,
-): boolean {
-  return card.state === "held"
-    || card.state === "not-running"
-    || card.state === "unsure"
-    || card.parts.length > 1
-    || (card.mentions?.length ?? 0) > 0;
-}
-
-export function isTopCenterPillCard(
-  card: Pick<VoiceCard, "state" | "reason" | "parts" | "candidates" | "detail" | "mentions">,
-): boolean {
-  const simple = card.parts.length <= 1
-    && !(card.mentions?.length)
-    && !["voice-answer", "question-notice", "inbox-action"].includes(card.reason);
-  if (simple && (card.state === "pending" || card.state === "sent" || card.state === "queued")) {
-    return true;
-  }
-  return isCompactTopCenterNotice(card);
-}
 
 export interface OverlayBox {
   left: number;

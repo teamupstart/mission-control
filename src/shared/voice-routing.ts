@@ -28,6 +28,9 @@ export const VoiceListenerUtteranceSchema = VoiceUtteranceSchema.extend({
 });
 export type VoiceListenerUtterance = z.infer<typeof VoiceListenerUtteranceSchema>;
 
+/** Detail text emitted when a not-running target's session is gone and cannot be relaunched or followed up. */
+export const VOICE_SESSION_UNAVAILABLE_DETAIL = "The selected session is unavailable.";
+
 export type VoiceDeliveryOutcome = "sent" | "queued" | "held" | "not-running" | "failed";
 export const VoiceCountdownNoticeSchema = z.object({
   kind: z.literal("countdown").default("countdown"),
@@ -63,6 +66,8 @@ export interface VoiceCard {
     /** The addressed command executed for this receipt. */
     command?: VoiceAddressedCommand;
     detail?: string;
+    /** True when a not-running target's session is gone (no relaunch or follow-up offer). */
+    unavailable?: boolean;
     /** The exact outbox row to recall, including after a two-part delivery. */
     turnId?: string;
     /** Addressed stops run as soon as routing resolves, even during a split's countdown. */

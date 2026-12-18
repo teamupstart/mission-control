@@ -1,3 +1,5 @@
+export const VOICE_MUTE_FAILURE_CARD_ID = "__voice-mute-failure__";
+
 export const VOICE_FOCUS_HOSTS = ["floating-pill", "floating-popover", "dashboard"] as const;
 export type VoiceFocusHostId = (typeof VOICE_FOCUS_HOSTS)[number];
 

@@ -15,6 +15,7 @@ import { inspectMigrationIntegrations, repairMigrationIntegrations } from "./mig
 // open. The daemon and UI are reused unchanged.
 
 import { registerVoiceCardNotifications } from "./voice-card-notification.ts";
+import { registerVoiceFocusIpc } from "./voice-focus-ipc.ts";
 import { app, dialog, ipcMain, Notification, session, shell } from "electron";
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
@@ -42,8 +43,7 @@ import { foremanLogPath } from "../server/foreman/decision-log.ts";
 import { openLinkScript, parseOpenLink } from "./open-link.ts";
 import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showWindow, stopWindowStartup } from "./window.ts";
 import { voiceRevealHandler } from "./voice-reveal.ts";
-import { installAppMenu, registerVoiceFocusHost, reportVoiceFocusTarget, setRendererOwnsNumberRow } from "./menu.ts";
-import { VoiceFocusTargetReportSchema } from "../shared/voice-focus.ts";
+import { installAppMenu, setRendererOwnsNumberRow } from "./menu.ts";
 import { createTray, destroyTray, setTrayVoice } from "./tray.ts";
 import { shellVoiceSigner } from "./voice-signing.ts";
 import { startShellVoice } from "./voice-state.ts";
@@ -251,23 +251,7 @@ const integrationActions = serialIntegrationActions({
 
 function registerIpc(updateController: UpdateController): void {
   registerVoiceCardNotifications(ipcMain, getMainWindow, Notification);
-  registerVoiceFocusHost("dashboard", (cardId?: string) => {
-    const mainWin = getMainWindow();
-    if (!mainWin || mainWin.isDestroyed()) return;
-    showWindow(paths.preload);
-    mainWin.webContents.send("mission:focus-voice-confirmation", cardId);
-  });
-  onMainWindowClosed(() => reportVoiceFocusTarget(null));
-  ipcMain.on("mission:voice-focus-target", (event, rawTarget: unknown) => {
-    const mainWin = getMainWindow();
-    if (!mainWin || event.sender !== mainWin.webContents || event.senderFrame !== event.sender.mainFrame) return;
-    if (rawTarget === null) {
-      reportVoiceFocusTarget(null);
-      return;
-    }
-    const parsed = VoiceFocusTargetReportSchema.safeParse(rawTarget);
-    if (parsed.success) reportVoiceFocusTarget(parsed.data);
-  });
+  registerVoiceFocusIpc(ipcMain, getMainWindow, () => showWindow(paths.preload), onMainWindowClosed);
   ipcMain.handle("mission:voice-microphone", (event, action?: string) => {
     if (event.sender === getMainWindow()?.webContents && event.senderFrame === event.sender.mainFrame) {
       if (!voice) return "unavailable";

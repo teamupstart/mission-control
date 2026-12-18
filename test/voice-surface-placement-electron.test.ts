@@ -95,13 +95,11 @@ test("voice surface placement Electron shell: simultaneous pill + corner renderi
         import { app, BrowserWindow, ipcMain } from "electron";
         import { attachVoiceWindow, voiceWindowOptions } from "./src/main/voice-windows.ts";
         import { registerVoiceCardNotifications } from "./src/main/voice-card-notification.ts";
+        import { registerVoiceFocusIpc } from "./src/main/voice-focus-ipc.ts";
         import {
           focusBestVoiceConfirmation,
           installAppMenu,
-          registerVoiceFocusHost,
-          reportVoiceFocusTarget,
         } from "./src/main/menu.ts";
-        import { VoiceFocusTargetReportSchema } from "./src/shared/voice-focus.ts";
 
         const recordedNotices = [];
         class FakeNotification extends EventEmitter {
@@ -149,17 +147,7 @@ test("voice surface placement Electron shell: simultaneous pill + corner renderi
           };
 
           registerVoiceCardNotifications(ipcMain, () => main, FakeNotification);
-          registerVoiceFocusHost("dashboard", (cardId) => {
-            if (main.isDestroyed()) return;
-            main.show();
-            main.webContents.send("mission:focus-voice-confirmation", cardId);
-          });
-          ipcMain.on("mission:voice-focus-target", (event, rawTarget) => {
-            if (event.sender !== main.webContents || event.senderFrame !== event.sender.mainFrame) return;
-            if (rawTarget === null) { reportVoiceFocusTarget(null); return; }
-            const parsed = VoiceFocusTargetReportSchema.safeParse(rawTarget);
-            if (parsed.success) reportVoiceFocusTarget(parsed.data);
-          });
+          registerVoiceFocusIpc(ipcMain, () => main, () => main.show());
 
           main.webContents.setWindowOpenHandler(({ frameName }) => ({
             action: "allow",

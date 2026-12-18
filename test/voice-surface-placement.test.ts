@@ -2024,6 +2024,21 @@ test("isCompactTopCenterNotice separates short settled notices from preserved tr
   );
   assert.equal(
     isCompactTopCenterNotice({
+      state: "not-running",
+      reason: "addressed",
+      parts: [{
+        target: { key: "resident:r1", name: "Steve", kind: "resident", state: "not-running" },
+        text: "check the build",
+        unavailable: true,
+        detail: "Session removed.",
+      }],
+      candidates: [],
+    }),
+    true,
+    "typed unavailable marker keeps not-running card compact even if detail text is reworded",
+  );
+  assert.equal(
+    isCompactTopCenterNotice({
       state: "failed",
       reason: "addressed",
       detail: "Daemon busy",

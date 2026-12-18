@@ -589,13 +589,13 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
       await page.keyboard.press("Enter");
       await expect(topLeftStack).toHaveCount(0);
 
-      // Standalone mute-failure activation at notices = top-center renders compact pill
+      // Standalone mute-failure activation at notices = top-center renders compact pill and closes on click
       await setPlacementsApi(page, daemon, { notices: "top-center" });
       await statusMuteBtn.click();
       const topCenterMute = page.locator('.voice-card-stack[data-zone="top-center"] .voice-card.vc-mute-failure[data-pill]');
       await expect(topCenterMute).toBeVisible();
       await expect(topCenterMute.getByRole("alert")).toContainText("Simulated mute toggle error");
-      await topCenterMute.getByRole("button", { name: "Dismiss voice error" }).click();
+      await topCenterMute.getByRole("alert").click();
       await expect(page.locator('.voice-card-stack[data-zone="top-center"]')).toHaveCount(0);
     } finally {
       listener.stop();

@@ -36,6 +36,7 @@ import {
 } from "@shared/voice.ts";
 import {
   VOICE_FOCUS_PRIORITIES,
+  VOICE_MUTE_FAILURE_CARD_ID,
   focusVoiceCardInDocument,
   selectVoiceFocusTarget,
   voiceCardFocusPriority,
@@ -1370,7 +1371,7 @@ export function App(): React.JSX.Element {
       if (hasMuteFailure) {
         candidates.push({
           host,
-          cardId: "__voice-mute-failure__",
+          cardId: VOICE_MUTE_FAILURE_CARD_ID,
           priority: VOICE_FOCUS_PRIORITIES.settled,
           ...(zone ? { zone } : {}),
           order: order++,
@@ -6059,6 +6060,7 @@ export function App(): React.JSX.Element {
 
   const legacyVoiceCardHost = <VoiceHintsContext.Provider value={voiceHints}><VoiceCardHost cards={voiceCards} fadingCards={fadingVoiceCards}
     surface={route.page === "voice-card" ? route.placement : surfaceRoot && voicePlacement !== "toast" ? voicePlacement : undefined}
+    operations={voiceCardOperations}
     sound={alertSettings.sound} notifications={alertSettings.notifications}
     actions={voiceCardActions(Boolean(surfaceRoot))} /></VoiceHintsContext.Provider>;
 

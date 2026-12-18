@@ -44,7 +44,9 @@ export const RUN_TASK_CONFIRM_MARKER = "their answer there is the approval:\n";
 export function namesMctlRun(command: string): boolean {
   // A backslash-newline joins what it splits.
   const text = command.replace(/\\\r?\n/g, " ");
-  if (/(^|[^\w.-])mctl(?:\.mjs)?['"]?(?:\s+-\S+)*\s+['"]?run['"]?(?=[\s;&|)'"]|$)/.test(text)) return true;
+  const direct = /(^|[^\w.-])mctl(?:\.mjs)?['"]?(?:\s+-\S+)*\s+['"]?run['"]?(?=[\s;&|)'"]|$)/;
+  // The shell joins quoted fragments into one word ("r"un is run), so read the text with its quotes and backslashes gone as well.
+  if (direct.test(text) || direct.test(text.replace(/["'\\]/g, ""))) return true;
   // Forms the shell resolves before it runs anything: a command word that is a variable or a substitution, a string
   // handed to a shell or evaluator, a here-string, a loop. With `mctl` and the word `run` in the same command, none of them is let through.
   return /mctl/i.test(text) && /(^|[^\w-])run(?![\w-])/.test(text) && /\$\{?\w+\}?['"]?\s+['"]?run\b|\$\(|`|\beval\b|\b(?:ba|z|da|k)?sh\b|\bsource\b|\bxargs\b|<<|\b(?:for|while|until)\b|\bfunction\b|\(\s*\)/.test(text);
@@ -79,7 +81,7 @@ export function sameValues(a: unknown, b: unknown): boolean {
 
 /** Words that open a reply which approves the preview: it must lead with one, and carry no revision or question. */
 const AFFIRMS = /^\W*(?:yes|yep|yeah|yup|sure|ok|okay|approve[ds]?|approved|go|go ahead|go for it|do it|proceed|ship it|start it|run it|looks good|looks great|sounds good|lgtm|that works|that'?s fine|perfect|confirmed?)\b/i;
-const REVISES = /\?|\b(?:but|instead|rather|except|however|actually|change|switch|swap|use|make it|with|without|different|unless|also|why|which|what|how|wait|hold)\b/i;
+const REVISES = /\?|\b(?:but|instead|rather|except|however|actually|change|switch|swap|use|make it|with|without|different|unless|also|why|which|what|how|wait|hold|after|once|when|if|until|before|later|first)\b/i;
 
 /** Whether a typed reply to a preview approves it. A revision ("use opus instead") or a question ("which repository is that?") does not. */
 export function approvesPreview(text: string): boolean {

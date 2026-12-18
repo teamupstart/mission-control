@@ -210,7 +210,7 @@ test("a revision or a question after the preview does not approve it, and only a
   await task($, PREVIEW);
   await turnEnds($, clock, "Here is the preview. Reply to start it.");
   await $.prompt.submit(typed("use opus instead"));
-  expect(answered(await task($, REAL))).toMatch(/has not replied to the preview/);
+  expect(answered(await task($, REAL))).toMatch(/Preview first/);
   await turnEnds($, clock, "Revised preview?");
   await $.prompt.submit(typed("which repository is that?"));
   expect(answered(await task($, REAL))).toMatch(/has not replied to the preview|Preview first/);

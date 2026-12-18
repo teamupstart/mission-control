@@ -152,13 +152,18 @@ const BACKLOG_NAMED = new RegExp(
     String.raw`|\bbacklog\s+(?:tasks?|items?|tickets?|it|this|that)\b|\bsave\b[^.!?]*\bfor\s+later\b|\bshelv(?:e|es|ed|ing)\b|\b(?:queue|park)\s+(?:it|this|that|these|them|up|a|an|the|my)\b`,
   "i",
 );
-/** A reply that asks to start now, or to leave the backlog: "start it now", "not the backlog". */
-const START_NOW = /\b(?:instead of|rather than|not)\b[^.!?]*\bbacklog\b|\bdon'?t (?:shelve|save|queue|park)\b|\b(?:start|run|launch)\b[^.!?]*\b(?:now|immediately)\b/i;
+/** A backlog phrase the operator rules out: "instead of saving it to the backlog", "not the backlog", "don't shelve it". */
+const NEGATED_BACKLOG = /\b(?:instead of|rather than)\b[^.!?,;]*\bbacklog\b|\bnot\s+(?:(?:to|in|into|on|onto)\s+)?(?:the|my|our)\s+(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b|\b(?:don'?t|do not)\s+(?:shelve|save|queue|park)\b/i;
+/** A reply that asks to start now, or to leave the backlog. "No need to start it now" declines the start, so a negation before the verb does not count. */
+const START_NOW = new RegExp(String.raw`${NEGATED_BACKLOG.source}|(?<!\b(?:no need to|need not|not|don'?t|do not|never|without)\s+)\b(?:start|run|launch)\b[^.!?]*\b(?:now|immediately)\b`, "i");
 
-/** The start mode a typed reply asks for: starting now, the backlog (the same words the matcher reads), or neither. */
+/** Whether the text asks for the backlog and does not rule it out. */
+const asksBacklog = (text: string): boolean => BACKLOG_NAMED.test(text) && !NEGATED_BACKLOG.test(text);
+
+/** The start mode a typed reply asks for: starting now, the backlog (the same words the matcher reads, and a timed `schedule`), or neither. */
 export function startModeIn(text: string): DispatchIntent | null {
   if (START_NOW.test(text)) return "now";
-  return BACKLOG_NAMED.test(text) ? "backlog" : null;
+  return asksBacklog(text) || scheduledForLater(text) ? "backlog" : null;
 }
 
 /** A clock time: "3 pm", "3:30", "noon". It sits apart from the word list because "p.m." ends in a dot. */
@@ -167,6 +172,15 @@ const CLOCK_TIME = /\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)(?!\w)|\b\d{1,2}
 const INSTRUCTION_QUESTION = /^\W*(?:how|what|where|why|which|who|when|does|do|did|is|are|was|were|explain|describe|tell me (?:how|what|where|why|whether)|if|whether|(?:can|could|would|will|should|may|might)\s+(?:i|we|one|someone|anyone|it)\b)/i;
 /** A time word: it makes "schedule" a request for later, and "later" itself is one. */
 const TIME_WORD = /\b(?:later|tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:evening|afternoon|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|wed|thu|fri|\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}(?:st|nd|rd|th)|in\s+\d+\s+(?:minutes?|hours?|days?|weeks?))\b/i;
+/** Whether `schedule` is followed, in its own clause, by a time or a clock time: "schedule it for tomorrow". */
+function scheduledForLater(text: string): boolean {
+  const scheduled = /\bschedule\b/i.exec(text);
+  if (scheduled === null) return false;
+  const rest = text.slice(scheduled.index);
+  const stop = rest.search(new RegExp(CLAUSE_BREAK.source, "i"));
+  const own = stop < 0 ? rest : rest.slice(0, stop);
+  return TIME_WORD.test(own) || CLOCK_TIME.test(own);
+}
 /** Where one clause of a sentence ends and the next begins. */
 const CLAUSE_BREAK = /[,;\u2013\u2014]|:(?=\s|$)|\s+-\s+|\s+(?:then|and then|after that|afterwards|but|so)\s+/gi;
 /** Words that make "Mission Control" the name of an app being worked on ("the Mission Control Electron app") and not a place to send work. */
@@ -232,16 +246,14 @@ function sentenceIntent(sentence: string): DispatchIntent | null {
     const after = sentence.slice(end);
     if (!addressed(sentence, start, end) || APP_PART.test(after) || /^['\u2019]s\s+(?!backlog)/i.test(after)) continue;
     const clause = clauseOf(sentence, start, end);
-    if (BACKLOG_NAMED.test(clause)) return "backlog";
     if (INSTRUCTION_QUESTION.test(clause)) continue;
+    if (asksBacklog(clause)) return "backlog";
     const asks = WORK_VERB.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
     // `schedule` alone starts the task now; a time word after it puts it off. So does "later" that ends the dispatch
     // instruction. Both are read in the clause that names Mission Control, so the task's own description
     // ("fix the error shown when the client reconnects later") cannot change when it starts.
-    const scheduled = /\bschedule\b/i.exec(clause);
-    const timed = scheduled !== null && (TIME_WORD.test(clause.slice(scheduled.index)) || CLOCK_TIME.test(clause.slice(scheduled.index)));
-    return timed || /\blater\W*$/i.test(clause.trimEnd()) ? "backlog" : "now";
+    return scheduledForLater(clause) || /\blater\W*$/i.test(clause.trimEnd()) ? "backlog" : "now";
   }
   return null;
 }

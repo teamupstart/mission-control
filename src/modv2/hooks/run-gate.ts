@@ -115,7 +115,9 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   if (g.clarifying && g.confirm !== null && !g.spent) {
     // The operator may change when it starts, in words; a preview that no longer agrees stops being approvable.
     const startMode = startModeIn(prompt.text) ?? g.startMode;
-    g = { ...g, startMode, approved: approvesPreview(prompt.text), open: true, clarifying: false };
+    const approved = approvesPreview(prompt.text);
+    // A reply that is not an approval (a change, a question) leaves the preview it answered behind: only a new preview can be approved.
+    g = { ...g, startMode, approved, confirm: approved || startMode !== g.startMode ? g.confirm : null, open: true, clarifying: false };
     return null;
   }
   // A new request carries a new task's worth of authority and starts without a preview.

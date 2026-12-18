@@ -506,3 +506,29 @@ test("one backlog vocabulary: a reply names the backlog in the words the matcher
   for (const words of ["start it now", "run it immediately", "not the backlog", "instead of the backlog", "don't shelve it"]) assert.equal(startModeIn(words), "now", words);
   for (const words of ["yes", "nothing is in the backlog", "the backlog view is fine", "use opus"]) assert.equal(startModeIn(words), null, words);
 });
+
+test("review repairs: negated start, timed schedule replies, negated backlog, how-to questions", () => {
+  assert.equal(startModeIn("Use backend and keep it queued. No need to start it now."), null);
+  assert.equal(startModeIn("don't start it now"), null);
+  assert.equal(startModeIn("start it now"), "now");
+  assert.equal(startModeIn("schedule it for tomorrow"), "backlog");
+  assert.equal(dispatchIntentFor("In Mission Control, schedule this, then fix the test tomorrow"), "now");
+  assert.equal(dispatchIntentFor("Run this in Mission Control now instead of saving it to the backlog"), "now");
+  assert.equal(dispatchIntentFor("How do I save this to the Mission Control backlog?"), null);
+  assert.equal(dispatchIntentFor("Save this to the Mission Control backlog"), "backlog");
+});
+
+test("review repairs: a conditional reply and a revision leave nothing approved, and quoted fragments do not hide mctl run", () => {
+  previewTurn();
+  runGatePrompt(typed("yes, after CI passes"));
+  assert.notEqual(runGateTaskRefusal(REAL), null);
+  // A revision drops the preview it answered, so a following "yes" approves nothing until a new preview.
+  previewTurn();
+  runGatePrompt(typed("use opus instead"));
+  runGateTurnComplete("Did you mean Opus 4.6?", undefined);
+  runGatePrompt(typed("yes"));
+  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first|preview/i);
+  assert.equal(runGateBashRefusal('mctl "r"un "fix it"'), RUN_BASH_LINE);
+  assert.equal(runGateBashRefusal("mctl r\\un fix"), RUN_BASH_LINE);
+  assert.equal(runGateBashRefusal("mctl doctor"), null);
+});

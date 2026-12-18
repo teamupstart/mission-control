@@ -374,10 +374,13 @@ export function WorkflowLibrary({
   const warningInputs = useMemo((): WorkflowWarningInputs => {
     if (!authoringPreview) return {};
     return {
-      // Left out until the first snapshot arrives: an unknown catalog is not an empty one.
-      ...(hasSnapshot ? { commands: workflowCommandReadiness(workflowCommands) } : {}),
+      // Left out until the first snapshot arrives: an unknown catalog is not an empty one, and a
+      // Persona or Session Action missing from it is not one that changed.
+      ...(hasSnapshot ? {
+        commands: workflowCommandReadiness(workflowCommands),
+        staleSnapshots: staleSnapshotsOf(publishedForWarnings, personas, sessionActions),
+      } : {}),
       offeredSlots: visibleCommandSlots,
-      staleSnapshots: staleSnapshotsOf(publishedForWarnings, personas, sessionActions),
     };
   }, [authoringPreview, hasSnapshot, personas, publishedForWarnings, sessionActions, visibleCommandSlots, workflowCommands]);
   const validation = useMemo(

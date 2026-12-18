@@ -490,8 +490,10 @@ export function WorkflowProperties({
   const visibleCommandSlots = useWorkflowCommandSlots();
   const selectedNode = selection?.kind === "node" ? workflow.draft.nodes.find((node) => node.id === selection.id) : null;
   const selectedEdge = selection?.kind === "edge" ? workflow.draft.edges.find((edge) => edge.id === selection.id) : null;
+  // With nothing selected, workflow-level errors narrow the list. A workflow-level warning (an
+  // outdated published snapshot) does not, so it never hides the node errors and Check warnings.
   const scoped = diagnostics.filter((item) =>
-    (!selection && !item.nodeId && !item.edgeId) ||
+    (!selection && !item.nodeId && !item.edgeId && item.severity === "error") ||
     (selection?.kind === "node" && item.nodeId === selection.id) ||
     (selection?.kind === "edge" && item.edgeId === selection.id),
   );

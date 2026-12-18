@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { FactoryMissionToolsError } from "../src/server/factory-droid/diagnostics.ts";
 import { createFactorySdk } from "../src/server/factory-droid/sdk.ts";
 import type { SdkEvent, SdkLaunchOptions } from "../src/server/harness/types.ts";
 import { capabilitiesFor } from "../src/shared/harness-capabilities.ts";
@@ -222,8 +223,37 @@ test("a stale or unreachable bundle refuses the launch with the handshake's reas
     stateDir: env.stateDir, binary: env.binary, enabled: () => true,
     verifyMissionTools: async () => ({ ok: false, cause: "missing-tools", reason: "bundle publishes nothing, run: npm run build" }),
   });
-  await assert.rejects(env.launch({}, stale), /run: npm run build/);
+  await assert.rejects(env.launch({}, stale), (error: unknown) => {
+    assert.ok(error instanceof FactoryMissionToolsError);
+    assert.equal(error.retryable, false);
+    return /run: npm run build/.test(error.message);
+  });
+  const slow = createFactorySdk({
+    stateDir: env.stateDir, binary: env.binary, enabled: () => true,
+    verifyMissionTools: async () => ({ ok: false, cause: "unreachable", reason: "the handshake timed out" }),
+  });
+  await assert.rejects(env.launch({}, slow), (error: unknown) => {
+    assert.ok(error instanceof FactoryMissionToolsError);
+    assert.equal(error.retryable, true);
+    return /timed out/.test(error.message);
+  });
   assert.deepEqual(await env.calls(), []);
+});
+
+test("the bundle handshake probe gets a blank Factory key", async (t) => {
+  const env = await fixture(t, "mcp");
+  let probeEnv: Record<string, string> | null = null;
+  const probing = createFactorySdk({
+    stateDir: env.stateDir, binary: env.binary, enabled: () => true,
+    verifyMissionTools: async (_tools, descriptor) => {
+      probeEnv = { ...descriptor?.env };
+      return { ok: true };
+    },
+  });
+  const session = await env.launch({ mcp: env.descriptor() }, probing);
+  await session.handle.stop();
+  assert.equal(probeEnv!.FACTORY_API_KEY, "");
+  assert.equal(JSON.stringify(probeEnv).includes(API_KEY), false);
 });
 
 test("the declared subset names only tools the bundle registers, and a bare launch registers nothing", async (t) => {

@@ -63,7 +63,9 @@ async function missionLaunch(opts: SdkLaunchOptions, apiKey: string, config: Fac
     throw new Error("Factory Droid accepts only Mission Control's session-scoped tool registration.");
   }
   const tools = [...new Set(calls.map((call) => call.split(":")[0]!))];
-  const checked = await (config.verifyMissionTools ?? mission.verifyMissionMcpTools)(tools as MissionMcpTool[], descriptor);
+  // The probe overlays this env on the daemon's, which may carry the Factory key.
+  const probed = { ...descriptor, env: { ...descriptor.env, FACTORY_API_KEY: "" } };
+  const checked = await (config.verifyMissionTools ?? mission.verifyMissionMcpTools)(tools as MissionMcpTool[], probed);
   if (!checked.ok) throw new FactoryMissionToolsError(checked.reason, checked.cause !== "missing-tools");
   return {
     registration: {

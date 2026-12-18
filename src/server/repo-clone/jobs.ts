@@ -58,7 +58,15 @@ export interface RepoCloneRequest {
   directory: string;
   layout: RepoCloneLayout;
   trust: RepoCloneTrust;
+  /** The client's id for this start, when it sent one. */
+  requestId?: string;
 }
+
+/** How long a cancelled request id is remembered, and how many are kept, so a start that is still on its way can be refused. */
+const CANCELLED_REQUEST_TTL_MS = 10 * 60_000;
+const CANCELLED_REQUESTS_KEPT = 200;
+/** The most request ids one job lists. */
+export const REQUEST_IDS_PER_JOB = 20;
 
 export type StartOutcome =
   | { ok: true; job: RepoCloneJob; joined: boolean }
@@ -174,6 +182,8 @@ export async function abortAllRepoClones(graceMs = 5000, stores: Iterable<RepoCl
 export class RepoCloneJobs {
   private readonly active = new Map<string, ActiveJob>();
   private finished: RepoCloneJob[] = [];
+  /** Request ids cancelled before any job existed for them, with when to forget each. */
+  private readonly cancelledRequests = new Map<string, number>();
 
   constructor(private readonly deps: RepoCloneJobDeps) {
     liveStores.add(this);
@@ -209,6 +219,14 @@ export class RepoCloneJobs {
         error: { code: "unknown", message: "Mission Control is shutting down, so it is not starting clones. Try again once it is back." },
       };
     }
+    if (request.requestId) {
+      // A start repeated with the same id (a retry after a lost answer) answers the job the first one made.
+      const again = this.byRequestId(request.requestId);
+      if (again) return { ok: true, job: structuredClone(again), joined: true };
+      if (this.wasCancelled(request.requestId)) {
+        return { ok: false, status: 409, error: { code: "cancelled", message: "This clone request was cancelled before it started, so nothing was cloned." } };
+      }
+    }
     const refusal = this.refuse(request);
     if (refusal) return { ok: false, status: refusal.code === "directory" ? 400 : 409, error: refusal };
 
@@ -231,6 +249,7 @@ export class RepoCloneJobs {
       trustError: null,
       error: null,
       agentConfig: [],
+      requestIds: request.requestId ? [request.requestId] : [],
       startedAt: Date.now(),
       endedAt: null,
     };
@@ -260,6 +279,47 @@ export class RepoCloneJobs {
     entry.abort.abort();
     await entry.done;
     return { found: true, cancelled: entry.job.state === "cancelled", job: structuredClone(entry.job) };
+  }
+
+  /** The active or kept finished job a start request with this id made or joined. */
+  private byRequestId(requestId: string): RepoCloneJob | undefined {
+    const running = [...this.active.values()].map((entry) => entry.job).find((job) => job.requestIds.includes(requestId));
+    return running ?? this.finished.find((job) => job.requestIds.includes(requestId));
+  }
+
+  private wasCancelled(requestId: string): boolean {
+    const until = this.cancelledRequests.get(requestId);
+    if (until === undefined) return false;
+    if (until <= Date.now()) {
+      this.cancelledRequests.delete(requestId);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Cancel what a start request with this id made. The job is stopped as `cancel` does. With no
+   * such job (its start has not reached this daemon yet, or never will) the id is remembered and a
+   * start that arrives with it while the note is still held is refused. The note is bounded and
+   * in memory: it lasts ten minutes, the oldest is dropped past 200, and a restart loses all of them,
+   * so a start that arrives after any of those is not refused. Everything is synchronous up to the
+   * job lookup, so a start cannot slip between the lookup and the note.
+   */
+  async cancelByRequest(requestId: string): Promise<{ job: RepoCloneJob | null; cancelled: boolean; marked: boolean }> {
+    const known = this.byRequestId(requestId);
+    if (known) {
+      const result = await this.cancel(known.id);
+      return result.found ? { job: result.job, cancelled: result.cancelled, marked: false } : { job: structuredClone(known), cancelled: false, marked: false };
+    }
+    const now = Date.now();
+    for (const [id, until] of this.cancelledRequests) if (until <= now) this.cancelledRequests.delete(id);
+    while (this.cancelledRequests.size >= CANCELLED_REQUESTS_KEPT) {
+      const oldest = this.cancelledRequests.keys().next().value;
+      if (oldest === undefined) break;
+      this.cancelledRequests.delete(oldest);
+    }
+    this.cancelledRequests.set(requestId, now + CANCELLED_REQUEST_TTL_MS);
+    return { job: null, cancelled: false, marked: true };
   }
 
   /**
@@ -319,6 +379,7 @@ export class RepoCloneJobs {
         trustError: null,
         error: { code: "unknown", message: "The clone was interrupted by a restart of Mission Control and its partial folder was removed. Start it again." },
         agentConfig: [],
+        requestIds: [],
         startedAt: Date.now(),
         endedAt: Date.now(),
       });
@@ -361,6 +422,16 @@ export class RepoCloneJobs {
         error: { code: "collision", message: `${entry.job.owner}/${entry.job.name} is already being cloned into ${entry.job.directory}. Wait for it, or cancel it first.` },
       };
     }
+    const attaches = request.requestId !== undefined && !entry.job.requestIds.includes(request.requestId);
+    if (attaches && entry.job.requestIds.length >= REQUEST_IDS_PER_JOB) {
+      // An id the job cannot list is an id its client could never find or cancel it by, so the join is refused
+      // rather than accepted without it.
+      return {
+        ok: false,
+        status: 409,
+        error: { code: "collision", message: `${entry.job.owner}/${entry.job.name} is already being cloned for as many requests as one clone lists. Wait for it to finish.` },
+      };
+    }
     if (TRUST_RANK[request.trust] > TRUST_RANK[entry.job.trust]) {
       // Never silently drop trust the operator asked for into a job that was started without it.
       if (entry.committed || entry.job.state === "finishing") {
@@ -371,6 +442,10 @@ export class RepoCloneJobs {
         };
       }
       entry.job.trust = request.trust;
+      this.deps.changed(entry.job.id);
+    }
+    if (attaches && request.requestId) {
+      entry.job.requestIds.push(request.requestId);
       this.deps.changed(entry.job.id);
     }
     return { ok: true, job: structuredClone(entry.job), joined: true };

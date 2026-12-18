@@ -925,9 +925,31 @@ stays on the journal for the next start. A window that asks sees each swept fold
 | `GET /api/repos/clone/config` | The folder in use, whether it is `saved` or `suggested`, the suggestion and why, and `indexManagedBy` |
 | `PUT /api/repos/clone/config` | Save the folder (operator only) |
 | `POST /api/repos/clone/resolve` | What `gh` proved and where a clone would land |
-| `POST /api/repos/clone` | Start or join a clone: `{ repository, directory?, layout?, trust? }`; 202 for a new job |
+| `POST /api/repos/clone` | Start or join a clone: `{ repository, directory?, layout?, trust?, requestId? }`; 202 for a new job |
 | `GET /api/repos/clones` | Active jobs, then the last finished ones |
 | `POST /api/repos/clones/:id/cancel` | Stop a job and remove what it wrote |
+| `POST /api/repos/clone/requests/:requestId/cancel` | Stop the job a start with that `requestId` made or joined; with none yet, remember the id so the start is refused |
+
+**Request ids.** A client may send `requestId` (8 to 100 letters, digits, `.`, `-` or `_`) with a
+start. Every job lists the ids of the starts that made or joined it in `requestIds`, so a client
+that never received the answer can tell its own job in the list from anyone else's, without
+guessing from the repository, folder or time. Sending the same id again answers the job the first
+start made (`joined: true`) rather than beginning a second clone, for as long as the daemon still holds
+that job: while it runs and among the last 20 finished jobs, in memory. The guarantee does not
+survive a daemon restart (a job swept as `interrupted` lists no ids) or the job falling out of the
+last 20, after which the same id starts a new clone. `POST
+/api/repos/clone/requests/:requestId/cancel` stops the job that id made, as cancel by job id does,
+and answers `{ job, cancelled, marked }`. When no job carries the id yet, the daemon remembers it
+and refuses a start that arrives with it: 409 with the code `cancelled`, so a cancel does not lose
+a race with a start that is still on its way. That note is bounded and held in memory only. It is
+forgotten after ten minutes, the oldest is dropped once 200 are held, and all of them are lost when
+the daemon restarts, so a start that arrives after any of those is not refused. A cancel also
+stops a job only while cancelling can undo it: a clone that is already finishing lands, and the
+answer says `cancelled: false` with the job as it stands. A job lists at most 20 request ids,
+and a start that would join it past that is refused with 409 (`collision`) instead of being accepted
+without an id its client could never find or cancel it by. Both are
+optional and additive: a start without an id behaves as before. `mctl clone` sends one on every
+run.
 
 Each change to a job emits the content-free `repo_clone_changed` event carrying only its id; see
 [Event stream](event-stream.md).

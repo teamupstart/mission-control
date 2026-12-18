@@ -21,6 +21,13 @@ export const REPO_CLONE_LAYOUTS = ["name", "owner-name"] as const;
 export type RepoCloneLayout = (typeof REPO_CLONE_LAYOUTS)[number];
 
 const ReferenceSchema = z.string().trim().min(1, "Name a GitHub repository as owner/name.").max(500);
+/**
+ * A client-chosen id for one start request. It lets a client that never received the answer find
+ * the job its request made, or cancel it before it exists, without guessing from the job list.
+ */
+export const REPO_CLONE_REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{8,100}$/;
+export const RepoCloneRequestIdSchema = z.string().regex(REPO_CLONE_REQUEST_ID_PATTERN, "A request id is 8 to 100 letters, digits, dots, dashes or underscores.");
+
 const DirectorySchema = z.string().trim().min(1, "Name a folder.").max(4096);
 
 /**
@@ -45,6 +52,8 @@ export const RepoCloneStartSchema = z.strictObject({
   directory: DirectorySchema.optional(),
   layout: z.enum(REPO_CLONE_LAYOUTS).default("name"),
   trust: z.enum(REPO_CLONE_TRUSTS).default("none"),
+  /** Optional. Starting twice with the same id answers the job the first start made. */
+  requestId: RepoCloneRequestIdSchema.optional(),
 });
 export type RepoCloneStart = z.input<typeof RepoCloneStartSchema>;
 
@@ -88,6 +97,7 @@ export const REPO_CLONE_ERROR_CODES = [
   "index-full",
   "collision",
   "trust-folders-off",
+  "cancelled",
   "network",
   "disk-full",
   "timeout",
@@ -203,6 +213,8 @@ export interface RepoCloneJob {
   error: RepoCloneError | null;
   /** What the clone configures, listed on success (guard rail G6). */
   agentConfig: RepoCloneAgentConfig[];
+  /** The request ids of every start that made this job or joined it, so a client can tell its own job in the list. */
+  requestIds: string[];
   startedAt: number;
   endedAt: number | null;
 }
@@ -210,6 +222,17 @@ export interface RepoCloneJob {
 /** `GET /api/repos/clones`: active jobs first, then the last finished ones, newest first. */
 export interface RepoClonesView {
   jobs: RepoCloneJob[];
+}
+
+/**
+ * What `POST /api/repos/clone/requests/:requestId/cancel` answers. `job` is the job that request made
+ * (or joined), as it stood when the route returned. With no such job yet, the id is remembered for a
+ * while and a start that arrives with it is refused (`cancelled`): `marked` is then true.
+ */
+export interface RepoCloneRequestCancelled {
+  job: RepoCloneJob | null;
+  cancelled: boolean;
+  marked: boolean;
 }
 
 /** What `POST /api/repos/clone` answers: the job, and whether it joined one already running. */

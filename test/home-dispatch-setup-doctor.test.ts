@@ -53,6 +53,8 @@ interface Rig {
   daemon: FakeDaemon;
   env: Record<string, string>;
   run: (...argv: string[]) => Promise<{ code: number; out: string; err: string }>;
+  /** Runs with extra terminal pieces on the io, as `main.ts` fills them in a terminal. */
+  runWith: (extra: Partial<CliIo>, ...argv: string[]) => Promise<{ code: number; out: string; err: string }>;
   cleanup: () => Promise<void>;
 }
 
@@ -75,15 +77,17 @@ async function rig(options: { version?: string; flag?: boolean } = {}): Promise<
     MISSION_MOD_SOURCE: source,
     MISSION_API_TOKEN: "fake-token",
   };
+  const runWith = async (extra: Partial<CliIo>, ...argv: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io: CliIo = { stdout: (t) => out.push(t), stderr: (t) => err.push(t), env, cwd: home, stdinIsTty: false, ...extra };
+    const code = await runCli(argv, io);
+    return { code, out: out.join(""), err: err.join("") };
+  };
   return {
     home, state, source, claude, daemon, env,
-    run: async (...argv) => {
-      const out: string[] = [];
-      const err: string[] = [];
-      const io: CliIo = { stdout: (t) => out.push(t), stderr: (t) => err.push(t), env, cwd: home, stdinIsTty: false };
-      const code = await runCli(argv, io);
-      return { code, out: out.join(""), err: err.join("") };
-    },
+    run: (...argv) => runWith({}, ...argv),
+    runWith,
     cleanup: async () => {
       await daemon.close();
       claude.cleanup();
@@ -189,6 +193,115 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.match(result.out, /- codex: step not available in this build/);
     assert.match(result.out, /ok {4}doctor: all 18 checks passed/);
     assert.deepEqual(readdirSync(r.state), ["mod"]);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+/** The clone routes `mctl setup`'s repositories step talks to, with an empty index, answering as the daemon does with the preview on. */
+function offerCloneRoutes(r: Rig, index: string[] = []): void {
+  const folder = join(r.home, "code");
+  const job = (state: string) => ({
+    id: "j1", owner: "acme", name: "widgets", directory: folder, destination: join(folder, "widgets"), state, percent: state === "done" ? 100 : null,
+    phaseText: "", trust: "none", trusted: false, trustError: null, error: null, agentConfig: [], startedAt: 1, endedAt: state === "done" ? 2 : null,
+  });
+  r.daemon.override("GET /api/repos", () => ({ body: index }));
+  r.daemon.override("GET /api/repos/clone/config", () => ({ body: { directory: folder, source: "suggested", suggested: { path: folder, source: "fallback" }, indexManagedBy: null } }));
+  r.daemon.override("POST /api/repos/clone/resolve", () => ({ body: {
+    owner: "acme", name: "widgets", visibility: "public", isFork: false, parent: null, archived: false, diskUsageKb: 100, defaultBranch: "main",
+    viewerPermission: "READ", ownedByViewer: false, onDisk: null, destination: { directory: folder, path: join(folder, "widgets"), collision: null, alternative: null },
+  } }));
+  r.daemon.override("POST /api/repos/clone", () => ({ status: 202, body: { job: job("queued"), joined: false } }));
+  r.daemon.override("GET /api/repos/clones", () => ({ body: { jobs: [job("done")] } }));
+}
+
+const requested = (r: Rig, method: string, path: string) => r.daemon.requests.filter((q) => q.method === method && q.path === path);
+
+test("mctl setup in a terminal with nothing indexed offers a first clone and runs it with no trust", async () => {
+  const r = await rig();
+  try {
+    offerCloneRoutes(r);
+    const asked: string[] = [];
+    const answers = ["acme/widgets", "n"];
+    const result = await r.runWith({ stdinIsTty: true, ask: async (question) => { asked.push(question); return answers.shift() ?? null; }, sleep: async () => undefined }, "setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.equal(asked[0], "No repository is indexed. Clone one now? Enter owner/name, or press Enter to skip: ");
+    assert.match(asked[1]!, /^Trust .*\/code\/widgets for Workflows\?/);
+    assert.deepEqual(requested(r, "POST", "/api/repos/clone").map((q) => { const { requestId, ...rest } = q.body as { requestId?: string }; assert.match(String(requestId), /^[A-Za-z0-9._-]{8,100}$/); return rest; }), [{ repository: "acme/widgets", trust: "none" }]);
+    assert.match(result.out, /ok {4}repositories: cloned acme\/widgets to .*\/code\/widgets/);
+    assert.equal(requested(r, "POST", "/api/workflows/trust").length, 0, "answering n grants nothing");
+    // The step sits right after trust.
+    assert.ok(result.out.indexOf("trust:") < result.out.indexOf("repositories:") && result.out.indexOf("repositories:") < result.out.indexOf("skills:"));
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("Ctrl-C during the clone setup offered cancels it through the daemon and the step is skipped, not failed", async () => {
+  const r = await rig();
+  try {
+    offerCloneRoutes(r);
+    let fire: () => void = () => undefined;
+    let cancelled = false;
+    const folder = join(r.home, "code");
+    const job = (state: string) => ({
+      id: "j1", owner: "acme", name: "widgets", directory: folder, destination: join(folder, "widgets"), state, percent: state === "cloning" ? 30 : null,
+      phaseText: "Receiving objects", trust: "none", trusted: false, trustError: null, error: null, agentConfig: [], startedAt: 1, endedAt: state === "cancelled" ? 2 : null,
+    });
+    r.daemon.override("GET /api/repos/clones", () => {
+      // The first poll finds the clone running, and that is when the person presses Ctrl-C.
+      if (!cancelled) setTimeout(fire, 0);
+      return { body: { jobs: [job(cancelled ? "cancelled" : "cloning")] } };
+    });
+    r.daemon.override("POST /api/repos/clones/:id/cancel", () => { cancelled = true; return { body: { job: job("cancelled"), cancelled: true } }; });
+    const asked: string[] = [];
+    const answers = ["acme/widgets", "y"];
+    const result = await r.runWith({
+      stdinIsTty: true,
+      ask: async (question) => { asked.push(question); return answers.shift() ?? null; },
+      sleep: (ms) => new Promise((done) => setTimeout(done, Math.min(ms, 20))),
+      onInterrupt: (handler) => { fire = handler; return () => { fire = () => undefined; }; },
+    }, "setup");
+    assert.equal(result.code, 0, "a cancelled offer is a skip, so setup still succeeds: " + result.out + result.err);
+    assert.deepEqual(requested(r, "POST", "/api/repos/clones/j1/cancel").length, 1);
+    assert.match(result.out, /ok {4}repositories: the clone of acme\/widgets was cancelled; clone one with `mctl clone owner\/name`/);
+    assert.equal(asked.length, 1, "a cancelled clone is never offered trust");
+    assert.equal(requested(r, "POST", "/api/workflows/trust").length, 0);
+    assert.match(result.err, /Cancelling and removing the partial clone/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("mctl setup without a terminal never asks and never clones, and --off does not run the step", async () => {
+  const r = await rig();
+  try {
+    offerCloneRoutes(r);
+    const result = await r.runWith({ ask: async () => { throw new Error("must not ask"); } }, "setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.match(result.out, /ok {4}repositories: no repository is indexed; clone one with `mctl clone owner\/name`/);
+    assert.equal(requested(r, "POST", "/api/repos/clone").length, 0);
+
+    r.daemon.requests.length = 0;
+    const off = await r.runWith({ stdinIsTty: true, ask: async () => { throw new Error("must not ask"); } }, "setup", "--off");
+    assert.equal(off.code, 0, off.out + off.err);
+    assert.doesNotMatch(off.out, /repositories:/);
+    assert.equal(requested(r, "GET", "/api/repos").length, 0);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("mctl setup with the clone preview off prints and reads nothing for the repositories step", async () => {
+  const r = await rig();
+  try {
+    // The preview off: the clone routes answer 404 with the feature, and the index is never read.
+    r.daemon.override("GET /api/repos/clone/config", () => ({ status: 404, body: { error: "This feature is disabled.", feature: "repository-clone" } }));
+    r.daemon.override("GET /api/repos", () => ({ body: [] }));
+    const result = await r.runWith({ stdinIsTty: true, ask: async () => { throw new Error("must not ask"); } }, "setup");
+    assert.equal(result.code, 0, result.out + result.err);
+    assert.doesNotMatch(result.out, /repositories/);
+    assert.equal(requested(r, "GET", "/api/repos").length, 0);
   } finally {
     await r.cleanup();
   }

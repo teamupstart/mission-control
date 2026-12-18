@@ -137,16 +137,48 @@ Droid selects. On resume, explicit settings must match the saved session.
 Omit both options to use Droid's default or saved settings without a catalog
 lookup. [Droid stream JSON-RPC reference](https://docs.factory.com/droid-exec/stream-jsonrpc-reference)
 
-The [internal SDK driver](../src/server/factory-droid/sdk.ts) uses that same client.
-It checks the [preview and private key](feature-flags.md#factory-droid-readiness-preview)
-before launch and passes any requested model and effort through the catalog checks.
-Each session keeps a private home and a display transcript under
-`factory-droid-<native UUID>` in the daemon state directory. Resume requires that
-home, the original checkout and autonomy set to off. It sends no initial prompt.
-An interrupt stops the active turn and leaves the session available for another
-message. A lost connection ends the driver without reporting a completed turn.
-Only the matching turn's token counts reach the supervisor. This driver is
-unregistered and does not enable dispatch or background jobs.
+The [managed SDK driver](../src/server/factory-droid/sdk.ts) uses that same client.
+Dispatch checks the [preview and private key](feature-flags.md#factory-droid-readiness-preview)
+before acquiring a worktree. The driver checks again at startup and confirms any
+pinned model and effort with Droid before sending turn one. An interrupted session
+resumes the native conversation without sending a recovery prompt.
+
+Each native conversation keeps its private home and display transcript under
+`factory-droid-<native UUID>` in the daemon state directory. Fresh startup failure
+removes the just-created home after the child drains. A failed resume leaves the
+original home untouched. Normal stop, daemon restart, archive capture and Registry
+eviction also retain it: those events do not prove the native conversation or its
+transcript is safe to delete. Do not remove that directory while its conversation
+is needed. Resume requires the same home, the original checkout and autonomy off.
+Interrupt stops the active turn without closing the session. A lost connection
+ends the driver without reporting a completed turn.
+
+#### Live conversation and tool evidence
+
+After Droid acknowledges a prompt, the conversation can show partial assistant prose
+and observed tool activity while the turn is still running. Reopening the conversation
+reads the current snapshot, not a replay of the deltas. Droid's final assistant message
+replaces the corresponding streamed blocks. The daemon appends one display record for
+the assistant side of each turn, also retaining accepted partial evidence on interrupt,
+connection loss or orderly daemon shutdown. A hard daemon kill can lose the in-memory
+snapshot. Resume does not import native history or replace old text-only records.
+
+The driver matches notifications to the bound session and its one active send, then
+matches progress and results to a tool invocation in that turn. Current JSON-RPC tool
+notifications do not carry a turn ID. The driver ignores mismatched IDs when supplied
+and keeps a bounded set of recent tool IDs to reject replays. Approval remains in
+Attention; neither approval, output chunks nor turn completion proves a tool succeeded.
+The conversation and Activity rail show a confirmed tool result or failure only with
+matching native terminal evidence, including numeric Execute exit status when reported.
+An unresolved invocation stays **Result unconfirmed** when the turn ends.
+
+The display record omits tool arguments, raw output, private messages and model-only
+content. Assistant prose is capped and screened for recognizable credential material;
+live text holds the last unfinished word to avoid emitting a partial credential. This is
+a display safeguard, not credential isolation or protection from arbitrary sensitive prose.
+[Live-output coverage](https://github.com/teamupstart/mission-control/issues/2395) uses
+fake Droid over the documented JSON-RPC transport and the real browser stream. It does
+not verify a credentialed CLI or change the Dispatch release gate.
 
 The driver forwards blocking AskUser questions and supported tool approvals to
 the attention inbox. Only an operator can answer the current request. Execute,

@@ -18,6 +18,11 @@ import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import type {
+  SessionlessFailedTask,
+  SessionlessFailedTaskCursor,
+  SessionlessFailedTaskPage,
+} from "@shared/sessionless-failed-tasks.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { LESSON_CHANGES, LESSON_STATES, OUTCOME_ORIGINS, OUTCOME_REASONS, RETRO_REPORT_RESULTS, TASK_OUTCOMES } from "@shared/outcome-ledger.ts";
 import { HELD_LINE_KINDS } from "@shared/voice-call-holds.ts";
@@ -46,6 +51,7 @@ import {
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
+import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
@@ -536,7 +542,11 @@ let checkpointer: WalCheckpointer | undefined;
 //      `voice_replies`; nullable server-only reply proof fields on `voice_call_holds`; and
 //      content-free `reply_outcome` / `reply_outcome_at` / `reply_failure_author` / `reply_failure_dismissed_at` diagnostics on `operator_request_deliveries`.
 // 164: index workflow lookups and remember the keep limit when paged deletion starts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 164;
+// 165: a partial index for ordered, paged sessionless failed-task history.
+// 166: the `workflows.liveDeliverySet` marker: `false` on a fresh database, `true` on an existing
+//      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
+// 167: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 167;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -680,6 +690,12 @@ function createAppConfig(d: DatabaseSync): void {
     d.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)")
       .run(APP_CONFIG_ENTRIES.predatesNamePrompt.key, JSON.stringify(!fresh));
   }
+  if (version < 166) {
+    // An install that existed before this marker counts as already set, so upgrading changes
+    // nothing for anyone; only a database created now starts unset. Ignored when the row exists.
+    d.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES (?, ?)")
+      .run(APP_CONFIG_ENTRIES.liveDeliverySet.key, JSON.stringify(!fresh));
+  }
   if (!fresh) return;
 
   // Commit the first table and the install default together. An interrupted first start
@@ -799,7 +815,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   const legacySpendIndex = version < 94 && d.prepare(
     "SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = 'idx_ledger_automation_window'",
   ).get() !== undefined;
-  installFleetUsageTotals(d, version < 90 || legacySpendIndex);
+  installFleetUsageTotals(d, version < 90 || legacySpendIndex, version < 167);
   if (version < 90 || legacySpendIndex) restoreMismatchedSessionSpend(d);
   if (legacySpendIndex) d.exec("DROP INDEX idx_ledger_automation_window");
   installPrAdoptionTotals(d);
@@ -1004,6 +1020,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_status   ON tasks(status);
     CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_path);
+    -- Lead with status so the planner can seek this index and read in page order.
+    CREATE INDEX IF NOT EXISTS idx_tasks_sessionless_failed_history
+      ON tasks(status, created_at DESC, id DESC) WHERE status = 'failed' AND session_id IS NULL;
 
     -- The SECONDARY repositories attached to a multi-repo task, one row each. The primary
     -- is never in here - it stays on the tasks row above - so a single-repo task has zero
@@ -11222,6 +11241,75 @@ export function updateWorkEpisodePr(
   return true;
 }
 
+/**
+ * Keep a task's current episode binding in step when `ensureWorkEpisode` adopts the first
+ * feature branch on an episode that started detached or on a default branch. `previousBranch`
+ * is the episode's branch as that caller read it, so which branches count as adoptable is
+ * decided once, there, and the binding is matched on exactly that value.
+ */
+export function syncTaskWorkEpisodeBranch(
+  sessionId: string,
+  episodeId: string,
+  previousBranch: string | null,
+  branch: string,
+  now: number,
+): void {
+  openDb()
+    .prepare(
+      `UPDATE task_work_episode_bindings
+       SET branch = ?, updated_at = MAX(updated_at, ?)
+       WHERE session_id = ? AND episode_id = ? AND branch IS ?`,
+    )
+    .run(branch, now, sessionId, episodeId, previousBranch);
+}
+
+/**
+ * Bind a proof-grade created pull request that has MERGED as the primary of a task episode that
+ * still has no branch-polled primary (for example a detached checkout or a session that left its
+ * branch before the branch poller ran). Never overwrites an existing primary.
+ *
+ * The merged precondition is the caller's to meet: the live branch records the episode's pull
+ * request observation as `merged`, so adopting a still-open pull request here would stamp it
+ * merged. The historical branch only rebinds the archived binding row, which has no episode
+ * observation to keep in step.
+ */
+export function adoptMergedCreatedPrimaryPr(
+  binding: Pick<TaskWorkEpisodeBinding, "taskId" | "episodeId" | "sessionId">,
+  prUrl: string,
+  branch: string | null,
+  historical: boolean,
+  now: number,
+): boolean {
+  const d = openDb();
+  if (historical) {
+    const res = d
+      .prepare(
+        `UPDATE historical_task_work_episode_bindings
+         SET branch = COALESCE(branch, ?), pr_url = ?, updated_at = MAX(updated_at, ?)
+         WHERE task_id = ? AND episode_id = ? AND session_id = ? AND pr_url IS NULL`,
+      )
+      .run(branch, prUrl, now, binding.taskId, binding.episodeId, binding.sessionId);
+    return Number(res.changes) > 0;
+  }
+  return inTransaction(() => {
+    const res = d
+      .prepare(
+        `UPDATE task_work_episode_bindings
+         SET branch = COALESCE(branch, ?), pr_url = ?, updated_at = MAX(updated_at, ?)
+         WHERE task_id = ? AND session_id = ? AND episode_id = ? AND pr_url IS NULL`,
+      )
+      .run(branch, prUrl, now, binding.taskId, binding.sessionId, binding.episodeId);
+    if (Number(res.changes) === 0) return false;
+    d.prepare(
+      `UPDATE session_work_episodes
+       SET branch = COALESCE(branch, ?), pr_url = ?, pr_observed_state = 'merged',
+           pr_observed_at = ?, updated_at = MAX(updated_at, ?)
+       WHERE session_id = ? AND episode_id = ? AND pr_url IS NULL`,
+    ).run(branch, prUrl, now, now, binding.sessionId, binding.episodeId);
+    return true;
+  });
+}
+
 /** A work episode's pull request in one repository, as merge tracking last recorded it. */
 export interface EpisodePullRequest {
   prUrl: string;
@@ -11628,6 +11716,52 @@ export function siblingPrIsUnresolved(row: Pick<WorkEpisodeSiblingPr, "mergedAt"
 /** The siblings that still hold this task open. Empty for nearly every task. */
 export function unresolvedSiblingPrsForTask(taskId: string): WorkEpisodeSiblingPr[] {
   return workEpisodeSiblingPrsForTask(taskId).filter(siblingPrIsUnresolved);
+}
+
+/**
+ * Proof-grade created pull requests in the checkout's own repository for episodes of `taskId`
+ * that have no adopted primary pull request yet (for example detached checkouts or sessions
+ * that moved off their branch before the branch poller ran). Kept separate from
+ * `workEpisodeSiblingPrsForTask`, which models siblings beside an adopted primary.
+ */
+export function unadoptedCreatedPrsForTask(taskId: string): WorkEpisodeSiblingPr[] {
+  const d = openDb();
+  const rows = d
+    .prepare(
+      `SELECT * FROM work_episode_sibling_prs
+       WHERE task_id = ? AND in_checkout_repo = 1
+         AND merged_at IS NULL AND closed_at IS NULL AND resolved_at IS NULL
+       ORDER BY recorded_at ASC, pr_url ASC`,
+    )
+    .all(taskId) as unknown as WorkEpisodeSiblingPrRow[];
+  if (rows.length === 0) return [];
+  const episodePrimaries = new Map<string, string | null>();
+  for (const binding of d
+    .prepare(
+      `SELECT episode_id, pr_url FROM task_work_episode_bindings WHERE task_id = ?
+       UNION ALL SELECT episode_id, pr_url FROM historical_task_work_episode_bindings WHERE task_id = ?`,
+    )
+    .all(taskId, taskId) as Array<{ episode_id: string; pr_url: string | null }>) {
+    if (!episodePrimaries.get(binding.episode_id)) episodePrimaries.set(binding.episode_id, binding.pr_url);
+  }
+  return rows
+    .filter((row) =>
+      episodePrimaries.has(row.episode_id) &&
+      !episodePrimaries.get(row.episode_id) &&
+      !prUrlTrackedElsewhere(d, row.pr_url, taskId),
+    )
+    .map(rowToWorkEpisodeSiblingPr);
+}
+
+/** Whether `prUrl` is an unclosed proof-grade creation in the checkout's repository for `episodeId`. */
+export function createdPrOwnedByEpisode(episodeId: string, prUrl: string): boolean {
+  const rows = openDb()
+    .prepare(
+      `SELECT pr_url FROM work_episode_sibling_prs
+       WHERE episode_id = ? AND in_checkout_repo = 1 AND closed_at IS NULL AND resolved_at IS NULL`,
+    )
+    .all(episodeId) as Array<{ pr_url: string }>;
+  return rows.some((row) => samePullRequest(row.pr_url, prUrl));
 }
 
 /**
@@ -12715,6 +12849,24 @@ export function listTasks(): Task[] {
     .prepare(`SELECT * FROM tasks ORDER BY created_at DESC`)
     .all() as unknown as TaskRow[];
   return rowsToTasks(rows);
+}
+
+/** Sitrep history is paged from SQLite so finished tasks can age out of SSE snapshots. */
+export function sessionlessFailedTaskPage(before: SessionlessFailedTaskCursor | null): SessionlessFailedTaskPage {
+  const limit = 20;
+  const bindings = before ? [before.createdAt, before.id, limit + 1] : [limit + 1];
+  const rows = openDb().prepare(`
+    SELECT id, title, error, created_at AS createdAt FROM tasks
+    WHERE status = 'failed' AND session_id IS NULL
+      ${before ? "AND (created_at, id) < (?, ?)" : ""}
+    ORDER BY created_at DESC, id DESC LIMIT ?
+  `).all(...bindings) as unknown as SessionlessFailedTask[];
+  const tasks = rows.slice(0, limit);
+  const last = tasks.at(-1);
+  return {
+    tasks,
+    nextCursor: rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null,
+  };
 }
 
 /** Source-linked backlog tasks with no recorded execution, including legacy imports. */
@@ -19287,10 +19439,16 @@ export function sessionSpendSince(noteKeys: readonly string[], tsMs: number, ses
   if (noteKeys.length === 0 && sessionIds.length === 0) return { costUsd: 0, entries: [] };
   const byNote = noteKeys.length > 0 ? `note_key IN (${noteKeys.map(() => "?").join(",")})` : "0";
   const bySession = sessionIds.length > 0 ? ` OR session_id IN (${sessionIds.map(() => "?").join(",")})` : "";
-  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known FROM usage_ledger
+  // The fleet totals' own `unknown` predicate decides which rows have no measurable price, so a
+  // capped resident and the fleet strip cannot disagree: quota-only turns (such as Google OAuth
+  // Gemini) spend plan quota rather than API dollars and count as $0, not as an unknown price.
+  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known, ${fleetRowContribution().unknown} AS unpriced FROM usage_ledger
     WHERE spend_kind = 'session' AND (${byNote}${bySession}) AND ts > ?
-    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number }>;
-  const entries = rows.map((r) => ({ at: r.ts, costUsd: r.cost_known === 1 ? r.cost_usd : null }));
+    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number; unpriced: number }>;
+  const entries = rows.map((r) => ({
+    at: r.ts,
+    costUsd: r.unpriced === 1 ? null : r.cost_known === 1 ? r.cost_usd : 0,
+  }));
   return { costUsd: entries.some((r) => r.costUsd === null) ? null : entries.reduce((sum, r) => sum + r.costUsd!, 0), entries };
 }
 

@@ -2,48 +2,126 @@ import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, linkSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { FactoryEvidence, MAX_FACTORY_PROSE, MAX_FACTORY_TOOLS } from "../src/server/factory-droid/evidence.ts";
 import { factoryMessages, openFactoryTranscript } from "../src/server/factory-droid/transcript.ts";
 import { tempDir } from "./temp-root.mjs";
 
-test("Factory joins consecutive deltas per block and keeps append offsets across resume", () => {
+const key = "synthetic-factory-credential";
+const turn = () => new FactoryEvidence("native-session", key, () => false);
+function delta(evidence: FactoryEvidence, textDelta: string, messageId = "a", blockIndex = 0) {
+  evidence.observe({ type: "assistant_text_delta", messageId, blockIndex, textDelta });
+}
+const replace = (evidence: FactoryEvidence, id: string, text: string, visibility = "both") =>
+  evidence.observe({ type: "create_message", message: { id, role: "assistant", visibility, content: [{ type: "text", text }] } });
+
+function tool(evidence: FactoryEvidence, id: string, name = "Execute", extras = {}) {
+  evidence.observe({ type: "tool_call", toolUse: { type: "tool_use", id, name, input: { command: "opaque-script-secret" }, ...extras } });
+}
+function result(evidence: FactoryEvidence, toolUseId: string, extras = {}) {
+  evidence.observe({ type: "tool_result", toolUseId, messageId: `result-${toolUseId}`, content: "opaque-result-secret", ...extras });
+}
+
+test("live snapshots replace the same turn, and history keeps old text-only rows and append offsets", () => {
   const home = tempDir("factory-transcript-");
-  const writer = openFactoryTranscript(home);
-  const { path } = writer;
-  writer.user("first\nprompt");
-  writer.assistant({ messageId: "a", blockIndex: 0, text: "hello " });
-  writer.assistant({ messageId: "a", blockIndex: 0, text: "there" });
-  writer.assistant({ messageId: "a", blockIndex: 1, text: "next block" });
-  writer.assistant({ messageId: "b", blockIndex: 1, text: "last" });
+  const path = join(home, "mission-transcript.jsonl");
+  writeFileSync(path, JSON.stringify({ id: "legacy", role: "assistant", text: "old response", ts: 1 }) + "\n", { mode: 0o600 });
+  const writer = openFactoryTranscript(home, key);
+  const evidence = turn();
+  delta(evidence, "Hello ");
+  assert.equal(factoryMessages.live(path), null, "pre-ack data is not visible");
+  writer.start("first\nprompt", evidence);
+  const partial = factoryMessages.live(path);
+  assert.equal(partial?.text, "Hello ");
+  assert.strictEqual(factoryMessages.live(path), partial);
+  const before = factoryMessages.initial(path);
+  assert.deepEqual(before.messages.map(m => [m.role, m.text, m.tools]), [
+    ["assistant", "old response", []], ["user", "first\nprompt", []],
+  ]);
+  delta(evidence, "there! ");
+  assert.equal(factoryMessages.live(path)?.text, "Hello there! ");
+  evidence.observe({ type: "assistant_text_complete", messageId: "a", blockIndex: 0 });
+  delta(evidence, "late and duplicated");
+  assert.equal(factoryMessages.live(path)?.text, "Hello there! ");
+  replace(evidence, "a", "Hello there, from Droid!");
+  replace(evidence, "a", "Hello there, from Droid!");
   writer.finish();
   writer.close();
   writer.close();
-  assert.throws(() => writer.user("late"), /closed/);
+  assert.throws(() => writer.start("late", turn()), /cannot accept/);
   assert.equal(statSync(path).mode & 0o777, 0o600);
-  const initial = factoryMessages.initial(path);
-  assert.deepEqual(initial.messages.map(m => [m.role, m.text]), [
-    ["user", "first\nprompt"], ["assistant", "hello there"], ["assistant", "next block"], ["assistant", "last"],
-  ]);
-  assert.equal(new Set(initial.messages.map(m => m.id)).size, 4);
+  assert.equal(factoryMessages.live(path), null);
+  const final = factoryMessages.appended(path, before.pos);
+  assert.deepEqual(final.messages.map(m => [m.id, m.text]), [[partial?.id, "Hello there, from Droid!"]]);
 
   appendFileSync(path, '{"role":"assistant","text":"partial');
-  const resumed = openFactoryTranscript(home);
-  resumed.user("second prompt");
-  resumed.assistant({ messageId: "c", blockIndex: 0, text: "unfinished" });
+  const resumed = openFactoryTranscript(home, key);
+  const next = turn();
+  resumed.start("second prompt", next);
+  delta(next, "unfinished");
   resumed.close();
-  const appended = factoryMessages.appended(path, initial.pos);
+  const appended = factoryMessages.appended(path, final.pos);
   assert.deepEqual(appended.messages.map(m => m.text), ["second prompt", "unfinished"]);
-  assert.deepEqual(factoryMessages.initial(path).messages, [...initial.messages, ...appended.messages]);
+  assert.deepEqual(factoryMessages.initial(path).messages, [...before.messages, ...final.messages, ...appended.messages]);
 });
 
-test("Factory flushes large text blocks without duplicating the final chunk", () => {
-  const writer = openFactoryTranscript(tempDir("factory-long-"));
-  const text = "x".repeat(256 * 1024);
-  writer.assistant({ messageId: "a", blockIndex: 0, text });
-  assert.equal(factoryMessages.initial(writer.path).messages[0]?.text, text);
-  writer.assistant({ messageId: "a", blockIndex: 0, text: "end" });
-  writer.finish();
+test("private messages retract, split credentials are withheld, and evidence is bounded", () => {
+  const writer = openFactoryTranscript(tempDir("factory-long-"), key);
+  const evidence = turn();
+  writer.start("visible input", evidence);
+  delta(evidence, "Note: synthetic-fact");
+  assert.equal(factoryMessages.live(writer.path)?.text, "Note: ");
+  delta(evidence, "ory-credential ");
+  delta(evidence, "\nAPI_KEY=not-a-recognizable-token ");
+  delta(evidence, "\npublic line ");
+  assert.match(factoryMessages.live(writer.path)?.text ?? "", /public line/);
+  evidence.observe({ type: "thinking_text_delta", messageId: "b", textDelta: "hidden reasoning" });
+  replace(evidence, "m", "not for the reader", "llm_only");
+  delta(evidence, "late private text ", "m");
+  delta(evidence, "retracted response ", "r");
+  evidence.observe({ type: "assistant_message_retracted", messageId: "r" });
+  delta(evidence, "retracted replay ", "r");
+  tool(evidence, "private-tool", "Execute", { modelOnly: true });
+  result(evidence, "private-tool");
+  for (let i = 0; i <= 200; i++) {
+    delta(evidence, "long ".repeat(2048), `msg-${i}`);
+    tool(evidence, `tool-${i}`, "private-custom-tool-name");
+  }
   writer.close();
-  assert.equal(factoryMessages.initial(writer.path).messages.map(m => m.text).join(""), text + "end");
+  const assistant = factoryMessages.initial(writer.path).messages[1]!;
+  assert.ok(assistant.text.length <= MAX_FACTORY_PROSE);
+  assert.match(assistant.text, /truncated/);
+  assert.ok(assistant.tools.length <= MAX_FACTORY_TOOLS);
+  assert.ok(assistant.tools.every(t => t.name === "Droid tool" && t.activity?.state === "unconfirmed"));
+  assert.doesNotMatch(readFileSync(writer.path, "utf8"), /synthetic-fact|not-a-recognizable-token|hidden reasoning|late private|not for the reader|retracted|opaque-|private-tool|private-custom-tool-name/);
+});
+
+test("only a correlated native terminal event confirms a tool result", () => {
+  const evidence = turn();
+  tool(evidence, "one");
+  tool(evidence, "two", "Read");
+  tool(evidence, "three", "Edit");
+  tool(evidence, "one");
+  evidence.observe({ type: "tool_execution_phase_changed", toolUseId: "two", toolName: "Read", phase: "executing" });
+  const update = (type: string, fields: Record<string, unknown>, toolName = "Execute") =>
+    evidence.observe({ type: "tool_progress_update", toolUseId: "one", toolName, update: { type, ...fields } });
+  update("status", { status: "untrusted progress detail" });
+  assert.equal(evidence.project("turn")?.tools[0]?.activity?.state, "progress");
+  update("message", { text: "first chunk" });
+  const partial = evidence.project("turn");
+  update("message", { text: "second chunk" });
+  update("tool_result", { exitCode: 7, fullOutput: "first chunksecond chunk" });
+  update("tool_result", { exitCode: 0 }, "Read");
+  result(evidence, "missing");
+  result(evidence, "three", { modelOnly: true });
+  assert.strictEqual(evidence.project("turn"), partial);
+  assert.deepEqual(partial?.tools.map(t => t.activity?.state), ["output", "running", "invoked"]);
+  result(evidence, "one");
+  result(evidence, "one", { isError: false });
+  result(evidence, "two", { isError: false });
+  assert.deepEqual(evidence.project("turn", true)?.tools.map(t => t.activity), [
+    { state: "failed", exitCode: 7 }, { state: "result", exitCode: undefined }, { state: "unconfirmed" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(evidence.project("turn", true)), /chunk|opaque-|missing|untrusted progress detail/);
 });
 
 test("Factory refuses links and public files before writing transcript data", () => {
@@ -51,13 +129,13 @@ test("Factory refuses links and public files before writing transcript data", ()
   const file = join(home, "mission-transcript.jsonl");
   writeFileSync(file, "existing", { mode: 0o600 });
   chmodSync(file, 0o644);
-  assert.throws(() => openFactoryTranscript(home), /private/);
+  assert.throws(() => openFactoryTranscript(home, key), /private/);
   chmodSync(file, 0o600);
   const other = tempDir("factory-other-");
   linkSync(file, join(other, "mission-transcript.jsonl"));
-  assert.throws(() => openFactoryTranscript(other), /private/);
+  assert.throws(() => openFactoryTranscript(other, key), /private/);
   const linked = tempDir("factory-linked-");
   symlinkSync(file, join(linked, "mission-transcript.jsonl"));
-  assert.throws(() => openFactoryTranscript(linked), { code: "ELOOP" });
+  assert.throws(() => openFactoryTranscript(linked, key), { code: "ELOOP" });
   assert.equal(readFileSync(file, "utf8"), "existing");
 });

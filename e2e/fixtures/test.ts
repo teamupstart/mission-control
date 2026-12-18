@@ -191,12 +191,13 @@ export const test = base.extend<{
    * the Board and the Console rail with the dock. `specs/residents-drawer.spec.ts` opts into
    * the drawer itself, and covers the shipped default through the raw page fixture.
    *
-   * `lineDensity` is the same story and the newest instance of it. The strip SHIPS
-   * condensed, which drops each stage's sentence from the row - and `line-strip.spec.ts`
-   * asserts those sentences as its proof that the daemon's fold arrived over SSE at all.
-   * Pinned Expanded, that proof goes on saying what it always said, and the shipped default
-   * is covered where it belongs: `line-density.spec.ts` sets its own density both ways
-   * through the raw page fixture.
+   * `lineHidden` and `lineDensity` are the same story and the newest instance of it. The Line
+   * SHIPS Disabled (`lineHidden: true`) with `lineDensity: "condensed"`, and `line-strip.spec.ts`
+   * and the drawer specs expect the expanded strip with each stage's sentence as their proof that
+   * the daemon's fold arrived over SSE at all. Pinned shown and Expanded, those proofs go on
+   * saying what they always said, and the shipped default is covered where it belongs:
+   * `line-density.spec.ts` checks Disabled by default and toggles every mode through the raw
+   * page fixture.
    *
    * Both halves are needed. The PUT is what `hydrateUiConfig()` adopts as the truth on the
    * next load; the cache write is what the FIRST PAINT reads, synchronously, before that
@@ -224,6 +225,7 @@ export const test = base.extend<{
           showToursOnStartup: false,
           conversationView: "chat",
           lineDensity: "expanded",
+          lineHidden: false,
           layout: "console",
           residentPlacement: "fleet",
         }),
@@ -241,6 +243,8 @@ export const test = base.extend<{
             showToursOnStartup: false,
             conversationView: "chat",
             lineDensity: "expanded",
+            lineHidden: false,
+            lineHiddenDefaultApplied: true,
             residentPlacement: "fleet",
           }),
         ),

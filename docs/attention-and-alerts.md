@@ -346,19 +346,27 @@ behind them; both act only for the operator and answer 404 while the preview is 
 
 ### Stuck rows
 
-Every session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in the
-**Stuck** section, right after **Waiting on you** and before **Did not fit**, unless Idle
-draws it. The rules and their thresholds are
-unchanged; the inbox reads the same list the `stuck` alert does, polled from the daemon every few
-seconds. With stall detection off in the alerts settings there are no Stuck rows.
+Every non-working session the daemon's [stuck rules](#stuck-sessions) currently flag has a row in
+the **Stuck** section, right after **Waiting on you** and before **Did not fit**, unless Idle
+draws it. The rules and their thresholds are unchanged; the inbox reads the same list the `stuck`
+alert does, reconciled immediately against live session events over SSE. With stall detection off
+in the alerts settings there are no Stuck rows.
+
+Stuck rows are withdrawn immediately as soon as their owning session enters `working` state, and
+are never surfaced in the Attention Inbox (or counted in **to answer** / tray badges) while the
+session is `working`. Non-nudge items such as `request_input` questions, plan decisions, and
+reports are unaffected. **Silent while working** still drives the `stuck` desktop alert and Away
+digest when a working session goes quiet past its threshold, but does not appear as an inbox row
+while the session is `working`.
 
 The two idle rules, **Idle with work open** and **Workflow run parked**, are not in this
 section: their sessions are cards in [Idle's Stalled section](ui.md) instead, with the facts and
 the same fixes on the card, and they do not count in **to answer**. A pinned resident's idle stall
 is drawn there too: the stall outranks the pin, and a declared wait, so its card moves to the
 Stalled section. Only a stall Idle cannot draw stays: a resident shown in the residents drawer is
-not on the fleet, so it keeps its Stuck row here. **Silent while working** and **Foreman
-escalation unanswered** stay here. Dismissing a stall on either surface is one dismissal, kept until its facts change.
+not on the fleet, so it keeps its Stuck row here while it is not working. **Foreman escalation
+unanswered** stays here until the session resumes working or the escalation is resolved.
+Dismissing a stall on either surface is one dismissal, kept until its facts change.
 `POST /api/sessions/:id/inbox-message` is the route behind Nudge, Continue and Tell it to push.
 The `stuck` desktop alert follows the same stuck rules.
 
@@ -408,12 +416,14 @@ inbox card.
   so a new draft typed while it was sending stays in the box, even one with the same words.
 
 A failed action shows its error under the row. It stays until another action on the row starts,
-including a retry of the same one, or until the row reports a different stall. A row leaves on its
-own when the daemon stops reporting the stall, which is when the session moves again. Stuck rows
-count in **to answer**, one each. A stuck session that the board also paints amber is listed under
-Stuck and not again under Waiting on you; a session with open questions keeps its question row as
-well. If you dismissed its Stuck row and the session then turns amber, it is listed under Waiting
-on you, so an amber session always has a row.
+including a retry of the same one, or until the row reports a different stall. A row leaves
+immediately as soon as the session enters `working` state or the daemon stops reporting the stall,
+without waiting for a manual dismiss or poll cycle. Resuming work advances the session's activity
+clock so returning to `idle` afterward starts a fresh idle window and never re-raises an earlier
+Foreman escalation. Stuck rows count in **to answer**, one each. A stuck session that the board
+also paints amber is listed under Stuck and not again under Waiting on you; a session with open
+questions keeps its question row as well. If you dismissed its Stuck row and the session then
+turns amber, it is listed under Waiting on you, so an amber session always has a row.
 
 Speaking to an agent waiting inside a question or plan form can file the ask in the inbox.
 The agent receives the filed receipt and can list or withdraw the ask. Answering it sends the
@@ -789,7 +799,14 @@ clicking its name, or drop it right from the panel, and **Mark
 done** a running task with its outcome (e.g. "opened PR #123") to close the loop. A cancelled
 or failed row in recent outcomes offers **Reschedule**, which puts the task
 [back in the backlog](dispatch-and-backlog.md#send-a-dispatched-task-back-to-the-backlog) at
-its old position after a confirming click. **Copy as
+its old position after a confirming click. Enable **Failed task history in Sitrep** under
+**Settings > Feature flags**, then select **Failed tasks without a session** under
+**Recent outcomes** to find failed records even after they leave the recent window.
+**Delete** asks for confirmation and removes the record through the usual cleanup and
+archive checks. If cleanup is refused, the row shows the reason and remains available.
+Turning the preview off returns Sitrep to recent outcomes. An already confirmed deletion
+can finish through the same cleanup path.
+**Copy as
 markdown** yields a paste-able digest (also at `GET /api/report.md`; JSON at `GET
 /api/report`).
 

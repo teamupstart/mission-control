@@ -68,6 +68,8 @@ export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as
  */
 export const LEFTOVER_CHECKOUTS_FLAG_ID = "leftover-checkouts" as const;
 
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
+
 /**
  * The one owner of the Automatic worktree cleanup preview's id: the background sweep over
  * finished task checkouts, idle pool leases, check residue and leftovers, its holding area, its
@@ -168,8 +170,6 @@ export const TRUSTED_FOLDERS_FLAG_ID = "trusted-folders" as const;
  */
 export const REPOSITORY_CLONE_FLAG_ID = "repository-clone" as const;
 
-export const WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID = "workflow-judge-repair-limits" as const;
-
 /**
  * The one owner of the backlog-delete source-close preview flag's id. While it is on,
  * deleting a backlog task linked to a task source offers an optional choice to close or
@@ -187,14 +187,6 @@ export const BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID = "backlog-delete-close-source"
 export const DISPLAY_SETTINGS_HUB_FLAG_ID = "display-settings-hub" as const;
 
 export const FEATURE_FLAGS = [
-  {
-    id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID,
-    label: "Workflow judge repair limits",
-    description: "Set a repair-round limit per judge and choose whether to skip that judge or pause the workflow when it reaches the limit.",
-    stage: "default-on",
-    sessionSetting: "Only the operator can change whether per-judge repair limits are enabled.",
-    keywords: ["workflow", "persona", "judge", "repair", "rounds"],
-  },
   {
     id: SESSION_SCOPED_SKILLS_FLAG_ID,
     label: "Session-scoped skills",
@@ -250,6 +242,14 @@ export const FEATURE_FLAGS = [
     stage: "default-on",
     sessionSetting: "Only the operator can enable Live workflow handoffs to winning sessions.",
     keywords: ["dispatch", "ensemble", "workflow", "winner", "foreman"],
+  },
+  {
+    id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,
+    label: "Failed task history in Sitrep",
+    description: "Find and delete failed tasks without a session from Recent outcomes.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["sitrep", "failed tasks", "history", "cleanup"],
   },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,
@@ -705,4 +705,5 @@ export const RETIRED_FEATURE_FLAG_IDS = [
   "lease-owned-slot-state",
   "pooled-ignored-sweep",
   "task-proposal-card",
+  "workflow-judge-repair-limits",
 ] as const;

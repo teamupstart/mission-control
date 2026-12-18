@@ -285,10 +285,26 @@ function cap(s: string): string {
   return flat.length > DETAIL_CAP ? `${flat.slice(0, DETAIL_CAP - 1)}…` : flat;
 }
 
-/** What to render for one tool call: its name, and the concrete thing it acted on. */
+const TOOL_ACTIVITY_LABELS = {
+  invoked: "Invoked",
+  running: "Running",
+  progress: "Progress reported",
+  output: "Output received",
+  result: "Result received",
+  failed: "Failed",
+  not_run: "Did not run",
+  unconfirmed: "Result unconfirmed",
+} satisfies Record<NonNullable<ToolCall["activity"]>["state"], string>;
+
+/** What to render for one tool call: its name and target or evidenced activity. */
 export function toolChip(t: ToolCall): ToolChip {
   // `chipName` lowercases, so it doubles as the lookup key for the tables above.
   const name = chipName(t.name);
+  if (t.activity) {
+    const status = TOOL_ACTIVITY_LABELS[t.activity.state];
+    const detail = t.activity.exitCode === undefined ? status : `${status} (exit code ${t.activity.exitCode})`;
+    return { name, detail, title: detail };
+  }
   if (!t.input) return { name, detail: null, title: t.name };
 
   const isShell = SHELL_TOOLS.has(name);

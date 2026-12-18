@@ -15,6 +15,12 @@ import {
   type TourStep,
   type TourStepContext,
 } from "./contracts.ts";
+import {
+  controllerLateTargetWatch,
+  stopIsPresent,
+  stopIsReady,
+  watchLateTargets,
+} from "./late-target.ts";
 import type { TourTargetRegistry } from "./target-registry.ts";
 
 const TARGET_WAIT_MS = 2_000;
@@ -198,18 +204,8 @@ export function GuidedTourController<Runtime, Navigation>({
       return base;
     }
 
-    /** Whether the beat has an element to spotlight at all - a centered stop needs none. */
-    function isPresent(context: TourStepContext<Runtime, Navigation>): boolean {
-      return context.element !== null || context.stop.centered === true;
-    }
-
-    /**
-     * Whether the stop's own preconditions hold. Deliberately independent of presence: a stop
-     * whose Next opens the very surface it points at is usable before that surface mounts.
-     */
-    function isReady(context: TourStepContext<Runtime, Navigation>): boolean {
-      return context.stop.ready ? context.stop.ready(context) : isPresent(context);
-    }
+    const isPresent = stopIsPresent<Runtime, Navigation>;
+    const isReady = stopIsReady<Runtime, Navigation>;
 
     function clearFlags(): void {
       for (const flag of managedFlags) delete document.documentElement.dataset[flag];
@@ -528,6 +524,18 @@ export function GuidedTourController<Runtime, Navigation>({
     };
     document.addEventListener("scroll", onScroll, true);
 
+    // Driver waits `TARGET_WAIT_MS` for an element and then shows the stop's fallback. A
+    // target that mounts after that (a run reader still fetching its record on a busy
+    // machine) changes no runtime key, so re-show the stop when one registers under it.
+    const stopWatchingLateTargets = watchLateTargets(registry, controllerLateTargetWatch({
+      isActive: () => tour.isActive(),
+      stopping: () => stopping,
+      cleanupBlocked: () => cleanupBlocked,
+      popover: () => popoverRef.current,
+      context: () => contextAt(intended),
+      refresh: () => run({ kind: "refresh" }),
+    }));
+
     actionsRef.current = {
       refresh: () => {
         const active = driverRef.current;
@@ -550,6 +558,7 @@ export function GuidedTourController<Runtime, Navigation>({
 
     return () => {
       disposed = true;
+      stopWatchingLateTargets();
       actionsRef.current = null;
       document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("scroll", onScroll, true);

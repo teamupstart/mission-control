@@ -170,7 +170,7 @@ test("the summary marks kind, After work, provider, model and effort as defaults
   assert.match(text, /model {7}Opus 5\.5 \(default\)/);
   assert.match(text, /effort {6}high \(default\)/);
   assert.match(text, /Next: mctl ls/);
-  // `open` is implemented and listed now, so its hint appears; `mctl describe` and the rest are still stubs.
+  // `open` is implemented and listed now, so its hint appears; the rest are still stubs.
   assert.match(text, /Next: mctl ls, mctl open Granite/);
   assert.doesNotMatch(text, /mctl (describe|logs)/, "a hint never names a command help does not list");
 });
@@ -591,7 +591,7 @@ const hang = (seen: { aborted: boolean }) => (init: { signal?: AbortSignal }) =>
 
 test("a model the dashboard discovered is offered by the catalog and accepted by the planner", async () => {
   const discovered = { id: "gpt-9-discovered", label: "GPT-9 Discovered" };
-  const service = { getCatalogs: async () => ({ claude: { choices: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] }, codex: { choices: [discovered] }, pi: { choices: [] }, gemini: { choices: [] } }) };
+  const service = { getCatalogs: async () => ({ claude: { choices: [{ id: "claude-opus-5-5", label: "Opus 5.5" }] }, codex: { choices: [discovered] }, pi: { choices: [] }, gemini: { choices: [] }, factory: { choices: [] } }) };
   const live = await liveModelChoices({ modelCatalogs: service as never });
   assert.deepEqual(live.codex, [discovered]);
   const provider = modelsCatalog(live).providers.find((p) => p.slug === "codex")!;

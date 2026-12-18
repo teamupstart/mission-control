@@ -17,6 +17,7 @@ interface FactoryConnectionOptions extends Pick<SdkLaunchOptions, "childOwner" |
   /** Private Droid home. Reuse it when resuming a session. */
   home: string;
   cwd: string;
+  signal?: AbortSignal;
 }
 
 type Request = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
@@ -48,6 +49,7 @@ interface FactoryTextTurnOptions {
   onAccepted?: () => void;
   onFailure?: (diagnosis: string) => void;
   onUsage?: (usage: z.infer<typeof tokenUsageSchema>) => void;
+  onEvidence?: (notification: Record<string, unknown>) => void;
   onText?: (delta: { messageId: string; blockIndex: number; text: string }) => void;
   signal?: AbortSignal;
 }
@@ -131,7 +133,7 @@ const textDeltaSchema = z.object({
 });
 const turnAcknowledgmentSchema = z.object({});
 
-class FactorySelectionError extends Error {}
+export class FactorySelectionError extends Error {}
 
 /** One Droid process, with serial JSON-RPC calls and an optional session observer. */
 async function withFactoryTransport<T>(
@@ -144,6 +146,7 @@ async function withFactoryTransport<T>(
   const execPath = await resolveBinPath(options.executable ?? "droid");
   if (!execPath) throw new Error("Droid CLI is unavailable. Install droid or supply its executable path.");
 
+  options.signal?.throwIfAborted();
   const child = spawnSdkChild(execPath, ["exec", "--input-format", "stream-jsonrpc", "--output-format", "stream-jsonrpc"], {
     ...processLifetime.treeRootOptions,
     cwd: options.cwd,
@@ -179,6 +182,7 @@ async function withFactoryTransport<T>(
     pending?.reject(diagnostic ?? new Error(failure));
     stop();
   };
+  options.signal?.addEventListener("abort", fail, { once: true });
   const closed = new Promise<void>((resolve) => child.once("close", () => {
     closing = true;
     clearTimeout(killTimer);
@@ -223,6 +227,7 @@ async function withFactoryTransport<T>(
           });
           continue;
         }
+        if (frame.method === "droid.disconnect") return fail();
         if (frame.method === "droid.session_notification") {
           if (JSON.stringify(frame.params ?? null).includes(apiKey)) return fail();
           listener?.(frame.params);
@@ -278,6 +283,7 @@ async function withFactoryTransport<T>(
     if (error instanceof FactorySelectionError || error instanceof FactoryDiagnostic) throw error;
     throw new Error(failure);
   } finally {
+    options.signal?.removeEventListener("abort", fail);
     stop();
     await closed;
   }
@@ -427,9 +433,6 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
         inbox?.resolve(z.string().parse(notification.requestId));
       } else if (inbox && notification.type === "ask_user_resolved") {
         for (const id of z.array(z.string()).parse(notification.requestIds)) inbox.resolve(id);
-      } else if (notification.type === "assistant_text_delta") {
-        const delta = textDeltaSchema.parse(notification);
-        options.onText?.({ messageId: delta.messageId, blockIndex: delta.blockIndex, text: delta.textDelta });
       } else if (notification.type === "agent_turn_completed") {
         if (typeof notification.turnId !== "string") {
           transport.invalidate();
@@ -446,6 +449,16 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string, inter
         else {
           options.onFailure?.(factoryTurnFailure(reason));
           resolveOutcome("failed");
+        }
+      } else {
+        // The documented content notifications omit turnId. The bound one-session
+        // child and exclusive outstanding send scope those to this turn. Never use a
+        // mismatched ID when a newer peer supplies one.
+        if (notification.turnId !== undefined && notification.turnId !== turnId) return;
+        options.onEvidence?.(notification);
+        if (options.onText && notification.type === "assistant_text_delta") {
+          const delta = textDeltaSchema.parse(notification);
+          options.onText({ messageId: delta.messageId, blockIndex: delta.blockIndex, text: delta.textDelta });
         }
       }
     }, inbox);

@@ -27,6 +27,7 @@ import {
   SessionEndResultSchema,
 } from "../../src/shared/home-dispatch-end.ts";
 import { SessionListSchema } from "../../src/shared/home-dispatch-sessions.ts";
+import { HomeDispatchWorkflowBandRunsSchema, HomeDispatchWorkflowBandViewSchema } from "../../src/shared/home-dispatch-workflow-band.ts";
 import { HomeDispatchRetroResultSchema } from "../../src/shared/home-dispatch-retro.ts";
 import { NewResidentProfileSettingsSchema, residentNewProfileDefaults } from "../../src/shared/residents.ts";
 import { DispatchIntentAdoptSchema, DispatchIntentStopAskingSchema, IntentEditSchema } from "../../src/shared/protocol.ts";
@@ -47,6 +48,7 @@ import {
   HomeDispatchIntentReadSchema,
   HomeDispatchIntentStopAskingResultSchema,
   HomeDispatchLaunchContextSchema,
+  HomeDispatchTaskLaunchContextSchema,
   HomeDispatchLauncherChoicesRequestSchema,
   HomeDispatchLauncherChoicesResponseSchema,
   HomeDispatchLauncherReposRequestSchema,
@@ -318,6 +320,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "GET /dispatch/open-targets": json({ targets: [] }),
   "GET /dispatch/open-acks/:nonce": json({ acknowledged: false }),
   "POST /dispatch/run": json(CANNED_RUN_ANSWER),
+  "POST /dispatch/run-task": json(CANNED_RUN_ANSWER),
   "GET /dispatch/runs/:taskId": json(CANNED_RUN_STATUS),
   "GET /dispatch/runs/:taskId/events": () => ({ raw: "data: " + JSON.stringify(CANNED_RUN_END) + "\n\n", contentType: "text/event-stream" }),
   "GET /dispatch/inbox": json(CANNED_INBOX),
@@ -345,6 +348,7 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   // ping; the phase that reads the stream (P9, P10) overrides it with real frames.
   "GET /dispatch/tasks/:taskId/transcript/stream": () => ({ raw: "event: ping\ndata: \n\n", contentType: "text/event-stream" }),
   "GET /dispatch/tasks/:taskId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
+  "GET /dispatch/launch-context": json({ task: { id: "task-1", title: "Task", callSign: null, kind: "ship", status: "done", repoName: null }, liveSession: false, notice: null, launch: { sessionId: "session-1", bytes: 0, sections: [] } }),
   "GET /dispatch/workers/:workerSessionId/launch-context": json({ sessionId: "session-1", bytes: 0, sections: [] }),
   "POST /dispatch/tasks/:taskId/send": json({ ok: true, at: 1_700_000_003_000 }),
   "POST /dispatch/tasks/:taskId/retro": json({ ok: true, taskId: "t1", outcome: "sent", message: "Retro sent - the session will propose memories for you to approve.", submitVerified: true }),
@@ -366,6 +370,11 @@ export const CANNED_ROUTES: Record<FakeRouteKey, FakeRoute> = {
   "POST /dispatch/workflow-fixes": json({
     ok: true, fixId: "grant-rounds", runId: "run-1", idempotent: false, rounds: 2, status: "waiting_for_session", phase: "pr_handoff",
   }),
+  "GET /dispatch/workflow-runs": json({
+    runs: [{ id: "run-1", status: "running", workflowName: "No-Mistakes Review", sessionName: "fake", repoRoot: "/fake/repo", inThisRepo: true, round: 1, maxRepairRounds: 5, updatedAt: 1_700_000_000_000 }],
+    history: [],
+  }),
+  "GET /dispatch/workflow-runs/:id": json({ runId: "run-1", rounds: [1], round: { number: 1, inspectorOnly: false }, stages: [], current: null, pullRequest: null }),
 };
 
 /** The response each route's canned reply must satisfy; the stream has none. */
@@ -379,6 +388,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/open-targets": OpenTargetListSchema,
   "GET /dispatch/open-acks/:nonce": OpenAckStatusSchema,
   "POST /dispatch/run": RunAnswerSchema,
+  "POST /dispatch/run-task": RunAnswerSchema,
   "GET /dispatch/runs/:taskId": RunStatusSchema,
   // A stream, not a JSON answer: its frames are checked against `RunWatchEventSchema` in `mctl-run-watch.test.ts`.
   "GET /dispatch/runs/:taskId/events": null,
@@ -402,6 +412,7 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "GET /dispatch/tasks/:taskId/transcript": HomeDispatchTranscriptSchema,
   "GET /dispatch/tasks/:taskId/transcript/stream": null,
   "GET /dispatch/tasks/:taskId/launch-context": HomeDispatchLaunchContextSchema,
+  "GET /dispatch/launch-context": HomeDispatchTaskLaunchContextSchema,
   "GET /dispatch/workers/:workerSessionId/launch-context": HomeDispatchLaunchContextSchema,
   "POST /dispatch/tasks/:taskId/send": HomeDispatchSendResultSchema,
   "POST /dispatch/tasks/:taskId/retro": HomeDispatchRetroResultSchema,
@@ -410,6 +421,8 @@ export const ROUTE_RESPONSE_SCHEMAS: Record<FakeRouteKey, ZodType | null> = {
   "POST /dispatch/tasks/:taskId/intent-stop-asking": HomeDispatchIntentStopAskingResultSchema,
   "POST /dispatch/tasks/:taskId/adopt-intent": HomeDispatchIntentAdoptResultSchema,
   "POST /dispatch/workflow-fixes": HomeDispatchFixResultSchema,
+  "GET /dispatch/workflow-runs": HomeDispatchWorkflowBandRunsSchema,
+  "GET /dispatch/workflow-runs/:id": HomeDispatchWorkflowBandViewSchema,
 };
 
 /** The request body each POST route accepts. The fake answers 400 to one that does not parse. */

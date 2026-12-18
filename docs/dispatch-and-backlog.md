@@ -469,10 +469,14 @@ restoration. Ship keeps the mission's own choice, which starts on None (see
 The **Kind** picker in Dispatch chooses what the task delivers. **ship** is the default. The
 other kinds change what the agent is told and what counts as finished.
 
-**bugfix** investigates and repairs a reported issue and produces a reviewable diff. It pauses
-for the operator's chosen fix path via `request_input` before implementing and verifying the
-fix; see [Task completion contract](agent-guides/architecture.md#task-completion-contract) for
-the full sequence and multi-turn handoff boundary. Its default
+**bugfix** performs a deep root-cause investigation and reproduces a reported issue where
+practical before framing options, then produces a reviewable diff. Before proposing approaches
+through `request_input`, it evaluates whether the bug belongs to an unnecessary edge case,
+behavior, or feature that could be removed, simplified, or avoided (including that path with
+tradeoffs when warranted alongside targeted fixes), and pauses for the operator's chosen path
+before implementing and verifying the change; see
+[Task completion contract](agent-guides/architecture.md#task-completion-contract) for the full
+sequence and multi-turn handoff boundary. Its default
 [Bug Fix Review](workflows.md#built-in-workflows) workflow checks root cause, regression proof,
 and code risk before the pull request; explicit workflows and None still win.
 
@@ -1279,6 +1283,8 @@ list, so neither the fresh-worktree launch nor the assign-onto-an-idle-agent sho
 see one. The daemon then refuses `POST /api/tasks/:id/dispatch` and `/assign` for a parked
 item **unless the request explicitly claims an override** - which the dashboard's own
 buttons do, and Foreman never does.
+
+`run_task` is the operator door for free text: it previews, then starts a task through the same planner as the command line. See [the `run_task` MCP tool](headless-mode.md#the-run_task-mcp-tool).
 
 An agent calling Mission MCP's `dispatch_task` can also explicitly set `overrideDisabled: true`
 to launch a parked task. Chat pre-approves this tool, including that option: the disabled switch

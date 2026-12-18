@@ -3111,25 +3111,20 @@ for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, fal
   });
 }
 
-test("a legacy binding still requests repair at the shipped judge limit after enabling the preview", async () => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-  const preview = (enabled: boolean) => applyFeatureFlagIntent({
-    kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
-  });
+test("a legacy binding without a judge policy still requests repair past the shipped judge limit", async () => {
   const id = "legacy-judge-repair-binding";
   const runId = `run-${id}`;
   const bindingDefaults = { triggerMode: "manual", deliveryMode: "preview", maxRepairRounds: 15 } as const;
   const judgePolicy = DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
   const thresholdRound = judgePolicy.maxRounds + 1;
 
-  assert.ok(preview(false).ok);
   seedNamedVersion(id, disableGraph(), { ...bindingDefaults, judgeRepairPolicy: judgePolicy });
   const store = new WorkflowStore();
   const binding = store.insertBinding({
     id: `binding-${id}`, workflowVersionId: `version-${id}`, noteKey: `note-${id}`,
     sessionId: `session-${id}`, sessionAgent: "claude", sessionName: "Review",
-    sessionCwd: "/repo", sessionRepoRoot: "/repo", ...bindingDefaults, now: 1,
+    sessionCwd: "/repo", sessionRepoRoot: "/repo", ...bindingDefaults,
+    judgeRepairPolicy: null, now: 1,
   });
   assert.equal(binding.judgeRepairPolicy, undefined);
 
@@ -3138,7 +3133,6 @@ test("a legacy binding still requests repair at the shipped judge limit after en
     concurrency: 2, runnerFor: verdictRunner(reviewed), resolveExecution: passingExecution,
   });
   try {
-    assert.ok(preview(true).ok);
     assert.equal(store.getBinding(binding.id)?.judgeRepairPolicy, undefined);
     engine.start();
     for (let round = 1; round <= thresholdRound; round++) {
@@ -3172,16 +3166,10 @@ test("a legacy binding still requests repair at the shipped judge limit after en
     assert.equal(reviewed.filter((judge) => judge === "blocking").length, thresholdRound);
   } finally {
     await engine.stop();
-    preview(false);
   }
 });
 
 test("a judge repair pause and operator skip preserve the Inspector gate on the resumed submission", async () => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-  const preview = (enabled: boolean) => applyFeatureFlagIntent({
-    kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
-  });
   const id = "judge-pause-with-inspector";
   const runId = `run-${id}`;
   seedNamedVersion(id, {
@@ -3237,7 +3225,6 @@ test("a judge repair pause and operator skip preserve the Inspector gate on the 
   };
 
   try {
-    assert.ok(preview(true).ok);
     manager.engine.start();
     const initial = { id: `${id}-initial`, triggerSource: "manual", triggerKey: `manual:${id}:initial`, now: 4 } as const;
     store.createInitialSubmission({ ...initial, id: runId, binding, intent: FIXTURE_RUN_INTENT }, {
@@ -3278,7 +3265,6 @@ test("a judge repair pause and operator skip preserve the Inspector gate on the 
   } finally {
     finishDownstream.resolve();
     await manager.stop();
-    preview(false);
   }
 });
 
@@ -3349,11 +3335,6 @@ test(`restart preserves the judge pause before recovering a parallel judge's ${i
 });
 
 test("a fresh run does not inherit another run's judge failures or saved skip", async () => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-  const preview = (enabled: boolean) => applyFeatureFlagIntent({
-    kind: "flag", id: WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID, enabled,
-  });
   const version = "judge-repair-run-scope";
   seedNamedVersion(version, graph);
   const store = new WorkflowStore();
@@ -3410,7 +3391,6 @@ test("a fresh run does not inherit another run's judge failures or saved skip", 
   }
 
   try {
-    assert.ok(preview(true).ok);
     engine.start();
     const priorInitial = await review(priorRun, 1);
     assert.partialDeepStrictEqual(store.latestAttemptForNode(priorInitial, "p1")?.verdict, { verdict: "fail" });
@@ -3443,7 +3423,6 @@ test("a fresh run does not inherit another run's judge failures or saved skip", 
     assert.equal(store.getRun(freshRun)?.currentPhase, "persona_feedback");
   } finally {
     await engine.stop();
-    preview(false);
   }
 });
 

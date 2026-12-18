@@ -39,6 +39,7 @@ test("new installations default supported harnesses to the Agent SDK", () => {
     codex: "sdk",
     pi: "terminal",
     gemini: "sdk",
+    factory: "sdk",
   });
 });
 
@@ -48,6 +49,7 @@ test("new installations select terminal backends automatically", () => {
     codex: null,
     pi: null,
     gemini: null,
+    factory: null,
   });
 });
 
@@ -166,5 +168,6 @@ test("a config saved before runtime selection keeps its terminal behavior", () =
     pi: "terminal",
     // Gemini has no terminal runtime any more: an upgrade carries it on agy acp.
     gemini: "sdk",
+    factory: "sdk",
   });
 });

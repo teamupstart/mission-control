@@ -3,10 +3,8 @@ import { HOME_DISPATCH_ALREADY_SETTLED } from "@shared/home-dispatch-inbox.ts";
 import type { DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
 import {
-  DIRECT_ANSWERS_OFF,
   FIRST_PAGE,
   NOT_READ,
-  PREVIEW_OFF,
   askOptionsOf,
   dashboardLine,
   interpret,
@@ -45,22 +43,11 @@ export interface AnswerDialogDeps {
   log: (line: string) => void;
 }
 
-export interface AnswerDialogFlags {
-  /** The Answer in Claude Code preview, read from a registration or an inbox. */
-  answerDialog?: boolean;
-  /** Direct decision answers, which makes every question take typed words. */
-  directAnswers?: boolean;
-  /** Where the dashboard is, from a registration. */
-  dashboardUrl?: string;
-}
-
 export interface AnswerDialog {
-  /** An inbox another reader fetched (the banner's poll): the flags it carries apply at once. */
+  /** An inbox another reader fetched (the banner's poll), kept as the latest read. */
   read: (inbox: HomeDispatchInbox) => void;
-  /** The flags as a registration answered them. */
-  setFlags: (flags: AnswerDialogFlags) => void;
-  /** Whether the preview is on, as last read. */
-  enabled: () => boolean;
+  /** Where the dashboard is, as a registration answered it: the link for what the dialog cannot ask. */
+  setDashboardUrl: (url: string) => void;
   /** How many questions the command would open, by the last read: the banner's Answer count. */
   waiting: () => number;
   /** `/mission-control-answer`: reads the inbox, lines up every question waiting, and returns the lines to print. */
@@ -69,8 +56,6 @@ export interface AnswerDialog {
 }
 
 export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
-  let on = false;
-  let directAnswers = false;
   let dashboardUrl: string | null = null;
   let latest: HomeDispatchInbox | null = null;
   let queue: DialogQueue = EMPTY_QUEUE;
@@ -78,29 +63,9 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
   let open: string | null = null;
   let running = false;
   let stopped = false;
-  /** Whether this session has said typed answers may be refused, since Direct decision answers last turned off. */
-  let directOffSaid = false;
-
-  function setFlags(flags: AnswerDialogFlags): void {
-    if (flags.dashboardUrl !== undefined) dashboardUrl = flags.dashboardUrl;
-    if (flags.directAnswers !== undefined) {
-      directAnswers = flags.directAnswers;
-      if (directAnswers) directOffSaid = false;
-    }
-    if (flags.answerDialog !== undefined && flags.answerDialog !== on) {
-      on = flags.answerDialog;
-      // Turned off, what was lined up does not open.
-      if (!on) queue = EMPTY_QUEUE;
-    }
-  }
 
   function read(inbox: HomeDispatchInbox): void {
-    if (stopped) return;
-    setFlags({
-      ...(inbox.answerDialog !== undefined ? { answerDialog: inbox.answerDialog } : {}),
-      ...(inbox.directAnswers !== undefined ? { directAnswers: inbox.directAnswers } : {}),
-    });
-    latest = inbox;
+    if (!stopped) latest = inbox;
   }
 
   /** Reads the inbox now. A read that fails keeps the last one, which the daemon's refusal still guards. */
@@ -109,7 +74,6 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
       const result = await deps.inbox();
       if (result.kind !== "ok") return false;
       read(result.value);
-      latest = result.value;
       return true;
     } catch (error) {
       deps.log(`mission-controller answer dialog: reading the inbox failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -202,7 +166,7 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
 
   /** Opens one lined-up question, if it still waits and the dialog can ask it. */
   async function present(reviewId: string): Promise<void> {
-    if (!(await stillWaiting(reviewId)) || !on || stopped) return;
+    if (!(await stillWaiting(reviewId)) || stopped) return;
     const route = routeOf(itemFor(reviewId)!, dashboardUrl);
     // One the dashboard keeps was listed in the command's output instead.
     if (route?.kind !== "ask") return;
@@ -234,23 +198,17 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
 
   return {
     read,
-    setFlags,
-    enabled: () => on,
+    setDashboardUrl: (url) => {
+      dashboardUrl = url;
+    },
     waiting: () => (latest ? sorted(latest).asked.length : 0),
     openAll: async () => {
       const fresh = await refresh();
       if (!fresh && !latest) return NOT_READ;
-      if (!on) return PREVIEW_OFF;
       const { asked, dashboard } = sorted(latest!);
       queue = lineUp(queue, asked, open);
-      const lines = [openingLine(asked.length, dashboard)];
-      // Every question offers the dialog's free-text choice, which only Direct decision answers makes every question take.
-      if (asked.length > 0 && !directAnswers && !directOffSaid) {
-        directOffSaid = true;
-        lines.push(DIRECT_ANSWERS_OFF);
-      }
       void pump();
-      return lines.join("\n");
+      return openingLine(asked.length, dashboard);
     },
     stop: () => {
       stopped = true;

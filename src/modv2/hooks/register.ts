@@ -57,7 +57,6 @@ import {
   ANSWER_COMMAND,
   answerButtonState,
   answerCommand,
-  answerCommandDeclared,
   answerDialogRead,
   answerDialogRegistered,
   startAnswerDialog,
@@ -106,7 +105,7 @@ let defaults: Visibility = defaultsFromOptions({});
 let poller: Poller | null = null;
 /** Whether the banner is shown now, which is what the poller follows. */
 let bannerShown = false;
-/** Whether the last registration was answered with Headless mode on, so a flag may still turn on. */
+/** Whether the last registration was answered with Headless mode on: the launcher and Answer buttons show only then. */
 let headlessOn = false;
 /**
  * Counts the wirings `stopWiring` ended, so a registration a replaced wiring sent, answered after a
@@ -165,20 +164,9 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
   await update($, visibilityAtom, () => visibility);
   // The poller feeds the banner; the inbox pane polls for itself while it is shown, and the answer command reads when it runs.
   bannerShown = visibility.banner;
-  syncPoller();
+  poller?.setEnabled(bannerShown);
   await syncInbox($, visibility.inbox);
   return visibility;
-}
-
-/**
- * Polls while the banner is shown. With it hidden, while Headless mode is on and
- * `/mission-control-answer` is not declared yet, it watches at the quiet pace, so the Answer in
- * Claude Code preview turned on mid-session declares the command. Once declared, the command reads
- * the inbox itself when it runs, and the watch ends.
- */
-function syncPoller(): void {
-  poller?.setEnabled(bannerShown);
-  poller?.setWatching(headlessOn && !answerCommandDeclared());
 }
 
 /**
@@ -230,11 +218,8 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     inFlight ??= registerOnce().then(async (answer) => {
       // Answered for a wiring that is gone: what it says belongs to that one, not to this session's new one.
       if (wiredAs !== wiring) return answer;
-      if (answer.kind === "ok" || answer.kind === "off") {
-        headlessOn = answer.kind === "ok";
-        await answerDialogRegistered($, answer.kind === "ok" ? answer.value : null);
-        syncPoller();
-      }
+      if (answer.kind === "ok" || answer.kind === "off") headlessOn = answer.kind === "ok";
+      if (answer.kind === "ok") answerDialogRegistered(answer.value);
       if (answer.kind === "ok") announceTrust($, answer.value);
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
@@ -257,6 +242,10 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       poller?.refresh();
       refreshInbox();
     },
+    headless: async () => {
+      const answer = await register();
+      return answer.kind === "ok" ? null : registrationFailedLine(answer);
+    },
   });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
@@ -266,9 +255,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       await update($, statusAtom, () => status);
     },
     notify: (notices) => toastNotices($, notices),
-    read: (inbox) => {
-      void answerDialogRead($, inbox).then(syncPoller);
-    },
+    read: (inbox) => answerDialogRead(inbox),
     newAsks: () => void openInboxForAsk($).catch((error: unknown) => $.ui.log(`mission-controller inbox: opening for a new ask failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" })),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
@@ -308,9 +295,9 @@ function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined 
 }
 
 /**
- * The Health row's buttons: the inbox toggle, the launcher toggle while Headless mode answers (the
- * menu `/mission-control-dispatch` opens, closed again while it is up untouched), and Answer while
- * the Answer in Claude Code preview is on (what `/mission-control-answer` opens).
+ * The Health row's buttons: the inbox toggle, then, while Headless mode answers, the launcher toggle
+ * (the menu `/mission-control-dispatch` opens, closed again while it is up untouched) and Answer
+ * (what `/mission-control-answer` opens).
  */
 function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
   const pane = inboxToggle($, inboxOpen);
@@ -318,7 +305,7 @@ function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
   const commands: CommandButton[] = [];
   // `/mission-control-dispatch` rides on Headless mode alone, so the button does too, not on the launcher's own flag.
   if (headlessOn && launcherSessionId() !== null) commands.push(launcherButton({ open: launcherMenuUp(), onToggle: () => void pressLauncher($) }));
-  if (answer) commands.push(answerButton({ waiting: answer.waiting, onPress: () => void pressAnswer($) }));
+  if (headlessOn && answer) commands.push(answerButton({ waiting: answer.waiting, onPress: () => void pressAnswer($) }));
   return { ...(pane ? { pane } : {}), commands };
 }
 
@@ -504,6 +491,7 @@ export function register(on: On, options: PluginOptions): void {
     );
     await $.command.register(LAUNCHER_COMMAND);
     await $.command.register(CONTROL_DISPATCH_COMMAND);
+    await $.command.register(ANSWER_COMMAND);
     await $.command.register(ADDED_COMMAND);
     await $.command.register(RETRO_COMMAND);
     // A brand-new process: the launcher's first menu may show once, read by `startPolling`.
@@ -583,7 +571,7 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
   on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
-  // Declared once the Answer in Claude Code preview is on (`answer-dialog.ts`); the only way the dialog opens, after its line.
+  // Part of Headless mode, read live when it runs (`answer-dialog.ts`); the only way the dialog opens, with the banner's Answer button.
   on("command.run", { command: ANSWER_COMMAND.name }, async () => answerCommand());
 
   on("turn.complete", async ($, e, next) => {

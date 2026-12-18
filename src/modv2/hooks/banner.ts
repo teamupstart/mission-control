@@ -22,8 +22,8 @@ import { BUILD_COMMAND } from "./version.ts";
  * never changes; the daemon's health has its own dot and border. The third row labels itself
  * Health: a dot for the daemon and one for Foreman, which breathes while the service is well and
  * is still otherwise, then the link that opens the dashboard, then the inbox toggle and the common
- * commands as buttons (`CommandButton`), in the order given: the launcher toggle (Headless mode)
- * and Answer with how many questions it would open (the Answer in Claude Code preview). While the
+ * commands as buttons (`CommandButton`), in the order given: with Headless mode on, the launcher
+ * toggle and Answer with how many questions it would open. While the
  * daemon is not well the row names its address and the reason instead, and Foreman and the link are
  * left out. A narrow band shortens or leaves out the commands, each below its own width, before
  * anything the row had before them.

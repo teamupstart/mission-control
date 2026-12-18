@@ -8,14 +8,6 @@ import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
-/**
- * The one owner of the Answer in Claude Code preview's id: while it and Headless mode are on, the
- * Claude Code mod declares `/mission-control-answer`, which opens Claude Code's own question dialog for
- * each question waiting on you. Typed answers need Direct decision answers as well. See
- * `docs/headless-mode.md#answer-in-claude-code-preview`.
- */
-export const ANSWER_DIALOG_FLAG_ID = "answer-dialog" as const;
-
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
@@ -460,14 +452,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
-  },
-  {
-    id: ANSWER_DIALOG_FLAG_ID,
-    label: "Answer in Claude Code",
-    description: "Add /mission-control-answer, which answers what needs you in Claude Code's own question dialog in your terminal session. Requires Headless mode and Direct decision answers.",
-    stage: "preview",
-    sessionSetting: "read-write",
-    keywords: ["headless", "claude code", "mod", "inbox", "needs you", "question", "answer", "dialog", "request input"],
   },
   {
     id: "task-shaping",

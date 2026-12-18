@@ -297,28 +297,6 @@ test("a question's pending block names the recommended option, and a multi-selec
   for (const review of [asked, multiAsked]) reviews.resolve(review.id, "answer", "done", "human", null);
 });
 
-test("every inbox and registration says whether Answer in Claude Code and Direct decision answers are on", async () => {
-  const h = await homeIn("answer-dialog-flags");
-  const { ANSWER_DIALOG_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-  const read = async () => {
-    const inbox = await inboxFor(h);
-    const answer = (await (await register({
-      sessionId: h.sessionId, harness: "claude", cwd: h.dir, clientVersion: "1.0.0", source: "resume", entrypoint: "cli",
-      interactive: true, beforeFirstPrompt: false, launcherDisabled: false,
-    })).json()) as { answerDialog?: boolean; directAnswers?: boolean };
-    return { inbox: [inbox.answerDialog, inbox.directAnswers], registration: [answer.answerDialog, answer.directAnswers] };
-  };
-  try {
-    assert.deepEqual(await read(), { inbox: [false, false], registration: [false, false] });
-    flags.applyFeatureFlagIntent({ kind: "flag", id: ANSWER_DIALOG_FLAG_ID, enabled: true });
-    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
-    assert.deepEqual(await read(), { inbox: [true, true], registration: [true, true] });
-  } finally {
-    flags.applyFeatureFlagIntent({ kind: "flag", id: ANSWER_DIALOG_FLAG_ID, enabled: false });
-    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
-  }
-});
-
 test("an item carries task shaping's state when the source has one, and nothing until then", async () => {
   const h = await homeIn("shaping");
   addTask({ id: "t-shaped", status: "running" }, { surface: "home-session", repo: h.repo, session: h.sessionId });

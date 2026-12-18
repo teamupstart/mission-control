@@ -321,18 +321,8 @@ export const settledLine = (title: string): string => `Already answered elsewher
 
 export const NOTHING_WAITING = "Nothing needs you right now.";
 
-/**
- * Said once, by the command, while Direct decision answers is off: the dialog's free-text choice is
- * on every question, and only that flag makes every question take typed words.
- */
-export const DIRECT_ANSWERS_OFF = "Typed answers may be refused until Direct decision answers is on (Settings > Feature flags).";
-
 /** `/mission-control-answer` when the daemon did not answer its read of the inbox. */
 export const NOT_READ = "Mission Control did not answer, so nothing opened. Try again in a moment.";
-
-/** `/mission-control-answer` once the preview, or Headless mode under it, turned off after the command was declared. */
-export const PREVIEW_OFF =
-  "Answer in Claude Code is off. It needs Headless mode and the Answer in Claude Code preview on in Mission Control under Settings > Feature flags.";
 
 /** The command's answer: how many questions open, and each the dashboard keeps. */
 export function openingLine(asked: number, dashboard: readonly string[]): string {

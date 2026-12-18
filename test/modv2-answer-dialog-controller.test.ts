@@ -4,7 +4,7 @@ import type { DaemonResult } from "../src/mod/client.ts";
 import type { HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchReceipt } from "../src/shared/home-dispatch.ts";
 import { HOME_DISPATCH_ALREADY_SETTLED } from "../src/shared/home-dispatch-inbox.ts";
 import { createAnswerDialog, type AnswerDialogDeps } from "../src/modv2/hooks/answer-dialog-controller.ts";
-import { DIRECT_ANSWERS_OFF, NOTHING_WAITING, NOT_READ, PREVIEW_OFF, RECOMMENDED_SUFFIX, moreLabel, settledLine } from "../src/modv2/hooks/answer-dialog-model.ts";
+import { NOTHING_WAITING, NOT_READ, RECOMMENDED_SUFFIX, moreLabel, settledLine } from "../src/modv2/hooks/answer-dialog-model.ts";
 import { EMPTY_QUEUE, lineUp, takeNext } from "../src/modv2/hooks/answer-dialog-queue.ts";
 import type { InboxAnswerRequest } from "../src/modv2/hooks/inbox-controller.ts";
 import { inbox, item } from "./helpers/modv2-inbox-fixtures.ts";
@@ -23,9 +23,7 @@ function waiting(reviewId: string, changedAt: number, pending: Partial<NonNullab
   });
 }
 
-interface Flags { answerDialog?: boolean; directAnswers?: boolean }
-
-const inboxOf = (items: HomeDispatchInboxItem[], flags: Flags): HomeDispatchInbox => ({ ...inbox(items, items.map((it) => it.taskId)), ...flags });
+const inboxOf = (items: HomeDispatchInboxItem[]): HomeDispatchInbox => inbox(items, items.map((it) => it.taskId));
 
 interface Asked { question: string; options: string[]; header: string; multiSelect?: true }
 
@@ -39,7 +37,7 @@ function harness(overrides: Partial<AnswerDialogDeps> = {}) {
   const pending: { resolve: (answer: string) => void; reject: (error: Error) => void }[] = [];
   const sent: InboxAnswerRequest[] = [];
   const notices: string[] = [];
-  const daemon = { items: [] as HomeDispatchInboxItem[], flags: { answerDialog: true, directAnswers: true } as Flags, down: false };
+  const daemon = { items: [] as HomeDispatchInboxItem[], down: false };
   let receipt: (request: InboxAnswerRequest) => DaemonResult<HomeDispatchReceipt> = (request) => {
     daemon.items = daemon.items.filter((it) => it.pending?.reviewId !== request.reviewId);
     return {
@@ -52,7 +50,7 @@ function harness(overrides: Partial<AnswerDialogDeps> = {}) {
       asked.push({ question, ...options });
       return new Promise((resolve, reject) => pending.push({ resolve, reject }));
     },
-    inbox: async () => (daemon.down ? { kind: "down" } : { kind: "ok", value: inboxOf(daemon.items, daemon.flags) }),
+    inbox: async () => (daemon.down ? { kind: "down" } : { kind: "ok", value: inboxOf(daemon.items) }),
     answer: async (request) => {
       sent.push(request);
       return receipt(request);
@@ -62,7 +60,6 @@ function harness(overrides: Partial<AnswerDialogDeps> = {}) {
     ...overrides,
   };
   const dialog = createAnswerDialog(deps);
-  dialog.setFlags({ answerDialog: true, directAnswers: true });
   return {
     dialog,
     daemon,
@@ -105,8 +102,8 @@ test("the queue: a run lines up what waits, oldest first, less the open one and 
 
 test("a question never opens by itself, from a poll's read or otherwise", async () => {
   const h = harness();
-  h.dialog.read(inboxOf([], h.daemon.flags));
-  h.dialog.read(inboxOf([waiting("r1", 1)], h.daemon.flags));
+  h.dialog.read(inboxOf([]));
+  h.dialog.read(inboxOf([waiting("r1", 1)]));
   await settle();
   assert.equal(h.asked.length, 0);
 });
@@ -252,7 +249,7 @@ test("a pick made after the session moved on is still sent; paging on after it i
 
 test("plans, diffs and dashboard-only items are listed with their links instead of opening", async () => {
   const h = harness();
-  h.dialog.setFlags({ dashboardUrl: "http://127.0.0.1:7317/" });
+  h.dialog.setDashboardUrl("http://127.0.0.1:7317/");
   h.daemon.items = [waiting("plan", 1, { kind: "plan", link: "/?plan=p&revision=1", options: undefined })];
   assert.equal(await h.command(), '"task plan" needs you in the dashboard: http://127.0.0.1:7317/?plan=p&revision=1');
   assert.equal(h.asked.length, 0);
@@ -266,25 +263,9 @@ test("the command with nothing waiting says so, and says so when the daemon did 
   assert.equal(await fresh.command(), NOT_READ);
 });
 
-test("with the preview off the command opens nothing and says so; read fresh, turned on it opens", async () => {
+test("the Answer count is how many questions the command would open, by the last read", () => {
   const h = harness();
-  h.daemon.items = [waiting("r1", 1)];
-  h.daemon.flags = { answerDialog: false, directAnswers: true };
-  assert.equal(await h.command(), PREVIEW_OFF);
-  assert.equal(h.dialog.enabled(), false);
-  assert.equal(h.asked.length, 0);
-  h.daemon.flags = { answerDialog: true, directAnswers: true };
-  assert.equal(await h.command(), "Opening 1 question.");
-  assert.equal(h.asked.length, 1);
-});
-
-test("with Direct decision answers off the command still opens, and says once that typed answers may be refused", async () => {
-  const h = harness();
-  h.daemon.flags = { answerDialog: true, directAnswers: false };
-  h.daemon.items = [waiting("r1", 1)];
-  assert.equal(await h.command(), `Opening 1 question.\n${DIRECT_ANSWERS_OFF}`);
-  assert.equal(h.asked.length, 1);
-  await h.dismiss();
-  assert.equal(await h.command(), "Opening 1 question.", "said once");
-  assert.ok(DIRECT_ANSWERS_OFF.length <= 100, "short enough to read whole");
+  assert.equal(h.dialog.waiting(), 0);
+  h.dialog.read(inboxOf([waiting("r1", 1), waiting("r2", 2), waiting("plan", 3, { kind: "plan", options: undefined })]));
+  assert.equal(h.dialog.waiting(), 2, "what the dashboard keeps is not counted");
 });

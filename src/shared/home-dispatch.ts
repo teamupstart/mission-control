@@ -112,13 +112,6 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
-  /**
-   * Whether the Answer dialog preview and Direct decision answers are on, as the inbox's fields of the
-   * same names say. Read at registration so the mod declares `/mission-control-answer` only with its
-   * flag on. Optional so an older daemon's answer still parses; absent means off.
-   */
-  answerDialog: z.boolean().optional(),
-  directAnswers: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
@@ -567,13 +560,6 @@ export const HomeDispatchInboxSchema = z.object({
   keyboardShortcuts: z.boolean().optional(),
   /** Foreman's presence, sent with the inbox the mod already polls. Optional so an older daemon's answer still parses. */
   foreman: HomeDispatchForemanSchema.optional(),
-  /**
-   * Whether the Answer dialog preview (`answer-dialog`) and its prerequisite, Direct decision answers
-   * (`inbox-direct-answers`), are on, sent with every inbox so the mod follows either flag at the next
-   * poll. Optional so an older daemon's answer still parses; absent means off.
-   */
-  answerDialog: z.boolean().optional(),
-  directAnswers: z.boolean().optional(),
 });
 export type HomeDispatchInbox = z.infer<typeof HomeDispatchInboxSchema>;
 

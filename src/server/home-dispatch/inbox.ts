@@ -16,7 +16,7 @@ import { answeringCallSign } from "@shared/voice-practice.ts";
 import { canMessage } from "@shared/pane.ts";
 import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
-import { ANSWER_DIALOG_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
@@ -645,7 +645,5 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
     prefs: { idleBandHidden: getUiConfig().idleBandHidden },
     foreman: foremanPresence(),
     keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
-    answerDialog: featureEnabled(ANSWER_DIALOG_FLAG_ID),
-    directAnswers: featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
   });
 };

@@ -1,7 +1,7 @@
 import type { HomeDispatchInbox, HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import type { DaemonResult } from "../../mod/client.ts";
 import { askKeys, freshAsks, noticesBetween, snapshotOf, type InboxSnapshot, type Notice } from "./notices.ts";
-import { POLL, nextPollDelay, type PollContext } from "./poll-policy.ts";
+import { nextPollDelay, type PollContext } from "./poll-policy.ts";
 import { isModApiRefusal } from "./version.ts";
 import { countsFromInbox, foremanStateOf, initialStatus, kindsFromInbox, sameStatus, type DegradedBy, type MissionStatus } from "./status.ts";
 
@@ -22,7 +22,7 @@ export interface PollerDeps {
   notify: (notices: readonly Notice[]) => void;
   /** Called on a poll that finds asks newly waiting on the person (`freshAsks`), never on the first. */
   newAsks?: (keys: readonly string[]) => void;
-  /** Every inbox read, the first included, for a reader that keeps its own view of it (the answer dialog). */
+  /** Every inbox read, the first included, for a reader that keeps its own view of it (the banner's Answer count). */
   read?: (inbox: HomeDispatchInbox) => void;
   after: (ms: number, fn: () => void) => { cancel: () => void };
   now: () => Promise<number>;
@@ -38,12 +38,6 @@ export interface Poller {
   noteActivity: (at: number) => void;
   /** Polls only while some component is visible; hiding every component stops the timer. */
   setEnabled: (enabled: boolean) => void;
-  /**
-   * While nothing is enabled, keeps reading at the quiet pace (`POLL.quietMs`) for `read` alone:
-   * no status toast and no `newAsks`, so a hidden banner stays silent. It is how a session learns a
-   * flag that changed mid-session, such as the answer dialog's preview turning on.
-   */
-  setWatching: (watching: boolean) => void;
   stop: () => void;
 }
 
@@ -62,7 +56,6 @@ export function createPoller(deps: PollerDeps): Poller {
   let failures = 0;
   let lastActivityAt = Number.NEGATIVE_INFINITY;
   let enabled = false;
-  let watching = false;
   let stopped = false;
   let inFlight = false;
   let again = false;
@@ -108,12 +101,11 @@ export function createPoller(deps: PollerDeps): Poller {
     deps.read?.(inbox);
     const notices = noticesBetween(seen, inbox);
     seen = snapshotOf(inbox);
-    // Watching only, nothing is shown, but what was seen still moves on, so nothing is announced late.
-    if (enabled && notices.length > 0) deps.notify(notices);
+    if (notices.length > 0) deps.notify(notices);
     const asks = askKeys(inbox);
     const fresh = freshAsks(asked, asks);
     asked = asks;
-    if (enabled && fresh.length > 0) deps.newAsks?.(fresh);
+    if (fresh.length > 0) deps.newAsks?.(fresh);
     return {
       health: "healthy",
       counts: countsFromInbox(inbox.counts),
@@ -134,19 +126,16 @@ export function createPoller(deps: PollerDeps): Poller {
     return reply.kind === "ok" ? live(reply.value) : fromFailure(reply);
   }
 
-  const polling = (): boolean => enabled || watching;
-
   /** When the pending timer is due, on `deps.now`'s clock. */
   let dueAt = Number.POSITIVE_INFINITY;
 
   /** `onlyEarlier`: keep a pending timer that is due sooner than the new schedule would be. */
   async function schedule(onlyEarlier = false): Promise<void> {
     const now = await deps.now();
-    if (stopped || !polling() || inFlight) return;
+    if (stopped || !enabled || inFlight) return;
     // A refusal stands for the session: polling again would only ask the same question.
     if (status.health === "degraded" && status.degradedBy === "modApi") return;
-    const paced = delayFor({ health: status.health, consecutiveFailures: failures, msSinceActivity: now - lastActivityAt });
-    const delay = enabled ? paced : Math.max(paced, POLL.quietMs);
+    const delay = delayFor({ health: status.health, consecutiveFailures: failures, msSinceActivity: now - lastActivityAt });
     if (onlyEarlier && timer && dueAt <= now + delay) return;
     cancelTimer();
     dueAt = now + delay;
@@ -154,7 +143,7 @@ export function createPoller(deps: PollerDeps): Poller {
   }
 
   async function tick(): Promise<void> {
-    if (stopped || !polling()) return;
+    if (stopped || !enabled) return;
     if (inFlight) {
       again = true;
       return;
@@ -192,15 +181,6 @@ export function createPoller(deps: PollerDeps): Poller {
       if (enabled === value) return;
       enabled = value;
       if (value) void tick();
-      // Hidden while watching: the timer set at the live pace gives way to the quiet one.
-      else if (watching) void schedule();
-      else cancelTimer();
-    },
-    setWatching: (value) => {
-      if (watching === value) return;
-      watching = value;
-      if (enabled) return;
-      if (value) void schedule();
       else cancelTimer();
     },
     stop: () => {

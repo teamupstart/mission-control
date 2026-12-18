@@ -15,10 +15,10 @@ const COMMAND = "mission-control-answer";
 /** A reply that dismisses the dialog. */
 const DISMISS = Symbol("dismiss");
 const ACTIVE_POLL_MS = 5_000;
-/** The poll policy's quiet interval, the pace a session watches at with nothing shown. */
-const QUIET_POLL_MS = 30_000;
+/** What the daemon answers every dispatch route with while Headless mode is off. */
+const HEADLESS_OFF = { error: "This feature is disabled.", feature: "headless-mode" };
 
-const registration = (flags: { answerDialog?: boolean; directAnswers?: boolean }) => ({
+const REGISTRATION = {
   sessionId: "s1",
   repoRoot: null,
   created: true,
@@ -27,8 +27,7 @@ const registration = (flags: { answerDialog?: boolean; directAnswers?: boolean }
   daemonVersion: "0.0.0",
   minModApi: 1,
   dashboardUrl: `${DAEMON}/`,
-  ...flags,
-});
+};
 
 function question(reviewId: string, changedAt: number, pending: Record<string, unknown> = {}) {
   return {
@@ -48,7 +47,8 @@ function question(reviewId: string, changedAt: number, pending: Record<string, u
 const labels = (n: number) => Array.from({ length: n }, (_, i) => `Option ${i + 1}`);
 
 interface World {
-  flags: { answerDialog?: boolean; directAnswers?: boolean };
+  /** Headless mode: off, the daemon refuses every dispatch route, registration included. */
+  headless: boolean;
   items: ReturnType<typeof question>[];
   replies: Array<string | typeof DISMISS>;
   asks: { question: string; header: string; labels: string[]; multiSelect: boolean }[];
@@ -59,15 +59,15 @@ interface World {
   whileOpen: (() => void) | null;
   /** Another session answered first: the daemon refuses this one's answer as already settled. */
   answeredElsewhere: boolean;
-  /** Holds the next registration's answer until it settles; the answer carries the flags as they were when asked. */
+  /** Holds the next registration's answer until it settles; the answer is Headless mode as it was when asked. */
   holdNextRegistration: Promise<void> | null;
   /** The daemon answers its inbox with an error, so a reader keeps what it last read. */
   inboxDown: boolean;
 }
 
 /** The engine beneath the mod, with a daemon whose inbox the test edits and a dialog it answers. */
-function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswers: true }) {
-  const state: World = { flags, items: [], replies: [], asks: [], posts: [], toasts: [], commands: [], whileOpen: null, answeredElsewhere: false, holdNextRegistration: null, inboxDown: false };
+function world(on: On, headless = true) {
+  const state: World = { headless, items: [], replies: [], asks: [], posts: [], toasts: [], commands: [], whileOpen: null, answeredElsewhere: false, holdNextRegistration: null, inboxDown: false };
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -97,12 +97,13 @@ function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswe
     const path = e.url.slice(DAEMON.length);
     const reply = (status: number, body: unknown) => ({ value: { status, ok: status === 200, headers: {}, text: JSON.stringify(body) } });
     if (path.startsWith("/dispatch/sessions")) {
-      const flags = state.flags;
+      const on = state.headless;
       const held = state.holdNextRegistration;
       state.holdNextRegistration = null;
       if (held) await held;
-      return reply(200, registration(flags));
+      return on ? reply(200, REGISTRATION) : reply(404, HEADLESS_OFF);
     }
+    if (!state.headless && path.startsWith("/dispatch/")) return reply(404, HEADLESS_OFF);
     if (path.startsWith("/dispatch/inbox")) {
       if (state.inboxDown) return reply(500, { error: "the inbox is down" });
       return reply(200, {
@@ -111,7 +112,6 @@ function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswe
         counts: { waiting: state.items.length, blocked: 0, ready: 0, running: 0, queued: 0, shelved: 0, failed: 0 },
         slots: { used: 0, ceiling: 4 },
         dashboardOnly: 0,
-        ...state.flags,
       });
     }
     if (path.startsWith("/dispatch/answers")) {
@@ -303,27 +303,15 @@ test("the command with nothing waiting says so", async ($, on) => {
   expect((await answer($, clock)).text).toBe("Nothing needs you right now.");
 });
 
-test("with the preview off nothing opens and the command is not declared", async ($, on) => {
-  const { clock, state } = world(on, { answerDialog: false, directAnswers: true });
+test("the command is declared at start, and with Headless mode off it opens nothing and says so", async ($, on) => {
+  const { clock, state } = world(on, false);
   await start($, clock);
+  expect(state.commands).toContain(COMMAND);
   state.items = [question("r1", 1)];
-  await clock.advance(ACTIVE_POLL_MS);
-  await clock.settle();
+  const ran = await answer($, clock);
+  expect(ran.text).toBe("Mission Control headless mode is turned off.");
+  expect(ran.exitCode).toBe(1);
   expect(state.asks).toHaveLength(0);
-  expect(state.commands).not.toContain(COMMAND);
-});
-
-test("with Direct decision answers off the command still opens, and says once that typed answers may be refused", async ($, on) => {
-  const { clock, state } = world(on, { answerDialog: true, directAnswers: false });
-  await start($, clock);
-  state.items = [question("r1", 1)];
-  state.replies = [DISMISS];
-  const first = await answer($, clock);
-  expect(first.text).toBe("Opening 1 question.\nTyped answers may be refused until Direct decision answers is on (Settings > Feature flags).");
-  expect(state.asks).toHaveLength(1);
-  state.replies = [DISMISS];
-  expect((await answer($, clock)).text).toBe("Opening 1 question.");
-  expect(state.toasts.filter((text) => /Direct decision answers/.test(text))).toHaveLength(0);
 });
 
 test("the banner's Answer button counts what the command would open, and a press opens them as the command does", async ($, on) => {
@@ -360,68 +348,53 @@ test("with nothing waiting the Answer button stays, quiet, and a press says noth
   await ui.unmount();
 });
 
-test("with the preview off the banner has no Answer button, and keeps its inbox toggle", async ($, on) => {
-  const { clock } = world(on, { answerDialog: false, directAnswers: true });
+test("with Headless mode off there is no Answer button: the daemon refuses the session, and the banner draws nothing", async ($, on) => {
+  const { clock } = world(on, false);
   await start($, clock);
   const ui = await $.ui.mount(BAND);
-  expect(await ui.find({ key: "inbox-toggle" })).toBeDefined();
+  expect(await ui.find({ key: "banner" })).toBeUndefined();
   expect(await ui.find({ key: "answer" })).toBeUndefined();
   await ui.unmount();
 });
 
-test("the preview turned on mid-session is noticed with the banner hidden, which declares the command", async ($, on) => {
-  const { clock, state } = world(on, { answerDialog: false, directAnswers: true });
+test("Headless mode turned on mid-session opens with the banner hidden: the command reads it live", async ($, on) => {
+  const { clock, state } = world(on, false);
   state.replies = ["Keep"];
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
   await $.command.run({ command: "mission-control", args: "off", origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
   await clock.settle();
-  expect(state.commands).not.toContain(COMMAND);
-
-  state.flags = { answerDialog: true, directAnswers: true };
-  await clock.advance(QUIET_POLL_MS);
-  await clock.settle();
-  expect(state.commands).toContain(COMMAND);
-
+  state.headless = true;
   state.items = [question("r1", 1)];
-  await clock.advance(QUIET_POLL_MS);
-  await clock.settle();
-  expect(state.asks).toHaveLength(0);
   await answer($, clock);
   expect(state.posts.map(answerOf)).toEqual([{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Keep" }]);
 });
 
-test("a registration answered after its wiring was replaced does not turn the new wiring's preview off", async ($, on) => {
-  const { clock, state } = world(on, { answerDialog: false, directAnswers: true });
+test("a registration answered after its wiring was replaced does not hide the new wiring's Answer button", async ($, on) => {
+  const { clock, state } = world(on, false);
   let release = () => undefined;
   state.holdNextRegistration = new Promise((resolve) => { release = resolve; });
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
-  // The session ends and starts again while its first registration, asked with the preview off, is unanswered.
+  // The session ends and starts again while its first registration, asked with Headless mode off, is unanswered.
   await $.session.end({ reason: "prompt_input_exit", sessionId: "s1", resume: { id: "s1" } });
-  state.flags = { answerDialog: true, directAnswers: true };
+  state.headless = true;
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
-  expect(state.commands).toContain(COMMAND);
-
   release();
   await clock.settle();
-  // The command's own read fails, so it goes by the flags the registrations left: the new one's.
-  state.inboxDown = true;
-  const ran = await $.command.run({ command: COMMAND, args: "" });
-  expect(ran.text).toBe("Nothing needs you right now.");
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ key: "answer" })).toBeDefined();
+  await ui.unmount();
 });
 
-test("the preview turned off mid-session leaves the command declared, and it says the preview is off", async ($, on) => {
+test("Headless mode turned off mid-session leaves the command declared, and it says so", async ($, on) => {
   const { clock, state } = world(on);
-  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
-  await clock.settle();
-  expect(state.commands).toContain(COMMAND);
-  state.flags = { answerDialog: false, directAnswers: true };
+  await start($, clock);
+  state.headless = false;
   state.items = [question("r1", 1)];
-  await clock.advance(ACTIVE_POLL_MS);
-  await clock.settle();
-  const ran = await $.command.run({ command: COMMAND, args: "" });
-  expect(ran.text).toMatch(/^Answer in Claude Code is off\./);
+  const ran = await answer($, clock);
+  expect(ran.text).toBe("Mission Control headless mode is turned off.");
+  expect(state.commands).toContain(COMMAND);
   expect(state.asks).toHaveLength(0);
 });

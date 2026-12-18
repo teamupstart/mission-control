@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeDispatchInbox, HomeSessionRegistrationAnswer } from "../src/shared/home-dispatch.ts";
 import type { DaemonResult } from "../src/mod/client.ts";
-import { POLL } from "../src/modv2/hooks/poll-policy.ts";
 import { createPoller, type PollerDeps } from "../src/modv2/hooks/poller.ts";
 import type { Notice } from "../src/modv2/hooks/notices.ts";
 import type { MissionStatus } from "../src/modv2/hooks/status.ts";
@@ -55,7 +54,6 @@ function harness(
   const published: MissionStatus[] = [];
   const notices: Notice[] = [];
   const reads: HomeDispatchInbox[] = [];
-  const asks: string[] = [];
   const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
   const calls = { register: 0, inbox: 0 };
   const deps: PollerDeps = {
@@ -77,9 +75,6 @@ function harness(
     read: (read) => {
       reads.push(read);
     },
-    newAsks: (keys) => {
-      asks.push(...keys);
-    },
     after: (ms, fn) => {
       const timer = { ms, fn, cancelled: false };
       timers.push(timer);
@@ -97,7 +92,7 @@ function harness(
     live[0]!.cancelled = true;
     live[0]!.fn();
   };
-  return { poller: createPoller(deps), published, notices, reads, asks, calls, pending, fire };
+  return { poller: createPoller(deps), published, notices, reads, calls, pending, fire };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -237,42 +232,14 @@ test("a toast names what became new between polls, and the first poll announces 
   ]);
 });
 
-test("watching with nothing shown reads at the quiet pace and announces nothing, now or once shown", async () => {
-  const asking = (taskId: string): DaemonResult<HomeDispatchInbox> => {
-    const base = withItems([taskId, "Asks you", "waiting"]);
-    if (base.kind !== "ok") throw new Error("the fixture is ok");
-    const [first] = base.value.items;
-    const asked = { ...first!, pending: { reviewId: `r-${taskId}`, kind: "question", question: "Keep?", options: ["Keep"], allowsText: true, dashboardOnly: false } } as HomeDispatchInbox["items"][number];
-    return { kind: "ok", value: { ...base.value, items: [asked], needsYou: [taskId] } };
-  };
-  const h = harness({ register: [registration()], inbox: [inbox(), asking("a"), asking("a"), asking("a")] });
-  h.poller.setWatching(true);
-  await settle();
-  assert.equal(h.calls.inbox, 0, "watching does not fetch at once");
-  assert.equal(h.pending()[0]!.ms, POLL.quietMs);
-  h.fire();
-  await settle();
-  h.fire();
-  await settle();
-  assert.equal(h.reads.length, 2, "every read reaches the reader");
-  assert.deepEqual(h.notices, [], "a hidden banner stays silent");
-  assert.deepEqual(h.asks, [], "and opens nothing for a new ask");
-  assert.equal(h.pending()[0]!.ms, POLL.quietMs);
-
-  // Shown, it fetches at once at its own pace, and what the watch saw is not announced late.
+test("every inbox the poll reads, the first included, reaches the reader", async () => {
+  const h = harness({ register: [registration()], inbox: [inbox(), withItems(["a", "Asks you", "waiting"])] });
   h.poller.setEnabled(true);
   await settle();
-  assert.equal(h.calls.inbox, 3);
-  assert.deepEqual(h.notices, []);
-  assert.deepEqual(h.asks, []);
-  assert.equal(h.pending()[0]!.ms, 5000);
-  // Hidden again while watching, the timer goes back to the quiet pace; no watch, no timer.
-  h.poller.setEnabled(false);
+  h.fire();
   await settle();
-  assert.equal(h.pending().length, 1);
-  assert.equal(h.pending()[0]!.ms, POLL.quietMs);
-  h.poller.setWatching(false);
-  assert.equal(h.pending().length, 0);
+  assert.equal(h.reads.length, 2);
+  assert.equal(h.reads[1]!.items.length, 1);
 });
 
 test("after the daemon goes quiet the next poll starts a new comparison, so nothing is announced late", async () => {

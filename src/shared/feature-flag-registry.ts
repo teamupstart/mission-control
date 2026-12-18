@@ -7,8 +7,6 @@ import { VOICE_CUSTOM_WORDS_FLAG } from "./voice-custom-words.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
-/** The on-demand workflow band above the Claude Code prompt (`/mission-control-workflows`). Needs Headless mode. */
-export const HEADLESS_WORKFLOW_BAND_FLAG_ID = "headless-workflow-band" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 
@@ -454,14 +452,6 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Enables terminal dispatch authority.",
     keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
-  },
-  {
-    id: HEADLESS_WORKFLOW_BAND_FLAG_ID,
-    label: "Workflow band in Claude Code",
-    description: "Show workflow runs above the Claude Code prompt with /mission-control-workflows: each live session's stages, rounds, commands and pull request. Needs Headless mode.",
-    stage: "preview",
-    sessionSetting: "read-write",
-    keywords: ["headless", "workflow", "band", "stages", "rounds", "claude code", "mod", "mission-control-workflows"],
   },
   {
     id: "task-shaping",

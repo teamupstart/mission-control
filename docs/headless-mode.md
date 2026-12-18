@@ -392,11 +392,11 @@ The daemon side is unchanged: `GET /dispatch/workers/{workerSessionId}/launch-co
 
 ## The workflow band (preview)
 
-`/mission-control-workflows` shows workflow runs above the prompt, in the question picker's frame. It needs Headless mode and the **Workflow band in Claude Code** preview (`headless-workflow-band`); with the preview off the command says so and opens nothing. Run it again to close the band.
+`/mission-control-workflows` shows workflow runs above the prompt, in the question picker's frame. It is part of Headless mode (`headless-mode`): with Headless mode off the command says so and opens nothing. Run it again to close the band.
 
 The top row is one tab per run. It shows the open runs whose session is still live, then a dim `│ history` divider and the newest finished runs (completed, failed or cancelled), drawn dim with how each ended. Runs in this repository come first in each group. The band lists 3 finished runs; `/mission-control-workflows history N` opens it with N, from 0 to 20, for that open. Under the tabs are the run's workflow, its round as the dashboard counts it (`Round 2 of 16`), and its stages as a numbered list. The stage the run is on opens under its row: each check's command, status, exit code and run time, with the last lines of a failed or running command, and each reviewer's model, calls, time, cost and verdict. The stage that opens the pull request carries its number as a link, and opened shows the whole address.
 
-At an empty prompt ←/→ change run, ↑/↓ change stage and Tab cycles rounds. Once the band has the keyboard (Claude Code's `abovePrompt:focus` chord, `ctrl+x tab` by default, or a click), `r`/`R` cycle rounds and Esc closes it. The band polls every three seconds only while it is open.
+At an empty prompt ←/→ change run, ↑/↓ change stage and Tab cycles rounds, each only when it changes something; an arrow with nothing to move (one run, the first or last stage) is left to the prompt, so its history recall still works. Once the band has the keyboard (Claude Code's `abovePrompt:focus` chord, `ctrl+x tab` by default, or a click), `r`/`R` cycle rounds and Esc closes it. The band polls every three seconds only while it is open.
 
 The daemon walks the stages with the dashboard's own fold: `GET /dispatch/workflow-runs?history=N` lists the runs and `GET /dispatch/workflow-runs/{runId}?round=N` answers one run's stages at one round, redacted as every session's read of a run is (`src/server/home-dispatch/workflow-band.ts`, covered by `test/home-dispatch-workflow-band.test.ts`). The mod draws them (`src/modv2/hooks/workflow-band*.ts`, covered by `test/modv2-workflow-band.test.ts` and `src/modv2/engine-tests/workflow-band.test.ts`).
 

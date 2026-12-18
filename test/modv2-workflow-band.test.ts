@@ -6,8 +6,11 @@ import {
   BAND_COMMAND_USAGE,
   CLOSED_VIEW,
   NO_RUNS,
+  allRuns,
+  bandKeyChange,
   buildBand,
   cycleRound,
+  memberLabel,
   parseBandCommand,
   tabWindow,
   type BandRuns,
@@ -45,7 +48,7 @@ const VIEW: HomeDispatchWorkflowBandView = {
   stages: [
     {
       name: "Stage 1", tone: "failed", opensPullRequest: false,
-      members: [{ name: "test", kind: "check", tone: "failed" }],
+      members: [{ name: "Command · test", kind: "check", tone: "failed" }, { name: "Review", kind: "reviewer", tone: "waiting" }],
       rows: [{ key: "n1", tone: "failed", title: "$ npm test", meta: "Failed · exit 1 · 4m12s", note: "Command · test", tail: ["# fail 1"] }],
     },
     {
@@ -55,6 +58,7 @@ const VIEW: HomeDispatchWorkflowBandView = {
     },
   ],
 };
+const allTabs = allRuns;
 const open = (patch: Partial<WorkflowBandView> = {}): WorkflowBandView => ({ ...CLOSED_VIEW, isOpen: true, ...patch });
 const FRAME = { columns: 100, maxRows: 30, isFocused: false };
 
@@ -99,6 +103,8 @@ test("the band reads as the question picker: a rule, a filled chip for the chose
   assert.equal(chip.props.backgroundColor, "suggestion", "the chosen run is a filled chip");
   assert.match(text, /Round 2 of 16/);
   assert.doesNotMatch(text, /now on/, "the round the run is on is not repeated");
+  assert.match(text, /❯  1\. Stage 1 +✗ +test · Review/, "a stage row names its members, a check by its short name");
+  assert.doesNotMatch(text, /\[object Object\]|Command · test ·/);
   assert.match(text, /❯  1\. Stage 1/);
   assert.match(text, /\$ npm test {2}Failed · exit 1 · 4m12s/);
   assert.match(text, /│ # fail 1/, "a failed command shows its last lines");
@@ -186,4 +192,57 @@ test("/mission-control-workflows takes nothing, or history 0 to 20", () => {
   assert.deepEqual(parseBandCommand("History 20"), { kind: "history", count: 20 });
   for (const bad of ["history 21", "history", "history -1", "history 2.5", "10", "history 3 more"]) assert.deepEqual(parseBandCommand(bad), { kind: "invalid" }, bad);
   assert.match(BAND_COMMAND_USAGE, /history N/);
+});
+
+test("a member's name is its short form: a check's `Command · test` is `test`", () => {
+  assert.equal(memberLabel({ name: "Command · test" }), "test");
+  assert.equal(memberLabel({ name: "Review" }), "Review");
+  assert.equal(memberLabel({ name: "Command · \u001b[31mtest\u001b[0m" }), "test");
+});
+
+test("nothing the daemon wrote reaches the tree with an escape or a control character in it", () => {
+  const ESC = "\u001b";
+  const dirty: HomeDispatchWorkflowBandView = {
+    ...VIEW,
+    stages: [{
+      name: `${ESC}[1mStage${ESC}[0m`, tone: "failed", opensPullRequest: false,
+      members: [{ name: `Command · ${ESC}[31mtest${ESC}[0m`, kind: "check", tone: "failed" }],
+      rows: [{ key: "n1", tone: "failed", title: `$ ${ESC}[32mnpm test${ESC}[0m`, meta: `Failed${ESC}[2K`, note: `${ESC}]0;title\u0007note`, tail: [`${ESC}[31m# fail 1${ESC}[0m`, "bell\u0007"] }],
+    }],
+  };
+  const runs: BandRuns = { live: [run("a", { workflowName: `${ESC}[1mFlow`, sessionName: `Name${ESC}[0m`, repoRoot: `/work/${ESC}[31mrepo` })], history: [] };
+  const tree = drawWorkflowBand(UI, FRAME, { band: buildBand(runs, dirty, open()), runs, problem: null, loaded: true }, () => undefined);
+  const strings = walk(tree).flatMap((el) => (typeof el.props.children === "string" ? [el.props.children] : []));
+  // eslint-disable-next-line no-control-regex
+  assert.ok(strings.every((text) => !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(text)), "no escape or control character is drawn");
+  const text = strings.join("");
+  assert.match(text, /\$ npm test/);
+  assert.match(text, /# fail 1/);
+  assert.match(text, /Flow/);
+});
+
+test("a run whose stages failed to load says why instead of loading forever", () => {
+  const band = buildBand(RUNS, null, open())!;
+  const tree = drawWorkflowBand(UI, FRAME, { band, runs: RUNS, problem: "Mission Control answered 500.", loaded: true }, () => undefined);
+  assert.match(words(tree), /Mission Control answered 500\./);
+  assert.doesNotMatch(words(tree), /Loading this run/);
+});
+
+test("the prompt lends the band a key only when the key moves something", () => {
+  const one: BandRuns = { live: [run("a")], history: [] };
+  const single = { ...VIEW, rounds: [2] };
+  const alone = buildBand(one, single, open({ stageIndex: 0 }))!;
+  assert.equal(bandKeyChange(alone, allTabs(one), "left"), null, "one run: nothing to move to");
+  assert.equal(bandKeyChange(alone, allTabs(one), "up"), null, "first stage: up changes nothing");
+  assert.equal(bandKeyChange(alone, allTabs(one), "tab"), null, "one round: nothing to cycle");
+  assert.deepEqual(bandKeyChange(alone, allTabs(one), "down"), { kind: "stage", index: 1 });
+  const last = buildBand(one, single, open({ stageIndex: 1 }))!;
+  assert.equal(bandKeyChange(last, allTabs(one), "down"), null, "last stage: down changes nothing");
+  const many = buildBand(RUNS, VIEW, open())!;
+  assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "right"), { kind: "run", runId: "b" });
+  assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "left"), { kind: "run", runId: "b" }, "wraps");
+  assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "tab"), { kind: "round", round: 1 });
+  assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "R"), { kind: "round", round: 1 });
+  assert.equal(bandKeyChange(null, [], "left"), null, "no band: nothing");
+  assert.equal(bandKeyChange(buildBand(RUNS, null, open())!, allTabs(RUNS), "down"), null, "stages still loading");
 });

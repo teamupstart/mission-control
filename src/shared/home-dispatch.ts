@@ -112,11 +112,6 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
    */
   keyboardShortcuts: z.boolean().optional(),
-  /**
-   * Whether the workflow band preview is on: the modv2 plugin registers `/mission-control-workflows`
-   * only then. Optional so an older daemon's answer still parses; absent means off.
-   */
-  workflowBand: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
@@ -1116,6 +1111,10 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
   // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
+  // The workflow band above the Claude Code prompt: the runs it tabs, and one run's stages at one round
+  // (`src/shared/home-dispatch-workflow-band.ts`).
+  { method: "GET", path: "/dispatch/workflow-runs", owner: "workflow-band" },
+  { method: "GET", path: "/dispatch/workflow-runs/:id", owner: "workflow-band" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

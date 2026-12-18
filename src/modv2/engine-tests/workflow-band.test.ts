@@ -2,7 +2,7 @@
 // Not part of the repository's type check, as with the other engine tests: the kit it imports
 // (`claude-code/testing`) is the engine's own. `npm run test:modv2` copies this beside the bundle.
 //
-// The workflow band as the engine runs it: `/mission-control-workflows` opens it only with the preview on,
+// The workflow band as the engine runs it: `/mission-control-workflows` opens it only with Headless mode on,
 // as the registration answer says; open, it draws the daemon's runs and stages above the prompt, and a
 // stage row pressed opens that stage. The layout and the wording are covered by
 // `test/modv2-workflow-band.test.ts`, the daemon's walk by `test/home-dispatch-workflow-band.test.ts`.
@@ -12,7 +12,7 @@ import { expect, mock, test } from "claude-code/testing";
 const DAEMON = "http://127.0.0.1:7317";
 const REGISTRATION = {
   sessionId: "s1", repoRoot: "/work/mission-control", created: true, offerLauncher: false, launcherMenu: true,
-  counts: { running: 0, waiting: 0 }, daemonVersion: "0.0.0", minModApi: 1, dashboardUrl: DAEMON, workflowBand: true,
+  counts: { running: 0, waiting: 0 }, daemonVersion: "0.0.0", minModApi: 1, dashboardUrl: DAEMON,
 };
 const PR = "https://github.com/teamupstart/mission-control/pull/2465";
 const RUNS = {
@@ -29,7 +29,7 @@ const VIEW = {
 };
 const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 30, bodyColumns: 100, scroll: { offset: 0, bodyRows: 30 }, view: {} } } as const;
 
-function world(on: On, registration = REGISTRATION) {
+function world(on: On, registration: typeof REGISTRATION | null = REGISTRATION) {
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -48,6 +48,8 @@ function world(on: On, registration = REGISTRATION) {
     const path = e.url.slice(DAEMON.length);
     seen.paths.push(path);
     const ok = (body: unknown) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } });
+    // Headless mode off: the whole `/dispatch` group answers 404 with the flag's name.
+    if (registration === null) return { value: { status: 404, ok: false, headers: {}, text: JSON.stringify({ error: "This feature is disabled.", feature: "headless-mode" }) } };
     if (path.startsWith("/dispatch/sessions")) return ok(registration);
     if (path.startsWith("/dispatch/workflow-runs/")) return ok(VIEW);
     if (path.startsWith("/dispatch/workflow-runs")) return ok(RUNS);
@@ -70,7 +72,7 @@ test("the command opens the band on the daemon's runs: the chosen run, Round 2 o
   expect(opened.text).toMatch(/Workflow band open/);
   await clock.settle();
   expect(seen.paths.some((path) => path.startsWith("/dispatch/workflow-runs?"))).toBe(true);
-  expect(seen.paths).toContain("/dispatch/workflow-runs/run-1");
+  expect(seen.paths).toContain("/dispatch/workflow-runs/run-1?session=s1");
 
   const ui = await $.ui.mount(BAND);
   expect(await ui.find({ type: "Text", text: /Mod run gate/ })).toBeDefined();
@@ -92,11 +94,11 @@ test("the command opens the band on the daemon's runs: the chosen run, Round 2 o
   await after.unmount();
 });
 
-test("with the preview off the command says so and opens nothing", async ($, on) => {
-  const { clock, seen } = world(on, { ...REGISTRATION, workflowBand: false });
+test("with Headless mode off the command says so and opens nothing", async ($, on) => {
+  const { clock, seen } = world(on, null);
   await start($, clock);
   const answer = await $.command.run({ command: "mission-control-workflows", args: "" });
-  expect(answer.text).toMatch(/preview that is turned off/);
+  expect(answer.text).toMatch(/part of Headless mode/);
   expect(seen.paths.some((path) => path.startsWith("/dispatch/workflow-runs"))).toBe(false);
   const ui = await $.ui.mount(BAND);
   expect(await ui.find({ type: "Text", text: /Mod run gate/ })).toBeUndefined();

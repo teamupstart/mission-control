@@ -2,9 +2,7 @@
 
 The flag core stores one set of operator choices for this machine. The registry includes
 [Bug Fix Inspector](residents.md#built-in-residents),
-**Headless mode** (`headless-mode`),
-[Workflow band in Claude Code](headless-mode.md#the-workflow-band-preview) (`headless-workflow-band`),
-[Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Resident loop settings](residents.md#resident-loop-settings-preview) (`resident-loop-settings`, opt-in),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
@@ -251,8 +249,6 @@ retired: each id is in `RETIRED_FEATURE_FLAG_IDS`, a stored choice for it is ign
 next flag write, and Settings no longer lists it. `test/home-dispatch-routes.test.ts` fails if a
 dispatch route answers with the flag off, and `e2e/specs/headless-mode-extras.spec.ts` covers the
 live toggle.
-
-**Workflow band in Claude Code** (`headless-workflow-band`) adds `/mission-control-workflows` on top of Headless mode. With it off, `GET /dispatch/workflow-runs` and `GET /dispatch/workflow-runs/{runId}` answer 404 `{ feature: "headless-workflow-band" }`, the registration answer's `workflowBand` is false, and the command opens nothing. See [the workflow band](headless-mode.md#the-workflow-band-preview).
 
 **Enable all feature flags** opts in to current and future preview features, except opt-in flags, while preserving
 individual choices. If you previously switched anything off, enabling it asks: **Keep them

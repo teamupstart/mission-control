@@ -1,5 +1,4 @@
 import type { Handler } from "hono";
-import { HEADLESS_WORKFLOW_BAND_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   WORKFLOW_BAND_HISTORY_DEFAULT,
   HomeDispatchWorkflowBandQuerySchema,
@@ -18,7 +17,6 @@ import {
   type PipelineStatusTone,
   type StageWalkMember,
 } from "@shared/workflow-stage-status.ts";
-import { disabledFeatureResponse, featureEnabled } from "../feature-flags/index.ts";
 import { redactUnverifiedForSession } from "../workflows/session-redaction.ts";
 import { resolveCaller } from "./caller.ts";
 import { sameRepo } from "./inbox.ts";
@@ -26,7 +24,7 @@ import type { HomeDispatchHandler } from "./stub.ts";
 
 // `GET /dispatch/workflow-runs` and `GET /dispatch/workflow-runs/:id`: what the workflow band above the
 // Claude Code prompt draws (`/mission-control-workflows`). Pure reads. Behind Headless mode, as every
-// `/dispatch` route is, and behind the band's own preview flag, read per request so it applies live.
+// `/dispatch` route is.
 
 /**
  * The runs worth a tab: open, and bound to a session that is alive now. A run whose session has gone
@@ -97,8 +95,28 @@ export function duration(ms: number | null): string {
   return m < 60 ? `${m}m${String(s % 60).padStart(2, "0")}s` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}m`;
 }
 
+// eslint-disable-next-line no-control-regex
+const OSC = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g;
+// eslint-disable-next-line no-control-regex
+const CSI = /\u001b\[[0-?]*[ -/]*[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const ESCAPE = /\u001b[@-Z\\-_]?/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+
+/**
+ * One line of text a command, a model or a person wrote, with escape sequences and control characters
+ * removed. The band draws these in a terminal that refuses a tree whose text holds an escape, so a
+ * command's colour codes must never reach it. The mod strips them again; this keeps them off the wire.
+ */
+export function bandText(text: string): string {
+  return text.replace(OSC, "").replace(CSI, "").replace(ESCAPE, "").replace(/[\t\r\n]+/g, " ").replace(CONTROL, "").trim();
+}
+
+const bandNote = (text: string | null | undefined): string | null => (text ? bandText(text) || null : null);
+
 function lastLines(text: string, count: number): string[] {
-  return text.split("\n").map((line) => line.trimEnd()).filter((line) => line.trim() !== "").slice(-count);
+  return text.split("\n").map((line) => bandText(line)).filter((line) => line !== "").slice(-count);
 }
 
 /** A reviewer's verdict is untyped JSON; its `summary`, when it has one, is the line the band shows. */
@@ -122,9 +140,9 @@ function bandRow(detail: WorkflowRunDetail, name: string, tone: PipelineStatusTo
     return {
       key,
       tone,
-      title: command ? `$ ${command}` : name,
+      title: bandText(command ? `$ ${command}` : name),
       meta: [skipped ? "skipped" : status.label, exit, ran].filter(Boolean).join(" · "),
-      note: skipped ? outcome.note : command ? name : null,
+      note: skipped ? bandNote(outcome.note) : command ? bandNote(name) : null,
       tail: outcome && (tone === "failed" || tone === "running") ? lastLines(outcome.output, TAIL_LINES) : [],
     };
   }
@@ -134,7 +152,7 @@ function bandRow(detail: WorkflowRunDetail, name: string, tone: PipelineStatusTo
   return {
     key,
     tone,
-    title: name,
+    title: bandText(name),
     meta: [
       status.label,
       attempt?.model ?? "",
@@ -142,7 +160,7 @@ function bandRow(detail: WorkflowRunDetail, name: string, tone: PipelineStatusTo
       ran,
       cost > 0 ? `$${cost.toFixed(2)}` : "",
     ].filter(Boolean).join(" · "),
-    note: verdictSummary(attempt?.verdict ?? null) ?? attempt?.error ?? null,
+    note: bandNote(verdictSummary(attempt?.verdict ?? null) ?? attempt?.error),
     tail: [],
   };
 }
@@ -188,7 +206,6 @@ export function workflowBandView(detail: WorkflowRunDetail, round: number | unde
  * N finished runs after them, the caller's repository first in each.
  */
 export const workflowBandRunsHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
-  if (!featureEnabled(HEADLESS_WORKFLOW_BAND_FLAG_ID)) return disabledFeatureResponse(c, HEADLESS_WORKFLOW_BAND_FLAG_ID);
   const query = HomeDispatchWorkflowBandQuerySchema.safeParse(c.req.query());
   if (!query.success) return c.json({ error: "invalid query" }, 400);
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
@@ -205,13 +222,15 @@ export const workflowBandRunsHandler: HomeDispatchHandler = (deps): Handler => a
 };
 
 /**
- * `GET /dispatch/workflow-runs/:id?round=N`: one run's stages at one round. The detail is redacted as
+ * `GET /dispatch/workflow-runs/:id?session=&repo=&round=N`: one run's stages at one round, for a caller
+ * `resolveCaller` accepts, as the list is. The detail is redacted as
  * every session's read of a run is before anything is drawn from it.
  */
-export const workflowBandDetailHandler: HomeDispatchHandler = (deps): Handler => (c) => {
-  if (!featureEnabled(HEADLESS_WORKFLOW_BAND_FLAG_ID)) return disabledFeatureResponse(c, HEADLESS_WORKFLOW_BAND_FLAG_ID);
+export const workflowBandDetailHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
   const query = HomeDispatchWorkflowBandViewQuerySchema.safeParse(c.req.query());
   if (!query.success) return c.json({ error: "invalid query" }, 400);
+  const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
+  if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
   const manager = deps.workflows;
   if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
   const found = manager.run(c.req.param("id") ?? "");

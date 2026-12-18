@@ -1,3 +1,4 @@
+import { plain } from "../../mod/pane/text.ts";
 import type { HOME_DISPATCH_STAGE_TONES } from "@shared/home-dispatch.ts";
 import { WORKFLOW_BAND_HISTORY_DEFAULT, WORKFLOW_BAND_HISTORY_MAX } from "@shared/home-dispatch-workflow-band.ts";
 import type {
@@ -85,6 +86,16 @@ export function clip(text: string, columns: number): string {
   return text.length <= columns ? text : columns <= 1 ? "…" : `${text.slice(0, columns - 1)}…`;
 }
 
+/**
+ * A stage member as its row names it: a check arrives as `Command · test`, and the stage row shows
+ * `test`. The daemon's text can hold anything, so escapes and control characters are removed first.
+ */
+export function memberLabel(member: { name: string }): string {
+  const name = plain(member.name);
+  const at = name.lastIndexOf(" · ");
+  return at < 0 ? name : name.slice(at + 3);
+}
+
 /** The widest a tab's name is drawn. */
 export const TAB_NAME_COLUMNS = 30;
 
@@ -115,6 +126,45 @@ export function cycleRound(rounds: readonly number[], round: number, delta: numb
   if (rounds.length === 0) return undefined;
   const at = Math.max(0, rounds.indexOf(round));
   return rounds[(((at + delta) % rounds.length) + rounds.length) % rounds.length];
+}
+
+/** What a key does to the band: the one thing it moved. */
+export type BandChange =
+  | { kind: "run"; runId: string }
+  | { kind: "stage"; index: number }
+  | { kind: "round"; round: number };
+
+/** The keys the band answers, at the prompt (arrows, Tab) and on its own rows (`r`/`R` too). */
+export type BandKey = "left" | "right" | "up" | "down" | "tab" | "r" | "R";
+
+/**
+ * What `key` changes in the band, or null when it changes nothing: one run, the first or last stage, a
+ * run with a single round. The prompt lends the band its arrows only for a key that returns a change, so
+ * an arrow the band has no use for stays the prompt's (history recall).
+ */
+export function bandKeyChange(band: Band | null, tabs: readonly HomeDispatchWorkflowBandRun[], key: BandKey): BandChange | null {
+  if (!band) return null;
+  switch (key) {
+    case "left":
+    case "right": {
+      if (tabs.length < 2) return null;
+      const next = tabs[(band.index + (key === "left" ? -1 : 1) + tabs.length) % tabs.length]!;
+      return { kind: "run", runId: next.id };
+    }
+    case "up":
+    case "down": {
+      if (!band.stages || band.stage === null) return null;
+      const index = Math.min(band.stages.length - 1, Math.max(0, band.stage + (key === "up" ? -1 : 1)));
+      return index === band.stage ? null : { kind: "stage", index };
+    }
+    case "tab":
+    case "r":
+    case "R": {
+      if (!band.round) return null;
+      const round = cycleRound(band.rounds, band.round.number, key === "R" ? -1 : 1);
+      return round === undefined || round === band.round.number ? null : { kind: "round", round };
+    }
+  }
 }
 
 export interface BandRound {

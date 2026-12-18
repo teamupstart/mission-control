@@ -207,7 +207,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
       if (answer.kind === "ok") await workflowFixRegistered($, answer.value);
-      if (answer.kind === "ok") await workflowBandRegistered($, answer.value);
+      await workflowBandRegistered($, answer);
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -218,7 +218,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   await startLauncher($, { fetcher, session: { sessionId, cwd }, register }, freshStart && turns === 0);
   freshStart = false;
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
-  await startWorkflowBand($, { fetcher, sessionId, register });
+  startWorkflowBand({ fetcher, sessionId, register });
   startInbox($, { fetcher, sessionId, cwd, register });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,

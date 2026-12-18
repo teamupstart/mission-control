@@ -1,11 +1,13 @@
-import { GLYPH, HISTORY_DIVIDER, LEGEND, ROLE, TAB_NAME_COLUMNS, allRuns, clip, runMark, tabWindow, type Band, type BandRuns } from "./workflow-band-model.ts";
+import { plain } from "../../mod/pane/text.ts";
+import { GLYPH, HISTORY_DIVIDER, LEGEND, ROLE, TAB_NAME_COLUMNS, allRuns, clip, memberLabel, runMark, tabWindow, type Band, type BandRuns } from "./workflow-band-model.ts";
 
 /**
  * The workflow band as elements (`/mission-control-workflows`), in the question picker's frame: an
  * accent rule, the runs as tabs (live ones, then a divider and the finished ones, dim), the run's title and round, its stages as a numbered list with the
  * chosen one opened under its row, and a hint line with the glyphs' legend. Pure: the elements and the
  * callback come in, so the markup is tested with a recorder. Every colour is a theme key, and a glyph
- * or a word carries each meaning too.
+ * or a word carries each meaning too. Claude Code refuses a tree whose text holds an escape, which would
+ * blank the banner and launcher with it, so every string the daemon sent goes through `plain` first.
  */
 
 /** Every element the band draws has a key under this, so its focus and keys are told from the banner's and the launcher's. */
@@ -80,7 +82,7 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   }
 
   const { run, round, stages, stage } = band;
-  const names = runs.map((r) => r.sessionName ?? r.workflowName);
+  const names = runs.map((r) => plain(r.sessionName ?? r.workflowName));
   const { start, end } = tabWindow(names, band.index, inner, dividerAt);
   const tabs = ui.Box({
     key: `${KEY}:tabs`,
@@ -107,15 +109,15 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     ],
   });
 
-  const repo = run.repoRoot?.split("/").filter(Boolean).at(-1) ?? "";
+  const repo = plain(run.repoRoot?.split("/").filter(Boolean).at(-1) ?? "");
   const title = ui.Box({
     key: `${KEY}:title`,
     justifyContent: "space-between",
     gap: 2,
     children: [
       t("title:run", [
-        t("title:workflow", run.workflowName, { bold: true }),
-        t("title:about", ` · ${[repo, run.status.replaceAll("_", " "), band.finished ? "finished" : ""].filter(Boolean).join(" · ")}${problem ? " · stale" : ""}`, { dimColor: true }),
+        t("title:workflow", plain(run.workflowName), { bold: true }),
+        t("title:about", ` · ${[repo, plain(run.status).replaceAll("_", " "), band.finished ? "finished" : ""].filter(Boolean).join(" · ")}${problem ? " · stale" : ""}`, { dimColor: true }),
       ], { wrap: "truncate" }),
       // The round as the dashboard says it, and the round the run is on when this is an earlier one.
       round
@@ -129,6 +131,7 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   const head = [tabs, t("gap:tabs", " "), title, t("gap:title", " ")];
 
   if (!stages || stage === null) {
+    if (!round && problem) return framed([...head, t("none", problem, { color: "error" })]);
     const why = !round
       ? "Loading this run…"
       : `Round ${round.number} runs no stages${round.inspectorOnly ? " (GitHub Inspector only)" : ""}. Tab or r for another round.`;
@@ -136,7 +139,8 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
   }
 
   const pr = band.pullRequest;
-  const nameWidth = Math.min(28, Math.max(...stages.map((s) => s.name.length)));
+  const stageNames = stages.map((s) => plain(s.name));
+  const nameWidth = Math.min(28, Math.max(...stageNames.map((name) => name.length)));
   const stageRow = (i: number) => {
     const column = stages[i]!;
     const lit = i === stage;
@@ -145,14 +149,14 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
     const row = ui.Button({
       key: k,
       plain: true,
-      label: `${i + 1}. ${column.name}`,
+      label: `${i + 1}. ${stageNames[i]}`,
       ...(lit ? { autoFocus: true } : {}),
       onPress: () => onPickStage(i),
       children: [
         ui.Text({ key: `${k}:lead`, color: lit ? "suggestion" : undefined, children: `${lit ? "❯" : " "} ${String(i + 1).padStart(2)}. ` }),
-        ui.Text({ key: `${k}:name`, bold: lit, children: clip(column.name, nameWidth).padEnd(nameWidth) }),
+        ui.Text({ key: `${k}:name`, bold: lit, children: clip(stageNames[i]!, nameWidth).padEnd(nameWidth) }),
         ui.Text({ key: `${k}:glyph`, color: ROLE[column.tone], children: `  ${GLYPH[column.tone]}` }),
-        ui.Text({ key: `${k}:members`, dimColor: true, children: `  ${clip(column.members.join(" · "), Math.max(8, inner - nameWidth - 12 - (withPr ? 8 : 0)))}` }),
+        ui.Text({ key: `${k}:members`, dimColor: true, children: `  ${clip(column.members.map(memberLabel).join(" · "), Math.max(8, inner - nameWidth - 12 - (withPr ? 8 : 0)))}` }),
       ],
     });
     // A Link cannot sit inside a Button, so the pull request's number stands beside its row.
@@ -167,7 +171,13 @@ export function drawWorkflowBand(ui: WorkflowBandElements, frame: WorkflowBandFr
 
   // The chosen stage opens under its row, as a picker option's description does.
   const lines: unknown[] = [];
-  const rows = stages[stage]?.rows ?? [];
+  const rows = (stages[stage]?.rows ?? []).map((row) => ({
+    ...row,
+    title: plain(row.title),
+    meta: plain(row.meta),
+    note: row.note === null ? null : plain(row.note),
+    tail: row.tail.map(plain),
+  }));
   const titleWidth = Math.min(30, Math.max(0, ...rows.map((row) => row.title.length)));
   for (const row of rows) {
     const k = `detail:${row.key}`;

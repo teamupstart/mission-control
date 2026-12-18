@@ -1,6 +1,6 @@
 // The workflow band's daemon side: which runs get a tab, the stages one run reads at one round (walked
 // with the dashboard's own fold), its pull request, and the two `/dispatch/workflow-runs` routes behind
-// Headless mode and the band's own preview.
+// Headless mode.
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { after, test } from "node:test";
@@ -94,6 +94,24 @@ test("a check's line is its command, its exit code and its run time, with the ta
   assert.deepEqual(passed.tail, [], "a passed command shows no output");
 });
 
+test("a command's colour codes and control characters never reach the wire", () => {
+  const ESC = "\u001b";
+  const detail = ladderDetail("reviewing");
+  detail.attempts = detail.attempts.map((a) => a.nodeId === LADDER_NODE.test
+    ? attempt(LADDER_NODE.test, {
+      verdict: { verdict: "fail" },
+      startedAt: 0,
+      finishedAt: 1_000,
+      output: { status: "failed", slot: "test", command: ["npm", `${ESC}[1mtest${ESC}[0m`], exitCode: 1, output: `ok\n${ESC}[31mnot ok 1${ESC}[0m\n${ESC}]0;title\u0007bell\u0007\n`, truncatedBytes: 0, note: `${ESC}[33mThe command exited 1.${ESC}[0m` },
+    })
+    : a);
+  const row = workflowBandView(detail, undefined, 0).stages![0]!.rows.find((r) => r.title === "$ npm test")!;
+  assert.deepEqual(row.tail, ["ok", "not ok 1", "bell"]);
+  // eslint-disable-next-line no-control-regex
+  const dirty = (text: string) => /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(text);
+  assert.equal([row.title, row.meta, row.note ?? "", ...row.tail].some(dirty), false);
+});
+
 test("an earlier round walks that round's submission, and a round the run never had falls back to the newest", () => {
   const detail = ladderDetail("changes");
   const first = submission({ id: "round-1", round: 1, status: "completed" });
@@ -172,19 +190,8 @@ function setFlag(id: string, enabled: boolean): void {
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
 }
 
-test("with the band's preview off, both routes answer the flag-off reply that names it", async () => {
+test("the list holds the live session's run and the detail is its stage view", async () => {
   setFlag("headless-mode", true);
-  setFlag("headless-workflow-band", false);
-  for (const path of [`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}`, "/dispatch/workflow-runs/run"]) {
-    const res = await get(path);
-    assert.equal(res.status, 404, path);
-    assert.equal(((await res.json()) as { feature?: string }).feature, "headless-workflow-band", path);
-  }
-});
-
-test("with the preview on, the list holds the live session's run and the detail is its stage view", async () => {
-  setFlag("headless-mode", true);
-  setFlag("headless-workflow-band", true);
   const listed = await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}`);
   assert.equal(listed.status, 200);
   const body = HomeDispatchWorkflowBandRunsSchema.parse(await listed.json());
@@ -192,21 +199,35 @@ test("with the preview on, the list holds the live session's run and the detail 
   assert.deepEqual(body.history?.map((run) => run.id), ["done-4", "done-3", "done-2"], "three finished runs unless asked");
   const ten = HomeDispatchWorkflowBandRunsSchema.parse(await (await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}&history=10`)).json());
   assert.equal(ten.history?.length, 4);
-  assert.equal((await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}&history=21`)).status, 400);
+  assert.equal((await get(`/dispatch/workflow-runs?repo=${encodeURIComponent(home)}&history=21`)).status, 400, "history past 20 is refused");
 
-  const viewed = await get("/dispatch/workflow-runs/run?round=3");
+  const viewed = await get(`/dispatch/workflow-runs/run?repo=${encodeURIComponent(home)}&round=3`);
   assert.equal(viewed.status, 200);
   const view = HomeDispatchWorkflowBandViewSchema.parse(await viewed.json());
   assert.deepEqual([view.runId, view.round?.number, view.pullRequest?.number], ["run", 3, 301]);
 
-  assert.equal((await get("/dispatch/workflow-runs/nope")).status, 404);
-  assert.equal((await get("/dispatch/workflow-runs/run?round=x")).status, 400);
+  assert.equal((await get(`/dispatch/workflow-runs/nope?repo=${encodeURIComponent(home)}`)).status, 404);
+  assert.equal((await get(`/dispatch/workflow-runs/run?repo=${encodeURIComponent(home)}&round=x`)).status, 400);
 });
 
-test("with Headless mode off, the whole group is off whatever the band's preview says", async () => {
-  setFlag("headless-workflow-band", true);
+test("both routes refuse a caller that names no session and is not the command line, as every dispatch read does", async () => {
+  setFlag("headless-mode", true);
+  const modHeaders = { host: "127.0.0.1:7317", "x-harness-token": ensureToken() };
+  for (const path of ["/dispatch/workflow-runs", "/dispatch/workflow-runs/run"]) {
+    const res = await app.request(path, { headers: modHeaders });
+    assert.equal(res.status, 400, path);
+    assert.match(((await res.json()) as { error: string }).error, /session is required/, path);
+    const stranger = await app.request(`${path}?session=unknown`, { headers: modHeaders });
+    assert.notEqual(stranger.status, 200, `${path} with an unregistered session`);
+  }
+  // The command line names its repository instead of a session, and is let in.
+  assert.equal((await get(`/dispatch/workflow-runs/run?repo=${encodeURIComponent(home)}`)).status, 200);
+  assert.equal((await get("/dispatch/workflow-runs/run")).status, 400, "the command line must say which repository");
+});
+
+test("with Headless mode off, both routes answer the flag-off reply that names it", async () => {
   setFlag("headless-mode", false);
-  const res = await get("/dispatch/workflow-runs/run");
+  const res = await get(`/dispatch/workflow-runs/run?repo=${encodeURIComponent(home)}`);
   assert.equal(res.status, 404);
   assert.equal(((await res.json()) as { feature?: string }).feature, "headless-mode");
 });

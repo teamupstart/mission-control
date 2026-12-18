@@ -7,7 +7,7 @@ import { HOME_DISPATCH_STAGE_TONES, HomeDispatchStageMemberSchema } from "./home
  * a tab, live runs and then the newest finished ones;
  * `GET /dispatch/workflow-runs/:id?round=N` answers one run's stages at one round, walked by the daemon
  * with the dashboard's own stage fold, so the mod draws them without carrying that fold in its bundle.
- * Both sit behind Headless mode and the `headless-workflow-band` preview. Browser-safe: the daemon and
+ * Both sit behind Headless mode and answer the caller `resolveCaller` accepts. Browser-safe: the daemon and
  * the Claude Code mod both import it. A later change only adds optional fields.
  */
 
@@ -28,6 +28,8 @@ export const HomeDispatchWorkflowBandQuerySchema = z.object({
 });
 
 export const HomeDispatchWorkflowBandViewQuerySchema = z.object({
+  session: z.string().optional(),
+  repo: z.string().optional(),
   /** The round to walk, as the dashboard numbers it; absent walks the newest round that runs stages. */
   round: z.coerce.number().int().nonnegative().optional(),
 });

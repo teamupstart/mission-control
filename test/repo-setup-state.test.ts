@@ -144,7 +144,7 @@ test("hiddenBecause takes the first reason in the contract's order", () => {
   const open: PreviousSetupRun = { openTask: mkTask({ id: "open", status: "running" }), candidates: [] };
   const needed: Parameters<typeof state.foldRepoSetupView>[1] = { state: "needed", ref: "main", baseOid: "a".repeat(40), reasons: ["no-agents-md"] };
   const fold = (check: Parameters<typeof state.foldRepoSetupView>[1], p: RepoSetupPromptRow | null, previous = open) =>
-    state.foldRepoSetupView("/r", check, p, previous, NOW).prompt.hiddenBecause;
+    state.foldRepoSetupView({ key: "/r", name: "r" }, check, p, previous, NOW).prompt.hiddenBecause;
   assert.equal(fold({ state: "set-up", ref: "main", baseOid: "a".repeat(40) }, prompt), "set-up");
   assert.equal(fold({ state: "not-applicable", why: "unknown" }, prompt), "not-applicable");
   assert.equal(fold({ state: "error", reason: "x" }, prompt), "error");
@@ -264,6 +264,18 @@ test("unmergedPrUrlsForTask keeps a current open pull request behind an earlier 
   assert.deepEqual(db.unmergedPrUrlsForTask(task.id), ["https://github.com/o/r/pull/7"]);
 });
 
+test("one view resolves the repository once: the check finds it, and every read takes its key", async () => {
+  const repo = checkout();
+  const git = await import("../src/server/util/git.ts");
+  // A resolved repository is handed down as is, never resolved again.
+  const resolved = state.resolveRepoSetupRepo(repo);
+  assert.equal(state.resolveRepoSetupRepo(resolved), resolved, "an already resolved repository is returned as is");
+  assert.equal(resolved.key, git.mainRepoRoot(repo));
+  const byPath = await state.repoSetupView(repo, { now: NOW });
+  const byRepo = await state.repoSetupView(resolved, { now: NOW });
+  assert.deepEqual(byRepo, byPath, "a resolved repository gives the same view as its path");
+});
+
 test("a linked worktree shares its main checkout's key and dismissal", async () => {
   const repo = checkout();
   const worktree = join(home, `wt-${++counter}`);
@@ -290,7 +302,11 @@ test("the registration view gives up within its budget and stops its git calls",
   const started = Date.now();
   assert.equal(await state.repoSetupViewWithin(repo, 1_000, { now: NOW, run: hanging }), null);
   assert.ok(Date.now() - started < 3_000, `answered at the budget, after ${Date.now() - started} ms`);
-  const pid = await until(() => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : null), 5_000);
+  // `echo $$ > file` creates the file before it writes the pid, so an empty or partial read waits.
+  const pid = await until(() => {
+    const value = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : Number.NaN;
+    return Number.isInteger(value) && value > 0 ? value : null;
+  }, 5_000);
   assert.ok(pid !== null && pid > 0, "the hanging child was started");
   const gone = await until(() => (alive(pid) ? null : true), 5_000);
   assert.equal(gone, true, `the git call (pid ${pid}) was stopped at the deadline`);

@@ -149,6 +149,8 @@ test("a git that stops answering after the checkout test is an error, never a nu
       : run(bin, args, opts);
   const check = await checkRepositorySetup(dir, { run: runner });
   assert.equal(check.state, "error");
+  // An error is never cached: the next check, with git answering again and no cache cleared, reads the repository.
+  assert.equal((await checkRepositorySetup(dir)).state, "set-up", "the error answer was not remembered");
 });
 
 test("an unanswered higher-priority default-branch lookup is an error, never a fallback to a lower one", async () => {
@@ -203,6 +205,8 @@ test("a stopped signal answers error, not a reason", async () => {
   const controller = new AbortController();
   controller.abort();
   assert.equal((await checkRepositorySetup(dir, { signal: controller.signal })).state, "error");
+  // A stopped check leaves nothing behind: the next one, unstopped and with no cache cleared, answers.
+  assert.equal((await checkRepositorySetup(dir)).state, "set-up", "the stopped answer was not remembered");
 });
 
 test("a repository with no commits needs setup, with every presence reason and no commit", async () => {

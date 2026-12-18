@@ -29,7 +29,30 @@ export function repoSetupKey(repoRoot: string): string {
 
 /** What the surfaces call a repository: its main checkout's directory name. */
 export function repoSetupName(repoRoot: string): string {
-  return basename(repoSetupKey(repoRoot)) || repoSetupKey(repoRoot);
+  return resolveRepoSetupRepo(repoRoot).name;
+}
+
+/**
+ * A repository resolved once: its key (`repoSetupKey`) and name. Finding the main checkout
+ * (`mainRepoRoot`) can run a synchronous git call, which no deadline can interrupt, so one request
+ * resolves the repository once and hands this down instead of a path.
+ */
+export interface RepoSetupRepo {
+  key: string;
+  name: string;
+}
+
+/** A repository as a path, or already resolved. Every function here takes either. */
+export type RepoSetupRef = string | RepoSetupRepo;
+
+export function resolveRepoSetupRepo(ref: RepoSetupRef): RepoSetupRepo {
+  if (typeof ref !== "string") return ref;
+  const key = repoSetupKey(ref);
+  return { key, name: basename(key) || key };
+}
+
+function keyOf(ref: RepoSetupRef): string {
+  return typeof ref === "string" ? repoSetupKey(ref) : ref.key;
 }
 
 export interface RepoSetupPromptRow {
@@ -56,10 +79,10 @@ function promptRow(row: PromptDbRow): RepoSetupPromptRow {
 }
 
 /** The stored choices for a repository, or null when none was ever made. */
-export function readRepoSetupPrompt(repoRoot: string): RepoSetupPromptRow | null {
+export function readRepoSetupPrompt(repo: RepoSetupRef): RepoSetupPromptRow | null {
   const row = openDb()
     .prepare("SELECT repo_root, quiet_until, never_at, updated_at FROM repo_setup_prompts WHERE repo_root = ?")
-    .get(repoSetupKey(repoRoot)) as PromptDbRow | undefined;
+    .get(keyOf(repo)) as PromptDbRow | undefined;
   return row ? promptRow(row) : null;
 }
 
@@ -76,8 +99,8 @@ export type RepoSetupRecordedChoice = "later" | "never" | "reset";
  *
  * A different choice adds its own field and leaves the other: Not now after Never keeps Never.
  */
-export function recordRepoSetupChoice(repoRoot: string, choice: RepoSetupRecordedChoice, now = Date.now()): RepoSetupPromptRow {
-  const key = repoSetupKey(repoRoot);
+export function recordRepoSetupChoice(repo: RepoSetupRef, choice: RepoSetupRecordedChoice, now = Date.now()): RepoSetupPromptRow {
+  const key = keyOf(repo);
   const db = openDb();
   const quietUntil = now + REPO_SETUP_QUIET_MS;
   if (choice === "later") {
@@ -100,7 +123,7 @@ export function recordRepoSetupChoice(repoRoot: string, choice: RepoSetupRecorde
          ON CONFLICT(repo_root) DO UPDATE SET quiet_until = NULL, never_at = NULL, updated_at = excluded.updated_at`,
     ).run(key, now);
   }
-  return readRepoSetupPrompt(key)!;
+  return readRepoSetupPrompt({ key, name: basename(key) || key })!;
 }
 
 /** Every repository marked Never, newest first, for the Settings list. */
@@ -125,10 +148,10 @@ export function isRepoSetupTask(taskId: string): boolean {
 }
 
 /** Every recorded setup task id for a repository, newest first. */
-function repoSetupTaskIds(repoRoot: string): string[] {
+function repoSetupTaskIds(key: string): string[] {
   const rows = openDb()
     .prepare("SELECT task_id FROM repo_setup_tasks WHERE repo_root = ? ORDER BY filed_at DESC, rowid DESC")
-    .all(repoSetupKey(repoRoot)) as Array<{ task_id: string }>;
+    .all(key) as Array<{ task_id: string }>;
   return rows.map((row) => row.task_id);
 }
 
@@ -146,10 +169,11 @@ export interface PreviousSetupRun {
  * contributes neither. A candidate is never a refusal by itself: the record reads a pull request
  * closed unmerged as open, so only GitHub decides.
  */
-export function openPreviousSetupRun(repoRoot: string, options: { launching?: string } = {}): PreviousSetupRun {
+export function openPreviousSetupRun(repo: RepoSetupRef, options: { launching?: string } = {}): PreviousSetupRun {
+  const resolved = resolveRepoSetupRepo(repo);
   const candidates: string[] = [];
   const seen = new Set<string>();
-  for (const taskId of repoSetupTaskIds(repoRoot)) {
+  for (const taskId of repoSetupTaskIds(resolved.key)) {
     for (const url of unmergedPrUrlsForTask(taskId)) {
       // One pull request recorded under two spellings (owner case, a trailing path) is one candidate.
       const key = pullRequestKey(url);
@@ -159,21 +183,21 @@ export function openPreviousSetupRun(repoRoot: string, options: { launching?: st
       }
     }
   }
-  return { openTask: openSetupTask(repoRoot, options), candidates };
+  return { openTask: openSetupTask(resolved, options), candidates };
 }
 
 /**
  * The newest existing setup task for a repository that is not done, cancelled or failed, leaving
  * out `launching`, or null. One indexed query, so the view reads no more than it shows.
  */
-export function openSetupTask(repoRoot: string, options: { launching?: string } = {}): Task | null {
+export function openSetupTask(repo: RepoSetupRef, options: { launching?: string } = {}): Task | null {
   const row = openDb()
     .prepare(
       `SELECT r.task_id FROM repo_setup_tasks r JOIN tasks t ON t.id = r.task_id
         WHERE r.repo_root = ? AND t.id IS NOT ? AND t.status NOT IN (${TERMINAL_TASK_STATUSES.map(() => "?").join(", ")})
         ORDER BY r.filed_at DESC, r.rowid DESC LIMIT 1`,
     )
-    .get(repoSetupKey(repoRoot), options.launching ?? null, ...TERMINAL_TASK_STATUSES) as { task_id: string } | undefined;
+    .get(keyOf(repo), options.launching ?? null, ...TERMINAL_TASK_STATUSES) as { task_id: string } | undefined;
   return row ? getTask(row.task_id) ?? null : null;
 }
 
@@ -202,7 +226,7 @@ function hiddenBecause(
 
 /** Fold the stored state into a check's answer. Pure, so the order is tested on its own. */
 export function foldRepoSetupView(
-  repoRoot: string,
+  repo: RepoSetupRepo,
   check: RepoSetupCheck,
   prompt: RepoSetupPromptRow | null,
   previous: PreviousSetupRun,
@@ -212,8 +236,8 @@ export function foldRepoSetupView(
   const reason = hiddenBecause(check, quietUntil !== null, prompt?.neverAt != null, previous.openTask !== null);
   const task = previous.openTask;
   return {
-    repoRoot: repoSetupKey(repoRoot),
-    repoName: repoSetupName(repoRoot),
+    repoRoot: repo.key,
+    repoName: repo.name,
     check,
     prompt: {
       show: reason === null,
@@ -229,15 +253,18 @@ export function foldRepoSetupView(
  * open setup task. `show` is true only when the check says `needed`, no quiet period is running,
  * Never is not set, and no setup task is open.
  */
-export async function repoSetupView(repoRoot: string, options: RepoSetupViewOptions = {}): Promise<RepoSetupView> {
+export async function repoSetupView(ref: RepoSetupRef, options: RepoSetupViewOptions = {}): Promise<RepoSetupView> {
   const { now: fixedNow, ...checkOptions } = options;
-  const check = await checkRepositorySetup(repoRoot, checkOptions);
+  // Resolved once for the whole view: the check finds the main checkout itself, and every read
+  // below takes this key rather than looking it up again.
+  const repo = resolveRepoSetupRepo(ref);
+  const check = await checkRepositorySetup(typeof ref === "string" ? ref : repo.key, checkOptions);
   // The clock is read after the check, which can take a while, so a quiet period that ended
   // while git ran does not still hide the nudge.
   const now = fixedNow ?? Date.now();
   // The view shows only the open task; the pull request candidates are the setup task's to read.
-  const previous: PreviousSetupRun = { openTask: openSetupTask(repoRoot), candidates: [] };
-  return foldRepoSetupView(repoRoot, check, readRepoSetupPrompt(repoRoot), previous, now);
+  const previous: PreviousSetupRun = { openTask: openSetupTask(repo), candidates: [] };
+  return foldRepoSetupView(repo, check, readRepoSetupPrompt(repo), previous, now);
 }
 
 /** The registration answer's `repoSetup` block for a view, or null when the nudge does not show. */

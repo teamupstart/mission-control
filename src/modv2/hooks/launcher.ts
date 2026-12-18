@@ -516,12 +516,17 @@ export async function summonLauncher(
  * as typing closes it for Just chat. The steps already hold the person's choices, so it is left for
  * Esc, and `summonLauncher` says the launcher is busy.
  */
-export async function toggleLauncher($: EngineInterface): Promise<string | null> {
+export async function toggleLauncher($: EngineInterface, options: { requireLauncherFlag?: boolean } = {}): Promise<string | null> {
   if (state.phase === "menu") {
     await launcherEvent($, { type: "typed" });
     return null;
   }
-  return summonLauncher($, {});
+  return summonLauncher($, {}, options);
+}
+
+/** Whether the launcher's menu is up, untouched: what the banner's launcher toggle would close. */
+export function launcherMenuUp(): boolean {
+  return state.phase === "menu";
 }
 
 /**

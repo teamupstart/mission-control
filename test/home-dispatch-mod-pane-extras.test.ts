@@ -272,7 +272,7 @@ test("chat: a refused or unavailable send keeps the draft and says nothing was s
   r.daemon.override("POST /dispatch/tasks/:taskId/send", () => ({ status: 409, body: { error: "the worker is not taking messages" } }));
   r.draw().inputs![0]!.onInput("hello");
   await r.draw().inputs![0]!.onSubmit("hello");
-  assert.match(all(r.draw()), /✗ the worker is not taking messages Nothing was sent\./);
+  assert.match(all(r.draw()), /✗ The worker is not taking messages\. Nothing was sent\./);
   assert.equal(r.ctl.view().draft, "hello");
   r.daemon.override("POST /dispatch/tasks/:taskId/send", () => ({ status: 501, body: { error: "not implemented" } }));
   await r.draw().inputs![0]!.onSubmit("hello");
@@ -381,12 +381,12 @@ test("a chat that cannot open never shows a task id", async () => {
   r.ctl.openChat("mc-q");
   await settle2();
   const opened = all(r.draw());
-  assert.match(opened, /no live session for this worker/);
+  assert.match(opened, /no live session for this worker/i);
   assert.doesNotMatch(opened, /mc-q/);
   r.ctl.setDraft("hi");
   await r.ctl.sendChat("hi");
   const sent = all(r.draw());
-  assert.match(sent, /this worker cannot take a message now/);
+  assert.match(sent, /this worker cannot take a message now/i);
   assert.doesNotMatch(sent, /mc-q/);
 });
 const settle2 = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));

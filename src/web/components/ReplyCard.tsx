@@ -10,7 +10,7 @@ import { NO_SPOKEN_VERSION, REPLY_DELIVERY_REASON_LABELS, replyTitle, type Voice
 import { relativeTime } from "../lib/format.ts";
 import { useInboxWrittenDetail } from "../lib/inbox-categories.ts";
 import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
-import { canRetryRemainingReplies, type ReplyBatchOutcome } from "../lib/reply-batch.ts";
+import { canRetryRemainingReplies, replyBatchFailureText, type ReplyBatchOutcome } from "../lib/reply-batch.ts";
 import { rememberReplyDraftSource } from "../lib/reportDrafts.ts";
 import { useReportAuthorIdentity } from "../lib/sessionReports.ts";
 import { readHistory } from "../lib/transcript-history.ts";
@@ -511,7 +511,16 @@ export function ReplyGroupCard({
   }, [replies, name]);
 
   if (replies.length === 1) {
-    return <ReplyCard reply={latestReply} controls={controls} />;
+    // A group that shrank to this Reply after a failed batch still says why. The lone card's own
+    // Mark read is the retry, so the batch's Retry remaining is not offered.
+    return (
+      <>
+        {batchOutcome && !batchOutcome.ok && (
+          <p className="inbox-line inbox-error" role="alert">{replyBatchFailureText(batchOutcome)}</p>
+        )}
+        <ReplyCard reply={latestReply} controls={controls} />
+      </>
+    );
   }
 
   const summary = buildReplyGroupLocalSummary(replies, writtenDetail);
@@ -670,11 +679,7 @@ export function ReplyGroupCard({
 
         {batchOutcome && !batchOutcome.ok && (
           <div className="voice-reply-batch-error" role="alert">
-            <p className="inbox-line inbox-error">
-              {batchOutcome.clearedCount > 0
-                ? `Marked ${batchOutcome.clearedCount} of ${batchOutcome.totalCaptured} replies read. ${batchOutcome.remaining.length} captured ${batchOutcome.remaining.length === 1 ? "reply" : "replies"} could not be marked read: ${batchOutcome.error}`
-                : batchOutcome.error}
-            </p>
+            <p className="inbox-line inbox-error">{replyBatchFailureText(batchOutcome)}</p>
             {canRetryRemaining && (
               <InboxActionButton
                 action="mark-group-read"

@@ -18,6 +18,15 @@ export interface ReplyBatchOutcome {
   code?: string;
 }
 
+/** The sentence a failed batch is reported with: how many cleared, how many captured Replies remain, and why. */
+export function replyBatchFailureText(outcome: ReplyBatchOutcome): string {
+  if (outcome.clearedCount > 0) {
+    const left = outcome.remaining.length;
+    return `Marked ${outcome.clearedCount} of ${outcome.totalCaptured} replies read. ${left} captured ${left === 1 ? "reply" : "replies"} could not be marked read: ${outcome.error}`;
+  }
+  return outcome.error ?? "These replies could not be marked read.";
+}
+
 /**
  * Refusals that mean the captured set itself is no longer valid (the view changed under it), so
  * only a fresh view can act again. They match the `code` union `markReadBatch` returns.

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure } from "@shared/voice-replies.ts";
 import { dismissPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
@@ -51,6 +51,7 @@ import { InboxSplitView } from "./InboxSplitView.tsx";
 import {
   INBOX_SPLIT_KIND_LABELS,
   entryHoldsReply,
+  deepLinkReplyUnavailable,
   extractReplyDeepLinkId,
   inboxSplitEntries,
   initialQuestionFocusId,
@@ -499,7 +500,14 @@ export function AttentionInbox({
     : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
   const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
   const splitEntries = inboxSplitEntries(fold, snoozed, pinnedReport, { focusedInbox, writtenDetail });
-  const missingDeepLinkReply = focusedInbox && deepLinkReplyId !== null && !splitEntries.some((entry) => entryHoldsReply(entry, deepLinkReplyId));
+  // Decided once per open: a linked Reply the operator then clears is gone, not unavailable.
+  const deepLinkListed = deepLinkReplyId !== null && splitEntries.some((entry) => entryHoldsReply(entry, deepLinkReplyId));
+  const [deepLinkSeen, setDeepLinkSeen] = useState<string | null>(null);
+  useEffect(() => {
+    if (deepLinkListed) setDeepLinkSeen(deepLinkReplyId);
+  }, [deepLinkListed, deepLinkReplyId]);
+  const missingDeepLinkReply = focusedInbox && deepLinkReplyUnavailable({ deepLinkReplyId, listed: deepLinkListed, seen: deepLinkSeen });
+
 
   const inbox = (
     <Overlay

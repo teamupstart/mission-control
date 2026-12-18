@@ -597,6 +597,42 @@ export function extractReplyDeepLinkId(focusEntryKey: string | null | undefined)
   return id || null;
 }
 
+/** The Reply ids the selected card has held, kept for as long as that card stays selected. */
+export interface RetainedReplyIds {
+  readonly key: string | null;
+  readonly ids: readonly string[];
+}
+
+/**
+ * Remember every Reply a selected card has held while it stays selected, so a Reply that left the
+ * card (a peer window cleared it) still counts when the Inbox decides whether to close over its
+ * saved draft. Selecting another card starts over.
+ */
+export function retainSelectedReplyIds(
+  previous: RetainedReplyIds,
+  key: string,
+  current: readonly string[],
+): RetainedReplyIds {
+  if (previous.key !== key) return { key, ids: current };
+  const merged = new Set([...previous.ids, ...current]);
+  return merged.size === previous.ids.length ? previous : { key, ids: [...merged] };
+}
+
+/**
+ * Whether to tell the operator that a linked Reply is unavailable. Only a link that never resolved
+ * in this open: a Reply that was listed and then left (the operator cleared it, or it expired) is
+ * not an unavailable link, and saying so right after their own Mark read would be wrong.
+ *
+ * @param seen The Reply id this open has already seen listed, if any.
+ */
+export function deepLinkReplyUnavailable(input: {
+  deepLinkReplyId: string | null;
+  listed: boolean;
+  seen: string | null;
+}): boolean {
+  return input.deepLinkReplyId !== null && !input.listed && input.seen !== input.deepLinkReplyId;
+}
+
 /** What the Inbox decides when the selected entry settles away and leaves it with nothing to list. */
 export interface EmptyCloseStart {
   /** Close now: nothing is left to read and no saved draft depends on this view. */

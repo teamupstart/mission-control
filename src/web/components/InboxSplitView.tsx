@@ -22,12 +22,14 @@ import {
   nextSplitSelection,
   reportSyncKey,
   reportToToggle,
+  retainSelectedReplyIds,
   settleEmptyCloseHold,
   startEmptyCloseHold,
   stepKey,
   type InboxSplitEntry,
   type InboxSplitTab,
   type InboxViewBookmark,
+  type RetainedReplyIds,
   type SplitSelection,
 } from "../lib/inbox-split.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -158,10 +160,15 @@ export function InboxSplitView({
   }
   // Track reply IDs belonging to the currently selected entry so a vanishing Reply or Reply group
   // whose member had a preserved draft never closes the Inbox over that saved draft.
-  const selectedReplyIdsRef = useRef<readonly string[]>([]);
+  // Kept across a shrink: a Reply a peer window cleared from this card can still have a saved draft.
+  const selectedReplyIdsRef = useRef<RetainedReplyIds>({ key: null, ids: [] });
   const selectedEntryNow = visible.find((entry) => entry.key === selected);
   if (selectedEntryNow?.type === "item" && selectedEntryNow.item.kind === "voice_replies") {
-    selectedReplyIdsRef.current = selectedEntryNow.item.replies.map((reply) => reply.id);
+    selectedReplyIdsRef.current = retainSelectedReplyIds(
+      selectedReplyIdsRef.current,
+      selectedEntryNow.key,
+      selectedEntryNow.item.replies.map((reply) => reply.id),
+    );
   }
   const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
   if (change) {
@@ -170,9 +177,10 @@ export function InboxSplitView({
       : selected?.startsWith("reply:")
         ? selected.slice("reply:".length)
         : null;
+    const retainedReplyIds = selectedReplyIdsRef.current.key === selected ? selectedReplyIdsRef.current.ids : [];
     const candidateReplyIds = vanishedSingleReplyId !== null
-      ? [vanishedSingleReplyId, ...selectedReplyIdsRef.current]
-      : selectedReplyIdsRef.current;
+      ? [vanishedSingleReplyId, ...retainedReplyIds]
+      : retainedReplyIds;
     const matchedPreserved = preservedReplyDrafts.filter((draft) => candidateReplyIds.includes(draft.replyId));
     const preservedDraft = matchedPreserved.length > 0 || candidateReplyIds.some((id) => hasPreservedReplyDraft(id));
     const emptyClose = startEmptyCloseHold({

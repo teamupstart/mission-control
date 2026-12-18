@@ -251,3 +251,103 @@ test("groups verified conversation Replies once, preserves originals and drafts 
     await speaker.exit();
   }
 });
+
+// The controls that guard a wrong or half-finished action: a reply from a session that is gone says
+// its history is unavailable, a reply to a changed conversation waits for an explicit confirmation
+// and then carries it, and a batch the daemon did not answer offers Retry remaining for the same
+// captured Replies. The refusals are stubbed at the route so each outcome is exact; the server side
+// of each (`target-changed`, the batch refusals) is covered by the route tests.
+test("a gone session says its history is unavailable, a changed conversation asks before a reply is sent, and Retry remaining finishes a batch the daemon did not answer", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(240_000);
+  await enable(daemon);
+  await setFlag(daemon, "inbox-title-bar", true);
+  await setFlag(daemon, "focused-inbox", true);
+  await api(daemon, "/api/voice/config", { spokenReplies: { replyFiling: "always", replyScope: "all" } }, "PUT");
+  const speaker = await beSpeaker(daemon);
+  try {
+    const { session, identity } = await prepare(page, daemon);
+    const firstId = await send(daemon, session, "Fix CI for the spoken adapter probe.");
+    await expect.poll(() => replyState(daemon, firstId), { timeout: 30_000 }).toBe("filed");
+    const wire = await api<{ replies: VoiceReplyItem[] }>(daemon, "/api/voice/replies");
+    const real = wire.replies.find((r) => r.id === firstId);
+    expect(real?.conversationKey).toMatch(/^conv:[0-9a-f]{32}$/u);
+    const convKey = real!.conversationKey!;
+    const baseAt = real!.filedAt - 60_000;
+
+    withDaemonDb(daemon, (db) => {
+      const insert = db.prepare(`INSERT INTO voice_replies (
+        request_id, session_id, speaker_key, voice_id, author_name, author_spoken_name,
+        channel, written_text, truncated, takeaway, state, staged_at, confirmed_at, filed_at,
+        conversation_key
+      ) VALUES (?, ?, ?, ?, ?, ?, 'voice', ?, 0, ?, 'filed', ?, ?, ?, ?)`);
+      for (const [id, text, at] of [
+        ["rr-req-1", "Checked the parser fix on the release branch.", baseAt + 1000],
+        ["rr-req-2", "Waiting on the nightly archive job.", baseAt + 2000],
+      ] as const) {
+        insert.run(id, session.id, identity.sourceKey, identity.voiceId, "Finch", "Finch", text, text, at, at, at, convKey);
+      }
+      // A Reply whose session is no longer anywhere in the fleet, in a conversation of its own.
+      insert.run(
+        "rr-gone", "sdk:gone-heron", "session:sdk:gone-heron", identity.voiceId, "Heron", "Heron",
+        "Finished the migration and left the notes in the PR.", "Finished the migration.",
+        baseAt + 3000, baseAt + 3000, baseAt + 3000, `conv:${"ab".repeat(16)}`,
+      );
+    });
+    // Republish every filed Reply into the live registry.
+    await setFlag(daemon, "focused-inbox", false);
+    await setFlag(daemon, "focused-inbox", true);
+
+    await page.goto(`${daemon.baseURL}/#/fleet`);
+    const inbox = await openInbox(page);
+    await expect(repliesGroup(inbox).getByRole("option")).toHaveCount(2);
+
+    // 1. A Reply from a session that has ended says so, and still shows the stored copy.
+    await repliesGroup(inbox).getByRole("option").filter({ hasText: "Heron" }).click();
+    await expect(inbox.getByText(/Conversation history is no longer available in this window/)).toBeVisible();
+    await expect(inbox.getByText("Finished the migration and left the notes in the PR.")).toBeVisible();
+
+    // 2. A reply to a conversation that changed waits for confirmation, then carries it.
+    await repliesGroup(inbox).getByRole("option").filter({ hasText: "3 unread replies" }).click();
+    const groupCard = inbox.getByRole("article", { name: /Replies from .*: 3 unread replies/ });
+    await groupCard.getByRole("button", { name: "Show 3 originals" }).click();
+    const originals = groupCard.getByRole("region", { name: "Original replies (3)" });
+    await originals.getByRole("button", { name: "Select reply 3 of 3 to reply or follow up" }).click();
+    await originals.getByRole("textbox", { name: /Reply to Finch/ }).fill("Check the release branch too.");
+
+    const changed = "The originating conversation changed. Finch is now running in \"Finch Run 2\". Confirm handoff before sending.";
+    await page.route("**/api/voice/replies/*/reply", (route) => route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({ error: changed, code: "target-changed", currentTargetSessionId: session.id, currentTargetName: "Finch Run 2" }),
+    }), { times: 1 });
+    await originals.getByRole("button", { name: "Send reply" }).click();
+    await expect(originals.getByText(changed)).toBeVisible();
+    await expect(originals.getByRole("button", { name: "Send reply" })).toBeDisabled();
+    await expect(originals.getByRole("textbox", { name: /Reply to Finch/ })).toHaveValue("Check the release branch too.");
+
+    await page.route("**/api/voice/replies/*/reply", (route) => route.fulfill({
+      status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }),
+    }), { times: 1 });
+    const resent = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/reply"));
+    await originals.getByRole("button", { name: /Allow send to Finch Run 2/ }).click();
+    await expect(originals.getByRole("button", { name: "Send reply" })).toBeEnabled();
+    await originals.getByRole("button", { name: "Send reply" }).click();
+    expect((await resent).postDataJSON()).toMatchObject({ text: "Check the release branch too.", confirmTargetSessionId: session.id });
+
+    // 3. A batch the daemon did not answer offers Retry remaining for the same captured Replies.
+    await page.route("**/api/voice/replies/read-batch", (route) => route.fulfill({
+      status: 503, contentType: "application/json", body: JSON.stringify({ error: "The daemon is busy." }),
+    }), { times: 1 });
+    await groupCard.getByRole("button", { name: "Mark 3 read" }).click();
+    await expect(groupCard.getByText("The daemon is busy.")).toBeVisible();
+    await expect(groupCard.getByRole("button", { name: "Retry remaining (3)" })).toBeVisible();
+    expect(await replyState(daemon, firstId)).toBe("filed");
+
+    await groupCard.getByRole("button", { name: "Retry remaining (3)" }).click();
+    await expect(repliesGroup(inbox).getByRole("option").filter({ hasText: "3 unread replies" })).toHaveCount(0);
+    await expect.poll(() => replyState(daemon, firstId), { timeout: 15_000 }).toBe("handled");
+    await expect(repliesGroup(inbox).getByRole("option").filter({ hasText: "Heron" })).toHaveCount(1);
+  } finally {
+    await speaker.exit();
+  }
+});

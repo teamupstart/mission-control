@@ -24,16 +24,18 @@ import { Topbar } from "../src/web/components/Topbar.tsx";
 import {
   cachedReplyGroupSummary,
   clearReplyGroupSummaryCache,
+  deepLinkReplyUnavailable,
   entryHoldsReply,
   extractReplyDeepLinkId,
   inboxSplitEntries,
   inboxSplitTabCounts,
   initialSplitKey,
+  retainSelectedReplyIds,
   settleEmptyCloseHold,
   startEmptyCloseHold,
 } from "../src/web/lib/inbox-split.ts";
 import { inboxMarkName, inboxMarkTooltip } from "../src/web/lib/inbox-title-bar.ts";
-import { canRetryRemainingReplies, markReplyGroupRead, type ReplyBatchOutcome } from "../src/web/lib/reply-batch.ts";
+import { canRetryRemainingReplies, markReplyGroupRead, replyBatchFailureText, type ReplyBatchOutcome } from "../src/web/lib/reply-batch.ts";
 import { DEFAULT_TOPBAR_LAYOUT } from "../src/web/lib/topbar-items.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import { mkReport } from "./helpers/report-fixture.ts";
@@ -516,9 +518,19 @@ test("POST /api/voice/replies/read-batch enforces gates, origin/operator auth, s
   seedDbReply({ id: "b-4", filedAt: T0 + 4000, conversationKey: conv, text: "Fourth concurrent arrival" });
   assert.ok(replies.markRead("b-2"), "peer window marks b-2 read");
 
+  // A second, read-only connection sees only committed rows, so a removal event delivered before
+  // the batch's COMMIT would find these Replies still `filed`.
+  const { DatabaseSync } = await import("node:sqlite");
+  const peerView = new DatabaseSync(openDb().location()!, { readOnly: true });
+  t.after(() => peerView.close());
+  const stateSeenByPeer = (id: string) =>
+    (peerView.prepare("SELECT state FROM voice_replies WHERE request_id = ?").get(id) as { state: string }).state;
   const removedEvents: Array<{ id: string; reason?: string }> = [];
+  const committedWhenAnnounced: Record<string, string> = {};
   t.after(registry.subscribe(event => {
-    if (event.type === "voice_reply_remove") removedEvents.push({ id: event.id, reason: event.reason });
+    if (event.type !== "voice_reply_remove") return;
+    removedEvents.push({ id: event.id, reason: event.reason });
+    committedWhenAnnounced[event.id] = stateSeenByPeer(event.id);
   }));
 
   // Mark 3 read with original captured subset [b-1, b-2, b-3]: b-2 is idempotent, b-1 & b-3 clear, b-4 survives!
@@ -528,6 +540,7 @@ test("POST /api/voice/replies/read-batch enforces gates, origin/operator auth, s
   assert.deepEqual(okBody.clearedIds, ["b-1", "b-3"]);
   assert.deepEqual(okBody.alreadyHandledIds, ["b-2"]);
   assert.deepEqual(removedEvents, [{ id: "b-1", reason: "read" }, { id: "b-3", reason: "read" }]);
+  assert.deepEqual(committedWhenAnnounced, { "b-1": "handled", "b-3": "handled" }, "each removal is announced only after the batch committed");
   assert.ok(replies.get("b-4"), "concurrent 4th arrival survives Mark 3 read");
   assert.equal(replies.get("b-1"), null);
   assert.equal(replies.get("b-3"), null);
@@ -936,6 +949,27 @@ test("adopted terminal transfer keeps Replies in one group and allows seamless r
   assert.equal(groups.length, 1);
   assert.deepEqual(groups[0]!.replies.map(r => r.id), ["tr-r1", "tr-r2"]);
 
+  // The successor's own Reply is sent to the successor without a handoff prompt: the live key it is
+  // checked against (derived with the `__live__` placeholder) must equal the key stored at filing.
+  createPendingTurn({ noteKey: dstId, id: "tr-r3", text: "One more?", now: adoptedAt + 20, operatorTarget: { sessionId: dstId, answerPolicy: "questions" } });
+  const t3 = claimNextPendingTurn(dstId, adoptedAt + 20)!;
+  retireDeliveredPendingTurnKey("tr-r3", t3.revision, adoptedAt + 20, null, dstId, dstIdent);
+  openDb().prepare("UPDATE operator_request_deliveries SET channel = 'voice' WHERE request_id = 'tr-r3'").run();
+  const rec3 = stageWrittenReply(dstId, dstIdent, { requestId: "tr-r3", kind: "information", final: true, takeaway: "Ready to answer.", covers: false })!.receipt;
+  replies.stage(dstId, "tr-r3", { takeaway: "Ready to answer.", covers: false });
+  const m3 = toMessage({ type: "assistant", uuid: "u-tr-3", message: { role: "assistant", content: `Ready to answer.\n\n[mission-control:final receipt=${rec3}]`, stop_reason: "end_turn" } })!;
+  assert.equal(bindWrittenReply(dstIdent, m3), "tr-r3");
+  admitWrittenAnswer(registry, dstId, "tr-r3", "receipt", { recordId: "u-tr-3", text: "Ready to answer." }, replies);
+  assert.equal(replies.get("tr-r3")?.conversationKey, r2.conversationKey, "the successor's later Reply stays in the same verified conversation");
+  const successorSend = await app.request("/api/voice/replies/tr-r3/reply", {
+    method: "POST",
+    headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ text: "Go ahead." }),
+  });
+  assert.equal(successorSend.status, 200, await successorSend.clone().text());
+  assert.deepEqual(sent.map(entry => entry.sessionId), [dstId], "the reply went to the successor session, with no confirmation");
+  assert.equal(replies.get("tr-r3"), null, "an accepted send handles the Reply");
+
   // 2. Opting out of Replies category hides replies from `listedFor` and refuses batch mark read with 409 hidden.
   setUiConfig({ inbox: { ...UI_CONFIG_DEFAULTS.inbox, categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, replies: false } } });
   assert.deepEqual(replies.listedFor(r2.author.key), [], "hidden Replies category leaves listedFor empty");
@@ -1133,4 +1167,56 @@ test("a vanished Reply with a saved draft holds the empty Inbox open, and it clo
   render(0);
   assert.equal(closes, 1, "it closes exactly once after the draft clears");
   assert.equal(current, null);
+});
+
+test("a linked Reply the operator clears after the Inbox opened is not reported as unavailable, but one that never resolved is", () => {
+  const id = "r1";
+  assert.equal(deepLinkReplyUnavailable({ deepLinkReplyId: null, listed: false, seen: null }), false, "no link, nothing to report");
+  assert.equal(deepLinkReplyUnavailable({ deepLinkReplyId: id, listed: true, seen: null }), false, "listed: nothing to report");
+  assert.equal(deepLinkReplyUnavailable({ deepLinkReplyId: id, listed: false, seen: null }), true, "never resolved in this open: unavailable");
+  assert.equal(deepLinkReplyUnavailable({ deepLinkReplyId: id, listed: false, seen: id }), false, "it was listed and then the operator cleared it");
+  assert.equal(deepLinkReplyUnavailable({ deepLinkReplyId: id, listed: false, seen: "other" }), true, "an earlier sighting of a different Reply does not count");
+});
+
+test("a card that shrinks keeps the Replies it lost, so a saved draft for one still holds the emptied Inbox open", () => {
+  const key = "reply-group:g1";
+  let retained = retainSelectedReplyIds({ key: null, ids: [] }, key, ["a", "b"]);
+  retained = retainSelectedReplyIds(retained, key, ["b"]);
+  assert.deepEqual([...retained.ids].sort(), ["a", "b"], "a peer cleared a, and the card still remembers it");
+  assert.equal(retainSelectedReplyIds(retained, key, ["b"]), retained, "nothing new keeps the same value");
+  assert.deepEqual(retainSelectedReplyIds(retained, "reply-group:g2", ["c"]), { key: "reply-group:g2", ids: ["c"] }, "selecting another card starts over");
+
+  // a's saved draft is unsent when b is sent and the Inbox empties.
+  const drafts = [{ replyId: "a", reason: null as string | null }];
+  const settled = { emptied: true, held: false, submittedIsSelected: true };
+  const matched = drafts.filter((draft) => retained.ids.includes(draft.replyId));
+  assert.equal(startEmptyCloseHold({ ...settled, preservedDraft: matched.length > 0, matchedPreserved: matched }).closeNow, false, "a's draft keeps the Inbox open");
+  const latestOnly = drafts.filter((draft) => ["b"].includes(draft.replyId));
+  assert.equal(startEmptyCloseHold({ ...settled, preservedDraft: latestOnly.length > 0, matchedPreserved: latestOnly }).closeNow, true, "looking only at the latest render would have closed over it");
+});
+
+test("a failed batch says what cleared and what is left, and a request the daemon never answers settles as a retryable failure", async t => {
+  const captured = Array.from({ length: 3 }, (_, i) => mkReply({ id: `slow-${i}`, filedAt: T0 + i }));
+  const failed = (over: Partial<ReplyBatchOutcome> = {}): ReplyBatchOutcome => ({
+    ok: false, clearedCount: 0, totalCaptured: 3, remaining: captured, error: "Temporary storage busy.", ...over,
+  });
+  assert.equal(replyBatchFailureText(failed()), "Temporary storage busy.");
+  assert.equal(
+    replyBatchFailureText(failed({ clearedCount: 2, remaining: captured.slice(2) })),
+    "Marked 2 of 3 replies read. 1 captured reply could not be marked read: Temporary storage busy.",
+  );
+  assert.equal(replyBatchFailureText(failed({ error: null })), "These replies could not be marked read.");
+
+  // A daemon that accepts the request and never answers: the stub only ever rejects when aborted.
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = ((_input: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+  })) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const { api } = await import("../src/web/lib/api.ts");
+  const outcome = await markReplyGroupRead(voiceReplyGroupKey(captured[0]!), captured, (batch) => api.markVoiceRepliesReadBatch(batch, 20));
+  assert.equal(outcome.ok, false, "the request settled instead of staying pending");
+  assert.match(outcome.error ?? "", /took too long/);
+  assert.deepEqual(outcome.remaining.map((reply) => reply.id), ["slow-0", "slow-1", "slow-2"], "every captured Reply is still outstanding");
+  assert.equal(canRetryRemainingReplies(outcome), true, "a timeout carries no refusal code, so Retry remaining is offered");
 });

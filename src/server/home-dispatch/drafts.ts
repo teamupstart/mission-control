@@ -18,6 +18,8 @@ import {
 import { TASK_KIND_INFO, hasReviewableDiff, taskKindAllowsBacklog, taskKindBacklogRefusal } from "@shared/task.ts";
 import type { AgentType, Task, TaskKind } from "@shared/types.ts";
 import { modelLabel } from "@shared/model.ts";
+import { REPOSITORY_CLONE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { grillFirstDispatchBlock } from "../grill-first.ts";
 import { parseBody } from "../http-body.ts";
 import { openDb } from "../db.ts";
@@ -146,6 +148,17 @@ function kindRefusal(kind: TaskKind): Failure | null {
     return fail(400, `a ${kind} task cannot be dispatched from a session`);
   }
   return null;
+}
+
+/**
+ * The refusal for a draft with no repository. While cloning is available (the `repository-clone`
+ * preview) it says how to get one from a terminal, which is the only help a headless user without
+ * the checkout can act on, whether or not other repositories are indexed. With the preview off it
+ * is the short sentence it has always been.
+ */
+function noRepositoryRefusal(): string {
+  const plain = "the task needs a repo";
+  return featureEnabled(REPOSITORY_CLONE_FLAG_ID) ? `${plain}: clone one with "mctl clone owner/name", or start Claude Code in a checkout` : plain;
 }
 
 /**
@@ -436,7 +449,7 @@ export const confirmDraftHandler: HomeDispatchHandler = (deps): Handler => async
     return c.json(result(null, false));
   }
   if (draft.words.trim() === "") return c.json({ error: "the task needs a description" }, 400);
-  if (!draft.repoRoot) return c.json({ error: "the task needs a repo" }, 400);
+  if (!draft.repoRoot) return c.json({ error: noRepositoryRefusal() }, 400);
 
   // Claimed before the first await, so a second confirm cannot file the same draft again. A
   // refusal before the task exists releases the claim, so the person can fix it and retry.

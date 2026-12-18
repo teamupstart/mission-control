@@ -851,3 +851,36 @@ test("a model update that overlaps a kind change is never stored against an agen
   const after = await (await post("/dispatch/drafts/" + body.draftId, { sessionId: "s1", words: "y" })).json() as Record<string, unknown>;
   assert.ok(after.model === undefined || after.model === "claude-sonnet-5-5");
 });
+
+test("with cloning available, the repository refusal says how to get one, indexed repositories or not", async () => {
+  const { setRepoIndexConfig } = await import("../src/server/repo-index.ts");
+  const { invalidateReposCache, listReposScan } = await import("../src/server/repos.ts");
+  const ws = realpathSync(mkdtempSync(join(home, "ws-clone-")));
+  setRepoIndexConfig({ directories: [{ path: ws }] });
+  invalidateReposCache();
+  await register("s1", plain);
+  const refused = async (): Promise<unknown> => {
+    const draft = (await createDraft({ kind: "ship", words: "x", workflowId: "none" })).body;
+    const answer = await confirm(draft.draftId, "backlog");
+    assert.equal(answer.status, 400);
+    return (await answer.json() as any).error;
+  };
+  try {
+    // Preview off (the default): the sentence is the one it has always been.
+    assert.equal(await refused(), "the task needs a repo");
+
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: true });
+    assert.equal(await refused(), 'the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout');
+
+    // A repository in the index and a draft that still names none: the way to get one is still said.
+    git(join(ws, "indexed"));
+    assert.equal((await listReposScan({ rescan: true })).repos.length, 1);
+    assert.equal(await refused(), 'the task needs a repo: clone one with "mctl clone owner/name", or start Claude Code in a checkout');
+
+    // And the preview off again: the short sentence, whatever is indexed.
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: false });
+    assert.equal(await refused(), "the task needs a repo");
+  } finally {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: "repository-clone", enabled: false });
+  }
+});

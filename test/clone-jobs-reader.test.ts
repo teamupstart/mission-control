@@ -21,6 +21,7 @@ function job(id: string, state: RepoCloneJob["state"], percent: number | null = 
     trustError: null,
     error: null,
     agentConfig: [],
+    requestIds: [],
     startedAt: 1,
     endedAt: null,
   };

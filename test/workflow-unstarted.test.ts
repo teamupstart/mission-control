@@ -214,6 +214,13 @@ test("a submit in flight or done hides the row; a refusal keeps it, even after i
   const submittedQueue = { consumedGeneration: 1, decision: decision({ outcome: "operator_submitted", bindingPending: undefined }), recovery: null };
   assert.equal(workflowUnstarted(input({ queue: submittedQueue }))?.cause ?? null, null);
   assert.equal(workflowUnstarted(input({ queue: submittedQueue, record: record("refused") }))?.cause, "unknown_skip");
+  // A record a replaced binding left behind is no record for the binding that replaced it.
+  const replaced = { id: "b2", workflowVersionId: "v2", triggerMode: "foreman_complete" as const, state: "active" as const };
+  assert.equal(workflowUnstarted(input({ binding: replaced, record: record("submitted") }))?.bindingId, "b2",
+    "the replaced binding's submitted record hid its replacement's row");
+  const newVersion = { ...replaced, id: "b1" };
+  assert.equal(workflowUnstarted(input({ binding: newVersion, record: record("submitting") }))?.workflowVersionId, "v2",
+    "a record for another version hid the row");
 });
 
 test("an armed auto result carries its due time; notice mode never does", () => {

@@ -55,7 +55,7 @@ import { CHECK_WORKTREES_DIR, HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunch
 import { measureLeftoverBytes, WorktreeLeftovers } from "./worktrees/leftovers.ts";
 import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
 import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
-import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, managedCheckoutPathsAmong, taskNameRetirement, openDb, setAppConfig, walCheckpointMode } from "./db.ts";
+import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, managedCheckoutPathsAmong, taskNameRetirement, openDb, refuseInterruptedWorkflowUnstartedSubmits, setAppConfig, walCheckpointMode } from "./db.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
@@ -234,6 +234,11 @@ confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
 // The desktop window's launch colour follows the stored skin, whoever stored it.
 syncWindowBackground();
 for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recovery:", problem);
+// An unstarted-workflow start the previous daemon won but never settled shows its row again.
+const interruptedUnstartedSubmits = refuseInterruptedWorkflowUnstartedSubmits(Date.now());
+if (interruptedUnstartedSubmits > 0) {
+  console.warn(`[workflow-unstarted] settled ${interruptedUnstartedSubmits} interrupted start(s) as refused`);
+}
 // Only the daemon can read app_config. The Foreman imports the same runner in a separate
 // process and receives this resolved transport over HTTP. Resolve on every run so an API
 // config edit reaches the next call in both processes.

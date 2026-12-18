@@ -333,13 +333,13 @@ function stallKeys(scope: AlertScope): Set<string> {
 }
 
 /**
- * One stall's edge-trigger key. An unstarted workflow is keyed on its episode as well
- * (`unstartedStallFacts`' fingerprint), so a new episode on a session that was already stuck for
- * the same reason is news, while the same episode growing older is not.
+ * One stall's edge-trigger key. An unstarted workflow is keyed on its binding and intent episode,
+ * the same identity as its alert id, so a new episode on a session that was already stuck is
+ * news, while the same episode growing older, or changing cause, is not: one alert per episode.
  */
 function stallKey(st: Stall): string {
-  return st.kind === "workflow-unstarted" && st.fingerprint
-    ? `${st.sessionId}:${st.kind}:${st.fingerprint}`
+  return st.facts?.kind === "workflow-unstarted"
+    ? `${st.sessionId}:${st.kind}:${st.facts.bindingId}:${st.facts.episodeKey}`
     : `${st.sessionId}:${st.kind}`;
 }
 

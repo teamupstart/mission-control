@@ -3502,7 +3502,8 @@ not judged records `operator_submitted` as that generation's completion decision
 then skips it. A start on a generation Foreman already retired or held keeps that decision and
 adds `operator_submitted` to `foreman.log` with `previous=` naming the earlier one. The
 decision records the request: a start the workflow refuses adds `refused=` with the reason to
-that line, starts no run, and keeps the row with **Submit now**. The run
+that line, starts no run, and keeps the row with **Submit now**. A start Mission Control was
+stopped in the middle of returns the same way on the next launch. The run
 reserves the session's registered [workflow evidence](#evidence-preflight) exactly as a Foreman
 claim does, and the request id is fixed by the episode and generation, so a repeated click
 answers with the run it already started.

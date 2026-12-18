@@ -12,6 +12,7 @@ import type { PromptedCompletionOutcome, Session } from "@shared/types.ts";
 import { workflowRunIsOpen } from "@shared/workflow.ts";
 import {
   matchesUnstartedExpected,
+  recordFor,
   unstartedRequestId,
   workflowUnstarted,
   type WorkflowAutoSubmitRecord,
@@ -119,11 +120,7 @@ function readUnstarted(
 /** The stall facts one reading draws: what the row, the chip and the alert say. */
 function projectionOf(reading: UnstartedReading, foremanRunning: boolean): WorkflowUnstartedFacts {
   const { result, record } = reading;
-  const current = record
-    && record.episodeKey === result.episodeKey
-    && record.generation === result.generation
-    ? record
-    : null;
+  const current = recordFor(record, result);
   const objective = reading.objective;
   return {
     bindingId: result.bindingId,
@@ -261,7 +258,7 @@ export function submitUnstartedWorkflow(
     return {
       ok: false,
       status: 409,
-      code: begun.reason === "record_changed" ? "submit_in_progress" : "stale_expectation",
+      code: begun.reason === "record_changed" ? "submit_in_progress" : "generation_changed",
       error: begun.reason === "record_changed"
         ? "Another submit for this workflow is already in progress or done."
         : STALE,
@@ -350,6 +347,12 @@ export function acceptAndStartUnstartedWorkflow(
   const session = deps.registry.getSession(sessionId);
   if (!session || session.state === "exited") {
     return { ok: false, status: 404, code: "session_unavailable", error: "No such live session" };
+  }
+  // A replay of an accept-and-start that already won answers with its run: the acceptance and
+  // the start both happened, and the row they cleared no longer classifies.
+  const stored = readWorkflowAutoSubmit(noteKeyFor(session));
+  if (stored?.state === "submitted" && matchesUnstartedExpected(stored, expected)) {
+    return { ok: true, accepted: true, submit: submitUnstartedWorkflow(deps, sessionId, expected, "operator", now, true) };
   }
   const reading = readUnstarted(deps, session, now);
   if (

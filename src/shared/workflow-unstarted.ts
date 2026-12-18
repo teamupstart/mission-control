@@ -116,6 +116,18 @@ export function matchesUnstartedExpected(
   return EXPECTED_FIELDS.every((field) => subject[field] === expected[field]);
 }
 
+/**
+ * The stored record when it is about exactly this binding, version, intent episode and work
+ * generation, or null. A record a replaced binding left on the conversation is no record for the
+ * binding that replaced it, so it can neither hide nor arm that binding's row.
+ */
+export function recordFor(
+  record: WorkflowAutoSubmitRecord | null,
+  identity: WorkflowUnstartedExpected,
+): WorkflowAutoSubmitRecord | null {
+  return record && matchesUnstartedExpected(record, identity) ? record : null;
+}
+
 /** The body of both operator routes. */
 export const WorkflowUnstartedSubmitSchema = z.object({ expected: WorkflowUnstartedExpectedSchema }).strict();
 
@@ -234,21 +246,18 @@ export function workflowUnstarted(input: WorkflowUnstartedInput): WorkflowUnstar
   const episodeKey = intentEpisodeKey(goal);
   if (!episodeKey) return null;
   const generation = cycle.generation;
-  if (
-    record
-    && record.episodeKey === episodeKey
-    && record.generation === generation
-    && (record.state === "submitting" || record.state === "submitted")
-  ) return null;
+  const current = recordFor(record, {
+    bindingId: binding.id,
+    workflowVersionId: binding.workflowVersionId,
+    episodeKey,
+    generation,
+  });
+  if (current?.state === "submitting" || current?.state === "submitted") return null;
 
   // A refused (or, later, held or armed) record for this generation keeps its row even after its
   // own submit consumed the generation: the refusal is the news, and Submit now must stay reachable.
-  const recorded = record
-    && record.episodeKey === episodeKey
-    && record.generation === generation
-    && record.bindingId === binding.id
-    && (record.state === "refused" || record.state === "held" || record.state === "armed")
-    ? record.cause
+  const recorded = current?.state === "refused" || current?.state === "held" || current?.state === "armed"
+    ? current.cause
     : null;
   const cause = unstartedCause(input, generation, episodeKey, cycle.completedAt) ?? recorded;
   if (!cause) return null;
@@ -259,15 +268,11 @@ export function workflowUnstarted(input: WorkflowUnstartedInput): WorkflowUnstar
     || !input.foremanLive
     || !input.autoSubmitEnabled;
   const mode: WorkflowUnstartedMode = notice ? "notice" : "auto";
-  const armed = mode === "auto"
-    && record?.state === "armed"
-    && record.episodeKey === episodeKey
-    && record.generation === generation
-    && record.bindingId === binding.id;
+  const armed = mode === "auto" && current?.state === "armed";
   return {
     cause,
     mode,
-    dueAt: armed ? record.dueAt : null,
+    dueAt: armed ? current.dueAt : null,
     bindingId: binding.id,
     workflowVersionId: binding.workflowVersionId,
     episodeKey,

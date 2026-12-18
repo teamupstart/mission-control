@@ -32,6 +32,7 @@ const {
   getQueueRow,
   readWorkflowAutoSubmit,
   beginWorkflowUnstartedSubmit,
+  refuseInterruptedWorkflowUnstartedSubmits,
 } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -46,11 +47,15 @@ const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/ind
 const { WORKFLOW_AUTO_SUBMIT_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { unstartedProjections } = await import("../src/server/workflow-unstarted.ts");
 const { unstartedRequestId } = await import("../src/shared/workflow-unstarted.ts");
+const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
 
 openDb();
 const registry = new Registry();
 const personas = new PersonaManager(registry);
-const workflows = new WorkflowManager(registry, personas.store);
+// Context compaction is a model call; the fallback context keeps this suite off the network.
+const workflows = new WorkflowManager(registry, personas.store, {
+  compactContext: async (raw) => fallbackWorkflowContext(raw, "test fallback"),
+});
 const app = buildApp({
   registry,
   reviews: new ReviewManager(registry),
@@ -471,6 +476,83 @@ test("Accept intent and start workflow freezes the accepted objective into the r
     "the run did not freeze the accepted objective");
   const row = getQueueRow(seeded.noteKey);
   assert.equal(row?.promptedDecision?.outcome, "operator_submitted");
+
+  // A retry of the request that already won answers with its run rather than a stale refusal.
+  const replay = await post(seeded.sessionId, "accept-and-start", expectedFor(seeded, "intent:1:2"));
+  assert.equal(replay.status, 202, await replay.clone().text());
+  const replayed = (await replay.json()) as { accepted: boolean; runId: string; idempotent: boolean };
+  assert.equal(replayed.runId, body.runId, "a replayed accept-and-start started a second run");
+  assert.equal(replayed.idempotent, true);
+});
+
+test("a submit that loses the generation to Foreman answers generation_changed", async () => {
+  const seeded = seed("route-raced");
+  const session = registry.getSession(seeded.sessionId)!;
+  session.instrumented = false;
+  session.stateConfirmed = false;
+  assert.equal(project(seeded.sessionId)?.cause, "stale_signal");
+  // Foreman consumes the generation after the classification read the queue row and before the
+  // compare-and-set: the classification's goal read, after the submit's queue bootstrap, sits
+  // between the two.
+  const originalQueue = registry.getQueue.bind(registry);
+  const original = registry.getGoal.bind(registry);
+  let armed = false;
+  let raced = false;
+  registry.getQueue = ((...args: Parameters<typeof registry.getQueue>) => {
+    const queue = originalQueue(...args);
+    armed = true;
+    return queue;
+  }) as typeof registry.getQueue;
+  registry.getGoal = ((id: string) => {
+    if (id === seeded.sessionId && armed && !raced) {
+      raced = true;
+      consumePromptedGeneration({
+        noteKey: seeded.noteKey,
+        sessionCwd: repo,
+        generation: 1,
+        episodeKey: "intent:1:1",
+        ask: false,
+        directHandoff: null,
+        decision: { outcome: "workflow_claimed", summary: "Foreman claimed it", gaps: [] },
+        now: Date.now(),
+      });
+    }
+    return original(id);
+  }) as typeof registry.getGoal;
+  try {
+    const response = await post(seeded.sessionId, "submit", expectedFor(seeded));
+    assert.equal(response.status, 409);
+    assert.equal(((await response.json()) as { code: string }).code, "generation_changed");
+    assert.equal(raced, true, "the race never ran");
+  } finally {
+    registry.getGoal = original;
+    registry.getQueue = originalQueue;
+  }
+});
+
+test("a start the previous daemon never settled is refused at startup, and its retry starts the run", async () => {
+  const seeded = seed("interrupted", { decision: RETIRED_PENDING });
+  const facts = project(seeded.sessionId)!;
+  const begun = beginWorkflowUnstartedSubmit({
+    noteKey: seeded.noteKey,
+    sessionCwd: repo,
+    expected: expectedFor(seeded),
+    cause: facts.cause,
+    observedRecord: null,
+    consumedOutcome: "retired",
+    outcome: "operator_submitted",
+    summary: "test",
+    now: Date.now(),
+  });
+  assert.equal(begun.ok, true);
+  assert.equal(project(seeded.sessionId), null, "a submitting record should hide the row");
+  assert.ok(refuseInterruptedWorkflowUnstartedSubmits(Date.now()) >= 1);
+  const record = readWorkflowAutoSubmit(seeded.noteKey);
+  assert.equal(record?.state, "refused");
+  assert.equal(record?.refusalCode, "interrupted");
+  assert.equal(project(seeded.sessionId)?.refusalCode, "interrupted", "the interrupted start's row did not return");
+  const retry = await post(seeded.sessionId, "submit", expectedFor(seeded));
+  assert.equal(retry.status, 202, await retry.clone().text());
 });
 
 test("the run reserves the session's registered evidence like a Foreman claim", async () => {

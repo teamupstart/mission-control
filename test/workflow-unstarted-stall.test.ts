@@ -165,4 +165,7 @@ test("one away alert per episode, with an id that names the episode", () => {
   const refired = detectAlerts(scope([st]), scope([nextEpisode])).filter((a) => a.kind === "stuck");
   assert.equal(refired.length, 1, "a new episode did not alert");
   assert.notEqual(refired[0]!.id, fired[0]!.id);
+  const causeChanged = detectStall(s, [s], [], NO_UNPUSHED, now, TH, projected(facts({ cause: "human_ended" })))!;
+  assert.deepEqual(detectAlerts(scope([st]), scope([causeChanged])).filter((a) => a.kind === "stuck"), [],
+    "a cause change inside one episode alerted again");
 });

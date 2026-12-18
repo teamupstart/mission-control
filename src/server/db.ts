@@ -42,7 +42,9 @@ import { freshFeatureFlagsSeed } from "./feature-flags/seed.ts";
 import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlags } from "@shared/feature-flags.ts";
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
+  matchesUnstartedExpected,
   parseWorkflowAutoSubmitRecord,
+  recordFor,
   WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX,
   WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX,
   WorkflowAutoSubmitRecordSchema,
@@ -555,7 +557,8 @@ let checkpointer: WalCheckpointer | undefined;
 // 166: the `workflows.liveDeliverySet` marker: `false` on a fresh database, `true` on an existing
 //      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
 // 167: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 167;
+// 168: the unstarted-workflow safety net's nullable `foreman_queues.workflow_auto_submit` record.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 168;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -20989,7 +20992,10 @@ export interface BeginWorkflowUnstartedSubmitInput {
   expected: WorkflowUnstartedExpected;
   cause: WorkflowUnstartedCause;
   /** The stored record the recompute read, by identity and state, or null when there was none. */
-  observedRecord: Pick<WorkflowAutoSubmitRecord, "episodeKey" | "generation" | "state"> | null;
+  observedRecord: Pick<
+    WorkflowAutoSubmitRecord,
+    "bindingId" | "workflowVersionId" | "episodeKey" | "generation" | "state"
+  > | null;
   /**
    * The generation's decision the recompute read when it was already consumed, or null when the
    * generation was unconsumed. A consumed generation stays consumed and keeps this decision.
@@ -21011,9 +21017,9 @@ const OPERATOR_SUBMITTABLE: ReadonlySet<WorkflowAutoSubmitRecord["state"]> = new
 /**
  * Win the right to submit one unstarted workflow, in one transaction.
  *
- * The compare is the stored record against what the recompute read: the same episode, the same
- * generation and the same state, or no record (or one for another episode or generation) on both
- * sides. The set moves it to `submitting`, from absent, `armed`, `held` or `refused`; a record
+ * The compare is the stored record against what the recompute read: the same binding, version,
+ * episode, generation and state, or no record (or one for another binding, version, episode or
+ * generation) on both sides. The set moves it to `submitting`, from absent, `armed`, `held` or `refused`; a record
  * already `submitting` or `submitted` loses. That transition, not the generation consume, is the
  * single winner of any race between two clicks, two dashboards, or a click and Foreman.
  *
@@ -21034,10 +21040,10 @@ export function beginWorkflowUnstartedSubmit(
       .get(input.noteKey) as unknown as (QueueRow & { workflow_auto_submit: string | null }) | undefined;
     const stored = parseWorkflowAutoSubmitRecord(row?.workflow_auto_submit);
     const { expected } = input;
-    const sameEpisode = (record: Pick<WorkflowAutoSubmitRecord, "episodeKey" | "generation"> | null) =>
-      record !== null && record.episodeKey === expected.episodeKey && record.generation === expected.generation;
-    const storedCurrent = sameEpisode(stored) ? stored : null;
-    const observedCurrent = sameEpisode(input.observedRecord) ? input.observedRecord : null;
+    const storedCurrent = recordFor(stored, expected);
+    const observedCurrent = input.observedRecord && matchesUnstartedExpected(input.observedRecord, expected)
+      ? input.observedRecord
+      : null;
     if ((storedCurrent?.state ?? null) !== (observedCurrent?.state ?? null)) {
       d.exec("ROLLBACK");
       return { ok: false, reason: "record_changed" };
@@ -21113,20 +21119,15 @@ export function beginWorkflowUnstartedSubmit(
  */
 export function settleWorkflowUnstartedSubmit(
   noteKey: string,
-  expected: Pick<WorkflowUnstartedExpected, "episodeKey" | "generation">,
+  expected: WorkflowUnstartedExpected,
   outcome: { state: "submitted"; runId: string } | { state: "refused"; refusal: string; refusalCode: string },
   now: number,
   d: DatabaseSync = openDb(),
 ): WorkflowAutoSubmitRecord | null {
   d.exec("BEGIN IMMEDIATE");
   try {
-    const current = readWorkflowAutoSubmit(noteKey, d);
-    if (
-      !current
-      || current.state !== "submitting"
-      || current.episodeKey !== expected.episodeKey
-      || current.generation !== expected.generation
-    ) {
+    const current = recordFor(readWorkflowAutoSubmit(noteKey, d), expected);
+    if (current?.state !== "submitting") {
       d.exec("ROLLBACK");
       return null;
     }
@@ -21141,6 +21142,52 @@ export function settleWorkflowUnstartedSubmit(
         };
     d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
       .run(JSON.stringify(settled), now, noteKey);
+    d.exec("COMMIT");
+    return settled;
+  } catch (error) {
+    try {
+      d.exec("ROLLBACK");
+    } catch {
+      // The transaction already ended.
+    }
+    throw error;
+  }
+}
+
+/** The message a start the previous daemon never settled is refused with. */
+export const WORKFLOW_UNSTARTED_INTERRUPTED_REFUSAL =
+  "Mission Control stopped before this start finished. Submit again: a start that did begin is not repeated.";
+
+/**
+ * Settle every `submitting` record a previous daemon left behind as `refused` with code
+ * `interrupted`, so its row returns with Submit now. Run once at startup, before any request: a
+ * record is `submitting` only between one request's win and its settle, so at startup none is
+ * in flight. Refusing is safe either way, because a retry submits with the same deterministic
+ * request id and answers with the run that did start rather than starting a second one.
+ * Returns how many records it settled.
+ */
+export function refuseInterruptedWorkflowUnstartedSubmits(now: number, d: DatabaseSync = openDb()): number {
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    const rows = d.prepare(`SELECT note_key, workflow_auto_submit FROM foreman_queues
+      WHERE workflow_auto_submit IS NOT NULL AND json_valid(workflow_auto_submit)
+        AND json_extract(workflow_auto_submit, '$.state') = 'submitting'`)
+      .all() as { note_key: string; workflow_auto_submit: string }[];
+    const update = d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`);
+    let settled = 0;
+    for (const row of rows) {
+      const record = parseWorkflowAutoSubmitRecord(row.workflow_auto_submit);
+      if (record?.state !== "submitting") continue;
+      const refused: WorkflowAutoSubmitRecord = {
+        ...record,
+        state: "refused",
+        runId: null,
+        refusal: WORKFLOW_UNSTARTED_INTERRUPTED_REFUSAL,
+        refusalCode: "interrupted",
+      };
+      update.run(JSON.stringify(refused), now, row.note_key);
+      settled += 1;
+    }
     d.exec("COMMIT");
     return settled;
   } catch (error) {

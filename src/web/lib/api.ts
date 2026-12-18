@@ -1779,6 +1779,14 @@ async function request<T extends ActionResult = ActionResult>(
 
 const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
   request<T>("POST", path, body, options);
+
+/**
+ * How long an unstarted workflow's Submit now or Accept intent and start workflow may wait for
+ * the daemon. A start reserves the session's evidence, so it gets longer than an intent answer.
+ * A timeout reads as a failed request and re-enables the control; the retry is safe, because the
+ * daemon keys the start on the episode and answers a repeat with the run it already started.
+ */
+const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
@@ -2573,10 +2581,18 @@ export const api = {
    * unstarted-workflow Stuck row's Submit now. Names the episode the row was drawn for.
    */
   submitUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
-    post<UnstartedWorkflowResult>(`/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/submit`, { expected }),
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/submit`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
   /** Accept the session's current intent, then start its unstarted workflow on it, as one request. */
   acceptAndStartUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
-    post<UnstartedWorkflowResult>(`/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/accept-and-start`, { expected }),
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/accept-and-start`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
   /**
    * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
    * request id.

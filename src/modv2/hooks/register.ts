@@ -569,7 +569,8 @@ export function register(on: On, options: PluginOptions): void {
 
   // Claude no longer starts a task from the shell: every `mctl run` it attempts, dry run or not, is refused.
   on("tool.call", { tool: "Bash" }, async ($, e, next) => {
-    const refusal = launcherKnownOff() ? null : runGateBashRefusal(e.command);
+    // Not behind the Headless flag: `mctl setup`'s Bash pre-approval still applies with it off, so the shell stays refused.
+    const refusal = runGateBashRefusal(e.command);
     return refusal !== null ? { deny: refusal } : next(e);
   });
 

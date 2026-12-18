@@ -43,6 +43,8 @@ interface GateState {
   clarifying: boolean;
   /** A preview ran in the current turn: the turn is waiting on the operator whether or not it ended on a question. */
   previewedThisTurn: boolean;
+  /** The operator's last typed prompt answered a pending preview without approving it: the turn that answers it keeps the request pending. */
+  answeredPreview: boolean;
   /** The values the last preview resolved, which the real call must repeat. `null` before a preview or when it was not ready. */
   confirm: Record<string, unknown> | null;
   /** The operator's typed reply came after the last preview, and approved it: a revision or a question does not. */
@@ -58,6 +60,7 @@ const INITIAL: Readonly<GateState> = {
   spent: false,
   clarifying: false,
   previewedThisTurn: false,
+  answeredPreview: false,
   confirm: null,
   approved: false,
   startMode: "now",
@@ -112,19 +115,22 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   }
   const matched = dispatchIntentFor(prompt.text);
   // The reply to a preview that names Mission Control again ("yes, run it in Mission Control") still answers it.
-  if (g.clarifying && g.confirm !== null && !g.spent) {
+  // A prompt that is not an approval and asks for new Mission Control work is a fresh request, not a reply about the preview.
+  const freshRequest = matched !== null && !approvesPreview(prompt.text);
+  if (g.clarifying && g.confirm !== null && !g.spent && !freshRequest) {
     // The operator may change when it starts, in words; a preview that no longer agrees stops being approvable.
     const startMode = startModeIn(prompt.text) ?? g.startMode;
     const approved = approvesPreview(prompt.text);
     // A reply that is not an approval (a change, a question) leaves the preview it answered behind: only a new preview can be approved.
-    g = { ...g, startMode, approved, confirm: approved || startMode !== g.startMode ? g.confirm : null, open: true, clarifying: false };
+    g = { ...g, startMode, approved, confirm: approved || startMode !== g.startMode ? g.confirm : null, open: true, clarifying: false, answeredPreview: !approved };
     return null;
   }
   // A new request carries a new task's worth of authority and starts without a preview.
   // A reply to a question that is not about a preview keeps the request's own authority, and approves nothing.
+  const answered = g.clarifying && matched === null && !approvesPreview(prompt.text);
   g = matched !== null
-    ? { ...g, spent: false, confirm: null, approved: false, startMode: matched, unknownOutcome: false, open: true, clarifying: false }
-    : { ...g, startMode: g.clarifying ? (startModeIn(prompt.text) ?? g.startMode) : g.startMode, open: g.clarifying, clarifying: false };
+    ? { ...g, answeredPreview: false, spent: false, confirm: null, approved: false, startMode: matched, unknownOutcome: false, open: true, clarifying: false }
+    : { ...g, startMode: g.clarifying ? (startModeIn(prompt.text) ?? g.startMode) : g.startMode, open: g.clarifying, clarifying: false, answeredPreview: answered };
   return matched;
 }
 
@@ -132,7 +138,7 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
 export function runGateTurnComplete(answer: string, agentId: string | undefined): void {
   if (agentId !== undefined) return;
   // An approval covers the turn that follows it and no other.
-  g = { ...g, clarifying: g.open && (g.previewedThisTurn || endsWithQuestion(answer)), open: false, previewedThisTurn: false, approved: false };
+  g = { ...g, clarifying: g.open && (g.previewedThisTurn || g.answeredPreview || endsWithQuestion(answer)), open: false, previewedThisTurn: false, answeredPreview: false, approved: false };
 }
 
 /** The arguments of a `run_task` call as the operator's preview stood for them: everything but the call's own bookkeeping. */

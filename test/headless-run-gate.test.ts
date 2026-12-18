@@ -541,3 +541,23 @@ test("review repairs 2: imperative requests stay eligible, and a continuation ca
   assert.equal(runGateBashRefusal("mctl ru\\\nn \"fix it\""), RUN_BASH_LINE);
   assert.equal(runGateBashRefusal("mctl doctor"), null);
 });
+
+test("review repairs 3: a fresh request resets the gate, a question's answer keeps it pending, a model version is not a date", () => {
+  assert.equal(dispatchIntentFor("Schedule a task in Mission Control using GPT 6.2 Sol"), "now");
+  assert.equal(dispatchIntentFor("Schedule a task in Mission Control for 6/20"), "backlog");
+  previewTurn();
+  assert.equal(runGatePrompt(typed("Create a backlog task in Mission Control for the docs update")), "backlog");
+  const shelved = { ...CONFIRM, shelve: true };
+  assert.equal(runGateTaskRefusal(PREVIEW), null);
+  runGateTaskResult(PREVIEW, previewText(shelved), false);
+  runGateTurnComplete("Preview shown.", undefined);
+  runGatePrompt(typed("yes"));
+  assert.equal(runGateTaskRefusal(shelved), null);
+  // A question answered without a new preview leaves the request pending.
+  previewTurn();
+  runGatePrompt(typed("which repository is that?"));
+  runGateTurnComplete("It is the mission-control repository.", undefined);
+  runGatePrompt(typed("go ahead"));
+  assert.equal(runGateTaskRefusal(PREVIEW), null, "a fresh preview is still allowed");
+  assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first/);
+});

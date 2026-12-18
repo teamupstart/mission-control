@@ -13,6 +13,18 @@ import { GLYPH, HISTORY_DIVIDER, LEGEND, ROLE, TAB_NAME_COLUMNS, allRuns, clip, 
 /** Every element the band draws has a key under this, so its focus and keys are told from the banner's and the launcher's. */
 export const WORKFLOW_BAND_KEY = "workflow-band";
 export const WORKFLOW_BAND_STAGE_KEY = `${WORKFLOW_BAND_KEY}:stage:`;
+
+/**
+ * The stage the person chose by moving the ring onto its row, or null. Only the person's own move counts
+ * (Tab, a click): the lit stage takes the ring by itself (`autoFocus`) and the arrows already chose their
+ * stage, both as a plugin's, and neither is a choice that should pin the band to that stage.
+ */
+export function stageChosenByFocus(element: string | undefined, origin: { kind: string }): number | null {
+  if (origin.kind !== "person" || !element?.startsWith(WORKFLOW_BAND_STAGE_KEY)) return null;
+  const at = Number(element.slice(WORKFLOW_BAND_STAGE_KEY.length));
+  return Number.isInteger(at) ? at : null;
+}
+
 const KEY = WORKFLOW_BAND_KEY;
 const STAGE_KEY = WORKFLOW_BAND_STAGE_KEY;
 /** The columns the detail lines are indented by, under the stage row's `❯ NN. ` lead. */

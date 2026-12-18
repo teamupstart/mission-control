@@ -1,12 +1,12 @@
 import { atom, read, update } from "claude-code";
-import type { EngineInterface, RenderElement } from "claude-code";
+import type { EngineInterface, RenderElement, UiFocusOrigin } from "claude-code";
 import { WORKFLOW_BAND_HISTORY_DEFAULT, type HomeDispatchWorkflowBandView } from "@shared/home-dispatch-workflow-band.ts";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchWorkflowBandRuns, fetchWorkflowBandView, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { registrationFailedLine } from "./launcher-command.ts";
 import { BAND_COMMAND_USAGE, CLOSED_VIEW, NO_RUNS, allRuns, bandKeyChange, buildBand, parseBandCommand, type Band, type BandChange, type BandKey, type BandRuns } from "./workflow-band-model.ts";
-import { WORKFLOW_BAND_KEY, WORKFLOW_BAND_STAGE_KEY, drawWorkflowBand, type WorkflowBandElements, type WorkflowBandFrame } from "./workflow-band-draw.ts";
+import { WORKFLOW_BAND_KEY, WORKFLOW_BAND_STAGE_KEY, drawWorkflowBand, stageChosenByFocus, type WorkflowBandElements, type WorkflowBandFrame } from "./workflow-band-draw.ts";
 
 /**
  * The workflow band (`/mission-control-workflows [history N]`): an on-demand band above the prompt that
@@ -112,7 +112,7 @@ async function refresh($: EngineInterface): Promise<void> {
   inFlight = true;
   try {
     const { isOpen, history } = await read($, viewAtom);
-    if (!isOpen) return;
+    if (session !== current || !isOpen) return;
     const listed = await fetchWorkflowBandRuns(current.fetcher, { repoRoot: null, sessionId: current.sessionId, history });
     // The band may have moved to another session while the daemon answered: that answer is not this band's.
     if (session !== current) return;
@@ -122,7 +122,9 @@ async function refresh($: EngineInterface): Promise<void> {
       return;
     }
     runs = { live: listed.value.runs, history: listed.value.history ?? [] };
-    const { runId, round } = await read($, viewAtom);
+    const { isOpen: stillOpen, runId, round } = await read($, viewAtom);
+    // Closed while the daemon answered, or the session ended while this read waited: nothing of the answer is kept.
+    if (session !== current || !stillOpen) return;
     const tabs = allRuns(runs);
     const selected = tabs.find((run) => run.id === runId) ?? tabs[0];
     loaded = true;
@@ -134,7 +136,8 @@ async function refresh($: EngineInterface): Promise<void> {
       return;
     }
     const answer = await fetchWorkflowBandView(current.fetcher, { sessionId: current.sessionId, runId: selected.id, round: selected.id === runId ? round : null });
-    if (session !== current) return;
+    // The same holds across this answer: a band closed meanwhile keeps no stages and says nothing of a problem.
+    if (session !== current || !(await read($, viewAtom)).isOpen) return;
     if (answer.kind === "ok") {
       detail = answer.value;
       problem = null;
@@ -262,11 +265,15 @@ export async function workflowBandKey($: EngineInterface, e: { key: string; requ
   return true;
 }
 
-/** The ring landing on a stage row selects that stage, so a click or Tab and the arrows agree. */
-export async function workflowBandFocus($: EngineInterface, element: string | undefined): Promise<void> {
+/**
+ * The ring landing on a stage row selects that stage, so a click or Tab and the arrows agree. Only the
+ * person's move does: the lit stage takes the ring by itself (`autoFocus`) and the arrows already chose
+ * theirs, both as a plugin's, and neither is a choice to pin, or the band would stop following the run.
+ */
+export async function workflowBandFocus($: EngineInterface, element: string | undefined, origin: UiFocusOrigin): Promise<void> {
   ringOnBand = element?.startsWith(`${WORKFLOW_BAND_KEY}:`) === true;
-  const at = element?.startsWith(WORKFLOW_BAND_STAGE_KEY) ? Number(element.slice(WORKFLOW_BAND_STAGE_KEY.length)) : Number.NaN;
-  if (Number.isInteger(at)) await update($, viewAtom, (view) => (view.stageIndex === at ? view : { ...view, stageIndex: at }));
+  const at = stageChosenByFocus(element, origin);
+  if (at !== null) await update($, viewAtom, (view) => (view.stageIndex === at ? view : { ...view, stageIndex: at }));
 }
 
 /** The band, or null while it is closed. */

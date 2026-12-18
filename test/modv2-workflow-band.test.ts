@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { HomeDispatchWorkflowBandRun, HomeDispatchWorkflowBandView } from "../src/shared/home-dispatch-workflow-band.ts";
-import { HINT_AT_PROMPT, HINT_FOCUSED, drawWorkflowBand, type WorkflowBandElements } from "../src/modv2/hooks/workflow-band-draw.ts";
+import { HINT_AT_PROMPT, HINT_FOCUSED, drawWorkflowBand, stageChosenByFocus, type WorkflowBandElements } from "../src/modv2/hooks/workflow-band-draw.ts";
 import {
   BAND_COMMAND_USAGE,
   CLOSED_VIEW,
@@ -245,4 +245,13 @@ test("the prompt lends the band a key only when the key moves something", () => 
   assert.deepEqual(bandKeyChange(many, allTabs(RUNS), "R"), { kind: "round", round: 1 });
   assert.equal(bandKeyChange(null, [], "left"), null, "no band: nothing");
   assert.equal(bandKeyChange(buildBand(RUNS, null, open())!, allTabs(RUNS), "down"), null, "stages still loading");
+});
+
+test("only the person's own move of the ring onto a stage row chooses that stage", () => {
+  assert.equal(stageChosenByFocus("workflow-band:stage:1", { kind: "person" }), 1);
+  // The lit stage's autoFocus, and the arrows' own $.ui.focus, are a plugin's: the band keeps following the run.
+  assert.equal(stageChosenByFocus("workflow-band:stage:1", { kind: "plugin" }), null);
+  assert.equal(stageChosenByFocus("workflow-band:tab:a", { kind: "person" }), null);
+  assert.equal(stageChosenByFocus(undefined, { kind: "person" }), null);
+  assert.equal(stageChosenByFocus("workflow-band:stage:x", { kind: "person" }), null);
 });

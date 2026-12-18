@@ -502,7 +502,7 @@ export function register(on: On, options: PluginOptions): void {
   // The workflow band's own keys, once the ring is on one of its rows.
   on("ui.key", { component: "AbovePrompt" }, async ($, e, next) => ((await workflowBandKey($, e)) ? {} : next(e)));
   on("ui.focus", { component: "AbovePrompt" }, async ($, e, next) => {
-    await workflowBandFocus($, e.element);
+    await workflowBandFocus($, e.element, e.origin);
     return next(e);
   });
 

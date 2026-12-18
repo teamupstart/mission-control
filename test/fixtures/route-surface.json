@@ -536,6 +536,7 @@
   "POST /dispatch/residents/profiles": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/residents/profiles/:id/launch": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/run": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "POST /dispatch/run-task": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/sessions": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/sessions/:id/end": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "POST /dispatch/tasks/:taskId/adopt-intent": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",

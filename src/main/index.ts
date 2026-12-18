@@ -15,6 +15,7 @@ import { inspectMigrationIntegrations, repairMigrationIntegrations } from "./mig
 // open. The daemon and UI are reused unchanged.
 
 import { registerVoiceCardNotifications } from "./voice-card-notification.ts";
+import { registerVoiceFocusIpc } from "./voice-focus-ipc.ts";
 import { app, dialog, ipcMain, Notification, session, shell } from "electron";
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
@@ -250,6 +251,7 @@ const integrationActions = serialIntegrationActions({
 
 function registerIpc(updateController: UpdateController): void {
   registerVoiceCardNotifications(ipcMain, getMainWindow, Notification);
+  registerVoiceFocusIpc(ipcMain, getMainWindow, () => showWindow(paths.preload), onMainWindowClosed);
   ipcMain.handle("mission:voice-microphone", (event, action?: string) => {
     if (event.sender === getMainWindow()?.webContents && event.senderFrame === event.sender.mainFrame) {
       if (!voice) return "unavailable";

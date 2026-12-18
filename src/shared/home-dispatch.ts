@@ -1065,6 +1065,7 @@ export const HOME_DISPATCH_ROUTES = [
   // `mctl run`: create and start a task through the dashboard's checks, and read where it stands
   // (`src/shared/home-dispatch-run.ts`).
   { method: "POST", path: "/dispatch/run", owner: "P13" },
+  { method: "POST", path: "/dispatch/run-task", owner: "P13" },
   { method: "GET", path: "/dispatch/runs/:taskId", owner: "P13" },
   // `mctl run --watch`: the task's timeline as server-sent events (`src/shared/home-dispatch-run-watch.ts`).
   { method: "GET", path: "/dispatch/runs/:taskId/events", owner: "P13" },

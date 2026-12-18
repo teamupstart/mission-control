@@ -41,6 +41,9 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
     await expect(section).toBeVisible();
     await expect(page.getByRole("group", { name: "Confirmation card" })).toHaveCount(0);
 
+    const countdownRow = section.getByRole("group", { name: "Send countdown & receipts" });
+    const noticesRow = section.getByRole("group", { name: "Errors & small notices" });
+    const pickerRow = section.getByRole("group", { name: "Recipient picker & larger cards" });
     const countdown = section.getByLabel("Send countdown & receipts");
     const notices = section.getByLabel("Errors & small notices");
     const picker = section.getByLabel("Recipient picker & larger cards");
@@ -82,27 +85,16 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
     await expect(picker).not.toHaveAttribute("aria-busy", "true");
     await expect(resetButton).toBeEnabled();
 
-    const noticesRow = section.locator(".vsm-row-group").nth(1);
-    await expect(noticesRow.locator(".vsm-scope")).toHaveText("Top right (browser fallback)");
-    await expect(section.locator(".vsm-row-group").nth(0).locator(".vsm-scope")).toHaveText("In window (browser)");
-    await expect(section.locator(".vsm-row-group").nth(2).locator(".vsm-scope")).toHaveText("In window");
+    await expect(countdownRow).toContainText("In window (browser)");
+    await expect(noticesRow).toContainText("Top right (browser fallback)");
+    await expect(pickerRow).toContainText("In window");
 
-    const trayZone = map.locator('[data-zone="tray-popover"]');
-    await expect(trayZone).toContainText("Tray popover · browser -> Top right");
-    await expect(trayZone.locator(".vsm-chip")).toHaveCount(0);
-
-    const topRightZone = map.locator('[data-zone="top-right"]');
-    await expect(topRightZone).toContainText("Speaker overlay");
-    await expect(topRightZone).toContainText("Errors & notices");
-    await expect(topRightZone).toContainText("From Tray popover");
-    const topRightOrder = await topRightZone.locator(".vsm-ghost, .vsm-chip").allTextContents();
-    expect(topRightOrder[0]).toBe("Speaker overlay");
-    expect(topRightOrder[1]).toContain("Errors & notices");
-
-    const bottomRightZone = map.locator('[data-zone="bottom-right"]');
-    const bottomRightOrder = await bottomRightZone.locator(".vsm-ghost, .vsm-chip").allTextContents();
-    expect(bottomRightOrder).toEqual(["Live transcript (lifts)", "Recipient picker"]);
-
+    await expect(map).toContainText("Tray popover · browser -> Top right");
+    await expect(map).toContainText("Speaker overlay");
+    await expect(map).toContainText("Errors & notices");
+    await expect(map).toContainText("From Tray popover");
+    await expect(map).toContainText("Live transcript (lifts)");
+    await expect(map).toContainText("Recipient picker");
     await expect(map).toHaveAttribute(
       "aria-label",
       "Preview map (browser): Send countdown at Top center inside window; Errors (saved as Tray popover) at Top right inside window below Speaker overlay; Recipient picker anchored at Bottom right inside window with Live transcript lifted above it.",
@@ -179,6 +171,8 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
       await page.getByLabel("Transcript style").selectOption("card");
       await expect(page.getByLabel("Transcript style")).toHaveValue("card");
 
+      const countdownRow = section.getByRole("group", { name: "Send countdown & receipts" });
+      const pickerRow = section.getByRole("group", { name: "Recipient picker & larger cards" });
       const countdown = section.getByLabel("Send countdown & receipts");
       const notices = section.getByLabel("Errors & small notices");
       const picker = section.getByLabel("Recipient picker & larger cards");
@@ -195,11 +189,11 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
         "aria-label",
         "Preview map: Send countdown and Errors at Top center floating; Recipient picker anchored at Bottom right inside window with Live transcript lifted above it.",
       );
-      await expect(map.locator('[data-zone="top-right"]')).toContainText("Speaker overlay");
-      await expect(map.locator('[data-zone="bottom-left"]')).toContainText("Floating mic button");
+      await expect(map).toContainText("Speaker overlay");
+      await expect(map).toContainText("Floating mic button");
       await expect(map).toContainText("Status line");
-      await expect(section.locator(".vsm-row-group").nth(0).locator(".vsm-scope")).toHaveText("Floats");
-      await expect(section.locator(".vsm-row-group").nth(2).locator(".vsm-scope")).toHaveText("In window");
+      await expect(countdownRow).toContainText("Floats");
+      await expect(pickerRow).toContainText("In window");
 
       await capturePlacementEvidence(section, "desktop-split-dark");
 
@@ -210,7 +204,7 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
       await page.reload();
       await openVoiceTab(page, "On screen");
       await expect(page.locator("html")).toHaveAttribute("data-skin", "daylight");
-      await expect(section.locator(".vsm-row-group").nth(0).locator(".vsm-scope")).toHaveText("Floats");
+      await expect(countdownRow).toContainText("Floats");
       await capturePlacementEvidence(section, "desktop-split-daylight");
 
       await page.setViewportSize({ width: 460, height: 1100 });
@@ -237,10 +231,11 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
     await expect(picker).toHaveValue("top-center");
     await expect(resetButton).toBeDisabled();
 
-    let failNext = true;
+    // Fail the initial save and the first Retry to verify both select and Retry preserve keyboard focus.
+    let remainingFailures = 2;
     await page.route("**/api/voice/placements", async (route) => {
-      if (route.request().method() === "PUT" && failNext) {
-        failNext = false;
+      if (route.request().method() === "PUT" && remainingFailures > 0) {
+        remainingFailures -= 1;
         await route.fulfill({
           status: 500,
           contentType: "application/json",
@@ -263,8 +258,10 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
     await expect(alert).toBeVisible();
     await expect(alert).toContainText("Couldn't save Bottom right for Recipient picker & larger cards.");
     await expect(picker).toHaveValue("top-center");
-    await expect(map.locator('[data-zone="top-center"]')).toContainText("Recipient picker");
-    await expect(map.locator('[data-zone="bottom-right"]')).not.toContainText("Recipient picker");
+    await expect(map).toHaveAttribute(
+      "aria-label",
+      "Preview map (browser): Send countdown, Errors and Recipient picker at Top center inside window.",
+    );
 
     await capturePlacementEvidence(section, "failed-save-alert");
 
@@ -272,19 +269,34 @@ test.describe("Option B Settings Screen-Zone Map UI (test-gated preview)", () =>
     await page.keyboard.press("Tab");
     const retryButton = alert.getByRole("button", { name: "Retry" });
     await expect(retryButton).toBeFocused();
-    const retryResponse = page.waitForResponse(
+
+    const failedRetry = page.waitForResponse(
       (response) => response.url().endsWith("/api/voice/placements") && response.request().method() === "PUT",
     );
     await page.keyboard.press("Enter");
-    expect((await retryResponse).ok()).toBe(true);
+    expect((await failedRetry).status()).toBe(500);
+    await expect(alert).toBeVisible();
+    await expect(retryButton).toBeFocused();
+
+    const succeededRetry = page.waitForResponse(
+      (response) => response.url().endsWith("/api/voice/placements") && response.request().method() === "PUT",
+    );
+    await page.keyboard.press("Enter");
+    expect((await succeededRetry).ok()).toBe(true);
 
     await expect(alert).toHaveCount(0);
     await expect(picker).toHaveValue("bottom-right");
-    await expect(map.locator('[data-zone="bottom-right"]')).toContainText("Recipient picker");
+    await expect(map).toHaveAttribute(
+      "aria-label",
+      "Preview map (browser): Send countdown and Errors at Top center inside window; Recipient picker at Bottom right inside window.",
+    );
 
     await page.reload();
     await openVoiceTab(page, "On screen");
     await expect(picker).toHaveValue("bottom-right");
-    await expect(map.locator('[data-zone="bottom-right"]')).toContainText("Recipient picker");
+    await expect(map).toHaveAttribute(
+      "aria-label",
+      "Preview map (browser): Send countdown and Errors at Top center inside window; Recipient picker at Bottom right inside window.",
+    );
   });
 });

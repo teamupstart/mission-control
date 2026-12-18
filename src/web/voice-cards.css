@@ -768,6 +768,10 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
   gap: 6px;
   flex: none;
 }
+.vsm-section button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
 
 .vsm-notes {
   display: flex;

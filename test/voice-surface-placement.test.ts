@@ -921,6 +921,7 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
     if (event.type === "feature_flags" || event.type === "voice_indicators") flagEvents.push(event);
   });
   try {
+    const versionBeforeEnable = uiConfigView().voiceIndicatorVersion;
     // Enable via HTTP PUT /api/feature-flags
     const enableRes = await json("/api/feature-flags", "PUT", {
       kind: "flag",
@@ -949,6 +950,9 @@ test("test env gate enables PUT /api/feature-flags, migration, downgrade sync, P
       (event): event is Extract<ServerEvent, { type: "voice_indicators" }> => event.type === "voice_indicators",
     );
     assert.ok(activationIndicator, "enabling voice-surface-placement while voice is on must emit voice_indicators");
+    const versionAfterEnable = uiConfigView().voiceIndicatorVersion;
+    assert.ok(versionAfterEnable.revision > versionBeforeEnable.revision, "enabling voice-surface-placement advances voiceIndicatorVersion");
+    assert.deepEqual(activationIndicator.voiceIndicatorVersion, versionAfterEnable);
     assert.deepEqual(activationIndicator.placements, defaultPlacements);
 
     assert.deepEqual(resolvedVoicePlacements(getUiConfig().voice), defaultPlacements, "fresh installs use the bottom-right default");

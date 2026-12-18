@@ -1,10 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
-  VOICE_CONFIG_DEFAULTS,
   VOICE_CONFIRMATION_PLACEMENTS,
   VOICE_SURFACE_CATEGORIES,
   VOICE_SURFACE_PLACEMENT_FLAG,
-  resolveEffectivePlacement,
   resolvedVoicePlacements,
   voicePlacementControlId,
   type VoiceConfig,
@@ -15,6 +13,17 @@ import {
   type VoiceSurfacePlacements,
 } from "@shared/voice.ts";
 import { updateVoicePlacement, updateVoicePlacements, useUiConfig } from "../lib/uiConfig.ts";
+import {
+  IN_WINDOW_CORNERS,
+  PLACEMENT_LABELS,
+  SURFACE_META,
+  UNIFORM_TOP_CENTER,
+  browserFallbackLabel,
+  buildScreenMapModel,
+  buildScreenMapSummary,
+  buildStackingAndAwayNote,
+  scopeBadgeFor,
+} from "../lib/voice-placement-map.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -32,268 +41,6 @@ export interface VoiceCardPlacementProps {
   desktopFloating?: boolean;
   /** Optional initial failed-save state for static markup verification. */
   initialFailedSave?: VoicePlacementFailedSave | null;
-}
-
-interface SurfaceMeta {
-  readonly label: string;
-  readonly chipLabel: string;
-  readonly summaryLabel: string;
-  readonly description: string;
-  readonly desktopTopCenterLabel: string;
-  readonly tooltip: string;
-}
-
-const SURFACE_META: Record<VoiceSurfaceCategory, SurfaceMeta> = {
-  countdown: {
-    label: "Send countdown & receipts",
-    chipLabel: "Countdown & receipts",
-    summaryLabel: "Send countdown",
-    description: "Active send timers plus Sent, Queued, and Cancelled receipts settling in place.",
-    desktopTopCenterLabel: "Top center (pill)",
-    tooltip: "Choose where send countdowns and delivery receipts appear",
-  },
-  notices: {
-    label: "Errors & small notices",
-    chipLabel: "Errors & notices",
-    summaryLabel: "Errors",
-    description: "Not sent, Failed, capture-limit, stopped-agent offers, and mute errors. Compact bar at Top center; expands when needed.",
-    desktopTopCenterLabel: "Top center (compact)",
-    tooltip: "Choose where voice errors, stopped-agent offers, and small notices appear",
-  },
-  picker: {
-    label: "Recipient picker & larger cards",
-    chipLabel: "Recipient picker",
-    summaryLabel: "Recipient picker",
-    description: "\"Who is this for?\", \"Focus which?\", \"Which question?\", and Held behind a question cards.",
-    desktopTopCenterLabel: "Top center (card)",
-    tooltip: "Choose where recipient pickers and held message cards appear",
-  },
-};
-
-const PLACEMENT_LABELS: Record<VoiceSurfacePlacement, string> = {
-  "top-left": "Top left",
-  "top-center": "Top center",
-  "top-right": "Top right",
-  "bottom-left": "Bottom left",
-  "bottom-right": "Bottom right",
-  "tray-popover": "Tray popover",
-};
-
-const IN_WINDOW_CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
-
-const UNIFORM_TOP_CENTER: VoiceSurfacePlacements = {
-  countdown: "top-center",
-  notices: "top-center",
-  picker: "top-center",
-};
-
-const AWAY_NOTIFICATION_CLAUSE =
-  "on macOS, when Mission Control is unfocused and desktop notifications are enabled and granted, a silent native notification alerts you for corner pickers and held cards without stealing focus (and existing Ask-aloud speech still plays when enabled, even if notifications are off).";
-
-function joinList(items: readonly string[]): string {
-  if (items.length <= 1) return items[0] ?? "";
-  return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-}
-
-interface ZoneModel {
-  readonly zone: VoiceInWindowZone;
-  readonly label: string;
-  readonly floating: boolean;
-  readonly chips: readonly VoiceSurfaceCategory[];
-  readonly hasSpeakerOverlay: boolean;
-  readonly hasTranscriptCard: boolean;
-  readonly hasFloatingMic: boolean;
-}
-
-interface ScreenMapModel {
-  readonly desktopFloating: boolean;
-  readonly placements: VoiceSurfacePlacements;
-  readonly trayChips: readonly VoiceSurfaceCategory[];
-  readonly zones: Record<VoiceInWindowZone, ZoneModel>;
-  readonly hasTranscriptCapsule: boolean;
-  readonly hasStatusLine: boolean;
-}
-
-/**
- * Derive one spatial layout model (per-zone effective chips and active ghost landmarks)
- * shared by the visual Screen-Zone Map, its `role="img"` summary, and the stacking/away note.
- */
-function buildScreenMapModel(options: {
-  placements: VoiceSurfacePlacements;
-  voiceConfig: VoiceConfig | null;
-  indicators: readonly string[];
-  desktopFloating: boolean;
-}): ScreenMapModel {
-  const { placements, voiceConfig, indicators, desktopFloating } = options;
-  const trayChips: VoiceSurfaceCategory[] = [];
-  const chipsByZone: Record<VoiceInWindowZone, VoiceSurfaceCategory[]> = {
-    "top-left": [],
-    "top-center": [],
-    "top-right": [],
-    "bottom-left": [],
-    "bottom-right": [],
-  };
-  for (const category of VOICE_SURFACE_CATEGORIES) {
-    const effective = resolveEffectivePlacement(placements[category], desktopFloating);
-    if (effective.kind === "floating") {
-      if (effective.surface === "popover") trayChips.push(category);
-      else chipsByZone["top-center"].push(category);
-    } else {
-      chipsByZone[effective.zone].push(category);
-    }
-  }
-
-  const showTranscript = voiceConfig?.showTranscript ?? VOICE_CONFIG_DEFAULTS.showTranscript;
-  const transcriptStyle = voiceConfig?.transcriptStyle ?? VOICE_CONFIG_DEFAULTS.transcriptStyle;
-  const transcriptCorner = voiceConfig?.transcriptCorner ?? VOICE_CONFIG_DEFAULTS.transcriptCorner;
-  const showSpeakerOverlay = voiceConfig?.spokenReplies.speakerOverlay ?? VOICE_CONFIG_DEFAULTS.spokenReplies.speakerOverlay;
-  const showFloatingMic = indicators.includes("floating");
-  const hasStatusLine = indicators.includes("status-line");
-
-  const makeZone = (zone: VoiceInWindowZone): ZoneModel => ({
-    zone,
-    label: PLACEMENT_LABELS[zone],
-    floating: desktopFloating && zone === "top-center",
-    chips: chipsByZone[zone],
-    hasSpeakerOverlay: zone === "top-right" && showSpeakerOverlay,
-    hasTranscriptCard: showTranscript && transcriptStyle === "card" && transcriptCorner === zone,
-    hasFloatingMic: zone === "bottom-left" && showFloatingMic,
-  });
-
-  return {
-    desktopFloating,
-    placements,
-    trayChips,
-    zones: {
-      "top-left": makeZone("top-left"),
-      "top-center": makeZone("top-center"),
-      "top-right": makeZone("top-right"),
-      "bottom-left": makeZone("bottom-left"),
-      "bottom-right": makeZone("bottom-right"),
-    },
-    hasTranscriptCapsule: showTranscript && transcriptStyle === "capsule",
-    hasStatusLine,
-  };
-}
-
-function summaryCategoryName(
-  category: VoiceSurfaceCategory,
-  placements: VoiceSurfacePlacements,
-  desktopFloating: boolean,
-): string {
-  const base = SURFACE_META[category].summaryLabel;
-  if (!desktopFloating && placements[category] === "tray-popover") {
-    return `${base} (saved as Tray popover)`;
-  }
-  return base;
-}
-
-function buildScreenMapSummary(model: ScreenMapModel): string {
-  const { placements, desktopFloating, trayChips, zones } = model;
-  const clauses: string[] = [];
-  const names = (categories: readonly VoiceSurfaceCategory[]) =>
-    joinList(categories.map((category) => summaryCategoryName(category, placements, desktopFloating)));
-
-  if (trayChips.length > 0) {
-    clauses.push(`${names(trayChips)} at Tray popover floating`);
-  }
-
-  const orderedZones: readonly VoiceInWindowZone[] = [
-    "top-left",
-    "top-center",
-    "top-right",
-    "bottom-left",
-    "bottom-right",
-  ];
-  for (const key of orderedZones) {
-    const zone = zones[key];
-    if (zone.chips.length === 0) continue;
-    if (zone.floating) {
-      clauses.push(`${names(zone.chips)} at ${zone.label} floating`);
-      continue;
-    }
-    const suffix = [
-      zone.hasSpeakerOverlay ? " below Speaker overlay" : "",
-      zone.hasFloatingMic ? " above Floating mic button" : "",
-    ].join("");
-    if (zone.hasTranscriptCard) {
-      clauses.push(
-        `${names(zone.chips)} anchored at ${zone.label} inside window${suffix} with Live transcript lifted above it`,
-      );
-    } else {
-      clauses.push(`${names(zone.chips)} at ${zone.label} inside window${suffix}`);
-    }
-  }
-
-  const prefix = desktopFloating ? "Preview map: " : "Preview map (browser): ";
-  return `${prefix}${clauses.join("; ")}.`;
-}
-
-function buildStackingAndAwayNote(model: ScreenMapModel): string {
-  const { placements, trayChips, zones } = model;
-  const sentences: string[] = [];
-
-  if (placements.countdown === "top-center" && placements.notices === "top-center") {
-    sentences.push(
-      placements.picker === "top-center"
-        ? "Top center stacks active countdowns above compact errors and larger picker cards."
-        : "Top center stacks active countdowns above compact errors.",
-    );
-  } else if (placements.notices === "top-center") {
-    sentences.push("Top center shows short errors as compact bars that expand when needed.");
-  } else {
-    const sharedZone = ([
-      ["Tray popover", trayChips],
-      ...Object.values(zones).map((zone) => [zone.label, zone.chips] as const),
-    ] as const).find(([, categories]) => categories.length >= 2);
-    if (sharedZone) {
-      sentences.push(`${sharedZone[0]} stacks ${joinList(sharedZone[1].map((c) => SURFACE_META[c].summaryLabel))} together.`);
-    }
-  }
-
-  const topRight = zones["top-right"];
-  if (topRight.chips.length > 0 && topRight.hasSpeakerOverlay) {
-    sentences.push("Top right stacks below Speaker overlay.");
-  }
-
-  const bottomLeft = zones["bottom-left"];
-  if (bottomLeft.chips.length > 0 && (bottomLeft.hasFloatingMic || bottomLeft.hasTranscriptCard)) {
-    const parts: string[] = [];
-    if (bottomLeft.hasFloatingMic) parts.push("clears Floating mic button");
-    if (bottomLeft.hasTranscriptCard) parts.push("lifts Live transcript above it");
-    sentences.push(`Bottom left ${parts.join(" and ")}.`);
-  }
-
-  const bottomRight = zones["bottom-right"];
-  if (bottomRight.chips.length > 0 && bottomRight.hasTranscriptCard) {
-    const subject = placements.picker === "bottom-right"
-      ? "Bottom right keeps the recipient picker anchored to the corner while Live transcript lifts above it"
-      : "Bottom right keeps cards anchored to the corner while Live transcript lifts above them";
-    sentences.push(`${subject}; ${AWAY_NOTIFICATION_CLAUSE}`);
-  } else {
-    sentences.push(`On macOS${AWAY_NOTIFICATION_CLAUSE.slice("on macOS".length)}`);
-  }
-
-  return sentences.join(" ");
-}
-
-function scopeBadgeFor(
-  placement: VoiceSurfacePlacement,
-  desktopFloating: boolean,
-): { label: string; tone: "float" | "fallback" | "window" } {
-  if (desktopFloating) {
-    if (placement === "top-center" || placement === "tray-popover") {
-      return { label: "Floats", tone: "float" };
-    }
-    return { label: "In window", tone: "window" };
-  }
-  if (placement === "top-center") {
-    return { label: "In window (browser)", tone: "window" };
-  }
-  if (placement === "tray-popover") {
-    return { label: "Top right (browser fallback)", tone: "fallback" };
-  }
-  return { label: "In window", tone: "window" };
 }
 
 function LegacyVoiceCardPlacement() {
@@ -335,12 +82,23 @@ function SaveAlert({
       <span className="vsm-save-alert-msg">{failedSave.message}</span>
       <div className="vsm-save-alert-actions">
         <Tooltip label={`Retry saving ${failedSave.targetLabel}`}>
-          <button type="button" className="btn rh-btn-sm" disabled={saving} onClick={onRetry}>
+          <button
+            type="button"
+            className="btn rh-btn-sm"
+            aria-disabled={saving || undefined}
+            aria-busy={saving || undefined}
+            onClick={() => { if (!saving) onRetry(); }}
+          >
             Retry
           </button>
         </Tooltip>
         <Tooltip label="Dismiss placement save error">
-          <button type="button" className="btn rh-btn-sm" disabled={saving} onClick={onDismiss}>
+          <button
+            type="button"
+            className="btn rh-btn-sm"
+            aria-disabled={saving || undefined}
+            onClick={() => { if (!saving) onDismiss(); }}
+          >
             Dismiss
           </button>
         </Tooltip>
@@ -361,18 +119,6 @@ function OptionBVoiceCardPlacement({
     preview: VoiceSurfacePlacements;
   } | null>(null);
   const [failedSave, setFailedSave] = useState<VoicePlacementFailedSave | null>(initialFailedSave);
-  const resetButtonRef = useRef<HTMLButtonElement | null>(null);
-  const previousSavingRef = useRef<VoiceSurfaceCategory | "all" | null>(null);
-
-  useEffect(() => {
-    const previous = previousSavingRef.current;
-    previousSavingRef.current = saving?.surface ?? null;
-    if (previous === "all" && saving === null && failedSave?.surface === "all") {
-      if (document.activeElement === document.body) {
-        resetButtonRef.current?.focus();
-      }
-    }
-  }, [saving, failedSave]);
 
   const displayPlacements = saving?.preview ?? committedPlacements;
   const allTopCenter = VOICE_SURFACE_CATEGORIES.every((category) => committedPlacements[category] === "top-center");
@@ -385,6 +131,7 @@ function OptionBVoiceCardPlacement({
 
   const mapSummary = buildScreenMapSummary(mapModel);
   const stackingNote = buildStackingAndAwayNote(mapModel);
+  const trayFallbackName = browserFallbackLabel(mapModel);
 
   const commitPatch = async (
     surface: VoiceSurfaceCategory | "all",
@@ -422,6 +169,7 @@ function OptionBVoiceCardPlacement({
   };
 
   const handleResetAll = () => {
+    if (allTopCenter || saving !== null) return;
     void commitPatch(
       "all",
       UNIFORM_TOP_CENTER,
@@ -441,11 +189,13 @@ function OptionBVoiceCardPlacement({
   };
 
   const renderChip = (category: VoiceSurfaceCategory) => {
-    const isBrowserTrayFallback = !desktopFloating && displayPlacements[category] === "tray-popover";
+    const surface = mapModel.surfaces[category];
     return (
       <div key={category} className={`vsm-chip vsm-chip-${category}`}>
         <span className="vsm-chip-name">{SURFACE_META[category].chipLabel}</span>
-        {isBrowserTrayFallback && <span className="vsm-chip-fallback">From Tray popover</span>}
+        {surface.isFallback && (
+          <span className="vsm-chip-fallback">{`From ${PLACEMENT_LABELS[surface.placement]}`}</span>
+        )}
       </div>
     );
   };
@@ -455,7 +205,7 @@ function OptionBVoiceCardPlacement({
     const isOccupied = zoneModel.chips.length > 0;
     const zoneClass = `vsm-zone${isOccupied ? " is-occupied" : ""}${zoneModel.floating && isOccupied ? " is-float" : ""}`;
     return (
-      <div className={zoneClass} data-zone={zoneModel.zone}>
+      <div className={zoneClass}>
         <div className="vsm-zone-head">
           <span>{zoneModel.label}</span>
           <span className="vsm-zone-scope">{zoneModel.floating ? "Floats" : "In win"}</span>
@@ -497,10 +247,11 @@ function OptionBVoiceCardPlacement({
             : "Reset all three voice surfaces to Top center"}
         >
           <button
-            ref={resetButtonRef}
             type="button"
             className="btn rh-btn-sm"
-            disabled={allTopCenter || saving !== null}
+            disabled={allTopCenter}
+            aria-disabled={saving !== null || undefined}
+            aria-busy={saving?.surface === "all" || undefined}
             onClick={handleResetAll}
           >
             Reset all to Top center
@@ -522,7 +273,6 @@ function OptionBVoiceCardPlacement({
           <span className="vsm-menubar-title">macOS Menu Bar</span>
           <div
             className={`vsm-tray-zone${mapModel.trayChips.length > 0 ? " is-occupied is-float" : ""}${desktopFloating ? "" : " is-dimmed"}`}
-            data-zone="tray-popover"
           >
             {desktopFloating ? (
               mapModel.trayChips.length > 0 ? (
@@ -534,7 +284,7 @@ function OptionBVoiceCardPlacement({
                 <span>Tray popover · empty</span>
               )
             ) : (
-              <span>Tray popover · browser -&gt; Top right</span>
+              <span>{`Tray popover · browser -> ${trayFallbackName}`}</span>
             )}
           </div>
         </div>
@@ -563,13 +313,14 @@ function OptionBVoiceCardPlacement({
         {VOICE_SURFACE_CATEGORIES.map((category) => {
           const meta = SURFACE_META[category];
           const controlId = voicePlacementControlId(category);
-          const value = displayPlacements[category];
-          const badge = scopeBadgeFor(value, desktopFloating);
+          const labelId = `${controlId}-label`;
+          const surface = mapModel.surfaces[category];
+          const badge = scopeBadgeFor(surface);
           return (
             <div key={category} className="vsm-row-group">
-              <div className="kb-row vsm-row">
+              <div className="kb-row vsm-row" role="group" aria-labelledby={labelId}>
                 <div className="kb-row-text">
-                  <label className="kb-row-label vsm-row-label" htmlFor={controlId}>
+                  <label id={labelId} className="kb-row-label vsm-row-label" htmlFor={controlId}>
                     <span className={`vsm-dot vsm-dot-${category}`} aria-hidden="true" />
                     {meta.label}
                   </label>
@@ -585,7 +336,7 @@ function OptionBVoiceCardPlacement({
                     <select
                       id={controlId}
                       className="settings-select vsm-select"
-                      value={value}
+                      value={surface.placement}
                       aria-busy={saving?.surface === category || undefined}
                       onChange={(event) => handleSurfaceChange(category, event.target.value as VoiceSurfacePlacement)}
                     >
@@ -594,7 +345,7 @@ function OptionBVoiceCardPlacement({
                           {desktopFloating ? meta.desktopTopCenterLabel : "Top center (in window, below top bar)"}
                         </option>
                         <option value="tray-popover">
-                          {desktopFloating ? "Tray popover" : "Tray popover (renders at Top right in browser)"}
+                          {desktopFloating ? "Tray popover" : `Tray popover (renders at ${trayFallbackName} in browser)`}
                         </option>
                       </optgroup>
                       <optgroup label="Inside Mission Control">
@@ -626,7 +377,7 @@ function OptionBVoiceCardPlacement({
           <strong>Stacking &amp; away rules:</strong> {stackingNote}
         </p>
         <p className="vsm-note">
-          <strong>Browser fallback:</strong> Without desktop floating windows, Top center renders inside the window below the top bar and Tray popover falls back to Top right.
+          <strong>Browser fallback:</strong> {`Without desktop floating windows, Top center renders inside the window below the top bar and Tray popover falls back to ${trayFallbackName}.`}
         </p>
       </div>
     </section>

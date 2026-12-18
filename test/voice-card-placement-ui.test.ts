@@ -22,6 +22,13 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 
 const { applyVoiceIndicatorSelection } = await import("../src/web/lib/uiConfig.ts");
+const {
+  PLACEMENT_LABELS,
+  buildScreenMapModel,
+  buildScreenMapSummary,
+  buildStackingAndAwayNote,
+  scopeBadgeFor,
+} = await import("../src/web/lib/voice-placement-map.ts");
 const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
 const { VoiceCardPlacement } = await import("../src/web/components/VoiceCardPlacement.tsx");
 type VoicePlacementFailedSave = import("../src/web/components/VoiceCardPlacement.tsx").VoicePlacementFailedSave;
@@ -75,10 +82,17 @@ function renderPlacement(options: {
   );
 }
 
-function extractZoneHtml(html: string, zone: string): string {
-  const start = html.indexOf(`data-zone="${zone}"`);
-  assert.ok(start >= 0, `expected data-zone="${zone}" to be rendered`);
-  const nextZone = html.indexOf('data-zone="', start + 1);
+function extractZoneHtml(html: string, zone: keyof typeof PLACEMENT_LABELS): string {
+  if (zone === "tray-popover") {
+    const start = html.indexOf('class="vsm-tray-zone');
+    assert.ok(start >= 0, "expected tray zone to be rendered");
+    const canvasStart = html.indexOf('class="vsm-canvas"', start);
+    return html.slice(start, canvasStart > start ? canvasStart : html.length);
+  }
+  const marker = `<div class="vsm-zone-head"><span>${PLACEMENT_LABELS[zone]}</span>`;
+  const start = html.indexOf(marker);
+  assert.ok(start >= 0, `expected zone "${PLACEMENT_LABELS[zone]}" to be rendered`);
+  const nextZone = html.indexOf('<div class="vsm-zone-head">', start + marker.length);
   const rowsStart = html.indexOf('class="vsm-rows"', start);
   const candidates = [nextZone, rowsStart].filter((index) => index > start);
   const end = candidates.length > 0 ? Math.min(...candidates) : html.length;
@@ -340,4 +354,41 @@ test("failed-save state renders inline role=alert below affected control with ke
   const resetAlertIdx = resetFailureHtml.indexOf('class="vsm-save-alert"');
   const mapIdx = resetFailureHtml.indexOf('class="vsm-map"');
   assert.ok(resetAlertIdx >= 0 && resetAlertIdx < mapIdx, "reset failure alert renders below the header before the map");
+});
+
+test("pure voice-placement-map builders derive effective placements, badges, summaries, and notes from resolveEffectivePlacement", () => {
+  const browserModel = buildScreenMapModel({
+    placements: { countdown: "top-center", notices: "tray-popover", picker: "bottom-right" },
+    voiceConfig: {
+      ...VOICE_CONFIG_DEFAULTS,
+      showTranscript: true,
+      transcriptStyle: "card",
+      transcriptCorner: "bottom-right",
+      spokenReplies: { ...VOICE_CONFIG_DEFAULTS.spokenReplies, speakerOverlay: true },
+    },
+    indicators: ["status-line", "floating"],
+    desktopFloating: false,
+  });
+  assert.equal(browserModel.zones["top-center"].floating, false);
+  assert.equal(browserModel.surfaces.notices.isFallback, true);
+  assert.deepEqual(scopeBadgeFor(browserModel.surfaces.countdown), { label: "In window (browser)", tone: "window" });
+  assert.deepEqual(scopeBadgeFor(browserModel.surfaces.notices), { label: "Top right (browser fallback)", tone: "fallback" });
+  assert.deepEqual(scopeBadgeFor(browserModel.surfaces.picker), { label: "In window", tone: "window" });
+  assert.equal(
+    buildScreenMapSummary(browserModel),
+    "Preview map (browser): Send countdown at Top center inside window; Errors (saved as Tray popover) at Top right inside window below Speaker overlay; Recipient picker anchored at Bottom right inside window with Live transcript lifted above it.",
+  );
+  assert.match(buildStackingAndAwayNote(browserModel), /Top right stacks below Speaker overlay\./);
+
+  const desktopModel = buildScreenMapModel({
+    placements: { countdown: "top-center", notices: "tray-popover", picker: "bottom-right" },
+    voiceConfig: null,
+    indicators: [],
+    desktopFloating: true,
+  });
+  assert.equal(desktopModel.zones["top-center"].floating, true);
+  assert.equal(desktopModel.surfaces.notices.isFallback, false);
+  assert.deepEqual(scopeBadgeFor(desktopModel.surfaces.countdown), { label: "Floats", tone: "float" });
+  assert.deepEqual(scopeBadgeFor(desktopModel.surfaces.notices), { label: "Floats", tone: "float" });
+  assert.equal(desktopModel.hasTranscriptCapsule, VOICE_CONFIG_DEFAULTS.transcriptStyle === "capsule");
 });

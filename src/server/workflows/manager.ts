@@ -266,7 +266,6 @@ import {
   fallbackWorkflowContext,
   workflowRunCriteriaFrom,
   type WorkflowCriteriaSource,
-  type PullRequestDraftPreflightFailure,
 } from "./context.ts";
 import {
   WorkflowEngine,
@@ -12636,10 +12635,8 @@ export class WorkflowManager {
         const owningTaskStartedAt = owningTaskId
           ? (owningTask?.dispatchedAt ?? this.registry.workEpisodeForTask(owningTaskId)?.boundAt ?? null)
           : null;
-        let preflightFailure: PullRequestDraftPreflightFailure | null = null;
-        draftAssessment = await this.schedule(() => assessWorkflowPullRequestDraft(context, draft, captured.raw.evidenceMetadata, {
+        const preflight = await this.schedule(() => assessWorkflowPullRequestDraft(context, draft, captured.raw.evidenceMetadata, {
           execute: this.options.assessPullRequestDraft,
-          onFailure: (failure) => { preflightFailure = failure; },
           ...(this.options.preflightTransientRetryDelayMs !== undefined
             ? { transientRetryDelayMs: this.options.preflightTransientRetryDelayMs } : {}),
           observer: observerFor("pull_request_draft_preflight"),
@@ -12656,12 +12653,13 @@ export class WorkflowManager {
         if (!this.captureIsActive(run.id, submission.id)) throw new Error("The submission stopped during pull request draft Preflight.");
         const afterDraftAssessment = recheckLiveCapture();
         if (afterDraftAssessment) return afterDraftAssessment;
-        if (!draftAssessment) {
+        if (!preflight.ok) {
           throw new PullRequestDraftPreflightUnavailable(preflightFailureCause(
-            preflightFailure,
+            preflight.failure,
             contextExecutions.get("pull_request_draft_preflight") ?? null,
           ));
         }
+        draftAssessment = preflight.assessment;
         if (draftAssessment.discardedUnsupportedFindings?.length) {
           this.store.appendEvent(run.id, "pull_request_draft_preflight_unsupported_discarded", {
             submissionId: submission.id,

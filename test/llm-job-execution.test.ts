@@ -307,8 +307,7 @@ async function preflightOnCodex(
   LLM_RUNNERS.codex.run = async () => run(++calls);
   const starts: number[] = [];
   const finishes: { attempt: number; error: string | null; providerFailure?: string }[] = [];
-  const failures: PullRequestDraftPreflightFailure[] = [];
-  const assessment = await assessWorkflowPullRequestDraft(fallbackWorkflowContext(RAW, null), PREFLIGHT_DRAFT, [], {
+  const outcome = await assessWorkflowPullRequestDraft(fallbackWorkflowContext(RAW, null), PREFLIGHT_DRAFT, [], {
     observer: {
       start: (attempt) => {
         starts.push(attempt);
@@ -318,10 +317,12 @@ async function preflightOnCodex(
         finishes.push({ attempt, error: outcome.error, ...(outcome.providerFailure ? { providerFailure: outcome.providerFailure } : {}) });
       },
     },
-    onFailure: (failure) => failures.push(failure),
     transientRetryDelayMs: 0,
     ...(opts.auditAttribution ? { auditAttribution: opts.auditAttribution } : {}),
   });
+  // The result carries the assessment or its failure, never both and never neither.
+  const assessment = outcome.ok ? outcome.assessment : null;
+  const failures: PullRequestDraftPreflightFailure[] = outcome.ok ? [] : [outcome.failure];
   return { assessment, calls: () => calls, starts, finishes, failures };
 }
 

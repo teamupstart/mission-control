@@ -76,6 +76,7 @@ import type { JobExecution } from "../llm/jobs.ts";
 import { parseModelReply } from "../llm/structured.ts";
 import type { StructuredAttemptObserver, StructuredResult } from "../llm/structured.ts";
 import type { ProviderFailureKind } from "../llm/provider-failure.ts";
+import { transientProviderFailure } from "./context-call-failure.ts";
 import { untrustedBlock, untrustedJsonBlock } from "../review/prompt.ts";
 import { pullRequestDraftReviewData } from "../skills/pull-request-policy.ts";
 import type { Registry } from "../registry.ts";
@@ -2497,9 +2498,8 @@ async function auditPullRequestDraftAttribution(
   deps: PreflightRetryDeps & {
     auditAttribution?: (prompt: string) => Promise<StructuredResult<PullRequestDraftAttributionAudit>>;
     onExecution?: (execution: JobExecution) => void;
-    onFailure?: (failure: PullRequestDraftPreflightFailure) => void;
   },
-): Promise<PullRequestDraftAttributionAudit | null> {
+): Promise<{ ok: true; audit: PullRequestDraftAttributionAudit } | { ok: false; failure: PullRequestDraftPreflightFailure }> {
   const prompt = attributionAuditPrompt(assessment, attributableDecisions);
   const auditAttribution = deps.auditAttribution;
   const result = await withPreflightTransientRetry((observer) => auditAttribution
@@ -2516,13 +2516,15 @@ async function auditPullRequestDraftAttribution(
           shapeGuaranteed: true,
         },
       ), deps);
-  const refuse = (reason: string): null => {
-    deps.onFailure?.({ stage: "attribution_audit", reason, cause: "parse" });
-    return null;
-  };
+  const refuse = (reason: string) => ({
+    ok: false as const,
+    failure: { stage: "attribution_audit" as const, reason, cause: "parse" as const },
+  });
   if (result.kind !== "ok") {
-    deps.onFailure?.({ stage: "attribution_audit", reason: result.reason, cause: result.cause, providerFailure: result.providerFailure });
-    return null;
+    return {
+      ok: false,
+      failure: { stage: "attribution_audit", reason: result.reason, cause: result.cause, providerFailure: result.providerFailure },
+    };
   }
   const parsed = PullRequestDraftAttributionAuditSchema.safeParse(result.value);
   if (!parsed.success) return refuse("The attribution audit reply did not match its schema.");
@@ -2538,7 +2540,7 @@ async function auditPullRequestDraftAttribution(
     }
     seen.add(entry.findingIndex);
   }
-  return parsed.data;
+  return { ok: true, audit: parsed.data };
 }
 
 /** Why pull request draft Preflight produced no assessment. Never the model's reply text. */
@@ -2548,6 +2550,14 @@ export interface PullRequestDraftPreflightFailure {
   cause: "transport" | "parse" | "cancelled";
   providerFailure?: ProviderFailureKind;
 }
+
+/**
+ * What Preflight produced: the assessment, or why there is none. The reason is part of the
+ * result rather than a side channel, so no path can fail without saying why.
+ */
+export type PullRequestDraftPreflightOutcome =
+  | { ok: true; assessment: PullRequestDraftAssessment }
+  | { ok: false; failure: PullRequestDraftPreflightFailure };
 
 /** How long Preflight waits before its one retry of a transient provider failure. */
 export const PULL_REQUEST_DRAFT_PREFLIGHT_RETRY_DELAY_MS = 5_000;
@@ -2570,11 +2580,11 @@ async function callInjected<T>(call: () => Promise<StructuredResult<T>>): Promis
 /**
  * A transport failure the provider did not call permanent: a crash, a timeout, an empty turn, or
  * a capacity or rate refusal. Exhausted usage, a sign-in and a turn limit will not clear in a few
- * seconds, so retrying them only spends a second call on the same answer.
+ * seconds, so retrying them only spends a second call on the same answer. Which kinds are which
+ * is decided once, in `context-call-failure.ts`.
  */
 function transientPreflightFailure(result: StructuredResult<unknown>): boolean {
-  return result.kind === "failed" && result.cause === "transport"
-    && (result.providerFailure === undefined || result.providerFailure === "retryable");
+  return result.kind === "failed" && result.cause === "transport" && transientProviderFailure(result.providerFailure);
 }
 
 /**
@@ -2622,11 +2632,9 @@ export async function assessWorkflowPullRequestDraft(
     onExecution?: (execution: JobExecution) => void;
     task?: { taskId: string | null; title: string | null; sessionId: string | null; startedAt?: number | null };
     contestations?: readonly PullRequestDraftContestation[];
-    /** Told why no assessment came back, so the capture can name the real cause. */
-    onFailure?: (failure: PullRequestDraftPreflightFailure) => void;
     transientRetryDelayMs?: number;
   } = {},
-): Promise<PullRequestDraftAssessment | null> {
+): Promise<PullRequestDraftPreflightOutcome> {
   const decisionScope: AttributableDecisionScope = {
     taskId: deps.task?.taskId ?? null,
     taskStartedAt: deps.task?.startedAt ?? null,
@@ -2680,26 +2688,27 @@ export async function assessWorkflowPullRequestDraft(
       },
     ), deps);
   if (result.kind !== "ok") {
-    deps.onFailure?.({ stage: "assessment", reason: result.reason, cause: result.cause, providerFailure: result.providerFailure });
-    return null;
+    return {
+      ok: false,
+      failure: { stage: "assessment", reason: result.reason, cause: result.cause, providerFailure: result.providerFailure },
+    };
   }
   const parsed = PullRequestDraftAssessmentSchema.safeParse(result.value);
   if (!parsed.success) {
-    deps.onFailure?.({ stage: "assessment", reason: "The Preflight reply did not match its schema.", cause: "parse" });
-    return null;
+    return { ok: false, failure: { stage: "assessment", reason: "The Preflight reply did not match its schema.", cause: "parse" } };
   }
   if (parsed.data.verdict !== "needs_changes") {
-    return parsed.data;
+    return { ok: true, assessment: parsed.data };
   }
   const useSemanticAudit = Boolean(deps.auditAttribution) || !execute;
   if (!useSemanticAudit) {
-    return enforcePullRequestDraftAttribution(parsed.data, attributableDecisions);
+    return { ok: true, assessment: enforcePullRequestDraftAttribution(parsed.data, attributableDecisions) };
   }
   // Unconditionally audit EVERY needs_changes assessment (summary + all findings) so no finding
   // or summary can bypass attribution by omitting `claimsOperatorRejection` or using novel phrasing.
-  const audit = await auditPullRequestDraftAttribution(parsed.data, attributableDecisions, deps);
-  if (!audit) return null;
-  return enforcePullRequestDraftAttribution(parsed.data, attributableDecisions, { audit });
+  const audited = await auditPullRequestDraftAttribution(parsed.data, attributableDecisions, deps);
+  if (!audited.ok) return audited;
+  return { ok: true, assessment: enforcePullRequestDraftAttribution(parsed.data, attributableDecisions, { audit: audited.audit }) };
 }
 
 function criterionReconciliationPrompt(

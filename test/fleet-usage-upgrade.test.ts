@@ -215,24 +215,24 @@ test("retention preview schema 93 upgrades the legacy fleet spend index", async 
   db.exec("INSERT INTO usage_ledger(note_key,window_end_ns,ts) VALUES ('upgraded','first',100)");
 });
 
-test("schema 166 replaces pre-166 fleet triggers and rebuilds buckets so quota-only Gemini rows no longer mark fleet dollar totals unknown", async t => {
+test("schema 167 replaces pre-167 fleet triggers and rebuilds buckets so quota-only Gemini rows no longer mark fleet dollar totals unknown", async t => {
   const { CURRENT_DATABASE_SCHEMA_VERSION, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
   const { readFleetLedger } = await import("../src/server/fleet-usage-totals.ts");
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   upgradeDatabaseToCurrentSchema(db);
 
-  // Put the spend triggers back as schema 165 wrote them (quota-only counted as unknown, cost_basis
-  // not watched) so rows inserted next poison the buckets exactly as a real pre-166 database did.
+  // Put the spend triggers back as schema 166 wrote them (quota-only counted as unknown, cost_basis
+  // not watched) so rows inserted next poison the buckets exactly as a real pre-167 database did.
   const spendTriggers = db.prepare("SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'fleet_spend_%'")
     .all() as Array<{ name: string; sql: string }>;
   assert.equal(spendTriggers.length, 4);
   for (const { name, sql } of spendTriggers) {
-    const pre166 = sql
+    const pre167 = sql
       .replaceAll(" AND NEW.cost_basis <> 'quota-only'", "").replaceAll(" AND OLD.cost_basis <> 'quota-only'", "")
       .replace("cost_known, cost_basis,", "cost_known,");
-    assert.notEqual(pre166, sql, `${name} carries the schema 166 predicate`);
-    db.exec(`DROP TRIGGER ${name}; ${pre166}`);
+    assert.notEqual(pre167, sql, `${name} carries the schema 167 predicate`);
+    db.exec(`DROP TRIGGER ${name}; ${pre167}`);
   }
   const triggerSql = (name: string) => (db.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").get(name) as { sql: string }).sql;
   assert.doesNotMatch(triggerSql("fleet_spend_insert"), /quota-only/);
@@ -242,9 +242,9 @@ test("schema 166 replaces pre-166 fleet triggers and rebuilds buckets so quota-o
     ('paid','gemini','gemini-4-hydrogen-xhigh','t1',100,'session',1.25,'api-equivalent',1,100,20,30,0),
     ('quota','gemini','gemini-4-hydrogen-xhigh','t2',200,'session',0,'quota-only',0,400,50,600,0);
     INSERT INTO inspector_prs(key,url,owner,repo,number,source,state,adopted_at,updated_at)
-      VALUES ('pr-166','','example','repo',1,'hook','closed',150,150);
-    PRAGMA user_version = 165`);
-  assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, null, "pre-166 triggers poison the fleet total");
+      VALUES ('pr-167','','example','repo',1,'hook','closed',150,150);
+    PRAGMA user_version = 166`);
+  assert.equal(readFleetLedger(db, 0, 0).estimatedCostToday, null, "pre-167 triggers poison the fleet total");
 
   upgradeDatabaseToCurrentSchema(db);
   assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);

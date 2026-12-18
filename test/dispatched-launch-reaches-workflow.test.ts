@@ -2427,10 +2427,11 @@ test("confirmed SDK relay advances the exact task Goal through idle Foreman and 
   const post = (path: string, body: unknown, h = headers) => app.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
   const act = (command: unknown) => post("/mcp/session-control/act", { sessionId, command }, agent);
   const propose = () => act({ action: "propose_goal_amendment", text: instruction, edit: { replaces: "two minutes", replacement: "five minutes" } });
+  applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: false });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: true }));
   assert.equal((await propose()).status, 409);
   assert.deepEqual(turns, []);
   applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: true });
-  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: false }));
   assert.equal((await act({ action: "message", text: instruction })).status, 200);
   assert.equal(registry.getGoal(sessionId)?.objective, original);
   assert.deepEqual(registry.pendingReviews(sessionId), []);

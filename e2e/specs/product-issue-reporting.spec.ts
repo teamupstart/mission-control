@@ -883,9 +883,11 @@ test("the Feedback control stays reachable when the bar is compressed", async ({
   await dashboard.setViewportSize({ width: 900, height: 800 });
   const bar = dashboard.locator(".topbar");
   await expect(bar).toBeVisible();
-  // One row, at the width that fires most of the ladder.
-  const height = await bar.evaluate((element) => element.getBoundingClientRect().height);
-  expect(height).toBeLessThan(80);
+  // One row, at the width that fires most of the ladder. Wait for the ResizeObserver
+  // compression pass to finish (the Spend chip can appear at startup with Gemini quota).
+  await expect
+    .poll(() => bar.evaluate((element) => element.getBoundingClientRect().height))
+    .toBeLessThan(80);
 
   const feedback = dashboard.getByRole("button", { name: "Report product feedback", exact: true });
   await expect(feedback).toBeVisible();

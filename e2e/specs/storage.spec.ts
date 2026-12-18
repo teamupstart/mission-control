@@ -1212,6 +1212,7 @@ async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, fixture
   const sharedSlot = fixture !== "independent";
   const linkAfterWalk = fixture === "linked later";
   const adopted = fixture === "adopted" || linkAfterWalk;
+  if (!adopted) await setStorageLedger(dashboard, daemon, false);
   const nested = join(daemon.home, adopted ? "archives" : "linked-directory");
   const file = join(adopted ? nested : daemon.home, "linked-allocation");
   mkdirSync(nested, {recursive: true});
@@ -1239,7 +1240,6 @@ async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, fixture
     return (await response.json()).health.usage;
   };
   const enable = async () => setStorageLedger(dashboard, daemon, true);
-  if (!adopted) await setStorageLedger(dashboard, daemon, false);
   await dashboard.goto(daemon.baseURL + "/#/settings/storage");
   await dashboard.getByRole("button", {name: "Measure now"}).click();
   await expect(dashboard.getByText(adopted ? /^Updated/ : /^Measured .*in \d+s\./)).toBeVisible();
@@ -1712,13 +1712,13 @@ test("Settings tracks capture and pruning while a backup has two hard-linked nam
   linkSync(join(folder, newest!), join(folder, "another-name"));
   const api = dashboard.request;
   const url = daemon.baseURL;
-  expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
   await dashboard.goto(url + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: /^Measure/}).click();
+  const row = dashboard.getByRole("row").filter({hasText: "Database backups"});
+  await expect(row).toContainText("4.0 MiB");
   const history = async () => (await (await api.get(url + "/api/storage/reconciles")).json()).reconciles.length;
   const checks = await history();
   const backups = async () => (await (await api.get(url + "/api/storage")).json() as StorageView).health.usage.categories.find(c => c.id === "backups")!.bytes;
-  const row = dashboard.getByRole("row").filter({hasText: "Database backups"});
-  await expect(row).toContainText("4.0 MiB");
   const original = await backups();
   await openTab(dashboard, "Backups");
   await dashboard.getByRole("button", {name: "Back up now", exact: true}).click();

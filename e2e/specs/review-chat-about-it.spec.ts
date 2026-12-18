@@ -411,7 +411,7 @@ test("text typed beside Chat about it stays, and goes to the agent as context", 
   const modal = await openReview(dashboard);
   const group = modal.getByRole("group", { name: question });
   const chat = group.getByRole("radio", { name: "Chat about it" });
-  const other = group.getByPlaceholder("Other answer, or add context…");
+  const other = group.getByRole("textbox");
   const submit = modal.getByRole("button", { name: /^Submit/ });
 
   // Typed first, then moved: the move keeps the text.

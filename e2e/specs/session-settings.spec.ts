@@ -97,6 +97,7 @@ test("a registered session changes the theme in two open windows and the peer re
     await evidence(page, "daylight-live");
     await evidence(peer, "daylight-peer");
     await peer.reload();
+    await openDisplaySection(peer, "Theme & layout");
     await expect(peerPicker.getByRole("radio", { name: "Daylight", exact: true })).toBeChecked();
 
     const persisted = page.waitForResponse(response => response.url().endsWith("/api/ui/config")
@@ -355,6 +356,7 @@ test("typed Harnesses defaults and Display preferences update an open dashboard"
   const client = await connect(daemon, await dispatch(daemon, "Change launch defaults"));
   try {
     await openDisplay(page);
+    await openDisplaySection(page, "Conversation");
     const format = page.getByRole("checkbox", { name: /Format messages/i });
     await expect(format).toBeChecked();
     expect(await callSettings(client, { operation: "set", key: "ui.richText", value: false }))

@@ -203,9 +203,10 @@ test("Shift+L folds the Line from the fleet, and not from inside the composer", 
   observed("Shift+L folded and unfolded the strip from the fleet");
 
   // The chord is a bare letter, so the one thing it must never do is eat an L out of
-  // something being typed. The topbar filter is the text field every fleet page has.
+  // something being typed. The topbar filter is the text field every fleet page has;
+  // click the label box so a collapsed ladder filter opens and focuses the input.
   const filter = page.getByPlaceholder(/filter/i).first();
-  await filter.click();
+  await page.locator(".filter-box").click();
   await filter.fill("");
   await page.keyboard.press("Shift+L");
   await expect(line).toHaveClass(/is-condensed/);

@@ -488,16 +488,17 @@ test("text on a question without a free-text field is accepted with Direct decis
   const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   // QUESTION has no `allowOther` and option ids that are not positional, so nothing restores text on it.
   const off = reviews.create(worker, "input", "Q", "Keep?", [QUESTION]);
-  const refused = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
-  assert.equal(refused.status, 400);
-  assert.match(await errorOf(refused), /takes one of its options/);
   try {
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+    const refused = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
+    assert.equal(refused.status, 400);
+    assert.match(await errorOf(refused), /takes one of its options/);
     flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
     const accepted = await answer(h, { action: "answer", taskId: "t-direct-text", reviewId: off.id, text: "archive it" });
     assert.equal(accepted.status, 200);
     assert.equal((await receiptOf(accepted)).sent, "archive it");
   } finally {
-    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: false });
+    flags.applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
   }
 });
 
@@ -1017,6 +1018,7 @@ test("direct text is allowed by default, refused when inbox-direct-answers is of
   const { INBOX_DIRECT_ANSWERS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   const { decisionFormOf } = await import("../src/server/home-dispatch/approval.ts");
 
+  applyFeatureFlagIntent({ kind: "flag", id: INBOX_DIRECT_ANSWERS_FLAG_ID, enabled: true });
   const { h, taskId, review, form } = await retroForm("form-notext", [MEMORY("memory-one"), { ...MEMORY("memory-two"), allowOther: false }]);
   assert.ok(form);
   // Default-on: every plan decision permits direct text, while unknown decision ids are still refused.

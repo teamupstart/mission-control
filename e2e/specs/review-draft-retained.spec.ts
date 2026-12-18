@@ -230,7 +230,6 @@ test("a legacy parked note-only draft with no selection submits directly as Othe
   dashboard,
   daemon,
 }) => {
-  await enableDirectAnswers(daemon);
   await dispatch(dashboard, daemon);
   const planId = await ask(daemon, PLAN);
 
@@ -284,7 +283,6 @@ test("clearing a choice on a legacy draft with both Other and Note keeps focus o
   dashboard,
   daemon,
 }) => {
-  await enableDirectAnswers(daemon);
   await dispatch(dashboard, daemon);
   const planId = await ask(daemon, PLAN);
 

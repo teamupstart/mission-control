@@ -8,6 +8,7 @@ import {
 } from "@shared/home-dispatch.ts";
 import {
   approvalSent,
+  HOME_DISPATCH_ALREADY_SETTLED,
   HOME_DISPATCH_CHAT_FIRST_SENT,
   HOME_DISPATCH_CHAT_FIRST_TEXT,
 } from "@shared/home-dispatch-inbox.ts";
@@ -121,6 +122,11 @@ function questionSettlement(
   const unknown = named.find((label) => !decision.options.some((o) => o.label === label));
   if (unknown !== undefined) {
     return { status: 400, error: `"${unknown}" is not one of the options: ${labels.join(", ")}` };
+  }
+  // A label two options share cannot say which one was meant; the dashboard answers by option id.
+  const shared = named.find((label) => decision.options.filter((o) => o.label === label).length > 1);
+  if (shared !== undefined) {
+    return { status: 400, error: `"${shared}" names more than one option, so answer this in the dashboard` };
   }
   // In the question's own order, each once: picks gathered over several pages arrive in any order.
   const chosen = decision.options.filter((o) => named.includes(o.label));
@@ -348,7 +354,7 @@ function answer(
         return refuse(409, "this review was already answered by an earlier mctl command, with a different answer; nothing was sent");
       }
     }
-    return refuse(409, "this review was already settled");
+    return refuse(409, HOME_DISPATCH_ALREADY_SETTLED);
   }
 
   // Checked after the settled-review replay above, so a retry of a `chat_first` that was already

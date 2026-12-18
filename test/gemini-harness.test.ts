@@ -15,7 +15,9 @@ import {
   parseAgyMessages,
 } from "../src/server/harness/gemini/transcript.ts";
 import { HARNESSES } from "../src/server/harness/index.ts";
+import { launchTextFingerprint, launchEchoFingerprint, launchPresentationFor } from "../src/server/launch-presentation.ts";
 import { observedActivity } from "../src/web/lib/conversation-activity.ts";
+import { projectLaunchPresentation } from "../src/web/lib/launch-presentation.ts";
 import {
   capabilitiesFor,
   harnessUnavailableWhy,
@@ -31,8 +33,8 @@ import { STANDING_INSTRUCTIONS_MECHANISMS } from "../src/shared/standing-instruc
 import { EXECUTABLE_IDS } from "../src/shared/executables.ts";
 
 // The Gemini harness on Google's Antigravity CLI (`agy acp`): its transcript reader over agy's
-// own `transcript.jsonl` (spike answer 16), the passive poller, detection, the `agy models`
-// catalog and the capability entry. Fixture files only: the host's `~/.gemini` is never read.
+// untruncated `transcript_full.jsonl` (spike answer 16), the passive poller, detection, the
+// `agy models` catalog and the capability entry. Fixture files only: the host's `~/.gemini` is never read.
 
 const root = tempDir("mission-gemini-harness-");
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -57,31 +59,42 @@ const TRANSCRIPT = [
   JSON.stringify({ kind: "something agy adds later" }),
 ].join("\n") + "\n";
 
-function transcriptFile(name: string, contents = TRANSCRIPT): string {
+function transcriptFile(name: string, contents = TRANSCRIPT, fileName = "transcript_full.jsonl"): string {
   const dir = join(root, name);
   mkdirSync(dir, { recursive: true });
-  const path = join(dir, "transcript.jsonl");
+  const path = join(dir, fileName);
   writeFileSync(path, contents);
   return path;
 }
 
-test("one locator: the conversation id names agy's transcript file, and only once it exists", () => {
+test("one locator: the conversation id names agy's full transcript file, upgrades stored compact paths, and waits for it to exist", () => {
   const geminiDir = join(root, "locate", ".gemini");
   const path = agyTranscriptPath("conv-1", geminiDir);
-  assert.equal(path, join(geminiDir, "antigravity-cli", "brain", "conv-1", ".system_generated", "logs", "transcript.jsonl"));
+  assert.equal(path, join(geminiDir, "antigravity-cli", "brain", "conv-1", ".system_generated", "logs", "transcript_full.jsonl"));
   assert.equal(locateAgyTranscript({ agentSessionId: "conv-1", transcriptPath: null }, geminiDir), null, "a new conversation has none yet");
+  // Compact `transcript.jsonl` written alone (e.g. during agy's brief flush window before
+  // `transcript_full.jsonl`) must not pin lookup by conversation id onto the truncated file.
+  const compact = join(path, "..", "transcript.jsonl");
   mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(compact, "");
+  assert.equal(locateAgyTranscript({ agentSessionId: "conv-1", transcriptPath: null }, geminiDir), null);
   writeFileSync(path, "");
   assert.equal(locateAgyTranscript({ agentSessionId: "conv-1", transcriptPath: null }, geminiDir), path);
-  // A stored path wins; an id that could climb out of the store is refused.
-  const stored = transcriptFile("stored");
+  // A stored compact path upgrades to its untruncated sibling whenever that sibling exists.
+  assert.equal(locateAgyTranscript({ agentSessionId: "conv-1", transcriptPath: compact }, geminiDir), path);
+  // A stored path with no full sibling still wins; an id that could climb out of the store is refused.
+  const stored = transcriptFile("stored", TRANSCRIPT, "transcript.jsonl");
   assert.equal(locateAgyTranscript({ agentSessionId: "conv-1", transcriptPath: stored }, geminiDir), stored);
   assert.equal(locateAgyTranscript({ agentSessionId: "../conv-1", transcriptPath: null }, geminiDir), null);
   assert.equal(geminiTranscript.retain, null);
 });
 
-test("the operator's words are read out of agy's USER_REQUEST wrapper", () => {
+test("the operator's words are read out of agy's USER_REQUEST wrapper, even when the prompt mentions the closing tag", () => {
   assert.equal(agyUserText("<USER_REQUEST>\nHello\n</USER_REQUEST>\n<META>x</META>"), "Hello");
+  assert.equal(
+    agyUserText("<USER_REQUEST>\nExplain <USER_REQUEST> and </USER_REQUEST> tags\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"),
+    "Explain <USER_REQUEST> and </USER_REQUEST> tags",
+  );
   assert.equal(agyUserText("plain"), "plain");
 });
 
@@ -99,41 +112,124 @@ test("messages: prompts, replies, decoded tool calls and an interrupt; tool resu
   assert.equal(messages[0]!.ts, Date.parse(AT(0)));
 });
 
-test("the activity rail lists every agy tool call from the transcript, with the target it acted on", () => {
-  // The recorded 1.5.28 transcript sample: a denied write, an allowed write and a shell command,
-  // each a PLANNER_RESPONSE `tool_calls` entry with JSON-encoded arguments, then a GENERIC result.
-  const sample = readFileSync(join(import.meta.dirname, "fixtures/antigravity/acp/probe-1.5.28.jsonl"), "utf8")
-    .split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as { step: string; frame: { sample?: unknown[] } })
-    .find((record) => record.step === "transcript")!.frame.sample!;
-  const rows = observedActivity(parseAgyMessages(sample));
-  assert.deepEqual(rows.map((row) => [row.key, row.name, row.detail]), [
-    // The sample's paths are redacted to `<probe-root>/...`, which is not absolute, so the chip
-    // keeps the whole path; an absolute path chips its file name (below).
-    ["step-5:0", "write_file", "<probe-root>/work/reject.txt"],
-    ["step-8:0", "write_file", "<probe-root>/work/allow.txt"],
-    ["step-12:0", "run_command", "rm"],
-  ]);
-  assert.equal(rows[2]!.title, "rm allow.txt");
-  assert.equal(rows[0]!.ts, Date.parse("2026-12-10T15:20:54Z"));
+test("the activity rail lists every agy tool call from both compact and full transcripts, preserving native string args", () => {
+  // The recorded 1.5.28 transcript samples: `transcript` (compact, JSON-encoded args) and
+  // `transcript-full` (full, native JSON args). Both must produce identical activity rows.
+  const probe = readFileSync(join(import.meta.dirname, "fixtures/antigravity/acp/probe-1.5.28.jsonl"), "utf8")
+    .split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as { step: string; frame: { sample?: unknown[] } });
+  for (const stepName of ["transcript", "transcript-full"]) {
+    const sample = probe.find((record) => record.step === stepName)!.frame.sample!;
+    const rows = observedActivity(parseAgyMessages(sample));
+    assert.deepEqual(rows.map((row) => [row.key, row.name, row.detail]), [
+      // The sample's paths are redacted to `<probe-root>/...`, which is not absolute, so the chip
+      // keeps the whole path; an absolute path chips its file name (below).
+      ["step-5:0", "write_file", "<probe-root>/work/reject.txt"],
+      ["step-8:0", "write_file", "<probe-root>/work/allow.txt"],
+      ["step-12:0", "run_command", "rm"],
+    ], stepName);
+    assert.equal(rows[2]!.title, "rm allow.txt", stepName);
+    assert.equal(rows[0]!.ts, Date.parse("2026-12-10T15:20:54Z"), stepName);
+  }
   // A file view chips its file name.
   const view = observedActivity(parseAgyMessages(TRANSCRIPT.trim().split("\n").map((line) => JSON.parse(line))));
   assert.deepEqual(view.map((row) => [row.name, row.detail]), [["view_file", "health.ts"]]);
+  // Native string args that happen to contain valid JSON (like a JSON file body) stay strings.
+  const nativeJsonFile = parseAgyMessages([JSON.parse(step(1, "PLANNER_RESPONSE", {
+    model: "gemini-4-neon-high",
+    tool_calls: [{ name: "write_file", args: { Path: "/repo/data.json", Content: "{\"ok\":true}" } }],
+  }))]);
+  assert.deepEqual(nativeJsonFile[0]!.tools, [
+    { name: "write_file", input: JSON.stringify({ Path: "/repo/data.json", Content: "{\"ok\":true}" }) },
+  ]);
 });
 
-test("an agy MCP call renders under its server and tool, with the tool's own arguments", () => {
-  const messages = parseAgyMessages([JSON.parse(step(1, "PLANNER_RESPONSE", {
-    model: "gemini-4-neon-high",
-    tool_calls: [{ name: "call_mcp_tool", args: {
+test("an agy MCP call renders under its server and tool for both compact and full arg shapes", () => {
+  for (const args of [
+    {
       ServerName: JSON.stringify("mission-control"),
       ToolName: JSON.stringify("request_input"),
       Arguments: JSON.stringify({ question: "Which schema?" }),
-    } }],
-  }))]);
-  assert.deepEqual(messages[0]!.tools, [{ name: "mcp__mission-control__request_input", input: JSON.stringify({ question: "Which schema?" }) }]);
-  assert.deepEqual(observedActivity(messages).map((row) => row.name), ["mission-control:request_input"]);
+    },
+    {
+      ServerName: "mission-control",
+      ToolName: "request_input",
+      Arguments: { question: "Which schema?" },
+    },
+  ]) {
+    const messages = parseAgyMessages([JSON.parse(step(1, "PLANNER_RESPONSE", {
+      model: "gemini-4-neon-high",
+      tool_calls: [{ name: "call_mcp_tool", args }],
+    }))]);
+    assert.deepEqual(messages[0]!.tools, [{ name: "mcp__mission-control__request_input", input: JSON.stringify({ question: "Which schema?" }) }]);
+    assert.deepEqual(observedActivity(messages).map((row) => row.name), ["mission-control:request_input"]);
+  }
   // Without a server and tool name it stays agy's own call, never a guessed name.
   const bare = parseAgyMessages([JSON.parse(step(2, "PLANNER_RESPONSE", { tool_calls: [{ name: "call_mcp_tool", args: {} }] }))]);
   assert.deepEqual(bare[0]!.tools, [{ name: "call_mcp_tool" }]);
+});
+
+test("long composed launch prompts read untruncated from transcript_full.jsonl and project to the operator request", () => {
+  const geminiDir = join(root, "long-launch", ".gemini");
+  const human = "Investigate and repair truncated Gemini task context";
+  const injected = [
+    human,
+    "## Mission Control execution authorization\n" + "Act directly. ".repeat(160).trim(),
+    "## Ship task completion handoff\n" + "Implement and verify. ".repeat(160).trim(),
+    "## Workflow evidence readiness\n" + "Register proof. ".repeat(120).trim(),
+  ].join("\n\n");
+  assert.ok(Buffer.byteLength(injected, "utf8") > 6000, "fixture exceeds agy's ~4 KiB compact truncation limit");
+
+  const fullPath = agyTranscriptPath("conv-long", geminiDir);
+  const compactPath = join(fullPath, "..", "transcript.jsonl");
+  mkdirSync(join(fullPath, ".."), { recursive: true });
+  const truncatedContent = `<USER_REQUEST>\n${injected.slice(0, 2000)}\n<truncated 2345 bytes>\n${injected.slice(-2000)}\n</USER_REQUEST>`;
+  writeFileSync(compactPath, step(0, "USER_INPUT", { content: truncatedContent, truncated_fields: ["content"] }) + "\n");
+  writeFileSync(fullPath, step(0, "USER_INPUT", { content: `<USER_REQUEST>\n${injected}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>now</ADDITIONAL_METADATA>` }) + "\n");
+
+  const located = locateAgyTranscript({ agentSessionId: "conv-long", transcriptPath: compactPath }, geminiDir);
+  assert.equal(located, fullPath, "stored compact path upgrades to untruncated transcript_full.jsonl");
+  const initial = geminiTranscript.messages!.initial(located!);
+  assert.equal(initial.messages.length, 1);
+  assert.equal(initial.messages[0]!.text, injected);
+  assert.ok(!initial.messages[0]!.text.includes("<truncated "));
+
+  const marker = {
+    noteKey: "conv-long",
+    fingerprint: launchTextFingerprint(injected),
+    echoFingerprint: launchEchoFingerprint(injected),
+    displayText: human,
+    messageId: null,
+    createdAt: 100,
+    updatedAt: 100,
+  };
+  // Confirm the truncated compact transcript fails fingerprint matching (the original bug).
+  const compactInitial = geminiTranscript.messages!.initial(compactPath);
+  assert.equal(launchPresentationFor(compactInitial.messages[0]!, marker), null);
+  // While the full transcript matches cleanly and projects to only the operator's request.
+  const presentation = launchPresentationFor(initial.messages[0]!, marker);
+  assert.deepEqual(presentation, { kind: "launch", displayText: human });
+  const visible = projectLaunchPresentation([{ ...initial.messages[0]!, presentation: presentation! }]);
+  assert.deepEqual(visible.map((m) => m.text), [human]);
+});
+
+test("passive read falls back to sibling transcript.jsonl when a large GENERIC line fills transcript_full.jsonl's tail", () => {
+  const dir = join(root, "passive-fallback");
+  mkdirSync(dir, { recursive: true });
+  const fullPath = join(dir, "transcript_full.jsonl");
+  const compactPath = join(dir, "transcript.jsonl");
+  const planner = step(1, "PLANNER_RESPONSE", {
+    model: "gemini-4-neon-high", input_tokens: 3000, cache_read_tokens: 12000, output_tokens: 50,
+    tool_calls: [{ name: "read_file", args: { Path: "/repo/big.log" } }],
+  });
+  const hugeGeneric = step(2, "GENERIC", { content: "x".repeat(300 * 1024) });
+  const compactGeneric = step(2, "GENERIC", { content: "x".repeat(2000) + "\n<truncated 303200 bytes>\n" + "x".repeat(2000), truncated_fields: ["content"] });
+  writeFileSync(fullPath, `${planner}\n${hugeGeneric}\n`);
+  writeFileSync(compactPath, `${planner}\n${compactGeneric}\n`);
+
+  const read = agyPassiveRead(fullPath);
+  assert.equal(read.meta?.modelId, "gemini-4-neon");
+  assert.equal(read.meta?.contextTokens, 15000);
+  assert.equal(read.activity?.state, "working");
 });
 
 test("the transcript reader pages forward and back across a line boundary, and reads appended turns", () => {

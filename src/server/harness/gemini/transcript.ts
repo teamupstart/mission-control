@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
 import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
 import type { EmitReplyRecord, TranscriptMessages, TranscriptSession, TranscriptSpec } from "../types.ts";
@@ -9,14 +9,21 @@ import type { TranscriptSource } from "../../util/file-tail.ts";
 import { TOOL_INPUT_CAP } from "../claude/transcript.ts";
 import { agyPassiveRead, agyStep, type AgyStep } from "./meta.ts";
 
-// A Gemini session's history, read from the Antigravity CLI's own transcript file.
+// A Gemini session's history, read from the Antigravity CLI's full transcript file.
 //
 // THE one locator for an agy session (cross-phase contract: Phase 5 builds on it). Measured on
-// 1.5.28 (spike answer 16): every conversation keeps
-// `<gemini dir>/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript.jsonl`, one
-// JSON line per step. The gemini dir is `~/.gemini` unless agy is started with `--gemini-dir`,
-// and a launch that does so (`agy-home.ts`) links `antigravity-cli` back to the operator's own,
-// so the conversation always lands at the path below and a resume from any launch finds it.
+// 1.5.28 (spike answer 16): every conversation keeps both `transcript.jsonl` (compact: agy
+// middle-truncates long fields at ~4 KiB with `<truncated N bytes>` and `truncated_fields`, and
+// JSON-stringifies tool-call argument values) and `transcript_full.jsonl` (complete, untruncated
+// steps with native JSON tool-call arguments) under
+// `<gemini dir>/antigravity-cli/brain/<sessionId>/.system_generated/logs/`. Reading the compact
+// file truncates dispatched launch prompts and long replies, which also breaks exact-fingerprint
+// launch presentation and operator-request matching - so Mission Control reads
+// `transcript_full.jsonl` and upgrades any stored `transcript.jsonl` path to its full sibling
+// whenever that sibling exists. The gemini dir is `~/.gemini` unless agy is started with
+// `--gemini-dir`, and a launch that does so (`agy-home.ts`) links `antigravity-cli` back to the
+// operator's own, so the conversation always lands at the path below and a resume from any launch
+// finds it.
 //
 // The live view comes from the ACP stream, through the driver; this file is history - the
 // dashboard's conversation pane, a restart, a resume. Read-only, format-guarded (`agyStep`):
@@ -24,14 +31,26 @@ import { agyPassiveRead, agyStep, type AgyStep } from "./meta.ts";
 
 export { AGY_PASSIVE_TAIL_BYTES, agyContextWindowSize, agyPassiveRead } from "./meta.ts";
 
+const AGY_COMPACT_TRANSCRIPT = "transcript.jsonl";
+const AGY_FULL_TRANSCRIPT = "transcript_full.jsonl";
+
 /** agy's default gemini dir, `~/.gemini`. Mission Control never writes in it. */
 export function agyGeminiDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.HOME?.trim() || homedir(), ".gemini");
 }
 
-/** The transcript file of one agy conversation. */
+/** The full, untruncated transcript file of one agy conversation. */
 export function agyTranscriptPath(agentSessionId: string, geminiDir = agyGeminiDir()): string {
-  return join(geminiDir, "antigravity-cli", "brain", agentSessionId, ".system_generated", "logs", "transcript.jsonl");
+  return join(geminiDir, "antigravity-cli", "brain", agentSessionId, ".system_generated", "logs", AGY_FULL_TRANSCRIPT);
+}
+
+/** Upgrade a stored compact `transcript.jsonl` path to its untruncated sibling when present. */
+function preferFullSibling(path: string): string {
+  if (basename(path) === AGY_COMPACT_TRANSCRIPT) {
+    const full = join(dirname(path), AGY_FULL_TRANSCRIPT);
+    if (existsSync(full)) return full;
+  }
+  return path;
 }
 
 /** The file when it exists, else null: a new conversation has none until its first turn. */
@@ -39,7 +58,10 @@ export function locateAgyTranscript(
   session: Pick<TranscriptSession, "agentSessionId" | "transcriptPath">,
   geminiDir = agyGeminiDir(),
 ): string | null {
-  if (session.transcriptPath && existsSync(session.transcriptPath)) return session.transcriptPath;
+  if (session.transcriptPath) {
+    const preferred = preferFullSibling(session.transcriptPath);
+    if (existsSync(preferred)) return preferred;
+  }
   if (!session.agentSessionId || !/^[A-Za-z0-9._-]+$/.test(session.agentSessionId)) return null;
   const path = agyTranscriptPath(session.agentSessionId, geminiDir);
   return existsSync(path) ? path : null;
@@ -50,29 +72,38 @@ export function locateAgyTranscript(
  * metadata blocks (local time, settings changes) that are agy's, not the operator's.
  */
 export function agyUserText(content: string): string {
-  const match = /<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(content);
+  const match = /<USER_REQUEST>\n?([\s\S]*)\n?<\/USER_REQUEST>/.exec(content);
   return (match ? match[1]! : content).trim();
 }
 
-/** One `tool_calls` entry. transcript.jsonl JSON-encodes each argument value. */
+/**
+ * Decode one `tool_calls[].args` map. `transcript_full.jsonl` stores native JSON values, while
+ * compact `transcript.jsonl` JSON-encodes every argument value as a string. Decode only when every
+ * entry is a JSON-encoded string so native string arguments (such as JSON file contents) stay intact.
+ */
+function decodeAgyToolArgs(args: Record<string, unknown>): Record<string, unknown> {
+  const entries = Object.entries(args);
+  if (entries.length === 0) return {};
+  const decoded: Record<string, unknown> = {};
+  for (const [key, value] of entries) {
+    if (typeof value !== "string") return args;
+    try {
+      decoded[key] = JSON.parse(value);
+    } catch {
+      return args;
+    }
+  }
+  return decoded;
+}
+
+/** One `tool_calls` entry, accepting both `transcript_full.jsonl` native args and compact JSON-encoded args. */
 function agyToolCall(raw: unknown): ToolCall | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const call = raw as Record<string, unknown>;
   const name = typeof call.name === "string" && call.name.trim() ? call.name.trim() : "tool";
   const args = call.args;
   if (!args || typeof args !== "object" || Array.isArray(args)) return { name };
-  const decoded: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(args)) {
-    if (typeof value !== "string") {
-      decoded[key] = value;
-      continue;
-    }
-    try {
-      decoded[key] = JSON.parse(value);
-    } catch {
-      decoded[key] = value;
-    }
-  }
+  const decoded = decodeAgyToolArgs(args as Record<string, unknown>);
   // An MCP call is agy's `call_mcp_tool` naming its server and tool (as the ACP stream does,
   // spike answer 5). It renders under the shared `mcp__<server>__<tool>` name with the tool's
   // own arguments, so the chip and the activity rail read `mission-control:request_input`.

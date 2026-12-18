@@ -259,7 +259,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
-  assert.equal(others.length, 630);
+  // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
+  // /accept-and-start, which answer 404 with its preview off, and `workflow-unstarted` joins the
+  // snooze rules POST /api/attention/snoozes validates.
+  assert.equal(others.length, 632);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -285,7 +288,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "106b02a6f3be398c6e37dd01a56df83a0248173ec4364448ed9e95b1ed5e8d5b");
+    "ea782b4626cafc281948f16d5a2c1b3aea3df2f067c296db1277761f08c3c6d6");
 });
 
 function sourceFiles(dir: string): string[] {

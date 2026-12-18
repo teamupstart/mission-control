@@ -421,3 +421,80 @@ test("an empty machine seeds the demonstration run, once, and walks it whole", a
       .filter((session) => session.state !== "exited").length
   ), { timeout: 30_000 }).toBe(0);
 });
+
+/**
+ * Walk to stop 5 while the demonstration run's detail is held well past the tour's own wait
+ * for a target. That is what a loaded machine did to CI: the run's stage strip renders only once
+ * the detail lands, and the stop showed "The run is opening" over it for good.
+ */
+async function openRunStopWithLateDetail(
+  page: Page,
+  daemon: DaemonHandle,
+  brief: string,
+): Promise<Locator> {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await dispatchSession(page, daemon, brief);
+  await page.route(
+    (url) => decodeURIComponent(url.pathname) === "/api/workflow-runs/tour-demo:workflows:run",
+    async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 3_500));
+      await route.continue();
+    },
+  );
+
+  await startFromPalette(page);
+  let dialog = step(page, "Work gets reviewed");
+  await dialog.getByRole("button", { name: "Open Dispatch" }).click();
+  dialog = step(page, "Dispatch picks the workflow");
+  await dialog.getByRole("button", { name: "Open a session" }).click();
+  dialog = step(page, "A binding pins the version");
+  await expect(dialog).toContainText("Step 3 of 13");
+  await dialog.getByRole("button", { name: "Open Bind workflow" }).click();
+  dialog = step(page, "Bind one yourself");
+  await expect(page.getByRole("dialog", { name: "Bind workflow" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Open a run" }).click();
+
+  // While the detail is held, the stop says so instead of pointing at nothing.
+  dialog = step(page, "A run walks its stages");
+  await expect(dialog).toContainText("Step 5 of 13");
+  await expect(dialog).toContainText("The run is opening.");
+  return dialog;
+}
+
+test("a run that opens after the tour stops waiting still gets its frame", async ({
+  dashboard,
+  daemon,
+}) => {
+  const dialog = await openRunStopWithLateDetail(dashboard, daemon, "Sit for a slow run");
+
+  // Once the strip mounts, the open stop frames it and swaps the waiting copy for its own,
+  // with no operator action.
+  const strip = dashboard.getByRole("group", { name: "Workflow run pipeline" });
+  await expect(strip).toBeVisible({ timeout: 30_000 });
+  await expect(strip).toHaveCSS("outline-width", "2px");
+  await expect(dialog).not.toContainText("The run is opening.");
+  await expect(dialog).toContainText("The strip draws its five stages in order");
+  await shoot(dashboard, "30-late-run-pipeline");
+});
+
+test("a tour exited while its run is opening stays closed when the run arrives", async ({
+  dashboard,
+  daemon,
+}) => {
+  const dialog = await openRunStopWithLateDetail(dashboard, daemon, "Sit for an exited tour");
+  await dialog.getByRole("button", { name: "Exit tour" }).click();
+  await expect(dialog).toBeHidden();
+
+  // The exit hands over the Runs page, which reads the same held run; its strip mounts AFTER
+  // the tour ended. A late registration must not bring the spotlight or the stop back.
+  const strip = dashboard.getByRole("group", { name: "Workflow run pipeline" });
+  await expect(strip).toBeVisible({ timeout: 30_000 });
+  await expect(dashboard.locator(".wf-run-reader")).toContainText("Tour demo");
+  await expect(step(dashboard, "A run walks its stages")).toBeHidden();
+  await expect(dashboard.locator(".driver-popover")).toHaveCount(0);
+  await expect(strip).not.toHaveClass(/driver-active-element/);
+  await expect(strip).not.toHaveAttribute("aria-controls", "driver-popover-content");
+  await shoot(dashboard, "31-exited-tour-late-run");
+});

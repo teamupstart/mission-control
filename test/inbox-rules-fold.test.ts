@@ -52,6 +52,7 @@ function review(over: Partial<ReviewItem> & { id: string; sessionId: string }): 
 }
 
 const amber = () => mkSession({ id: "s-amber", state: "awaiting_input", activity: "Needs approval: Bash" });
+const idle = () => mkSession({ id: "s-idle", state: "idle" });
 const working = () => mkSession({ id: "s-work", state: "working" });
 
 function folds(
@@ -94,15 +95,15 @@ test("rule-scoped dismissal hides any fingerprint of its kind; the legacy key st
 });
 
 test("dismissing rule A and then rule B leaves both stored, and either stall stays hidden", () => {
-  const a = stallRuleDismissalKey("s-work", "silent-working");
-  const b = stallRuleDismissalKey("s-work", "unfinished-work");
+  const a = stallRuleDismissalKey("s-idle", "silent-working");
+  const b = stallRuleDismissalKey("s-idle", "unfinished-work");
   const dismissed = new Map([[a.itemId, a.occurrence], [b.itemId, b.occurrence]]);
   assert.equal(dismissed.size, 2, "two rules are two rows, never one overwriting the other");
   for (const kind of ["silent-working", "unfinished-work"] as const) {
-    const { preview } = folds([working()], [stall("s-work", { kind, fingerprint: `${kind}-x` })], { dismissed });
+    const { preview } = folds([idle()], [stall("s-idle", { kind, fingerprint: `${kind}-x` })], { dismissed });
     assert.equal(preview.items.length, 0, kind);
   }
-  const { preview } = folds([working()], [stall("s-work", { kind: "escalated", fingerprint: "e" })], { dismissed });
+  const { preview } = folds([idle()], [stall("s-idle", { kind: "escalated", fingerprint: "e" })], { dismissed });
   assert.deepEqual(preview.items.map((item) => item.kind), ["session_stuck"]);
 });
 
@@ -137,62 +138,75 @@ test("amber attribution: a Stuck row set aside claims its session under the prev
   assert.equal(back.asks, 1);
 });
 
-test("working attribution: snooze and rule dismissal lower asks while today's total keeps its own rule", () => {
-  const plain = folds([working()], [stall("s-work")]);
+test("working sessions never surface Stuck or snoozed Stuck rows in the Inbox", () => {
+  for (const kind of ["silent-working", "unfinished-work", "workflow-parked", "escalated"] as const) {
+    const { asks, preview, total, today } = folds([working()], [stall("s-work", { kind, fingerprint: `${kind}-w` })], {
+      snoozes: snoozed("stuck:s-work", kind),
+    });
+    assert.equal(asks, 0, kind);
+    assert.equal(total, 0, kind);
+    assert.deepEqual(preview.items, [], kind);
+    assert.deepEqual(today.items, [], kind);
+    assert.deepEqual(preview.snoozedStuck, [], kind);
+  }
+});
+
+test("non-amber attribution: snooze and rule dismissal lower asks while today's total keeps its own rule", () => {
+  const plain = folds([idle()], [stall("s-idle")]);
   assert.equal(plain.asks, 1);
   assert.equal(plain.total, 1);
 
-  const held = folds([working()], [stall("s-work")], { snoozes: snoozed("stuck:s-work", "silent-working") });
+  const held = folds([idle()], [stall("s-idle")], { snoozes: snoozed("stuck:s-idle", "silent-working") });
   assert.equal(held.asks, 0);
   assert.equal(held.total, 1, "today has no Stuck snooze");
 
   // Dismissed for its rule, then the fingerprint moves within the same kind: the preview still
   // hides it, while today's kind-plus-fingerprint check no longer matches.
-  const legacy = stallDismissalKey("s-work", stall("s-work"));
-  const rule = stallRuleDismissalKey("s-work", "silent-working");
+  const legacy = stallDismissalKey("s-idle", stall("s-idle"));
+  const rule = stallRuleDismissalKey("s-idle", "silent-working");
   const dismissed = new Map([[legacy.itemId, legacy.occurrence], [rule.itemId, rule.occurrence]]);
-  const moved = stall("s-work", { fingerprint: '{"kind":"silent-working","n":2}' });
-  const after = folds([working()], [moved], { dismissed });
+  const moved = stall("s-idle", { fingerprint: '{"kind":"silent-working","n":2}' });
+  const after = folds([idle()], [moved], { dismissed });
   assert.equal(after.asks, 0);
   assert.equal(after.total, 1);
 
-  const cleared = folds([working()], [moved]);
+  const cleared = folds([idle()], [moved]);
   assert.equal(cleared.asks, 1);
   assert.equal(cleared.total, 1);
 });
 
 test("a snooze hides only its own rule, and only until its time", () => {
-  const snoozes = snoozed("stuck:s-work", "silent-working", T + HOUR);
-  const other = folds([working()], [stall("s-work", { kind: "unfinished-work", fingerprint: "u" })], { snoozes });
+  const snoozes = snoozed("stuck:s-idle", "silent-working", T + HOUR);
+  const other = folds([idle()], [stall("s-idle", { kind: "unfinished-work", fingerprint: "u" })], { snoozes });
   assert.deepEqual(other.preview.items.map((i) => i.kind), ["session_stuck"], "a different rule shows at once");
   assert.equal(other.preview.snoozedStuck?.length, 0);
 
-  const due = folds([working()], [stall("s-work")], { snoozes, now: T + HOUR });
+  const due = folds([idle()], [stall("s-idle")], { snoozes, now: T + HOUR });
   assert.deepEqual(due.preview.items.map((i) => i.kind), ["session_stuck"], "the now < until guard");
 });
 
 test("the Stuck category and snoozes: off removes the Snoozed entry and figure, on restores the same time", () => {
-  const snoozes = snoozed("stuck:s-work", "silent-working", T + 2 * HOUR);
-  const on = folds([working()], [stall("s-work")], { snoozes });
+  const snoozes = snoozed("stuck:s-idle", "silent-working", T + 2 * HOUR);
+  const on = folds([idle()], [stall("s-idle")], { snoozes });
   assert.deepEqual(on.preview.snoozedStuck?.map((row) => row.until), [T + 2 * HOUR]);
   assert.equal(inboxFigures(on.preview, { snoozedQuestions: 1 }).snoozed, 2);
 
-  const off = folds([working()], [stall("s-work")], { snoozes, categories: { stuck: false } });
+  const off = folds([idle()], [stall("s-idle")], { snoozes, categories: { stuck: false } });
   assert.deepEqual(off.preview.snoozedStuck, []);
   assert.equal(inboxFigures(off.preview, { snoozedQuestions: 1 }).snoozed, 1);
   assert.equal(off.asks, 0, "the session is still claimed: no Waiting on you row");
 
-  const again = folds([working()], [stall("s-work")], { snoozes });
+  const again = folds([idle()], [stall("s-idle")], { snoozes });
   assert.deepEqual(again.preview.snoozedStuck?.map((row) => row.until), [T + 2 * HOUR]);
 });
 
 test("without the preview the fold is exactly the shape it was", () => {
-  const today = foldAttention({ sessions: [working()], reviews: [], ensembles: [], stalls: [stall("s-work")], dismissed: new Map() });
+  const today = foldAttention({ sessions: [idle()], reviews: [], ensembles: [], stalls: [stall("s-idle")], dismissed: new Map() });
   assert.deepEqual(Object.keys(today).sort(), ["items", "toRead", "total"]);
   // Snoozes passed without `inboxRules` do nothing.
   const ignored = foldAttention({
-    sessions: [working()], reviews: [], ensembles: [], stalls: [stall("s-work")], dismissed: new Map(),
-    snoozes: snoozed("stuck:s-work", "silent-working"), now: T,
+    sessions: [idle()], reviews: [], ensembles: [], stalls: [stall("s-idle")], dismissed: new Map(),
+    snoozes: snoozed("stuck:s-idle", "silent-working"), now: T,
   });
   assert.equal(ignored.total, 1);
 });
@@ -250,8 +264,8 @@ test("held, the preview fold holds back reports and the categories that are off;
 
 test("every category is on unless one is set false", () => {
   const categories = Object.fromEntries(INBOX_CATEGORIES.map((c) => [c, true]));
-  const on = folds([working()], [stall("s-work")], { categories });
+  const on = folds([idle()], [stall("s-idle")], { categories });
   assert.equal(on.asks, 1);
-  const off = folds([working()], [stall("s-work")], { categories: { ...categories, stuck: false } });
+  const off = folds([idle()], [stall("s-idle")], { categories: { ...categories, stuck: false } });
   assert.equal(off.asks, 0);
 });

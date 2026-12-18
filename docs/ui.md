@@ -1328,8 +1328,8 @@ available:
   Stalled, and its card still draws the wait's deadline track. A resident shown in the residents drawer is not in the Idle column, so its stall stays an inbox
   row. The section is not framed by repository or by run. The Console
   rail marks the row **stalled** and shows the first fact beneath the session name. Selecting that row or
-  opening the Board card shows the full fact sheet and actions in the session detail. **Silent while working** and **Foreman escalation unanswered** stay inbox
-  rows, because neither describes a quiet idle session.
+  opening the Board card shows the full fact sheet and actions in the session detail. **Foreman escalation unanswered** stays an inbox
+  row while the session is not working, and Stuck rows are withdrawn as soon as their session enters `working` state (while **Silent while working** continues to drive desktop and Away stuck alerts).
 - **Residents glow and lead their column.** A [resident](residents.md#finding-a-resident)'s card
   has an outline and soft glow in its profile's color and a short label chip, and, when its
   profile pins it, it sorts first in its column ahead of free and held sessions. The Console rail

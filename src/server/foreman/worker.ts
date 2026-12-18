@@ -2077,36 +2077,69 @@ async function sweepOrphanedQueues(client: ForemanClient): Promise<void> {
  * The daemon's publication-ownership answer is the one place that sees the binding, and it
  * is the same read the plan path already makes.
  *
- * Answers `false` without a read for every kind that does not need one, and for a task that
- * already selected a Workflow, so only an unselected chat or resident pays for the request.
- * Answers `null` when ownership cannot be read: a failed request, or `unavailable` for a
- * paused, orphaned or unreadable binding. A `human_ended` block CONSUMES the completion, so
- * every caller holds on `null` and asks again next tick rather than retiring a completion
+ * Answers `bound: false` without a read for every kind that does not need one, and for a task
+ * that already selected a Workflow, so only an unselected chat or resident pays for the request.
+ * Answers `unreadable` with its reason when ownership cannot be read: the daemon's own reason for
+ * a paused, orphaned or unreadable binding, or the failed request's error. Those need different
+ * fixes, so the reason is kept for the log. A `human_ended` block CONSUMES the completion, so
+ * every caller holds on `unreadable` and asks again next tick rather than retiring a completion
  * whose binding might still own it.
  */
+export type AutomaticBindingAnswer = { bound: boolean } | { unreadable: string };
+
 export async function automaticBindingFor(
   client: Pick<ForemanClient, "planPublicationContext">,
   session: Pick<Session, "id" | "task">,
-): Promise<boolean | null> {
+): Promise<AutomaticBindingAnswer> {
   const task = session.task;
-  if (!task || !kindRequiresExplicitWorkflow(task.kind) || task.workflowId !== null) return false;
-  const context = await client.planPublicationContext(session.id).catch(() => null);
-  if (!context || context.owner === "unavailable") return null;
-  return context.owner === "workflow" && context.triggerMode === "foreman_complete";
+  if (!task || !kindRequiresExplicitWorkflow(task.kind) || task.workflowId !== null) return { bound: false };
+  const read = await client.planPublicationContext(session.id).then(
+    (context) => ({ context }),
+    (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+  );
+  if ("error" in read) return { unreadable: `the ownership read failed (${read.error})` };
+  if (read.context.owner === "unavailable") return { unreadable: read.context.reason };
+  return { bound: read.context.owner === "workflow" && read.context.triggerMode === "foreman_complete" };
+}
+
+/** True only for an answer that names an active Foreman Complete binding. */
+function boundAnswer(answer: AutomaticBindingAnswer): boolean {
+  return "bound" in answer && answer.bound;
+}
+
+/** The reason a binding answer could not be read, or null when it was. */
+function unreadableReason(answer: AutomaticBindingAnswer): string | null {
+  return "unreadable" in answer ? answer.unreadable : null;
+}
+
+/**
+ * Whether a direct-ship latch must prove, in the daemon's own write, that no binding owns the
+ * session.
+ *
+ * A chat or resident can reach direct shipping only through an explicit Workflow, and a chip
+ * binding is one. The worker's reads of that binding are observations, not locks: a binding
+ * attached after the last read would otherwise get the direct-ship instruction typed beside
+ * it. Sending `owner: "skill"` makes the consume statement refuse the latch whenever any
+ * non-archived binding exists for the note (`consumePromptedGeneration` in `db.ts`), so a
+ * refused write types nothing. Only the direct-ship write carries it: a held consume records
+ * no handoff and must not be refused for a binding.
+ */
+function directShipNeedsUnboundOwner(session: Pick<Session, "task">, plan: "auto-wrapup" | "hold"): boolean {
+  return plan === "auto-wrapup" && kindRequiresExplicitWorkflow(session.task?.kind);
 }
 
 /** Logs a held binding read once per completed generation rather than once per tick. */
 const bindingHolds = new PromptedHoldLog();
 
-function noteBindingHold(session: Session, live: readonly Session[], held: boolean): void {
+function noteBindingHold(session: Session, live: readonly Session[], reason: string | null): void {
   bindingHolds.retainOnly(new Set(live.map((s) => s.agentSessionId ?? s.id)));
   const key = session.agentSessionId ?? session.id;
-  if (!held) {
+  if (reason === null) {
     bindingHolds.forget(key);
     return;
   }
   if (!bindingHolds.shouldLog(key, session.workCycle?.generation ?? 0)) return;
-  log(`${session.name}: automatic wrap-up held - the workflow binding's ownership could not be read`);
+  log(`${session.name}: automatic wrap-up held - the workflow binding's ownership could not be read: ${reason}`);
 }
 
 /**
@@ -2125,7 +2158,7 @@ export async function drainCompletionEvidence(
   cfg: Pick<ForemanConfig, "skipScoutWrapup" | "skipReviewArtifactWrapup">,
   session: Pick<Session, "id" | "task">,
   objective: string | null,
-  automaticBinding = false,
+  automaticBinding: boolean,
 ): Promise<{ diff: SessionDiff | null; transcriptAnchor: number | null; block: AutomaticWrapupBlock | null }> {
   const [diff, transcriptAnchor] = await Promise.all([
     client.diff(session.id).catch(() => null),
@@ -2231,9 +2264,10 @@ async function processTarget(
   const intent = goalRead?.goal ?? null;
   const actions = queueActions(client, cfg, resolvedSessionIntent(intent));
   // Only the drained-queue wrap-up reads the binding, so only a drained queue pays for it.
-  const automaticBinding = queueDrained(queue.items) && queue.wrapupAskedAt === null
+  const bindingAnswer: AutomaticBindingAnswer = queueDrained(queue.items) && queue.wrapupAskedAt === null
     ? await automaticBindingFor(client, fresh)
-    : false;
+    : { bound: false };
+  const automaticBinding = boundAnswer(bindingAnswer);
 
   const action = decideQueueTick({
     session: fresh,
@@ -2243,7 +2277,7 @@ async function processTarget(
     cfg: qcfg,
     mayActLive: foremanMayActLive(cfg, fresh.cwd, fresh.repoRoot),
     now: Date.now(),
-    automaticBinding: automaticBinding === true,
+    automaticBinding,
   });
 
   if (action.kind === "triage") {
@@ -2266,8 +2300,9 @@ async function processTarget(
   // An unreadable binding decides no wrap-up: a skip would consume the drain on a completion
   // the binding may still own, and an ask or a direct instruction could race it.
   const wrapupAction = action.kind === "ask-wrapup" || action.kind === "skip-wrapup" || action.kind === "auto-wrapup";
-  noteBindingHold(fresh, live, wrapupAction && automaticBinding === null);
-  if (wrapupAction && automaticBinding === null) return false;
+  const bindingHold = wrapupAction ? unreadableReason(bindingAnswer) : null;
+  noteBindingHold(fresh, live, bindingHold);
+  if (bindingHold !== null) return false;
   if (action.kind === "ask-wrapup" || action.kind === "auto-wrapup") {
     const completionIntent = action.kind === "auto-wrapup"
       ? action.intentGuard
@@ -2277,7 +2312,7 @@ async function processTarget(
       cfg,
       fresh,
       completionIntent?.objective ?? null,
-      automaticBinding === true,
+      automaticBinding,
     );
     if (block) {
       // The same settled-idle evidence the queue machine's own retirement waits for: an
@@ -2316,7 +2351,7 @@ async function processTarget(
       // The binding was this chat's only explicit Workflow. Removed between the read and the
       // claim, it leaves a human-ended task: hold, and the next tick's read retires it rather
       // than typing a shipping instruction the operator never chose.
-      if (automaticBinding === true && claim.result.reason === "no_binding") {
+      if (automaticBinding && claim.result.reason === "no_binding") {
         log(`${fresh.name}: automatic wrap-up held - the workflow binding was removed before its claim`);
         return false;
       }
@@ -2487,8 +2522,9 @@ async function refreshPromptedCandidate(
   // Re-read, not carried: a binding detached while the verifier ran must turn a chip-bound
   // chat back into a human-ended one here, or the no-binding claim below would fall through
   // to direct shipping on a task the operator never sent to automatic shipping.
-  const automaticBinding = await automaticBindingFor(client, session);
-  if (automaticBinding === null) return null;
+  const bindingAnswer = await automaticBindingFor(client, session);
+  if (unreadableReason(bindingAnswer) !== null) return null;
+  const automaticBinding = boundAnswer(bindingAnswer);
   const current = decidePromptedWrapup({
     session,
     bucket: reportBucket(session, sessions),
@@ -2555,9 +2591,11 @@ export async function processPromptedWrapup(
   // A chip-bound chat or resident task has no `workflowId`; its binding is its explicit
   // Workflow. Resolved once here and handed to both eligibility asks below. An unreadable
   // answer holds rather than letting the decision retire the completion as human-ended.
-  const automaticBinding = await automaticBindingFor(client, session);
-  noteBindingHold(session, live, automaticBinding === null);
-  if (automaticBinding === null) return false;
+  const bindingAnswer = await automaticBindingFor(client, session);
+  const bindingHold = unreadableReason(bindingAnswer);
+  noteBindingHold(session, live, bindingHold);
+  if (bindingHold !== null) return false;
+  const automaticBinding = boundAnswer(bindingAnswer);
 
   const candidate = decidePromptedWrapup({
     session,
@@ -2997,7 +3035,11 @@ export async function processPromptedWrapup(
         : { outcome: "held", summary: plan.why, gaps: blockingDecisionGaps(trackedDecisionGaps) },
       {
         ...(plan.kind === "auto-wrapup" ? { directHandoff: "direct-ship" as const } : {}),
-        ...(planPublication ? { expectedPlanPublication: planPublication } : {}),
+        ...(planPublication
+          ? { expectedPlanPublication: planPublication }
+          : directShipNeedsUnboundOwner(current.session, plan.kind)
+            ? { expectedPlanPublication: { owner: "skill" as const } }
+            : {}),
       },
     ))
   ) return false;

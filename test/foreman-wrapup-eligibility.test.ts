@@ -9,6 +9,7 @@ function block(over: Partial<Parameters<typeof automaticWrapupBlock>[0]> = {}) {
   return automaticWrapupBlock({
     taskKind: "ship",
     workflowId: null,
+    automaticBinding: false,
     objective: "Implement retry handling in the uploader.",
     changedPaths: null,
     skipScoutWrapup: true,
@@ -72,7 +73,6 @@ test("an active Foreman Complete binding counts as a chat or resident task's exp
     const unbound = block({ taskKind, workflowId: null, automaticBinding: false });
     assert.equal(unbound?.kind, "human_ended", taskKind);
     assert.equal(unbound?.reason, `the linked ${taskKind} task has no explicit Workflow`, taskKind);
-    assert.equal(block({ taskKind, workflowId: null })?.kind, "human_ended", `${taskKind}: omitted means false`);
   }
   // The binding opts the completion into review; it does not lift any other safeguard.
   assert.equal(

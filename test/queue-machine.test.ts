@@ -200,7 +200,7 @@ function tick(over: {
     cfg: { ...CFG, ...over.cfg },
     mayActLive: over.mayActLive ?? true,
     now: over.now ?? NOW,
-    ...(over.automaticBinding === undefined ? {} : { automaticBinding: over.automaticBinding }),
+    automaticBinding: over.automaticBinding ?? false,
   });
 }
 
@@ -578,6 +578,7 @@ function exitedTick(items: WorkItem[]) {
     cfg: CFG,
     mayActLive: true,
     now: NOW,
+    automaticBinding: false,
   });
 }
 

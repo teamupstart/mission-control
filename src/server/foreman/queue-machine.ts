@@ -117,9 +117,9 @@ export interface QueueTickInput {
   now: number;
   /**
    * Whether an active Foreman Complete binding stands in for the task's explicit Workflow
-   * (`AutomaticWrapupInput.automaticBinding`). Omitted means false.
+   * (`AutomaticWrapupInput.automaticBinding`). Required for the same reason that field is.
    */
-  automaticBinding?: boolean;
+  automaticBinding: boolean;
 }
 
 /**
@@ -426,7 +426,7 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
     const eligibility = {
       taskKind: session.task?.kind ?? null,
       workflowId: session.task?.workflowId ?? null,
-      automaticBinding: input.automaticBinding ?? false,
+      automaticBinding: input.automaticBinding,
       skipScoutWrapup: cfg.skipScoutWrapup,
       skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
     };

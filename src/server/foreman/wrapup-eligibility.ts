@@ -27,9 +27,12 @@ export interface AutomaticWrapupInput {
   /**
    * Whether the session has an active `foreman_complete` Workflow binding, such as one attached
    * from the console bind chip. That binding is the operator's explicit Workflow choice even
-   * though it never writes `task.workflowId`. Omitted means false, today's answer.
+   * though it never writes `task.workflowId`.
+   *
+   * Required, never defaulted: `false` is the answer that retires a chat or resident completion
+   * as human-ended, and that retirement consumes it. Each caller states what it knows.
    */
-  automaticBinding?: boolean;
+  automaticBinding: boolean;
   /** The resolved completion contract Foreman is about to claim. */
   objective: string | null;
   /** Repo-relative paths from the completed diff, when that evidence is available. */
@@ -420,7 +423,7 @@ function completionIneligibility(input: AutomaticWrapupInput): AutomaticWrapupBl
   if (
     kindRequiresExplicitWorkflow(input.taskKind) &&
     input.workflowId === null &&
-    input.automaticBinding !== true
+    !input.automaticBinding
   ) {
     return {
       kind: "human_ended",

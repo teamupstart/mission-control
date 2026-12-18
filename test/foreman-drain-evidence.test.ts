@@ -52,7 +52,7 @@ test("a drain with no Goal still retires a ship task's artifact-only diff", asyn
   for (const kind of ["ship", "bugfix"] as const) {
     const session = { id: "s1", task: mkTaskSummary({ kind }) };
     const c = client(diffOf(PNG_MOCKUP));
-    const evidence = await drainCompletionEvidence(c, CFG, session, null);
+    const evidence = await drainCompletionEvidence(c, CFG, session, null, false);
     assert.deepEqual(c.reads, ["diff:s1", "transcript:s1"], "the diff is read without a Goal");
     assert.equal(evidence.block?.kind, "review_artifact", kind);
     assert.equal(evidence.block?.reason, "the completed diff contains only review artifacts");
@@ -67,12 +67,12 @@ test("a drain keeps source changes, unreadable and truncated diffs eligible", as
     ["truncated artifact diff", diffOf(PNG_MOCKUP, true)],
     ["unreadable diff", null],
   ] as const) {
-    const evidence = await drainCompletionEvidence(client(diff), CFG, session, null);
+    const evidence = await drainCompletionEvidence(client(diff), CFG, session, null, false);
     assert.equal(evidence.block, null, name);
   }
   // The safeguard's off switch still governs the drain.
   const off = await drainCompletionEvidence(
-    client(diffOf(PNG_MOCKUP)), { ...CFG, skipReviewArtifactWrapup: false }, session, null,
+    client(diffOf(PNG_MOCKUP)), { ...CFG, skipReviewArtifactWrapup: false }, session, null, false,
   );
   assert.equal(off.block, null);
 });
@@ -80,9 +80,9 @@ test("a drain keeps source changes, unreadable and truncated diffs eligible", as
 test("a drain with a Goal applies the same kind policy to its objective", async () => {
   const objective = "Review rounds on large changes stop on a persona failure.";
   const ship = await drainCompletionEvidence(
-    client(diffOf(SOURCE)), CFG, { id: "s1", task: mkTaskSummary({ kind: "ship" }) }, objective,
+    client(diffOf(SOURCE)), CFG, { id: "s1", task: mkTaskSummary({ kind: "ship" }) }, objective, false,
   );
   assert.equal(ship.block, null, "a ship task's wording never retires it");
-  const kindless = await drainCompletionEvidence(client(diffOf(SOURCE)), CFG, { id: "s1", task: null }, objective);
+  const kindless = await drainCompletionEvidence(client(diffOf(SOURCE)), CFG, { id: "s1", task: null }, objective, false);
   assert.equal(kindless.block?.kind, "review_artifact", "a session with no task is still read by its wording");
 });

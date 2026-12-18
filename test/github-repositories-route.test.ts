@@ -292,16 +292,29 @@ test("an organization beyond the first search string is still searched, in the s
   assert.ok(calls[0]!.includes(" || "), "and it carried more than one search string");
 });
 
-test("owners no string can hold are named in the answer, so the picker can say so", async () => {
+test("owners no string can hold are named in the answer, and naming one that is in the cached identity searches it alone", async () => {
+  // 150 organizations exist, but the identity read is one page of 100 (the fake answers one page, like GitHub).
   process.env.FAKE_GH_ORGS = Array.from({ length: 150 }, (_, index) => `o${index}`).join(" ");
   const answer = await view("/api/github/repositories?q=tool");
-  assert.ok(answer.omittedOwners > 0 && answer.omittedOwners < 150, `${answer.omittedOwners} omitted`);
-  // Naming the owner searches it alone.
-  process.env.FAKE_GH_REPOS = "o149/tool";
-  const named = await view("/api/github/repositories?q=o149/tool");
+  assert.ok(answer.omittedOwners > 0 && answer.omittedOwners < 100, `${answer.omittedOwners} omitted from the strings, of the 100 in the identity`);
+  // o99 is the last organization of the identity page, so it is among those no search string holds; naming it searches it alone.
+  process.env.FAKE_GH_REPOS = "o99/tool o149/toolkit";
+  const named = await view("/api/github/repositories?q=o99/tool");
   assert.equal(named.omittedOwners, 0);
-  assert.deepEqual(named.repositories.map((row) => `${row.owner}/${row.name}`), ["o149/tool"]);
+  assert.deepEqual(named.repositories.map((row) => `${row.owner}/${row.name}`), ["o99/tool"]);
+  assert.ok(graphqlCalls().at(-1)!.endsWith("in:name fork:true org:o99"), "narrowed to that owner alone");
+  // o149 is beyond the identity page: it is not a known owner, so the name is searched across the strings as for any text.
+  await view("/api/github/repositories?q=o149/toolkit");
+  assert.ok(graphqlCalls().at(-1)!.includes("toolkit in:name fork:true user:ada"), "not narrowed: the identity does not hold o149");
   assert.equal((await view("/api/github/repositories")).omittedOwners, 0, "the recent list has no scope to trim");
+});
+
+test("the identity read is one page of organizations, as GitHub answers it", async () => {
+  process.env.FAKE_GH_ORGS = Array.from({ length: 150 }, (_, index) => `o${index}`).join(" ");
+  const strings = githubSearchStrings("x", ["ada", ...Array.from({ length: 100 }, (_, index) => `o${index}`)], "ada");
+  assert.equal(strings.strings.flatMap((text) => text.split(" ").filter((word) => word.startsWith("org:"))).length + strings.omitted, 100);
+  const run = (await import("node:child_process")).spawnSync(fakeGh, ["api", "user/orgs?per_page=100", "--jq", ".[].login"], { encoding: "utf8", env: process.env });
+  assert.equal(run.stdout.trim().split("\n").length, 100, "the fake no longer returns every organization for a one-page request");
 });
 
 test("a repository is on disk only when a folder named for it has its origin, and that is read per answer", async () => {

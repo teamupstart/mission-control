@@ -195,7 +195,19 @@ case "${1:-}" in
         exit 0
         ;;
       user) [ -n "${FAKE_GH_API_MARK:-}" ] && : > "$FAKE_GH_API_MARK"; [ -n "${FAKE_GH_API_DELAY:-}" ] && sleep "$FAKE_GH_API_DELAY"; echo "${FAKE_GH_LOGIN:-ada}"; exit 0 ;;
-      user/orgs*) for org in ${FAKE_GH_ORGS:-}; do echo "$org"; done; exit 0 ;;
+      user/orgs*)
+        # GitHub answers one page: `per_page=N` (default 30) organizations, unless the call paginates.
+        limit=30
+        case "${2:-}" in *per_page=*) limit="${2##*per_page=}"; limit="${limit%%&*}" ;; esac
+        for arg in "$@"; do [ "$arg" = "--paginate" ] && limit=1000000; done
+        shown=0
+        for org in ${FAKE_GH_ORGS:-}; do
+          [ "$shown" -ge "$limit" ] && break
+          echo "$org"
+          shown=$((shown + 1))
+        done
+        exit 0
+        ;;
     esac
     echo "fake gh: unhandled api call $2" >&2
     exit 1

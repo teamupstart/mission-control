@@ -43,6 +43,7 @@ import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlags } from "@shared/feature-fla
 import { TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import {
   parseWorkflowAutoSubmitRecord,
+  WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX,
   WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX,
   WorkflowAutoSubmitRecordSchema,
   type WorkflowAutoSubmitRecord,
@@ -21090,6 +21091,7 @@ export function beginWorkflowUnstartedSubmit(
       state: "submitting",
       runId: null,
       refusal: null,
+      refusalCode: null,
     };
     d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
       .run(JSON.stringify(WorkflowAutoSubmitRecordSchema.parse(record)), input.now, input.noteKey);
@@ -21107,12 +21109,12 @@ export function beginWorkflowUnstartedSubmit(
 
 /**
  * Settle a `submitting` record with what the submit did: `submitted` with its run, or `refused`
- * with its bounded reason. Only the record this caller moved to `submitting` is settled.
+ * with its bounded message and code. Only the record this caller moved to `submitting` is settled.
  */
 export function settleWorkflowUnstartedSubmit(
   noteKey: string,
   expected: Pick<WorkflowUnstartedExpected, "episodeKey" | "generation">,
-  outcome: { state: "submitted"; runId: string } | { state: "refused"; refusal: string },
+  outcome: { state: "submitted"; runId: string } | { state: "refused"; refusal: string; refusalCode: string },
   now: number,
   d: DatabaseSync = openDb(),
 ): WorkflowAutoSubmitRecord | null {
@@ -21129,8 +21131,14 @@ export function settleWorkflowUnstartedSubmit(
       return null;
     }
     const settled: WorkflowAutoSubmitRecord = outcome.state === "submitted"
-      ? { ...current, state: "submitted", runId: outcome.runId, refusal: null }
-      : { ...current, state: "refused", runId: null, refusal: outcome.refusal.slice(0, WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX) };
+      ? { ...current, state: "submitted", runId: outcome.runId, refusal: null, refusalCode: null }
+      : {
+          ...current,
+          state: "refused",
+          runId: null,
+          refusal: outcome.refusal.slice(0, WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX),
+          refusalCode: outcome.refusalCode.slice(0, WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX),
+        };
     d.prepare(`UPDATE foreman_queues SET workflow_auto_submit = ?, updated_at = ? WHERE note_key = ?`)
       .run(JSON.stringify(settled), now, noteKey);
     d.exec("COMMIT");

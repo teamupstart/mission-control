@@ -2569,10 +2569,6 @@ export const api = {
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
   /**
-   * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
-   * request id.
-   */
-  /**
    * Start a bound Foreman Complete workflow that has not started after finished work: the
    * unstarted-workflow Stuck row's Submit now. Names the episode the row was drawn for.
    */
@@ -2581,6 +2577,10 @@ export const api = {
   /** Accept the session's current intent, then start its unstarted workflow on it, as one request. */
   acceptAndStartUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
     post<UnstartedWorkflowResult>(`/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/accept-and-start`, { expected }),
+  /**
+   * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
+   * request id.
+   */
   resubmitWorkflowRun: (runId: string) =>
     post(`/api/workflow-runs/${encodeURIComponent(runId)}/resubmit`, {
       requestId: crypto.randomUUID(),

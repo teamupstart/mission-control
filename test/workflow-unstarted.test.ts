@@ -206,7 +206,7 @@ test("every conjunct must hold, or nothing is stuck", () => {
 test("a submit in flight or done hides the row; a refusal keeps it, even after its own consume", () => {
   const record = (state: WorkflowAutoSubmitRecord["state"]): WorkflowAutoSubmitRecord => ({
     bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 1, cause: "unknown_skip",
-    armedAt: null, dueAt: null, heldAt: null, state, runId: null, refusal: state === "refused" ? "run_active: busy" : null,
+    armedAt: null, dueAt: null, heldAt: null, state, runId: null, refusal: state === "refused" ? "busy" : null, refusalCode: state === "refused" ? "run_active" : null,
   });
   assert.equal(workflowUnstarted(input({ record: record("submitting") })), null);
   assert.equal(workflowUnstarted(input({ record: record("submitted") })), null);
@@ -219,7 +219,7 @@ test("a submit in flight or done hides the row; a refusal keeps it, even after i
 test("an armed auto result carries its due time; notice mode never does", () => {
   const armed: WorkflowAutoSubmitRecord = {
     bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 1, cause: "artifact_only",
-    armedAt: NOW - 60_000, dueAt: NOW - 60_000 + QUIET, heldAt: null, state: "armed", runId: null, refusal: null,
+    armedAt: NOW - 60_000, dueAt: NOW - 60_000 + QUIET, heldAt: null, state: "armed", runId: null, refusal: null, refusalCode: null,
   };
   assert.equal(workflowUnstarted(input({ record: armed, autoSubmitEnabled: true }))?.dueAt, NOW - 60_000 + QUIET);
   assert.equal(workflowUnstarted(input({ record: armed }))?.dueAt, null);
@@ -246,13 +246,16 @@ test("a stored record is read leniently: anything unreadable is no record", () =
   assert.equal(parseWorkflowAutoSubmitRecord(JSON.stringify({ state: "armed" })), null);
   assert.equal(parseWorkflowAutoSubmitRecord(JSON.stringify({
     bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 1, cause: "not-a-cause",
-    armedAt: null, dueAt: null, heldAt: null, state: "refused", runId: null, refusal: null,
+    armedAt: null, dueAt: null, heldAt: null, state: "refused", runId: null, refusal: null, refusalCode: null,
   })), null);
   const valid = {
     bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 1, cause: "held",
-    armedAt: null, dueAt: null, heldAt: null, state: "refused", runId: null, refusal: "run_active: busy",
+    armedAt: null, dueAt: null, heldAt: null, state: "refused", runId: null, refusal: "busy", refusalCode: "run_active",
   };
   assert.deepEqual(parseWorkflowAutoSubmitRecord(JSON.stringify(valid)), valid);
+  // A record written before the code was stored apart still reads, with no code.
+  const { refusalCode: _code, ...older } = valid;
+  assert.deepEqual(parseWorkflowAutoSubmitRecord(JSON.stringify(older)), { ...older, refusalCode: null });
 });
 
 test("one rule matches a request's expectation: every field of the expectation schema, each on its own", () => {

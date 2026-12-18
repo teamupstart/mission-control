@@ -58,6 +58,11 @@ export interface CompletionDecisionRecord {
   previousOutcome?: PromptedCompletionOutcome;
   /** Who acted, on an unstarted-workflow submit: the operator, or (later) Foreman itself. */
   origin?: "operator" | "foreman";
+  /**
+   * On an unstarted-workflow submit the workflow refused, the refusal's code. The outcome still
+   * names the request; a line that carries `refused=` started no run, so a count of starts skips it.
+   */
+  refused?: string;
 }
 
 function oneLine(text: string, max: number): string {
@@ -84,6 +89,7 @@ export function formatCompletionDecision(record: CompletionDecisionRecord): stri
   if (record.previousOutcome) fields.push(`previous=${record.previousOutcome}`);
   if (record.origin) fields.push(`origin=${record.origin}`);
   if (record.runId) fields.push(`run=${token(record.runId)}`);
+  if (record.refused) fields.push(`refused=${token(record.refused)}`);
   if (record.gaps.length > 0) {
     fields.push(`gaps=${record.gaps.map((gap) => gap.kind ? `${token(gap.id)}:${token(gap.kind)}` : token(gap.id)).join(",")}`);
   }

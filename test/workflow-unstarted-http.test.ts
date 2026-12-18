@@ -399,21 +399,54 @@ test("a submit the workflow refuses records the refusal and keeps the row", asyn
     try {
       const response = await post(seeded.sessionId, "submit", expectedFor(seeded));
       assert.equal(response.status, 409);
-      const body = (await response.json()) as { code: string; reviewId?: string; record: { state: string; refusal: string } };
+      const body = (await response.json()) as {
+        code: string;
+        reviewId?: string;
+        record: { state: string; refusal: string; refusalCode: string };
+      };
       assert.equal(body.code, `workflow_${reason}`);
       assert.equal(body.record.state, "refused");
-      assert.match(body.record.refusal, new RegExp(`^${reason}: `));
+      // The code and the message are stored apart: the row draws the message as written.
+      assert.equal(body.record.refusal, `refused: ${reason}`);
+      assert.equal(body.record.refusalCode, reason);
       if (reason === "intent_proposal_open") assert.equal(body.reviewId, "review-intent-1");
     } finally {
       workflows.enqueueSubmit = original;
     }
     const facts = project(seeded.sessionId);
     assert.equal(facts?.cause, "artifact_only", "a refused submit dropped the row");
+    assert.equal(facts?.refusal, `refused: ${reason}`);
     assert.equal(facts?.refusalCode, reason);
+    const line = readFileSync(foremanLogPath(), "utf8").split("\n").find((entry) => entry.includes(seeded.sessionId));
+    assert.ok(line, "the refused submit wrote no foreman.log line");
+    assert.match(line, new RegExp(`refused=${reason}`), "a refused submit reads as a start in foreman.log");
+    assert.doesNotMatch(line, / run=/);
     // The retry after a refusal wins the record again and starts the run.
     const retry = await post(seeded.sessionId, "submit", expectedFor(seeded));
     assert.equal(retry.status, 202, await retry.clone().text());
   }
+});
+
+test("a submit that throws settles the record refused, so the row returns with Submit now", async () => {
+  const seeded = seed("submit-throws", { decision: RETIRED_PENDING });
+  const original = workflows.enqueueSubmit;
+  workflows.enqueueSubmit = (() => {
+    throw new Error("store unavailable");
+  }) as unknown as typeof workflows.enqueueSubmit;
+  try {
+    const response = await post(seeded.sessionId, "submit", expectedFor(seeded));
+    assert.equal(response.status, 500);
+  } finally {
+    workflows.enqueueSubmit = original;
+  }
+  const record = readWorkflowAutoSubmit(seeded.noteKey);
+  assert.equal(record?.state, "refused", "a thrown submit left the record submitting");
+  assert.equal(record?.refusalCode, "submit_failed");
+  const facts = project(seeded.sessionId);
+  assert.equal(facts?.cause, "artifact_only", "a thrown submit hid the row");
+  assert.equal(facts?.refusalCode, "submit_failed");
+  const retry = await post(seeded.sessionId, "submit", expectedFor(seeded));
+  assert.equal(retry.status, 202, await retry.clone().text());
 });
 
 test("Accept intent and start workflow freezes the accepted objective into the run", async () => {

@@ -51,6 +51,8 @@ export type WorkflowAutoSubmitState = (typeof WORKFLOW_AUTO_SUBMIT_STATES)[numbe
 
 /** A refusal is bounded text: it is persisted and drawn on the inbox row. */
 export const WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX = 300;
+/** A refusal's code is the submit path's stable reason slug, such as `intent_proposal_open`. */
+export const WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX = 80;
 
 /**
  * The daemon's record of one unstarted episode. Written only by the daemon, in one transaction
@@ -68,7 +70,10 @@ export const WorkflowAutoSubmitRecordSchema = z.object({
   heldAt: z.number().nullable(),
   state: z.enum(WORKFLOW_AUTO_SUBMIT_STATES),
   runId: z.string().max(200).nullable(),
+  /** The refusal's message, drawn as written on the row. */
   refusal: z.string().max(WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX).nullable(),
+  /** The refusal's stable code, kept apart from its message. A record written before it reads null. */
+  refusalCode: z.string().max(WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX).nullable().default(null),
 });
 export type WorkflowAutoSubmitRecord = z.infer<typeof WorkflowAutoSubmitRecordSchema>;
 

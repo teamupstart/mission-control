@@ -25,7 +25,7 @@ import {
   settleWorkflowUnstartedSubmit,
 } from "./db.ts";
 import { recordCompletionDecision } from "./foreman/decision-log.ts";
-import { foremanWorkerRunning, getForemanConfig } from "./foreman/config.ts";
+import { getForemanConfig, leaderAlive } from "./foreman/config.ts";
 import { followupPrs } from "./foreman/review-followup.ts";
 import { foremanMayActLive } from "./foreman/verdict.ts";
 import { explicitHandoffRestriction } from "./goal/handoff-restrictions.ts";
@@ -139,19 +139,13 @@ function projectionOf(reading: UnstartedReading, foremanRunning: boolean): Workf
     dueAt: result.dueAt,
     heldAt: current?.heldAt ?? null,
     refusal: current?.state === "refused" ? current.refusal : null,
-    refusalCode: current?.state === "refused" ? refusalCode(current.refusal) : null,
+    refusalCode: current?.state === "refused" ? current.refusalCode : null,
     objective: objective && objective.length > OBJECTIVE_QUOTE_MAX
       ? `${objective.slice(0, OBJECTIVE_QUOTE_MAX - 1)}…`
       : objective,
     foremanRunning,
     completedAt: reading.session.workCycle?.completedAt ?? 0,
   };
-}
-
-/** The stored refusal names its code first (`code: message`), so the row can link a card. */
-function refusalCode(refusal: string | null): string | null {
-  const match = refusal?.match(/^([a-z_]+): /);
-  return match ? match[1]! : null;
 }
 
 /**
@@ -174,7 +168,7 @@ export function unstartedProjections(
       continue;
     }
     if (!reading) continue;
-    running ??= foremanWorkerRunning(now);
+    running ??= leaderAlive(now);
     out.set(session.id, projectionOf(reading, running));
   }
   return out;
@@ -202,10 +196,13 @@ const STALE = "This session's workflow is no longer waiting on the same finished
  * 1. Recompute the classification from live state and compare `bindingId`, `workflowVersionId`,
  *    `episodeKey` and `generation` with what the caller saw.
  * 2. Win the record in one transaction (`beginWorkflowUnstartedSubmit`), settling the
- *    generation's completion decision with `operator_submitted` in the same transaction.
+ *    generation's completion decision with `operator_submitted` in the same transaction. That
+ *    decision records the operator's request, not its result: the record and the `foreman.log`
+ *    line say whether the run started, and a refused start keeps the row with Submit now.
  * 3. Submit through the existing bound-version path with the deterministic request id, so a
  *    replay never starts a second run and an open run refuses with `run_active`.
- * 4. Record `submitted` with the run, or `refused` with the reason.
+ * 4. Record `submitted` with the run, or `refused` with the reason's code and message. A submit
+ *    that throws settles `refused` too, so the record never stays `submitting` behind it.
  *
  * The run carries the session's registered workflow evidence the way a Foreman claim does: the
  * capture reserves every staged item of the conversation under the submission's evidence group,
@@ -257,7 +254,7 @@ export function submitUnstartedWorkflow(
     observedRecord: reading.record,
     consumedOutcome: reading.consumedOutcome,
     outcome,
-    summary: `the operator started ${reading.workflowName} v${reading.workflowVersion}`,
+    summary: `the operator asked to start ${reading.workflowName} v${reading.workflowVersion}`,
     now,
   });
   if (!begun.ok) {
@@ -271,8 +268,7 @@ export function submitUnstartedWorkflow(
       record: readWorkflowAutoSubmit(noteKey),
     };
   }
-  const result = deps.workflows.enqueueSubmit(expected.bindingId, { requestId: unstartedRequestId(expected) }, now);
-  const decisionLine = (runId?: string) => recordCompletionDecision({
+  const decisionLine = (runId?: string, refusedCode?: string) => recordCompletionDecision({
     at: now,
     sessionId: session.id,
     sessionName: session.name,
@@ -287,11 +283,30 @@ export function submitUnstartedWorkflow(
     origin,
     ...(reading.consumedOutcome ? { previousOutcome: reading.consumedOutcome } : {}),
     ...(runId ? { runId } : {}),
+    ...(refusedCode ? { refused: refusedCode } : {}),
   });
+  let result: ReturnType<UnstartedDeps["workflows"]["enqueueSubmit"]>;
+  try {
+    result = deps.workflows.enqueueSubmit(expected.bindingId, { requestId: unstartedRequestId(expected) }, now);
+  } catch (error) {
+    // Settle what this call won, so the row returns with Submit now instead of hiding behind a
+    // `submitting` record nothing will finish. The error still reaches the route.
+    settleWorkflowUnstartedSubmit(noteKey, expected, {
+      state: "refused",
+      refusal: "The workflow could not be started. Try again.",
+      refusalCode: "submit_failed",
+    }, now);
+    const logged = decisionLine(undefined, "submit_failed");
+    if (logged) console.warn(`[workflow-unstarted] could not record the failed submit in foreman.log: ${logged}`);
+    throw error;
+  }
   if (!result.ok) {
-    const refusal = `${result.reason}: ${result.message}`;
-    const record = settleWorkflowUnstartedSubmit(noteKey, expected, { state: "refused", refusal }, now);
-    const logged = decisionLine();
+    const record = settleWorkflowUnstartedSubmit(noteKey, expected, {
+      state: "refused",
+      refusal: result.message,
+      refusalCode: result.reason,
+    }, now);
+    const logged = decisionLine(undefined, result.reason);
     if (logged) console.warn(`[workflow-unstarted] could not record the refusal in foreman.log: ${logged}`);
     const reviewId = result.reason === "intent_proposal_open"
       && result.current && typeof result.current === "object" && "reviewId" in result.current

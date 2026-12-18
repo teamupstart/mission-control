@@ -3500,7 +3500,9 @@ refuses a stale request. One compare-and-set on the conversation's queue row dec
 winner of two clicks, or of a click and Foreman's own claim. A start on a generation Foreman had
 not judged records `operator_submitted` as that generation's completion decision, so Foreman
 then skips it. A start on a generation Foreman already retired or held keeps that decision and
-adds `operator_submitted` to `foreman.log` with `previous=` naming the earlier one. The run
+adds `operator_submitted` to `foreman.log` with `previous=` naming the earlier one. The
+decision records the request: a start the workflow refuses adds `refused=` with the reason to
+that line, starts no run, and keeps the row with **Submit now**. The run
 reserves the session's registered [workflow evidence](#evidence-preflight) exactly as a Foreman
 claim does, and the request id is fixed by the episode and generation, so a repeated click
 answers with the run it already started.

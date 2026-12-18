@@ -151,6 +151,14 @@ function withoutIds(text: string, ids: readonly string[]): string {
   return ids.reduce((out, id) => (id ? out.split(id).join("this worker") : out), plain(text));
 }
 
+/** A daemon reason as a sentence of its own: capitalised and ending in a full stop, as the line after it is. */
+function asSentence(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed === "") return trimmed;
+  const capitalised = `${trimmed[0]!.toUpperCase()}${trimmed.slice(1)}`;
+  return /[.!?]$/.test(capitalised) ? capitalised : `${capitalised}.`;
+}
+
 /**
  * What a refused write tells the person, in words they can act on. A daemon message has every
  * known task id taken out. Shared with the v2 mod's inbox, so both panes word a refusal alike.
@@ -158,7 +166,7 @@ function withoutIds(text: string, ids: readonly string[]): string {
 export function refusalText(result: Exclude<DaemonResult<unknown>, { kind: "ok" }>, ids: readonly string[]): string {
   switch (result.kind) {
     case "error": {
-      const reason = result.message ? withoutIds(result.message, ids) : `Mission Control refused it (status ${result.status}).`;
+      const reason = result.message ? asSentence(withoutIds(result.message, ids)) : `Mission Control refused it (status ${result.status}).`;
       return `${reason} Nothing was sent.`;
     }
     case "down":

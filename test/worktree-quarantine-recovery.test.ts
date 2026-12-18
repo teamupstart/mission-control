@@ -1440,6 +1440,9 @@ for (const race of ["redispatch", "eviction"] as const) {
       await tasks.destroyTerminalQuarantines();
       assert.equal(manager.store.slot(lease.slotId), null);
       assert.equal(existsSync(lease.path), false);
+      // The rebuild provisions its replacement in the background, and at capacity 1 that replacement
+      // and this acquire race for the one slot: settle it first, so the acquire takes the warm slot.
+      await manager.settleReplacements();
       const next = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "after-eviction" } }));
       assert.notEqual(next.slotId, lease.slotId);
       return;
@@ -1476,6 +1479,9 @@ for (const timing of ["before acknowledgement", "after acknowledgement"] as cons
     await tasks.destroyTerminalQuarantines();
     assert.equal(manager.store.slot(lease.slotId), null);
     assert.equal(existsSync(lease.path), false);
+    // The rebuild provisions its replacement in the background, and at capacity 1 that replacement
+    // and this acquire race for the one slot: settle it first, so the acquire takes the warm slot.
+    await manager.settleReplacements();
     const next = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "after-release" } }));
     assert.notEqual(next.slotId, lease.slotId);
   });

@@ -185,7 +185,9 @@ export function bindTranscriptLayout({
 
     // Multi-zone independent placement mode: observe all `[data-zone]` stacks (ignoring
     // `[data-compact-lane="true"]` so consolidated lanes layer above the passive transcript).
-    const zonedStacks = [...doc.querySelectorAll<HTMLElement>(".voice-card-stack[data-zone]")];
+    const zonedStacks = typeof doc.querySelectorAll === "function"
+      ? [...doc.querySelectorAll<HTMLElement>(".voice-card-stack[data-zone]")]
+      : [];
     if (zonedStacks.length > 0 && !hostedInDialog) {
       if (stack) {
         observer.unobserve(stack);
@@ -245,7 +247,8 @@ export function bindTranscriptLayout({
 
     if (observedZonedStacks.size > 0) clearObservedZonedStacks();
 
-    const found = doc.querySelector<HTMLElement>(".voice-card-stack:not([data-compact-lane=\"true\"])");
+    const rawFound = doc.querySelector<HTMLElement>(".voice-card-stack");
+    const found = rawFound?.getAttribute?.("data-compact-lane") === "true" ? null : rawFound;
     if (found !== stack) {
       if (stack) { observer.unobserve(stack); clearStackOverrides(); }
       stack = found;

@@ -47263,7 +47263,7 @@ button.vi { cursor: pointer; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) svg { color: var(--vi); }
 .vi-floating:is(.vi-muted, .vi-waiting-for-key) { box-shadow: var(--shadow); border-color: var(--border); }
 .app > .vi-floating:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
-.app > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+.app:has(.voice-card-stack[data-zone], .voice-card-stack[data-compact-lane]) > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;

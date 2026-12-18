@@ -5,12 +5,29 @@
 export { SETUP_STEP_IDS, type SetupStepId } from "../../shared/headless-setup.ts";
 import type { SetupStepId } from "../../shared/headless-setup.ts";
 
+/** What a step may ask a person, present only when `mctl setup` runs in a terminal. The daemon never has one, so a step asks nothing there. */
+export interface SetupPrompt {
+  /** Asks one line and answers it, or `null` when cancelled. */
+  ask: (question: string) => Promise<string | null>;
+  /** Writes progress and notes the person should read (stderr). */
+  write: (text: string) => void;
+  /** Writes the result lines of a flow a step runs (stdout). */
+  writeOut: (text: string) => void;
+  /** Redraw one progress line in place; true when stderr is a terminal. */
+  progressInPlace: boolean;
+  /** Ctrl-C while a flow waits. */
+  onInterrupt?: (handler: () => void) => () => void;
+  sleep?: (ms: number) => Promise<void>;
+}
+
 /** What a step is run with. `live` is `mctl doctor --live`, the only run that spends tokens. */
 export interface SetupStepOptions {
   live: boolean;
   off?: boolean;
   /** The directory `mctl setup` ran from, which the trust step grants; absent when the daemon runs a step for the app. */
   cwd?: string;
+  /** Present only for `mctl setup` in a terminal: a step that offers something asks through it. */
+  prompt?: SetupPrompt;
   /** What the step touches outside itself; tests inject fakes, the commands use the real ones. */
   deps?: Partial<import("./context.ts").SetupDeps>;
 }
@@ -29,6 +46,11 @@ export interface SetupStepResult {
   /** `skipped` is a stub that changed nothing; the runner never counts it as a failure. */
   status: "ok" | "skipped" | "failed";
   message: string;
+  /**
+   * The step does not apply here and leaves no line in a full `mctl setup` run, as if it were not
+   * in the list. Only a step behind a preview flag uses it, so the flag off changes nothing.
+   */
+  hidden?: true;
   /** The checks behind a `doctor` result, one per line. */
   checks?: DoctorCheck[];
 }

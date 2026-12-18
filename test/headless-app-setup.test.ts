@@ -390,12 +390,12 @@ test("full setup runs the mctl setup steps in order with the same skip rules", a
     run: async () => { seen.push(real.id); return { id: real.id, status: real.id === "mod" ? "failed" : "ok", message: real.id + " done" }; },
   });
   const steps = SETUP_STEPS.map(fake);
-  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "skills", "mod", "keys", "permission", "agents", "codex", "doctor"]);
+  assert.deepEqual(SETUP_STEPS.map((s) => s.id), ["daemon", "flag", "trust", "repositories", "skills", "mod", "keys", "permission", "agents", "codex", "doctor"]);
   const lines: string[] = [];
   const result = await runSetup({ live: false }, (line) => lines.push(line.id + ":" + line.status), steps);
   // List order, a failed step not stopping the rest, and a stub reported and never run.
-  assert.deepEqual(seen, ["daemon", "flag", "trust", "skills", "mod", "keys", "permission", "doctor"]);
-  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "skills:ok", "mod:failed", "keys:ok", "permission:ok", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
+  assert.deepEqual(seen, ["daemon", "flag", "trust", "repositories", "skills", "mod", "keys", "permission", "doctor"]);
+  assert.deepEqual(lines, ["daemon:ok", "flag:ok", "trust:ok", "repositories:ok", "skills:ok", "mod:failed", "keys:ok", "permission:ok", "agents:unavailable", "codex:unavailable", "doctor:ok"]);
   assert.equal(result.failed, 1);
   seen.length = 0;
   const off = await runSetup({ live: false, off: true }, undefined, steps);
@@ -428,6 +428,7 @@ test("the setup actions install the shim, run one step and run the whole setup",
     assert.match(step.line.message, /installed the mod mission-controller@mission-control 2\.2\.0/);
 
     const full = await (await post("/api/headless/setup/run", {})).json() as { ok: boolean; lines: { id: string; status: string }[] };
+    // The repositories step belongs to the clone preview: with it off it leaves no line, so the app sees the steps it always did.
     assert.deepEqual(full.lines.map((l) => l.id), ["daemon", "flag", "trust", "skills", "mod", "keys", "permission", "agents", "codex", "doctor"]);
     assert.equal(full.ok, true, JSON.stringify(full));
 

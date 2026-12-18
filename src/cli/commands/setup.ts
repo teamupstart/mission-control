@@ -1,6 +1,6 @@
 import type { FlagSpec } from "../args.ts";
 import { runSetup } from "../setup-steps/run.ts";
-import type { DoctorCheck, SetupStepOptions } from "../setup-steps/types.ts";
+import type { DoctorCheck, SetupPrompt, SetupStepOptions } from "../setup-steps/types.ts";
 import { SERVICE_CONSENT, daemonAnswers, installBackgroundService, withInstalledEndpoint } from "../../main/background-service.ts";
 import type { CommandSpec } from "./types.ts";
 
@@ -74,7 +74,18 @@ export const command: CommandSpec = {
       for (let i = 0; i < 40 && !(await daemonAnswers(500, stepEnv)); i += 1) await new Promise((r) => setTimeout(r, 500));
     }
     // The environment comes from the caller, so the steps see what `mctl` was started with.
-    const options: SetupStepOptions = { live: false, off, cwd: io.cwd, deps: { env: stepEnv, runCache: {} } };
+    // A step may offer something (the repositories step offers a first clone) only where a person can answer.
+    const prompt: SetupPrompt | undefined = !off && io.stdinIsTty && io.ask
+      ? {
+          ask: io.ask,
+          write: io.stderr,
+          writeOut: io.stdout,
+          progressInPlace: io.stderrIsTty === true,
+          ...(io.onInterrupt ? { onInterrupt: io.onInterrupt } : {}),
+          ...(io.sleep ? { sleep: io.sleep } : {}),
+        }
+      : undefined;
+    const options: SetupStepOptions = { live: false, off, cwd: io.cwd, ...(prompt ? { prompt } : {}), deps: { env: stepEnv, runCache: {} } };
     const { failed } = await runSetup(options, (line) => {
       if (line.status === "unavailable") {
         io.stdout("- " + line.id + ": " + line.message + "\n");

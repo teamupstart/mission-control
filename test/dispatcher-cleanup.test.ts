@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
-import { gitIn, originAndCloneAt, seedGitRepo } from "./helpers/git-fixture.ts";
+import { gitIn, originAndCloneAt, seedGitHistory, seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -26,6 +26,7 @@ const { MULTIPLEXERS } = await import("../src/server/terminal/registry.ts");
 const { fakeMultiplexer, muxPane, FAIL, OK } = await import("./helpers/terminal-fakes.ts");
 const { WORKTREES_DIR } = await import("../src/server/config.ts");
 const { closeDb, getTask } = await import("../src/server/db.ts");
+const { resolveBinPath } = await import("../src/server/util/exec.ts");
 
 after(() => {
   closeDb();
@@ -60,6 +61,56 @@ test("a cancelled in-flight dispatch retains handles when teardown fails", async
   assert.equal(retained?.homeName, "dispatch-reset-race");
   assert.match(retained?.error ?? "", /resource cleanup failed: worktree is busy/);
 });
+
+for (const race of ["advanced tip", "another checkout", "unknown base"] as const) {
+  test(`drain cleanup preserves a fallback ref with ${race}`, async (t) => {
+    const repoRoot = join(home, `drain-cleanup-${race}`);
+    const [baseSha, laterSha] = seedGitHistory(repoRoot, {
+      branch: "main", later: [{ files: { "keep.txt": "later\n" }, message: "later" }],
+    });
+    assert.ok(baseSha && laterSha);
+    const worktreePath = join(home, `drain-tree-${race}`);
+    const branch = "harness/deferred";
+    const ref = `refs/heads/${branch}`;
+    gitIn(repoRoot, "worktree", "add", "-qb", branch, worktreePath, baseSha);
+    const raced = join(home, "branch-tip-advanced");
+    if (race === "advanced tip") {
+      const git = await resolveBinPath("git");
+      assert.ok(git);
+      const shim = join(home, "git-advance-before-delete");
+      const override = process.env.MISSION_GIT_BIN;
+      t.after(() => {
+        if (override === undefined) delete process.env.MISSION_GIT_BIN;
+        else process.env.MISSION_GIT_BIN = override;
+      });
+      // Advance at the deletion itself, after any number of preflight reads. A tip
+      // comparison in Node followed by a force delete would still lose this commit.
+      writeFileSync(shim, `#!/bin/sh
+set -eu
+case "$3 $4" in
+  'branch -D'|'update-ref --no-deref')
+    ${JSON.stringify(git)} -C "$2" update-ref ${ref} ${laterSha} ${baseSha}
+    touch ${JSON.stringify(raced)}
+    ;;
+esac
+exec ${JSON.stringify(git)} "$@"
+`, { mode: 0o755 });
+      process.env.MISSION_GIT_BIN = shim;
+    }
+    await teardownWorktree({
+      repoRoot, worktreePath, branch, provider: "git", homeName: null,
+      baseSha: race === "unknown base" ? null : baseSha,
+    }, undefined, "foreground", undefined, async () => {
+      if (race === "another checkout" && !existsSync(worktreePath)) {
+        gitIn(repoRoot, "worktree", "add", "-q", join(home, "still-checked-out"), branch);
+      }
+      return null;
+    }, { deleteFallbackBranch: true });
+    assert.equal(existsSync(worktreePath), false);
+    if (race === "advanced tip") assert.equal(existsSync(raced), true, "the ref moved during deletion");
+    assert.equal(gitIn(repoRoot, "rev-parse", "--verify", ref), race === "advanced tip" ? laterSha : baseSha);
+  });
+}
 
 test("a pinned base this repo does not have fails the task and provisions nothing", async () => {
   // The pin is checked before anything is created, so the failure costs an error message
@@ -114,6 +165,29 @@ test("cancellation before discovery retains the identity captured by terminal la
   assert.equal(cleanupResource, captured.terminalResourceId);
   assert.equal(registry.getTask(id)?.homeBackend, "tmux", "Automatic must retain the actual creator");
   assert.equal(registry.getTask(id)?.terminalResourceId, captured.terminalResourceId);
+});
+
+test("a repository-free resident retains its terminal identity until cleanup can close it", async (t) => {
+  const closed: string[] = [];
+  const original = MULTIPLEXERS.tmux;
+  MULTIPLEXERS.tmux = fakeMultiplexer({
+    bin: { env: null, candidates: [process.execPath], dropEnv: [] },
+    sessions: {
+      ...original.sessions!,
+      kill: async address => { closed.push(address); return OK; },
+    },
+  });
+  t.after(() => { MULTIPLEXERS.tmux = original; });
+  const task = mkTask({
+    kind: "resident", workspaceKind: "resident-workspace", worktreePath: null,
+    homeName: "resident-home", homeBackend: "tmux", terminalResourceId: "multiplexer:tmux:resident-address",
+  });
+  await assert.rejects(teardownWorktree(task, undefined, undefined, undefined, undefined, {
+    beforeHomeClose: () => false,
+  }), /terminal must be preserved/);
+  assert.deepEqual(closed, []);
+  await teardownWorktree(task);
+  assert.deepEqual(closed, ["resident-address"]);
 });
 
 for (const state of ["absent", "live", "unknown"] as const) {

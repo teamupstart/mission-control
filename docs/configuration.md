@@ -30,6 +30,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_WORKFLOW_CONTEXT_MODEL` | provider's cheap model | [Workflows](workflows.md#workflows-and-personas): compacts one Preview submission's preserved raw evidence, with one fresh 45-second attempt after an unparsable reply and deterministic fallback on failure. **Settings → Models → Workflow context** wins where it is set, then this, then the selected provider's cheap default |
 | `MISSION_WORKFLOW_PERSONA_MODEL` | `claude-sonnet-5-5` (Claude), `gpt-6.2-sol` (Codex) | Model for workflow Persona reviews. See [Persona routing](workflows.md#persona-routing) for precedence. |
 | `MISSION_WORKFLOW_PERSONA_TIMEOUT_MS` | `600000` | [Personas](workflows.md#workflows-and-personas): hard cap on one Persona call. Sized with the `MISSION_INSPECTOR_TIMEOUT_MS` of the time (600000, before reviews moved to `xhigh` effort) rather than with the 120s default below, because a Persona reads the same shape of evidence - a diff and a transcript window - and the cost of the budget being too small is paid three times: a timeout is an infrastructure failure, and the engine retries one twice more before failing the submission. Counted in awake time: a host sleep does not spend it ([host sleep](workflows.md#automatic-recovery-before-review)) |
+| `MISSION_PUBLICATION_REVISION_BUDGET_MS` | `500` | [Workflows](workflows.md#workflows-and-personas): how long the synchronous git read behind a publication comparison may block the daemon, a whole number of milliseconds from 1 to 30000 (anything else keeps the default). It is wall-clock, so a daemon on a busy machine can miss it without the checkout having changed; a miss takes the safe path (the comparison is abandoned, so the work is reviewed afresh instead of being recognised as already published). For test daemons on loaded runners; production keeps the default. |
 | `MISSION_ENSEMBLE_COMPARISON_MODEL` | provider's cheap model | [Ensembles](ensembles.md#multi-agent-ensembles): the model behind every ensemble evaluation - the Best-of-N comparison, the Consensus divergence pass, and each Panel-vote judge's ballot. An explicit evaluator or judge model wins, then a judging Persona's model override; otherwise **Settings → Models → Ensemble evaluation**, then this variable, then the provider's cheap default |
 | `OPENAI_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for OpenAI Decisions on [ambiguous spoken requests](security.md#voice-routing). The shipped default grants no consent. Read as spelled without a `MISSION_` prefix. Saved keys take priority. **Off** skips key providers |
 | `TYPESAFE_API_KEY` | unset | After [explicit Voice opt-in](voice.md#the-model-step), **Automatic** can use this key for Jev. A saved key of either provider and `OPENAI_API_KEY` come first |
@@ -299,6 +300,51 @@ depends on how the daemon was started:
 
 The daemon reads its environment once, when it starts, so a variable set or changed afterwards
 reaches shapers only after a restart. `GET /api/shaping` reports it as `unset` until then.
+
+
+## Timed live runs
+
+Start the daemon with `MISSION_LIVE_DURATION=1h30m npm start` to opt into a timed run.
+The daemon reads the environment variable at startup. It accepts composed integer `h`,
+`m`, `s` units, such as `45s`, `90m`, `2h` or `1h30m`, from one second through 30 days.
+An invalid value prevents startup. Leave the variable unset for an unbounded run.
+Only the operator can configure the duration through the process environment. The setting applies
+to the daemon being started. A desktop window that attaches to an existing daemon or to the
+[background service](background-service.md) does not set or change its duration.
+When its daemon refuses a timed launch, the desktop shows the configuration error and
+leaves the daemon stopped. The exact reason is recorded in `daemon.log`.
+
+One monotonic deadline bounds the instance's admission window from process startup.
+Restarting an internal scheduler does not renew it. At expiry, `/api/health` reports
+`liveRun: "draining"` and the daemon logs that it is draining. Queued tasks, workflow
+attempts, pending messages and capacity retries stop starting. Launch preparation rechecks
+the deadline before handing work to a runtime. Queued and retryable work remains available
+for the next daemon startup; expiry does not fail or complete it.
+
+Active turns and workflow executions finish, record their ordinary results and release
+resources. Ensemble finalizations already in progress save their results or recovery state.
+Foreman uses the daemon's deadline for model calls, queued deliveries and automatic queue wrap-up.
+The daemon waits while Foreman records an admitted result or restores a refused delivery to its
+prior queue state. A workflow check still preparing its checkout defers a dependency claim that has
+yet to begin. A terminal prompt submitted before expiry can still await acknowledgement from its
+worker. Initial task dispatch keeps observing that worker even after its last acknowledgement
+timeout, until the worker acknowledges the prompt, exits, or the operator settles the task.
+If the operator already started a turn in a terminal whose task prompt was deferred, the
+terminal and its checkout are kept. A failed cleanup can also leave a checkout on the queued
+task. Reclaim any retained terminal or checkouts before dispatching or assigning the task
+again, or before changing its repositories.
+Once those operations have settled, the daemon follows its existing clean
+shutdown path, including when idle at expiry. A standalone daemon exits 0. When the desktop app
+owns the daemon, the app quits after the daemon exits. There is no forced drain timeout.
+A task waiting for human input can therefore keep a run draining indefinitely. Terminal
+completion evidence is consumed once per physical submission, including a submission made by an
+explicit retry. Repeated observations of one completed turn do not settle another submission. This is
+conservative lifecycle accounting, not exact transcript attribution.
+If uncertain writes coalesce into one native turn, or a conversation rekey leaves no fresh
+completion evidence, a remaining hold needs further evidence or the existing reset/session-removal
+path; Retry and Mark sent do not prove completion.
+SIGINT, SIGTERM and desktop Quit retain their existing immediate shutdown behavior.
+
 
 ## Shaper sign-in storage
 
@@ -995,9 +1041,31 @@ stays on the journal for the next start. A window that asks sees each swept fold
 | `GET /api/repos/clone/config` | The folder in use, whether it is `saved` or `suggested`, the suggestion and why, and `indexManagedBy` |
 | `PUT /api/repos/clone/config` | Save the folder (operator only) |
 | `POST /api/repos/clone/resolve` | What `gh` proved and where a clone would land |
-| `POST /api/repos/clone` | Start or join a clone: `{ repository, directory?, layout?, trust? }`; 202 for a new job |
+| `POST /api/repos/clone` | Start or join a clone: `{ repository, directory?, layout?, trust?, requestId? }`; 202 for a new job |
 | `GET /api/repos/clones` | Active jobs, then the last finished ones |
 | `POST /api/repos/clones/:id/cancel` | Stop a job and remove what it wrote |
+| `POST /api/repos/clone/requests/:requestId/cancel` | Stop the job a start with that `requestId` made or joined; with none yet, remember the id so the start is refused |
+
+**Request ids.** A client may send `requestId` (8 to 100 letters, digits, `.`, `-` or `_`) with a
+start. Every job lists the ids of the starts that made or joined it in `requestIds`, so a client
+that never received the answer can tell its own job in the list from anyone else's, without
+guessing from the repository, folder or time. Sending the same id again answers the job the first
+start made (`joined: true`) rather than beginning a second clone, for as long as the daemon still holds
+that job: while it runs and among the last 20 finished jobs, in memory. The guarantee does not
+survive a daemon restart (a job swept as `interrupted` lists no ids) or the job falling out of the
+last 20, after which the same id starts a new clone. `POST
+/api/repos/clone/requests/:requestId/cancel` stops the job that id made, as cancel by job id does,
+and answers `{ job, cancelled, marked }`. When no job carries the id yet, the daemon remembers it
+and refuses a start that arrives with it: 409 with the code `cancelled`, so a cancel does not lose
+a race with a start that is still on its way. That note is bounded and held in memory only. It is
+forgotten after ten minutes, the oldest is dropped once 200 are held, and all of them are lost when
+the daemon restarts, so a start that arrives after any of those is not refused. A cancel also
+stops a job only while cancelling can undo it: a clone that is already finishing lands, and the
+answer says `cancelled: false` with the job as it stands. A job lists at most 20 request ids,
+and a start that would join it past that is refused with 409 (`collision`) instead of being accepted
+without an id its client could never find or cancel it by. Both are
+optional and additive: a start without an id behaves as before. `mctl clone` sends one on every
+run.
 
 Each change to a job emits the content-free `repo_clone_changed` event carrying only its id; see
 [Event stream](event-stream.md).

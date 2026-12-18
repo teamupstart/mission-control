@@ -23,8 +23,11 @@ import { GRANT_OPERATOR_ONLY_ERROR, grantRecorded, operatorChoseGrant } from "./
 import type { WorkflowManager } from "./manager.ts";
 import { decodeWorkflowRunCursor } from "./store.ts";
 
-/** Signed identity is mandatory for self-control too; caller IDs never come from arguments. */
-function callerFor(c: Context, registry: Registry) {
+/**
+ * Signed identity is mandatory for self-control too; caller IDs never come from arguments.
+ * Exported for `workflow_library` (`library-mcp.ts`), which gates on the same two checks.
+ */
+export function callerFor(c: Context, registry: Registry) {
   if (!checkToken(c.req.header("x-harness-token"))) {
     return { response: c.json({ error: "unauthorized" }, 401) };
   }

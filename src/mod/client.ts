@@ -23,7 +23,8 @@ import {
   type HomeSessionRegistration,
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
-import { HomeDispatchRetroResultSchema, type HomeDispatchRetroResult } from "@shared/home-dispatch-retro.ts";
+import { HomeDispatchRetroBandSchema, type HomeDispatchRetroBand } from "@shared/home-dispatch-retro-band.ts";
+import { HomeDispatchRetroResultSchema, type HomeDispatchRetroResult, type RetroRequest } from "@shared/home-dispatch-retro.ts";
 import {
   HomeDispatchWorkflowBandRunsSchema,
   HomeDispatchWorkflowBandViewSchema,
@@ -54,6 +55,7 @@ export const ANSWERS_PATH = "/dispatch/answers";
 export const RESIDENTS_PATH = "/dispatch/residents";
 export const WORKFLOW_FIXES_PATH = "/dispatch/workflow-fixes";
 export const WORKFLOW_RUNS_PATH = "/dispatch/workflow-runs";
+export const RETROS_PATH = "/dispatch/retros";
 export const taskPath = (taskId: string, tail: "transcript" | "send" | "launch-context" | "retro"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
 
 export type DaemonResult<T> =
@@ -171,6 +173,21 @@ export function fetchInbox(
   });
 }
 
+/** `GET /dispatch/retros`: the retros worth running, those under way and the newest `history` finished ones, and the tasks `+ Any task` lists. */
+export function fetchRetroBand(
+  host: Fetcher,
+  query: { repoRoot: string | null; sessionId: string; history: number },
+): Promise<DaemonResult<HomeDispatchRetroBand>> {
+  const params = new URLSearchParams();
+  if (query.repoRoot) params.set("repo", query.repoRoot);
+  params.set("session", query.sessionId);
+  params.set("history", String(query.history));
+  return call(host, `${RETROS_PATH}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchRetroBandSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
 /** `GET /dispatch/workflow-runs`: the open runs of live sessions, then the newest `history` finished runs, the caller's repository first in each. */
 export function fetchWorkflowBandRuns(
   host: Fetcher,
@@ -229,10 +246,10 @@ export function postResidentAction(host: Fetcher, runId: string, action: string,
  * value for the caller to word. A 404 that is not the flag-off answer, and any body this build cannot
  * read, is an `error`: the daemon is older than this mod and has no such route.
  */
-export async function postRetro(host: Fetcher, taskId: string): Promise<DaemonResult<HomeDispatchRetroResult>> {
+export async function postRetro(host: Fetcher, taskId: string, request: RetroRequest = {}): Promise<DaemonResult<HomeDispatchRetroResult>> {
   let reply;
   try {
-    reply = await host.fetch(taskPath(taskId, "retro"), { method: "POST", body: {} });
+    reply = await host.fetch(taskPath(taskId, "retro"), { method: "POST", body: request });
   } catch {
     return { kind: "down" };
   }

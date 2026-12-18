@@ -312,3 +312,149 @@ test("cancel over HTTP stops the job and answers what became of it", async () =>
     delete process.env.FAKE_GH_CLONE;
   }
 });
+
+test("a start carries an optional request id: the job lists it, a repeat answers the same job, and a bad id is refused", async () => {
+  const id = "req-routes-0001";
+  const started = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: id });
+  assert.equal(started.status, 202);
+  const first = (await json(started)) as { job: RepoCloneJob; joined: boolean };
+  assert.deepEqual(first.job.requestIds, [id]);
+  assert.equal(first.joined, false);
+
+  // The same request sent again (a client that never saw the answer) is answered with the job it made, not a second clone.
+  const again = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: id });
+  assert.equal(again.status, 200);
+  const repeated = (await json(again)) as { job: RepoCloneJob; joined: boolean };
+  assert.equal(repeated.job.id, first.job.id);
+  assert.equal(repeated.joined, true);
+
+  // Another request for the same repository joins the running job and is listed on it too.
+  const other = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: "req-routes-0002" });
+  const joined = (await json(other)) as { job: RepoCloneJob; joined: boolean };
+  assert.equal(joined.job.id, first.job.id);
+  assert.deepEqual(joined.job.requestIds, [id, "req-routes-0002"]);
+  assert.equal((await jobDone(first.job.id)).state, "done");
+
+  // Once the job has finished, the same request sent again still answers that job. It does not begin a new clone of a
+  // repository that is already on disk, which is what a retry after a lost answer must never do.
+  const afterwards = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: id });
+  assert.equal(afterwards.status, 200);
+  const settled = (await json(afterwards)) as { job: RepoCloneJob; joined: boolean };
+  assert.equal(settled.job.id, first.job.id);
+  assert.equal(settled.job.state, "done");
+  assert.equal(settled.joined, true);
+
+  // The list says which requests made each job.
+  const listed = ((await json(await request("/api/repos/clones", "GET"))).jobs as RepoCloneJob[]).find((job) => job.id === first.job.id)!;
+  assert.deepEqual(listed.requestIds, [id, "req-routes-0002"]);
+
+  // A retry is answered with the job the daemon still holds, even if the folder it named no longer passes the rules
+  // (here the retry names the home directory, which a new request never could): the retry asks for nothing new.
+  const retry = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: home, requestId: id });
+  assert.equal(retry.status, 200);
+  const retried = (await json(retry)) as { job: RepoCloneJob; joined: boolean };
+  assert.equal(retried.job.id, first.job.id);
+  assert.equal(retried.joined, true);
+  // A new request id with that folder is still judged, and refused.
+  assert.equal((await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: home, requestId: "req-routes-fresh1" })).status, 400);
+
+  for (const bad of ["short", "has spaces in it", "x".repeat(101), 12345678]) {
+    assert.equal((await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: bad })).status, 400, String(bad));
+  }
+});
+
+test("cancelling by request id stops the job that request made, and an agent or CLI caller may do it", async () => {
+  process.env.FAKE_GH_CLONE = "tarpit";
+  try {
+    const id = "req-routes-0003";
+    const { job } = (await json(await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: id }, AGENT))) as { job: RepoCloneJob };
+    for (const deadline = Date.now() + 10_000; !(existsSync(src) && readdirSync(src).some((entry) => entry.includes(".mission-clone-")));) {
+      assert.ok(Date.now() < deadline, "the clone never started");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const cancelled = await request("/api/repos/clone/requests/" + id + "/cancel", "POST", undefined, AGENT);
+    assert.equal(cancelled.status, 200);
+    const body = (await json(cancelled)) as { job: RepoCloneJob | null; cancelled: boolean; marked: boolean };
+    assert.equal(body.cancelled, true);
+    assert.equal(body.marked, false);
+    assert.equal(body.job?.id, job.id);
+    assert.equal(body.job?.state, "cancelled");
+    assert.equal(existsSync(src), false, "nothing is left behind");
+
+    // Asking again changes nothing, and still names the job.
+    const again = (await json(await request("/api/repos/clone/requests/" + id + "/cancel", "POST"))) as { job: RepoCloneJob | null; cancelled: boolean; marked: boolean };
+    assert.equal(again.cancelled, false);
+    assert.equal(again.job?.id, job.id);
+  } finally {
+    delete process.env.FAKE_GH_CLONE;
+  }
+});
+
+test("cancelling a request id no job has yet is remembered, and the start that arrives with it is refused", async () => {
+  const id = "req-routes-0004";
+  const cancelled = await request("/api/repos/clone/requests/" + id + "/cancel", "POST", undefined, AGENT);
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(await json(cancelled), { job: null, cancelled: false, marked: true });
+
+  const late = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: id });
+  assert.equal(late.status, 409);
+  assert.deepEqual(await json(late), { error: "This clone request was cancelled before it started, so nothing was cloned.", code: "cancelled" });
+  assert.equal(existsSync(src), false, "no clone was begun behind the cancel");
+  assert.deepEqual(((await json(await request("/api/repos/clones", "GET"))).jobs as RepoCloneJob[]).filter((job) => job.requestIds.includes(id)), []);
+
+  // The note is forgotten after ten minutes, and nothing else was affected.
+  const real = Date.now;
+  try {
+    Date.now = () => real() + 11 * 60_000;
+    const afterwards = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: id });
+    assert.equal(afterwards.status, 202);
+    assert.equal(((await json(afterwards)) as { job: RepoCloneJob }).job.requestIds[0], id);
+  } finally {
+    Date.now = real;
+  }
+  await jobDone(((await json(await request("/api/repos/clones", "GET"))).jobs as RepoCloneJob[]).find((job) => job.requestIds.includes(id))!.id);
+});
+
+test("cancel by request id is refused for a bad id or another origin, and answers 404 with the flag off", async () => {
+  assert.equal((await request("/api/repos/clone/requests/short/cancel", "POST")).status, 400);
+  assert.equal((await request("/api/repos/clone/requests/req-routes-0005/cancel", "POST", undefined, { origin: "https://evil.example" })).status, 403);
+  applyFeatureFlagIntent({ kind: "flag", id: REPOSITORY_CLONE_FLAG_ID, enabled: false });
+  const off = await request("/api/repos/clone/requests/req-routes-0005/cancel", "POST");
+  assert.equal(off.status, 404);
+  assert.equal(((await json(off)) as { feature?: string }).feature, "repository-clone");
+});
+
+test("a join whose request id the job cannot list is refused, never accepted without it", async () => {
+  const { REQUEST_IDS_PER_JOB } = await import("../src/server/repo-clone/jobs.ts");
+  process.env.FAKE_GH_CLONE = "tarpit";
+  try {
+    const ids = Array.from({ length: REQUEST_IDS_PER_JOB }, (_, index) => "req-limit-" + String(index).padStart(4, "0"));
+    const first = (await json(await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: ids[0] }))) as { job: RepoCloneJob };
+    for (const id of ids.slice(1)) {
+      const joined = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: id });
+      assert.equal(joined.status, 200, id);
+      assert.equal(((await json(joined)) as { job: RepoCloneJob }).job.id, first.job.id);
+    }
+
+    // The job lists as many requests as it can, so the next one is refused with the reason, and is not attached.
+    const over = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: "req-limit-over" });
+    assert.equal(over.status, 409);
+    const refusal = (await json(over)) as { code?: string; error?: string };
+    assert.equal(refusal.code, "collision");
+    assert.match(String(refusal.error), /as many requests as one clone lists/);
+
+    // A request already on the job is still answered at the limit, and the job lists exactly the ids that were accepted.
+    const repeat = await request("/api/repos/clone", "POST", { repository: "ada/tool", directory: src, requestId: ids[5] });
+    assert.equal(repeat.status, 200);
+    const listed = ((await json(await request("/api/repos/clones", "GET"))).jobs as RepoCloneJob[]).find((job) => job.id === first.job.id)!;
+    assert.deepEqual(listed.requestIds, ids);
+
+    // Every id the daemon accepted can cancel the shared clone by its id; a refused one never could, and was told so.
+    const cancelled = (await json(await request("/api/repos/clone/requests/" + ids[REQUEST_IDS_PER_JOB - 1] + "/cancel", "POST"))) as { job: RepoCloneJob | null; cancelled: boolean; marked: boolean };
+    assert.equal(cancelled.marked, false);
+    assert.equal(cancelled.cancelled, true);
+    assert.equal(cancelled.job?.id, first.job.id);
+  } finally {
+    delete process.env.FAKE_GH_CLONE;
+  }
+});

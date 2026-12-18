@@ -228,8 +228,16 @@ case "${1:-}" in
             ;;
         esac
         if [ "$mode" = "progress" ]; then
-          # A line per percent, faster than any throttle, as git prints on a fast link.
-          for i in $(seq 1 100); do printf 'Receiving objects: %3d%% (%d/100)\r' "$i" "$i" >&2; sleep 0.02; done
+          # A line per percent, faster than any throttle, as git prints on a fast link. `sleep 0.02` is not
+          # always 20 ms: on a machine under heavy load it took 230 ms, which made a hundred lines last 23 s
+          # and outlast the test. So the stream is also bounded by the wall clock (SECONDS is whole seconds):
+          # at 8 s it stops however few lines went out, which is still well over the throttle's 250 ms.
+          started=$SECONDS
+          for i in $(seq 1 100); do
+            printf 'Receiving objects: %3d%% (%d/100)\r' "$i" "$i" >&2
+            sleep 0.02
+            [ $((SECONDS - started)) -ge 8 ] && break
+          done
         fi
         printf 'Cloning into '"'"'%s'"'"'...\n' "$dest" >&2
         printf 'Receiving objects:  50%% (1/2)\r' >&2

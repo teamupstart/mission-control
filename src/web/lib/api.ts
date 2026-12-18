@@ -7,6 +7,7 @@ import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
+import type { WorkflowUnstartedExpected } from "@shared/workflow-unstarted.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
@@ -267,6 +268,16 @@ import {
   type RepoIndexConfigPatch,
   type RepoIndexView,
 } from "@shared/repo-index.ts";
+
+/** What the unstarted-workflow routes answer: the record, and the run on success. */
+export interface UnstartedWorkflowResult extends ActionResult {
+  runId?: string;
+  /** Set on Accept intent and start workflow: whether the intent was accepted, refused submit or not. */
+  accepted?: boolean;
+  code?: string;
+  /** The intent card that refused the submit, for `workflow_intent_proposal_open`. */
+  reviewId?: string;
+}
 
 export interface ActionResult {
   ok: boolean;
@@ -1788,6 +1799,14 @@ async function request<T extends ActionResult = ActionResult>(
 
 const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
   request<T>("POST", path, body, options);
+
+/**
+ * How long an unstarted workflow's Submit now or Accept intent and start workflow may wait for
+ * the daemon. A start reserves the session's evidence, so it gets longer than an intent answer.
+ * A timeout reads as a failed request and re-enables the control; the retry is safe, because the
+ * daemon keys the start on the episode and answers a repeat with the run it already started.
+ */
+const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
@@ -2577,6 +2596,23 @@ export const api = {
   /** Queue a Stuck row's fixed Nudge, Continue or push message. */
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
+  /**
+   * Start a bound Foreman Complete workflow that has not started after finished work: the
+   * unstarted-workflow Stuck row's Submit now. Names the episode the row was drawn for.
+   */
+  submitUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/submit`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
+  /** Accept the session's current intent, then start its unstarted workflow on it, as one request. */
+  acceptAndStartUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/accept-and-start`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
   /**
    * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
    * request id.

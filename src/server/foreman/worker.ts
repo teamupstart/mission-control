@@ -48,6 +48,7 @@ import {
   flushPendingSpend,
   loadSpendOutbox,
   sweepSpendOutbox,
+  withForemanLiveSettlement,
 } from "./client.ts";
 import { setLlmSpendSink } from "../llm/spend.ts";
 import { ForemanHealthTracker, ForemanHealthPublisher } from "./health.ts";
@@ -128,7 +129,8 @@ import { BacklogPlannerCircuit } from "./planner-circuit.ts";
 import { verifyItem } from "./queue-verify.ts";
 import type { RegisteredEvidenceInput, RegisteredEvidenceItem } from "./queue-prompt.ts";
 import type { StandardsBundle } from "../standards.ts";
-import { DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
+import { configureLlmAdmission, DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
+import { LiveRunDraining } from "../live-run.ts";
 import { configureClaudeRunnerTransport } from "../llm/claude.ts";
 import { configureCodexRunnerTransport } from "../llm/codex.ts";
 import { configureGeminiRunnerTransport } from "../llm/gemini.ts";
@@ -398,6 +400,7 @@ function noteDecisionLogWrite(error: string | null): void {
 const WORKER_ID = `${process.pid}-${randomUUID().slice(0, 8)}`;
 /** Whether we currently hold the worker lease. Owned by the renewal timer. */
 let isLeader = false;
+let foremanDraining = false;
 
 /**
  * Renew the lease on a BACKGROUND TIMER, not from the loop. This is the
@@ -419,6 +422,7 @@ function startLeaseRenewal(client: ForemanClient): void {
     // A daemon we cannot reach means we CANNOT claim leadership: assuming it
     // because the ask failed is exactly how two workers end up draining the queue.
     isLeader = r?.leader ?? false;
+    if (r) foremanDraining = r.liveRun === "draining";
     if (was && !isLeader) log("lost the lease - standing by");
     if (!was && isLeader) log("acquired the lease - this worker is the leader");
     // A heartbeat republishes even unchanged diagnostics after a daemon restart.
@@ -428,11 +432,21 @@ function startLeaseRenewal(client: ForemanClient): void {
   setInterval(() => void beat(), LEASE_RENEW_MS).unref?.();
 }
 
+async function runAdmittedForemanWork<T>(client: ForemanClient, run: (signal?: AbortSignal) => Promise<T>): Promise<T> {
+  try {
+    return await client.runWithLiveAdmission(WORKER_ID, run);
+  } catch (error) {
+    if (error instanceof LiveRunDraining) foremanDraining = true;
+    throw error;
+  }
+}
+
 async function main(): Promise<void> {
   // A standalone Foreman has no Electron parent to enrich its environment. Initialize the
   // same contract before any model runner can resolve or launch an agent CLI.
   await initializeExecutableEnvironment();
   const client = new ForemanClient();
+  configureLlmAdmission((run) => runAdmittedForemanWork(client, run));
   healthPublisher = new ForemanHealthPublisher(workerHealth, async (snapshot) => {
     if (!isLeader) throw new Error("not the Foreman leader");
     await client.reportHealth(WORKER_ID, snapshot);
@@ -553,7 +567,7 @@ async function main(): Promise<void> {
     // workers double-answering a needs-you prompt is a real harm too, and
     // pendingStillLive narrows that window without closing it (both can pass the
     // re-check and then both send).
-    if (!isLeader) {
+    if (!isLeader || foremanDraining) {
       await sleep(IDLE_MS);
       continue;
     }
@@ -600,12 +614,14 @@ async function main(): Promise<void> {
     // exactly backwards: the pass where the whole fleet is quiet is the pass most likely
     // to have capacity to launch into.
     try {
-      if (await workerHealth.observe({ operation: "autopilot" }, () => runBacklogAutopilot(client, cfg))) advanced = true;
+      if (await workerHealth.observe({ operation: "autopilot" }, () =>
+        withForemanLiveSettlement(() => runBacklogAutopilot(client, cfg)))) advanced = true;
     } catch (err) {
-      log(`backlog autopilot failed (${String(err)})`);
+      if (!(err instanceof LiveRunDraining)) log(`backlog autopilot failed (${String(err)})`);
     } finally {
       await publishBacklogPlannerHealth(client);
     }
+    if (foremanDraining) continue;
 
     // A fleet-level loop over external engine halts. The Conductor switch is independent of
     // backlog autopilot, but the worker lease and Foreman's own master switch still gate it.
@@ -640,11 +656,12 @@ async function main(): Promise<void> {
     // ownership/current-state check immediately before delivery and remains unknown on a
     // lost response, so a worker restart cannot turn uncertainty into a double-send.
     try {
-      const recovered = await workerHealth.observe({ operation: "ship-recovery" }, () => runShipShepherd(client, cfg, nudgedThisPass, previews));
+      const recovered = await workerHealth.observe({ operation: "ship-recovery" }, () =>
+        withForemanLiveSettlement(() => runShipShepherd(client, cfg, nudgedThisPass, previews)));
       for (const id of recovered) nudgedThisPass.add(id);
       if (recovered.size > 0) advanced = true;
     } catch (err) {
-      log(`pre-PR ship recovery failed (${String(err)})`);
+      if (!(err instanceof LiveRunDraining)) log(`pre-PR ship recovery failed (${String(err)})`);
     }
 
     if (targets.length === 0) {
@@ -663,11 +680,13 @@ async function main(): Promise<void> {
       } catch {
         break;
       }
-      if (!cfg.enabled || !isLeader) break;
+      if (!cfg.enabled || !isLeader || foremanDraining) break;
 
       try {
-        if (await workerHealth.observe({ operation: "session", session }, () => processTarget(client, cfg, session, reviews, nudgedThisPass, previews))) advanced = true;
+        if (await workerHealth.observe({ operation: "session", session }, () =>
+          withForemanLiveSettlement(() => processTarget(client, cfg, session, reviews, nudgedThisPass, previews)))) advanced = true;
       } catch (err) {
+        if (err instanceof LiveRunDraining) break;
         log(`error processing ${session.name} (${session.id}): ${String(err)}`);
       }
       await sleep(BETWEEN_MS);
@@ -2032,6 +2051,7 @@ function reasonLabel(reason: Exclude<ShipShepherdDecision, { kind: "skip" }>["re
     case "idle_ambiguous": return "ambiguous idle checkout";
     case "direct_handoff_missing_pr": return "missing direct-handoff PR";
     case "verification_failed": return "verification failure";
+    case "workflow_unstarted": return "unstarted bound workflow";
   }
 }
 
@@ -2100,6 +2120,21 @@ export async function automaticBindingFor(
   if ("error" in read) return { unreadable: `the ownership read failed (${read.error})` };
   if (read.context.owner === "unavailable") return { unreadable: read.context.reason };
   return { bound: read.context.owner === "workflow" && read.context.triggerMode === "foreman_complete" };
+}
+
+/**
+ * Whether this session's active binding is a Foreman Complete one that a review-artifact retire
+ * would leave waiting (`PromptedCompletionDecision.bindingPending`), for any task kind. Null when
+ * the ownership read failed. A paused or orphaned binding answers false: it starts nothing either
+ * way, and its own ownership notice is how the operator learns about it.
+ */
+export async function bindingPendingFor(
+  client: Pick<ForemanClient, "planPublicationContext">,
+  session: Pick<Session, "id">,
+): Promise<boolean | null> {
+  const context = await client.planPublicationContext(session.id).catch(() => null);
+  if (!context) return null;
+  return context.owner === "workflow" && context.triggerMode === "foreman_complete";
 }
 
 /** True only for an answer that names an active Foreman Complete binding. */
@@ -2377,13 +2412,11 @@ async function processTarget(
     !sessionIntentMatches(await client.goal(fresh.id).catch(() => null), action.intentGuard)
   ) return false;
 
-  const outcome = await applyQueueAction(
-    actions,
-    fresh,
-    action,
-    qcfg,
-    Date.now(),
-  );
+  const apply = () => applyQueueAction(actions, fresh, action, qcfg, Date.now());
+  // Keep the grant through a delivery's receipt or the refund of a refused send.
+  const outcome = action.kind === "send" || action.kind === "resend" || action.kind === "auto-wrapup"
+    ? await runAdmittedForemanWork(client, apply)
+    : await apply();
   if (outcome.kind === "sent") log(`${fresh.name}: sent item "${oneLine(outcome.item.intent)}"`);
   else if (outcome.kind === "proposed")
     log(`${fresh.name}: drafted item "${oneLine(outcome.item.intent)}" (awaiting Approve)`);
@@ -2728,6 +2761,15 @@ export async function processPromptedWrapup(
     diff.truncated ? null : diffReviewPaths(diff.patch),
   );
   if (block) {
+    // R2: a review-artifact retire on a session whose Foreman Complete binding is still waiting
+    // says so on the decision, which is what makes it visible as an unstarted workflow rather
+    // than a silent retire. Read for any task kind; a failed read holds and retries next tick,
+    // because the decision is written once and a missing mark would hide the workflow for good.
+    const pending = block.kind === "review_artifact" ? await bindingPendingFor(client, session) : false;
+    if (pending === null) {
+      log(`${session.name}: prompted wrap-up held - the workflow binding's ownership could not be read`);
+      return false;
+    }
     const current = await refreshPromptedCandidate(client, pcfg, candidate);
     if (
       !current ||
@@ -2735,11 +2777,12 @@ export async function processPromptedWrapup(
         outcome: "retired",
         summary: block.reason,
         gaps: [],
+        ...(pending ? { bindingPending: true as const } : {}),
       }))
     ) {
       return false;
     }
-    log(`${session.name}: prompted automatic wrap-up skipped - ${block.reason}`);
+    log(`${session.name}: prompted automatic wrap-up skipped - ${block.reason}${pending ? " (its bound workflow has not started)" : ""}`);
     return true;
   }
 
@@ -3175,6 +3218,7 @@ function boundedDecision(decision: PromptedCompletionDisposition): PromptedCompl
       detail: clamp(gap.detail, PROMPTED_DECISION_GAP_DETAIL_MAX),
       strikes: gap.strikes,
     })),
+    ...(decision.bindingPending ? { bindingPending: true as const } : {}),
   };
 }
 

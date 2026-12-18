@@ -1,6 +1,12 @@
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { executableLocator } from "../src/server/executables/locator.ts";
+import { LiveRun, LiveRunDraining } from "../src/server/live-run.ts";
+import { tmuxMultiplexer } from "../src/server/terminal/tmux.ts";
+import { tempDir } from "./temp-root.mjs";
 import {
   REAL_BACKEND_UNDER_TEST_RUNNER,
   heldHomeNames,
@@ -129,6 +135,29 @@ test("losing dispatch ownership during one backend's refusal prevents opening a 
   );
   await assert.rejects(launchHome(SPEC, machine, null, () => ownsLaunch), /no longer owns/);
   assert.deepEqual(attempts, ["tmux"]);
+});
+
+test("a tmux launch expires after executable lookup without spawning or trying a fallback", async (t) => {
+  const bin = join(tempDir("timed-tmux-launch-"), "tmux");
+  writeFileSync(bin, '#!/bin/sh\n: > "$0-ran"\nexit 1\n', { mode: 0o700 });
+  let now = 0;
+  const window = new LiveRun(5, () => now);
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  const lookup = t.mock.method(executableLocator, "resolveCommand", async () => {
+    const executable = await resolve(bin);
+    assert.ok(executable);
+    now = 5;
+    return executable;
+  });
+  const fallback = fakeMultiplexer({ id: "cmux", sessions: sessions({
+    spawnDetached: async () => assert.fail("a drain refusal must not start a fallback"),
+  }) });
+  await assert.rejects(launchHome(SPEC, deps(tmuxMultiplexer(), fakeEmulator(), () => true, fallback), null, () => {
+    window.assertCanStart();
+    return true;
+  }), LiveRunDraining);
+  assert.equal(lookup.mock.callCount(), 1);
+  assert.equal(existsSync(`${bin}-ran`), false);
 });
 
 test("an unsupported multiplexer is excluded before installation or home operations", () => {

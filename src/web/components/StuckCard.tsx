@@ -17,6 +17,7 @@ import { AgentDot } from "./session-bits.tsx";
 import { REVIEW_SNOOZE_DELAYS, type ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
 import { reminderClock } from "../lib/review-snooze.ts";
 import type { HintName } from "@shared/inbox.ts";
+import { unstartedExpected, type UnstartedStallFacts } from "../lib/workflow-unstarted.ts";
 
 /**
  * One Stuck row: a session the daemon's stall rules flagged, with the rule that
@@ -174,6 +175,7 @@ export function StuckCard({
       {laterError && <p className="inbox-line inbox-error" role="alert">{laterError}</p>}
       <p className="inbox-line inbox-stuck-reason">{stall.reason}</p>
       {facts && <p className="inbox-line">{stuckDetail(facts)}</p>}
+      {facts?.kind === "workflow-unstarted" && <UnstartedLines facts={facts} />}
       <div className="inbox-actions">
         {facts?.kind === "silent-working" && messageable && (
           <InboxActionButton
@@ -254,6 +256,26 @@ export function StuckCard({
             onClick={() => onOpenRun(facts.runId)}
           />
         )}
+        {facts?.kind === "workflow-unstarted" && facts.cause !== "unresolved_intent" && (
+          <InboxActionButton
+            action="submit-unstarted"
+            name={subject}
+            className="btn btn-primary"
+            tooltip={`Start ${facts.workflowName} v${facts.workflowVersion} now on this session's current objective. The workflow's reviewers judge whether the work meets it`}
+            disabled={disabled}
+            onClick={run("submit-unstarted", () => api.submitUnstartedWorkflow(session.id, unstartedExpected(facts)))}
+          />
+        )}
+        {facts?.kind === "workflow-unstarted" && facts.cause === "unresolved_intent" && (
+          <InboxActionButton
+            action="accept-and-start"
+            name={subject}
+            className="btn btn-primary"
+            tooltip={`Accept the objective quoted above as this session's intent, then start ${facts.workflowName} v${facts.workflowVersion} on it`}
+            disabled={disabled}
+            onClick={run("accept-and-start", () => api.acceptAndStartUnstartedWorkflow(session.id, unstartedExpected(facts)))}
+          />
+        )}
       </div>
       {messageable && (
         <div className="inbox-message">
@@ -315,7 +337,39 @@ export function stuckDetail(facts: StallFacts): string {
       return `Missing step: ${parkedMissingStep(facts)}`;
     case "escalated":
       return facts.text ? `Foreman escalated: ${facts.text}` : "Foreman escalated a decision to you.";
+    case "workflow-unstarted":
+      return `Missing step: starting ${facts.workflowName} v${facts.workflowVersion}, which waits on this session's finished work.`;
   }
+}
+
+/**
+ * The unstarted-workflow row's own lines under its reason: the objective an Accept would freeze,
+ * the last refusal, and whether anything else will start it. In notice mode nothing will: the
+ * row says so, so a reader does not wait for Foreman.
+ */
+function UnstartedLines({ facts }: { facts: UnstartedStallFacts }): React.JSX.Element {
+  return (
+    <>
+      {facts.cause === "unresolved_intent" && (
+        <p className="inbox-line inbox-unstarted-objective">
+          {facts.objective
+            ? <>Accepting freezes this objective for the run: <q>{facts.objective}</q></>
+            : "This session has no objective to accept yet. Give it one from its Intent tab first."}
+        </p>
+      )}
+      {facts.refusal && (
+        <p className="inbox-line inbox-error">
+          The last start was refused: {facts.refusal}
+          {facts.refusalCode === "intent_proposal_open" ? " Answer the intent card in the inbox, then try again." : ""}
+        </p>
+      )}
+      <p className="inbox-line">
+        {facts.foremanRunning
+          ? "Nothing starts it automatically. Start it here when the work is ready for review."
+          : "Foreman is not running; submit manually."}
+      </p>
+    </>
+  );
 }
 
 /**

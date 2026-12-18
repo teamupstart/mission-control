@@ -170,7 +170,9 @@ import { dismissAttentionItems, listAttentionDismissals } from "./attention-dism
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
-import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WorkflowUnstartedSubmitSchema } from "@shared/workflow-unstarted.ts";
+import { acceptAndStartUnstartedWorkflow, submitUnstartedWorkflow } from "./workflow-unstarted.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -8681,6 +8683,61 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "this session has no objective to accept yet" }, 409);
     }
     return c.json(result.goal);
+  });
+
+  // The unstarted-workflow safety net (docs/workflows.md#when-a-bound-workflow-has-not-started):
+  // the inbox row's Submit now, and Accept intent and start workflow for an unresolved intent.
+  // The operator's alone: Foreman's own submit is a later phase with its own route. Each names the
+  // episode it was drawn for, and the daemon recomputes the classification before acting.
+  app.post("/api/sessions/:id/workflow-unstarted/submit", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can start this workflow from here." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = submitUnstartedWorkflow(
+      { registry, workflows: manager }, c.req.param("id"), parsed.data.expected, "operator",
+    );
+    return result.ok
+      ? c.json({ record: result.record, runId: result.runId, idempotent: result.idempotent }, result.idempotent ? 200 : 202)
+      : c.json({
+        error: result.error,
+        code: result.code,
+        record: result.record,
+        ...(result.reviewId ? { reviewId: result.reviewId } : {}),
+      }, result.status);
+  });
+  app.post("/api/sessions/:id/workflow-unstarted/accept-and-start", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can accept this intent and start its workflow." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = acceptAndStartUnstartedWorkflow(
+      { registry, workflows: manager },
+      c.req.param("id"),
+      parsed.data.expected,
+      featureEnabled(EDITABLE_INTENT_FLAG_ID),
+    );
+    if (!result.ok) {
+      return c.json({
+        error: result.error,
+        code: result.code,
+        accepted: false,
+        ...(result.reviewId ? { reviewId: result.reviewId } : {}),
+      }, result.status);
+    }
+    const submit = result.submit;
+    // Both results: the intent is accepted either way, and a refused submit says why.
+    return submit.ok
+      ? c.json({ accepted: true, record: submit.record, runId: submit.runId, idempotent: submit.idempotent }, 202)
+      : c.json({
+        accepted: true,
+        error: submit.error,
+        code: submit.code,
+        record: submit.record,
+        ...(submit.reviewId ? { reviewId: submit.reviewId } : {}),
+      }, submit.status);
   });
 
   // The intent a session is judged against, as a document (docs/plans/editable-intent, contract

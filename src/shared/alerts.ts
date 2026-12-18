@@ -329,7 +329,29 @@ export function withKnownStalls(prev: AlertScope, next: AlertScope): AlertScope 
 
 /** Stalls keyed for edge-triggering, so a stall that persists doesn't re-alert. */
 function stallKeys(scope: AlertScope): Set<string> {
-  return new Set((scope.stalls ?? []).map((x) => `${x.sessionId}:${x.kind}`));
+  return new Set((scope.stalls ?? []).map(stallKey));
+}
+
+/**
+ * One stall's edge-trigger key. An unstarted workflow is keyed on its episode as well
+ * (`unstartedStallFacts`' fingerprint), so a new episode on a session that was already stuck for
+ * the same reason is news, while the same episode growing older is not.
+ */
+function stallKey(st: Stall): string {
+  return st.kind === "workflow-unstarted" && st.fingerprint
+    ? `${st.sessionId}:${st.kind}:${st.fingerprint}`
+    : `${st.sessionId}:${st.kind}`;
+}
+
+/**
+ * The alert id of one stall. An unstarted workflow's names its intent episode, so the away buffer
+ * folds every sighting of one episode into one entry: one alert per episode, however often the
+ * row clears and returns inside it.
+ */
+function stuckAlertId(st: Stall): string {
+  return st.facts?.kind === "workflow-unstarted"
+    ? `stuck:${st.sessionId}:${st.kind}:${st.facts.bindingId}:${st.facts.episodeKey}`
+    : `stuck:${st.sessionId}:${st.kind}`;
 }
 
 /**
@@ -349,7 +371,7 @@ export function stuckAlert(
 ): Alert {
   const s = sessions.find((x) => x.id === st.sessionId);
   return {
-    id: `stuck:${st.sessionId}:${st.kind}`,
+    id: stuckAlertId(st),
     kind: "stuck",
     ...sessionAlertTitle(s, names, spokenNames, " looks stuck"),
     body: st.reason,
@@ -561,7 +583,7 @@ export function detectAlerts(prev: AlertScope, next: AlertScope): Alert[] {
   // legitimately alerts again, because that is new information.
   const before = stallKeys(prev);
   for (const st of next.stalls ?? []) {
-    if (before.has(`${st.sessionId}:${st.kind}`)) continue;
+    if (before.has(stallKey(st))) continue;
     // A parked stall can reach the browser before the run update that parked it.
     // Its sample time is quietSince + the elapsed time the daemon measured.
     const runs = st.kind === "workflow-parked"

@@ -48,8 +48,16 @@ export interface CompletionDecisionRecord {
   outcome: PromptedCompletionOutcome;
   summary: string;
   gaps: readonly { id: string; kind?: string }[];
-  /** The workflow run a `workflow_claimed` decision started. */
+  /** The workflow run a `workflow_claimed` or submitted decision started. */
   runId?: string;
+  /**
+   * On a second decision for a generation that was already consumed - an unstarted workflow
+   * submitted after its `retired` or `held` decision - the earlier outcome. The earlier line is
+   * never rewritten; this one records what followed it.
+   */
+  previousOutcome?: PromptedCompletionOutcome;
+  /** Who acted, on an unstarted-workflow submit: the operator, or (later) Foreman itself. */
+  origin?: "operator" | "foreman";
 }
 
 function oneLine(text: string, max: number): string {
@@ -73,6 +81,8 @@ export function formatCompletionDecision(record: CompletionDecisionRecord): stri
     `generation=${record.generation}`,
     `episode=${token(record.episodeKey)}`,
   ];
+  if (record.previousOutcome) fields.push(`previous=${record.previousOutcome}`);
+  if (record.origin) fields.push(`origin=${record.origin}`);
   if (record.runId) fields.push(`run=${token(record.runId)}`);
   if (record.gaps.length > 0) {
     fields.push(`gaps=${record.gaps.map((gap) => gap.kind ? `${token(gap.id)}:${token(gap.kind)}` : token(gap.id)).join(",")}`);

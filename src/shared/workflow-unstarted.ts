@@ -1,0 +1,329 @@
+// The unstarted-workflow safety net: one answer to "is this bound session's Foreman Complete
+// workflow waiting to start after finished work, and why", for the daemon's stall emission, the
+// inbox's Stuck row and the console bind chip.
+//
+// Browser-safe: no `node:` import may reach this module. The daemon reads the live inputs (the
+// registry session, the queue row, the binding and its runs, Foreman's authority) and hands them
+// in; this module only decides what they mean. See
+// docs/plans/foreman-unstarted-workflow-safety-net/plan.md, section 5.2.
+
+import { z } from "zod";
+import { hasBlocker, isAwaiting } from "./session.ts";
+import type {
+  PromptedCompletionDecision,
+  PromptedRecoveryState,
+  Session,
+  SessionGoal,
+} from "./types.ts";
+
+/**
+ * Why a bound workflow has not started. Persisted inside the auto-submit record, so the names are
+ * stable: a later phase may add a cause, never rename one.
+ *
+ * - `artifact_only`: the completed diff held only review artifacts, so Foreman retired it.
+ * - `human_ended`: a legacy chat retire that predates the binding counting as a Workflow.
+ * - `stale_signal`: Foreman never judged it because the session sent no recent signal.
+ * - `unresolved_intent`: the latest instruction is unresolved or unclear.
+ * - `operator_hold`: the Goal reserves the handoff ("do not open a PR").
+ * - `held`: Foreman's verifier held the work, and its gaps were relayed.
+ * - `unknown_skip`: nothing above, but Foreman has not judged it for a whole quiet window.
+ */
+export const WORKFLOW_UNSTARTED_CAUSES = [
+  "artifact_only",
+  "human_ended",
+  "stale_signal",
+  "unresolved_intent",
+  "operator_hold",
+  "held",
+  "unknown_skip",
+] as const;
+export type WorkflowUnstartedCause = (typeof WORKFLOW_UNSTARTED_CAUSES)[number];
+
+/** `auto` may be submitted by Foreman after its countdown; `notice` only by the operator. */
+export type WorkflowUnstartedMode = "auto" | "notice";
+
+/** The causes Foreman never submits on its own, whatever the authority. */
+const NOTICE_ONLY_CAUSES: ReadonlySet<WorkflowUnstartedCause> = new Set(["unresolved_intent", "operator_hold"]);
+
+/** The states of the daemon's auto-submit record (`foreman_queues.workflow_auto_submit`). */
+export const WORKFLOW_AUTO_SUBMIT_STATES = ["armed", "submitting", "submitted", "held", "refused"] as const;
+export type WorkflowAutoSubmitState = (typeof WORKFLOW_AUTO_SUBMIT_STATES)[number];
+
+/** A refusal is bounded text: it is persisted and drawn on the inbox row. */
+export const WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX = 300;
+
+/**
+ * The daemon's record of one unstarted episode. Written only by the daemon, in one transaction
+ * with the completion decision it settles. Phase 2 writes `submitting`, `submitted` and `refused`;
+ * the auto-submit phase adds `armed` and `held` with `armedAt`, `dueAt` and `heldAt`.
+ */
+export const WorkflowAutoSubmitRecordSchema = z.object({
+  bindingId: z.string().min(1).max(200),
+  workflowVersionId: z.string().min(1).max(200),
+  episodeKey: z.string().min(1).max(200),
+  generation: z.number().int().positive(),
+  cause: z.enum(WORKFLOW_UNSTARTED_CAUSES),
+  armedAt: z.number().nullable(),
+  dueAt: z.number().nullable(),
+  heldAt: z.number().nullable(),
+  state: z.enum(WORKFLOW_AUTO_SUBMIT_STATES),
+  runId: z.string().max(200).nullable(),
+  refusal: z.string().max(WORKFLOW_AUTO_SUBMIT_REFUSAL_MAX).nullable(),
+});
+export type WorkflowAutoSubmitRecord = z.infer<typeof WorkflowAutoSubmitRecordSchema>;
+
+/**
+ * Read a stored record leniently: anything this build cannot read is no record at all. The
+ * record only ever adds a reason to show or skip a row; it never authorizes an action on its own,
+ * because every submit re-classifies from live state first.
+ */
+export function parseWorkflowAutoSubmitRecord(raw: string | null | undefined): WorkflowAutoSubmitRecord | null {
+  if (!raw) return null;
+  try {
+    const parsed = WorkflowAutoSubmitRecordSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What a submit names, so a stale click cannot start a run for a different episode. */
+export const WorkflowUnstartedExpectedSchema = z.object({
+  bindingId: z.string().min(1).max(200),
+  workflowVersionId: z.string().min(1).max(200),
+  episodeKey: z.string().min(1).max(200),
+  generation: z.number().int().positive(),
+}).strict();
+export type WorkflowUnstartedExpected = z.infer<typeof WorkflowUnstartedExpectedSchema>;
+
+const EXPECTED_FIELDS = Object.keys(WorkflowUnstartedExpectedSchema.shape) as (keyof WorkflowUnstartedExpected)[];
+
+/**
+ * Whether a classification or a stored record names exactly the binding, version, intent episode
+ * and work generation a request expected. The one owner of that rule: it compares every field of
+ * `WorkflowUnstartedExpectedSchema`, so a field added there is compared everywhere at once, and a
+ * stale click can never start a run for another episode.
+ */
+export function matchesUnstartedExpected(
+  subject: WorkflowUnstartedExpected,
+  expected: WorkflowUnstartedExpected,
+): boolean {
+  return EXPECTED_FIELDS.every((field) => subject[field] === expected[field]);
+}
+
+/** The body of both operator routes. */
+export const WorkflowUnstartedSubmitSchema = z.object({ expected: WorkflowUnstartedExpectedSchema }).strict();
+
+/**
+ * The deterministic request id of an unstarted submit. The manual submit path keys its
+ * idempotency on it, so a replay of the same episode and generation never starts a second run.
+ */
+export function unstartedRequestId(expected: Pick<WorkflowUnstartedExpected, "bindingId" | "episodeKey" | "generation">): string {
+  return `unstarted:${expected.bindingId}:${expected.episodeKey}:${expected.generation}`;
+}
+
+/**
+ * The intent episode a session is in, resolved or not: the same key `resolvedSessionIntent`
+ * produces once the intent resolves. Accepting the objective resolves it without moving either
+ * number, so an episode keeps its key across **Accept intent and start workflow**.
+ */
+export function intentEpisodeKey(goal: Pick<SessionGoal, "objectiveVersion" | "promptRevision"> | null): string | null {
+  if (!goal || goal.objectiveVersion < 1 || goal.promptRevision < 1) return null;
+  return `intent:${goal.objectiveVersion}:${goal.promptRevision}`;
+}
+
+/** Whether the latest instruction is still waiting to be reconciled into the objective. */
+export function intentUnresolved(
+  goal: Pick<SessionGoal, "objective" | "resolvedPromptRevision" | "promptRevision" | "relationship"> | null,
+): boolean {
+  if (!goal) return false;
+  return (goal.resolvedPromptRevision ?? 0) < (goal.promptRevision ?? 0)
+    || goal.relationship === "unclear"
+    || !goal.objective?.trim();
+}
+
+export interface WorkflowUnstartedInput {
+  session: Session;
+  /** The session's active binding for its conversation, or null. */
+  binding: {
+    id: string;
+    workflowVersionId: string;
+    triggerMode: string;
+    state: string;
+  } | null;
+  /** Whether any run of that binding is open (`workflowRunIsOpen`). */
+  runOpen: boolean;
+  /** When the binding's newest run started, or null when it has none. */
+  latestRunStartedAt: number | null;
+  /** The prompted completion state of the session's queue row. */
+  queue: {
+    consumedGeneration: number | null;
+    decision: PromptedCompletionDecision | null;
+    recovery: PromptedRecoveryState | null;
+  } | null;
+  /** The session's intent record, or null when it has none. */
+  goal: SessionGoal | null;
+  /** Whether the Goal carries an operator handoff hold ("do not open a PR"). */
+  operatorHold: boolean;
+  /** Whether the session's task already has an open pull request it owns. */
+  hasTaskOwnedOpenPr: boolean;
+  /** Foreman is enabled, Live, and the repository is trusted (`foremanMayActLive`). */
+  foremanLive: boolean;
+  /**
+   * Whether Foreman may submit on its own. The auto-submit phase computes it as the preview flag
+   * and the setting; until then every caller passes `false`, so every row is a notice.
+   */
+  autoSubmitEnabled: boolean;
+  /** The quiet window, `shipRecoveryMinutes`, in ms. */
+  quietMs: number;
+  /** The daemon's stored record for this conversation, or null. */
+  record: WorkflowAutoSubmitRecord | null;
+  /**
+   * Set only inside Accept intent and start workflow, after the operator accepted this episode's
+   * intent in the same request: an unconsumed generation keeps its `unresolved_intent` cause, so
+   * the submit that follows the acceptance is still about the row the operator clicked.
+   */
+  acceptedIntent?: boolean;
+  now: number;
+}
+
+export interface WorkflowUnstarted {
+  cause: WorkflowUnstartedCause;
+  mode: WorkflowUnstartedMode;
+  /** When Foreman submits on its own; null in notice mode or before the record is armed. */
+  dueAt: number | null;
+  bindingId: string;
+  workflowVersionId: string;
+  episodeKey: string;
+  generation: number;
+}
+
+/** A completed retire that names the missing explicit Workflow (`human_ended`, before R1). */
+const HUMAN_ENDED_SUMMARY = /has no explicit Workflow/;
+
+/**
+ * Whether this bound session's `foreman_complete` workflow is waiting to start after finished
+ * work, and why. Non-null only when every conjunct holds:
+ *
+ * - an active `foreman_complete` binding with no open run, and no run started since the cycle
+ *   completed (a run already reviewed this work);
+ * - a completed work cycle (`generation >= 1`, not active, `completedAt` set);
+ * - the session is idle, not paused, has no blocker, no in-deadline wait, no pending turn, no
+ *   queue items and no task-owned open pull request;
+ * - not a local-storage plan, whose completion waits for its publication receipt;
+ * - an intent episode exists, and the record has not already submitted this generation;
+ * - one of the causes below applies.
+ */
+export function workflowUnstarted(input: WorkflowUnstartedInput): WorkflowUnstarted | null {
+  const { session, binding, goal, record, now } = input;
+  if (!binding || binding.triggerMode !== "foreman_complete" || binding.state !== "active") return null;
+  if (input.runOpen) return null;
+  const cycle = session.workCycle;
+  if (!cycle || cycle.generation < 1 || cycle.active || cycle.completedAt === null) return null;
+  if (input.latestRunStartedAt !== null && input.latestRunStartedAt >= cycle.completedAt) return null;
+  if (session.state !== "idle" || session.pause || hasBlocker(session) || isAwaiting(session, now)) return null;
+  if (session.pendingTurns.length > 0 || (session.queue?.totalCount ?? 0) > 0) return null;
+  if (input.hasTaskOwnedOpenPr) return null;
+  const task = session.task ?? null;
+  if (task?.kind === "plan" && task.planPolicy?.storage === "local") return null;
+  const episodeKey = intentEpisodeKey(goal);
+  if (!episodeKey) return null;
+  const generation = cycle.generation;
+  if (
+    record
+    && record.episodeKey === episodeKey
+    && record.generation === generation
+    && (record.state === "submitting" || record.state === "submitted")
+  ) return null;
+
+  // A refused (or, later, held or armed) record for this generation keeps its row even after its
+  // own submit consumed the generation: the refusal is the news, and Submit now must stay reachable.
+  const recorded = record
+    && record.episodeKey === episodeKey
+    && record.generation === generation
+    && record.bindingId === binding.id
+    && (record.state === "refused" || record.state === "held" || record.state === "armed")
+    ? record.cause
+    : null;
+  const cause = unstartedCause(input, generation, episodeKey, cycle.completedAt) ?? recorded;
+  if (!cause) return null;
+  const notice = NOTICE_ONLY_CAUSES.has(cause)
+    || task === null
+    || task.kind === "resident"
+    || session.foremanInvite === null
+    || !input.foremanLive
+    || !input.autoSubmitEnabled;
+  const mode: WorkflowUnstartedMode = notice ? "notice" : "auto";
+  const armed = mode === "auto"
+    && record?.state === "armed"
+    && record.episodeKey === episodeKey
+    && record.generation === generation
+    && record.bindingId === binding.id;
+  return {
+    cause,
+    mode,
+    dueAt: armed ? record.dueAt : null,
+    bindingId: binding.id,
+    workflowVersionId: binding.workflowVersionId,
+    episodeKey,
+    generation,
+  };
+}
+
+function unstartedCause(
+  input: WorkflowUnstartedInput,
+  generation: number,
+  episodeKey: string,
+  completedAt: number,
+): WorkflowUnstartedCause | null {
+  const queue = input.queue;
+  const consumed = queue?.consumedGeneration !== null
+    && queue?.consumedGeneration !== undefined
+    && queue.consumedGeneration >= generation;
+  if (consumed) {
+    const decision = queue?.decision ?? null;
+    if (!decision || decision.generation !== generation) return null;
+    if (typeof decision.episodeKey === "string" && decision.episodeKey !== episodeKey) return null;
+    if (decision.outcome === "retired") {
+      if (decision.bindingPending) return "artifact_only";
+      return HUMAN_ENDED_SUMMARY.test(decision.summary) ? "human_ended" : null;
+    }
+    if (decision.outcome === "held") return heldGapsRelayed(queue?.recovery ?? null, generation) ? "held" : null;
+    return null;
+  }
+  if (input.acceptedIntent || intentUnresolved(input.goal)) return "unresolved_intent";
+  if (input.operatorHold) return "operator_hold";
+  if (input.now - completedAt < input.quietMs) return null;
+  return !input.session.instrumented && !input.session.stateConfirmed ? "stale_signal" : "unknown_skip";
+}
+
+/** A held generation counts once at least one gap relay was delivered, or may have been. */
+function heldGapsRelayed(recovery: PromptedRecoveryState | null, generation: number): boolean {
+  return recovery !== null
+    && recovery.reason === "held_gaps"
+    && recovery.decisionGeneration === generation
+    && recovery.lastDelivery !== "confirmed_undelivered";
+}
+
+/**
+ * The cause in plain words, for the inbox row, the bind chip and the away alert. Each reads as
+ * the reason after "has not started:".
+ */
+export function workflowUnstartedCauseText(cause: WorkflowUnstartedCause): string {
+  switch (cause) {
+    case "artifact_only":
+      return "its diff holds only plan or review files, so Foreman did not claim it";
+    case "human_ended":
+      return "Foreman retired this chat's completion before the binding counted as its Workflow";
+    case "stale_signal":
+      return "Foreman has had no recent signal from this session, so it never judged the work";
+    case "unresolved_intent":
+      return "the latest instruction is unresolved, so Foreman cannot call the work complete";
+    case "operator_hold":
+      return "your 'do not open a PR' instruction is holding it";
+    case "held":
+      return "Foreman's completion review held the work, and the gaps it relayed are still open";
+    case "unknown_skip":
+      return "Foreman has not judged the finished work for a whole quiet window";
+  }
+}

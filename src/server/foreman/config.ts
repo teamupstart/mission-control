@@ -310,6 +310,14 @@ function liveLease(now: number): ForemanLease | null {
   return cur && cur.expiresAt > now ? cur : null;
 }
 
+/**
+ * Whether a Foreman worker holds its lease right now. A row that only Foreman would act on says
+ * so when none does, rather than promising an action nothing is running to take.
+ */
+export function foremanWorkerRunning(now = Date.now()): boolean {
+  return liveLease(now) !== null;
+}
+
 /** True when some worker currently holds a live lease - i.e. a leader is alive. */
 function leaderAlive(now: number): boolean {
   return liveLease(now) !== null;

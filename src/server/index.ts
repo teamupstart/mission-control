@@ -16,7 +16,8 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, COPILOT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, OUTCOME_LEDGER_FLAG_ID, RESIDENT_MODEL_FALLBACK_FLAG_ID, SESSION_SCOPED_SKILLS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { unstartedProjections } from "./workflow-unstarted.ts";
 import { COPILOT_PROFILE_ID, CopilotSupervisor } from "./copilot/supervisor.ts";
 import { reconcileCrashedCopilotSessions, reconcileReplacedCopilotSessions } from "./copilot/recovery.ts";
 import { CopilotMemory } from "./copilot/memory.ts";
@@ -1057,6 +1058,10 @@ const away = startAwayWatcher(registry, undefined, {
   stallsChanged: () => registry.invalidateReportCounts(),
   // Achievements earned while away, counted in the open window's summary.
   achievementAlerts: achievementAwayAlerts,
+  // Bound sessions whose Foreman Complete workflow has not started, under the preview only.
+  unstartedWorkflows: (sessions, now) => featureEnabled(WORKFLOW_AUTO_SUBMIT_FLAG_ID)
+    ? unstartedProjections({ registry, workflows }, sessions, now)
+    : new Map(),
 });
 // Achievements: inert in a demo daemon and while the `achievements` flag is off. It follows the
 // flag itself, backfilling the first time each of its sources is on, and owns every write to the

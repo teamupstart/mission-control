@@ -38,6 +38,7 @@ const {
   markPromptedHandoffUndelivered,
   claimPromptedRecovery,
   resolvePromptedRecoveryDelivery,
+  readWorkflowAutoSubmit,
 } = await import("../src/server/db.ts");
 
 after(() => {
@@ -556,6 +557,41 @@ test("legacy prompted bootstrap does not consume a completion newer than its bou
     true,
     "the newer completion remains eligible for normal generation consumption",
   );
+});
+
+test("an existing queue database gains the unstarted-workflow record column, empty", () => {
+  const db = openDb();
+  const key = "legacy-auto-submit";
+  markWorkCycleActive(key, 10);
+  completeWorkCycle(key, 11, 11);
+  db.exec("ALTER TABLE foreman_queues DROP COLUMN workflow_auto_submit");
+  upgradeDatabaseToCurrentSchema(db);
+  const columns = db.prepare("PRAGMA table_info(foreman_queues)").all() as { name: string }[];
+  assert.ok(columns.some((column) => column.name === "workflow_auto_submit"));
+  assert.equal(readWorkflowAutoSubmit(key), null, "an upgraded row invented a record");
+  db.prepare("UPDATE foreman_queues SET workflow_auto_submit = ? WHERE note_key = ?").run("{not json", key);
+  assert.equal(readWorkflowAutoSubmit(key), null, "an unreadable record is read as none");
+});
+
+test("a retired decision round-trips bindingPending, and only a retired one keeps it", () => {
+  const key = "retired-binding-pending";
+  markWorkCycleActive(key, 10);
+  completeWorkCycle(key, 11, 11);
+  assert.equal(consumePromptedGeneration({
+    noteKey: key, sessionCwd: "/repo", generation: 1, ask: false, directHandoff: null,
+    decision: { outcome: "retired", summary: "Only review artifacts changed.", gaps: [], bindingPending: true },
+    now: 12,
+  }), true);
+  assert.equal(getQueueRow(key)?.promptedDecision?.bindingPending, true);
+  const other = "held-binding-pending";
+  markWorkCycleActive(other, 10);
+  completeWorkCycle(other, 11, 11);
+  assert.equal(consumePromptedGeneration({
+    noteKey: other, sessionCwd: "/repo", generation: 1, ask: false, directHandoff: null,
+    decision: { outcome: "held", summary: "Gaps remain.", gaps: [], bindingPending: true },
+    now: 12,
+  }), true);
+  assert.equal(getQueueRow(other)?.promptedDecision?.bindingPending, undefined);
 });
 
 test("prompted consumption never moves a consumed generation backward", () => {

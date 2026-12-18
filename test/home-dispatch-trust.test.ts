@@ -22,14 +22,16 @@ type WorkflowPolicyPatch = Parameters<NonNullable<Parameters<typeof autoTrustRep
 function store(over: Partial<Policy>, failWith?: Error) {
   const state: Policy = { ...DEFAULT_WORKFLOW_POLICY, ...over };
   const calls: unknown[] = [];
+  let liveSet = true;
   return {
     calls,
+    liveDeliverySet: () => liveSet,
     read: () => state,
     patch: (p: WorkflowPolicyPatch) => {
       calls.push(p);
       if (failWith) throw failWith;
       if (p.repoAllowlist) state.repoAllowlist = p.repoAllowlist;
-      if (p.liveEnabled !== undefined) state.liveEnabled = p.liveEnabled;
+      if (p.liveEnabled !== undefined) { state.liveEnabled = p.liveEnabled; liveSet = true; }
       return state;
     },
   };
@@ -88,7 +90,7 @@ test("a grant applies to the policy as it is now, so an entry added meanwhile su
   const s = store({ repoAllowlist: ["/seed"], liveEnabled: false });
   s.read().repoAllowlist.push("/auto/trusted");
   const result = changeRepositoryTrust({ op: "grant", repo: "/r/a", enableLive: true }, s);
-  assert.deepEqual(result, { policy: s.read(), liveChanged: true, repoChanged: true });
+  assert.deepEqual(result, { policy: s.read(), liveChanged: true, repoChanged: true, liveFirstSet: false });
   assert.deepEqual(s.read().repoAllowlist, ["/seed", "/auto/trusted", "/r/a"]);
   assert.equal(s.read().liveEnabled, true);
 });
@@ -103,8 +105,16 @@ test("a grant without enableLive leaves Live delivery as the operator set it", (
 
 test("a repeated grant or a covered repository writes nothing", () => {
   const s = store({ repoAllowlist: ["/r"], liveEnabled: true });
-  assert.deepEqual(changeRepositoryTrust({ op: "grant", repo: "/r/a", enableLive: true }, s).repoChanged, false);
+  assert.deepEqual(changeRepositoryTrust({ op: "grant", repo: "/r/a", enableLive: false }, s).repoChanged, false);
   assert.equal(s.calls.length, 0);
+});
+
+test("an explicit Live delivery grant records the choice even when nothing else moves", () => {
+  const s = store({ repoAllowlist: ["/r"], liveEnabled: true });
+  const result = changeRepositoryTrust({ op: "grant", repo: "/r/a", enableLive: true }, s);
+  assert.equal(result.repoChanged, false);
+  assert.equal(result.liveChanged, false);
+  assert.deepEqual(s.calls, [{ liveEnabled: true }], "one mutation, carrying only the choice");
 });
 
 test("a grant into a full allowlist throws and writes nothing", () => {

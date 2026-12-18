@@ -4,6 +4,7 @@ import { addressedCards, focusedVoiceCard, planVoiceTarget, spokenOrdinal, VOICE
 import type { ReviewItem } from "@shared/types.ts";
 import { explicitAnswerText, matchAnswer, requestedChoice, singleOptionVerbChoice, spokenIndex, VoiceOpenCards, type VoiceQuestions } from "./questions.ts";
 import {
+  VOICE_SESSION_UNAVAILABLE_DETAIL,
   fillerOnlyCapture,
   isUnaddressedInboxCommand,
   messageAfterOpeningWord,
@@ -2535,14 +2536,19 @@ export class VoiceRouter {
     const roster = this.state().roster;
     let latest = this.checkedTarget(roster, part.target) ?? target ?? part.target;
     let detail = typeof result !== "string" && result.outcome === "failed" ? result.detail : undefined;
+    let unavailable = false;
     if (result === "not-running") {
       const stopped = roster.find(row => row.key === part.target?.key && row.state === "not-running");
       latest = stopped ?? latest;
-      detail = (stopped || target) && latest
-        ? `${spokenNameLabel(latest)} isn't running. Nothing was sent. ${latest.kind === "resident" ? "Relaunch the resident." : "Start a follow-up task."}`
-        : "The selected session is unavailable.";
+      if ((stopped || target) && latest) {
+        detail = `${spokenNameLabel(latest)} isn't running. Nothing was sent. ${latest.kind === "resident" ? "Relaunch the resident." : "Start a follow-up task."}`;
+      } else {
+        detail = VOICE_SESSION_UNAVAILABLE_DETAIL;
+        unavailable = true;
+      }
     }
     delivery.card.parts[index] = { ...part, target: latest, ...(command && { command }),
+      ...(unavailable && { unavailable: true }),
       ...(typeof result !== "string" && "turnId" in result && { turnId: result.turnId }) };
     // A replay can settle synchronously inside submitSpoken, before deliver returns its row.
     if (!delivery.results[index]) {

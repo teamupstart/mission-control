@@ -117,6 +117,7 @@ import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
+import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
 import { PullRequestDraftError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
@@ -893,6 +894,7 @@ import type {
 import { IntentProposalOpenError } from "./workflows/manager.ts";
 import {
   JSON_UTF8_MAX_BYTES_PER_CHAR,
+  WORKFLOW_BODY_MAX_BYTES,
   WORKFLOW_EVIDENCE_COVERAGE_LIMITS,
   WORKFLOW_IMAGE_LIMITS,
   WORKFLOW_LIMITS,
@@ -1071,7 +1073,6 @@ const WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES =
  * magnitude tighter than the guidance-shaped ceiling this route used to borrow.
  */
 const PERSONA_IMPORT_BODY_MAX_BYTES = 32 * 1024;
-const WORKFLOW_BODY_MAX_BYTES = WORKFLOW_LIMITS.graphJsonBytes * 6 + 32 * 1024;
 /**
  * Direct command evidence carries bounded content plus metadata for every item. Reserve the
  * complete metadata envelope separately for the full accepted command count instead of relying
@@ -2712,6 +2713,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const personaManager = (): PersonaManager | null => personas ?? null;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews);
+  registerWorkflowLibraryMcpRoute(app, {
+    registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
+  });
   const localPlans = workflows ? workflows.localPlanPublication(tasks) : null;
   app.use("/api/*", workflowActionTelemetry(() => workflowManager()?.store ?? null));
   const ensembleManager = (): EnsembleManager | null => ensembles ?? null;

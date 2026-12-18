@@ -572,7 +572,13 @@ SQLite, so a restart of either process changes nothing.
   by a new verification rather than a repeat of its gaps. A notice that failed starts nothing, and
   after the window the covered verdict recovers or escalates as before.
 
-A failed draft does not lose the question: the card is filed with the current intent in the box.
+A draft that returns the current intent's wording, and a failed draft (which falls back to the
+current intent), leave nothing to decide: the daemon refuses the filing with 409 and files no
+card, so you are not asked. The worker then treats the filing as one the daemon refused, which is
+an ordinary hold for `stale` and an escalation as before for `budget_spent`. Because the episode
+still has no Foreman card, the next verification that finds the intent stale drafts again. Wording
+is compared ignoring spacing and line endings only: dropping the line `Automatic handoff: operator
+only` is a change and still asks.
 What the operator's answers do is described under
 [Intent cards](sessions.md#intent-cards).
 

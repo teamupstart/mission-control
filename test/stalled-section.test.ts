@@ -97,10 +97,10 @@ test("a card and an inbox row dismiss a stall under one key", () => {
   assert.deepEqual(attentionDismissalKeys(row), [stallDismissalKey(session.id, IDLE_WORK)]);
 });
 
-test("Silent while working and an unanswered escalation stay Stuck rows", () => {
-  // The inbox fold as App builds it: the stalls minus the ones Idle drew. A silent-working session
-  // is in Working and an escalation is a decision for a person, so neither is drawn in Idle, and
-  // both keep their rows; the two idle stalls are cards in Idle and are not rows.
+test("an unanswered idle escalation stays a Stuck row while working sessions stay out of the inbox", () => {
+  // The inbox fold as App builds it: the stalls minus the ones Idle drew. Idle stalls are cards in
+  // Idle, a working session's stall is never surfaced in the Inbox, and a non-working escalation
+  // stays an inbox Stuck row.
   const sessions = [
     idleSession("s-idle"),
     idleSession("s-parked"),
@@ -112,7 +112,7 @@ test("Silent while working and an unanswered escalation stay Stuck rows", () => 
   const stuck = fold.items.filter((item) => item.kind === "session_stuck");
   assert.deepEqual(
     stuck.map((item) => (item.kind === "session_stuck" ? `${item.session.id}:${item.stall.kind}` : "")).sort(),
-    ["s-escalated:escalated", "s-silent:silent-working"],
+    ["s-escalated:escalated"],
   );
 });
 
@@ -212,6 +212,30 @@ test("a new activity episode retires an idle stall even if the session returns t
     const fresh = captureStalls([{ ...raw, since: 200, fingerprint: "new-episode" }], [moved]);
     assert.equal(currentStalls(fresh, [moved]), fresh);
   }
+});
+
+test("entering working or starting immediately retires cached stalls of every kind before the next poll", () => {
+  for (const state of ["working", "starting"] as const) {
+    const activeIdle = mkSession({ id: "s-idle", name: "s-idle", state, lastActivity: 0 });
+    const activeParked = mkSession({ id: "s-parked", name: "s-parked", state, lastActivity: 0 });
+    const activeSilent = mkSession({ id: "s-silent", name: "s-silent", state, lastActivity: 0 });
+    const activeEsc = mkSession({ id: "s-escalated", name: "s-escalated", state, lastActivity: 0 });
+    assert.deepEqual(currentStalls(ALL, [activeIdle, activeParked, activeSilent, activeEsc]), []);
+  }
+
+  // An escalated stall stays valid while idle with `lastActivity: null` even if `firstSeen > since`,
+  // matching the watcher and `detectStall`, and retires immediately once activity advances or the
+  // note leaves `escalated`.
+  const escalatedAt100 = { ...ESCALATED, since: 100 };
+  const idleNullActivity = mkSession({ id: "s-escalated", name: "s-escalated", state: "idle", firstSeen: 500, lastActivity: null });
+  assert.deepEqual(currentStalls([escalatedAt100], [idleNullActivity]), [escalatedAt100]);
+  const idleAfterWork = mkSession({ id: "s-escalated", name: "s-escalated", state: "idle", lastActivity: 200 });
+  assert.deepEqual(currentStalls([escalatedAt100], [idleAfterWork]), []);
+  const idleNoteRetired = mkSession({
+    id: "s-escalated", name: "s-escalated", state: "idle", lastActivity: 50,
+    note: { purpose: null, brief: null, recommendation: null, disposition: "skipped", lastAction: null, handledMarker: null, updatedAt: 100 },
+  });
+  assert.deepEqual(currentStalls([escalatedAt100], [idleNoteRetired]), []);
 });
 
 test("board and inbox honor the old reason hash only for a fingerprintless daemon response", () => {

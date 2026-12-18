@@ -257,8 +257,8 @@ test("a Gemini dispatch runs on agy acp even with a terminal runtime saved, and 
   expect(existsSync(join(daemon.home, "terminal-boundary.json"))).toBe(false);
 
   // agy keeps the conversation in its own store under the daemon's home, where the dashboard
-  // reads it back.
-  const transcript = join(daemon.home, ".gemini", "antigravity-cli", "brain", session.agentSessionId!, ".system_generated", "logs", "transcript.jsonl");
+  // reads the untruncated `transcript_full.jsonl` back.
+  const transcript = join(daemon.home, ".gemini", "antigravity-cli", "brain", session.agentSessionId!, ".system_generated", "logs", "transcript_full.jsonl");
   await expect.poll(() => existsSync(transcript) && readFileSync(transcript, "utf8").includes("agy answered")).toBe(true);
 
   const row = page
@@ -268,4 +268,112 @@ test("a Gemini dispatch runs on agy acp even with a terminal runtime saved, and 
   await row.click();
   await expect(page.locator(".console-detail").getByText("agy answered: summarize the health module")).toBeVisible();
   await shoot(page, "dispatched-on-agy");
+});
+
+test("a Gemini dispatch with a >4 KiB composed prompt hides injected instructions and renders untruncated history from transcript_full.jsonl", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await geminiFlagToggle(page).click();
+  await expect(geminiFlagToggle(page)).toHaveAccessibleName(`${FLAG}: on`);
+
+  // Long enough that, together with the ship task contract and execution authorization sections,
+  // agy's compact `transcript.jsonl` middle-truncates step 0 with `<truncated N bytes>`, matching
+  // the real-world failure mode.
+  const humanRequest = [
+    "Investigate truncated Gemini task context and verify the conversation shows only my typed request.",
+    ...Array.from({ length: 24 }, (_, idx) => `Requirement ${idx + 1}: preserve every user detail and keep injected platform contracts hidden.`),
+  ].join("\n");
+
+  const created = await page.request.post(`${daemon.baseURL}/api/tasks`, {
+    data: {
+      title: "Gemini launch presentation over 4 KiB",
+      intent: humanRequest,
+      repoRoot: daemon.repo,
+      agent: "gemini",
+      kind: "ship",
+      workflowId: null,
+    },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+  const task = (await created.json()) as Task;
+
+  const getTask = async (): Promise<Task | undefined> =>
+    ((await (await fetch(`${daemon.baseURL}/api/tasks`)).json()) as Task[]).find((row) => row.id === task.id);
+  await expect.poll(async () => (await getTask())?.status, { timeout: 30_000 }).toBe("running");
+  const running = (await getTask())!;
+  const getSession = async (): Promise<Session | undefined> =>
+    ((await (await fetch(`${daemon.baseURL}/api/sessions`)).json()) as Session[]).find((s) => s.id === running.sessionId);
+  await expect.poll(async () => (await getSession())?.agentSessionId ?? null, { timeout: 30_000 }).toBeTruthy();
+  const session = (await getSession())!;
+
+  const logsDir = join(daemon.home, ".gemini", "antigravity-cli", "brain", session.agentSessionId!, ".system_generated", "logs");
+  const compactPath = join(logsDir, "transcript.jsonl");
+  const fullPath = join(logsDir, "transcript_full.jsonl");
+  await expect.poll(() => existsSync(compactPath) && existsSync(fullPath) && readFileSync(fullPath, "utf8").includes("agy answered")).toBe(true);
+
+  // Confirm the fixture genuinely reproduced agy's compact truncation on disk while keeping the
+  // full prompt untruncated in `transcript_full.jsonl` (proving the agent received it whole).
+  const compactText = readFileSync(compactPath, "utf8");
+  const fullText = readFileSync(fullPath, "utf8");
+  expect(compactText).toContain("<truncated ");
+  expect(compactText).toContain('"truncated_fields":["content"]');
+  expect(fullText).not.toContain("<truncated ");
+  expect(fullText).toContain("## Mission Control execution authorization");
+  expect(fullText).toContain("## Ship task completion handoff");
+
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  const row = page
+    .getByRole("navigation", { name: "Sessions" })
+    .locator("button.rail-row", { hasText: running.title });
+  await expect(row).toBeVisible();
+  await row.click();
+
+  const detail = page.locator(".console-detail");
+  const log = detail.locator(".transcript-log");
+  const yourTurns = log.locator('article[aria-label="you"]');
+  await expect(yourTurns).toHaveCount(1);
+  // 1. Only the operator's own typed request renders in the user turn - no injected sections and
+  //    no `<truncated N bytes>` marker anywhere in the rendered conversation.
+  await expect(yourTurns.first().locator(".turn-text")).toHaveText(humanRequest);
+  await expect(detail).not.toContainText("<truncated ");
+
+  // 2. Find-in-conversation under "You" cannot reach the hidden platform contract or truncation
+  //    marker, while still finding the operator's request.
+  await detail.locator(".detail-body").focus();
+  await page.keyboard.press("Meta+f");
+  const box = detail.getByRole("searchbox", { name: "Find in conversation" });
+  const results = detail.getByRole("complementary", { name: "Search results" });
+  await box.fill("Mission Control execution authorization");
+  await results.getByRole("button", { name: "You", exact: true }).click();
+  await expect(results).toContainText("Nothing matches");
+  await box.fill("Requirement 24:");
+  await expect(results).not.toContainText("Nothing matches");
+  await box.press("Escape");
+  await expect(box).toHaveCount(0);
+
+  // 3. The Yours rail indexes only the human request, not the platform contract.
+  const rail = detail.getByRole("region", { name: "Conversation rail" });
+  await rail.getByRole("tab", { name: "Yours" }).click();
+  await expect(rail).not.toContainText("Mission Control execution authorization");
+  await expect(rail).not.toContainText("<truncated ");
+  await expect(rail.getByRole("button", { name: /Investigate truncated Gemini task context/ })).toBeVisible();
+
+  await shoot(page, "gemini-long-launch-projected");
+
+  // 4. A >4 KiB follow-up message (which agy also truncates in `transcript.jsonl`) and its >4 KiB
+  //    assistant reply both render intact without `<truncated N bytes>`.
+  const followUpMarker = "FOLLOW_UP_MIDDLE_SENTINEL_UNCLIPPED";
+  const longFollowUp = `${"Alpha context line. ".repeat(140)}\n${followUpMarker}\n${"Omega context line. ".repeat(140)}`;
+  const sendRes = await page.request.post(`${daemon.baseURL}/api/sessions/${encodeURIComponent(session.id)}/send`, {
+    data: { text: longFollowUp },
+  });
+  expect(sendRes.ok(), await sendRes.text()).toBe(true);
+  await expect(yourTurns).toHaveCount(2, { timeout: 30_000 });
+  const followUpTurn = yourTurns.nth(1).locator(".turn-text");
+  await expect(followUpTurn).toContainText(followUpMarker);
+  await expect(detail).not.toContainText("<truncated ");
+  await followUpTurn.scrollIntoViewIfNeeded();
+  await shoot(page, "gemini-long-followup-untruncated");
 });

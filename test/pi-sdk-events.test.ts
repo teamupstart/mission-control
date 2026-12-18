@@ -342,6 +342,10 @@ test("the projection reads a finished assistant message, and a user message is n
   assert.equal(refused?.type === "message_end" && refused.assistant?.contextOverflow, true);
   assert.deepEqual(
     narrowPiEvent({ type: "message_end", message: { role: "user", content: "hi" } } as never),
+    { type: "message_end", assistant: null, user: true },
+  );
+  assert.deepEqual(
+    narrowPiEvent({ type: "message_end", message: { role: "toolResult", content: "ok" } } as never),
     { type: "message_end", assistant: null },
   );
 });

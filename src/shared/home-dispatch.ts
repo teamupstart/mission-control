@@ -484,6 +484,18 @@ export const HomeDispatchInboxItemSchema = z.object({
     kind: z.enum(HOME_DISPATCH_PENDING_KINDS),
     question: z.string().optional(),
     options: z.array(z.string()).optional(),
+    /**
+     * The label of the option the worker recommended, one of `options`. Optional and additive, so an
+     * older mod's parse ignores it; absent when the worker recommended none.
+     */
+    recommended: z.string().optional(),
+    /**
+     * True for a question that takes several of its `options` (`answer` with `options`). Such a
+     * question keeps `dashboardOnly` true beside it, so a mod that predates this field keeps showing
+     * the link to the dashboard rather than offering one pick; a mod that reads it answers here.
+     * Optional and additive; absent for a single-choice question.
+     */
+    multiSelect: z.literal(true).optional(),
     allowsText: z.boolean(),
     revisionHash: z.string().optional(),
     summary: z.string().optional(),
@@ -572,6 +584,9 @@ const HomeDispatchDecisionAnswerSchema = z.object({
 });
 export type HomeDispatchDecisionAnswer = z.infer<typeof HomeDispatchDecisionAnswerSchema>;
 
+/** The most labels one multi-select `answer` may name. A question offers far fewer. */
+export const HOME_DISPATCH_ANSWER_OPTIONS_MAX = 64;
+
 const AnswerTarget = { taskId: Text, reviewId: Text } as const;
 const AnswerCaller = { ...HomeDispatchCallerSchema.shape, fromForm: z.boolean().optional() } as const;
 
@@ -581,8 +596,11 @@ const AnswerCaller = { ...HomeDispatchCallerSchema.shape, fromForm: z.boolean().
  * per-action fields; the target is added here (recorded in the pull request).
  */
 export const HomeDispatchAnswerRequestSchema = z.discriminatedUnion("action", [
+  // `options` names several labels of a question that takes several (`pending.multiSelect`); it is
+  // refused on a single-choice question and beside `option`.
   z.object({ action: z.literal("answer"), ...AnswerTarget, ...AnswerCaller,
-    option: z.string().optional(), text: z.string().optional() }),
+    option: z.string().optional(), options: z.array(z.string()).min(1).max(HOME_DISPATCH_ANSWER_OPTIONS_MAX).optional(),
+    text: z.string().optional() }),
   z.object({ action: z.literal("approve_plan"), ...AnswerTarget, ...AnswerCaller, revisionHash: Text }),
   z.object({ action: z.literal("request_changes"), ...AnswerTarget, ...AnswerCaller, text: Text }),
   z.object({ action: z.literal("approve_review"), ...AnswerTarget, ...AnswerCaller,

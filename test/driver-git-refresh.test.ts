@@ -150,6 +150,28 @@ test("an unchanged Git snapshot emits nothing", async () => {
   assert.equal(emitted, 0, "steady Git state must not churn SSE on every 1.5s tick");
 });
 
+test("an unchanged Git snapshot is still the session's heartbeat: a copy carries the newer lastSeen and nothing is emitted", async () => {
+  const reg = new Registry();
+  // Registered long ago, so a refresh's `now` is distinguishable from the registration time.
+  reg.registerSdkSession({ id: "sdk:one", agent: "claude", name: "embedded", cwd: "/wt/pooled", gitBranch: BRANCH, now: 1_000 });
+  const held = reg.getSession("sdk:one")!;
+  assert.equal(held.lastSeen, 1_000);
+
+  let emitted = 0;
+  reg.on("event", (e: { type: string }) => {
+    if (e.type === "session_upsert") emitted++;
+  });
+  await refreshDriverGit(reg, async () => gitSnapshot(BRANCH));
+
+  const current = reg.getSession("sdk:one")!;
+  assert.ok(current.lastSeen > 1_000, "a refresh that finds the branch unchanged still advances lastSeen");
+  assert.equal(held.lastSeen, 1_000, "the stored session is replaced by a copy, never mutated in place");
+  assert.notEqual(current, held);
+  // `lastSeen` is `alwaysEqual` in SESSION_FIELD_COMPARATORS: it moves on every sweep by
+  // definition, so it never emits on its own.
+  assert.equal(emitted, 0);
+});
+
 
 test("a failed terminal sweep does not skip the driver Git refresh", async () => {
   const reg = new Registry();

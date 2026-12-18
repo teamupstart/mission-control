@@ -736,11 +736,11 @@ test("an unknown command gets the nearest listed command, the usage line and exi
 
 test("a command that help does not list is never suggested", async () => {
   const h = harness(registries());
-  // `describe` and `logs` are registered stubs: a near miss must not name them.
-  for (const typo of ["describ", "lgs"]) {
+  // `logs` is a registered stub: a near miss must not name it.
+  for (const typo of ["lgss", "lgs"]) {
     const each = harness(registries());
     assert.equal(await runCli([typo], each.io), 2, typo);
-    assert.doesNotMatch(each.err.join(""), /Did you mean mctl (describe|logs)\b/, typo);
+    assert.doesNotMatch(each.err.join(""), /Did you mean mctl logs\b/, typo);
   }
   assert.deepEqual(h.calls, []);
 });

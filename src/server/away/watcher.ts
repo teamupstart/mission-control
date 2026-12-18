@@ -2,7 +2,7 @@ import { envVar } from "../config.ts";
 import { unref } from "../util/timers.ts";
 import { detectAlerts, stuckAlert } from "@shared/alerts.ts";
 import type { Alert, AlertScope } from "@shared/alerts.ts";
-import { detectStalls, NO_UNPUSHED } from "@shared/stall.ts";
+import { detectStalls, NO_UNPUSHED, stallStillAppliesToSession } from "@shared/stall.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { UnpushedObserver } from "./unpushed-observer.ts";
 import {
@@ -227,6 +227,17 @@ export function startAwayWatcher(
     }
   };
 
+  const announceStallsChanged = (): void => {
+    const signature = stallsSignature(stalls);
+    if (signature === stallsSeen) return;
+    stallsSeen = signature;
+    try {
+      deps.stallsChanged?.();
+    } catch (err) {
+      console.error("[away] announcing changed stalls failed:", err);
+    }
+  };
+
   /** One pass: re-run the stall rules, reconcile the window, fold what changed. */
   const pass = (closing = false): void => {
     try {
@@ -255,15 +266,7 @@ export function startAwayWatcher(
       } else {
         stalls = [];
       }
-      const signature = stallsSignature(stalls);
-      if (signature !== stallsSeen) {
-        stallsSeen = signature;
-        try {
-          deps.stallsChanged?.();
-        } catch (err) {
-          console.error("[away] announcing changed stalls failed:", err);
-        }
-      }
+      announceStallsChanged();
 
       const scope: AlertScope = {
         sessions: snap.sessions,
@@ -370,10 +373,31 @@ export function startAwayWatcher(
     if (!stopped) clockTimer = unref(setTimeout(tick, STALL_CLOCK_MS));
   };
 
+  /**
+   * Immediately drop stalls that a live session event has already cleared, without waiting out the
+   * 5-second change debounce. Delegates to the shared `stallStillAppliesToSession` predicate so
+   * `/api/away/stalls` and the Inbox counts stream stay aligned with `detectStall`.
+   */
+  const pruneClearedStallsForSession = (session: Session): void => {
+    if (stalls.length === 0) return;
+    const remaining = stalls.filter(
+      (stall) => stall.sessionId !== session.id || stallStillAppliesToSession(stall, session),
+    );
+    if (remaining.length === stalls.length) return;
+    stalls = remaining;
+    announceStallsChanged();
+  };
+
   const scheduleChange = (): void => {
     if (!stopped && changeTimer === null) changeTimer = unref(setTimeout(tick, AWAY_POLL_MS));
   };
   const unsubscribe = registry.subscribe((event) => {
+    if (event.type === "session_upsert") {
+      pruneClearedStallsForSession(event.session);
+    } else if (event.type === "session_remove" && stalls.some((stall) => stall.sessionId === event.id)) {
+      stalls = stalls.filter((stall) => stall.sessionId !== event.id);
+      announceStallsChanged();
+    }
     if (AWAY_INPUT_EVENTS.has(event.type) || (event.type === "settings_config_changed" && event.domain === "away")) {
       scheduleChange();
     }

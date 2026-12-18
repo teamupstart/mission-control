@@ -1,4 +1,4 @@
-import { test, type TestContext } from "node:test";
+import { before, test, type TestContext } from "node:test";
 import { mkTask as baseTask } from "./helpers/session-fixture.ts";
 import assert from "node:assert/strict";
 import { buildReport, renderReportMarkdown } from "../src/server/report.ts";
@@ -232,7 +232,7 @@ test("provider lifecycle attention replaces the host bucket and covers a hostles
   assert.match(renderReportMarkdown(withoutHost), /GitHub authentication is required/);
 });
 
-test("counts HTTP and SSE match the full report without snapshots, title presentation, or SQLite reads", { timeout: 15_000 }, async t => {
+async function loadCountsDaemon() {
   const { AsyncLocalStorage } = await import("node:async_hooks");
   const { DatabaseSync } = await import("node:sqlite");
   const { Hono } = await import("hono");
@@ -246,6 +246,26 @@ test("counts HTTP and SSE match the full report without snapshots, title present
   const { featureEnabled } = await import("../src/server/feature-flags/index.ts");
   const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
   const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
+  return {
+    AsyncLocalStorage, DatabaseSync, Hono, openDb, TaskTitlePresenter, Registry, TaskManager, ReviewManager,
+    QueueManager, buildApp, featureEnabled, INBOX_TITLE_BAR_FLAG_ID, overrideFeatureFlag,
+  };
+}
+let countsDaemon: Awaited<ReturnType<typeof loadCountsDaemon>>;
+// On a loaded host the first load of the daemon's module graph in this process, transpiled
+// cold, took over 30 s, and the first open of the fixture database (schema and migrations)
+// another 10 s, while the counts work below takes about a second. Do both under the suite
+// timeout so the test's own budget measures only the counts, HTTP and SSE work it asserts.
+before(async () => {
+  countsDaemon = await loadCountsDaemon();
+  countsDaemon.openDb();
+});
+
+test("counts HTTP and SSE match the full report without snapshots, title presentation, or SQLite reads", { timeout: 15_000 }, async t => {
+  const {
+    AsyncLocalStorage, DatabaseSync, Hono, openDb, TaskTitlePresenter, Registry, TaskManager, ReviewManager,
+    QueueManager, buildApp, featureEnabled, INBOX_TITLE_BAR_FLAG_ID, overrideFeatureFlag,
+  } = countsDaemon;
   // These are the counts without the daemon's Inbox figure: the `inbox-title-bar` flag is on by
   // default, so this switches it off the way an operator does (`inbox-figures.test.ts` covers it
   // on). The config is read from SQLite once per connection and cached. A running daemon has long

@@ -484,6 +484,18 @@ export const HomeDispatchInboxItemSchema = z.object({
     kind: z.enum(HOME_DISPATCH_PENDING_KINDS),
     question: z.string().optional(),
     options: z.array(z.string()).optional(),
+    /**
+     * The label of the option the worker recommended, one of `options`. Optional and additive, so an
+     * older mod's parse ignores it; absent when the worker recommended none.
+     */
+    recommended: z.string().optional(),
+    /**
+     * True for a question that takes several of its `options` (`answer` with `options`). Such a
+     * question keeps `dashboardOnly` true beside it, so a mod that predates this field keeps showing
+     * the link to the dashboard rather than offering one pick; a mod that reads it answers here.
+     * Optional and additive; absent for a single-choice question.
+     */
+    multiSelect: z.literal(true).optional(),
     allowsText: z.boolean(),
     revisionHash: z.string().optional(),
     summary: z.string().optional(),
@@ -572,6 +584,9 @@ const HomeDispatchDecisionAnswerSchema = z.object({
 });
 export type HomeDispatchDecisionAnswer = z.infer<typeof HomeDispatchDecisionAnswerSchema>;
 
+/** The most labels one multi-select `answer` may name. A question offers far fewer. */
+export const HOME_DISPATCH_ANSWER_OPTIONS_MAX = 64;
+
 const AnswerTarget = { taskId: Text, reviewId: Text } as const;
 const AnswerCaller = { ...HomeDispatchCallerSchema.shape, fromForm: z.boolean().optional() } as const;
 
@@ -581,8 +596,11 @@ const AnswerCaller = { ...HomeDispatchCallerSchema.shape, fromForm: z.boolean().
  * per-action fields; the target is added here (recorded in the pull request).
  */
 export const HomeDispatchAnswerRequestSchema = z.discriminatedUnion("action", [
+  // `options` names several labels of a question that takes several (`pending.multiSelect`); it is
+  // refused on a single-choice question and beside `option`.
   z.object({ action: z.literal("answer"), ...AnswerTarget, ...AnswerCaller,
-    option: z.string().optional(), text: z.string().optional() }),
+    option: z.string().optional(), options: z.array(z.string()).min(1).max(HOME_DISPATCH_ANSWER_OPTIONS_MAX).optional(),
+    text: z.string().optional() }),
   z.object({ action: z.literal("approve_plan"), ...AnswerTarget, ...AnswerCaller, revisionHash: Text }),
   z.object({ action: z.literal("request_changes"), ...AnswerTarget, ...AnswerCaller, text: Text }),
   z.object({ action: z.literal("approve_review"), ...AnswerTarget, ...AnswerCaller,
@@ -839,6 +857,57 @@ export const HomeDispatchLaunchContextSchema = z.object({
 });
 export type HomeDispatchLaunchContext = z.infer<typeof HomeDispatchLaunchContextSchema>;
 
+/**
+ * `GET /dispatch/launch-context?task=&session=&cwd=`: the operator's read of what Mission Control
+ * injected into any task at launch, named by call sign, title or id. `mctl describe` and the
+ * `get_launch_context` MCP tool both print `launch.sections` as the daemon wrote them.
+ */
+export const HomeDispatchTaskLaunchContextQuerySchema = z.object({
+  task: Text,
+  /** The asking session's id, when it has one: a Mission Control worker is refused. */
+  session: Text.optional(),
+  /** The asking process's working directory: a task's worktree is refused. */
+  cwd: Text.optional(),
+});
+export type HomeDispatchTaskLaunchContextQuery = z.infer<typeof HomeDispatchTaskLaunchContextQuerySchema>;
+
+/** One task as the operator's read names it, enough to tell two of the same name apart. */
+export const HomeDispatchLaunchContextTaskSchema = z.object({
+  id: Text,
+  title: z.string(),
+  callSign: z.string().nullable(),
+  kind: z.string(),
+  status: z.string(),
+  repoName: z.string().nullable(),
+});
+export type HomeDispatchLaunchContextTask = z.infer<typeof HomeDispatchLaunchContextTaskSchema>;
+
+export const HomeDispatchTaskLaunchContextSchema = z.object({
+  task: HomeDispatchLaunchContextTaskSchema,
+  /** Whether the task's worker session was still live, so the transcript could be read. */
+  liveSession: z.boolean(),
+  /** Set when parts of the record were not kept, in the daemon's words. */
+  notice: z.string().nullable(),
+  launch: HomeDispatchLaunchContextSchema,
+});
+export type HomeDispatchTaskLaunchContext = z.infer<typeof HomeDispatchTaskLaunchContextSchema>;
+
+/** Why `GET /dispatch/launch-context` refused. A name that fits several tasks answers 409 with `candidates`. */
+export const TASK_LAUNCH_CONTEXT_CODES = {
+  workerRefused: "worker_refused",
+  noSuchTask: "no_such_task",
+  ambiguousTask: "ambiguous_task",
+  notLaunched: "not_launched",
+} as const;
+export type TaskLaunchContextCode = (typeof TASK_LAUNCH_CONTEXT_CODES)[keyof typeof TASK_LAUNCH_CONTEXT_CODES];
+
+export const HomeDispatchLaunchContextRefusalSchema = z.object({
+  error: z.string(),
+  code: z.string().optional(),
+  candidates: z.array(HomeDispatchLaunchContextTaskSchema).optional(),
+});
+export type HomeDispatchLaunchContextRefusal = z.infer<typeof HomeDispatchLaunchContextRefusalSchema>;
+
 export const HomeDispatchSendRequestSchema = z.object({
   sessionId: Text,
   text: z.string().min(1).max(HOME_DISPATCH_SEND_MAX_CHARS),
@@ -1014,6 +1083,7 @@ export const HOME_DISPATCH_ROUTES = [
   // `mctl run`: create and start a task through the dashboard's checks, and read where it stands
   // (`src/shared/home-dispatch-run.ts`).
   { method: "POST", path: "/dispatch/run", owner: "P13" },
+  { method: "POST", path: "/dispatch/run-task", owner: "P13" },
   { method: "GET", path: "/dispatch/runs/:taskId", owner: "P13" },
   // `mctl run --watch`: the task's timeline as server-sent events (`src/shared/home-dispatch-run-watch.ts`).
   { method: "GET", path: "/dispatch/runs/:taskId/events", owner: "P13" },
@@ -1044,6 +1114,8 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/transcript/stream", owner: "P9" },
   { method: "GET", path: "/dispatch/tasks/:taskId/launch-context", owner: "P9" },
+  // The operator's read for `mctl describe` and `get_launch_context`: any task, named by call sign, title or id.
+  { method: "GET", path: "/dispatch/launch-context", owner: "P9" },
   // The same sections, for a worker named by its session id (what a headless dispatcher holds).
   { method: "GET", path: "/dispatch/workers/:workerSessionId/launch-context", owner: "P9" },
   { method: "POST", path: "/dispatch/tasks/:taskId/send", owner: "P9" },
@@ -1058,6 +1130,10 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
   // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
+  // The workflow band above the Claude Code prompt: the runs it tabs, and one run's stages at one round
+  // (`src/shared/home-dispatch-workflow-band.ts`).
+  { method: "GET", path: "/dispatch/workflow-runs", owner: "workflow-band" },
+  { method: "GET", path: "/dispatch/workflow-runs/:id", owner: "workflow-band" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

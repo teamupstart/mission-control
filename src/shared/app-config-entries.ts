@@ -541,6 +541,15 @@ export const APP_CONFIG_ENTRIES = {
    */
   trustedFoldersOffer: wholeEntry("trustedFolders.offer", z.literal("done"), "operational", null),
   /**
+   * Whether the operator has set Live delivery (`workflows.liveEnabled`): from the dashboard,
+   * `mctl trust`, `mission_settings`, or `mctl setup`'s first run. `false` means never set, so the
+   * first setup may turn it on; anything else, including an absent row, reads as set, so an
+   * upgraded install is never changed. `createAppConfig` writes it: `false` for a fresh database,
+   * `true` for one that existed. `operational` with no backup domain: it records what happened on
+   * this machine, and a restore from another installation must not make an opt-out look unset.
+   */
+  liveDeliverySet: wholeEntry("workflows.liveDeliverySet", z.boolean(), "operational", null),
+  /**
    * Whether the one-time "global skill links removed" notice was raised (`skills/cleanup-notice.ts`).
    * `operational` with no backup domain: it records what happened to this machine's home folders,
    * and a restore from another installation must neither repeat nor suppress it.

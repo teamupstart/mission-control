@@ -180,8 +180,13 @@ async function openInboxSettings(page: Page): Promise<void> {
 function stall(sessionId: string, facts: StallFacts, reason: string, fingerprint: string): Stall {
   return { sessionId, kind: facts.kind, forMs: 21 * 60_000, reason, facts, fingerprint };
 }
-const silent = (id: string, fingerprint: string) =>
-  stall(id, { kind: "silent-working", activity: "Running npm test", quietSince: 0 }, "working but silent for 12m", fingerprint);
+const unfinished = (session: Session, fingerprint: string) =>
+  stall(
+    session.id,
+    { kind: "unfinished-work", task: session.task ? { id: session.task.id, title: session.task.title } : null, queueOpen: 0 },
+    "idle 21m with work unfinished",
+    fingerprint,
+  );
 const escalated = (id: string, fingerprint: string) =>
   stall(id, { kind: "escalated", text: "Approve the migration?" }, "escalated to you 6m ago, still unanswered", fingerprint);
 
@@ -298,17 +303,32 @@ test.describe("A Stuck row set aside", () => {
     const title = "Fix the Parser";
     const session = await startSession(daemon, title);
     const id = session.id;
+    // Place the session out of Idle's Stalled span via a blocker so both `unfinished-work` and
+    // `escalated` render as Stuck rows in the Inbox for rule-scoped snooze and dismissal checks.
+    const blocked = await fetch(`${daemon.baseURL}/mcp/blocker`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-harness-token": token(daemon) },
+      body: JSON.stringify({
+        env: {},
+        sessionId: id,
+        kind: "dependency",
+        reason: "waiting on schema review",
+        waitingOn: "platform",
+        resumeWhen: "review lands",
+      }),
+    });
+    expect(blocked.status, await blocked.clone().text()).toBe(200);
     // A report keeps the `to read` segment up, so the inbox can be opened from the title bar
     // while every answer figure is zero.
     await postReport(daemon, session.cwd!, { title: "Parser notes", body: "Kept open on purpose." });
-    let served: Stall[] = [silent(id, "silent-1")];
+    let served: Stall[] = [unfinished(session, "unfinished-1")];
     await serveStallPoll(page, () => served);
     const row = () => inboxDialog(page).getByRole("region", { name: `${title} is stuck` });
 
     // Flag off: the row has Dismiss and no Remind me later.
     await expect.poll(() => markFigure(page, "to answer"), { timeout: 20_000 }).toBe(1);
     let inbox = await openInbox(page);
-    await expect(row()).toContainText("Silent while working");
+    await expect(row()).toContainText("Idle with work open");
     await expect(row().getByRole("button", { name: /Remind me later/ })).toHaveCount(0);
     await closeInbox(page);
 
@@ -330,12 +350,12 @@ test.describe("A Stuck row set aside", () => {
     await expect.poll(() => markFigure(page, "to answer")).toBe(0);
     await inbox.getByRole("tab", { name: /^Snoozed/ }).click();
     const snoozedRow = inbox.getByRole("region", { name: `Snoozed: ${title} is stuck` });
-    await expect(snoozedRow).toContainText("Silent while working");
+    await expect(snoozedRow).toContainText("Idle with work open");
     const returnTime = (await snoozedRow.locator(".snooze-when").innerText()).split(" · ")[0];
     expect(returnTime).toMatch(/^back /);
     await capture(inbox, "05-snoozed-tab", page);
     const stored = await api<{ snoozes: Array<{ itemId: string; rule: string }> }>(daemon, "/api/attention/snoozes");
-    expect(stored.snoozes.map((s) => [s.itemId, s.rule])).toEqual([[`stuck:${id}`, "silent-working"]]);
+    expect(stored.snoozes.map((s) => [s.itemId, s.rule])).toEqual([[`stuck:${id}`, "unfinished-work"]]);
     await closeInbox(page);
 
     // Stuck off: the entry leaves Snoozed and its count, and the snooze is kept.
@@ -365,12 +385,12 @@ test.describe("A Stuck row set aside", () => {
     await inbox.getByRole("tab", { name: /^To answer/ }).click();
     const dismiss = row().getByRole("button", { name: `Dismiss ${title} from the inbox` });
     await expect(dismiss).toHaveAccessibleDescription(
-      "Remove this from the inbox without resolving it. It does not come back for this session under the Silent while working rule",
+      "Remove this from the inbox without resolving it. It does not come back for this session under the Idle with work open rule",
     );
     await dismiss.click();
     await expect(row()).toHaveCount(0);
     await expect.poll(() => markFigure(page, "to answer")).toBe(0);
-    served = [silent(id, "silent-2")];
+    served = [unfinished(session, "unfinished-2")];
     await nextStallPoll(page);
     await nextStallPoll(page);
     await expect(row()).toHaveCount(0);
@@ -384,7 +404,7 @@ test.describe("A Stuck row set aside", () => {
     await expect(row()).toContainText("Foreman escalated: Approve the migration?", { timeout: 15_000 });
     await row().getByRole("button", { name: `Dismiss ${title} from the inbox` }).click();
     await expect(row()).toHaveCount(0);
-    served = [silent(id, "silent-3")];
+    served = [unfinished(session, "unfinished-3")];
     await nextStallPoll(page);
     await nextStallPoll(page);
     await expect(row()).toHaveCount(0);
@@ -392,7 +412,7 @@ test.describe("A Stuck row set aside", () => {
     const dismissals = await api<{ dismissals: Array<{ itemId: string; occurrence: string }> }>(daemon, "/api/attention/dismissals");
     expect(dismissals.dismissals.map((d) => d.itemId).sort()).toEqual([
       `stuck:${id}:rule:escalated`,
-      `stuck:${id}:rule:silent-working`,
+      `stuck:${id}:rule:unfinished-work`,
     ]);
     await capture(inbox, "06-both-rules-dismissed", page);
   });
@@ -406,7 +426,7 @@ test.describe("A Stuck snooze coming back on its own", () => {
     test.setTimeout(180_000);
     const title = "Fix the Parser";
     const session = await startSession(daemon, title);
-    await serveStallPoll(page, () => [silent(session.id, "silent-1")]);
+    await serveStallPoll(page, () => [escalated(session.id, "escalated-1")]);
     await enablePreview(page, daemon);
     await expect.poll(() => markFigure(page, "to answer"), { timeout: 20_000 }).toBe(1);
     const inbox = await openInbox(page);
@@ -422,7 +442,7 @@ test.describe("A Stuck snooze coming back on its own", () => {
     await expect(tabCount(inbox, "Snoozed")).toHaveText("0", { timeout: 15_000 });
     await expect(tabCount(inbox, "To answer")).toHaveText("1");
     await expect.poll(() => markFigure(page, "to answer")).toBe(1);
-    await expect(listOption(inbox, "Silent while working")).toBeVisible();
+    await expect(listOption(inbox, "Foreman escalation unanswered")).toBeVisible();
     await capture(inbox, "07-snooze-expired", page);
   });
 });

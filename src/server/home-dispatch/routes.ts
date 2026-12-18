@@ -13,7 +13,7 @@ import { openAckStatusHandler } from "./open-acks.ts";
 import { openTargetsHandler } from "./open-targets.ts";
 import { intentAdoptHandler, intentEditHandler, intentReadHandler, intentStopAskingHandler } from "./intent.ts";
 import { launcherChoicesHandler, launcherReposHandler, launcherTrustHandler } from "./launcher-facts.ts";
-import { launchContextHandler, workerLaunchContextHandler } from "./launch-context.ts";
+import { launchContextHandler, taskLaunchContextHandler, workerLaunchContextHandler } from "./launch-context.ts";
 import { dispatchOptionsHandler } from "./options.ts";
 import { readinessHandler } from "./readiness.ts";
 import { createProfileHandler, launchProfileHandler, listResidentsHandler, profileDefaultsHandler, residentActionHandler, rosterHandler } from "./residents.ts";
@@ -21,8 +21,10 @@ import { retroHandler } from "./retro.ts";
 import { endHandler, endPlanHandler } from "./session-end.ts";
 import { sessionListHandler, sessionStreamHandler } from "./session-list.ts";
 import { runHandler, runStatusHandler, type RunSeams } from "./run.ts";
+import { runTaskHandler } from "./run-task.ts";
 import { runWatchHandler } from "./run-watch.ts";
 import { registerSessionHandler } from "./sessions.ts";
+import { workflowBandDetailHandler, workflowBandRunsHandler } from "./workflow-band.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 /**
@@ -51,6 +53,7 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/sessions", sessionListHandler(deps));
   app.get("/dispatch/sessions/stream", sessionStreamHandler(deps));
   app.post("/dispatch/run", runHandler(deps, run));
+  app.post("/dispatch/run-task", runTaskHandler(deps, run));
   app.get("/dispatch/runs/:taskId", runStatusHandler(deps));
   app.get("/dispatch/runs/:taskId/events", runWatchHandler(deps));
   app.get("/dispatch/sessions/:id/end-plan", endPlanHandler(deps, app));
@@ -61,6 +64,8 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/inbox", inboxHandler(deps));
   app.post("/dispatch/answers", answersHandler(deps));
   app.post("/dispatch/workflow-fixes", workflowFixHandler(deps, app));
+  app.get("/dispatch/workflow-runs", workflowBandRunsHandler(deps));
+  app.get("/dispatch/workflow-runs/:id", workflowBandDetailHandler(deps));
   app.get("/dispatch/config", configHandler(deps));
   app.post("/dispatch/dispatch-options", dispatchOptionsHandler(deps));
   app.post("/dispatch/launcher/repos", launcherReposHandler(deps));
@@ -79,6 +84,7 @@ export function registerHomeDispatchRoutes(
   app.get("/dispatch/tasks/:taskId/transcript", transcriptHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/transcript/stream", transcriptStreamHandler(deps, app));
   app.get("/dispatch/tasks/:taskId/launch-context", launchContextHandler(deps, app));
+  app.get("/dispatch/launch-context", taskLaunchContextHandler(deps, app));
   app.get("/dispatch/workers/:workerSessionId/launch-context", workerLaunchContextHandler(deps, app));
   app.post("/dispatch/tasks/:taskId/send", sendHandler(deps, app));
   app.post("/dispatch/tasks/:taskId/retro", retroHandler(deps, app));

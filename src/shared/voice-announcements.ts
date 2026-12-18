@@ -144,6 +144,101 @@ export function spokenSentenceList(text: string): string[] {
   return sentences;
 }
 
+/**
+ * Maximum words and characters per spoken synthesis chunk when splitting overly long sentences
+ * before neural synthesis. Chosen so each chunk stays well under five seconds at 1x synthesis cost
+ * on an idle machine while keeping natural clause boundaries.
+ */
+export const SPEECH_PART_MAX_WORDS = 35;
+export const SPEECH_PART_MAX_CHARS = 220;
+
+const LEADING_OPENERS = /^["'“‘([{]+/u;
+const TRAILING_CLOSERS = /["'”’»)\]}]+$/u;
+const CLAUSE_CONJUNCTIONS = new Set([
+  "and", "but", "or", "so", "yet", "because", "while", "although", "though",
+  "since", "unless", "until", "whereas", "which", "when", "where", "after",
+  "before", "however", "therefore", "instead", "otherwise",
+]);
+
+function endsWithAbbreviation(token: string): boolean {
+  const cleaned = token.replace(TRAILING_CLOSERS, "").replace(/[,;:]$/u, "");
+  if (!cleaned.endsWith(".") || cleaned.endsWith("..")) return false;
+  const stem = cleaned.slice(0, -1).replace(LEADING_OPENERS, "");
+  return Boolean(stem) && (ABBREVIATIONS.has(stem.toLowerCase()) || INITIALS.test(stem));
+}
+
+function splitBoundaryTier(words: readonly string[], index: number): number {
+  const prev = words[index - 1]!;
+  const next = words[index]!;
+  if (endsWithAbbreviation(prev)) return 6;
+  const prevCore = prev.replace(TRAILING_CLOSERS, "");
+  const nextWord = next.replace(LEADING_OPENERS, "").replace(/[^\p{L}]+$/gu, "").toLowerCase();
+  if (prevCore.endsWith(";")) return 1;
+  // Never split right after a short leading speaker call sign such as "Finch:".
+  if (prevCore.endsWith(":") && index > 3) return 1;
+  if (prevCore.endsWith(",")) return CLAUSE_CONJUNCTIONS.has(nextWord) ? 2 : 3;
+  if (CLAUSE_CONJUNCTIONS.has(nextWord)) return 4;
+  return 5;
+}
+
+function splitLongSpeechSentence(sentence: string, maxWords: number, maxChars: number): string[] {
+  const parts: string[] = [];
+  let remaining = sentence;
+  while (remaining) {
+    const words = remaining.split(" ");
+    if (words.length <= 1 || (words.length <= maxWords && remaining.length <= maxChars)) {
+      parts.push(remaining);
+      break;
+    }
+    const chunkCount = Math.max(Math.ceil(words.length / maxWords), Math.ceil(remaining.length / maxChars), 2);
+    const targetWords = words.length / chunkCount;
+    const targetChars = remaining.length / chunkCount;
+    const minWords = Math.min(8, Math.max(1, Math.floor(words.length / 3)));
+    const maxRemainingWords = (chunkCount - 1) * maxWords;
+    const maxRemainingChars = (chunkCount - 1) * maxChars;
+
+    let leftChars = 0;
+    const candidates: Array<{ index: number; tier: number; balanced: boolean; distance: number }> = [];
+    for (let i = 1; i < words.length; i++) {
+      leftChars += (i === 1 ? 0 : 1) + words[i - 1]!.length;
+      const rightWords = words.length - i;
+      const rightChars = remaining.length - leftChars - 1;
+      const leftFits = i <= maxWords && leftChars <= maxChars;
+      if (!leftFits && i > 1) break;
+      const balanced = i >= minWords && rightWords >= minWords
+        && rightWords <= maxRemainingWords && rightChars <= maxRemainingChars;
+      const wordDist = Math.abs(i - targetWords) / Math.max(1, targetWords);
+      const charDist = Math.abs(leftChars - targetChars) / Math.max(1, targetChars);
+      candidates.push({ index: i, tier: splitBoundaryTier(words, i), balanced, distance: wordDist + charDist });
+      if (!leftFits) break;
+    }
+
+    const pool = candidates.some(candidate => candidate.balanced)
+      ? candidates.filter(candidate => candidate.balanced)
+      : candidates;
+    pool.sort((a, b) => a.tier - b.tier || a.distance - b.distance);
+    const chosen = pool[0]!.index;
+    parts.push(words.slice(0, chosen).join(" "));
+    remaining = words.slice(chosen).join(" ");
+  }
+  return parts;
+}
+
+/**
+ * Synthesis-sized speech parts for multi-part playback. Preserves `spokenSentenceList`'s
+ * punctuation and abbreviation boundaries for sentence counting, then splits any sentence longer
+ * than `maxWords` words or `maxChars` characters into balanced clause chunks (semicolons/colons,
+ * commas, conjunctions, then whitespace fallback) without dropping or altering characters.
+ */
+export function spokenSpeechParts(
+  text: string,
+  options: { maxWords?: number; maxChars?: number } = {},
+): string[] {
+  const maxWords = Math.max(2, options.maxWords ?? SPEECH_PART_MAX_WORDS);
+  const maxChars = Math.max(20, options.maxChars ?? SPEECH_PART_MAX_CHARS);
+  return spokenSentenceList(text).flatMap(sentence => splitLongSpeechSentence(sentence, maxWords, maxChars));
+}
+
 /** The whole line within the level's budget, counted with `spokenSentenceList`, or null. Never cropped. */
 export function boundedSpokenAnswer(text: string, level: SpokenAnswerLevel): string | null {
   const line = text.replace(/\s+/gu, " ").trim();

@@ -200,10 +200,13 @@ test("the delivered text is one combined section, and a request about one shaper
   assert.deepEqual(textOnly.parts, ["shapers", "text"]);
   assert.deepEqual(textOnly.shapers!.shapers.map((s) => s.id), ["history"]);
 
-  // A partial name that fits several shapers says which, rather than silently returning them all.
-  const several = await answerOf("task=quasar&part=shapers&shaper=s");
-  assert.ok(several.shapers!.shapers.length > 1);
-  assert.match(several.shapers!.reason ?? "", /matches 2 shapers: Git history \(history\), Tickets \(tickets\)\. Name one by its id/);
+  // A partial name that fits several shapers selects none of them, in shapers and in skills alike, and lists them.
+  const several = await answerOf("task=quasar&part=shapers,skills&shaper=s");
+  assert.deepEqual(several.shapers!.shapers, []);
+  assert.deepEqual(several.skills!.skills, []);
+  for (const reason of [several.shapers!.reason, several.skills!.reason]) {
+    assert.match(reason ?? "", /matches 2 shapers: Git history \(history\), Tickets \(tickets\)\. None is shown: name one by its id/);
+  }
 
   const byLabel = await answerOf("task=quasar&part=shapers&shaper=git");
   assert.deepEqual(byLabel.shapers!.shapers.map((s) => s.id), ["history"], "part of a label names it");

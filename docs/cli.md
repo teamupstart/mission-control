@@ -124,7 +124,7 @@ Show what Mission Control injected into a task's session at launch, as named par
 | `after-work` | The skills that chose the After work, and the After work prompt. |
 | `text` | The delivered task context text. |
 
-`--part` takes one or more names, comma separated or repeated (`--part shapers,text`). With no `--part`, every part is shown. An unknown name is a usage error that lists the parts. `--shaper <name>` narrows `shapers` and `skills` to one shaper, named by id, label or part of its label. The shaping parts (`shapers`, `skills`, `after-work`, `text`) are read from the task's stored shaping record, the one the dashboard's task context card reads (`GET /api/tasks/:id/shaping`), so they work with no live worker and match that card field for field.
+`--part` takes one or more names, comma separated or repeated (`--part shapers,text`). With no `--part`, every part is shown. An unknown name is a usage error that lists the parts. `--shaper <name>` narrows `shapers` and `skills` to one shaper, named by id, label or part of its label. A name that fits several shapers selects none of them and lists their labels and ids, so you can name one by id. The shaping parts (`shapers`, `skills`, `after-work`, `text`) are read from the task's stored shaping record, the one the dashboard's task context card reads (`GET /api/tasks/:id/shaping`), so they work with no live worker and match that card field for field.
 
 The delivered text is stored as one section, so `text` is always the whole of it. When the request names a shaper with `--shaper`, `text` prints that shaper's record beside the whole section and a note: "Mission Control stores the delivered context as one section, so this text includes every shaper's entries."
 

@@ -98,10 +98,12 @@ export function composeParts(input: PartsInput): PartsAnswer {
   const { summary } = shaping;
   const why = missingWhy(shaping);
   const available = why === null;
-  const shapers = summary ? shapersNamed(summary.shapers, shaper) : [];
-  const several = filtered && shapers.length > 1 && !shapers.every((s) => namesShaper(shaper!, s))
-    ? `"${shaper}" matches ${shapers.length} shapers: ${shapers.map((s) => `${s.label} (${s.id})`).join(", ")}. Name one by its id to narrow to it.`
+  const matched = summary ? shapersNamed(summary.shapers, shaper) : [];
+  const several = filtered && matched.length > 1 && !matched.every((s) => namesShaper(shaper!, s))
+    ? `"${shaper}" matches ${matched.length} shapers: ${matched.map((s) => `${s.label} (${s.id})`).join(", ")}. None is shown: name one by its id.`
     : null;
+  // A name that fits several shapers selects none of them: the operator chooses one, so nothing is attributed to the wrong shaper.
+  const shapers = several === null ? matched : [];
   const noShaper = filtered && summary && shapers.length === 0
     ? `No shaper matches "${shaper}". Ran: ${summary.shapers.map((s) => s.label).join(", ") || "none"}.`
     : null;
@@ -124,7 +126,7 @@ export function composeParts(input: PartsInput): PartsAnswer {
     const routed = (summary?.skills ?? []).filter((skill) => !filtered || shapers.some((s) => s.id === skill.shaper));
     answer.skills = {
       available,
-      reason: why ?? (routed.length === 0 ? (noShaper ?? "No skill was routed for this launch.") : null),
+      reason: why ?? several ?? (routed.length === 0 ? (noShaper ?? "No skill was routed for this launch.") : null),
       skills: routed.map((skill) => ({ ...skill, routedBy: routedBy(skill.shaper) })),
     };
   }

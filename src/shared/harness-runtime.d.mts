@@ -37,6 +37,8 @@ export interface TerminalEnv {
   weztermPane: string | undefined;
   itermSession: string | undefined;
   termProgram: string | undefined;
+  /** Where the daemon's walk to the calling agent process starts. */
+  agentPid: number | undefined;
 }
 
-export function captureTerminalEnv(): TerminalEnv;
+export function captureTerminalEnv(options?: { inProcess?: boolean }): TerminalEnv;

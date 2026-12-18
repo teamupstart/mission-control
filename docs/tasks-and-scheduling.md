@@ -22,8 +22,9 @@ The MCP request has a 30-second deadline. A timeout or lost connection reports a
 outcome because daemon cancellation may still finish; use `get_task` before retrying.
 
 The MCP `delete_task` tool posts a validated task id to the token-guarded `/mcp/tasks/delete`
-route and delegates to `TaskManager.remove`, the same owner used by dashboard deletion. Active
-tasks are refused, and archive preservation and resource cleanup precede durable removal and
+route and delegates to `TaskManager.remove`, the same owner used by dashboard deletion.
+Both can remove finished tasks after they age out of the live Registry. Active tasks are
+refused, and archive preservation and resource cleanup precede durable removal and
 the existing `task_remove` event. The event is published for a stored task the Registry has
 already evicted from memory too, so a subscriber still holding it, such as the voice roster,
 lets it go at once.

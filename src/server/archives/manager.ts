@@ -580,7 +580,7 @@ export class ArchiveManager {
    * idempotent per directory across repeated settles.
    */
   private async settlePlan(taskId: string): Promise<{ ok: true } | { ok: false; error: string }> {
-    const subject = this.tasks!.subjectForTask(taskId, "plan");
+    const subject = this.tasks!.subjectForTask(taskId, "plan", "cleanup");
     if (!subject) return { ok: true };
 
     // Existing jobs first, keyed so a re-reservation of the same directory collapses onto the
@@ -622,7 +622,7 @@ export class ArchiveManager {
    * and returns; that is the common path and it is cheap.
    */
   private async settleScout(taskId: string): Promise<{ ok: true } | { ok: false; error: string }> {
-    const subject = this.tasks!.subjectForTask(taskId, "scout");
+    const subject = this.tasks!.subjectForTask(taskId, "scout", "cleanup");
     if (!subject) return { ok: true };
     await this.submissionClaims.get(this.submissionKey(subject))?.settled;
     const current = this.jobsForSubject(subject);

@@ -5,3 +5,6 @@ export { fetchInbox, fetchResidents, fetchTranscript, postAnswer, postResidentAc
 export { createInboxController } from "../../src/modv2/hooks/inbox-controller.ts";
 export { drawInbox } from "../../src/modv2/hooks/inbox-draw.ts";
 export { inboxNodes } from "../../src/modv2/hooks/inbox-view.ts";
+// The launcher's own request and client, for the spec that files a run the way the launcher does.
+export { postRun } from "../../src/mod/client.ts";
+export { openFlow, runRequest } from "../../src/modv2/hooks/launcher-steps.ts";

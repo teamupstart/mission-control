@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync 
 import { delimiter, dirname, join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
+import { FIXTURE_GIT_ENV } from "./helpers/fixture-git-env.ts";
 import {
   checkRepositorySetup,
   clearRepositorySetupCache,
@@ -19,17 +20,11 @@ after(() => rmSync(home, { recursive: true, force: true }));
 beforeEach(() => clearRepositorySetupCache());
 
 const REAL_GIT = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+
+/** `value` as one POSIX shell word, whatever it contains: a temp root may hold an apostrophe. */
+const sq = (value: string): string => `'${value.replaceAll("'", `'\\''`)}'`;
 let counter = 0;
 
-/**
- * The environment every fixture git call runs in: the test's own, without the repository-location
- * variables a developer's shell or a hook may export, so a fixture never writes to another repository.
- */
-const FIXTURE_GIT_ENV = (() => {
-  const env = { ...process.env };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE"]) delete env[name];
-  return env;
-})();
 
 function gitIn(dir: string, ...args: string[]): string {
   return execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", ...args], { stdio: "pipe", env: FIXTURE_GIT_ENV }).toString().trim();
@@ -50,7 +45,10 @@ function write(dir: string, files: Record<string, string | { link: string }>): v
 function repo(files: Record<string, string | { link: string }> | null, branch = "main"): string {
   const dir = join(home, `repo-${++counter}`);
   mkdirSync(dir, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", branch, dir], { env: FIXTURE_GIT_ENV });
+  // Loose ref files, whatever the developer's `init.defaultRefFormat`: the damaged-ref fixtures
+  // write `.git/refs/...` directly, which a reftable repository would never read. A config key an
+  // older git does not know is ignored, so this raises no minimum version.
+  execFileSync("git", ["-c", "init.defaultRefFormat=files", "init", "-q", "-b", branch, dir], { env: FIXTURE_GIT_ENV });
   if (files) commit(dir, files, "seed");
   return dir;
 }
@@ -411,17 +409,17 @@ function movingGit(repoDir: string, mutation: string): { dir: string; log: strin
   const log = join(dir, "calls.log");
   const marker = join(dir, "moved");
   const script = `#!/bin/sh
-printf '%s\\n' "$*" >> '${log}'
+printf '%s\\n' "$*" >> ${sq(log)}
 case "$*" in
   *"rev-parse --verify --quiet refs/heads/main^{commit}"*)
-    out=$('${REAL_GIT}' "$@"); code=$?
-    if [ ! -e '${marker}' ]; then
-      : > '${marker}'
-      cd '${repoDir}' && ${mutation} >/dev/null 2>&1
+    out=$(${sq(REAL_GIT)} "$@"); code=$?
+    if [ ! -e ${sq(marker)} ]; then
+      : > ${sq(marker)}
+      cd ${sq(repoDir)} && ${mutation} >/dev/null 2>&1
     fi
     printf '%s\\n' "$out"; exit $code ;;
 esac
-exec '${REAL_GIT}' "$@"
+exec ${sq(REAL_GIT)} "$@"
 `;
   writeFileSync(join(dir, "git"), script);
   chmodSync(join(dir, "git"), 0o755);
@@ -442,7 +440,7 @@ async function withGit<T>(dir: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const commitWith = `'${REAL_GIT}' -c user.email=t@test -c user.name=t`;
+const commitWith = `${sq(REAL_GIT)} -c user.email=t@test -c user.name=t`;
 
 test("a default branch that moves mid-check answers for the first commit, read by id throughout", async () => {
   const dir = repo(SET_UP);
@@ -511,9 +509,9 @@ test("a check stopped while it reads an AGENTS.md link's blob kills that read an
   const pidFile = join(bin, "cat-file.pid");
   writeFileSync(join(bin, "git"), `#!/bin/sh
 case "$*" in
-  *" cat-file blob "*) echo $$ > '${pidFile}'; exec sleep 30 ;;
+  *" cat-file blob "*) echo $$ > ${sq(pidFile)}; exec sleep 30 ;;
 esac
-exec '${REAL_GIT}' "$@"
+exec ${sq(REAL_GIT)} "$@"
 `);
   chmodSync(join(bin, "git"), 0o755);
   const controller = new AbortController();

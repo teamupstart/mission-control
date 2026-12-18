@@ -386,6 +386,17 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
  * `REPO_SETUP_REGISTRATION_BUDGET_MS`: the launcher waits for this answer, so a check that takes
  * longer, or fails, omits the block and never fails registration.
  */
+let registrationBudgetMs = REPO_SETUP_REGISTRATION_BUDGET_MS;
+
+/**
+ * Replace the registration's setup-check budget, or restore it with null. A test that asserts the
+ * block is present uses a long budget so a loaded machine cannot turn it into a timeout; the test
+ * of the timeout itself keeps the real one.
+ */
+export function setRepoSetupRegistrationBudgetForTesting(ms: number | null): void {
+  registrationBudgetMs = ms ?? REPO_SETUP_REGISTRATION_BUDGET_MS;
+}
+
 async function registrationRepoSetup(
   body: HomeSessionRegistration,
   repoRoot: string | null,
@@ -394,7 +405,7 @@ async function registrationRepoSetup(
   if (!repoRoot || !created || body.source !== "startup" || !body.interactive || !body.beforeFirstPrompt) return null;
   if (!featureEnabled(REPO_SETUP_FLAG_ID)) return null;
   try {
-    const view = await repoSetupViewWithin(repoRoot, REPO_SETUP_REGISTRATION_BUDGET_MS);
+    const view = await repoSetupViewWithin(repoRoot, registrationBudgetMs);
     return view ? repoSetupRegistrationBlock(view) : null;
   } catch {
     return null;

@@ -39,6 +39,8 @@ organization's own override.
 1. **A checkout?** A plain directory and a bare repository are `not-applicable` with
    `not-a-checkout`; a git that never answers is `not-applicable` with `unknown`. Neither ever
    nudges. Every worktree of a repository shares one answer: the key is its main checkout.
+   The check itself always reads the checkout the request named, so a worktree of a bare
+   repository, whose key is the bare directory, is still checked as a checkout.
 2. **Which commit?** The default branch as `sourceRef` resolves it locally (`origin/HEAD`, then
    `origin/main`, `origin/master`, `main`, `master`). A ref is skipped only when git reports it
    plainly absent; one ahead of the chosen ref that git cannot answer for, or reports as
@@ -97,7 +99,9 @@ setting:
   repeated Not now keeps the first deadline. **Never** is recorded once and kept. **Ask again**
   clears both. A different choice adds its own field and leaves the other, so Not now after
   Never stays hidden until Ask again. An expired quiet period is ignored when read; nothing
-  sweeps it.
+  sweeps it. A choice is recorded at the request's time, and the view it answers with reads the
+  clock after the check, as `GET` does, so a quiet period that ends during the check reads as
+  ended.
 - **`repo_setup_tasks`**, append-only: one row per setup task Mission Control files, written
   just before the task under the id it reserves. It is a setup task's one identity
   (`isRepoSetupTask`), and outlives the task. The `agent-setup` task label is for filtering

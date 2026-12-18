@@ -6,6 +6,7 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
+import { FIXTURE_GIT_ENV } from "./helpers/fixture-git-env.ts";
 
 // Above the imports: `openDb` refuses a state dir this file did not name.
 const home = realpathSync(tempDir("mission-home-dispatch-sessions-"));
@@ -41,7 +42,7 @@ beforeEach(() => {
 
 const repo = join(home, "repo");
 mkdirSync(repo);
-execFileSync("git", ["init", "-q", repo]);
+execFileSync("git", ["init", "-q", repo], { env: FIXTURE_GIT_ENV });
 const plain = join(home, "plain");
 mkdirSync(plain);
 
@@ -218,7 +219,7 @@ test("a session outside a repository registers with no repoRoot and is still off
 test("re-registering from another repository updates the stored metadata and never offers the launcher again", async () => {
   const other = join(home, "other-repo");
   mkdirSync(other);
-  execFileSync("git", ["init", "-q", other]);
+  execFileSync("git", ["init", "-q", other], { env: FIXTURE_GIT_ENV });
   const first = shared.HomeSessionRegistrationAnswerSchema.parse(
     await (await register(registration({ sessionId: "moves" }))).json());
   assert.equal(first.offerLauncher, true);
@@ -593,14 +594,17 @@ const setRepoSetup = (enabled: boolean) =>
 function needsSetup(name: string): string {
   const dir = join(home, name);
   mkdirSync(dir);
-  execFileSync("git", ["init", "-q", "-b", "main", dir]);
-  execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "seed"]);
+  execFileSync("git", ["init", "-q", "-b", "main", dir], { env: FIXTURE_GIT_ENV });
+  execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "seed"], { env: FIXTURE_GIT_ENV });
   return dir;
 }
 
 test("the repoSetup block rides only a created, interactive startup registration before its first prompt", async () => {
   const dir = needsSetup("needs-setup");
   setRepoSetup(false);
+  // This test is about which registrations carry the block, not about the 500 ms budget, which
+  // the slow-git test below covers: a loaded machine must not turn the block into a timeout.
+  sessions.setRepoSetupRegistrationBudgetForTesting(30_000);
   try {
     const off = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "setup-off", cwd: dir }))).json());
     assert.equal(off.repoSetup, undefined, "flag off: no block");
@@ -629,6 +633,7 @@ test("the repoSetup block rides only a created, interactive startup registration
     }
   } finally {
     setRepoSetup(false);
+    sessions.setRepoSetupRegistrationBudgetForTesting(null);
   }
 });
 

@@ -38,8 +38,14 @@ export function repoSetupName(repoRoot: string): string {
  * resolves the repository once and hands this down instead of a path.
  */
 export interface RepoSetupRepo {
+  /** The stored key: the main checkout, or the path itself outside one. Rows and events use it. */
   key: string;
   name: string;
+  /**
+   * The checkout the request named, which the setup check reads. It can differ from `key`: for a
+   * worktree of a bare repository, `key` is the bare directory, which is no checkout at all.
+   */
+  path: string;
 }
 
 /** A repository as a path, or already resolved. Every function here takes either. */
@@ -48,7 +54,7 @@ export type RepoSetupRef = string | RepoSetupRepo;
 export function resolveRepoSetupRepo(ref: RepoSetupRef): RepoSetupRepo {
   if (typeof ref !== "string") return ref;
   const key = repoSetupKey(ref);
-  return { key, name: basename(key) || key };
+  return { key, name: basename(key) || key, path: ref };
 }
 
 function keyOf(ref: RepoSetupRef): string {
@@ -123,7 +129,7 @@ export function recordRepoSetupChoice(repo: RepoSetupRef, choice: RepoSetupRecor
          ON CONFLICT(repo_root) DO UPDATE SET quiet_until = NULL, never_at = NULL, updated_at = excluded.updated_at`,
     ).run(key, now);
   }
-  return readRepoSetupPrompt({ key, name: basename(key) || key })!;
+  return readRepoSetupPrompt({ key, name: basename(key) || key, path: key })!;
 }
 
 /** Every repository marked Never, newest first, for the Settings list. */
@@ -258,7 +264,7 @@ export async function repoSetupView(ref: RepoSetupRef, options: RepoSetupViewOpt
   // Resolved once for the whole view: the check finds the main checkout itself, and every read
   // below takes this key rather than looking it up again.
   const repo = resolveRepoSetupRepo(ref);
-  const check = await checkRepositorySetup(typeof ref === "string" ? ref : repo.key, checkOptions);
+  const check = await checkRepositorySetup(repo.path, checkOptions);
   // The clock is read after the check, which can take a while, so a quiet period that ended
   // while git ran does not still hide the nudge.
   const now = fixedNow ?? Date.now();

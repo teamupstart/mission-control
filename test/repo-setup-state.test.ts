@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
+import { FIXTURE_GIT_ENV } from "./helpers/fixture-git-env.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { PreviousSetupRun, RepoSetupPromptRow } from "../src/server/repo-setup/state.ts";
@@ -32,14 +33,14 @@ const DAY = 24 * 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
 
 function gitIn(dir: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", ...args], { stdio: "pipe" }).toString().trim();
+  return execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", ...args], { stdio: "pipe", env: FIXTURE_GIT_ENV }).toString().trim();
 }
 
 /** A checkout that needs setup (one commit with neither file), or with no commit at all. */
 function checkout(options: { commit?: boolean; setUp?: boolean } = {}): string {
   const dir = join(home, `repo-${++counter}`);
   mkdirSync(dir, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main", dir]);
+  execFileSync("git", ["init", "-q", "-b", "main", dir], { env: FIXTURE_GIT_ENV });
   if (options.commit === false) return dir;
   writeFileSync(join(dir, "README.md"), "x\n");
   if (options.setUp) {
@@ -144,7 +145,7 @@ test("hiddenBecause takes the first reason in the contract's order", () => {
   const open: PreviousSetupRun = { openTask: mkTask({ id: "open", status: "running" }), candidates: [] };
   const needed: Parameters<typeof state.foldRepoSetupView>[1] = { state: "needed", ref: "main", baseOid: "a".repeat(40), reasons: ["no-agents-md"] };
   const fold = (check: Parameters<typeof state.foldRepoSetupView>[1], p: RepoSetupPromptRow | null, previous = open) =>
-    state.foldRepoSetupView({ key: "/r", name: "r" }, check, p, previous, NOW).prompt.hiddenBecause;
+    state.foldRepoSetupView({ key: "/r", name: "r", path: "/r" }, check, p, previous, NOW).prompt.hiddenBecause;
   assert.equal(fold({ state: "set-up", ref: "main", baseOid: "a".repeat(40) }, prompt), "set-up");
   assert.equal(fold({ state: "not-applicable", why: "unknown" }, prompt), "not-applicable");
   assert.equal(fold({ state: "error", reason: "x" }, prompt), "error");
@@ -274,6 +275,32 @@ test("one view resolves the repository once: the check finds it, and every read 
   const byPath = await state.repoSetupView(repo, { now: NOW });
   const byRepo = await state.repoSetupView(resolved, { now: NOW });
   assert.deepEqual(byRepo, byPath, "a resolved repository gives the same view as its path");
+});
+
+test("a worktree of a bare repository is checked as the checkout it is, by path and by choice alike", async () => {
+  // The stored key of such a worktree is the bare directory, which is no checkout. The check must
+  // still read the worktree the request named, on GET (a path) and POST (a resolved repository).
+  const seed = checkout();
+  const bare = join(home, `bare-${++counter}.git`);
+  execFileSync("git", ["clone", "-q", "--bare", seed, bare], { env: FIXTURE_GIT_ENV });
+  const worktree = join(home, `bare-wt-${counter}`);
+  gitIn(bare, "worktree", "add", "-q", worktree, "main");
+
+  const resolved = state.resolveRepoSetupRepo(worktree);
+  assert.notEqual(resolved.key, worktree, "the key is the bare repository, not the worktree");
+  assert.equal(resolved.path, worktree);
+
+  const byPath = await state.repoSetupView(worktree, { now: NOW });
+  assert.equal(byPath.check.state, "needed", JSON.stringify(byPath.check));
+  const byRepo = await state.repoSetupView(resolved, { now: NOW });
+  assert.deepEqual(byRepo, byPath, "a resolved repository is checked at its checkout, not at its key");
+
+  const { answerRepoSetupChoice } = await import("../src/server/repo-setup/choice.ts");
+  const announced: string[] = [];
+  const answer = await answerRepoSetupChoice(worktree, "later", (root) => announced.push(root), NOW);
+  assert.equal(answer.status, 200);
+  assert.ok(answer.status === 200 && answer.body.view.check.state === "needed", JSON.stringify(answer.body));
+  assert.deepEqual(announced, [resolved.key], "the event names the stored key");
 });
 
 test("a linked worktree shares its main checkout's key and dismissal", async () => {

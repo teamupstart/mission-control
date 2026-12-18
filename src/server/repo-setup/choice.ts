@@ -21,7 +21,7 @@ export async function answerRepoSetupChoice(
   repoRoot: string,
   choice: RepoSetupChoice,
   announce: (repoRoot: string) => void,
-  now = Date.now(),
+  now?: number,
 ): Promise<RepoSetupChoiceResult> {
   // Resolved once for the whole choice: the record, the announcement and the view all take it.
   const repo = resolveRepoSetupRepo(repoRoot);
@@ -36,8 +36,10 @@ export async function answerRepoSetupChoice(
       },
     };
   }
-  recordRepoSetupChoice(repo, choice, now);
+  recordRepoSetupChoice(repo, choice, now ?? Date.now());
   announce(repo.key);
-  const view = await repoSetupView(repo, { now });
+  // The write takes the request's time; the view, unless the caller fixed the clock, samples it
+  // after git answers, as GET does, so a quiet period that ends during the check reads as ended.
+  const view = await repoSetupView(repo, now === undefined ? {} : { now });
   return { status: 200, body: { view, outcome: "recorded", receipt: repoSetupReceipt({ kind: choice, repoName }) } };
 }

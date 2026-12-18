@@ -15,7 +15,6 @@ import type {
   PromptedRecoveryClaim,
 } from "@shared/protocol.ts";
 import {
-  INTENT_MAX,
   PROMPTED_DECISION_GAPS_MAX,
   PROMPTED_DECISION_GAP_DETAIL_MAX,
   PROMPTED_DECISION_GAP_ID_MAX,
@@ -152,7 +151,7 @@ import { automaticWrapupBlock, diffChangedPaths as changedPaths, diffReviewPaths
 import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
-import { draftProposedIntent } from "./intent-draft.ts";
+import { draftProposedIntent, intentDraftFallback } from "./intent-draft.ts";
 import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag } from "@shared/feature-flags.ts";
 import type { IntentMismatchTrigger } from "@shared/intent.ts";
@@ -1014,7 +1013,7 @@ async function runBacklogAutopilot(client: ForemanClient, cfg: ForemanConfig): P
   recentlyActed.set(action.task.id, now);
   const r = await client.dispatchTask(
     action.task.id,
-    cfg.backlogDefaultModel[action.task.agent],
+    cfg.backlogDefaultModel[action.task.agent] ?? null,
   );
   if (!r.ok) {
     if (taskRefused(r.status)) recentlyActed.delete(action.task.id);
@@ -1392,7 +1391,9 @@ function intentGapLine(gap: { path?: string | null; detail: string }): string {
 
 /**
  * Draft a replacement intent and file Foreman's mismatch card for the episode `intent` names. A
- * failed draft files the card with the current intent in the box rather than losing the question.
+ * draft that leaves the intent's wording as it is, and a failed draft (which falls back to the
+ * current intent), have nothing to offer: the daemon refuses to file that card, so the operator is
+ * not asked and the next verification that finds the intent stale drafts again.
  * `asked` when the operator now has a card for the conversation: this one, or one the daemon says is
  * already open. `unknown` when the daemon never answered, so the card may have been stored: the
  * caller holds, and a later pass reads the state. Any other refusal changes nothing and returns
@@ -1415,7 +1416,13 @@ async function fileIntentMismatchCard(
     transcript,
   }, ...roleModelOptions(cfg, "review")));
   if (drafted.kind === "failed") {
-    log(`${session.name}: could not draft a replacement intent (${drafted.reason}); the card offers the current intent`);
+    log(`${session.name}: could not draft a replacement intent (${drafted.reason}); with no new wording to offer, the daemon files no card`);
+  }
+  // The fallback for a failed draft is the current intent, for which the daemon files no card.
+  const proposedIntent = drafted.kind === "draft" ? drafted.proposedIntent : intentDraftFallback(intent.objective);
+  if (proposedIntent === null) {
+    log(`${session.name}: intent mismatch card not filed (the current intent cut to fit would lift the operator's handoff hold)`);
+    return "not-asked";
   }
   const filing = await client.fileIntentMismatch(session.id, {
     expectedIntent: intent,
@@ -1423,8 +1430,7 @@ async function fileIntentMismatchCard(
     // The filing refuses a blank reason or gap line, so a verdict that left one blank still files.
     reason: oneLine(reason, 2_000) || "Foreman's verifier found the work and the intent apart.",
     gaps: gaps.filter((line) => line.trim() !== "").slice(0, 10),
-    // The fallback is the current intent, cut to what the card's box and Accept can hold.
-    proposedIntent: drafted.kind === "draft" ? drafted.proposedIntent : intent.objective.trim().slice(0, INTENT_MAX),
+    proposedIntent,
   });
   if (filing.kind === "filed") {
     log(`${session.name}: asked the operator whether the intent is out of date (${trigger}, review ${filing.reviewId})`);

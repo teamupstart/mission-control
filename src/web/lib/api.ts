@@ -2,6 +2,7 @@ import type { SkillsConfigPatch } from "@shared/skills-config.ts";
 import type { PullRequestWritingSettings } from "@shared/pull-request-writing.ts";
 import type { PullRequestWritingUpdate } from "@shared/pull-request-writing-source.ts";
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
+import type { SessionlessFailedTaskCursor, SessionlessFailedTaskPage } from "@shared/sessionless-failed-tasks.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
@@ -3086,6 +3087,10 @@ export const api = {
       ...(choices.confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
     }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
+  sessionlessFailedTasks: (cursor: SessionlessFailedTaskCursor | null, signal?: AbortSignal) => {
+    const query = cursor ? `?${new URLSearchParams({ createdAt: String(cursor.createdAt), id: cursor.id })}` : "";
+    return request<SessionlessFailedTaskPage & ActionResult>("GET", `/api/tasks/sessionless-failures${query}`, undefined, { signal });
+  },
   /** Inspect provider-native close options and prior recovery state for a source-linked backlog task. */
   inspectTaskSourceClose: async (
     id: string,

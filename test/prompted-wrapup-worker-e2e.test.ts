@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 import { getRequestListener } from "@hono/node-server";
 import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { VERIFY_FAILURE_CAP } from "../src/server/foreman/queue-machine.ts";
+import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
+import { INTENT_MAX } from "../src/shared/protocol.ts";
 import { isWrapupPayload } from "../src/shared/queue.ts";
 import type { Session, SessionDiff, SessionQueue } from "../src/shared/types.ts";
 import type { WorkflowStagedEvidenceList } from "../src/shared/workflow.ts";
@@ -3176,6 +3178,11 @@ async function runIntentStalePass(opts: {
   blankGap?: boolean;
   /** The daemon refuses the card with an error that names no open card. */
   filingRefused?: boolean;
+  /**
+   * The daemon's refusal of a filing whose wording is the current intent's (`fileIntentProposal`):
+   * 409, an error, and no `state`, since no card of any kind was stored.
+   */
+  filingUnchanged?: boolean;
   /** The card's POST gets no answer: the connection drops, so the card may or may not be stored. */
   filingUnanswered?: boolean;
   /** Fields laid over the session's goal record, such as the operator's confirmation. */
@@ -3232,6 +3239,10 @@ async function runIntentStalePass(opts: {
         if (opts.filingRefused) {
           settledAt = Date.now();
           return { status: 500, json: { error: "the card could not be stored" } };
+        }
+        if (opts.filingUnchanged) {
+          settledAt = Date.now();
+          return { status: 409, json: { error: "That wording is already the intent, so no intent card was filed." } };
         }
         settledAt = Date.now();
         return { status: 201, json: { reviewId: "review-mismatch" } };
@@ -3370,20 +3381,66 @@ for (const budgetSpent of [true, false]) {
   });
 }
 
-test("a draft that fails still files the one card, offering the current intent in the box", async () => {
+for (const budgetSpent of [false, true]) {
+  test(`the daemon's refusal of an unchanged ${budgetSpent ? "budget_spent" : "stale"} filing is not read as an open card: ${budgetSpent ? "the escalation goes ahead" : "the gaps are delivered"}`, async () => {
+    // The draft failed, so the fallback is the current intent, and the daemon answers it as it does: 409, no card, no state.
+    const { stub, out, calls } = await runIntentStalePass({
+      preview: true, mismatch: "none", draftFails: true, filingUnchanged: true,
+      ...(budgetSpent ? { plainHold: true, budgetSpent: true } : {}),
+    });
+    const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
+    assert.equal(filings.length, 1, out);
+    const body = filings[0]!.body as { trigger: string; proposedIntent: string };
+    assert.equal(body.trigger, budgetSpent ? "budget_spent" : "stale");
+    assert.equal(body.proposedIntent, SHIP_GOAL, "the filing carried the current intent");
+    assert.match(out, /intent mismatch card not filed \(That wording is already the intent/);
+    assert.doesNotMatch(out, /asked the operator whether the intent is out of date/, "the refusal is not an open card");
+    assert.doesNotMatch(out, /waiting for the operator/, out);
+    const claims = stub.to("POST", "/api/sessions/s1/queue/ship-recovery/claim");
+    const injects = stub.to("POST", "/api/sessions/s1/inject");
+    assert.equal(claims.length, 1, `the pass was not held\n${out}`);
+    if (budgetSpent) {
+      // The recovery budget is spent, so the pass escalates exactly as with the preview off.
+      assert.equal((claims[0]!.body as { attempt: number }).attempt, 4, out);
+      assert.equal(injects.length, 0, out);
+    } else {
+      // An ordinary hold: the verifier's gaps go to the session in the same pass.
+      assert.deepEqual(calls, ["verify-asked", "draft", "draft"], out);
+      assert.equal(injects.length, 1, out);
+      assert.match((injects[0]!.body as { text?: string }).text ?? "", /src\/lexer\.ts: no lexer retry exists/);
+    }
+  });
+}
+
+test("a draft that fails still sends the filing with the current intent, for which the daemon files no card", async () => {
   const { stub, out, calls } = await runIntentStalePass({ preview: true, mismatch: "none", draftFails: true });
   // `runStructured` re-prompts once after a reply it cannot parse, then gives up.
   assert.deepEqual(calls, ["verify-asked", "draft", "draft"], out);
   const filings = stub.to("POST", "/api/sessions/s1/intent/mismatch");
-  assert.equal(filings.length, 1, `the card is filed even though the draft failed\n${out}`);
+  assert.equal(filings.length, 1, `the filing is sent even though the draft failed\n${out}`);
   const body = filings[0]!.body as { trigger: string; reason: string; gaps: string[]; proposedIntent: string };
   assert.equal(body.trigger, "stale");
   assert.equal(body.reason, "The operator asked for the lexer after the intent was written.");
   assert.deepEqual(body.gaps, ["src/lexer.ts: no lexer retry exists"]);
-  assert.equal(body.proposedIntent, SHIP_GOAL, "the box holds the current intent");
-  assert.match(out, /could not draft a replacement intent .*; the card offers the current intent/);
+  assert.equal(body.proposedIntent, SHIP_GOAL, "the fallback is the current intent, which the daemon will not file a card for");
+  assert.match(out, /could not draft a replacement intent .*; with no new wording to offer, the daemon files no card/);
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
 });
+
+for (const budgetSpent of [false, true]) {
+  test(`a goal that carries the handoff hold, over-long, with a failed draft files no mismatch card (${budgetSpent ? "budget_spent" : "stale"})`, async () => {
+    // The hold sits past the first INTENT_MAX characters, where the worker's cut for a failed draft would lose it.
+    const objective = `${SHIP_GOAL}\n${"x".repeat(INTENT_MAX)}\n${GOAL_OPERATOR_HANDOFF_ONLY}`;
+    const { stub, out, calls } = await runIntentStalePass({
+      preview: true, mismatch: "none", draftFails: true, filingUnchanged: true,
+      ...(budgetSpent ? { plainHold: true, budgetSpent: true } : {}),
+      goal: { objective, prompt: objective, focus: SHIP_GOAL },
+    });
+    assert.equal(stub.to("POST", "/api/sessions/s1/intent/mismatch").length, 0, `no filing, so no truncated fallback\n${out}`);
+    assert.equal(calls.filter((c) => c === "draft").length, 0, `nothing was drafted\n${out}`);
+    assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
+  });
+}
 
 test("a goal the operator confirmed at the current version tells the verifier so", async () => {
   const confirmedAt = Date.now() - 600_000;

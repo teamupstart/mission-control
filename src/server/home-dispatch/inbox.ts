@@ -404,13 +404,16 @@ function unattributedItem(
     canMessage: false,
     agent: (session?.agent ?? holder?.agent)!,
     runtime: session?.runtime ?? null,
-    pending: { ...withoutForm(pendingFor(review, false)), dashboardOnly: true, allowsText: false },
+    pending: { ...unanswerable(pendingFor(review, false)), dashboardOnly: true, allowsText: false },
   };
 }
 
-/** A request no task owns cannot be answered from the pane, so it carries no form to walk. */
-function withoutForm(pending: InboxPending): InboxPending {
-  const { form: _form, ...rest } = pending;
+/**
+ * A request no task owns cannot be answered from the pane or the mod's dialog, so it carries no form
+ * to walk and no `multiSelect`, which a mod reads as answerable beside `dashboardOnly`.
+ */
+function unanswerable(pending: InboxPending): InboxPending {
+  const { form: _form, multiSelect: _multiSelect, ...rest } = pending;
   return rest;
 }
 

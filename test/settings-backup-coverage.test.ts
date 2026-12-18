@@ -24,6 +24,7 @@ import {
 } from "../src/web/lib/settings-search.ts";
 import { ACTIONS } from "../src/web/lib/keybindings.ts";
 import { AGENT_TYPES } from "../src/shared/types.ts";
+import { capabilitiesFor } from "../src/shared/harness-capabilities.ts";
 
 // Every preview on: a control behind a flag is a Settings control all the same.
 const SETTINGS_CONTROLS = settingsControls({ enableAll: true, overrides: {} });
@@ -178,6 +179,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
       // `operational` with NO backup domain: it tracks this daemon's local database rows.
       "voice.replyFence",
       "workflows",
+      // Whether the operator has set Live delivery, so `mctl setup` turns it on only the first time.
+      // `operational` with NO backup domain: a restore must not make an opt-out look unset.
+      "workflows.liveDeliverySet",
       "worktrees",
       // Automatic worktree cleanup's run history, last-day totals, restored paths and notice
       // digest. `operational`, never restored: it records what happened to this machine's disk.
@@ -255,6 +259,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.setupBanner.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.predatesNamePrompt.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.liveDeliverySet.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.liveDeliverySet.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.keepAwake.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.shapingSignIn.classification.valueClass, "operational");
@@ -340,8 +346,9 @@ test("generated Settings controls inherit backup coverage in their generators", 
     assert.deepEqual(control?.backup, { kind: "domain", domains: ["ui"] });
   }
   for (const agent of AGENT_TYPES) {
-    const control = SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
-    assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
+    const control = ALL_SETTINGS_CONTROLS.find((candidate) => candidate.id === `harness-${agent}`);
+    if (capabilitiesFor(agent).interactiveDispatchOnly) assert.equal(control, undefined);
+    else assert.deepEqual(control?.backup, { kind: "domain", domains: ["harnesses"] });
   }
 });
 

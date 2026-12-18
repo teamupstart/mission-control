@@ -7,6 +7,7 @@ import { createDaemonFetcher } from "./daemon.ts";
 import type { InboxElements } from "./inbox-draw.ts";
 import {
   INBOX_PANE_ID,
+  answerClient,
   closeInbox,
   focusInbox,
   followInboxFocused,
@@ -14,6 +15,7 @@ import {
   inboxJump,
   inboxRetro,
   inboxToList,
+  refreshInbox,
   refreshInboxChords,
   renderInbox,
   setInboxShortcuts,
@@ -50,6 +52,15 @@ import { noticeText, type Notice } from "./notices.ts";
 import { ADDED_COMMAND, resetBands, showDetails } from "./launch-band.ts";
 import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
+import {
+  ANSWER_COMMAND,
+  answerCommand,
+  answerDialogOn,
+  answerDialogRead,
+  answerDialogRegistered,
+  startAnswerDialog,
+  stopAnswerDialog,
+} from "./answer-dialog.ts";
 import { INITIAL_STATUS } from "./status.ts";
 import { guardRegistration } from "./version.ts";
 import {
@@ -71,8 +82,8 @@ import {
 /**
  * Wiring only: engine events in, the poller, the banner and the inbox pane out. What to fetch lives
  * in `poller.ts`, what to draw in `banner.ts`, what is shown in `visibility.ts`; the inbox pane's own
- * wiring is `inbox-pane.ts`. The launcher and the keyboard shortcuts each register here beside their own module
- * (`launcher.ts`, `shortcuts.ts`).
+ * wiring is `inbox-pane.ts`, the answer dialog's `answer-dialog.ts`. The launcher and the keyboard shortcuts
+ * each register here beside their own module (`launcher.ts`, `shortcuts.ts`).
  *
  * Everything that is handed `$` is a function declared at the top of the module: the engine follows
  * `$` through the source statically and refuses a closure it cannot see into.
@@ -91,6 +102,8 @@ const VERSION_TOAST_MS = 8000;
 /** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let defaults: Visibility = defaultsFromOptions({});
 let poller: Poller | null = null;
+/** Whether the banner is shown now; the poller also keeps reading while the answer dialog is on. */
+let bannerShown = false;
 /** Set by `session.start` for a brand-new process and read once by the launcher: only then may the first menu show. */
 let freshStart = false;
 
@@ -109,6 +122,7 @@ const SWAPS_CONVERSATION: ReadonlySet<string> = new Set(["clear", "resume"]);
 function stopWiring(): void {
   poller?.stop();
   poller = null;
+  stopAnswerDialog();
   stopInbox();
   stopWorkflowFix();
 }
@@ -138,10 +152,16 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
   }
   const visibility = resolveVisibility(defaults, overrides);
   await update($, visibilityAtom, () => visibility);
-  // The poller feeds the banner alone; the inbox pane polls for itself while it is shown.
-  poller?.setEnabled(visibility.banner);
+  // The poller feeds the banner and the answer dialog; the inbox pane polls for itself while it is shown.
+  bannerShown = visibility.banner;
+  syncPoller();
   await syncInbox($, visibility.inbox);
   return visibility;
+}
+
+/** Polls while the banner is shown or the answer dialog is on, which reads every inbox the poller reads. */
+function syncPoller(): void {
+  poller?.setEnabled(bannerShown || answerDialogOn());
 }
 
 /**
@@ -190,6 +210,10 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   let inFlight: ReturnType<typeof registerOnce> | null = null;
   const register = () => {
     inFlight ??= registerOnce().then(async (answer) => {
+      if (answer.kind === "ok" || answer.kind === "off") {
+        await answerDialogRegistered($, answer.kind === "ok" ? answer.value : null);
+        syncPoller();
+      }
       if (answer.kind === "ok") announceTrust($, answer.value);
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
@@ -205,6 +229,13 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   freshStart = false;
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
   startInbox($, { fetcher, sessionId, cwd, register });
+  startAnswerDialog($, {
+    answer: answerClient({ fetcher, sessionId, cwd }),
+    answered: () => {
+      poller?.refresh();
+      refreshInbox();
+    },
+  });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
     register,
@@ -213,6 +244,10 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       await update($, statusAtom, () => status);
     },
     notify: (notices) => toastNotices($, notices),
+    read: (inbox) => {
+      answerDialogRead($, inbox);
+      syncPoller();
+    },
     newAsks: () => void openInboxForAsk($).catch((error: unknown) => $.ui.log(`mission-controller inbox: opening for a new ask failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" })),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
@@ -500,6 +535,8 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: ADDED_COMMAND.name }, async ($, e) => (launcherLive() ? showDetails($, typeof e.args === "string" ? e.args : "", (workerSessionId) => workerLaunchSections($, workerSessionId)) : { text: "Mission Control's Headless mode is off, so there is nothing to show.", isTextDisplayOnly: true as const }));
   on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
+  // Declared only while the Answer in Claude Code preview is on (`answer-dialog.ts`); the dialogs open after its line.
+  on("command.run", { command: ANSWER_COMMAND.name }, async () => answerCommand());
 
   on("turn.complete", async ($, e, next) => {
     // A turn that ends on a question keeps the run gate waiting for the operator's typed reply.

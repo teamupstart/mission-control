@@ -22,6 +22,8 @@ export interface PollerDeps {
   notify: (notices: readonly Notice[]) => void;
   /** Called on a poll that finds asks newly waiting on the person (`freshAsks`), never on the first. */
   newAsks?: (keys: readonly string[]) => void;
+  /** Every inbox read, the first included, for a reader that keeps its own view of it (the answer dialog). */
+  read?: (inbox: HomeDispatchInbox) => void;
   after: (ms: number, fn: () => void) => { cancel: () => void };
   now: () => Promise<number>;
   log: (line: string) => void;
@@ -96,6 +98,7 @@ export function createPoller(deps: PollerDeps): Poller {
     // A reply that lands after `stop()` (a `/clear`, an exit) belongs to a session that is gone.
     if (stopped) return status;
     failures = 0;
+    deps.read?.(inbox);
     const notices = noticesBetween(seen, inbox);
     seen = snapshotOf(inbox);
     if (notices.length > 0) deps.notify(notices);

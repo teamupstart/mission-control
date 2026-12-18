@@ -280,6 +280,34 @@ Once a retro has started the card says what happened, in plain words: `Retro sen
 
 `/mission-retro` runs a retro for the worker the pane is following. With none followed it opens a picker, full width, titled `Run a retro for which task?`, with tasks that have an offer first (marked `retro worth running`); it works for any task, offered or not. The picker lists every task, and one whose retro text sits unsent in its worker's prompt box is shown with why it cannot be picked. Picking a task returns the pane to its docked list. `← Back to inbox` or Esc closes the picker without starting anything. The result shows on the task's card as above. The command needs Headless mode and an interactive session: with the preview off it answers with a toast saying so and where to turn it on, with the daemon down it names that, and with a daemon older than the mod (no retro route, so no offers either) running a retro says `This Mission Control is older than this mod and cannot run a retro`. In all of those nothing new is drawn. The retro's memory review reaches **Needs you** like any other review, and is answered there one decision at a time. `src/modv2/hooks/inbox-retro.ts` owns the wording and drawing; `test/modv2-inbox-retro.test.ts` covers it without the engine and `src/modv2/engine-tests/retro.test.ts` runs the button, `/mission-retro` and the flag off in it.
 
+## Answer in Claude Code (preview)
+
+**Answer in Claude Code** (`answer-dialog`) lets you answer a worker's question in Claude Code's own question dialog, the one Claude opens when it asks you something, without opening the pane. Turn it on in Mission Control under **Settings > Feature flags**. It needs **Headless mode** and **Direct decision answers** (`inbox-direct-answers`) on as well. Rebuild the mod (`npm run build:modv2`) and run `/reload-plugins` in a session already open.
+
+**When it opens.** When the poll finds a question newly waiting on you, in any repository, the mod opens the dialog in your session by itself. It opens while Claude is mid-turn too, and the turn keeps going. Each request opens once per session. Questions already waiting when the session starts, or when the preview is turned on, do not open by themselves: `/mission-control-answer` opens them. Several waiting open one at a time, oldest first.
+
+**What it shows.** The chip beside the question is the worker's call sign, or else its task's title cut to 12 characters. The question is the task's title, then the worker's question as written. The options are the worker's own labels, the recommended one first with ` (Recommended)` after it. That suffix is taken off again before the answer is sent. The dialog always offers **Other** for your own words.
+
+**Many options.** One dialog holds four options at most. Up to four show on one page. More than four are paged: three options and **More options (N more)** a page, the last page up to four. The recommended option is always on page one. Ten options are reachable; past ten, the last page says how many more are in the dashboard.
+
+- Single choice: picking an option on any page sends it, and **More options** opens the next page.
+- Several choices: picks gather across pages. Answering a page without **More options** sends every pick so far. Picking **More options** with other options keeps those picks and opens the next page.
+- Words only (no options): type the answer under **Other**, beside **Skip for now** and **Open in dashboard**.
+
+**Sending.** A plain answer goes straight to the worker through `POST /dispatch/answers`, the route the pane answers through, for the task and request read from the inbox. A question replaced since it was read is refused by the daemon, not answered by mistake. A toast then names what was sent and to which worker, or gives the daemon's reason in one line when it refused, and the question stays in the inbox. Dismissing the dialog, on any page, sends nothing. The question stays in the inbox and does not reopen by itself.
+
+**Words under Other.** Every question takes your own words because Direct decision answers makes every `request_input` take text. While that flag is off the mod opens nothing by itself and says why once. The daemon still refuses text a question does not take, and the toast says so.
+
+**What stays elsewhere.** Plans, plan-decision forms, diffs and plan reviews are never asked in the dialog: a one-line toast points at the dashboard, with the plan's own link when it has one. So is a question the dashboard keeps for itself (`dashboardOnly`), except a question that takes several options. That one carries `multiSelect` on its inbox item, and its `dashboardOnly` stays true so an older mod keeps showing the dashboard link. A resident's request is answered like a question. The [inbox pane](#the-v2-mods-inbox-pane) is unchanged and still answers everything it did.
+
+**`/mission-control-answer`** opens every question waiting now, oldest first, including ones you dismissed. A question dismissed partway through its pages starts again from page one. Plans and other dashboard items are listed in its output with their links. With nothing waiting it prints `Nothing needs you right now.` The command is declared only while the preview is on. It does not replace `/mission-control`, `/mission-control-focus`, `/mission-control-dispatch` or `/mission-control-added`.
+
+**While you type.** A question that opens by itself waits until the prompt's draft has stayed the same for two seconds, so keys you are typing do not land in a dialog that appeared under them. The command opens at once.
+
+**Several sessions.** Every Claude Code session with the mod polls on its own, so each open session opens the dialog for a new question. Answer it in one, and the daemon refuses the same answer from another, which says so in its toast.
+
+**The contract.** The inbox item's `pending` block carries `recommended` (the label the worker recommended) and `multiSelect`, both optional. The `answer` action takes `options`, several labels, for a question that takes several; it is refused on a single-choice question and beside `option`. Every inbox and registration answer carries `answerDialog` and `directAnswers`, the two flags.
+
 ## Keyboard shortcuts (preview)
 
 Headless mode gives the v2 mod keyboard shortcuts for the inbox pane, the launcher, and each running session and resident, as the dashboard's ⌘1 to ⌘9 and ⌥1 to ⌥9 do. Every chord starts with `ctrl+x`, Claude Code's own leader for its panes:

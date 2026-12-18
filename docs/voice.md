@@ -580,7 +580,13 @@ silence, so each decode stays within the recognizer's limit, but those phrases a
 reports only the hold's first speech onset, retains the phrases in capture order, and after a
 confirmed release decodes each one and posts their joined text as a single utterance. Its word
 timings are measured from the first phrase's first sample, and its capture bounds run from that
-phrase's start through the last phrase's end. The live transcript and a dictation preview show
+phrase's start through the last phrase's end. If the Mac recognizer throws on a phrase, the
+listener logs the failure and sends the other phrases together in order. Their timings still
+include the skipped interval. The operator sees no notice for such a hold: only the log line
+records the lost phrase, so the posted message can be missing words in its middle. If no words
+survive a decode error, the listener reports `decode-failed`. A hold that decoded without errors
+but produced no words reports `no-words`.
+The live transcript and a dictation preview show
 the whole hold so far under that one onset: the helper decodes each completed phrase once and
 the open phrase on every pass. It can retain the configured message duration plus bounded lead-in and trailing quiet.
 The first excess sample's timestamp lets the helper apply key-up before deciding overflow.
@@ -2409,8 +2415,13 @@ Without one, it uses the speaker's display name. Voice samples and Mission Contr
 have no session speaker and do not show the pill.
 
 **Live captions** starts off. Turn it on to follow the spoken words below the name. Only the
-current audio part supplies captions. If you turn captions on during playback, the macOS listener
-uses the WAV already playing. It checks whole words in sequence against a second local speech
+current audio part supplies captions. The Mac listener skips caption recognition on CPU-only
+models, on numbered parts of a reply and while a capture is active or draining. This leaves
+the recognizer available for dictation while the speaker prepares the next part. Always-on
+interruption detection still uses the playing WAV as its echo reference.
+
+When eligible, the listener can align the WAV already playing, even if you turn captions on
+midway through it. It checks whole words in sequence against a second local speech
 model before using the sound level to locate each later onset. Standalone punctuation stays
 in the caption without taking a word's place. If recognition fails or matches only part of
 the line, the listener tries once more on the same audio without replaying it. The listener
@@ -2426,8 +2437,9 @@ When recognition is unavailable or matches only part of a line, the daemon uses
 speech activity in the playing WAV to pace the remaining words. It detects when
 speech resumes after silence and uses sustained rises in volume for connected
 speech. These cues approximate word boundaries. Listener timings take precedence
-as they arrive. If there are too few cues, the remaining words wait for more
-timings or normal completion. On interruption, the caption keeps visible words
+as they arrive. If there are too few cues, the daemon spaces the words proportionally
+across audible intervals in the synthesized WAV, skipping pauses and trailing silence.
+These estimates follow the selected playback speed. On interruption, the caption keeps visible words
 reached by either the listener or the audio cues. Late timing reports update
 that cutoff against the original stop time.
 Captions always use the original spoken text. Timings that
@@ -4924,6 +4936,7 @@ can be traced afterwards from the log alone. None carries transcript text:
 | Line | Written by |
 |---|---|
 | `voice-listener pid=…: Voice listener dictation event=… reason=… revision=… holdMs=… phrases=… released=…` | The listener, forwarded by the desktop with every other listener stderr line, at most 30 lines in 10 seconds. `event` is `opened` (`reason=direct` or `directed`, when a hold's microphone opens), `press-ignored` (including `reason=other-session` when the desktop's session is not the grant's), `press-deferred`, `hold-cancelled`, `hold-ended` (`reason=directive-change`: a withdrawn grant or replaced revision ended a direct or daemon-directed hold that heard speech, and its words are posted; `reason=speech-to-play` or `playback-busy`: a spoken reply took the speaker, likewise), `decode-cancelled`, `segment-dropped`, `decoded-empty`, `no-speech`, `clipped` or `posted` (`reason=accepted` or `declined`). |
+| `voice-listener pid=…: Voice listener dictation event=phrase-failed reason=decode-failed revision=… phraseIndex=… phrases=… audioMs=… errorDomain=… errorCode=… errorType=…` | The Mac listener, forwarded by the desktop for each failed final decode. The index starts at one and the duration covers that phrase. Error descriptions and transcript text stay out of the log. A later `posted` event means other phrases survived. |
 | `Voice push-to-talk press not forwarded pressUs=… mode=… microphone=…` | The desktop, when a dedicated Push-to-talk press is not sent to the listener's pipe. |
 | `Voice push-to-talk press not delivered to the listener pressUs=… listener=…` | The desktop, when it forwarded a press but no running listener could read it. |
 | `[voice] push-to-talk grant withdrawn changed=… heldPressUs=… grant=… next=… revision=…` (or `replaced`) | The daemon, when a Direct push-to-talk grant it served stops covering the listener. `changed` lists what moved, comma-separated: `session`, `conversation`, `microphone`, `speaker`, `input`, `capture-length`, `mode:<mode>`, `roster-rebound`, `listener`, or `other`. `heldPressUs` is the press down at the time, or `none`; `next` is the grant that follows, or `none`, and `revision` the directive that carries it. |

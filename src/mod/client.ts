@@ -24,6 +24,12 @@ import {
   type HomeSessionRegistrationAnswer,
 } from "@shared/home-dispatch.ts";
 import { HomeDispatchRetroResultSchema, type HomeDispatchRetroResult } from "@shared/home-dispatch-retro.ts";
+import {
+  HomeDispatchWorkflowBandRunsSchema,
+  HomeDispatchWorkflowBandViewSchema,
+  type HomeDispatchWorkflowBandRuns,
+  type HomeDispatchWorkflowBandView,
+} from "@shared/home-dispatch-workflow-band.ts";
 import type { RunRequest } from "@shared/home-dispatch-run.ts";
 import { readRunStatus, type RunStatusReading } from "@shared/run-status-reading.ts";
 import type { TaskKind } from "@shared/types.ts";
@@ -47,6 +53,7 @@ export const INBOX_PATH = "/dispatch/inbox";
 export const ANSWERS_PATH = "/dispatch/answers";
 export const RESIDENTS_PATH = "/dispatch/residents";
 export const WORKFLOW_FIXES_PATH = "/dispatch/workflow-fixes";
+export const WORKFLOW_RUNS_PATH = "/dispatch/workflow-runs";
 export const taskPath = (taskId: string, tail: "transcript" | "send" | "launch-context" | "retro"): string => `/dispatch/tasks/${encodeURIComponent(taskId)}/${tail}`;
 
 export type DaemonResult<T> =
@@ -160,6 +167,34 @@ export function fetchInbox(
   params.set("session", query.sessionId);
   return call(host, `${INBOX_PATH}?${params.toString()}`, { method: "GET" }, (v) => {
     const parsed = HomeDispatchInboxSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `GET /dispatch/workflow-runs`: the open runs of live sessions, then the newest `history` finished runs, the caller's repository first in each. */
+export function fetchWorkflowBandRuns(
+  host: Fetcher,
+  query: { repoRoot: string | null; sessionId: string; history: number },
+): Promise<DaemonResult<HomeDispatchWorkflowBandRuns>> {
+  const params = new URLSearchParams();
+  if (query.repoRoot) params.set("repo", query.repoRoot);
+  params.set("session", query.sessionId);
+  params.set("history", String(query.history));
+  return call(host, `${WORKFLOW_RUNS_PATH}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchWorkflowBandRunsSchema.safeParse(v);
+    return parsed.success ? parsed.data : null;
+  });
+}
+
+/** `GET /dispatch/workflow-runs/{id}?session=&round=N`: one run's stages at one round, walked by the daemon. A `null` round walks the run's default round. */
+export function fetchWorkflowBandView(
+  host: Fetcher,
+  query: { sessionId: string; runId: string; round: number | null },
+): Promise<DaemonResult<HomeDispatchWorkflowBandView>> {
+  const params = new URLSearchParams({ session: query.sessionId });
+  if (query.round !== null) params.set("round", String(query.round));
+  return call(host, `${WORKFLOW_RUNS_PATH}/${encodeURIComponent(query.runId)}?${params.toString()}`, { method: "GET" }, (v) => {
+    const parsed = HomeDispatchWorkflowBandViewSchema.safeParse(v);
     return parsed.success ? parsed.data : null;
   });
 }

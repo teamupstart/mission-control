@@ -1,4 +1,4 @@
-import { hasOperatorHandoffHold } from "./goal.ts";
+import { hasOperatorHandoffHold, mapUnfencedGoalLines } from "./goal.ts";
 import type { SessionGoal } from "./types.ts";
 import {
   workflowRunIsOpen,
@@ -239,6 +239,25 @@ export function dropsOperatorHandoffHold(current: string | null, next: string): 
   return hasOperatorHandoffHold(current) && !hasOperatorHandoffHold(next);
 }
 
+/**
+ * An intent's wording with its layout stripped: line endings unified, and spaces and tabs collapsed
+ * and trimmed on every line outside a Markdown code example, with runs of blank lines folded to
+ * none. The words, their order and the line they sit on are kept, so the handoff hold line
+ * `Automatic handoff: operator only` still counts. Code examples keep their indentation.
+ */
+export function intentWording(text: string): string {
+  const unfenced = mapUnfencedGoalLines(text.normalize("NFC").replace(/\r\n?/g, "\n"), (line) => line.replace(/[ \t]+/g, " ").trim());
+  return unfenced.join("\n").replace(/\n{2,}/g, "\n").trim();
+}
+
+/**
+ * Whether two intents say the same thing: a proposal that is this against the current intent changes
+ * nothing, so it never needs an operator's decision (the no-op rule of the intent cards).
+ */
+export function sameIntentWording(a: string, b: string): boolean {
+  return intentWording(a) === intentWording(b);
+}
+
 // ---- Proposals (phase 2: docs/plans/editable-intent/phase-2-proposal-cards.md) ----
 
 /**
@@ -341,6 +360,8 @@ export const INTENT_KEPT_AUTOMATICALLY_RATIONALE = "Kept automatically:";
 export const INTENT_ACCEPTED_RATIONALE = "Accepted by you:";
 /** The rationale prefix of a session's proposal applied under a stop-asking grant. */
 export const INTENT_AUTO_APPROVED_RATIONALE = "Approved automatically:";
+/** The rationale prefix of an instruction the classifier read as a replace that left the intent's wording as it was. */
+export const INTENT_UNCHANGED_RATIONALE = "Intent unchanged:";
 
 /**
  * The notice a session is sent when the operator keeps the current intent over the session's own

@@ -101,6 +101,10 @@ for (const { subsystem, duringWrite } of [
     await dashboard.clock.install({ time: now });
     await dashboard.clock.pauseAt(now + 1000);
     await dashboard.goto(`${daemon.baseURL}/#/settings/trust`);
+    // The fixture already opened the dashboard, and a goto that changes only the hash keeps that
+    // document: its polls were started on real timers before the clock existed, so a 4 s tick
+    // could read the config this spec holds and counts. A fresh document runs every timer on it.
+    await dashboard.reload();
     const addPane = dashboard.getByRole("group", { name: "Add repositories" });
     const path = addPane.getByRole("textbox", { name: "Repository or folder path" });
     const button = addPane.getByRole("button", { name: /^Add/ });

@@ -185,7 +185,7 @@ export async function maybeMerge(
   // one fact the ledger could not otherwise recover.
   updateInspectorPr(
     pr.key,
-    { state: "closed", mergedAt: now, mergeBlock: null, lastError: null, nextAttemptAt: null },
+    { state: "closed", observedState: "MERGED", observedAt: now, mergedAt: now, mergeBlock: null, lastError: null, nextAttemptAt: null },
     now,
   );
   // The stamp raises no registry event, and a YOLO merge is what Trusted hands counts.

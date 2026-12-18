@@ -485,6 +485,18 @@ export const HomeDispatchInboxItemSchema = z.object({
     kind: z.enum(HOME_DISPATCH_PENDING_KINDS),
     question: z.string().optional(),
     options: z.array(z.string()).optional(),
+    /**
+     * The label of the option the worker recommended, one of `options`. Optional and additive, so an
+     * older mod's parse ignores it; absent when the worker recommended none.
+     */
+    recommended: z.string().optional(),
+    /**
+     * True for a question that takes several of its `options` (`answer` with `options`). Such a
+     * question keeps `dashboardOnly` true beside it, so a mod that predates this field keeps showing
+     * the link to the dashboard rather than offering one pick; a mod that reads it answers here.
+     * Optional and additive; absent for a single-choice question.
+     */
+    multiSelect: z.literal(true).optional(),
     allowsText: z.boolean(),
     revisionHash: z.string().optional(),
     summary: z.string().optional(),
@@ -573,6 +585,9 @@ const HomeDispatchDecisionAnswerSchema = z.object({
 });
 export type HomeDispatchDecisionAnswer = z.infer<typeof HomeDispatchDecisionAnswerSchema>;
 
+/** The most labels one multi-select `answer` may name. A question offers far fewer. */
+export const HOME_DISPATCH_ANSWER_OPTIONS_MAX = 64;
+
 const AnswerTarget = { taskId: Text, reviewId: Text } as const;
 const AnswerCaller = { ...HomeDispatchCallerSchema.shape, fromForm: z.boolean().optional() } as const;
 
@@ -582,8 +597,11 @@ const AnswerCaller = { ...HomeDispatchCallerSchema.shape, fromForm: z.boolean().
  * per-action fields; the target is added here (recorded in the pull request).
  */
 export const HomeDispatchAnswerRequestSchema = z.discriminatedUnion("action", [
+  // `options` names several labels of a question that takes several (`pending.multiSelect`); it is
+  // refused on a single-choice question and beside `option`.
   z.object({ action: z.literal("answer"), ...AnswerTarget, ...AnswerCaller,
-    option: z.string().optional(), text: z.string().optional() }),
+    option: z.string().optional(), options: z.array(z.string()).min(1).max(HOME_DISPATCH_ANSWER_OPTIONS_MAX).optional(),
+    text: z.string().optional() }),
   z.object({ action: z.literal("approve_plan"), ...AnswerTarget, ...AnswerCaller, revisionHash: Text }),
   z.object({ action: z.literal("request_changes"), ...AnswerTarget, ...AnswerCaller, text: Text }),
   z.object({ action: z.literal("approve_review"), ...AnswerTarget, ...AnswerCaller,
@@ -1173,6 +1191,7 @@ export const HOME_DISPATCH_ROUTES = [
   // `mctl run`: create and start a task through the dashboard's checks, and read where it stands
   // (`src/shared/home-dispatch-run.ts`).
   { method: "POST", path: "/dispatch/run", owner: "P13" },
+  { method: "POST", path: "/dispatch/run-task", owner: "P13" },
   { method: "GET", path: "/dispatch/runs/:taskId", owner: "P13" },
   // `mctl run --watch`: the task's timeline as server-sent events (`src/shared/home-dispatch-run-watch.ts`).
   { method: "GET", path: "/dispatch/runs/:taskId/events", owner: "P13" },
@@ -1219,6 +1238,10 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
   // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
+  // The workflow band above the Claude Code prompt: the runs it tabs, and one run's stages at one round
+  // (`src/shared/home-dispatch-workflow-band.ts`).
+  { method: "GET", path: "/dispatch/workflow-runs", owner: "workflow-band" },
+  { method: "GET", path: "/dispatch/workflow-runs/:id", owner: "workflow-band" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

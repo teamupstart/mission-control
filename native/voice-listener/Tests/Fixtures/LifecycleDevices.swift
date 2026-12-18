@@ -225,7 +225,11 @@ final class Segment {
                 onSegmentDropped(625, .captureLimit)
             } else if selection == "undecodable-hold" {
                 // A hold that heard speech whose phrase the recognizer cannot decode.
-                heldPhrases = [Segment("undecodable")]
+                finalPhrase = Segment("undecodable")
+                onSpeechStart(625)
+            } else if selection == "mixed-hold" {
+                heldPhrases = [Segment("first phrase"), Segment("undecodable", endedAt: 400, startedAtHostUs: 300_000)]
+                finalPhrase = Segment("final phrase", endedAt: 800, startedAtHostUs: 500_000)
                 onSpeechStart(625)
             } else if selection == "silent-hold" {
                 // A hold that heard speech but whose every phrase decodes to no words.
@@ -256,6 +260,10 @@ final class Segment {
                 Recognizer.pendingDecode = nil
             }
             observe("holding audio")
+        } else if selection == "capture-during-alignment" {
+            Recognizer.pendingDecode?.resume()
+            Recognizer.pendingDecode = nil
+            source.yield(Segment("fresh"))
         } else if selection == "hands-free-dictation" {
             let partial = Segment("Steve, check")
             preview = partial
@@ -349,6 +357,7 @@ struct FixtureUtterance: HoldTranscript {
 }
 
 @MainActor struct Recognizer: SegmentTranscriber {
+    let cpuOnly = ProcessInfo.processInfo.environment["VOICE_FIXTURE_ALIGNMENT"] == "cpu-only"
     static func playbackReference(_ wav: Data) throws -> [Float] { [] }
     func playbackWords(_ wav: Data, recovery: Bool, alignment: inout PlaybackAlignment) async throws -> [PlaybackWord] {
         observe("alignment \(recovery ? "recovery" : "first") \(wav.count)")
@@ -359,6 +368,12 @@ struct FixtureUtterance: HoldTranscript {
             return [PlaybackWord(text: "Steve", startMs: 220), PlaybackWord(text: "check", startMs: 1050)]
         }
         switch ProcessInfo.processInfo.environment["VOICE_FIXTURE_ALIGNMENT"] {
+        case "busy":
+            // Complete the first pass only once the new microphone has opened.
+            // An empty result normally goes straight into the recovery pass.
+            await withCheckedContinuation { Self.pendingDecode = $0 }
+            observe("empty alignment returned")
+            return []
         case "empty": return []
         case "error": throw CaptureError.format
         default: return [PlaybackWord(text: "Steve.", startMs: 200)]

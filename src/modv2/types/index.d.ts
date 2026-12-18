@@ -41,6 +41,12 @@ declare module "claude-code" {
        * `<tool call id>:<part>`, oldest first and capped. Display only.
        */
       "launch-context-row": Shaped<{ open: string[] }>;
+      /**
+       * The workflow band (hooks/workflow-band.ts): whether it is open, the run, stage and round the person
+       * chose (`null` follows the run), and how many finished runs it lists. The runs and the detail it
+       * draws live in the module.
+       */
+      "workflow-band": Shaped<{ isOpen: boolean; runId: string | null; stageIndex: number | null; round: number | null; history: number }>;
     };
   }
 }

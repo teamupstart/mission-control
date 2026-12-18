@@ -61,7 +61,7 @@ test("the registered /dispatch routes are exactly the declared table", () => {
     .filter((route) => route.path.startsWith("/dispatch/") && route.method !== "ALL")
     .map((route) => `${route.method} ${route.path}`).sort();
   assert.deepEqual(registered, HOME_DISPATCH_ROUTES.map((route) => `${route.method} ${route.path}`).sort());
-  assert.equal(HOME_DISPATCH_ROUTES.length, 40);
+  assert.equal(HOME_DISPATCH_ROUTES.length, 43);
 });
 
 test("flag off: every route answers the disabled 404, even with a token, and the capability is absent", async () => {
@@ -84,6 +84,7 @@ const FILLED = new Set([
   "/dispatch/open-targets",
   "/dispatch/open-acks/:nonce",
   "/dispatch/run",
+  "/dispatch/run-task",
   "/dispatch/runs/:taskId",
   "/dispatch/runs/:taskId/events",
   "/dispatch/sessions/:id/end-plan",
@@ -104,6 +105,9 @@ const FILLED = new Set([
   "/dispatch/tasks/:taskId/intent-stop-asking",
   "/dispatch/tasks/:taskId/adopt-intent",
   "/dispatch/workflow-fixes",
+  // The workflow band's reads: 400 without a session or repository, never 501.
+  "/dispatch/workflow-runs",
+  "/dispatch/workflow-runs/:id",
 ]);
 
 test("flag on: every unfilled route is 501 with a token, 401 without one and 403 off loopback", async () => {

@@ -88,6 +88,15 @@ without a separate **Re-check**. While `MISSION_WORKSPACE_DIRS` is set, the edit
 and keeps the saved list read-only. Indexing offers a checkout to pickers; it grants
 nothing, and Trust stays separate.
 
+With the [Clone repositories from GitHub](configuration.md#clone-repositories-from-github-preview)
+preview on, an install whose index holds no repository sees the **Clone your first repository**
+card above the add-directory form, which clones a GitHub repository by name, asks where clones go, and offers
+trust in the same click. A **Clone folder** row below the editor always shows where clones land
+(the suggestion is marked "suggested, not saved yet" until you confirm one) and changes it, and a
+**Clones** list keeps recent clones with their status. Setup's **GitHub authentication** row then
+signs in with one click (**Sign in with gh**, which opens `gh auth login --web` in a terminal you
+choose).
+
 An install that existed before [Trusted folders](configuration.md#trusted-folders) became the
 default also sees a one-time **Trust your repository folders** card above the row. It lists each
 default indexed directory that exists and passes the trusted-folder checks, empty or not (the

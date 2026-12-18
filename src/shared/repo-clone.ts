@@ -91,6 +91,9 @@ export const REPO_CLONE_ERROR_CODES = [
   "network",
   "disk-full",
   "timeout",
+  // An indexed checkout's git origin could not be read, so whether this repository is already on
+  // the machine is unknown. Never treated as "not there": that would clone a duplicate.
+  "origin-unread",
   "unknown",
 ] as const;
 export type RepoCloneErrorCode = (typeof REPO_CLONE_ERROR_CODES)[number];

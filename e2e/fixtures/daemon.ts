@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import {
   ghProductScriptPath,
   ghWritebackScriptPath,
+  ghCloneScriptPath,
   ghIssueListRefusalPath,
   productAuthorizationBinPath,
   productAuthorizationScriptPath,
@@ -631,6 +632,8 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     // the same reason: absent content means both verbs succeed, which is what every spec
     // that never turns a source's write-back switch on already expects.
     MC_E2E_GH_WRITEBACK: ghWritebackScriptPath(home),
+    // The clone service's answers (`writeGhCloneScript`). Absent: signed in as ada, knowing no repository.
+    MC_E2E_GH_CLONE: ghCloneScriptPath(home),
     // And the stderr a refused `gh issue list` prints. Absent means every list answers.
     MC_E2E_GH_ISSUE_LIST_REFUSAL: ghIssueListRefusalPath(home),
     // The public repository product reports would target. Pointed at a fixture owner/name so

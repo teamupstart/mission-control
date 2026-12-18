@@ -11,13 +11,22 @@ import type {
   RepoCloneLayout,
   RepoCloneResolution,
 } from "@shared/repo-clone.ts";
-import { checkoutGitHubOrigin } from "../github/repository.ts";
+import { readCheckoutGitHubOrigin } from "../github/repository.ts";
 import { isScanUnavailable, listRepos } from "../repos.ts";
 import { savedCloneDirectory, validateCloneDirectory, cloneDirectorySuggestion } from "./config.ts";
 import { classifyGhFailure, runGh } from "./gh.ts";
 import { forgetRepoCloneViewer, getRepoCloneViewer } from "./viewer.ts";
 
 const VIEW_TIMEOUT_MS = 20_000;
+
+/**
+ * How long reading a checkout's `origin` may take. Not `checkoutGitHubOrigin`'s default 400 ms,
+ * which is the PR publication hook's decision deadline: here a read that runs out is taken as "not
+ * this repository", which would offer a second clone of a checkout already on disk, or call a
+ * folder that holds the repository something else. A cold `git` on a busy machine can take most
+ * of 400 ms on its own, so this waits for an answer.
+ */
+const ORIGIN_READ_TIMEOUT_MS = 5_000;
 const VIEW_FIELDS = "nameWithOwner,visibility,isFork,parent,isArchived,diskUsage,defaultBranchRef,viewerPermission,owner";
 
 export type ResolveOutcome =
@@ -53,6 +62,7 @@ export function statusForRepoCloneError(error: RepoCloneError): 400 | 404 | 409 
     case "gh-outdated":
     case "gh-auth":
     case "sso":
+    case "origin-unread":
       return 503;
     default:
       return 502;
@@ -73,11 +83,46 @@ export function entryKind(path: string): "missing" | "directory" | "other" {
   }
 }
 
+/** How many indexed checkouts have their origin read at once, so a large index is not one long queue. */
+const ORIGIN_READ_CONCURRENCY = 8;
+
+/** A checkout whose origin git would not tell: it may or may not be the repository asked about. */
+const UNREAD = Symbol("unread origin");
+
 /**
- * The indexed checkout of `owner/name`, found by comparing origins of the indexed repositories
- * whose folder is named `name` or `<owner>-<name>` only: no pass over every repository's git config.
+ * `owner/name` (lower-cased) of the GitHub repository a checkout's `origin` names, as git answers
+ * it now. Never cached: git's answer depends on more than the checkout's own `.git/config` (an
+ * `include` of another file, a global `url.insteadOf` rewrite), so a remembered answer could go
+ * stale without any sign and hide a checkout that is this repository. A read git did not answer
+ * (a timeout, a failure) is tried once more, and if it still has no answer it is `UNREAD`, which a
+ * lookup reports rather than taking for "not this repository".
  */
-export async function findCheckoutOnDisk(owner: string, name: string): Promise<{ path: string } | null> {
+async function indexedOrigin(checkout: string): Promise<string | null | typeof UNREAD> {
+  let read = await readCheckoutGitHubOrigin(checkout, ORIGIN_READ_TIMEOUT_MS);
+  if (!read.answered) read = await readCheckoutGitHubOrigin(checkout, ORIGIN_READ_TIMEOUT_MS);
+  return read.answered ? read.identity : UNREAD;
+}
+
+/**
+ * What the index says about `owner/name`: the checkout that already is it, or `unread` when none
+ * of the checkouts read is it but a folder named for it could not be read, so it may be that one.
+ */
+export type CheckoutOnDisk = { path: string } | { unread: string[] } | null;
+
+/**
+ * The indexed checkout of `owner/name`, found by comparing the GitHub origin of indexed checkouts.
+ * Folders named `<name>` or `<owner>-<name>` are read first, the usual layout and the cheap answer.
+ * When none of them is the repository, every other indexed checkout is read too, a few at a time,
+ * because a checkout kept under a name of its own (`~/work/my-project`) is still this repository,
+ * and missing it would clone a duplicate.
+ *
+ * A folder named for the repository whose origin git would not tell, even on a second try, is not
+ * a "no": it is very likely this repository, so with no match elsewhere the answer is `unread`,
+ * never null, and the clone is refused until git answers there. An unreadable checkout under any
+ * other name is skipped instead: it is no more likely to be this repository than any other, and
+ * one broken checkout (a volume git refuses for dubious ownership, say) must not refuse every clone.
+ */
+export async function findCheckoutOnDisk(owner: string, name: string): Promise<CheckoutOnDisk> {
   let repos: string[];
   try {
     repos = await listRepos();
@@ -87,11 +132,21 @@ export async function findCheckoutOnDisk(owner: string, name: string): Promise<{
   }
   const wanted = new Set([name.toLowerCase(), `${owner}-${name}`.toLowerCase()]);
   const identity = `${owner}/${name}`.toLowerCase();
-  for (const repo of repos) {
-    if (!wanted.has(basename(repo).toLowerCase())) continue;
-    if ((await checkoutGitHubOrigin(repo)) === identity) return { path: repo };
+  const unread: string[] = [];
+  const named = repos.filter((repo) => wanted.has(basename(repo).toLowerCase()));
+  for (const repo of named) {
+    const origin = await indexedOrigin(repo);
+    if (origin === identity) return { path: repo };
+    if (origin === UNREAD) unread.push(repo);
   }
-  return null;
+  const others = repos.filter((repo) => !wanted.has(basename(repo).toLowerCase()));
+  for (let start = 0; start < others.length; start += ORIGIN_READ_CONCURRENCY) {
+    const batch = others.slice(start, start + ORIGIN_READ_CONCURRENCY);
+    const origins = await Promise.all(batch.map((repo) => indexedOrigin(repo)));
+    const found = batch.find((_, index) => origins[index] === identity);
+    if (found) return { path: found };
+  }
+  return unread.length > 0 ? { unread } : null;
 }
 
 /** Where `owner/name` would land under `directory`, and what already holds that place. */
@@ -105,12 +160,19 @@ export async function judgeDestination(
   const identity = `${owner}/${name}`.toLowerCase();
   const kind = entryKind(path);
   let collision: RepoCloneDestination["collision"] = null;
+  // Whether git gave no answer about what the folder holds, even on a second try.
+  let unread = false;
   if (kind === "other") collision = "other";
   if (kind === "directory") {
-    collision = (await checkoutGitHubOrigin(path)) === identity ? "same-repository" : "other";
+    let read = await readCheckoutGitHubOrigin(path, ORIGIN_READ_TIMEOUT_MS);
+    if (!read.answered) read = await readCheckoutGitHubOrigin(path, ORIGIN_READ_TIMEOUT_MS);
+    unread = !read.answered;
+    collision = read.answered && read.identity === identity ? "same-repository" : "other";
   }
+  // A folder whose origin could not be read is never overwritten, and no `<owner>-<name>` folder is
+  // offered beside it either: it may already be this repository, and that offer would clone it twice.
   const alternativePath = join(directory, destinationFolderName(owner, name, "owner-name"));
-  const alternative = collision === "other" && path !== alternativePath && entryKind(alternativePath) === "missing"
+  const alternative = collision === "other" && !unread && path !== alternativePath && entryKind(alternativePath) === "missing"
     ? alternativePath
     : null;
   return { directory, path, collision, alternative };
@@ -190,6 +252,20 @@ export async function resolveRepoClone(input: {
   const folder = await chooseCloneDirectory(input.directory);
   if (!folder.ok) return { ok: false, status: 400, error: folder.error };
 
+  const onDisk = await findCheckoutOnDisk(owner, name);
+  if (onDisk && "unread" in onDisk) {
+    const [first, ...rest] = onDisk.unread;
+    const others = rest.length === 0 ? "" : ` and ${rest.length} other checkout${rest.length === 1 ? "" : "s"}`;
+    return {
+      ok: false,
+      status: 503,
+      error: {
+        code: "origin-unread",
+        message: `git did not say which repository ${first}${others} on this machine is, so Mission Control cannot tell whether ${owner}/${name} is already here.`,
+      },
+    };
+  }
+
   const login = viewer.viewer.login.toLowerCase();
   const ownedByViewer = [login, ...viewer.viewer.organizations.map((org) => org.toLowerCase())].includes(owner.toLowerCase());
   const visibility = parsed.visibility?.toLowerCase();
@@ -206,7 +282,7 @@ export async function resolveRepoClone(input: {
       defaultBranch: parsed.defaultBranchRef?.name ?? null,
       viewerPermission: parsed.viewerPermission ?? null,
       ownedByViewer,
-      onDisk: await findCheckoutOnDisk(owner, name),
+      onDisk,
       destination: await judgeDestination(owner, name, folder.directory, input.layout ?? "name"),
     },
   };

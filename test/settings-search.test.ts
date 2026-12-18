@@ -175,11 +175,12 @@ function renderedAnchors(): Set<string> {
   // one (the Repositories family's directory editor) is rendered only once that family is
   // selected. A deep link selects it during render, which is the path a palette jump takes.
   for (const family of SETUP_FAMILY_IDS) {
-    const html = renderToStaticMarkup(createElement(SetupPanel, {
+    // With previews on, so a row a preview draws (the Clone folder row) is among them.
+    const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: FLAGS_ON }, createElement(SetupPanel, {
       state: SETUP,
       jumpAnchor: `setup/family-${family}`,
       jumpRequestId: 1,
-    }));
+    })));
     for (const m of html.matchAll(/data-anchor="([^"]+)"/g)) anchors.add(m[1]!);
   }
   // Storage shows one tab at a time, and a deep link selects its tab during render the same way.
@@ -247,19 +248,15 @@ test("no two controls share an id", () => {
   }
 });
 
-// Controls the daemon declares one phase before the dashboard draws their row. The clone service
-// (phase 2 of first-dispatch-without-repositories) owns `repository-clone-folder`; the first-run
-// card (phase 3) draws it in Setup > Repositories, removes its `withheld` field and this entry.
-const ANCHORS_NOT_DRAWN_YET = ["setup/repositories-clone-folder"];
-
-test("a control whose row is not drawn yet is declared but never offered by search, flag on or off", () => {
-  for (const anchor of ANCHORS_NOT_DRAWN_YET) {
-    const declared = ALL_SETTINGS_CONTROLS.find((control) => control.anchor === anchor);
-    assert.ok(declared?.withheld, `${anchor} is declared, with its setting contract, and withheld`);
-    assert.ok(!SETTINGS_CONTROLS.some((control) => control.anchor === anchor), `${anchor} is not offered with every preview on`);
-    assert.ok(!settingsControls(FLAGS_OFF).some((control) => control.anchor === anchor), `${anchor} is not offered with previews off`);
-    assert.ok(!renderedAnchors().has(anchor), `${anchor} is withheld because no panel renders it yet; delete the entry once one does`);
-  }
+test("the Clone folder control is searchable only while repository-clone is on, and Setup draws its row", () => {
+  const anchor = "setup/repositories-clone-folder";
+  const declared = ALL_SETTINGS_CONTROLS.find((control) => control.anchor === anchor);
+  assert.equal(declared?.featureFlag, "repository-clone");
+  // Setup > Repositories draws it now, so it is no longer withheld from search.
+  assert.equal(declared?.withheld, undefined);
+  assert.ok(SETTINGS_CONTROLS.some((control) => control.anchor === anchor), `${anchor} is offered with every preview on`);
+  assert.ok(!settingsControls(FLAGS_OFF).some((control) => control.anchor === anchor), `${anchor} is not offered with previews off`);
+  assert.ok(renderedAnchors().has(anchor), `${anchor} is drawn by the Repositories family`);
 });
 
 test("every control's anchor is one the page actually renders", () => {

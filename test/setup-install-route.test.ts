@@ -492,6 +492,48 @@ test("the CodeRabbit sign-in opens the coderabbit the daemon resolves", async ()
   ]);
 });
 
+test("gh sign-in opens the gh the daemon resolves, pinned to the daemon's home, while repository-clone is on", async () => {
+  const calls: LaunchCall[] = [];
+  const response = await post(appFor({
+    calls,
+    install: {
+      flagEnabled: (id) => id === "repository-clone",
+      resolveExecutable: async (id) => id === "gh" ? "/opt/homebrew/bin/gh" : null,
+    },
+  }), { id: "gh-auth", backend: "cmux" });
+  assert.equal(response.status, 200);
+  assert.match((await response.json() as { detail: string }).detail, /opened the sign-in/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.name, "Sign in: GitHub authentication");
+  // HOME is the daemon's: the `gh auth status` probe reads the daemon's home, not the terminal app's.
+  assert.deepEqual(calls[0]!.argv, [
+    "/bin/sh",
+    "-c",
+    setupInstallerShell(["/usr/bin/env", `HOME=${home}`, "/opt/homebrew/bin/gh", "auth", "login", "--web", "--hostname", "github.com"], "sign-in"),
+  ]);
+});
+
+test("gh sign-in is refused before any terminal opens when gh cannot be found", async () => {
+  const calls: LaunchCall[] = [];
+  const response = await post(appFor({
+    calls,
+    install: { flagEnabled: (id) => id === "repository-clone", resolveExecutable: async () => null },
+  }), { id: "gh-auth", backend: "cmux" });
+  assert.equal(response.status, 409);
+  assert.deepEqual(calls, []);
+});
+
+test("with repository-clone off the gh-auth row is still a link and the route runs nothing", async () => {
+  const calls: LaunchCall[] = [];
+  const response = await post(appFor({
+    calls,
+    install: { flagEnabled: () => false, resolveExecutable: async () => "/opt/homebrew/bin/gh" },
+  }), { id: "gh-auth", backend: "cmux" });
+  assert.equal(response.status, 409);
+  assert.match((await response.json() as { detail: string }).detail, /opens a link/);
+  assert.deepEqual(calls, []);
+});
+
 test("the CodeRabbit sign-in is refused before any terminal opens when coderabbit cannot be found", async () => {
   const calls: LaunchCall[] = [];
   const response = await post(appFor({

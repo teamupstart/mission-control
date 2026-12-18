@@ -7461,7 +7461,10 @@ export class Registry extends EventEmitter {
     for (const [id, snapshot] of snapshots) {
       const s = this.sessions.get(id);
       if (!s || s.cwd !== snapshot.cwd || s.runtime !== "sdk" || s.state === "exited" || !taskHasRepository(s.task ?? {})) continue;
-      if (s.gitBranch === snapshot.branch) continue;
+      // Every refresh is also the session's heartbeat, branch change or not. A driver session has
+      // no other event that moves `lastSeen` while it sits on one branch, and `ensureWorkEpisode`
+      // refuses to adopt a branch into an episode that started after `lastSeen`. `lastSeen` is
+      // excluded from `sessionEqual`, so an unchanged branch still emits nothing.
       const next: Session = {
         ...s,
         gitBranch: snapshot.branch,

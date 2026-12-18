@@ -277,8 +277,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // null advisor to GET /api/harnesses/advisor.
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
+  // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "663402dfe1ffb6c4d7df6a36de74ebe2a293d41ccfc4ba37aacdeff8384f0839");
+    "a647123d6d9bb546be7953a0525124ae794d244c3c096dc7f54c040f1f0be175");
 });
 
 function sourceFiles(dir: string): string[] {

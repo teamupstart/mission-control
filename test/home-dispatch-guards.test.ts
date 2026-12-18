@@ -265,7 +265,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
   // /accept-and-start, which answer 404 with its preview off, and `workflow-unstarted` joins the
   // snooze rules POST /api/attention/snoozes validates.
-  assert.equal(others.length, 633);
+  assert.equal(others.length, 634);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -291,8 +291,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
   // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
+  // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0b963e3511b2a1f4df0cde54ec4d378fcc1871329abd05057b8619be334120c7");
+    "3c5490143cb589b37e0383d31b2f407f6b79391c80f5187f231b60b3054b820c");
 });
 
 function sourceFiles(dir: string): string[] {

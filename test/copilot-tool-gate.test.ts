@@ -181,6 +181,28 @@ test("every Act tool and update_copilot_settings pass on a human turn and are re
   }
 });
 
+test("workflow_library reads are tagged per operation and pass Copilot's gate on human and wake turns", async () => {
+  // Phase 1 of docs/plans/mcp-workflow-authoring/: Copilot may read the workflow library at any
+  // time. An unknown or malformed operation is never on the list.
+  const { WORKFLOW_LIBRARY_OPERATIONS } = await import("../src/shared/workflow-library-mcp.ts");
+  assert.equal(missionMcpCallTag("workflow_library", { operation: "get_workflow", input: {} }), "workflow_library:get_workflow");
+  assert.equal(missionMcpCallTag("workflow_library", {}), "workflow_library:unknown");
+  assert.equal(copilotToolAllowed("workflow_library:unknown"), false);
+  assert.equal(copilotToolAllowed("workflow_library"), false);
+  const copilot = credentialFor("copilot-library", COPILOT_PROFILE_ID);
+  for (const entry of WORKFLOW_LIBRARY_OPERATIONS.filter((operation) => operation.gate === "read")) {
+    const tag = `workflow_library:${entry.name}`;
+    assert.equal(copilotToolAllowed(tag), true, tag);
+    assert.equal((COPILOT_WAKE_REFUSED_TOOLS as readonly string[]).includes(tag), false, `${tag} is allowed on a wake`);
+    humanResidentTurn(copilotRunId);
+    assert.equal((await call(copilot, tag)).status, 200, `${tag} on a human turn`);
+    db.openDb().prepare("DELETE FROM resident_iterations WHERE run_id = ?").run(copilotRunId);
+    assert.ok(claimResidentWake(copilotRunId, "loop", null, Date.now()));
+    assert.equal((await call(copilot, tag)).status, 200, `${tag} on a wake turn`);
+  }
+  humanResidentTurn(copilotRunId);
+});
+
 test("Copilot's signed caller can withdraw its own filed question only", async (t) => {
   const credential = credentialFor("copilot-questions", COPILOT_PROFILE_ID);
   credentialFor("other-questions");

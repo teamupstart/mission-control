@@ -8,6 +8,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { UpdateApplyOutcome, UpdateSnapshot } from "../shared/update.ts";
 import type { UpdateDialogChoice, UpdateDialogRequest } from "../shared/update-dialog.ts";
 import type { VoiceCardNotice, VoiceCardNoticeResult } from "../shared/voice-routing.ts";
+import type { VoiceFocusTargetReport } from "../shared/voice-focus-runtime.ts";
 import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, WorkflowDecisionAuthorization } from "../shared/session-control-authorization.ts";
 
 interface ProductIssueAuthorizationInput {
@@ -47,6 +48,12 @@ contextBridge.exposeInMainWorld("missionDesktop", {
   isDesktop: true,
   showVoiceCardNotice: (input: VoiceCardNotice): Promise<VoiceCardNoticeResult> => ipcRenderer.invoke("mission:voice-card-notice", input),
   dismissVoiceCardNotice: (id: string) => ipcRenderer.send("mission:voice-card-dismiss", id),
+  reportVoiceFocusTarget: (target: VoiceFocusTargetReport | null) => ipcRenderer.send("mission:voice-focus-target", target),
+  onFocusVoiceConfirmation: (callback: (cardId?: string) => void) => {
+    const listener = (_event: unknown, cardId?: unknown) => callback(typeof cardId === "string" ? cardId : undefined);
+    ipcRenderer.on("mission:focus-voice-confirmation", listener);
+    return () => ipcRenderer.removeListener("mission:focus-voice-confirmation", listener);
+  },
   ...(process.platform === "darwin" && {
     onRecentlyHeard: (callback: () => void) => {
       const listener = () => callback();

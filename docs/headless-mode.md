@@ -445,7 +445,7 @@ The top row starts with **live sessions**. Each live session with an active work
 
 Other open runs follow, including additional runs from a session with more than one repository. If an open run has no matching live session, its tab shows `⊘` and its body says **session gone** alongside the run's actual status. If you were viewing that run, the band keeps it selected with the same round and stage.
 
-After the dim `│ history` divider, the newest finished runs outside the live session group are drawn dim with how each ended. Entries in this repository come first in each group. The band lists up to 3 finished runs by default. Use `/mission-control-workflows history N` to set that limit from 0 to 20 for this open.
+After the dim `│ history` divider, finished runs are drawn dim with how each ended. History includes earlier runs from live sessions and skips the run already displayed on each live session tab. Entries in this repository come first in each group. The band lists up to 3 finished runs by default. Use `/mission-control-workflows history N` to set that limit from 0 to 20 for this open.
 
 The selected run shows its round as the dashboard counts it (`Round 2 of 16`) and its stages as a numbered list. The stage the run is on opens under its row. It shows each check's command, status, exit code and run time, with the last lines of a failed or running command, and each reviewer's model, calls, time, cost and verdict. The stage that opens the pull request carries its number as a link and shows the full address when selected.
 

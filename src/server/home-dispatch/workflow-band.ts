@@ -53,14 +53,13 @@ export function workflowBandList(
   const history: WorkflowRunSummary[] = [];
   for (const run of summaries) {
     const { sessionId } = run;
-    const hasTab = sessionId !== null && activeBindings.has(sessionId);
-    if (hasTab && bindingSessions.get(run.bindingId) === sessionId) {
+    if (sessionId !== null && bindingSessions.get(run.bindingId) === sessionId) {
       const previous = newest.get(sessionId);
       if (!previous || byRunStart(run, previous) > 0) newest.set(sessionId, run);
     }
     if (workflowRunIsOpen(run.status)) {
       (sessionId !== null && live.has(sessionId) ? open : gone).push(run);
-    } else if (!hasTab) {
+    } else {
       history.push(run);
     }
   }
@@ -83,11 +82,13 @@ export function workflowBandList(
     };
   }).sort(byRepoAndRecency);
 
+  // A live tab takes one run out of history. Earlier finished runs still have their own records.
+  const shownRunIds = new Set(Array.from(newest.values(), (run) => run.id));
   return {
     runs: bandOrder(open, inThisRepo),
     liveSessions: liveSessions.map(({ updatedAt: _updatedAt, inThisRepo: _inThisRepo, ...session }) => session),
     sessionGoneRuns: bandOrder(gone, inThisRepo),
-    history: bandOrder(history, inThisRepo).slice(0, historyCount),
+    history: bandOrder(history.filter((run) => !shownRunIds.has(run.id)), inThisRepo).slice(0, historyCount),
   };
 }
 
@@ -258,7 +259,7 @@ export function workflowBandView(detail: WorkflowRunDetail, round: number | unde
 
 /**
  * `GET /dispatch/workflow-runs?session=&repo=&history=N`: live bindings, open runs and the newest N
- * finished runs outside the live session group, with the caller's repository first in each group.
+ * finished runs not already shown on a live tab, with the caller's repository first in each group.
  */
 export const workflowBandRunsHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
   const query = HomeDispatchWorkflowBandQuerySchema.safeParse(c.req.query());

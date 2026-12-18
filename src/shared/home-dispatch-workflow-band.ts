@@ -70,7 +70,7 @@ export const HomeDispatchWorkflowBandRunsSchema = z.object({
   /** Open runs whose recorded session has exited or is missing, including unbound runs. */
   sessionGoneRuns: z.array(HomeDispatchWorkflowBandRunSchema).optional(),
   /**
-   * The newest finished runs outside the live session group, as many as `history` asked for.
+   * The newest finished runs not already shown on a live session tab, as many as `history` asked for.
    * Optional so an older daemon's answer still parses; absent means none.
    */
   history: z.array(HomeDispatchWorkflowBandRunSchema).optional(),

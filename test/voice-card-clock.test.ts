@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { VoiceCard } from "../src/shared/voice-routing.ts";
-import { receiveVoiceCard, refineVoiceCardClock, VOICE_CARD_CLOCK_TIGHT_MS, VoiceCardClock, voiceCountdownSeconds } from "../src/web/lib/voice-card-clock.ts";
+import { probeVoiceCardClock, receiveVoiceCard, refineVoiceCardClock, VOICE_CARD_CLOCK_TIGHT_MS, VoiceCardClock, voiceCountdownSeconds } from "../src/web/lib/voice-card-clock.ts";
 
 test("a reconnect and a clock refinement share the first receipt's cap for the same window", () => {
   const card: VoiceCard = { id: "one", state: "pending", deadline: 24_000, windowMs: 4000,
@@ -23,6 +23,23 @@ test("a stream spanning a backward daemon clock step moves its bounds while a ne
   assert.equal(afterStep.offset, initial.offset + 60_000);
   const reconnect = clock.observeStream(6000, 6005, 45_000, 45_002);
   assert.equal(reconnect.offset, afterStep.offset);
+});
+
+test("a probe across a backward step of the page clock is dropped instead of replacing a calibrated offset", async t => {
+  // A replaced or reset monotonic clock (Playwright installing its fake clock under a probe in
+  // flight) can read lower at the response than at the request.
+  let now = 2500;
+  t.mock.method(performance, "now", () => now);
+  const signal = new AbortController().signal;
+  assert.equal(await probeVoiceCardClock(async () => { now = 40; return 10_510; }, signal), null);
+  // Kept, that sample would read as a clock step and move the offset 2.5 s early, so a speaker
+  // fade deadline would land in the past.
+  const clock = new VoiceCardClock();
+  const calibrated = clock.observe(2400, 2500, 10_400, 10_400).offset;
+  assert.ok(clock.observe(2500, 40, 10_510, 10_510).offset < calibrated - 2000);
+  now = 3000;
+  assert.deepEqual(await probeVoiceCardClock(async () => { now = 3004; return 11_002; }, signal),
+    { sent: 3000, received: 3004, stamp: 11_002 });
 });
 
 // The daemon's monotonic clock reads 8000 ms ahead of this page's in every sample below.

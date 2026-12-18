@@ -6,12 +6,14 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { setFeatureFlag } from "../fixtures/feature-flags-advanced.ts";
-import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../fixtures/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../fixtures/feature-flag-registry.ts";
 
 /**
- * The builder shows the non-blocking `check_command_unconfigured` warning (Phase 2 of
- * docs/plans/mcp-workflow-authoring/) in both validation rails while the
- * `workflow-mcp-authoring` preview is on, and nothing new while it is off.
+ * The builder shows the three non-blocking warnings (Phase 2 of docs/plans/mcp-workflow-authoring/)
+ * in both validation rails while the `workflow-mcp-authoring` preview is on, and nothing new while
+ * it is off. Each case drives the browser input its warning reads: the streamed Command catalog,
+ * the slots the Local Inspector flag offers, and the published version the builder fetches beside
+ * the live Persona catalog.
  *
  * The fixture daemon starts with an empty Command catalog, so a workflow gating on `test` names
  * a slot nothing is configured for: at run time that check would be skipped. The warning says so
@@ -20,30 +22,42 @@ import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../fixtures/feature-flag-registr
  */
 
 const WARNING = "No test Command is configured for this machine or any repository, so this check will be skipped at run time.";
+const NOT_OFFERED = "This build does not offer the Local Inspector Command, so this check cannot run here.";
+const STALE_REVIEWER = "Snapshot reviewer";
+const STALE = `The published version froze the Persona “${STALE_REVIEWER}”, which has changed since. Republish to pick up the change.`;
 
-/** A one-stage pipeline: Session, a `test` Check, End, and the Check's repair route back. */
-async function createWorkflow(daemon: DaemonHandle, name: string): Promise<string> {
-  const response = await fetch(`${daemon.baseURL}/api/workflows`, {
-    method: "POST",
+async function api<T>(daemon: DaemonHandle, path: string, method: string, body: unknown): Promise<T> {
+  const response = await fetch(`${daemon.baseURL}${path}`, {
+    method,
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      name,
-      draft: {
-        nodes: [
-          { id: "session", kind: "session", position: { x: 0, y: 0 } },
-          { id: "tests", kind: "check", slot: "test", position: { x: 220, y: 0 } },
-          { id: "end", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
-        ],
-        edges: [
-          { id: "session~submitted~tests~activate", source: "session", sourcePort: "submitted", target: "tests", targetPort: "activate" },
-          { id: "tests~pass~end~terminal", source: "tests", sourcePort: "pass", target: "end", targetPort: "terminal" },
-          { id: "tests~fail~session~return_for_changes", source: "tests", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
-        ],
-      },
-    }),
+    body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`create workflow answered ${response.status}: ${await response.text()}`);
-  return ((await response.json()) as { workflow: { id: string } }).workflow.id;
+  if (!response.ok) throw new Error(`${method} ${path} answered ${response.status}: ${await response.text()}`);
+  return (await response.json()) as T;
+}
+
+/** A one-stage pipeline: Session, one judge node, End, and the judge's repair route back. */
+async function createWorkflow(
+  daemon: DaemonHandle,
+  name: string,
+  judge: { kind: "check"; slot: string } | { kind: "persona"; personaId: string } = { kind: "check", slot: "test" },
+): Promise<string> {
+  const created = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", "POST", {
+    name,
+    draft: {
+      nodes: [
+        { id: "session", kind: "session", position: { x: 0, y: 0 } },
+        { id: "judge", ...judge, position: { x: 220, y: 0 } },
+        { id: "end", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
+      ],
+      edges: [
+        { id: "session~submitted~judge~activate", source: "session", sourcePort: "submitted", target: "judge", targetPort: "activate" },
+        { id: "judge~pass~end~terminal", source: "judge", sourcePort: "pass", target: "end", targetPort: "terminal" },
+        { id: "judge~fail~session~return_for_changes", source: "judge", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+      ],
+    },
+  });
+  return created.workflow.id;
 }
 
 const EVIDENCE = artifactsDir("workflow-builder-warnings");
@@ -107,4 +121,92 @@ test("an unconfigured check warns in the Pipeline and Graph rails while the prev
   await expect(dashboard.getByText(WARNING, { exact: false })).toHaveCount(0);
   await expect(dashboard.locator("li.workflow-diagnostic-warning")).toHaveCount(0);
   await capture(dashboard, "graph-no-warning-flag-off");
+});
+
+test("a Local Inspector check warns that this build does not offer it while the Local Inspector flag is off", async ({
+  dashboard,
+  daemon,
+}) => {
+  const id = await createWorkflow(daemon, "Gates on the Local Inspector", { kind: "check", slot: "inspector" });
+  const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
+  const name = dashboard.locator("section.workflow-policy-fields").getByLabel("Name");
+  const entry = dashboard.locator("li.workflow-diagnostic-warning");
+
+  await setFeatureFlag(daemon.baseURL, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  await setFeatureFlag(daemon.baseURL, LOCAL_INSPECTOR_FLAG_ID, false);
+  await dashboard.goto(`${daemon.baseURL}/#/library/workflows/${id}`);
+  await expect(name).toHaveValue("Gates on the Local Inspector");
+
+  // Only the not-offered warning: a slot this build hides is not also reported as unconfigured.
+  await expect(rail.getByText("Ready to publish.")).toBeVisible();
+  await expect(rail.getByText(`Warning: ${NOT_OFFERED}`)).toBeVisible();
+  await capture(dashboard, "pipeline-not-offered-inspector-off");
+  await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(dashboard.getByRole("heading", { name: "Validation · 0 errors · 1 warning" })).toBeVisible();
+  await expect(entry).toHaveCount(1);
+  await expect(entry.getByText(NOT_OFFERED)).toBeVisible();
+  await expect(entry.locator("code.workflow-diagnostic-code")).toHaveText("check_slot_not_offered");
+  await capture(dashboard, "graph-not-offered-inspector-off");
+
+  // With the Local Inspector flag on, the builder offers the slot and the warning leaves.
+  await setFeatureFlag(daemon.baseURL, LOCAL_INSPECTOR_FLAG_ID, true);
+  await dashboard.reload();
+  await expect(name).toHaveValue("Gates on the Local Inspector");
+  await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(dashboard.getByRole("heading", { name: "Validation · 0 errors" })).toBeVisible();
+  await expect(dashboard.getByText(NOT_OFFERED, { exact: false })).toHaveCount(0);
+  await expect(entry).toHaveCount(0);
+});
+
+test("editing a Persona the published version froze warns in both rails that the snapshot is outdated", async ({
+  dashboard,
+  daemon,
+}) => {
+  const persona = await api<{ id: string; revision: number }>(daemon, "/api/personas", "POST", {
+    name: STALE_REVIEWER,
+    guidanceMarkdown: "Read the submitted change.",
+  });
+  const id = await createWorkflow(daemon, "Freezes a reviewer", { kind: "persona", personaId: persona.id });
+  await api(daemon, `/api/workflows/${id}/publish`, "POST", { expectedDraftRevision: 1 });
+  const rail = dashboard.getByRole("complementary", { name: "Workflow settings and validation" });
+  const name = dashboard.locator("section.workflow-policy-fields").getByLabel("Name");
+  const entry = dashboard.locator("li.workflow-diagnostic-warning");
+
+  await setFeatureFlag(daemon.baseURL, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  await dashboard.goto(`${daemon.baseURL}/#/library/workflows/${id}`);
+  await expect(name).toHaveValue("Freezes a reviewer");
+  await expect(rail.getByText("Ready to publish.")).toBeVisible();
+  await expect(dashboard.getByText(STALE, { exact: false })).toHaveCount(0);
+
+  // The Persona moves on while the builder is open: the live catalog and the fetched version
+  // now disagree, and the Pipeline rail says so without a reload.
+  await api(daemon, `/api/personas/${persona.id}`, "PATCH", {
+    expectedRevision: persona.revision,
+    guidanceMarkdown: "Read the submitted change and its tests.",
+  });
+  await expect(rail.getByText(`Warning: ${STALE}`)).toBeVisible();
+  await expect(rail.getByText("Ready to publish.")).toBeVisible();
+  await capture(dashboard, "pipeline-snapshot-outdated");
+
+  await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(dashboard.getByRole("heading", { name: "Validation · 0 errors · 1 warning" })).toBeVisible();
+  await expect(entry).toHaveCount(1);
+  await expect(entry.getByText(STALE)).toBeVisible();
+  await expect(entry.locator("code.workflow-diagnostic-code")).toHaveText("published_snapshot_outdated");
+  await capture(dashboard, "graph-snapshot-outdated");
+
+  // A reload reads the same version again, so the warning comes from the fetch, not from state
+  // the open page kept.
+  await dashboard.reload();
+  await expect(name).toHaveValue("Freezes a reviewer");
+  await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(entry.locator("code.workflow-diagnostic-code")).toHaveText("published_snapshot_outdated");
+
+  // Preview off: the outdated snapshot is not reported anywhere.
+  await setFeatureFlag(daemon.baseURL, WORKFLOW_MCP_AUTHORING_FLAG_ID, false);
+  await dashboard.reload();
+  await expect(name).toHaveValue("Freezes a reviewer");
+  await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(dashboard.getByRole("heading", { name: "Validation · 0 errors" })).toBeVisible();
+  await expect(dashboard.getByText(STALE, { exact: false })).toHaveCount(0);
 });

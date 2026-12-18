@@ -148,6 +148,35 @@ test("a stale recent list is answered from the cache and refreshed once behind t
   assert.equal(graphqlCalls().length, 1, "one refresh, however many callers asked while it ran");
 });
 
+test("a stale recent list is served at once even when the budget window has passed and the budget read fails", async () => {
+  process.env.FAKE_GH_RATE = `4900 ${new Date(T0 + 10 * 60 * 1000).toISOString()}`;
+  await view("/api/github/repositories"); // cached, with a budget that resets in ten minutes
+  noCalls();
+  clock = T0 + 11 * 60 * 1000; // the list is stale and so is the budget window
+  process.env.FAKE_GH_RATE_LIMIT_FAIL = "1"; // offline: the free budget read fails
+  const response = await request("/api/github/repositories");
+  assert.equal(response.status, 200, "the cached rows, not an error");
+  const stale = (await response.json()) as GitHubRepositoriesView;
+  assert.deepEqual(stale.repositories.map((row) => row.name), ["tool", "widgets", "api", "docs"]);
+  // The refresh behind it read the budget, found it failing, and made no GraphQL call.
+  for (const deadline = Date.now() + 10_000; probeCalls() < 1 && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 25));
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(graphqlCalls().length, 0, "no GraphQL call while the budget could not be read");
+  // Back online, the next ask refreshes it: one budget read, one call, and nobody waited for either.
+  delete process.env.FAKE_GH_RATE_LIMIT_FAIL;
+  process.env.FAKE_GH_RATE = `4900 ${new Date(T0 + 70 * 60 * 1000).toISOString()}`;
+  process.env.FAKE_GH_REPOS = "ada/fresh";
+  const served = await view("/api/github/repositories");
+  assert.equal(served.repositories[0]?.name, "tool", "still the stale rows while the refresh runs");
+  let refreshed = served;
+  for (const deadline = Date.now() + 10_000; refreshed.repositories[0]?.name !== "fresh" && Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    refreshed = await view("/api/github/repositories");
+  }
+  assert.equal(refreshed.repositories[0]?.name, "fresh");
+  assert.equal(graphqlCalls().length, 1, "one refresh, however many asked");
+});
+
 test("hasMore says GitHub holds more than the rows returned", async () => {
   process.env.FAKE_GH_TOTAL = "212";
   assert.equal((await view("/api/github/repositories")).hasMore, true);
@@ -562,6 +591,27 @@ test("one checkout whose origin git is slow to read does not hold back the GitHu
     if (before === undefined) delete process.env.MISSION_GIT_BIN;
     else process.env.MISSION_GIT_BIN = before;
   }
+});
+
+test("a charge made while a report was on its way is not absorbed when the report arrives", async () => {
+  process.env.FAKE_GH_RATE = `51 ${new Date(T0 + 10 * 60 * 1000).toISOString()}`;
+  await view("/api/github/repositories"); // 51 remaining
+  noCalls();
+  // B runs first and reports 50, slowly. A runs after it and is cancelled before it answers: charged one point.
+  process.env.FAKE_GH_RATE_BY_NAME = "slowreport:50:1.2 cancelled:51:5";
+  const slow = view("/api/github/repositories?q=slowreport");
+  await callsReached(1);
+  const leaving = new AbortController();
+  const cancelled = listGitHubRepositories({ query: "cancelled", signal: leaving.signal });
+  await callsReached(2);
+  leaving.abort();
+  await cancelled;
+  await slow; // B's report of 50 arrives after A's charge
+  noCalls();
+  const after = await view("/api/github/repositories?q=nextone");
+  // 50 reported, one point charged for A on top: 49 is under the floor.
+  assert.equal(after.paused !== null, true, "the charge was not erased by the older report");
+  assert.equal(graphqlCalls().length, 0);
 });
 
 test("a call that times out after starting is charged too", async () => {

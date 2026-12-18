@@ -3362,16 +3362,34 @@ The MCP tools are:
   durable work-episode bindings, so running work can report a PR before completion. See
   [MCP task-read access](security.md#mcp-task-reads) for the security contract.
   Neither tool launches, modifies, or reorders work.
-- `get_launch_context(task)` - **read-only operator tool** that shows what Mission Control
-  injected into a task's session at launch: standing instructions, the task skill, task
-  context from shaping and the Mission Control contract, each with its `state`, detail, size,
-  note and text as the daemon stored them. `task` is a call sign, title or id (so "show me what
-  Mission Control injected into Quasar" is one call); a name that fits several tasks is refused
-  with the candidates. It reads `GET /dispatch/launch-context`, the same route as
-  [`mctl describe`](cli.md#mctl-describe), so it works from a hand-started Claude, Codex or Pi
-  session that the registry does not track, for any task in any repository, with no live worker
-  session. A section whose record is gone reads `not kept`, never `none`. It is refused inside a
-  Mission Control worker and needs the Headless mode preview.
+- `get_launch_context(task?, part?, shaper?)` - **read-only operator tool** that shows what
+  Mission Control injected into a task's session at launch, as named parts: `standing`
+  (standing instructions), `skill` (the repository task skill), `contract` (Mission Control's
+  contract and manifest), `context` (a summary: state, entries, bytes, routed skill names and
+  counts), `shapers` (every task shaper that ran, with label, stage, outcome, reason, entries,
+  bytes, duration, truncated and whether a credential value was removed), `skills` (every
+  routed skill with its state, lifecycle point, reason id, router, repositories, verified flag
+  and why it was not announced), `after-work` (the skills that chose the After work and the
+  After work prompt) and `text` (the delivered task context). `part` takes one name or a list;
+  none returns every part. "Show me the task shapers that ran for Quasar and the injected
+  context from the shapers" is one call with `part: ["shapers", "text"]`. The shaping parts
+  read the stored record behind the dashboard's task context card (`GET /api/tasks/:id/shaping`)
+  and never parse the delivered text. That text is stored as one section, so it is never split
+  by shaper: `shaper` narrows `shapers` and `skills` to one shaper and `text` then carries the
+  note "Mission Control stores the delivered context as one section, so this text includes every
+  shaper's entries." `task` is a call sign, part of a title or an id. When it is missing or fits
+  several tasks the answer is the candidates, not an error: running tasks only, newest launch
+  first, each with call sign, title, status, repository and launch time, or the most recently
+  finished tasks marked `finished` when nothing runs. The tool's description tells the model
+  never to guess: offer the first 4 candidates through `AskUserQuestion` in Claude Code (its
+  Other option covers anything else) and as a numbered list on other harnesses. It reads
+  `GET /dispatch/launch-context`, the same route as [`mctl describe`](cli.md#mctl-describe), so
+  it works from a hand-started Claude, Codex or Pi session that the registry does not track, for
+  any task in any repository, with no live worker session. A part whose record is gone reads
+  `not kept`, never `none`. It is refused inside a Mission Control worker and needs the Headless
+  mode preview. In Claude Code the model receives every part in full as JSON and the mod
+  redraws the row (see [Launch context row](headless-mode.md#launch-context-row)); Codex and Pi
+  receive the same parts as labelled plain text.
 - `update_task(taskId, ...)` - edit a task still in the backlog, using the same configuration
   fields and repository selectors as creation, plus `title` and `intent`. Only supplied fields
   change. Null `model` or `effort` restores inheritance; changing `agent` clears either override

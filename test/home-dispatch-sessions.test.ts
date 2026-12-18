@@ -82,7 +82,8 @@ test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule
   assert.equal(f("run this in Mission Control later"), "backlog");
   assert.equal(f("queue it in MC"), "backlog");
   assert.equal(f("park this in mission control"), "backlog");
-  assert.equal(f("schedule that in Mission Control"), "backlog");
+  assert.equal(f("schedule that in Mission Control"), "now", "a bare schedule starts now");
+  assert.equal(f("schedule that in Mission Control for tomorrow"), "backlog", "a time word after it puts it off");
   assert.equal(f("run the tests"), null, "no Mission Control");
   assert.equal(f("what is Mission Control?"), null, "no verb");
   assert.equal(f("run this in the MCP server"), null, "MC only as a whole word");
@@ -94,7 +95,7 @@ test("dispatchIntentFor needs Mission Control by name and a verb, and a schedule
 
 test("dispatchIntentFor ignores work that is only about Mission Control", () => {
   const f = shared.dispatchIntentFor;
-  assert.equal(f("users run a retro in headless mode like in the Mission Control Electron app"), null, "too far apart");
+  assert.equal(f("users run a retro in headless mode like in the Mission Control Electron app"), null, "the app's own name, not a destination");
   assert.equal(f("Please run the tests. Mission Control is the app we are building."), null, "two unrelated sentences");
   assert.equal(f("Explain how the intent matcher interferes with my prompts in Mission Control"), null);
   assert.equal(f("```\nrun this in Mission Control\n```"), null, "fenced code");
@@ -102,10 +103,8 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   assert.equal(f("the docs say `run this in Mission Control`"), null, "inline code");
   assert.equal(f("```\nx\n```\nrun this in Mission Control"), "now", "text after a fence still counts");
   assert.equal(f("Mission Control, please run this"), "now", "either order");
-  assert.equal(f("run one two three four five in Mission Control"), "now", "six words apart");
-  assert.equal(f("run one two three four five six in Mission Control"), null, "seven words apart");
-  assert.equal(f("in Mission Control one two three four five six later"), "backlog", "six words apart, schedule word");
-  assert.equal(f("in Mission Control one two three four five six seven later"), null, "seven words apart, schedule word");
+  assert.equal(f("run one two three four five six in Mission Control"), "now", "no word-gap limit");
+  assert.equal(f("run this in Mission Control one two three four five six seven later"), "backlog", "no word-gap limit for the backlog either");
   // Maintenance of the app itself is not a request to hand it work.
   assert.equal(f("Start Mission Control locally and check the logs"), null);
   assert.equal(f("Fix the Mission Control backlog view"), null);
@@ -114,7 +113,8 @@ test("dispatchIntentFor ignores work that is only about Mission Control", () => 
   assert.equal(f("Put this on Mission Control\u2019s backlog"), "backlog", "curly possessive");
   assert.equal(f("Put this on Mission Control's backlog"), "backlog", "straight possessive");
   assert.equal(f("Work on the Mission Control backlog view"), null, "on without a filing verb is app work");
-  assert.equal(f("Schedule this as a Mission Control task"), "backlog", "the task-filing phrase");
+  assert.equal(f("Schedule this as a Mission Control task"), "now", "the task-filing phrase, with no time word");
+  assert.equal(f("Schedule this as a Mission Control task for next week"), "backlog");
   assert.equal(f("Run this as a Mission Control task"), "now");
   assert.equal(f("Fix the bug as a Mission Control developer would"), null, "as a ... without task is not a filing");
   assert.equal(f("Use Mission Control to run this"), "now", "an explicit use-to hand-off");

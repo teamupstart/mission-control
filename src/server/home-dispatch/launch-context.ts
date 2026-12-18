@@ -1,10 +1,13 @@
 import type { Context, Handler, Hono } from "hono";
 import {
   HomeDispatchTaskLaunchContextQuerySchema,
+  LAUNCH_CONTEXT_PARTS,
+  parseLaunchContextParts,
   HomeDispatchTranscriptQuerySchema,
   TASK_LAUNCH_CONTEXT_CODES,
   type HomeDispatchLaunchContext,
   type HomeDispatchLaunchContextSection,
+  type HomeDispatchLaunchContextCandidates,
   type HomeDispatchLaunchContextTask,
   type HomeDispatchTaskLaunchContext,
   type TaskLaunchContextCode,
@@ -21,7 +24,9 @@ import { taskHasRepository } from "@shared/task.ts";
 import { utf8Bytes } from "../util/utf8.ts";
 import { missionMcpCredential } from "../copilot/caller.ts";
 import { verifyScoutSubmissionCredential } from "../scouts/submission-auth.ts";
+import { taskAfterWorkForReads } from "../shaping/reads.ts";
 import { resolveCaller } from "./caller.ts";
+import { composeParts, launchCandidates } from "./launch-context-parts.ts";
 import { reach } from "./chat.ts";
 import { repoNameOf } from "./inbox.ts";
 import { workerRefusal } from "./sessions.ts";
@@ -500,19 +505,26 @@ const refuseTask = (c: Context, status: 400 | 403 | 404 | 409, error: string, co
   c.json({ error, code, ...extra }, status);
 
 /**
- * `GET /dispatch/launch-context?task=&session=&cwd=` (headless mode): what Mission Control
- * injected into any task at launch, for the operator's own session and `mctl describe`. The task
- * is named by call sign, title or id and may be in any repository and of any origin; the home
+ * `GET /dispatch/launch-context?task=&part=&shaper=&session=&cwd=` (headless mode): what Mission
+ * Control injected into any task at launch, for the operator's own session and `mctl describe`. The
+ * task is named by call sign, title or id and may be in any repository and of any origin; the home
  * session registration, the pane's listing and a live worker are not required. A Mission Control
  * worker is refused by the rule that refuses it registering (`workerRefusal`), from the `session`
- * and `cwd` the caller sends, so a hand-started session needs no registry entry. The sections are
- * those `composeLaunchContext` stored and are never rewritten here, except that a record that is
- * gone is marked "not kept".
+ * and `cwd` the caller sends, so a hand-started session needs no registry entry. The card's sections
+ * are those `composeLaunchContext` stored and are never rewritten here, except that a record that is
+ * gone is marked "not kept". `part` picks which parts come back (none: all); the shaping parts are
+ * read from the task's stored shaping record, as the dashboard's card reads it.
+ *
+ * A missing name, or one that fits several tasks, is not an error: the answer is the candidates
+ * (`composeCandidates`), so the caller can ask which. A name that fits none is a 404.
  */
 export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Handler => async (c) => {
   const query = HomeDispatchTaskLaunchContextQuerySchema.safeParse(c.req.query());
-  if (!query.success) return refuseTask(c, 400, "invalid query: task is required", "invalid_query");
-  const { task: name, session, cwd } = query.data;
+  if (!query.success) return refuseTask(c, 400, "invalid query", "invalid_query");
+  const { task: name, session, cwd, shaper } = query.data;
+  // Repeated `part=` parameters are the same as one comma-separated value.
+  const parts = parseLaunchContextParts(c.req.queries("part")?.join(","));
+  if (!parts.ok) return refuseTask(c, 400, `invalid query: unknown part ${parts.unknown.join(", ")}; the parts are ${LAUNCH_CONTEXT_PARTS.join(", ")}`, "invalid_query");
   // Fail closed: with neither, the caller cannot be shown not to be a worker.
   if (!session && !cwd) return refuseTask(c, 400, "invalid query: send session or cwd so the daemon can tell a worker from an operator", "invalid_query");
   // A managed MCP caller carries a signed credential. One that is present but does not verify is
@@ -529,10 +541,12 @@ export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Han
   }
   worker = worker ?? workerRefusal(deps, session ?? "", cwd);
   if (worker) return refuseTask(c, worker.status as 403, worker.reason, TASK_LAUNCH_CONTEXT_CODES.workerRefused);
-  const match = resolveLaunchTask(deps.registry.listTasks(), name);
+  const tasks = deps.registry.listTasks();
+  if (name === undefined || name.trim() === "") return c.json(composeCandidates(tasks, "missing", "No task was named. Ask which one, then call again with its call sign or id."));
+  const match = resolveLaunchTask(tasks, name);
   if (!match.ok) {
     if (match.reason === "none") return refuseTask(c, 404, `no task named ${name}`, TASK_LAUNCH_CONTEXT_CODES.noSuchTask);
-    return refuseTask(c, 409, `${match.candidates.length} tasks are named ${name}; name one by id`, TASK_LAUNCH_CONTEXT_CODES.ambiguousTask, { candidates: match.candidates.map(taskSummary) });
+    return c.json(composeCandidates(match.candidates, "ambiguous", `${match.candidates.length} tasks fit "${name}". Ask which one, then call again with its id.`));
   }
   const { task } = match;
   const ids = launchRecordIds(task);
@@ -541,17 +555,27 @@ export const taskLaunchContextHandler = (deps: HomeDispatchDeps, app: Hono): Han
   const live = ids.sessionIds
     .map((id) => deps.registry.getSession(id))
     .find((s) => s !== undefined && s.state !== "exited" && liveSessionIsLaunch(task, ids, s) && liveSessionIsOnTask(deps, task, s));
-  let body: HomeDispatchTaskLaunchContext;
+  let launch: HomeDispatchLaunchContext;
+  let notice: string | null = null;
   if (live) {
-    body = { task: taskSummary(task), liveSession: true, notice: null, launch: await launchContextFor(app, c, deps, task, live) };
+    launch = await launchContextFor(app, c, deps, task, live);
   } else {
     const kept = launchContextWithoutSession(task, ids);
-    body = {
-      task: taskSummary(task),
-      liveSession: false,
-      notice: "The worker's session is not live, so turn one cannot be read. Sections marked not kept are not stored anywhere else.",
-      launch: markNotKept(kept.launch, kept.snapshotKept),
-    };
+    notice = "The worker's session is not live, so turn one cannot be read. Sections marked not kept are not stored anywhere else.";
+    launch = markNotKept(kept.launch, kept.snapshotKept);
   }
+  const body: HomeDispatchTaskLaunchContext = {
+    task: taskSummary(task),
+    liveSession: live !== undefined,
+    notice,
+    ...composeParts({ launch, shaping: { ...shapingOf(task), afterWork: taskAfterWorkForReads(task) }, parts: parts.parts, shaper }),
+  };
   return c.json(body);
 };
+
+/** The candidates answer: running tasks, newest launch first, or the latest finished ones when none runs. */
+function composeCandidates(pool: readonly Task[], reason: "missing" | "ambiguous", notice: string): HomeDispatchLaunchContextCandidates {
+  const { candidates, finished } = launchCandidates(pool, { uncapped: reason === "ambiguous" });
+  const tail = finished && candidates.length > 0 ? " No task is running, so these are the most recently finished." : candidates.length === 0 ? " No task has launched." : "";
+  return { reason, finished, notice: notice + tail, candidates };
+}

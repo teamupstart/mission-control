@@ -86,13 +86,6 @@ export function approvesPreview(text: string): boolean {
   return AFFIRMS.test(text) && !REVISES.test(text);
 }
 
-/** The start mode a typed reply asks for: the backlog, starting now, or neither. */
-export function startModeIn(text: string): "now" | "backlog" | null {
-  if (/\b(?:instead of|rather than|not)\b[^.!?]*\bbacklog\b|\bdon'?t (?:shelve|save|queue|park)\b|\b(?:start|run|launch)\b[^.!?]*\b(?:now|immediately)\b/i.test(text)) return "now";
-  if (/\b(?:put|add|save|move|file|send|shelve|queue|park)\b[^.!?]*\bbacklog\b|\bshelve\b|\b(?:queue|park) (?:it|this)\b|\bfor later\b/i.test(text)) return "backlog";
-  return null;
-}
-
 /** The hint a prompt that asks for Mission Control work carries. */
 export function runHint(intent: DispatchIntent): string {
   const what = intent === "now" ? "run this now" : "save this to the backlog";

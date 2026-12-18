@@ -1,4 +1,4 @@
-import { dispatchIntentFor, type DispatchIntent } from "@shared/home-dispatch.ts";
+import { dispatchIntentFor, startModeIn, type DispatchIntent } from "@shared/home-dispatch.ts";
 import {
   RUN_APPROVAL_LINE,
   RUN_BACKLOG_LINE,
@@ -15,7 +15,6 @@ import {
   namesMctlRun,
   previewConfirmFrom,
   sameValues,
-  startModeIn,
 } from "@shared/headless-run-gate.ts";
 import { isPersonReply, type SubmittedPrompt } from "./launcher-tool.ts";
 
@@ -34,23 +33,44 @@ import { isPersonReply, type SubmittedPrompt } from "./launcher-tool.ts";
  * Claude's `mctl run` in Bash is refused outright. Pure state, no engine import, so a test drives it directly.
  */
 
-let open = false;
-/** The turn already filed its one task. */
-let spent = false;
-/** Claude's last turn in an open turn ended on a question or on a preview, so the operator's next typed reply continues it. */
-let clarifying = false;
-/** A preview ran in the current turn: the turn is waiting on the operator whether or not it ended on a question. */
-let previewedThisTurn = false;
-/** The values the last preview resolved, which the real call must repeat. `null` before a preview or when it was not ready. */
-let preview: Record<string, unknown> | null = null;
-/** The operator's typed reply came after the last preview, and approved it: a revision or a question does not. */
-let approved = false;
-/** When the task starts, as the operator asked: a preview that says otherwise is not approvable. */
-let startMode: DispatchIntent = "now";
-/** The last preview disagreed with the start mode and was dropped. */
-let modeConflict = false;
-/** A real call ended with no answer, so a task may exist: nothing is retried without a fresh preview and reply. */
-let unknownOutcome = false;
+/** Everything the gate remembers. One object with one initial state, so a reset cannot miss a field. */
+interface GateState {
+  /** The turn may preview or call `run_task`. */
+  open: boolean;
+  /** The turn already filed its one task. */
+  spent: boolean;
+  /** Claude's last turn in an open turn ended on a question or on a preview, so the operator's next typed reply continues it. */
+  clarifying: boolean;
+  /** A preview ran in the current turn: the turn is waiting on the operator whether or not it ended on a question. */
+  previewedThisTurn: boolean;
+  /** The values the last preview resolved, which the real call must repeat. `null` before a preview or when it was not ready. */
+  confirm: Record<string, unknown> | null;
+  /** The operator's typed reply came after the last preview, and approved it: a revision or a question does not. */
+  approved: boolean;
+  /** When the task starts, as the operator asked. */
+  startMode: DispatchIntent;
+  /** A real call ended with no answer, so a task may exist: nothing is retried without a fresh preview and reply. */
+  unknownOutcome: boolean;
+}
+
+const INITIAL: Readonly<GateState> = {
+  open: false,
+  spent: false,
+  clarifying: false,
+  previewedThisTurn: false,
+  confirm: null,
+  approved: false,
+  startMode: "now",
+  unknownOutcome: false,
+};
+
+let g: GateState = { ...INITIAL };
+
+/** The one rule tying a preview to the request: it starts the task exactly when the operator asked, and shelves it exactly when they asked. */
+const agreesWithStartMode = (confirm: Record<string, unknown>, mode: DispatchIntent): boolean => (confirm.shelve === true) === (mode === "backlog");
+
+/** The preview the real call may repeat: the last one, if it agrees with the start mode. Nothing else is approvable. */
+const approvablePreview = (): Record<string, unknown> | null => (g.confirm !== null && agreesWithStartMode(g.confirm, g.startMode) ? g.confirm : null);
 
 /** A prompt that calls the request off. A substantive answer that also declines an option ("No, use backend", "don't run a review") is not one. */
 const OFF_WORDS = String.raw`cancel|never\s*mind|nevermind|forget (?:it|that)|abort|scrap (?:it|that)|call it off`;
@@ -66,25 +86,12 @@ const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.tes
 
 /** Forgets everything: a new conversation starts closed. */
 export function resetRunGate(): void {
-  open = false;
-  spent = false;
-  clarifying = false;
-  previewedThisTurn = false;
-  preview = null;
-  approved = false;
-  startMode = "now";
-  modeConflict = false;
-  unknownOutcome = false;
+  g = { ...INITIAL };
 }
 
 /** Closes the gate and drops the preview, so nothing approved before it can be used. */
 function close(): void {
-  open = false;
-  clarifying = false;
-  approved = false;
-  preview = null;
-  modeConflict = false;
-  unknownOutcome = false;
+  g = { ...g, open: false, clarifying: false, approved: false, confirm: null, unknownOutcome: false };
 }
 
 /**
@@ -99,51 +106,31 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   }
   // A prompt that calls the request off ends it, whatever else the matcher reads in it: a reply to a preview
   // or a question by any wording, a first prompt only when it opens with the cancellation.
-  if (clarifying ? withdraws(prompt.text) : FIRST_OFF.test(prompt.text)) {
+  if (g.clarifying ? withdraws(prompt.text) : FIRST_OFF.test(prompt.text)) {
     close();
     return null;
   }
   const matched = dispatchIntentFor(prompt.text);
   // The reply to a preview that names Mission Control again ("yes, run it in Mission Control") still answers it.
-  const replying = clarifying && preview !== null && !spent;
-  if (replying) {
-    // The operator may change when it starts, in words, and so lifts a start mode a preview disagreed with.
-    startMode = startModeIn(prompt.text) ?? startMode;
-    approved = approvesPreview(prompt.text);
-    // A reply that moves the start mode away from the stored preview leaves that preview unapprovable until it is redone.
-    if (preview !== null && (preview.shelve === true) !== (startMode === "backlog")) {
-      preview = null;
-      modeConflict = true;
-      approved = false;
-    }
-    open = true;
-    clarifying = false;
+  if (g.clarifying && g.confirm !== null && !g.spent) {
+    // The operator may change when it starts, in words; a preview that no longer agrees stops being approvable.
+    const startMode = startModeIn(prompt.text) ?? g.startMode;
+    g = { ...g, startMode, approved: approvesPreview(prompt.text), open: true, clarifying: false };
     return null;
   }
   // A new request carries a new task's worth of authority and starts without a preview.
-  if (matched !== null) {
-    spent = false;
-    preview = null;
-    approved = false;
-    startMode = matched;
-    modeConflict = false;
-    unknownOutcome = false;
-  }
   // A reply to a question that is not about a preview keeps the request's own authority, and approves nothing.
-  if (matched === null && clarifying) startMode = startModeIn(prompt.text) ?? startMode;
-  open = matched !== null || clarifying;
-  clarifying = false;
+  g = matched !== null
+    ? { ...g, spent: false, confirm: null, approved: false, startMode: matched, unknownOutcome: false, open: true, clarifying: false }
+    : { ...g, startMode: g.clarifying ? (startModeIn(prompt.text) ?? g.startMode) : g.startMode, open: g.clarifying, clarifying: false };
   return matched;
 }
 
 /** A turn of the main conversation ended: an open turn that previewed or ended on a question waits for the operator's reply. */
 export function runGateTurnComplete(answer: string, agentId: string | undefined): void {
   if (agentId !== undefined) return;
-  clarifying = open && (previewedThisTurn || endsWithQuestion(answer));
-  open = false;
-  previewedThisTurn = false;
   // An approval covers the turn that follows it and no other.
-  approved = false;
+  g = { ...g, clarifying: g.open && (g.previewedThisTurn || endsWithQuestion(answer)), open: false, previewedThisTurn: false, approved: false };
 }
 
 /** The arguments of a `run_task` call as the operator's preview stood for them: everything but the call's own bookkeeping. */
@@ -154,15 +141,16 @@ function valuesOf(call: Record<string, unknown>): Record<string, unknown> {
 
 /** The sentence a `run_task` call is refused with, or `null` when it may run. */
 export function runGateTaskRefusal(call: Record<string, unknown>): string | null {
-  if (!open) return RUN_NOT_ASKED_LINE;
-  if (spent) return RUN_ONCE_LINE;
+  if (!g.open) return RUN_NOT_ASKED_LINE;
+  if (g.spent) return RUN_ONCE_LINE;
   if (call.dryRun === true) return null;
+  const preview = approvablePreview();
   if (preview === null) {
-    if (unknownOutcome) return RUN_UNKNOWN_LINE;
-    if (modeConflict) return startMode === "backlog" ? RUN_BACKLOG_LINE : RUN_NOW_LINE;
+    if (g.unknownOutcome) return RUN_UNKNOWN_LINE;
+    if (g.confirm !== null) return g.startMode === "backlog" ? RUN_BACKLOG_LINE : RUN_NOW_LINE;
     return RUN_PREVIEW_FIRST_LINE;
   }
-  if (!approved) return RUN_APPROVAL_LINE;
+  if (!g.approved) return RUN_APPROVAL_LINE;
   return sameValues(valuesOf(call), preview) ? null : RUN_MISMATCH_LINE;
 }
 
@@ -175,24 +163,15 @@ export function runGateTaskResult(call: Record<string, unknown>, text: string | 
   if (text === null) return;
   if (isError) {
     // A real call that timed out or lost its answer may still have filed a task, and the approval must not file it twice.
-    if (call.dryRun !== true && /may already exist/i.test(text)) {
-      preview = null;
-      approved = false;
-      unknownOutcome = true;
-    }
+    if (call.dryRun !== true && /may already exist/i.test(text)) g = { ...g, confirm: null, approved: false, unknownOutcome: true };
     return;
   }
   if (call.dryRun === true) {
     const confirm = previewConfirmFrom(text);
-    // A preview whose start disagrees with what the operator asked for (a shelved task previewed as a start) is not approvable.
-    modeConflict = confirm !== null && (confirm.shelve === true) !== (startMode === "backlog");
-    preview = modeConflict ? null : confirm;
-    if (preview !== null) unknownOutcome = false;
-    previewedThisTurn = true;
-    approved = false;
+    g = { ...g, confirm, approved: false, previewedThisTurn: true, unknownOutcome: confirm !== null && agreesWithStartMode(confirm, g.startMode) ? false : g.unknownOutcome };
     return;
   }
-  if (filedATask(text)) spent = true;
+  if (filedATask(text)) g = { ...g, spent: true };
 }
 
 /** The sentence a Bash call is refused with, or `null` when it may run: every `mctl run` is, dry run or not. */

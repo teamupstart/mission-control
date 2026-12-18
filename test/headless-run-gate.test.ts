@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dispatchIntentFor } from "../src/shared/home-dispatch.ts";
+import { dispatchIntentFor, startModeIn } from "../src/shared/home-dispatch.ts";
 import {
   MCTL_RUN_PERMISSION_RULE,
   RUN_BASH_LINE,
@@ -496,4 +496,13 @@ test("an explicit After work choice is carried through the confirmation", () => 
   assert.match(runGateTaskRefusal(review) ?? "", /exactly the values/, "the configured default cannot replace the choice");
   const { workflowId: _omitted, ...without } = none;
   assert.match(runGateTaskRefusal(without) ?? "", /exactly the values/, "an omitted After work is not the previewed one");
+});
+
+test("one backlog vocabulary: a reply names the backlog in the words the matcher does", () => {
+  for (const words of ["park it", "shelve it", "queue this", "put it on the backlog", "save it for later", "add it to the Mission Control backlog"]) {
+    assert.equal(startModeIn(words), "backlog", words);
+  }
+  assert.equal(dispatchIntentFor("Save this in Mission Control for later"), "backlog", "the matcher reads the same words");
+  for (const words of ["start it now", "run it immediately", "not the backlog", "instead of the backlog", "don't shelve it"]) assert.equal(startModeIn(words), "now", words);
+  for (const words of ["yes", "nothing is in the backlog", "the backlog view is fine", "use opus"]) assert.equal(startModeIn(words), null, words);
 });

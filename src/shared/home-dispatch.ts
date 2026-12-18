@@ -147,10 +147,20 @@ const WORD = /[\p{L}\p{N}_'-]+/gu;
 
 /** The operator names the backlog: a destination ("to the Mission Control backlog"), a backlog task, `shelve`, or `queue` or `park` with an object. */
 const BACKLOG_NAMED = new RegExp(
-  String.raw`\b(?:to|in|into|on|onto)\s+(?:(?:the|my|our)\s+)?(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b(?!\s+(?:view|page|tab|column|ui|screen|code|logic|bugs?|issues?|filters?|list|panel))` +
+  // A preposition after a state word is a report, not a destination: "nothing is in the backlog".
+  String.raw`(?<!\b(?:is|are|was|were|nothing|not|already)\s)\b(?:to|in|into|on|onto)\s+(?:(?:the|my|our)\s+)?(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b(?!\s+(?:view|page|tab|column|ui|screen|code|logic|bugs?|issues?|filters?|list|panel))` +
     String.raw`|\bbacklog\s+(?:tasks?|items?|tickets?|it|this|that)\b|\bsave\b[^.!?]*\bfor\s+later\b|\bshelv(?:e|es|ed|ing)\b|\b(?:queue|park)\s+(?:it|this|that|these|them|up|a|an|the|my)\b`,
   "i",
 );
+/** A reply that asks to start now, or to leave the backlog: "start it now", "not the backlog". */
+const START_NOW = /\b(?:instead of|rather than|not)\b[^.!?]*\bbacklog\b|\bdon'?t (?:shelve|save|queue|park)\b|\b(?:start|run|launch)\b[^.!?]*\b(?:now|immediately)\b/i;
+
+/** The start mode a typed reply asks for: starting now, the backlog (the same words the matcher reads), or neither. */
+export function startModeIn(text: string): DispatchIntent | null {
+  if (START_NOW.test(text)) return "now";
+  return BACKLOG_NAMED.test(text) ? "backlog" : null;
+}
+
 /** A clock time: "3 pm", "3:30", "noon". It sits apart from the word list because "p.m." ends in a dot. */
 const CLOCK_TIME = /\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)(?!\w)|\b\d{1,2}:\d{2}\b|\b(?:noon|midnight)\b/i;
 /** A sentence that asks how, whether or where instead of handing work over: "How do I create a task in Mission Control?". "Could you create a task ..." is a request and stays eligible. */

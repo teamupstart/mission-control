@@ -72,6 +72,7 @@ export const defaultHomeDeps: HomeDeps = {
 
 /** What a new home needs: what to run, where, and under what name. */
 export interface HomeSpec {
+  beforeSpawn?: () => void;
   name: string;
   cwd: string;
   argv: readonly string[];
@@ -182,6 +183,7 @@ export function homeBackends(
           // Dispatch is background work. It must not move the operator away from the
           // multiplexer surface they are using when a new home is created.
           select: false,
+          ...(spec.beforeSpawn ? { beforeSpawn: spec.beforeSpawn } : {}),
         }),
       kill: sessions.kill,
     });
@@ -207,7 +209,8 @@ export function homeBackends(
             return panes === null ? null : new Map(panes.filter((p) => p.tabTitle).map((p) => [p.tabTitle, p.paneId] as const));
           }
         : null,
-      open: (spec) => spawn.tab({ argv: spec.argv, title: spec.name, cwd: spec.cwd }),
+      open: (spec) => spawn.tab({ argv: spec.argv, title: spec.name, cwd: spec.cwd,
+        ...(spec.beforeSpawn ? { beforeSpawn: spec.beforeSpawn } : {}) }),
       // Declared, not forgotten: a tab is not a group, and this is the null that says the
       // agent's pid is the only handle its teardown has.
       kill: null,
@@ -321,10 +324,13 @@ export async function launchHome(
     };
   }
   let last = "";
+  const beforeSpawn = ownsLaunch
+    ? () => { if (!ownsLaunch()) throw new Error("The task no longer owns this terminal launch."); }
+    : spec.beforeSpawn;
   for (const backend of backends) {
     // Handoff setup, name inventory, or a previous backend can yield to cancellation.
-    if (ownsLaunch && !ownsLaunch()) throw new Error("The task no longer owns this terminal launch.");
-    const r = await backend.open(spec);
+    beforeSpawn?.();
+    const r = await backend.open(beforeSpawn ? { ...spec, beforeSpawn } : spec);
     if (r.ok) return {
       ok: true,
       backend,

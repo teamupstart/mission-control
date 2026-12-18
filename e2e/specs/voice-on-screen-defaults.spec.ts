@@ -22,12 +22,17 @@ test.describe("fresh install on-screen defaults", () => {
   test("fresh install defaults reflect in Voice Settings > On screen and live voice displays", async ({ dashboard: page, daemon }) => {
     const configRequested = Promise.withResolvers<void>();
     const releaseConfig = Promise.withResolvers<void>();
+    // Hold the first GET only. `times: 1` would be spent by whatever request reaches the route first, and the voice
+    // card countdown reads the daemon clock with `HEAD /api/voice/config`: when that landed first, the GET went through
+    // unheld, `configRequested` never resolved, and the test sat until its 120 s timeout.
+    let held = false;
     await page.route("**/api/voice/config", async (route) => {
-      if (route.request().method() !== "GET") return route.continue();
+      if (held || route.request().method() !== "GET") return route.continue();
+      held = true;
       configRequested.resolve();
       await releaseConfig.promise;
       await route.continue();
-    }, { times: 1 });
+    });
 
     const style = page.getByLabel("Transcript style");
     const limit = page.getByLabel("Maximum transcript words");

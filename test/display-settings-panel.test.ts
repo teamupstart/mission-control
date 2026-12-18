@@ -82,7 +82,7 @@ test("DisplaySettingsPanel opens on the six-card overview hub with live saved su
   assert.match(html, /Blocked: In Needs you/);
   assert.match(html, /Terminal/);
   assert.match(html, /Markdown on/);
-  assert.match(html, /Line: Condensed/);
+  assert.match(html, /Line: Disabled/);
 });
 
 test("unknown jumpAnchor leaves DisplaySettingsPanel on the overview hub", () => {
@@ -310,23 +310,23 @@ test("each Display sub-panel renders its back button, sibling tablist, controls,
   }
 });
 
-test("ResidentDrawerInertNote points to Placement when display-settings-hub is on and Residents when off", () => {
-  const stackedHtml = renderToStaticMarkup(
+test("ResidentDrawerInertNote points to Placement by default and Residents when display-settings-hub is off", () => {
+  const hubHtml = renderToStaticMarkup(
     createElement(
       FeatureFlagsContext.Provider,
       { value: { enableAll: false, overrides: {} } },
       createElement(ResidentDrawerInertNote, { what: "Resident name with call sign" }),
     ),
   );
-  assert.match(stackedHtml, /Settings → Display → Residents\)/);
-  assert.doesNotMatch(stackedHtml, /Placement/);
+  assert.match(hubHtml, /Settings → Display → Placement → Where residents live\)/);
 
-  const hubHtml = renderToStaticMarkup(
+  const stackedHtml = renderToStaticMarkup(
     createElement(
       FeatureFlagsContext.Provider,
-      { value: { enableAll: false, overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: true } } },
+      { value: { enableAll: false, overrides: { [DISPLAY_SETTINGS_HUB_FLAG_ID]: false } } },
       createElement(ResidentDrawerInertNote, { what: "Resident name with call sign" }),
     ),
   );
-  assert.match(hubHtml, /Settings → Display → Placement → Where residents live\)/);
+  assert.match(stackedHtml, /Settings → Display → Residents\)/);
+  assert.doesNotMatch(stackedHtml, /Placement/);
 });

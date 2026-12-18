@@ -17,10 +17,10 @@ their existing execution paths.
 
 <a id="judge-policy-inheritance"></a>
 
-Ordinary new bindings capture the judge policy while
-[per-judge repair limits](workflows.md#per-judge-repair-limits-preview) are enabled.
-Bindings saved without a judge policy keep ordinary repair behavior if the feature is enabled
-later. Reattached bindings and sibling repository bindings inherit the anchor binding's policy,
+Ordinary new bindings capture the version's [per-judge repair limits](workflows.md#per-judge-repair-limits)
+policy (or the application default when an older authored version has none).
+Legacy bindings saved without a judge policy keep ordinary repair behavior.
+Reattached bindings and sibling repository bindings inherit the anchor binding's policy,
 including an absent policy.
 
 The engine counts distinct earlier rounds in which the same Persona node returned a failing

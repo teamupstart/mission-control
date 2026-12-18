@@ -17,6 +17,7 @@ import {
   type PanelVerdict,
 } from "@shared/ensemble-strategies/panel-vote.ts";
 import { runStructured, type StructuredAttemptObserver, parseModelReply } from "../../llm/structured.ts";
+import { LiveRunDraining } from "../../live-run.ts";
 import { providerJsonSchema } from "../../llm/json-schema.ts";
 import {
   assembleEvidencePacket,
@@ -68,6 +69,7 @@ interface JudgeRun {
   judge: EnsemblePanelJudgeSpec;
   record: ReviewEvaluationRecord;
   verdict: PanelVerdict | null;
+  draining?: true;
 }
 
 /**
@@ -261,13 +263,14 @@ async function runJudge(
       const startedAt = callStarts.get(attempt) ?? runtime.now();
       const finishedAt = runtime.now();
       context.persist.finishCall(callId, {
-        state: callResult.error ? "failed" : callResult.parsed ? "succeeded" : "failed",
+        state: callResult.draining ? "interrupted" : callResult.parsed ? "succeeded" : "failed",
         finishedAt,
         durationMs: Math.max(0, finishedAt - startedAt),
         inputBytes: callInputBytes.get(attempt) ?? 0,
         outputBytes: callResult.raw ? Buffer.byteLength(callResult.raw, "utf8") : 0,
         costUsd: null,
-        errorCode: callResult.error ? "review_infrastructure" : callResult.parsed ? null : "review_parse",
+        errorCode: callResult.draining ? "live_run_draining" : callResult.error ? "review_infrastructure"
+          : callResult.parsed ? null : "review_parse",
       });
     },
   };
@@ -288,9 +291,19 @@ async function runJudge(
       (raw) => parseModelReply(raw, PanelBallotSchema),
       `The ${judge.label} ballot`,
       observer,
-      { shapeGuaranteed: runtime.guaranteesSchema(execution.runnerId) },
+      { shapeGuaranteed: runtime.guaranteesSchema(execution.runnerId), deferOnDrain: true },
     ),
-  );
+  ).catch((error: unknown) => {
+    if (error instanceof LiveRunDraining) return error;
+    throw error;
+  });
+
+  if (result instanceof LiveRunDraining) {
+    return {
+      judge, verdict: null, draining: true,
+      record: { evaluationId, execution, status: "interrupted", result: null, error: result.message },
+    };
+  }
 
   if (result.kind === "failed") {
     const interrupted = stopped || context.signal.aborted || !context.stillActive();
@@ -414,7 +427,8 @@ async function run(context: ReviewDriverContext): Promise<ReviewOutcome> {
         .filter((run) => run.record.error !== null)
         .map((run) => `${run.judge.label}: ${run.record.error}`)
         .join("; ");
-    return { ok: false, kind: interrupted ? "interrupted" : "invalid_output", detail, evaluations };
+    const kind = runs.some((run) => run.draining) ? "draining" : interrupted ? "interrupted" : "invalid_output";
+    return { ok: false, kind, detail, evaluations };
   }
 
   return {

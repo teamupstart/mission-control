@@ -206,6 +206,16 @@ const SLOW_WORKFLOW_CONTEXT_MS = 5_000;
  * than tight, because the window has to survive a loaded CI runner opening a page in it, and
  * the spec waits on the outcome rather than on the clock.
  */
+/**
+ * A pull request draft Preflight whose runner crashes before it answers, the way a headless call
+ * behind an authenticating proxy does: exit 1 with the proxy URL, credentials included, on
+ * stderr. It is not a provider refusal, so nothing upstream scrubs it; the capture error must.
+ * The marker rides in the staged draft, and the crash stops once the spec writes the release
+ * file into the record dir, so a Retry can recover the same capture.
+ */
+const PREFLIGHT_PROXY_CRASH = "E2E_PREFLIGHT_PROXY_CRASH";
+const PREFLIGHT_PROXY_RELEASE = "preflight-proxy-release";
+
 const SLOW_FAIL_VERDICT = "E2E_SLOW_FAIL_VERDICT";
 const SLOW_FAIL_VERDICT_MS = 15_000;
 /**
@@ -1215,6 +1225,11 @@ function runHeadlessSdk() {
         terminal_reason: "api_error", session_id: SESSION_ID,
         errors: [TOKEN_REFUSAL_DIAGNOSTIC] });
       process.exit(0);
+    }
+    if (prompt.includes("Preflight the frozen pull request draft.") && prompt.includes(PREFLIGHT_PROXY_CRASH)
+      && !(recordDir && existsSync(join(recordDir, PREFLIGHT_PROXY_RELEASE)))) {
+      process.stderr.write("proxy https://e2e-user:e2e-secret@proxy.invalid:8080 refused the connection\n");
+      process.exit(1);
     }
     const answer = headlessAnswer(prompt);
     let structuredOutput;

@@ -7,6 +7,7 @@ import { _electron as electron, type ElectronApplication, type Page } from "play
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { assertElectronGuiLaunchAllowed } from "../../test/helpers/electron-gui.ts";
 
 /**
@@ -128,6 +129,7 @@ test("the desktop window opens in the remembered skin background, and the dashbo
     // ---- picking Default in the desktop dashboard repaints the window; the daemon records it ----
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("tab", { name: "Display" }).click();
+    await openDisplaySection(page, "Theme & layout");
     const picker = page.getByRole("radiogroup", { name: "Skin" });
     await picker.getByRole("radio", { name: "Default", exact: true }).check();
     await expect.poll(() => liveBackground(application!)).toBe(DEFAULT_BG);
@@ -178,6 +180,7 @@ test("Daylight chosen in a browser opens the first desktop launch light, startup
 
   // ---- the operator picks Daylight in a plain browser tab, which has no desktop bridge ----
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Theme & layout");
   const picker = page.getByRole("radiogroup", { name: "Skin" });
   await picker.getByRole("radio", { name: "Daylight", exact: true }).check();
   await expect(page.locator("html")).toHaveAttribute("data-skin", "daylight");

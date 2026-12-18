@@ -7307,25 +7307,26 @@ export type SessionActionCapabilities = z.infer<typeof SessionActionCapabilities
 // requires a position; the MCP layout input leaves it optional for the daemon to fill.
 const WORKFLOW_DRAFT_NODE_FIELDS = {
   session: { id: WorkflowNodeIdSchema, kind: z.literal("session") },
-  persona: {
-    id: WorkflowNodeIdSchema,
-    kind: z.literal("persona"),
-    personaId: WorkflowIdSchema,
-    // `.optional()` and deliberately NOT `.default(...)`: absence is the persisted spelling of
-    // "inherit the Persona's own routing", and a default would write the field onto every
-    // legacy graph the moment one was read back.
-    executionOverride: WorkflowNodeExecutionOverrideSchema.optional(),
-    recheckAfterRepair: z.boolean().optional(),
-  },
+  persona: { id: WorkflowNodeIdSchema, kind: z.literal("persona"), personaId: WorkflowIdSchema },
   all_pass: { id: WorkflowNodeIdSchema, kind: z.literal("all_pass") },
   check: { id: WorkflowNodeIdSchema, kind: z.literal("check"), slot: z.enum(WORKFLOW_CHECK_SLOTS) },
   session_action: { id: WorkflowNodeIdSchema, kind: z.literal("session_action"), sessionActionId: WorkflowIdSchema },
   end: { id: WorkflowNodeIdSchema, kind: z.literal("end"), outcome: WorkflowOutcomeSchema },
 } as const;
 
+// A Persona node's fields that follow its position. Kept after it so a parsed draft keeps the key
+// order it has always serialized with.
+const WORKFLOW_PERSONA_NODE_TAIL = {
+  // `.optional()` and deliberately NOT `.default(...)`: absence is the persisted spelling of
+  // "inherit the Persona's own routing", and a default would write the field onto every
+  // legacy graph the moment one was read back.
+  executionOverride: WorkflowNodeExecutionOverrideSchema.optional(),
+  recheckAfterRepair: z.boolean().optional(),
+} as const;
+
 export const WorkflowDraftNodeSchema = z.discriminatedUnion("kind", [
   z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.session, position: WorkflowPointSchema }),
-  z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.persona, position: WorkflowPointSchema }),
+  z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.persona, position: WorkflowPointSchema, ...WORKFLOW_PERSONA_NODE_TAIL }),
   z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.all_pass, position: WorkflowPointSchema }),
   z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.check, position: WorkflowPointSchema }),
   z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.session_action, position: WorkflowPointSchema }),
@@ -7336,7 +7337,7 @@ export const WorkflowDraftNodeSchema = z.discriminatedUnion("kind", [
 const LayoutPointSchema = WorkflowPointSchema.strict().optional();
 export const WorkflowLayoutNodeSchema = z.discriminatedUnion("kind", [
   z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.session, position: LayoutPointSchema }),
-  z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.persona, position: LayoutPointSchema }),
+  z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.persona, position: LayoutPointSchema, ...WORKFLOW_PERSONA_NODE_TAIL }),
   z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.all_pass, position: LayoutPointSchema }),
   z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.check, position: LayoutPointSchema }),
   z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.session_action, position: LayoutPointSchema }),

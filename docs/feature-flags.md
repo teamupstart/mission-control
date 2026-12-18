@@ -6,6 +6,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Voice form fill](voice.md#voice-form-fill-preview) (`voice-form-fill`),
 [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview) (`voice-conversation`),
+[Independent voice surface placement](voice.md#independent-voice-surface-placement-preview) (`voice-surface-placement`, opt-in),
 [Outcome ledger](outcome-ledger.md) (`outcome-ledger`),
 [Focused Inbox](attention-and-alerts.md#focused-inbox-preview) (`focused-inbox`),
 [Close source item when deleting backlog tasks](dispatch-and-backlog.md#close-a-source-item-when-deleting-a-backlog-task) (`backlog-delete-close-source`),
@@ -89,6 +90,13 @@ Upstart's, so it is not turned on for every installation.
 Enable all and Alpha updates leave it off. Only the operator can opt in to sending speech,
 the four eligible Dispatch fields and available choices to model providers. Turning off either
 flag stops active filling in every window and leaves the draft available for manual editing.
+
+**Independent voice surface placement** (`voice-surface-placement`) is an
+[opt-in flag](#opt-in-flags) that requires Voice addressing (`voice`). Enable all and Alpha updates
+leave it off until chosen individually. Turning it off hides independent placement controls and
+returns rendering to the single **Confirmation card** (`ui.voice.confirmation`) setting while
+preserving saved independent placements in SQLite for when it is re-enabled. See
+[Independent voice surface placement](voice.md#independent-voice-surface-placement-preview).
 
 **Direct decision answers** (`inbox-direct-answers`) is on by default. Turn it off under
 **Settings > Feature flags > Advanced** to return to the legacy option-only controls. While it is

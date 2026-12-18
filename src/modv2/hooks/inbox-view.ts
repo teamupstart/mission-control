@@ -20,7 +20,6 @@ import {
 import { formNodes, formOf, type FormActions, type FormProgress } from "./inbox-form.ts";
 import { NO_FIX_PROGRESS, fixNodes, type FixActions, type FixProgress } from "./inbox-fixes.ts";
 import { activityLine, activityTurns, followedActivity, type ChatLive } from "./inbox-activity.ts";
-import { NO_RETRO, retroNoteNodes, retroOfferNodes, retroPickerNodes, type RetroActions, type RetroProgress } from "./inbox-retro.ts";
 import { launchCard, type LaunchActions, type LaunchCard, type LaunchCardState } from "./inbox-launch.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 import { BUILD_COMMAND, LOAD_COMMAND } from "./version.ts";
@@ -95,8 +94,6 @@ export interface InboxSnapshot {
   acting: string | null;
   /** What the person has chosen for the workflow fixes on offer. Absent reads as nothing chosen. */
   fixes?: FixProgress;
-  /** Retro buttons, results and the picker. Absent reads as no retro anywhere. */
-  retro?: RetroProgress;
   /** The keyboard shortcuts, or null while the Headless mode flag is off: no keycaps and no sheet. */
   shortcuts: ShortcutsSnapshot | null;
 }
@@ -131,7 +128,7 @@ export interface PlanTarget extends AnswerTarget {
   revisionHash: string;
 }
 
-export interface InboxActions extends LaunchActions, FormActions, FixActions, RetroActions {
+export interface InboxActions extends LaunchActions, FormActions, FixActions {
   /** Closes the notice on screen. */
   dismissNotice: () => void;
   selectTab: (tab: InboxTab) => void;
@@ -166,8 +163,6 @@ const rule = (width: number): PaneNode => text([span("─".repeat(Math.max(8, Ma
 
 export function inboxNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions): InboxNode[] {
   if (snapshot.shortcuts?.sheet) return sheetNodes(snapshot.shortcuts, columns, actions);
-  // The picker `/mission-retro` opens when no worker is followed; only while Headless mode is on.
-  if (fixAware(snapshot) && snapshot.retro?.picking && !snapshot.chat) return retroPickerNodes(snapshot.sections, snapshot.retro, columns, actions);
   return snapshot.chat ? followNodes(snapshot, snapshot.chat, columns, actions) : listNodes(snapshot, columns, actions);
 }
 
@@ -263,11 +258,6 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
   if (!sections) return out;
 
   const cards = cardsFor(snapshot, sections, columns);
-  // A retro result for a task with no card on this tab (a finished task picked from `/mission-retro`) has no row to sit under, so it leads the list.
-  if (fixAware(snapshot)) {
-    const drawn = new Set(cards.map((card) => card.follow.taskId));
-    for (const taskId of snapshot.retro?.notes.keys() ?? []) if (!drawn.has(taskId)) out.push(...retroNoteNodes(taskId, snapshot.retro ?? NO_RETRO, actions));
-  }
   if (cards.length === 0) out.push(text([span(TAB_EMPTY[snapshot.tab], "meta")]));
   // A backlog task has no session, so its card is only read: there is no conversation to follow.
   const followable = snapshot.tab !== "backlog";
@@ -275,9 +265,6 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
     const chord = followable ? slotChord(snapshot, sections, plain.follow.taskId) : null;
     const card = chord ? withKeycap(plain, keycap(chord), columns) : plain;
     const waiting = snapshot.tab === "needs-you" ? sections.needsYou.find((item) => item.taskId === card.follow.taskId) : undefined;
-    const item = sections.items.find((candidate) => candidate.taskId === card.follow.taskId);
-    // Only while Headless mode is on does a read carry offers worth drawing: a read kept from before it went off draws none.
-    const retro = fixAware(snapshot) && item ? retroNodes(snapshot, item, columns, actions) : [];
     const controls = waiting
       ? [
           ...answerNodes(snapshot, waiting, columns, actions),
@@ -285,25 +272,15 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
           ...formNodes(waiting, snapshot.forms?.get(waiting.pending?.reviewId ?? ""), columns, snapshot.answering === waiting.pending?.reviewId, actions),
           // A read the controller still holds from before Headless mode went off offers nothing to run.
           ...(fixAware(snapshot) ? fixNodes(waiting, snapshot.fixes ?? NO_FIX_PROGRESS, columns, actions) : []),
-          ...retro,
           ...(noticeSitsUnder(snapshot, waiting.taskId) ? noticeNodes(snapshot, actions) : []),
         ]
-      : retro;
+      : [];
     out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
   }
   const more = tabCount(sections, snapshot.tab) - cards.length;
   if (more > 0) out.push(text([span(`… ${more} more in Mission Control`, "meta")]));
   // No link to the dashboard here: the banner already shows where Mission Control is.
   return out;
-}
-
-/**
- * What a task's row says and offers about its retro: what happened to the last one, else the offer
- * (a line saying why, then Run retro). Nothing when it has neither, and no disabled placeholder.
- */
-function retroNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, columns: number, actions: InboxActions): PaneNode[] {
-  const progress = snapshot.retro ?? NO_RETRO;
-  return [...retroNoteNodes(item.taskId, progress, actions), ...retroOfferNodes(item, progress, columns, actions)];
 }
 
 /** Options a question offers as buttons, at most, as v1's pane draws them. */
@@ -451,8 +428,6 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
   out.push(card ? { kind: "card", card, press: null } : text([span(clip(plain(chat.title), columns), "strong")]));
   const resident = found?.needsYou ? null : followedResident(snapshot, chat);
   if (resident) out.push(...residentNodes(snapshot, resident, actions));
-  // The retro, for a task the daemon offers one for, or a result from running one (a retro run from the picker too).
-  if (fixAware(snapshot)) out.push(...(found ? retroNodes(snapshot, found.item, columns, actions) : retroNoteNodes(chat.taskId, snapshot.retro ?? NO_RETRO, actions)));
 
   // Waiting on the person: say so and send them to the attention inbox. The decision itself is never
   // made here; decision controls stay out of a conversation window.

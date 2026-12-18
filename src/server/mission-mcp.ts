@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import type { Task, TaskKind } from "@shared/types.ts";
 import { taskGrillsFirst } from "@shared/task.ts";
 import { MISSION_MCP_PROBE_ENV, MISSION_MCP_RESTRICTED_ONLY_TOOLS } from "@shared/mission-mcp-calls.ts";
+import { workflowLibraryCallTags } from "@shared/workflow-library-mcp.ts";
 import {
   PRODUCT_ISSUE_CLIENT_ENV,
   type ProductIssueClient,
@@ -104,6 +105,7 @@ export const MISSION_MCP_TOOLS = [
   "report_blocker",
   "clear_blocker",
   "mission_settings",
+  "workflow_library",
   "report_awaiting",
   "clear_awaiting",
   "get_intent",
@@ -245,6 +247,10 @@ export const COPILOT_MISSION_MCP_TOOLS = [
   "get_resident_instructions",
   "mission_settings:find",
   "mission_settings:get",
+  // Workflow authoring through MCP (Phase 1 of `docs/plans/mcp-workflow-authoring/`): every read
+  // operation, `describe` and the dry-run `validate` included, on any turn. Phase 3 appends the
+  // writes here and to the wake-refused list.
+  ...workflowLibraryCallTags("read"),
   // Loop.
   "schedule_next_iteration",
   // Show (Phase 3): open a screen, point at an element, or start a tour. Never on a wake turn.

@@ -1,4 +1,5 @@
 /** Shared request contracts for the MCP client and its daemon-owned authorization boundary. */
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { z } from "zod";
 import {
   CancelWorkflowRunSchema,
@@ -111,6 +112,14 @@ export function workflowActionPath(request: z.infer<typeof WorkflowActionRequest
   }
   return `/api/workflow-runs/${encodeURIComponent(request.runId)}/${request.action}`;
 }
+
+/**
+ * The largest serialized tool result a workflow MCP tool returns: the client's stdio buffer, less
+ * room for the JSON-RPC envelope and newline. A larger frame would overflow the client's buffer
+ * and break the connection, so `get_workflow_run` and `workflow_library` answer with a short
+ * refusal instead. Shared so the MCP client and the daemon route measure against one budget.
+ */
+export const WORKFLOW_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
 
 /**
  * The `get_workflow_run` result when the run detail is too large for MCP.

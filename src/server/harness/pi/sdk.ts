@@ -343,13 +343,15 @@ class PiSdkSession implements SdkSessionHandle {
     turn: SdkTurn,
     whenBusy: PiStreamingBehavior | null,
   ): Promise<"started" | "steered" | "refused-busy"> {
-    // Pi reads idle once it has settled, before `abort()` returns. A turn started in that window
-    // would have its queued steers cleared and its state completed by the interrupt, so it waits.
-    if (this.interrupting?.session === this.session) await this.interrupting.promise;
     const images = turn.images?.length
       ? await Promise.all(turn.images.map((image) => encodeImage(image.path, image.mediaType)))
       : undefined;
-    // A stop during the interrupt wait or the image encode leaves nothing to hand the text to.
+    // Pi reads idle once it has settled, before `abort()` returns. A turn started in that window
+    // would have its queued steers cleared and its state completed by the interrupt, so it waits.
+    // Checked AFTER the encode, which yields long enough for an interrupt to start, and nothing
+    // awaits between here and the prompt call below.
+    if (this.interrupting?.session === this.session) await this.interrupting.promise;
+    // A stop during the encode or the interrupt wait leaves nothing to hand the text to.
     this.requireLive();
     const session = this.session;
     const sessionId = session.sessionId;

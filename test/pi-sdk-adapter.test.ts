@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -1594,5 +1596,51 @@ test("a pending send that Pi handled leaves the count of a newer send of the sam
   } finally {
     gate.resolve();
     await handle.stop();
+  }
+});
+
+test("a send whose image encoding outlasts the start of an interrupt waits for that interrupt before it reaches Pi", async () => {
+  // A FIFO holds the encode open until the test writes to it, so the interrupt can begin mid-encode.
+  const fifoDir = tempDir("pi-sdk-fifo-");
+  const fifo = join(fifoDir, "gated-shot.png");
+  execFileSync("mkfifo", [fifo]);
+  let released = false;
+  const release = async (): Promise<void> => {
+    if (released) return;
+    released = true;
+    await writeFile(fifo, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  };
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  const gate = deferred();
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    const sending = handle.send({ text: "with an image", images: [{ path: fifo, mediaType: null }] });
+    await settle();
+    assert.equal(session.deliveries.length, 1, "the send is blocked reading the image");
+
+    // The interrupt starts only now, after the send passed the point where it used to look.
+    session.abortGate = gate.promise;
+    const interrupting = handle.interrupt();
+    await settle();
+    await release();
+    // Wait out the encode: a send that skipped the interrupt would reach Pi within a few
+    // milliseconds of it, so one that has not by now is waiting on the interrupt.
+    const deadline = Date.now() + 300;
+    while (session.deliveries.length === 1 && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(session.deliveries.length, 1, "no prompt reaches Pi while the interrupt is still aborting");
+
+    gate.resolve();
+    await interrupting;
+    assert.equal(await sending, "started");
+    assert.equal(session.deliveries.length, 2);
+    assert.equal(session.deliveries[1]!.images.length, 1);
+  } finally {
+    gate.resolve();
+    await release();
+    await handle.stop();
+    rmSync(fifoDir, { recursive: true, force: true });
   }
 });

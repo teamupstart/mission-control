@@ -7463,8 +7463,11 @@ export class Registry extends EventEmitter {
       if (!s || s.cwd !== snapshot.cwd || s.runtime !== "sdk" || s.state === "exited" || !taskHasRepository(s.task ?? {})) continue;
       // Every refresh is also the session's heartbeat, branch change or not. A driver session has
       // no other event that moves `lastSeen` while it sits on one branch, and `ensureWorkEpisode`
-      // refuses to adopt a branch into an episode that started after `lastSeen`. `lastSeen` is
-      // excluded from `sessionEqual`, so an unchanged branch still emits nothing.
+      // refuses to adopt a branch into an episode that started after `lastSeen`. The write is the
+      // usual copy, set and gated emit. The gate sends nothing for a heartbeat alone because
+      // `lastSeen` is `alwaysEqual` in `SESSION_FIELD_COMPARATORS`: the discovery sweep moves it
+      // on every tick by definition, and no client renders it (the card's "last seen" reads
+      // `lastActivity`), so an unchanged branch must not churn SSE.
       const next: Session = {
         ...s,
         gitBranch: snapshot.branch,

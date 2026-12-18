@@ -24,8 +24,8 @@ import {
   syncInbox,
   type InboxSession,
 } from "./inbox-pane.ts";
-import { readMctlRuns, runHint } from "@shared/headless-run-gate.ts";
-import { resetRunGate, runGatePrompt, runGateRefusal, runGateSpend, runGateTurnComplete } from "./run-gate.ts";
+import { RUN_TASK_TOOL, runHint } from "@shared/headless-run-gate.ts";
+import { resetRunGate, runGateBashRefusal, runGatePrompt, runGateTaskRefusal, runGateTaskResult, runGateTurnComplete } from "./run-gate.ts";
 import { HEADLESS_SHORTCUTS, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import { CONTROL_DISPATCH_COMMAND, LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
@@ -36,6 +36,7 @@ import {
   launcherKey,
   launcherRegistered,
   launcherSubmit,
+  launcherKnownOff,
   launcherLive,
   launcherMenuUp,
   launcherSessionId,
@@ -581,12 +582,12 @@ export function register(on: On, options: PluginOptions): void {
     const taken = isPersonReply(e) ? await launcherSubmit($, e.text) : null;
     if (taken) return taken;
     // The gate opens only for a prompt the operator typed that asks for Mission Control work; that prompt
-    // also carries the hint that tells Claude to run `mctl run` itself, naming this session.
-    const intent = runGatePrompt(e);
+    // also carries the hint that tells Claude to preview with `run_task` and wait for the reply.
+    // With Headless mode known to be off none of this applies: the gate stays closed and Claude's tools behave as before.
+    const intent = launcherKnownOff() ? null : runGatePrompt(e);
     // A new dispatch request moves the conversation on: a fix the operator declined must not be approved by the reply to it.
     if (intent) dropPendingWorkflowFix();
-    const sessionId = launcherSessionId();
-    if (intent && sessionId !== null && launcherLive()) return next({ ...e, context: [...(e.context ?? []), runHint(intent, sessionId)] });
+    if (intent && launcherLive()) return next({ ...e, context: [...(e.context ?? []), runHint(intent)] });
     return next(e);
   });
 
@@ -605,15 +606,24 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
 
-  // Claude starts a task by running `mctl run` itself: this lets one through only in a turn the operator opened.
-  on("tool.call", { tool: "Bash" }, async ($, e, next) => {
-    const refusal = runGateRefusal(e.command, launcherSessionId());
+  // Claude starts a task with `run_task`: a preview in a turn the operator opened, then one real call after their typed
+  // reply, with the previewed values. The gate reads the result, so only a call that filed a task spends the request.
+  on("tool.call", { tool: RUN_TASK_TOOL }, async ($, e, next) => {
+    if (launcherKnownOff()) return next(e);
+    const call = e as unknown as Record<string, unknown>;
+    const refusal = runGateTaskRefusal(call);
     if (refusal !== null) return { deny: refusal };
-    // One request starts one task: a live run spends the turn's authority for good. A failed shell call is
-    // not proof that no task was filed (a later command may have failed, or the launch timed out), so
-    // nothing is given back: the operator asks again.
-    if (readMctlRuns(e.command).runs.some((run) => !run.dryRun)) runGateSpend();
-    return next(e);
+    const answered = await next(e);
+    // A veto by another hook, or a call the operator declined at a permission prompt, answers with no result.
+    runGateTaskResult(call, "deny" in answered && answered.deny !== undefined ? null : (answered.text ?? null), answered.isError === true);
+    return answered;
+  });
+
+  // Claude no longer starts a task from the shell: every `mctl run` it attempts, dry run or not, is refused.
+  on("tool.call", { tool: "Bash" }, async ($, e, next) => {
+    // Not behind the Headless flag: `mctl setup`'s Bash pre-approval still applies with it off, so the shell stays refused.
+    const refusal = runGateBashRefusal(e.command);
+    return refusal !== null ? { deny: refusal } : next(e);
   });
 
   // The same two-call rule for a fix to a blocked workflow run: a first call proposes, a confirm runs it after the person's reply.

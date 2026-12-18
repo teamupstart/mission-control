@@ -271,8 +271,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
+  // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "b78d0145c36fe0b5cb05df069406c43051307c4fa9cf53085fe1b662c9a90ff3");
+    "4c5d21841de197558b17c36ea5631ac274b7563e988ec05630484d567fa63c4c");
 });
 
 function sourceFiles(dir: string): string[] {

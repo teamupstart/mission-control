@@ -428,10 +428,10 @@ test("text typed beside Chat about it stays, and goes to the agent as context", 
   const result = await agentResult(daemon, id);
   expect(result.status).toBe("answered");
   expect(result.response).toMatch(
-    new RegExp(`^Plan decisions submitted:\\n\\n• ${question.replace("?", "\\?")}\\n  → Chat about it\\n  Context: does v2 still read v1 files\\?\\n\\nThe human wants to discuss`),
+    new RegExp(`^Plan decisions submitted:\\n\\n• ${question.replace("?", "\\?")}\\n  → Chat about it\\n  Note: does v2 still read v1 files\\?\\n\\nThe human wants to discuss`),
   );
   expect(result.selections).toEqual([
-    { decisionId: "format", selected: [], other: "does v2 still read v1 files?", chat: true },
+    { decisionId: "format", selected: [], other: null, chat: true, note: "does v2 still read v1 files?" },
   ]);
 });
 

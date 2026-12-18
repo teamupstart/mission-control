@@ -278,8 +278,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
+  // Promoting storage-ledger, inbox-direct-answers, relayed-goal-amendments, automatic-worktree-cleanup,
+  // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
+  // updates GET /api/feature-flags and the newly default-on routes in the oracle.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a647123d6d9bb546be7953a0525124ae794d244c3c096dc7f54c040f1f0be175");
+    "0693b8882bace2593d8924a6c6659a0fc7b81c40860cf3c3bbddbc1cf917289c");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -165,7 +165,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
   await referenceNameOf(identity).fill("");
   await expect(identity.getByText("Type a name to see how you would say it.")).toBeVisible();
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 3. Edits apply");
+  await expect(editor).toContainText("Revision 3. Active hours and wake cadence apply on save. Other edits apply");
   await expect.poll(async () => {
     const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
     const profile = profiles.find((candidate) => candidate.id === captain.id);

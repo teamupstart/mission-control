@@ -106,7 +106,7 @@ test("Dispatch takes over an active Settings lookup and leaves the spoken draft 
   await dispatch.getByRole("button", { name: "Close", exact: true }).click();
   await expect(dispatch).toBeHidden();
   await expect(page).toHaveURL(settings);
-  await expect(page.getByRole("tablist", { name: "Display sections" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Display sections" })).toBeVisible();
   await expect(lookup(page)).toBeHidden();
   await capture(page, "dispatch-return");
   expect(writes).toEqual([]);
@@ -391,7 +391,7 @@ test("the Achievements switch and flag both unregister the word", async ({ dashb
   await flag(daemon, "achievements", false);
   await removed;
   await expect(page.getByRole("tab", { name: "Achievements" })).toHaveCount(0);
-  await expect(page.getByRole("tablist", { name: "Display sections" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Display sections" })).toBeVisible();
   await expectOrdinaryRouting();
   await say("Settings");
   await expect(lookup(page)).toBeVisible();

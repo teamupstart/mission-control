@@ -303,7 +303,7 @@ test("a local badge correction keeps the withdrawn preview out of the next provi
   expect(response.ok(), await response.text()).toBe(true);
   expect(response.request().postDataJSON().selections).toEqual([
     { decisionId: "layout", selected: ["left"], other: null },
-    { decisionId: "db", selected: [], other: "Local disk", note: "Keep the index" },
+    { decisionId: "db", selected: [], other: "Local disk" },
   ]);
   expect(posts).toHaveLength(1);
 });

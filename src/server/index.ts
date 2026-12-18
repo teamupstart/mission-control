@@ -96,7 +96,7 @@ import { QueueManager } from "./queue.ts";
 import { getForemanConfig } from "./foreman/config.ts";
 import { startPoller } from "./discovery/poller.ts";
 import { createDaemonRetentionObserver, retentionNudgesEnabled, subscribeNativeLeaseReturns } from "./task-worktree-retention.ts";
-import { createDaemonWorktreeSweep } from "./worktrees/automatic-cleanup-daemon.ts";
+import { createDaemonWorktreeSweep, subscribeCleanupAttention } from "./worktrees/automatic-cleanup-daemon.ts";
 import { SdkSupervisor } from "./sdk/supervisor.ts";
 import { startDiscoveryAfterSdkRestore } from "./sdk/startup.ts";
 import { PendingTurnManager } from "./pending-turns.ts";
@@ -1011,6 +1011,12 @@ let stopPoller = () => {};
 const worktreeSweep = createDaemonWorktreeSweep({
   registry, worktrees, operations: worktreeOperations, tasks, notice: (notice) => { reports.postNotice(notice); },
 });
+// A question the previous daemon was answering is never answered: bring its card back. Then the
+// registry's snapshot reads the sweep's attention state live, and task and worktree changes
+// re-validate it between sweeps.
+worktreeSweep.clearStalePendingOnBoot();
+registry.setWorktreeCleanupAttentionReader(() => worktreeSweep.attentionState());
+const stopCleanupAttention = subscribeCleanupAttention(registry, worktreeSweep);
 // Retention's removal of a finished task's checkout goes to the sweep's holding area while the
 // preview is on.
 tasks.useCheckoutHolding(worktreeSweep.checkoutHolding());
@@ -1690,6 +1696,7 @@ async function shutdown(): Promise<void> {
   // reading checkouts the allocator is about to reconcile, and one still running past that
   // would report "unreadable" about trees that were healthy when it started.
   stopNativeLeaseNudges();
+  stopCleanupAttention();
   await retentionObserver.stop();
   await managedReturns.stop();
   await recovery.stop();

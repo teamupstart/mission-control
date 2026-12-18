@@ -77,6 +77,20 @@ export interface ReconcileResult {
   unpurged: number;
 }
 
+/** One holding-area entry that is not plainly held: stuck mid-move, mid-restore or mid-purge. */
+export interface StuckHoldingEntry {
+  id: string;
+  kind: HeldKind;
+  class: SweepClass;
+  /** Where it was taken from, and where Restore would put it. */
+  originalPath: string;
+  /** Where its files are while they are in the holding area. */
+  contentPath: string;
+  repoRoot: string | null;
+  bytes: number | null;
+  state: "moving" | "restoring" | "purging";
+}
+
 /** What one purge removed, and how many due entries it had to keep because Git refused. */
 export interface PurgeResult {
   count: number;
@@ -190,6 +204,22 @@ export class WorktreeHolding {
 
   async list(): Promise<HeldCheckoutView[]> {
     return (await this.manifests()).filter((m) => m.state === "held").map(view).sort((a, b) => b.heldAt - a.heldAt);
+  }
+
+  /**
+   * Entries reconcile or a purge could not finish: a move or restore whose Git links could not
+   * be repaired, or a purge Git refused. Each is one record the operator can act on, rather
+   * than the counts `reconcile` and `purgeDue` return. Read on the holding area's own chain, so
+   * a hold, restore or purge in flight is never mistaken for a stuck one.
+   */
+  listStuck(): Promise<StuckHoldingEntry[]> {
+    return this.serialized(async () => (await this.manifests(true))
+      .filter((manifest): manifest is Manifest & { state: StuckHoldingEntry["state"] } => manifest.state !== "held")
+      .map((manifest) => ({
+        id: manifest.id, kind: manifest.kind, class: manifest.class, originalPath: manifest.originalPath,
+        contentPath: join(this.deps.root, manifest.id, CONTENT), repoRoot: manifest.repoRoot, bytes: manifest.bytes,
+        state: manifest.state,
+      })));
   }
 
   async total(): Promise<SweepTally> {

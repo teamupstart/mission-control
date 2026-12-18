@@ -9,9 +9,9 @@ import { TrustGrantSummary } from "./TrustPanel.tsx";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
-import { EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { EDITABLE_INTENT_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { IntentChangesLedger } from "./IntentChangesLedger.tsx";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { useFeatureFlag, useFeatureFlagLookup } from "../useFeatureFlag.ts";
 import type { ForemanEpisode, ForemanEpisodeSummary, NoteDisposition } from "@shared/types.ts";
 import type { ModelChoiceSpec } from "@shared/model-choice.ts";
 import { FOREMAN_EPISODE_LEDGER, episodeOutcome } from "@shared/foreman.ts";
@@ -20,6 +20,7 @@ import {
   FOREMAN_DEFAULT_TAB,
   FOREMAN_SETTINGS_TABS,
   foremanTabForAnchor,
+  foremanAnchorVisible,
   foremanVisibleAnchors,
   type ForemanSettingsTabId,
 } from "../lib/foreman-settings-tabs.ts";
@@ -430,7 +431,8 @@ export function ForemanSettingsPanel({
   const { config, status, episodes, update, error } = state;
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const editableIntent = useFeatureFlag(EDITABLE_INTENT_FLAG_ID);
-  const workflowAutoSubmit = useFeatureFlag(WORKFLOW_AUTO_SUBMIT_FLAG_ID);
+  // One flag answer for every preview-gated row and its tab's count (`FOREMAN_FLAGGED_ANCHORS`).
+  const flagOn = useFeatureFlagLookup();
   const allowlist = config?.repoAllowlist ?? [];
   // Same rule as the two skip flags below: an absence renders as the schema default the
   // daemon is already enforcing, so a web build newer than its daemon never draws a posture
@@ -605,7 +607,7 @@ export function ForemanSettingsPanel({
             {FOREMAN_SETTINGS_TABS.map((group) => {
               const selected = tab === group.id;
               // A preview-gated row counts only while its flag draws it.
-              const shown = foremanVisibleAnchors(group, (id) => id === WORKFLOW_AUTO_SUBMIT_FLAG_ID && workflowAutoSubmit).length;
+              const shown = foremanVisibleAnchors(group, flagOn).length;
               const count = shown === 1 ? "1 setting" : `${shown} settings`;
               return (
                 <Tooltip key={group.id} label={`Show Foreman ${group.label} settings - ${count}`}>
@@ -778,7 +780,7 @@ export function ForemanSettingsPanel({
                 </p>
               </div>
 
-              {workflowAutoSubmit && (
+              {foremanAnchorVisible("foreman/auto-submit-unstarted-workflows", flagOn) && (
                 <div className="kb-row" data-anchor="foreman/auto-submit-unstarted-workflows">
                   <div className="kb-row-text">
                     <span className="kb-row-label">Auto-submit idle bound workflows</span>

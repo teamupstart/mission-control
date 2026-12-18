@@ -21090,13 +21090,8 @@ function unstartedSubmitWins(
 ): { ok: true; carried: WorkflowAutoSubmitRecord | null } | { ok: false } {
   if (outcome === "auto_submitted") {
     const armed = armedRecordFor(stored, expected);
-    const observedArmed = observed !== null
-      && observed.state === "armed"
-      && observed.bindingId === expected.bindingId
-      && observed.workflowVersionId === expected.workflowVersionId
-      && observed.episodeKey === expected.episodeKey
-      && observed.generation <= expected.generation;
-    if (!armed || !observedArmed || armed.generation !== observed.generation) return { ok: false };
+    const observedArmed = armedRecordFor(observed, expected);
+    if (!armed || !observedArmed || armed.generation !== observedArmed.generation) return { ok: false };
     return { ok: true, carried: armed };
   }
   const storedCurrent = recordFor(stored, expected);
@@ -21361,9 +21356,9 @@ export function holdWorkflowUnstarted(
 ): HoldWorkflowUnstartedResult {
   return inAutoSubmitTransaction<HoldWorkflowUnstartedResult>(d, () => {
     const stored = readWorkflowAutoSubmit(noteKey, d);
-    if (stored && episodeHeldAt(stored, identity) !== null) return { ok: true, record: stored, idempotent: true };
     const current = recordFor(stored, identity);
     if (current?.state === "submitting" || current?.state === "submitted") return { ok: false, reason: "submit_in_progress" };
+    if (stored && episodeHeldAt(stored, identity) !== null) return { ok: true, record: stored, idempotent: true };
     const armed = armedRecordFor(stored, identity);
     const record: WorkflowAutoSubmitRecord = {
       ...identity,

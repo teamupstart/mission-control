@@ -7,6 +7,7 @@ import { ForemanSettingsPanel } from "../src/web/components/ForemanSettingsPanel
 import {
   FOREMAN_FLAGGED_ANCHORS,
   FOREMAN_SETTINGS_TABS,
+  foremanAnchorVisible,
   foremanTabForAnchor,
   foremanVisibleAnchors,
 } from "../src/web/lib/foreman-settings-tabs.ts";
@@ -119,4 +120,21 @@ test("a tab counts a preview-gated row only while its flag draws it", () => {
   }));
   assert.ok(!off.includes('data-anchor="foreman/auto-submit-unstarted-workflows"'), "the row drew with its preview off");
   assert.match(off, new RegExp(`Safety<span class="sc-tab-count" aria-hidden="true">${safety.anchors.length - 1}</span>`));
+});
+
+test("every preview-gated anchor draws its row and counts in its tab under the same flag answer", () => {
+  const state: ForemanState = { config: null, status: null, backlogPlan: null, episodes: [], update: async () => true, refresh: async () => {}, error: null };
+  for (const [anchor, flag] of Object.entries(FOREMAN_FLAGGED_ANCHORS)) {
+    const group = FOREMAN_SETTINGS_TABS.find((tab) => (tab.anchors as readonly string[]).includes(anchor));
+    assert.ok(group && flag, `${anchor} is gated but grouped in no tab`);
+    for (const on of [true, false]) {
+      const html = renderToStaticMarkup(createElement(FeatureFlagsContext.Provider,
+        { value: { enableAll: false, overrides: { [flag]: on } } },
+        createElement(ForemanSettingsPanel, { state, onNavigate: () => {} })));
+      assert.equal(html.includes(`data-anchor="${anchor}"`), on, `${anchor} row with ${flag} ${on ? "on" : "off"}`);
+      assert.equal(foremanAnchorVisible(anchor, (id) => id === flag && on), on);
+      const shown = foremanVisibleAnchors(group, (id) => id === flag && on).length;
+      assert.match(html, new RegExp(`${group.label}<span class="sc-tab-count" aria-hidden="true">${shown}</span>`));
+    }
+  }
 });

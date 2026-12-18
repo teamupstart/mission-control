@@ -32,6 +32,7 @@ const {
   getQueueRow,
   readWorkflowAutoSubmit,
   beginWorkflowUnstartedSubmit,
+  settleWorkflowUnstartedSubmit,
   refuseInterruptedWorkflowUnstartedSubmits,
 } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -850,6 +851,54 @@ test("the countdown carries to a later generation of the episode; Hold persists 
   assert.equal(fresh?.heldAt, null, "the Hold reached a new episode");
   assert.ok(armWorkflowUnstarted(seeded.noteKey, { ...expectedFor(seeded, "intent:2:2"), generation: fresh!.generation },
     "unknown_skip", Date.now(), Date.now() + 60_000), "a new episode could not arm");
+});
+
+test("a refused Submit now after a Hold keeps the Hold for the rest of the episode", async () => {
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_AUTO_SUBMIT_FLAG_ID, enabled: true });
+  const seeded = seed("hold-refused", { decision: RETIRED_PENDING });
+  const expected = expectedFor(seeded);
+  arm(seeded, 30_000);
+  const held = await hold(seeded.sessionId, expected);
+  assert.equal(held.status, 200, await held.clone().text());
+  const heldAt = readWorkflowAutoSubmit(seeded.noteKey)!.heldAt;
+  assert.ok(heldAt);
+
+  // The operator's Submit now over the held record wins, then its start is refused.
+  const begun = beginWorkflowUnstartedSubmit({
+    noteKey: seeded.noteKey,
+    sessionCwd: repo,
+    expected,
+    cause: "artifact_only",
+    observedRecord: readWorkflowAutoSubmit(seeded.noteKey),
+    consumedOutcome: "retired",
+    outcome: "operator_submitted",
+    summary: "test",
+    now: Date.now(),
+  });
+  assert.equal(begun.ok, true);
+  const refused = settleWorkflowUnstartedSubmit(seeded.noteKey, expected,
+    { state: "refused", refusal: "A run is already open.", refusalCode: "run_active" }, Date.now());
+  assert.equal(refused?.state, "refused");
+  assert.equal(refused?.heldAt, heldAt, "the refused start dropped the Hold");
+
+  // The row shows both the refusal and the Hold, with no countdown, and Foreman stays refused.
+  const facts = project(seeded.sessionId);
+  assert.equal(facts?.heldAt, heldAt, "the refused row lost its Hold");
+  assert.equal(facts?.dueAt, null);
+  assert.equal(facts?.refusal, "A run is already open.");
+  assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "held");
+  // A repeated Hold answers with the standing one and writes nothing.
+  assert.equal((await hold(seeded.sessionId, expected)).status, 200);
+  assert.equal(readWorkflowAutoSubmit(seeded.noteKey)?.state, "refused");
+
+  // A later generation of the same episode is still held: nothing arms it again.
+  const generation = completeAnotherGeneration(seeded, 90_000);
+  registry.getSession(seeded.sessionId)!.instrumented = true;
+  const later = project(seeded.sessionId);
+  assert.equal(later?.generation, generation);
+  assert.equal(later?.heldAt, heldAt, "the Hold did not reach the next generation after a refusal");
+  assert.equal(armWorkflowUnstarted(seeded.noteKey, { ...expected, generation }, "unknown_skip", Date.now(), Date.now() + 60_000),
+    null, "a held episode was armed again after a refused Submit now");
 });
 
 test("Foreman reads one view per bound session, with the auto-submit authority it needs", async () => {

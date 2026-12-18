@@ -11,6 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  episodeHeldAt,
   intentEpisodeKey,
   matchesUnstartedExpected,
   WorkflowUnstartedExpectedSchema,
@@ -274,6 +275,21 @@ test("a Hold covers its episode at every generation, and never counts down", () 
   assert.equal(later?.heldAt, NOW - 1_000, "the Hold did not reach a later generation of its episode");
   const otherEpisode = workflowUnstarted(input({ record: { ...held, episodeKey: "intent:0:0" }, autoSubmitEnabled: true }));
   assert.equal(otherEpisode?.heldAt, null, "a Hold reached another episode");
+});
+
+test("a Hold outlives a refused Submit now: heldAt, not the held state, is the Hold", () => {
+  const refused: WorkflowAutoSubmitRecord = {
+    bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 1, cause: "artifact_only",
+    armedAt: NOW - 60_000, dueAt: NOW + 60_000, heldAt: NOW - 1_000, state: "refused", runId: null,
+    refusal: "A run is already open.", refusalCode: "run_active",
+  };
+  const identity = { bindingId: "b1", workflowVersionId: "v1", episodeKey: "intent:1:1", generation: 2 };
+  assert.equal(episodeHeldAt(refused, identity), NOW - 1_000);
+  assert.equal(episodeHeldAt({ ...refused, state: "submitting" }, identity), NOW - 1_000);
+  assert.equal(episodeHeldAt({ ...refused, heldAt: null }, identity), null, "a refusal with no Hold read as held");
+  const same = workflowUnstarted(input({ record: refused, autoSubmitEnabled: true }));
+  assert.equal(same?.heldAt, NOW - 1_000);
+  assert.equal(same?.dueAt, null, "a held refusal counted down");
 });
 
 test("Accept intent and start keeps the unresolved cause once the intent is accepted", () => {

@@ -49,15 +49,21 @@ export const FOREMAN_FLAGGED_ANCHORS: Readonly<Partial<Record<string, FeatureFla
   "foreman/auto-submit-unstarted-workflows": WORKFLOW_AUTO_SUBMIT_FLAG_ID,
 };
 
+/**
+ * Whether the panel draws this anchor under the given flags. The one answer for both a gated
+ * row and its tab's count, so adding an entry to `FOREMAN_FLAGGED_ANCHORS` gates both at once.
+ */
+export function foremanAnchorVisible(anchor: string, flagOn: (id: FeatureFlagId) => boolean): boolean {
+  const flag = FOREMAN_FLAGGED_ANCHORS[anchor];
+  return flag === undefined || flagOn(flag);
+}
+
 /** The group's anchors the panel draws under the given flags. */
 export function foremanVisibleAnchors(
   group: (typeof FOREMAN_SETTINGS_TABS)[number],
   flagOn: (id: FeatureFlagId) => boolean,
 ): readonly string[] {
-  return (group.anchors as readonly string[]).filter((anchor) => {
-    const flag = FOREMAN_FLAGGED_ANCHORS[anchor];
-    return flag === undefined || flagOn(flag);
-  });
+  return (group.anchors as readonly string[]).filter((anchor) => foremanAnchorVisible(anchor, flagOn));
 }
 
 export type ForemanSettingsTabId = (typeof FOREMAN_SETTINGS_TABS)[number]["id"];

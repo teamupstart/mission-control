@@ -3594,8 +3594,8 @@ countdown carries to the new completion and runs out one quiet window after it. 
 instruction from you starts again from step 1.
 
 **Hold** on the row or in the bind dialog stops the automatic start for the current instruction.
-The row then reads "Auto-submit held for this instruction" and keeps **Submit now**. A new
-instruction from you clears the hold. **Dismiss** only hides the row: it does not stop the
+The row then reads "Auto-submit held for this instruction" and keeps **Submit now**. If a
+**Submit now** after a hold is refused, the hold stays. Only a new instruction from you clears it. **Dismiss** only hides the row: it does not stop the
 countdown.
 
 Foreman never starts these on its own, and they keep the notice row with **Submit now** only:

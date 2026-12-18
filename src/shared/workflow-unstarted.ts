@@ -69,7 +69,8 @@ export const WORKFLOW_AUTO_SUBMIT_REFUSAL_CODE_MAX = 80;
  * The daemon's record of one unstarted episode. Written only by the daemon. A submit writes
  * `submitting`, then `submitted` or `refused`, in one transaction with the completion decision it
  * settles. Delivering the precondition (the continuation, or the first held-gap relay) writes
- * `armed` with `armedAt` and `dueAt`; the operator's **Hold** writes `held` with `heldAt`.
+ * `armed` with `armedAt` and `dueAt`; the operator's **Hold** writes `held` with `heldAt`, and a
+ * later submit carries `heldAt` through `submitting` and `refused`, so the Hold outlives a refusal.
  */
 export const WorkflowAutoSubmitRecordSchema = z.object({
   bindingId: z.string().min(1).max(200),
@@ -140,6 +141,9 @@ export function recordFor(
   return record && matchesUnstartedExpected(record, identity) ? record : null;
 }
 
+/** The part of a record that places it in an episode: its identity and its state. */
+type EpisodeSubject = Pick<WorkflowAutoSubmitRecord, "bindingId" | "workflowVersionId" | "episodeKey" | "generation" | "state">;
+
 /**
  * Whether a stored record belongs to this binding, version and intent episode at this work
  * generation or an earlier one. Arming and Hold are about the episode, not one generation: the
@@ -147,7 +151,7 @@ export function recordFor(
  * a new accepted human prompt opens a new episode.
  */
 function sameEpisode(
-  record: WorkflowAutoSubmitRecord,
+  record: EpisodeSubject,
   identity: WorkflowUnstartedExpected,
 ): boolean {
   return record.bindingId === identity.bindingId
@@ -160,21 +164,25 @@ function sameEpisode(
  * The armed record that covers this identity: armed for this generation, or for an earlier
  * generation of the same episode. Null when the episode is not armed.
  */
-export function armedRecordFor(
-  record: WorkflowAutoSubmitRecord | null,
+export function armedRecordFor<R extends EpisodeSubject>(
+  record: R | null,
   identity: WorkflowUnstartedExpected,
-): WorkflowAutoSubmitRecord | null {
+): R | null {
   return record && record.state === "armed" && sameEpisode(record, identity) ? record : null;
 }
 
-/** When the operator held auto-submit for this identity's episode, or null when it is not held. */
+/**
+ * When the operator held auto-submit for this identity's episode, or null when it is not held.
+ *
+ * The Hold is `heldAt`, not the `held` state: an operator's Submit now over a held record carries
+ * `heldAt` through `submitting` into `refused`, so a refused start does not lift the Hold, and a
+ * later generation of the same episode still reads as held.
+ */
 export function episodeHeldAt(
   record: WorkflowAutoSubmitRecord | null,
   identity: WorkflowUnstartedExpected,
 ): number | null {
-  return record && record.state === "held" && record.heldAt !== null && sameEpisode(record, identity)
-    ? record.heldAt
-    : null;
+  return record && record.heldAt !== null && sameEpisode(record, identity) ? record.heldAt : null;
 }
 
 /** The body of both operator routes. */

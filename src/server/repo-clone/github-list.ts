@@ -25,6 +25,7 @@ import { REPOSITORY_CLONE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { classifyGitHubSsoRefusal } from "@shared/github-sso.mjs";
 import { requireFeature } from "../feature-flags/index.ts";
 import { isScanUnavailable, listRepos } from "../repos.ts";
+import { loopbackOriginOnly } from "../loopback.ts";
 import { sessionControlCallerRefusal } from "../session-control.ts";
 import { classifyGhFailure, runGh } from "./gh.ts";
 import { findNamedCheckout, statusForRepoCloneError } from "./resolve.ts";
@@ -47,6 +48,8 @@ const SEARCH_QUERY_MAX = 256;
  * call (aliased fields), up to this many. Owners beyond that are not searched, and the view says how many.
  */
 const SEARCH_MAX_STRINGS = 3;
+/** When a search refused only because other calls are in flight is worth asking again. */
+const RESERVATION_RETRY_MS = 5000;
 
 const SEARCH_CACHE_ENTRIES = 64;
 /** The longest text a caller may search for. */
@@ -249,9 +252,13 @@ async function establishBudget(login: string, signal: AbortSignal | undefined): 
   ]);
 }
 
-function remember(cache: Map<string, Entry>, key: string, answer: RawAnswer): void {
+/** How long an answer that names an organization needing SSO authorization is kept: the operator is about to authorize it. */
+const SSO_NOTE_TTL_MS = 30_000;
+
+function remember(cache: Map<string, Entry>, key: string, answer: RawAnswer, ttl: number): void {
   cache.delete(key);
-  cache.set(key, { at: now(), answer });
+  // Entries are fresh for `ttl` after `at`; an answer with an SSO note is made fresh for a short while only.
+  cache.set(key, { at: answer.sso.length > 0 ? now() - ttl + SSO_NOTE_TTL_MS : now(), answer });
   while (cache.size > SEARCH_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
@@ -268,7 +275,17 @@ interface Connection {
 }
 interface GraphqlBody {
   data?: Record<string, unknown> | null;
-  errors?: { message?: string }[];
+  /** An array of `{ message }` from GraphQL; gh can also print a bare string. */
+  errors?: unknown;
+}
+
+/** Every error message in a body, whatever shape `errors` came in. */
+function errorMessages(errors: unknown): string[] {
+  if (typeof errors === "string") return errors ? [errors] : [];
+  if (!Array.isArray(errors)) return [];
+  return errors
+    .map((error) => (typeof error === "string" ? error : (error as { message?: unknown } | null)?.message))
+    .filter((message): message is string => typeof message === "string" && message !== "");
 }
 
 function connection(value: unknown): Connection | null {
@@ -322,7 +339,7 @@ function row(node: unknown): RawRow | null {
 async function graphql(login: string, args: string[], mode: "recent" | "search", strings: number, signal: AbortSignal): Promise<FetchResult> {
   const run = await runGh(["api", "graphql", ...args], { timeoutMs, signal });
   const body = run.stdout.trim() ? parseBody(run.stdout) : null;
-  const messages = (body?.errors ?? []).map((error) => error.message ?? "").filter(Boolean);
+  const messages = errorMessages(body?.errors);
   const limit = body?.data?.rateLimit as { remaining?: number; resetAt?: string } | null | undefined;
   let reported = false;
   if (limit && typeof limit.remaining === "number" && typeof limit.resetAt === "string") {
@@ -341,14 +358,16 @@ async function graphql(login: string, args: string[], mode: "recent" | "search",
     ? [connection((data?.viewer as { repositories?: unknown } | null | undefined)?.repositories)]
     : Array.from({ length: strings }, (_, index) => connection(data?.[`s${index}`]));
   const connections = wanted.filter((value): value is Connection => value !== null);
-  const nodes = connections.length === wanted.length ? connections.flatMap((value) => value.nodes ?? []) : null;
+  // An alias a SAML-protected organization refused comes back null beside the others' data: what was
+  // readable is kept (below, when SSO is the only complaint).
+  const nodes = connections.length > 0 ? connections.flatMap((value) => value.nodes ?? []) : null;
   const total = connections.reduce((sum, value) => sum + (value.totalCount ?? value.repositoryCount ?? 0), 0);
   const sso = ssoNotes([run.stderr, ...messages]);
   // gh prints the body and exits non-zero when GraphQL reports errors alongside data. An
   // organization that enforces SAML SSO for an unauthorized token is that case: the rest of the
   // answer is good, and the organization is named so the group can offer its authorize link.
   const onlySso = messages.every((message) => classifyGitHubSsoRefusal(message) !== null);
-  if (nodes && (run.code === 0 || (sso.length > 0 && onlySso))) {
+  if (nodes && ((run.code === 0 && connections.length === wanted.length) || (sso.length > 0 && onlySso))) {
     const seen = new Set<string>();
     const rows = nodes.map(row).filter((value): value is RawRow => {
       if (value === null) return false;
@@ -403,7 +422,8 @@ export function githubSearchTerms(text: string, viewer: RepoCloneViewer): GitHub
  * (in one GraphQL call) up to `SEARCH_MAX_STRINGS` strings. `omitted` counts the owners beyond that.
  */
 export function githubSearchStrings(name: string, owners: readonly string[], viewerLogin: string): { strings: string[]; omitted: number } {
-  const base = `${name} in:name`;
+  // GitHub leaves forks out of a repository search unless asked; the recent list includes them.
+  const base = `${name} in:name fork:true`;
   const strings: string[] = [];
   let text = base;
   let holds = 0;
@@ -443,7 +463,10 @@ function flightFor(key: string, run: (signal: AbortSignal) => Promise<FetchResul
     controller,
     waiters: 0,
     background,
-    promise: run(controller.signal).then((result) => {
+    promise: run(controller.signal).catch((error: unknown): FetchResult => ({
+      ok: false,
+      error: { code: "unknown", message: error instanceof Error ? error.message : String(error) },
+    })).then((result) => {
       if (result.ok) onDone(result.answer);
       else if (result.holdUntil) {
         holds.set(login, Math.max(result.holdUntil, holds.get(login) ?? 0));
@@ -531,7 +554,7 @@ async function readAnswer(
   const run = (flightSignal: AbortSignal): Promise<FetchResult> => search
     ? graphql(login, ["-f", `query=${searchQuery(terms.strings.length)}`, ...terms.strings.flatMap((text, index) => ["-f", `q${index}=${text}`])], "search", terms.strings.length, flightSignal)
     : graphql(login, ["-f", `query=${RECENT_QUERY}`], "recent", 1, flightSignal);
-  const onDone = (answer: RawAnswer): void => remember(cache, key, answer);
+  const onDone = (answer: RawAnswer): void => remember(cache, key, answer, ttl);
 
   if (pausedUntil(login) !== null) return { ok: true, answer: cached?.answer ?? null };
   if (cached && fresh) return { ok: true, answer: cached.answer };
@@ -551,7 +574,11 @@ async function readAnswer(
   // it counts as absent here: a replacement is a new call and must pass the same check.
   const running = flights.get(key);
   if ((!running || running.controller.signal.aborted) && !mayCall(login, cost)) {
-    const resetAt = activeHold(login) ?? budgets.get(login)?.resetAt ?? now() + RATE_LIMIT_HOLD_MS;
+    // Until the hold ends, or the window resets when the reported budget itself is under the floor;
+    // a refusal that only the calls in flight caused ends when they answer, which is soon.
+    const budget = budgets.get(login);
+    const spent = budget !== undefined && left(budget) - (cost - 1) < GITHUB_BUDGET_FLOOR;
+    const resetAt = activeHold(login) ?? (spent ? budget.resetAt : now() + RESERVATION_RETRY_MS);
     return { ok: true, answer: cached?.answer ?? null, ...(cached && !search ? {} : { until: resetAt }) };
   }
 
@@ -564,6 +591,9 @@ async function readAnswer(
 }
 
 /** Mark rows whose folder-named checkout is the repository. Never reads an unrelated checkout. */
+/** How long the on-disk marks may take: slower than this and the rows are returned without them. */
+const ON_DISK_DEADLINE_MS = 2000;
+
 async function withOnDisk(rows: readonly RawRow[]): Promise<GitHubRepositoryRow[]> {
   let repos: string[] = [];
   try {
@@ -572,12 +602,25 @@ async function withOnDisk(rows: readonly RawRow[]): Promise<GitHubRepositoryRow[
     if (!isScanUnavailable(error)) throw error;
   }
   if (repos.length === 0) return rows.map((value) => ({ ...value, onDisk: null }));
-  return Promise.all(rows.map(async (value): Promise<GitHubRepositoryRow> => {
-    const found = await findNamedCheckout(repos, value.owner, value.name);
-    // A named folder git would not read is "not known to be on disk": picking the row still goes
-    // through the clone row's full resolve, which refuses until git answers.
-    return { ...value, onDisk: found && "path" in found ? { path: found.path } : null };
-  }));
+  // A checkout whose origin git is slow to read must not hold back the GitHub rows: each mark that
+  // is not in by the deadline is "not known to be on disk", and picking the row still goes through
+  // the clone row's full resolve.
+  let late = false;
+  const deadline = new Promise<null>((resolve) => {
+    const timer = setTimeout(() => {
+      late = true;
+      resolve(null);
+    }, ON_DISK_DEADLINE_MS);
+    timer.unref?.();
+  });
+  const marks = rows.map(async (value): Promise<{ path: string } | null> => {
+    const found = await findNamedCheckout(repos, value.owner, value.name).catch(() => null);
+    return !late && found && "path" in found ? { path: found.path } : null;
+  });
+  return Promise.all(rows.map(async (value, index): Promise<GitHubRepositoryRow> => ({
+    ...value,
+    onDisk: await Promise.race([marks[index]!, deadline]),
+  })));
 }
 
 export type GitHubListOutcome =
@@ -662,7 +705,8 @@ function refusal(c: Context, status: 400 | 403 | 404 | 409 | 502 | 503, error: R
 export function registerGitHubRepositoriesRoute(app: Hono): void {
   const gate = requireFeature(REPOSITORY_CLONE_FLAG_ID);
   app.get("/api/github/repositories", gate, async (c) => {
-    if (sessionControlCallerRefusal(c) === "forbidden") return c.json({ error: "forbidden" }, 403);
+    // The origin rule applies to every caller, an agent-marked request included.
+    if (!loopbackOriginOnly(c) || sessionControlCallerRefusal(c) === "forbidden") return c.json({ error: "forbidden" }, 403);
     const raw = c.req.query("q");
     if (raw !== undefined && raw.length > QUERY_MAX_CHARS) {
       return refusal(c, 400, { code: "unparseable", message: `Search for at most ${QUERY_MAX_CHARS} characters.` });

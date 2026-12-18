@@ -252,6 +252,8 @@ function GitHubNote({ note, onRetry }: { note: GitHubGroupNote; onRetry: () => v
       return <div className="combobox-note">keep typing to narrow</div>;
     case "empty":
       return <div className="combobox-note">No matching repositories on GitHub.</div>;
+    case "type-more":
+      return <div className="combobox-note">No recent repository matches. Type two characters to search GitHub.</div>;
     case "paused":
       return (
         <div className="combobox-note" role="status">

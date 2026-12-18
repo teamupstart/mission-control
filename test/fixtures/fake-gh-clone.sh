@@ -31,6 +31,9 @@
 #                        exit 1, as `gh api graphql` does when GraphQL reports errors beside data
 #   FAKE_GH_GRAPHQL_ERROR answer the good rows, then this (non-SSO) GraphQL error, and exit 1
 #   FAKE_GH_RATE_BY_NAME  name:remaining:delay, a search for that name reports that budget after that delay
+#   FAKE_GH_SSO_NULL_FIRST with FAKE_GH_SSO_ORG: a search's first alias is null (refused), the others answer
+#   FAKE_GH_GRAPHQL_ERROR_STRING answer a body whose `errors` is a bare string, and exit 1
+#   FAKE_GH_GRAPHQL_HOLD  a file a graphql call waits for before answering
 #   FAKE_GH_RATE_LIMITED refuse every call as GitHub's rate limit does
 #   FAKE_GH_RATE_LIMIT_FAIL `gh api rate_limit` fails, as offline
 #   FAKE_GH_GRAPHQL_DELAY seconds a graphql call waits before answering
@@ -93,6 +96,10 @@ case "${1:-}" in
           log "GRAPHQL: recent"
         fi
         [ -n "${FAKE_GH_GRAPHQL_DELAY:-}" ] && sleep "$FAKE_GH_GRAPHQL_DELAY"
+        if [ -n "${FAKE_GH_GRAPHQL_HOLD:-}" ]; then
+          # Wait (at most thirty seconds) until the test creates this file, so it can look at the picker meanwhile.
+          for _ in $(seq 1 600); do [ -e "$FAKE_GH_GRAPHQL_HOLD" ] && break; sleep 0.05; done
+        fi
         if [ -n "${FAKE_GH_RATE_LIMITED:-}" ]; then
           echo "gh: API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, please include the request ID. (HTTP 403)" >&2
           exit 1
@@ -124,6 +131,10 @@ case "${1:-}" in
             case "$entry" in *:private*) visibility=PRIVATE ;; *:internal*) visibility=INTERNAL ;; esac
             fork=false; case "$entry" in *:fork*) fork=true ;; esac
             archived=false; case "$entry" in *:archived*) archived=true ;; esac
+            # GitHub leaves forks out of a repository search unless the query asks for them.
+            if [ "$mode" = search ] && [ "$fork" = true ]; then
+              case "$query" in *fork:true*) ;; *) continue ;; esac
+            fi
             [ "$count" -ge "$limit" ] && break
             [ -n "$nodes" ] && nodes="$nodes,"
             nodes="$nodes{\"name\":\"$name\",\"owner\":{\"login\":\"$owner\"},\"visibility\":\"$visibility\",\"isFork\":$fork,\"isArchived\":$archived,\"pushedAt\":\"2026-12-1$((count % 9))T10:00:00Z\",\"diskUsage\":$((100 + count))}"
@@ -154,9 +165,19 @@ case "${1:-}" in
           for query in "${qs[@]}"; do
             build_nodes "$query"
             [ -n "$data" ] && data="$data,"
-            data="$data\"s$index\":{\"repositoryCount\":${FAKE_GH_TOTAL:-$count},\"nodes\":[$nodes]}"
+            if [ -n "${FAKE_GH_SSO_NULL_FIRST:-}" ] && [ "$index" = 0 ]; then
+              data="$data\"s0\":null"   # the organization this alias searched refused the token
+            else
+              data="$data\"s$index\":{\"repositoryCount\":${FAKE_GH_TOTAL:-$count},\"nodes\":[$nodes]}"
+            fi
             index=$((index + 1))
           done
+        fi
+        if [ -n "${FAKE_GH_GRAPHQL_ERROR_STRING:-}" ]; then
+          # gh can print a body whose `errors` is a bare string rather than a list.
+          printf '{"errors":"%s"}\n' "$FAKE_GH_GRAPHQL_ERROR_STRING"
+          echo "gh: $FAKE_GH_GRAPHQL_ERROR_STRING" >&2
+          exit 1
         fi
         if [ -n "${FAKE_GH_GRAPHQL_ERROR:-}" ]; then
           printf '{"data":{%s,"rateLimit":{"remaining":%s,"resetAt":"%s"}},"errors":[{"type":"INTERNAL","message":"%s"}]}\n' "$data" "$remaining" "$reset" "$FAKE_GH_GRAPHQL_ERROR"

@@ -125,14 +125,19 @@ test("typing narrows with one scoped search after the pause, and under two chara
   await field.pressSequentially("ad");
   await expect(github(dashboard).getByRole("option", { name: /acme\/gadgets/ })).toBeVisible();
   await expect(github(dashboard).getByRole("option")).toHaveCount(1);
-  expect(calls(daemon)).toEqual(["recent", "search gad in:name user:ada org:acme"]);
+  expect(calls(daemon)).toEqual(["recent", "search gad in:name fork:true user:ada org:acme"]);
   await shoot(dashboard, "03-search");
 
   // Typed past a result: only the last text is ever searched once typing pauses.
   await field.fill("");
   await field.pressSequentially("wid", { delay: 40 });
   await expect(github(dashboard).getByRole("option", { name: /ada\/widgets/ })).toBeVisible();
-  expect(calls(daemon).filter((line) => line.startsWith("search")).slice(-1)).toEqual(["search wid in:name user:ada org:acme"]);
+  // The whole sequence: typing "wid" 40 ms apart sends one search, for the text the typing ended on.
+  await expect.poll(() => calls(daemon)).toEqual([
+    "recent",
+    "search gad in:name fork:true user:ada org:acme",
+    "search wid in:name fork:true user:ada org:acme",
+  ]);
 });
 
 test("picking a GitHub row hands owner/name to the clone row, and picking one already on disk uses the checkout", async ({ dashboard, daemon }) => {

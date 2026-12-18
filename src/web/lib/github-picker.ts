@@ -200,7 +200,9 @@ export type GitHubGroupNote =
   | { kind: "scope"; omitted: number }
   | { kind: "sso"; note: GitHubSsoNote }
   | { kind: "more" }
-  | { kind: "empty" };
+  | { kind: "empty" }
+  /** A one-character filter matched no recent repository: nothing was asked of GitHub. */
+  | { kind: "type-more" };
 
 export interface GitHubGroup {
   /** "signed in as <login>", once any answer says who. */
@@ -223,7 +225,10 @@ function matches(row: GitHubRepositoryRow, text: string): boolean {
 export function githubGroup(state: GitHubPickerState, query: GitHubQuery): GitHubGroup | null {
   if (query.kind === "none") return null;
   const searching = query.kind === "search";
-  const slot: GitHubSlot = searching ? (state.search?.slot ?? { status: "loading", previous: null }) : state.recent;
+  // A stored search answers the text it was asked for: for any other text (the field has moved on
+  // and the next search has not been stored yet) the group is loading, not showing the old rows.
+  const stored = state.search !== null && state.search.text === (query.kind === "search" ? query.text.trim() : "") ? state.search.slot : null;
+  const slot: GitHubSlot = searching ? (stored ?? { status: "loading", previous: null }) : state.recent;
   const text = searching ? "" : query.text;
   const recent = state.recent.status === "ok" ? state.recent.view : state.recent.status === "loading" ? state.recent.previous : null;
   const view = slot.status === "ok" ? slot.view : slot.status === "loading" ? slot.previous : null;
@@ -237,6 +242,6 @@ export function githubGroup(state: GitHubPickerState, query: GitHubQuery): GitHu
   if (view && view.omittedOwners > 0) notes.push({ kind: "scope", omitted: view.omittedOwners });
   for (const note of view?.sso ?? []) notes.push({ kind: "sso", note });
   if (all.length > GITHUB_GROUP_ROWS || (view?.hasMore && rows.length > 0)) notes.push({ kind: "more" });
-  else if (slot.status === "ok" && rows.length === 0 && !view?.paused) notes.push({ kind: "empty" });
+  else if (slot.status === "ok" && rows.length === 0 && !view?.paused) notes.push({ kind: searching ? "empty" : text !== "" ? "type-more" : "empty" });
   return { login: view?.login ?? recent?.login ?? null, rows, notes };
 }

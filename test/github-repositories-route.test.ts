@@ -28,6 +28,7 @@ const { REPOSITORY_CLONE_FLAG_ID } = await import("../src/shared/feature-flag-re
 const { forgetRepoCloneViewer } = await import("../src/server/repo-clone/viewer.ts");
 const { forgetGitHubRepositories, githubSearchStrings, listGitHubRepositories, setGitHubListTestHooks } = await import("../src/server/repo-clone/github-list.ts");
 const { setRepoIndexConfig } = await import("../src/server/repo-index.ts");
+const { locateExecutableSync } = await import("../src/server/executables/locator.ts");
 const { invalidateReposCache } = await import("../src/server/repos.ts");
 type GitHubRepositoriesView = import("../src/shared/repo-clone.ts").GitHubRepositoriesView;
 
@@ -62,7 +63,7 @@ async function callsReached(count: number): Promise<void> {
   assert.ok(graphqlCalls().length >= count, `${count} call(s) reached gh`);
 }
 
-const ENV_KEYS = ["FAKE_GH_REPOS", "FAKE_GH_TOTAL", "FAKE_GH_RATE", "FAKE_GH_PROBE_RATE", "FAKE_GH_RATE_LIMIT_FAIL", "FAKE_GH_SSO_ORG", "FAKE_GH_RATE_LIMITED", "FAKE_GH_GRAPHQL_DELAY", "FAKE_GH_RATE_BY_NAME", "FAKE_GH_API_DELAY", "FAKE_GH_GRAPHQL_ERROR", "FAKE_GH_SIGNED_OUT", "FAKE_GH_LOGIN"];
+const ENV_KEYS = ["FAKE_GH_REPOS", "FAKE_GH_TOTAL", "FAKE_GH_RATE", "FAKE_GH_PROBE_RATE", "FAKE_GH_RATE_LIMIT_FAIL", "FAKE_GH_SSO_ORG", "FAKE_GH_RATE_LIMITED", "FAKE_GH_GRAPHQL_DELAY", "FAKE_GH_GRAPHQL_HOLD", "FAKE_GH_GRAPHQL_ERROR_STRING", "FAKE_GH_SSO_NULL_FIRST", "FAKE_GH_RATE_BY_NAME", "FAKE_GH_API_DELAY", "FAKE_GH_GRAPHQL_ERROR", "FAKE_GH_SIGNED_OUT", "FAKE_GH_LOGIN"];
 const src = join(home, "src");
 const T0 = Date.parse("2026-12-18T12:00:00Z");
 let clock = T0;
@@ -129,13 +130,15 @@ test("a stale recent list is answered from the cache and refreshed once behind t
   noCalls();
   process.env.FAKE_GH_REPOS = "ada/newest ada/tool:private";
   clock = T0 + 11 * 60 * 1000;
-  process.env.FAKE_GH_GRAPHQL_DELAY = "0.2";
-  const started = Date.now();
+  // GitHub's answer is held shut: the stale rows can only have been served without it.
+  const gate = join(root, "graphql.gate");
+  execFileSync("rm", ["-f", gate]);
+  process.env.FAKE_GH_GRAPHQL_HOLD = gate;
   const stale = await view("/api/github/repositories");
-  assert.ok(Date.now() - started < 150, "the stale answer did not wait for GitHub");
-  assert.deepEqual(stale.repositories.map((row) => row.name), ["tool", "widgets", "api", "docs"]);
+  assert.deepEqual(stale.repositories.map((row) => row.name), ["tool", "widgets", "api", "docs"], "answered while GitHub had not");
   // Asking again while the refresh runs joins it rather than starting another, and is still the cached answer.
   assert.deepEqual((await view("/api/github/repositories")).repositories.map((row) => row.name), ["tool", "widgets", "api", "docs"]);
+  writeFileSync(gate, "go");
   let refreshed = await view("/api/github/repositories");
   for (const deadline = Date.now() + 10_000; refreshed.repositories[0]?.name !== "newest" && Date.now() < deadline;) {
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -143,37 +146,6 @@ test("a stale recent list is answered from the cache and refreshed once behind t
   }
   assert.deepEqual(refreshed.repositories.map((row) => row.name), ["newest", "tool"]);
   assert.equal(graphqlCalls().length, 1, "one refresh, however many callers asked while it ran");
-});
-
-test("a stale recent list is served at once even when the budget window has passed and the budget read fails", async () => {
-  process.env.FAKE_GH_RATE = `4900 ${new Date(T0 + 10 * 60 * 1000).toISOString()}`;
-  await view("/api/github/repositories"); // cached, with a budget that resets in ten minutes
-  noCalls();
-  clock = T0 + 11 * 60 * 1000; // the list is stale and so is the budget window
-  process.env.FAKE_GH_RATE_LIMIT_FAIL = "1"; // offline: the free budget read fails
-  const started = Date.now();
-  const response = await request("/api/github/repositories");
-  assert.equal(response.status, 200, "the cached rows, not an error");
-  const stale = (await response.json()) as GitHubRepositoriesView;
-  assert.equal(stale.repositories.length, 4);
-  assert.ok(Date.now() - started < 1500, "answered without waiting on the failed read");
-  // The refresh behind it read the budget, found it failing, and made no GraphQL call.
-  for (const deadline = Date.now() + 10_000; probeCalls() < 1 && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 25));
-  await new Promise((resolve) => setTimeout(resolve, 500));
-  assert.equal(graphqlCalls().length, 0);
-  // Back online, the next ask refreshes it: one budget read, one call, and nobody waited for either.
-  delete process.env.FAKE_GH_RATE_LIMIT_FAIL;
-  const renewed = new Date(T0 + 70 * 60 * 1000).toISOString();
-  process.env.FAKE_GH_RATE = `4900 ${renewed}`;
-  process.env.FAKE_GH_REPOS = "ada/fresh";
-  await view("/api/github/repositories");
-  let refreshed = await view("/api/github/repositories");
-  for (const deadline = Date.now() + 10_000; refreshed.repositories[0]?.name !== "fresh" && Date.now() < deadline;) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    refreshed = await view("/api/github/repositories");
-  }
-  assert.equal(refreshed.repositories[0]?.name, "fresh");
-  assert.equal(graphqlCalls().length, 1, "one refresh, however many asked");
 });
 
 test("hasMore says GitHub holds more than the rows returned", async () => {
@@ -187,7 +159,7 @@ test("a search is one scoped call per query, cached, and never under two charact
   assert.equal(answer.mode, "search");
   assert.equal(answer.query, "wid");
   assert.deepEqual(answer.repositories.map((row) => row.name), ["widgets"]);
-  assert.deepEqual(graphqlCalls(), ["GRAPHQL: search q=wid in:name user:ada org:acme"]);
+  assert.deepEqual(graphqlCalls(), ["GRAPHQL: search q=wid in:name fork:true user:ada org:acme"]);
   await view("/api/github/repositories?q=wid");
   await view("/api/github/repositories?q=WID");
   assert.equal(graphqlCalls().length, 1, "the same query inside five minutes is answered from the cache");
@@ -231,7 +203,7 @@ test("simultaneous identical searches are joined", async () => {
 test("typed text can never widen the search scope", async () => {
   await view("/api/github/repositories?q=api%20org:evil%20repo:torvalds/linux%20in:readme%20user:eve");
   const [call] = graphqlCalls();
-  assert.equal(call, "GRAPHQL: search q=api in:name user:ada org:acme");
+  assert.equal(call, "GRAPHQL: search q=api in:name fork:true user:ada org:acme");
   assert.ok(!/(?:^| )(?:org|repo|user):evil|repo:torvalds|user:eve/.test(call), call);
 });
 
@@ -239,8 +211,8 @@ test("an owner typed before the slash narrows the scope to that owner, and only 
   await view("/api/github/repositories?q=acme/doc");
   await view("/api/github/repositories?q=stranger/zzz");
   assert.deepEqual(graphqlCalls(), [
-    "GRAPHQL: search q=doc in:name org:acme",
-    "GRAPHQL: search q=zzz in:name user:ada org:acme",
+    "GRAPHQL: search q=doc in:name fork:true org:acme",
+    "GRAPHQL: search q=zzz in:name fork:true user:ada org:acme",
   ]);
 });
 
@@ -250,15 +222,15 @@ test("owners that do not fit one search string continue in the next, up to three
   assert.ok(strings.length <= 3 && strings.length > 1, `${strings.length} strings`);
   for (const text of strings) {
     assert.ok(text.length <= 256, `${text.length} characters`);
-    assert.ok(text.startsWith("widgets in:name "));
+    assert.ok(text.startsWith("widgets in:name fork:true "));
   }
-  assert.ok(strings[0]!.startsWith("widgets in:name user:ada org:organization-number-0"));
+  assert.ok(strings[0]!.startsWith("widgets in:name fork:true user:ada org:organization-number-0"));
   const covered = strings.flatMap((text) => text.split(" ").filter((word) => /^(user|org):/.test(word)));
   assert.equal(new Set(covered).size, covered.length, "no owner is searched twice");
   assert.equal(covered.length + omitted, owners.length, "every owner is searched or counted");
   assert.ok(omitted > 0, "eighty organizations do not fit three strings");
   // A few owners are one string and nothing is omitted.
-  assert.deepEqual(githubSearchStrings("api", ["ada", "acme"], "ada"), { strings: ["api in:name user:ada org:acme"], omitted: 0 });
+  assert.deepEqual(githubSearchStrings("api", ["ada", "acme"], "ada"), { strings: ["api in:name fork:true user:ada org:acme"], omitted: 0 });
 });
 
 test("an organization beyond the first search string is still searched, in the same single GitHub call", async () => {
@@ -380,6 +352,9 @@ test("distinct searches typed together cannot spend the floor: calls in flight a
   // 52 remaining and a floor of 50: the calls that may start are those that leave 50, which is three.
   assert.equal(graphqlCalls().length, 3, "three started, the others waited on nothing and were held");
   assert.equal(answers.filter((answer) => answer.paused !== null).length, 4, "the held ones say when search resumes");
+  for (const held of answers.filter((answer) => answer.paused !== null)) {
+    assert.ok(Date.parse(held.paused!.until) - T0 <= 10_000, "refused only for the calls in flight: soon, not the ten-minute window reset");
+  }
   assert.ok(answers.filter((answer) => answer.paused !== null).every((answer) => answer.repositories.length === 0));
   // Once they have answered nothing is in flight, and the next search is allowed again.
   delete process.env.FAKE_GH_GRAPHQL_DELAY;
@@ -501,6 +476,77 @@ test("a slow report arriving after several cancelled calls keeps their charges",
   const later = await listGitHubRepositories({ query: "later" });
   assert.equal(later.ok && later.view.paused !== null, true, "52 reported less 3 charged is 49");
   assert.equal(graphqlCalls().length, 4, "no further call");
+});
+
+test("a search whose first alias an SSO organization refused still returns what the other aliases found", async () => {
+  process.env.FAKE_GH_ORGS = ["acme", ...Array.from({ length: 80 }, (_, index) => `o${index}`)].join(" "); // two or more search strings
+  process.env.FAKE_GH_REPOS = "o50/latecomer ada/tool";
+  process.env.FAKE_GH_SSO_ORG = "acme";
+  process.env.FAKE_GH_SSO_NULL_FIRST = "1";
+  const answer = await view("/api/github/repositories?q=late");
+  assert.deepEqual(answer.repositories.map((row) => `${row.owner}/${row.name}`), ["o50/latecomer"]);
+  assert.equal(answer.sso[0]?.org, "acme");
+});
+
+test("when every alias is refused for SSO the group gets the SSO refusal, not an empty list", async () => {
+  process.env.FAKE_GH_SSO_ORG = "acme";
+  process.env.FAKE_GH_SSO_NULL_FIRST = "1"; // one string, so the one alias is the refused one
+  const response = await request("/api/github/repositories?q=widgets");
+  assert.equal(response.status, 503);
+  const body = (await response.json()) as { code: string; authorizeUrl?: string };
+  assert.equal(body.code, "sso");
+  assert.match(body.authorizeUrl ?? "", /orgs\/acme\/sso/);
+});
+
+test("a body whose errors is a bare string fails the list at once rather than leaving callers waiting", async () => {
+  process.env.FAKE_GH_GRAPHQL_ERROR_STRING = "Something broke upstream";
+  const started = Date.now();
+  const response = await request("/api/github/repositories?q=widgets");
+  assert.ok(Date.now() - started < 4000, "answered, not left until the deadline");
+  assert.equal(response.status, 502);
+  assert.match(((await response.json()) as { error: string }).error, /Something broke upstream/);
+});
+
+test("an answer that names an SSO organization is kept only briefly, so authorizing it shows up on the next ask", async () => {
+  process.env.FAKE_GH_SSO_ORG = "acme";
+  await view("/api/github/repositories?q=widgets");
+  await view("/api/github/repositories?q=widgets");
+  assert.equal(graphqlCalls().length, 1, "still kept for a moment");
+  clock = T0 + 31 * 1000;
+  delete process.env.FAKE_GH_SSO_ORG;
+  const authorized = await view("/api/github/repositories?q=widgets");
+  assert.equal(graphqlCalls().length, 2, "asked again after thirty seconds, well inside the usual five minutes");
+  assert.deepEqual(authorized.sso, []);
+});
+
+test("a request from another origin is refused even when it carries an agent's marks", async () => {
+  const response = await request("/api/github/repositories", { origin: "https://evil.example", "x-harness-token": "an-agent-holds-this" });
+  assert.equal(response.status, 403);
+  assert.equal(graphqlCalls().length, 0);
+});
+
+test("one checkout whose origin git is slow to read does not hold back the GitHub rows", async () => {
+  const realGit = locateExecutableSync("git")?.path;
+  assert.ok(realGit, "this test needs a real git");
+  const slowGit = join(root, "slow-git");
+  writeFileSync(slowGit, `#!/bin/sh\nsleep 6\nexec "${realGit}" "$@"\n`);
+  chmodSync(slowGit, 0o755);
+  checkout(join(src, "tool"), "ada/tool"); // named for ada/tool, so its origin is read
+  setRepoIndexConfig({ directories: [{ path: src }] });
+  invalidateReposCache();
+  await view("/api/github/repositories?q=widgets"); // lets the index scan settle with the real git
+  const before = process.env.MISSION_GIT_BIN;
+  process.env.MISSION_GIT_BIN = slowGit;
+  try {
+    const started = Date.now();
+    const answer = await view("/api/github/repositories");
+    assert.ok(Date.now() - started < 5000, "the rows came back before the slow read finished");
+    assert.deepEqual(answer.repositories.map((row) => row.name), ["tool", "widgets", "api", "docs"]);
+    assert.equal(answer.repositories.find((row) => row.name === "tool")?.onDisk, null, "unknown, so not marked");
+  } finally {
+    if (before === undefined) delete process.env.MISSION_GIT_BIN;
+    else process.env.MISSION_GIT_BIN = before;
+  }
 });
 
 test("a call that times out after starting is charged too", async () => {

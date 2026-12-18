@@ -194,6 +194,20 @@ test("the group is drawn from the field's text: recent when empty or an indexed 
   assert.deepEqual(paused?.notes, [{ kind: "paused", until: "2026-12-18T13:00:00Z" }]);
 });
 
+test("a search answer is shown only for the text it answered; for other text the group is loading", () => {
+  const state = { recent: { status: "ok", view: view([row("ada", "tool")]) }, search: { text: "wid", slot: { status: "ok", view: view([row("acme", "widgets")], { mode: "search" }) } } } as const;
+  assert.deepEqual(githubGroup(state, { kind: "search", text: "wid" })?.rows.map((r) => r.name), ["widgets"]);
+  const moved = githubGroup(state, { kind: "search", text: "widg" });
+  assert.equal(moved?.rows.length, 0, "the old text's rows are not shown under new text");
+  assert.deepEqual(moved?.notes, [{ kind: "loading" }]);
+});
+
+test("one character with no recent match asks to type two, rather than claiming GitHub has nothing", () => {
+  const state = { recent: { status: "ok", view: view([row("ada", "tool")]) }, search: null } as const;
+  assert.deepEqual(githubGroup(state, { kind: "recent", text: "z" })?.notes, [{ kind: "type-more" }]);
+  assert.deepEqual(githubGroup({ recent: { status: "ok", view: view([]) }, search: null }, { kind: "recent", text: "" })?.notes, [{ kind: "empty" }]);
+});
+
 test("a combobox without `remote` draws the flat list it always did, and one with it draws no GitHub rows before an answer", () => {
   const props = { repos: ["/w/alpha", "/w/beta"], value: "", onChange: () => undefined };
   const flat = renderToStaticMarkup(createElement(RepoCombobox, props));

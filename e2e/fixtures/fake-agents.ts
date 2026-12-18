@@ -873,7 +873,9 @@ if (argv[0] === "--version") {
     while (!fs.existsSync(clone.graphqlHoldFile) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
   const all = (clone.repositories || []).map((entry) => typeof entry === "string" ? { slug: entry } : entry);
-  const picked = all.filter((entry) => !searching || entry.slug.split("/")[1].toLowerCase().includes(needle)).slice(0, searching ? 20 : 30);
+  // GitHub leaves forks out of a repository search unless the query asks for them.
+  const withForks = qArg.includes("fork:true");
+  const picked = all.filter((entry) => !searching || (entry.slug.split("/")[1].toLowerCase().includes(needle) && (withForks || !entry.fork))).slice(0, searching ? 20 : 30);
   const nodes = picked.map((entry, index) => ({
     name: entry.slug.split("/")[1], owner: { login: entry.slug.split("/")[0] }, visibility: entry.visibility || "PUBLIC",
     isFork: Boolean(entry.fork), isArchived: Boolean(entry.archived), pushedAt: "2026-12-1" + (index % 9) + "T10:00:00Z", diskUsage: 120 + index,

@@ -1,4 +1,7 @@
-import { expect, test } from "../fixtures/test.ts";
+import type { Page } from "@playwright/test";
+
+import { expectDashboardReady } from "../fixtures/dashboard-ready.ts";
+import { expect, test, waitForSeededFlags } from "../fixtures/test.ts";
 
 /**
  * Accessibility contracts of the dispatch form's repo picker and Agent field.
@@ -13,12 +16,29 @@ import { expect, test } from "../fixtures/test.ts";
  * No model tokens: nothing here dispatches.
  */
 
+/**
+ * Load the dashboard on its shipped preferences and open Dispatch once the title bar has settled.
+ *
+ * The raw `page` fixture, not `dashboard`, because the first test relies on the shipped guided
+ * pass that `dashboard` pins off. That also means nothing waited for the first stream snapshot:
+ * until it lands, the bar draws the default-on Inbox mark and the Achievements glyph, and both
+ * leave when the snapshot applies the daemon's flags. A click aimed in between was measured
+ * against the pre-snapshot bar, Dispatch slid right under the pointer, and the click landed on
+ * Residents instead (issue #2455). Both waits are needed, in this order: the Keep awake state
+ * proves the snapshot arrived, and only after mount does "no Inbox mark" prove the flags apply.
+ */
+async function openDispatch(page: Page, baseURL: string): Promise<void> {
+  await page.goto(baseURL);
+  await expectDashboardReady(page);
+  await waitForSeededFlags(page);
+  await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+}
+
 test("the repo picker's combobox controls its listbox and picks from the keyboard", async ({
   page,
   daemon,
 }) => {
-  await page.goto(daemon.baseURL);
-  await page.getByRole("button", { name: "Dispatch" }).click();
+  await openDispatch(page, daemon.baseURL);
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
 
@@ -56,8 +76,7 @@ test("the repo picker's combobox controls its listbox and picks from the keyboar
 });
 
 test("the Agent select is named by its label", async ({ page, daemon }) => {
-  await page.goto(daemon.baseURL);
-  await page.getByRole("button", { name: "Dispatch" }).click();
+  await openDispatch(page, daemon.baseURL);
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await expect(dialog).toBeVisible();
 

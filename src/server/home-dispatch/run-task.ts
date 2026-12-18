@@ -11,6 +11,8 @@ import {
 import { isTerminalTask } from "@shared/task-status.ts";
 import {
   RUN_TASK_ADDED_AT_LAUNCH,
+  RUN_TASK_APPROVE_LABEL,
+  RUN_TASK_DECLINE_LABEL,
   RunTaskConfirmSchema,
   RunTaskRequestSchema,
   renderRunTaskPreview,
@@ -67,6 +69,11 @@ function approvalProblem(deps: HomeDispatchDeps, id: string, expectedContext: st
   const approved = review.status === "answered" && choice?.decisionId === REQUEST_INPUT_DECISION_ID && choice.other === null &&
     choice.selected.length === 1 && choice.selected[0] === requestInputOptionId(0);
   if (!approved) return "the operator has not approved this start. Nothing was created.";
+  // The first option must be the approval itself, so a card that merely has an option 0 does not count.
+  const options = review.decisions?.[0]?.options;
+  if (options?.length !== 2 || options[0]?.label !== RUN_TASK_APPROVE_LABEL || options[1]?.label !== RUN_TASK_DECLINE_LABEL) {
+    return "that card is not an approval card for this start. Nothing was created.";
+  }
   if (review.body.trim() !== expectedContext.trim()) return "the approval was for different values than this call. Preview and ask again. Nothing was created.";
   return null;
 }
@@ -128,8 +135,10 @@ function previewOf(args: {
   nearby?: RunTaskPreview["nearby"];
   /** Prerequisites still unfinished, by name, for a start that is not a backlog save. */
   waitingOn: readonly string[];
+  /** Finished prerequisites that may still hold the start until their pull requests merge. */
+  unmerged: readonly string[];
 }): RunTaskPreview {
-  const { request, planned, root, repoDefault, trusted, guard, nearby, waitingOn } = args;
+  const { request, planned, root, repoDefault, trusted, guard, nearby, waitingOn, unmerged } = args;
   const { repo: _repo, ...plan } = planned.plan;
   const blockers: string[] = [];
   if (root === null) blockers.push("Repo is not set. Name a repository, or run this from inside one.");
@@ -174,7 +183,7 @@ function previewOf(args: {
       ? { value: "backlog", label: "saved to the backlog", default: false }
       : waitingOn.length > 0
         ? { value: "waiting", label: `saved as waiting; starts when ${waitingOn.join(", ")} finish${waitingOn.length === 1 ? "es" : ""}`, default: request.shelve === undefined }
-        : { value: "now", label: "starts now", default: request.shelve === undefined },
+        : { value: "now", label: unmerged.length > 0 ? `starts now, unless the pull request of ${unmerged.join(", ")} has not merged (then it is saved as waiting)` : "starts now", default: request.shelve === undefined },
     trust,
     adds: [...RUN_TASK_ADDED_AT_LAUNCH],
     ...(nearby ? { nearby } : {}),
@@ -213,11 +222,12 @@ export const runTaskHandler = (deps: HomeDispatchDeps, seams: RunSeams): Handler
   }
 
   const { trusted, guard } = trustState(root, policy.repoAllowlist);
-  const unfinished = request.shelve ? [] : (planned.plan.dependsOn ?? []).filter((dep) => {
-    const task = deps.registry.getTask(dep.id);
-    return task !== undefined && !isTerminalTask(task.status);
-  }).map((dep) => dep.name);
-  const preview = previewOf({ request, planned, root, repoDefault, trusted, guard, nearby, waitingOn: unfinished });
+  const prerequisites = request.shelve ? [] : (planned.plan.dependsOn ?? []);
+  const isUnfinished = (id: string) => { const task = deps.registry.getTask(id); return task !== undefined && !isTerminalTask(task.status); };
+  const unfinished = prerequisites.filter((dep) => isUnfinished(dep.id)).map((dep) => dep.name);
+  // A finished prerequisite still holds the task until its pull request merges, which only creation can read.
+  const unmerged = prerequisites.filter((dep) => !isUnfinished(dep.id)).map((dep) => dep.name);
+  const preview = previewOf({ request, planned, root, repoDefault, trusted, guard, nearby, waitingOn: unfinished, unmerged });
 
   if (request.dryRun) {
     if (root !== null) {

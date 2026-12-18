@@ -409,3 +409,18 @@ test("shelve reaches creation as a backlog save that is never launched, and unsh
   await startApproved({ cwd: repo, ...now.confirm });
   assert.notEqual(filed.at(-1)?.backlog, true, "an unshelved start is not filed as a backlog row");
 });
+
+test("a card is an approval only when its first option is the approval itself", async () => {
+  patchWorkflowPolicy({ repoAllowlist: [repo] });
+  const preview = runTask.RunTaskPreviewSchema.parse(JSON.parse((await previewOf({ kind: "scout", workflowId: null })).text));
+  const ask = runTask.RunTaskApprovalAskSchema.parse(await (await post("/dispatch/run-task", { cwd: repo, ...preview.confirm })).json());
+  // Same text, but option 0 is something else: choosing it must not start anything.
+  const card = requestInputReview({ question: ask.question, context: ask.context, options: [{ label: "Maybe later" }, { label: runTask.RUN_TASK_APPROVE_LABEL }] });
+  const review = reviews.create("approver-session", card.kind, card.title, card.body, card.decisions ?? null, { bodyIsContext: true });
+  reviews.resolve(review.id, "answer", "Maybe later", "human", [{ decisionId: "q", selected: ["o0"], other: null }]);
+  const before = registry.listTasks().length;
+  const res = await post("/dispatch/run-task", { cwd: repo, ...preview.confirm, approvalId: review.id });
+  assert.equal(res.status, 409);
+  assert.match(((await res.json()) as { error: string }).error, /not an approval card/);
+  assert.equal(registry.listTasks().length, before);
+});

@@ -137,7 +137,8 @@ async function refresh($: EngineInterface): Promise<void> {
     }
     const answer = await fetchWorkflowBandView(current.fetcher, { sessionId: current.sessionId, runId: selected.id, round: selected.id === runId ? round : null });
     // The same holds across this answer: a band closed meanwhile keeps no stages and says nothing of a problem.
-    if (session !== current || !(await read($, viewAtom)).isOpen) return;
+    const { isOpen: openAfterView } = await read($, viewAtom);
+    if (session !== current || !openAfterView) return;
     if (answer.kind === "ok") {
       detail = answer.value;
       problem = null;

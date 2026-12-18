@@ -539,6 +539,7 @@ export const APP_CONFIG_ENTRIES = {
    * not answered yet. `operational` with no backup domain: it records what happened on this
    * machine, and restoring it from another installation could hide the offer or bring it back.
    */
+  trustedFoldersOffer: wholeEntry("trustedFolders.offer", z.literal("done"), "operational", null),
   /**
    * Whether the operator has set Live delivery (`workflows.liveEnabled`): from the dashboard,
    * `mctl trust`, `mission_settings`, or `mctl setup`'s first run. `false` means never set, so the
@@ -548,7 +549,6 @@ export const APP_CONFIG_ENTRIES = {
    * this machine, and a restore from another installation must not make an opt-out look unset.
    */
   liveDeliverySet: wholeEntry("workflows.liveDeliverySet", z.boolean(), "operational", null),
-  trustedFoldersOffer: wholeEntry("trustedFolders.offer", z.literal("done"), "operational", null),
   /**
    * Whether the one-time "global skill links removed" notice was raised (`skills/cleanup-notice.ts`).
    * `operational` with no backup domain: it records what happened to this machine's home folders,

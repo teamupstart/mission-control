@@ -904,7 +904,7 @@ Exhausted usage, a required sign-in and a turn limit are not retried. The
 `pull_request_draft_preflight_unavailable` capture error names the provider, the model, the
 failing step (the assessment or its attribution audit) and the runner's own bounded error, so the
 dashboard says why Preflight could not run rather than only that it could not. That error is
-scrubbed of credentials, such as a proxy URL's user and password, before the run stores it. A verified unchanged
+scrubbed of credentials, such as a proxy URL's user and password or a Bearer token, before the run stores it. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different
 completion type still receive their authored prompt and any required skill invocation. When

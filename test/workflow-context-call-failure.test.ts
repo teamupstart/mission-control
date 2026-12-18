@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contextCallFailureCode, preflightFailureCause, transientProviderFailure } from "../src/server/workflows/context-call-failure.ts";
+import { contextCallFailureCode, preflightFailureCause, scrubRunnerError, transientProviderFailure } from "../src/server/workflows/context-call-failure.ts";
 import { PullRequestDraftPreflightUnavailable } from "../src/server/workflows/pull-request-writing.ts";
 
 // A capture-time call that produced nothing used to be `<purpose>_infrastructure` in the ledger
@@ -70,4 +70,13 @@ test("a runner's credentials never reach the capture error", () => {
   assert.doesNotMatch(cause, /e2e-secret|e2e-user/);
   assert.match(cause, /^the assessment on claude sonnet failed: .*proxy https:\/\/\[redacted\]@proxy\.invalid:8080 refused the connection$/);
   assert.doesNotMatch(new PullRequestDraftPreflightUnavailable(cause).message, /e2e-secret/);
+
+  // `scrubSecrets` has no Bearer rule, and a plain runner error never meets ProviderFailure's.
+  const bearer = preflightFailureCause({
+    stage: "attribution_audit",
+    cause: "transport",
+    reason: "Error: proxy refused Authorization: Bearer opaque-proxy-credential, retry later",
+  }, null);
+  assert.equal(bearer, "the attribution audit failed: Error: proxy refused Authorization: Bearer [redacted], retry later");
+  assert.equal(scrubRunnerError("Bearer abc.def; https://u:p@h"), "Bearer [redacted]; https://[redacted]@h");
 });

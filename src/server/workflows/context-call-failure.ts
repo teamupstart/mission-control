@@ -67,6 +67,17 @@ export function transientProviderFailure(providerFailure: ProviderFailureKind | 
 }
 
 /**
+ * A runner's own error text with its credentials removed, for the capture error and the log.
+ *
+ * `scrubSecrets` has no rule for an `Authorization: Bearer` value, so the Bearer replacement
+ * `ProviderFailure` applies goes first: a plain runner error never passes through that
+ * constructor.
+ */
+export function scrubRunnerError(text: string): string {
+  return scrubSecrets(text.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]"));
+}
+
+/**
  * What the capture error says about a Preflight that produced no assessment.
  *
  * Scrubbed here, once, because this is where the runner's own error text joins the message
@@ -82,5 +93,5 @@ export function preflightFailureCause(
   const provider = execution ? `${execution.runner} ${execution.model}` : null;
   const stage = failure.stage === "attribution_audit" ? "the attribution audit" : "the assessment";
   const kind = failure.providerFailure ? ` (${PROVIDER_FAILURE_CLASSES[failure.providerFailure].label})` : "";
-  return scrubSecrets(`${stage}${provider ? ` on ${provider}` : ""} failed${kind}: ${failure.reason}`);
+  return scrubRunnerError(`${stage}${provider ? ` on ${provider}` : ""} failed${kind}: ${failure.reason}`);
 }

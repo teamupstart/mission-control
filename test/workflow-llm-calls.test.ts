@@ -142,6 +142,9 @@ test("a failed call's log line carries the runner's scrubbed error; a success or
       "failed-with-cause", "failed", 0, "pull_request_draft_preflight_provider_retryable", 175,
       "Workflow pull request draft Preflight failed: ProviderFailure: agy session/prompt: RESOURCE_EXHAUSTED via https://user:hunter2-password@proxy.example",
     );
+    store.insertLlmCall({ ...call("failed-bearer"), startedAt: 176 });
+    store.finishLlmCall("failed-bearer", "failed", 0, "pull_request_draft_preflight_infrastructure", 178,
+      "Error: proxy refused Authorization: Bearer opaque-proxy-credential");
     store.insertLlmCall({ ...call("failed-bare"), startedAt: 180 });
     store.finishLlmCall("failed-bare", "failed", 12, "context_compaction_parse", 190);
     store.insertLlmCall({ ...call("succeeded"), startedAt: 200 });
@@ -155,6 +158,8 @@ test("a failed call's log line carries the runner's scrubbed error; a success or
   assert.match(withCause, /error=pull_request_draft_preflight_provider_retryable/);
   assert.match(withCause, /message="Workflow pull request draft Preflight failed: ProviderFailure: agy session\/prompt: RESOURCE_EXHAUSTED via https:\/\/\[redacted\]@proxy\.example"/);
   assert.doesNotMatch(withCause, /hunter2/, "credentials in the runner's error are scrubbed before they reach the daemon log");
+  assert.match(finished("failed-bearer"), /message="Error: proxy refused Authorization: Bearer \[redacted\]"/);
+  assert.doesNotMatch(finished("failed-bearer"), /opaque-proxy-credential/, "a plain runner error's Bearer value is scrubbed too");
   assert.doesNotMatch(finished("failed-bare"), /message=/);
   assert.doesNotMatch(finished("succeeded"), /message=/);
   assert.equal(store.listLlmCallPage("run", null, 20).items.find((item) => item.id === "failed-with-cause")?.errorCode,

@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 
 // Residents are easy to find: a resident launched from the top bar's Residents dock glows in
 // its profile's color with its label, sits at the top of its Board column ahead of a session
@@ -239,6 +240,7 @@ test("a resident launched from the dock glows, pins to the top of its column, ca
 
   // Settings > Display hides the marker: the ink goes, the pin stays.
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Board cards");
   const marker = dashboard.getByRole("checkbox", { name: "Resident marker", exact: true });
   await expect(marker).toBeChecked();
   await marker.uncheck();
@@ -252,6 +254,7 @@ test("a resident launched from the dock glows, pins to the top of its column, ca
   await capture(dashboard, "06-marker-hidden-still-pinned");
 
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Board cards");
   await marker.check();
   await dashboard.goto(`${daemon.baseURL}/#/fleet`);
   await expect(idle.locator(".tile.is-resident")).toHaveCount(1);
@@ -461,6 +464,7 @@ test("Settings > Display > Top bar describes the Residents button as it draws, a
 }) => {
   await dashboard.setViewportSize({ width: 1920, height: 1000 });
   await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(dashboard, "Top bar & Line");
   const panel = dashboard.locator('[data-anchor="display/topbar"]');
   await panel.scrollIntoViewIfNeeded();
   const sizes = panel.getByRole("radiogroup", { name: "Top bar: Residents" });

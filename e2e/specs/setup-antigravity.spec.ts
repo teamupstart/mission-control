@@ -46,20 +46,10 @@ test("Setup shows the Antigravity CLI's install, version gate and sign-in only w
   const cli = setupRow(page, "dependency-agy-cli");
   const auth = setupRow(page, "dependency-agy-auth");
 
-  // Flag off: the Agent CLIs family lists no Antigravity row, and nothing ran agy.
+  // Default-on, signed out: installed with its version, and the sign-in row says what to run.
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   await openSetupFamily(page, "agents");
   await expect(setupRow(page, "dependency-claude-cli")).toBeVisible();
-  await expect(cli).toHaveCount(0);
-  await expect(auth).toHaveCount(0);
-  await expect(page.getByText("Antigravity CLI", { exact: true })).toHaveCount(0);
-  const catalog = await page.request.get(`${daemon.baseURL}/api/harnesses/models?refresh=1`);
-  expect(catalog.ok()).toBe(true);
-  expect((await catalog.json()).gemini.source).toBe("shipped");
-  expect(agyRecords()).toEqual([]);
-
-  // Flag on, signed out: installed with its version, and the sign-in row says what to run.
-  await setFlag(true);
   await expectRowStatus(page, "dependency-agy-cli", "Ready");
   await expect(cli).toContainText("Antigravity CLI");
   await expect(page.getByText("Gemini CLI", { exact: true })).toHaveCount(0);
@@ -103,8 +93,14 @@ test("Setup shows the Antigravity CLI's install, version gate and sign-in only w
   await expect.poll(() => agyRecords().some((r) => r.argv.join(" ") === "models")).toBe(true);
   expect([...new Set(agyRecords().map((r) => r.argv.join(" ")))].sort()).toEqual(["--version", "models", "usage --json"]);
 
-  // Flag off again: the rows leave the open panel.
+  // Flag off: the rows leave the open panel and catalog refreshes stop running agy.
   await setFlag(false);
   await expect(cli).toHaveCount(0);
   await expect(auth).toHaveCount(0);
+  await expect(page.getByText("Antigravity CLI", { exact: true })).toHaveCount(0);
+  const countBeforeOffRefresh = agyRecords().length;
+  const catalog = await page.request.get(`${daemon.baseURL}/api/harnesses/models?refresh=1`);
+  expect(catalog.ok()).toBe(true);
+  expect((await catalog.json()).gemini.source).toBe("shipped");
+  expect(agyRecords().length).toBe(countBeforeOffRefresh);
 });

@@ -6,6 +6,7 @@ import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { beListener, enableVoice } from "../fixtures/voice.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { ResidentProfile } from "../../src/shared/residents.ts";
 import type { ServerEvent } from "../../src/shared/types.ts";
@@ -835,6 +836,7 @@ test("Board and Console placement restores the fleet placement and the dock, liv
   await expectOffFleet(page);
 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Placement");
   const picker = page.getByRole("radiogroup", { name: "Where residents live" });
   await expect(picker.getByRole("radio", { name: "Drawer" })).toBeChecked();
   await picker.getByRole("radio", { name: "Board and Console" }).check();

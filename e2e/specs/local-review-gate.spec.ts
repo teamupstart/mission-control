@@ -40,6 +40,11 @@ import { expect, test } from "../fixtures/test.ts";
  */
 test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", MISSION_INSPECTOR_POLL_MS: "5000", MISSION_PR_POLL_MS: "3600000" } });
 
+// Keep pull-request-writing off so local-review-gate workflow runs do not block on PR-draft preflight.
+test.beforeEach(async ({ daemon }) => {
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
+});
+
 const PR_NUMBER = 77;
 const PR_URL = `https://github.com/owner/repo/pull/${PR_NUMBER}`;
 const PR_KEY = `owner/repo#${PR_NUMBER}`;

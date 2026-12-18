@@ -47,9 +47,10 @@
  *   - a background job's prompt (the task titler's, for one): that job's canned JSON answer, so
  *     the offline `headless` runner's one-shot ACP session gets the reply a real model would give.
  *   - anything else: `agy answered: <prompt>`.
- * Each turn is appended to the session's transcript under
- * `<gemini dir>/antigravity-cli/brain/<sessionId>/.system_generated/logs/transcript.jsonl`, in
- * agy's own line format, where a history reader finds it.
+ * Each turn is appended to the session's transcripts under
+ * `<gemini dir>/antigravity-cli/brain/<sessionId>/.system_generated/logs/` (`transcript.jsonl`
+ * compact with ~4 KiB middle-truncation and JSON-stringified tool args, plus untruncated
+ * `transcript_full.jsonl` with native tool args), matching agy's own dual-file format.
  *
  * Records every invocation under `MC_E2E_RECORD_DIR/agy/` and every ACP request under
  * `MC_E2E_RECORD_DIR/agy-acp/`.
@@ -322,14 +323,48 @@ function serveAcp() {
       send({ id, method: "session/request_permission", params });
     });
 
-  const transcriptPath = (sessionId) => join(brain, sessionId, ".system_generated", "logs", "transcript.jsonl");
+  const compactTranscriptPath = (sessionId) => join(brain, sessionId, ".system_generated", "logs", "transcript.jsonl");
+  const fullTranscriptPath = (sessionId) => join(brain, sessionId, ".system_generated", "logs", "transcript_full.jsonl");
+  const COMPACT_CONTENT_LIMIT = 4096;
+  const compactContent = (text) => {
+    const totalBytes = Buffer.byteLength(text, "utf8");
+    if (totalBytes <= COMPACT_CONTENT_LIMIT) return { content: text, truncated: false };
+    const head = text.slice(0, 2048);
+    const tail = text.slice(-2048);
+    const omitted = Math.max(1, totalBytes - Buffer.byteLength(head, "utf8") - Buffer.byteLength(tail, "utf8"));
+    return { content: `${head}\n<truncated ${omitted} bytes>\n${tail}`, truncated: true };
+  };
+  const compactEntry = (record) => {
+    const out = { ...record };
+    const truncatedFields = [];
+    if (typeof out.content === "string") {
+      const shortened = compactContent(out.content);
+      if (shortened.truncated) {
+        out.content = shortened.content;
+        truncatedFields.push("content");
+      }
+    }
+    if (Array.isArray(out.tool_calls)) {
+      out.tool_calls = out.tool_calls.map((call) => ({
+        ...call,
+        ...(call?.args && typeof call.args === "object"
+          ? { args: Object.fromEntries(Object.entries(call.args).map(([k, v]) => [k, JSON.stringify(v)])) }
+          : {}),
+      }));
+    }
+    if (truncatedFields.length > 0) out.truncated_fields = truncatedFields;
+    return out;
+  };
   const transcriptLine = (session, sessionId, entry) => {
-    const path = transcriptPath(sessionId);
-    mkdirSync(join(path, ".."), { recursive: true });
-    appendFileSync(path, `${JSON.stringify({ step_index: session.step++, status: "DONE", created_at: new Date().toISOString(), ...entry })}\n`);
+    const compactPath = compactTranscriptPath(sessionId);
+    const fullPath = fullTranscriptPath(sessionId);
+    mkdirSync(join(fullPath, ".."), { recursive: true });
+    const record = { step_index: session.step++, status: "DONE", created_at: new Date().toISOString(), ...entry };
+    appendFileSync(compactPath, `${JSON.stringify(compactEntry(record))}\n`);
+    appendFileSync(fullPath, `${JSON.stringify(record)}\n`);
   };
   const readTranscript = (sessionId) => {
-    const path = transcriptPath(sessionId);
+    const path = existsSync(fullTranscriptPath(sessionId)) ? fullTranscriptPath(sessionId) : compactTranscriptPath(sessionId);
     if (!existsSync(path)) return null;
     return readFileSync(path, "utf8").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
   };
@@ -452,12 +487,13 @@ function serveAcp() {
   };
 
   /**
-   * A tool call as agy's transcript keeps it: a `PLANNER_RESPONSE` whose `tool_calls` entry
-   * JSON-encodes each argument value, then a `GENERIC` step with the result, carrying `error`
-   * and status `ERROR` when the call failed (measured on 1.5.28, `probe-1.5.28.jsonl`).
+   * A tool call as agy's transcript keeps it: a `PLANNER_RESPONSE` whose `tool_calls` entry holds
+   * native args in `transcript_full.jsonl` (and JSON-encoded strings in compact `transcript.jsonl`),
+   * then a `GENERIC` step with the result, carrying `error` and status `ERROR` when the call failed
+   * (measured on 1.5.28, `probe-1.5.28.jsonl`).
    */
   const toolSteps = (session, sessionId, call, outcome) => {
-    const args = Object.fromEntries(Object.entries(call.rawInput ?? call.args ?? {}).map(([k, v]) => [k, JSON.stringify(v)]));
+    const args = call.rawInput ?? call.args ?? {};
     transcriptLine(session, sessionId, {
       source: "MODEL",
       type: "PLANNER_RESPONSE",
@@ -893,10 +929,12 @@ function serveAcp() {
         if (!source) return fail(-32002, `Session not found: ${params.sessionId}`);
         const { sessionId, session } = openSession(params);
         session.model = source.model;
-        const from = transcriptPath(params.sessionId);
-        if (existsSync(from)) {
-          mkdirSync(join(transcriptPath(sessionId), ".."), { recursive: true });
-          copyFileSync(from, transcriptPath(sessionId));
+        for (const pathOf of [compactTranscriptPath, fullTranscriptPath]) {
+          const from = pathOf(params.sessionId);
+          if (existsSync(from)) {
+            mkdirSync(join(pathOf(sessionId), ".."), { recursive: true });
+            copyFileSync(from, pathOf(sessionId));
+          }
         }
         // The fork continues the copied history, so its next transcript line follows it.
         session.step = (readTranscript(sessionId) ?? []).length;

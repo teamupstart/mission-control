@@ -12,7 +12,10 @@ cannot act on the shortcut.
 
 A text box can own the shortcut for its own button while it has focus: in the attention inbox an
 open report's default is **Mark read**, but **Cmd+Enter** typed in its reply box sends the reply
-(or does nothing while the box is empty) rather than marking the report read. A box names its
+(or does nothing while the box is empty) rather than marking the report read. Under
+[Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a grouped multi-reply summary
+never binds **Cmd+Enter** to bulk **Mark N read**: expand **Show N originals** and select one
+original reply to bind **Cmd+Enter** and singular voice commands to that individual item. A box names its
 button with `data-dialog-default-button` set to the button's id; that button is not itself a
 `data-dialog-default`. [`src/web/lib/dialog-default.ts`](../src/web/lib/dialog-default.ts) holds
 the rule for which buttons the shortcut can press, shared by the overlay and the split inbox.
@@ -46,18 +49,18 @@ when the Settings category is available.
 
 # The Line (the pipeline strip above the fleet)
 
-Unless you switch it off, a strip sits above every fleet layout: **intake → backlog →
+When enabled in Settings, a strip sits above every fleet layout: **intake → backlog →
 working → review → decide → shipped**. Six stages, wired left to right, each carrying a
 glyph, a count and one sentence - the fleet's whole pipeline in one glance, in the order work
 actually moves through it. A stage turns **amber when it is waiting on you**, and the wire feeding it lights with it.
 
-It draws at one of two **densities**, or not at all, and the shipped default is the shorter one:
+It ships **Disabled** by default, and when enabled draws at one of two **densities**:
 
 | Density | Band | What it draws |
 |---------|------|---------------|
-| **Condensed** (default) | ~38px | One row of six segments: glyph, name, count. No sentences, no wires. Whatever is amber has its sentence promoted to the right of the row, beside that stage's glyph. |
+| **Disabled** (default) | none | No strip. The fleet starts directly under the top bar, except in a **Console** with no session rail to show (an empty fleet, or a filter that matches no session), where the stage dock sits there first. The **Board** keeps its Backlog column, and the **Console** carries the stage drawers in its rail instead (see [With the Line off](#with-the-line-off)). |
+| **Condensed** | ~38px | One row of six segments: glyph, name, count. No sentences, no wires. Whatever is amber has its sentence promoted to the right of the row, beside that stage's glyph. |
 | **Expanded** | ~86px | Two rows: the same six stages as cards, each with its sentence underneath, wired left to right. |
-| **Disabled** | none | No strip. The fleet starts directly under the top bar, except in a **Console** with no session rail to show (an empty fleet, or a filter that matches no session), where the stage dock sits there first. The **Board** keeps its Backlog column, and the **Console** carries the stage drawers in its rail instead (see [With the Line off](#with-the-line-off)). |
 
 The strip is `flex: none` inside a shell that does not scroll, so the **~47px** between the
 two is handed straight to the conversation pane below - about 11% more of the window on a
@@ -65,19 +68,26 @@ two is handed straight to the conversation pane below - about 11% more of the wi
 and each stage's sentence stays in its tooltip and in its accessible name.
 
 Fold it with the **caret at the right of the strip**, with <kbd>Shift+L</kbd> from the fleet,
-or from **Settings → Display → Top bar → The Line** (or **Settings → Display → Top bar & Line → The Line**
-when the **Display settings hub** preview flag is enabled). All three write one per-machine preference
+or from **Settings → Display → Top bar & Line → The Line** (or **Settings → Display → Top bar → The Line**
+when the default-on **Display settings hub** flag is switched off). All three write one per-machine preference
 (`app_config.ui.lineDensity`), so it survives a reload and cannot disagree with itself.
 The settings section draws a live preview of the strip at the selected density above the
 choices, so you can see what each one changes before leaving the page.
 
-**Disabled** is chosen only in Settings. The caret goes with the strip, and <kbd>Shift+L</kbd>
+**Disabled** is the shipped default and is switched on or off only in Settings. The caret goes with the strip, and <kbd>Shift+L</kbd>
 neither switches the Line off nor back on, so a stray keypress on the fleet cannot undo the
 choice. It is stored as its own preference (`app_config.ui.lineHidden`) beside the density,
 so switching the Line back on returns to the density it was switched off from, and an older
 build reading the same state simply draws the strip rather than failing to load your display
 preferences. The See work tour still shows the strip, condensed, for its first stop while the tour
 runs, without changing the stored preference.
+
+A profile saved before the Line shipped Disabled, whether it had the Line on or had never set it,
+is switched to Disabled **once**, the first time it opens on this build. The marker
+`app_config.ui.lineHiddenDefaultApplied` records that the reset ran, so a Line you turn back on in
+Settings afterwards stays on and is never reset again, and the reset leaves `lineDensity` as it
+was, so the Line returns at the density you last had. A new profile starts with the marker
+already set. It is a migration record rather than a setting: Settings and the API cannot write it.
 
 | Stage | The count is | The sentence says | Amber when |
 |-------|--------------|-------------------|------------|
@@ -95,7 +105,7 @@ dividing a day's spend by a week's pull requests would mean nothing.
 
 **Review shows two attention counts**, such as `1 needs you · 31 stalled`. **Needs you**
 counts runs waiting for operator action outside the blocked state. **Stalled** counts all
-blocked runs, including [judge repair pauses](workflows.md#per-judge-repair-limits-preview).
+blocked runs, including [judge repair pauses](workflows.md#per-judge-repair-limits).
 For a judge repair pause, choose **Open run** in the Review drawer, then **Skip judge and
 continue** in Runs to resume. If a run blocked because its session disappeared, the pending
 session action was cancelled. Answering its old prompt leaves the run blocked. The Review
@@ -478,7 +488,7 @@ available tour, the palette's **Do** group draws one command
 row per registered tour, and both hand the engine a tour id. There is no per-tour Settings
 row, palette provider, overlay, controller, or target registry.
 
-Three engine properties are worth stating because tours are written against them:
+Four engine properties are worth stating because tours are written against them:
 
 - **The engine's cursor is a stable stop id plus a beat, not an index.** Driver's own active
   index updates only after a transition commits, and React state can arrive inside that
@@ -491,6 +501,10 @@ Three engine properties are worth stating because tours are written against them
   they walk stops, while the progress rail counts stops - so a two-look stop reads as one step.
 - **A stop may deliberately have no target at all**, which renders a centered card that still
   offers Back, Next, and Exit tour.
+- **A target that mounts late still gets its spotlight.** Driver waits two seconds for a
+  stop's element and then shows the stop's fallback copy ("The run is opening"). When a target
+  registers after that, the engine re-shows the open stop if it can now frame it, so a surface
+  that is slow to load on a busy machine is not left behind its waiting copy.
 
 Semantic targets are namespaced by the tour that owns them (`see-work:line`), so two tours can
 want the same target name without either one spotlighting the other's. Each target declares
@@ -930,11 +944,11 @@ again for newly broken required rows. It links here, can be dismissed durably, a
 second probe or polling loop. The daemon binds dismissal to the displayed checks snapshot, so a
 tab cannot suppress a repair-regression sequence that another tab already observed.
 
-With the **Display settings hub** (`display-settings-hub`) preview flag enabled in **Settings → Feature flags**, **Settings → Display** opens on a six-card overview hub summarizing your saved choices across **Theme & layout**, **Placement**, **Board cards**, **Conversation**, **Pause controls**, and **Top bar & Line** (with the flag off, Display keeps the stacked single-page layout and preserves all saved settings). Opening any card shows that surface's controls, with an **All Display** back button and a sibling switcher tablist across the top; <kbd>⌘K</kbd> search and anchor deep links jump straight into the owning sub-panel. Sub-panels with live previews redraw them as you change controls (Board cards, Conversation header, Working indicator, Top bar, and The Line), with preview placement varying by control: for example, Top bar and The Line sit above their controls, while Conversation header sits beside its checklist on wide panes and stacks under its heading at narrow widths. In **Pause controls**, toggling a checkbox changes the option's selected state and updates the controls shown on real cards and in the console, while each option's running and paused examples stay visible so you can still see how that control looks.
+By default (**Display settings hub**, `display-settings-hub`, under **Settings → Feature flags → Advanced**), **Settings → Display** opens on a six-card overview hub summarizing your saved choices across **Theme & layout**, **Placement**, **Board cards**, **Conversation**, **Pause controls**, and **Top bar & Line** (with the flag off, Display keeps the stacked single-page layout and preserves all saved settings). Opening any card shows that surface's controls, with an **All Display** back button and a sibling switcher tablist across the top; <kbd>⌘K</kbd> search and anchor deep links jump straight into the owning sub-panel. Sub-panels with live previews redraw them as you change controls (Board cards, Conversation header, Working indicator, Top bar, and The Line), with preview placement varying by control: for example, Top bar and The Line sit above their controls, while Conversation header sits beside its checklist on wide panes and stacks under its heading at narrow widths. In **Pause controls**, toggling a checkbox changes the option's selected state and updates the controls shown on real cards and in the console, while each option's running and paused examples stay visible so you can still see how that control looks.
 
-The same fleet has two supported shapes. **Settings → Display** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>)
-under **Layout** - or **Settings → Display → Theme & layout** when the **Display settings hub**
-preview flag is enabled - lets you switch live between them, and the choice persists per machine.
+The same fleet has two supported shapes. **Settings → Display → Theme & layout** (the ⚙ gear, or <kbd>⌘</kbd><kbd>,</kbd>,
+or **Settings → Display** under **Layout** when the **Display settings hub**
+flag is off) lets you switch live between them, and the choice persists per machine.
 A fresh install opens on **Board**; an install that already stored a layout keeps it:
 
 | Layout | Shape | Good for |

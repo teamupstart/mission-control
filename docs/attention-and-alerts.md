@@ -380,6 +380,7 @@ unfinished"), and offers the fix in place. Only controls whose target exists are
 | Idle with work open, only a queue open | how many queue items are open, and that a queue's items are handled in the session | **Continue** |
 | Workflow run parked | the missing step | **Resubmit** when a resubmission can move the run (a manual or Preview run waiting for the session), **Tell it to push** when the run waits for a pushed head and the branch holds commits the remote has not seen, **Continue** when the session's next turn reopens the round, and **Open run**. A run an ensemble started that is waiting for the session can only move when that ensemble submits again, so its row says so and offers Open run without Resubmit, Continue or a push |
 | Foreman escalation unanswered | what Foreman escalated | a reply box, when the session can receive messages |
+| Workflow not started (preview) | the bound workflow and why it did not start, the objective an accept would freeze, and the last refused start | **Submit now**, or **Accept intent and start workflow** when the latest instruction is unresolved. See [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
 
 When no unpushed commits are reported, a **Workflow run parked** row offers **Open run** and
 explains that a new commit must reach the remote branch. The message box remains available to
@@ -698,6 +699,25 @@ length independent.
   **Reply delivery failures** notices surface storage save failures in the inbox; see
   [Replies in the inbox](voice.md#replies-in-the-inbox-preview) for retry, restart, and
   conversation-link behavior.
+- **Conversation summaries and unread actions.** While `focused-inbox` is on, unread Replies
+  that share a verified opaque conversation continuity key are combined into one local summary
+  card ordered by its oldest unread member. Replies with uncertain or legacy identity stay
+  isolated per request and never merge across sessions, forks, resets, or resident relaunches.
+  Each visible conversation group counts once in **to read** (alongside each visible Report,
+  labeled **items to read** in the title bar, tooltips, and accessible names), while questions,
+  plan forms, control requests, stalls, and backstops stay independent. A single unread Reply
+  uses the compact Phase 1 preview; a multi-reply group leads with the latest outcome and
+  timestamp, lists earlier timestamped updates, surfaces source-linked caveats, delivery reasons,
+  truncation notices, and links directly from the originals, and notes conflicting outcomes
+  without manufacturing resolution. Expanding **Show N originals**, playing audio, or opening the
+  conversation never marks anything read. **Mark N read** sends the explicit captured subset,
+  group key, and snapshot token to `POST /api/voice/replies/read-batch` (at most 1,000 IDs per
+  transaction), letting fresh arrivals survive untouched, treating already-cleared rows
+  idempotently, refusing stale/hidden/expired/protected targets, and retrying only outstanding
+  captured IDs on partial failure. **Cmd+Enter** and singular voice commands stay bound to one
+  explicitly selected visible original; replying to a Reply whose originating conversation changed
+  (such as a reset session or relaunched replacement resident) requires explicit handoff
+  confirmation before sending.
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
   `ui.inbox.writtenDetail` session read and operator-only write rules, and
   [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.

@@ -359,7 +359,7 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
 - **Agent SDK** - the daemon runs the agent itself: Claude Code through
   `@anthropic-ai/claude-agent-sdk`, Codex through `codex app-server` (JSON-RPC over stdio),
   Pi through `@earendil-works/pi-coding-agent`'s own session runtime, and, behind the
-  `gemini-integration` preview flag, Gemini through Google's Antigravity CLI as
+  default-on `gemini-integration` flag, Gemini through Google's Antigravity CLI as
   `agy acp --disable-telemetry` (the Agent Client Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
   or an approval arrives as data, including what is being asked and the exact rows to offer,
   which the session detail renders directly.
@@ -493,8 +493,8 @@ Dispatch re-checks both prerequisites and refuses an SDK launch if either one la
 Turn it on per harness when you want it. [What a managed Pi session does
 differently](#what-a-managed-pi-session-does-differently) is below.
 
-Gemini is a preview harness: nothing about it is offered until the `gemini-integration`
-flag is on. Once it is, a dispatched Gemini session runs on Google's Antigravity CLI (`agy`)
+Gemini is enabled by default under the `gemini-integration` flag (turn it off under
+**Settings → Feature flags → Advanced**). While it is on, a dispatched Gemini session runs on Google's Antigravity CLI (`agy`)
 under your own agy login, on **Agent SDK** only: Gemini has no terminal runtime until the
 migration's optional terminal phase ([Gemini and the terminal](#gemini-and-the-terminal)), and
 a saved `terminal` choice is read as Agent SDK. Mission's server is passed to each ACP session it
@@ -695,8 +695,8 @@ The managed adapter pins `@earendil-works/pi-coding-agent` **0.85.1**. The
 
 A Gemini session runs on the Antigravity CLI you already installed, started as
 `agy acp --disable-telemetry` and driven over the Agent Client Protocol (JSON-RPC over stdio).
-It is measured against agy 1.5.28, the minimum it accepts, and stays behind the
-`gemini-integration` preview flag. Offline Gemini jobs also use Antigravity in headless mode ([Models](models.md)).
+It is measured against agy 1.5.28, the minimum it accepts, and is gated by the default-on
+`gemini-integration` flag. Offline Gemini jobs also use Antigravity in headless mode ([Models](models.md)).
 
 Saved Gemini CLI conversations cannot reopen in Antigravity. Their original chat files
 stay on disk. Mission Control omits their historical messages and model metadata after the switch.
@@ -802,10 +802,11 @@ stay on disk. Mission Control omits their historical messages and model metadata
   request, so compaction asks for a summary and continues in a new conversation seeded with it.
   See [Residents](residents.md#compaction-and-guardrails).
 - **The transcript.** agy writes each conversation under
-  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`, which the
-  conversation view reads. Each tool call agy recorded there appears in the conversation and
-  in the Activity rail: a shell command by its command name, a file tool by its file, and an
-  MCP call by its server and tool, such as `mission-control:request_input`.
+  `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` (beside its
+  compact `transcript.jsonl`), which the conversation view reads so long prompts and replies stay
+  intact. Each tool call agy recorded there appears in the conversation and in the Activity rail: a
+  shell command by its command name, a file tool by its file, and an MCP call by its server and
+  tool, such as `mission-control:request_input`.
 
 #### Continue in terminal
 
@@ -3052,9 +3053,9 @@ worktrees. A session closes only through `complete`, with its task recorded firs
 
 #### Confirming a relayed Goal amendment
 
-Enable **Relayed Goal amendments** in Settings → Feature flags. A controller with **Control other sessions** can use `read_sessions` on a running Ship or Bugfix session to read its resolved Goal. With `control_session`, choose `propose_goal_amendment`, supply the instruction in `text`, and specify the exact passage in `edit.replaces` and its new wording in `edit.replacement`. The passage must occur once, and the target's bound workflow must still be waiting for its first run. The delivery receipt includes `amendmentReviewId` when the daemon files the confirmation. If delivery succeeded but the request could not be filed, the receipt explains why in `amendmentError`.
+**Relayed Goal amendments** (`relayed-goal-amendments`) is on by default (turn it off under Settings → Feature flags → Advanced). A controller with **Control other sessions** can use `read_sessions` on a running Ship or Bugfix session to read its resolved Goal. With `control_session`, choose `propose_goal_amendment`, supply the instruction in `text`, and specify the exact passage in `edit.replaces` and its new wording in `edit.replacement`. The passage must occur once, and the target's bound workflow must still be waiting for its first run. The delivery receipt includes `amendmentReviewId` when the daemon files the confirmation. If delivery succeeded but the request could not be filed, the receipt explains why in `amendmentError`.
 
-In the desktop attention inbox, compare **Current Goal** and **Proposed Goal**. The sender and delivered instruction have separate fields. Expand **Delivery details** to inspect the target session and task. A pending amendment holds completion while the session remains available for addressed follow-ups. Select **Confirm amendment** and submit. That click advances the Goal revision for Foreman and the next workflow run. The opening ask and the controller's attribution stay in the record. If a workflow starts on the target conversation during delivery, the delivery receipt reports that no confirmation was filed, even if the binding has since been removed. If the proposal is already in the inbox when the workflow starts, the first submission freezes the current Goal. The proposal releases its Foreman hold and stays in the inbox for reference. Pausing, archiving, or removing that binding cannot revive the proposal. A proposal from an earlier preview that lacks a binding record also needs to be filed again before the operator can confirm it. A proposal also releases its hold if its Goal revision or target conversation changes, its task ceases to be the session’s running implementation task, or the preview is turned off. Re-enabling the preview restores the hold for proposals still eligible for confirmation. Other open questions keep their own completion holds. **Keep current Goal** closes a proposal with the current contract in force. If the target conversation, task or Goal has changed, request a fresh proposal to make a further amendment. Ordinary controller messages continue to deliver directly.
+In the desktop attention inbox, compare **Current Goal** and **Proposed Goal**. The sender and delivered instruction have separate fields. Expand **Delivery details** to inspect the target session and task. A pending amendment holds completion while the session remains available for addressed follow-ups. Select **Confirm amendment** and submit. That click advances the Goal revision for Foreman and the next workflow run. The opening ask and the controller's attribution stay in the record. If a workflow starts on the target conversation during delivery, the delivery receipt reports that no confirmation was filed, even if the binding has since been removed. If the proposal is already in the inbox when the workflow starts, the first submission freezes the current Goal. The proposal releases its Foreman hold and stays in the inbox for reference. Pausing, archiving, or removing that binding cannot revive the proposal. A proposal from an earlier preview that lacks a binding record also needs to be filed again before the operator can confirm it. A proposal also releases its hold if its Goal revision or target conversation changes, its task ceases to be the session’s running implementation task, or the flag is turned off. Re-enabling the flag restores the hold for proposals still eligible for confirmation. Other open questions keep their own completion holds. **Keep current Goal** closes a proposal with the current contract in force. If the target conversation, task or Goal has changed, request a fresh proposal to make a further amendment. Ordinary controller messages continue to deliver directly.
 
 ### Blocked sessions
 
@@ -4118,7 +4119,13 @@ answers, and spoken answer length stay unchanged.
   ordinary operator message, but its text is built from the report: a line naming it, the report
   restated, then your words (see the format in
   [Answering a report](attention-and-alerts.md#answering-a-report)).
-  Messages you type in the composer are unchanged: nothing is added to them.
+  Messages you type in the composer are unchanged: nothing is added to them. Under
+  [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), replying to a filed voice Reply
+  whose originating conversation has changed (after a session reset or when a resident has been
+  relaunched in a new run) refuses a silent send and asks for explicit handoff confirmation naming
+  the current target session before delivering the draft. When a Reply's session is no longer open
+  and no local transcript history is cached, the Inbox keeps the stored Reply copy available and
+  states whether it is complete or truncated at the 64 KiB cap.
 - **A muted agent.** Muting an agent never refuses its posts and never changes its conversation:
   every report it posts is an entry here, waiting to be read, while the inbox leaves it out and no
   notification is raised for it.

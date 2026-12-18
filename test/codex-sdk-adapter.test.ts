@@ -25,6 +25,7 @@ import type { AppServerTransport } from "../src/server/harness/codex/app-server/
 import type { SdkEvent, LaunchedSdkSession } from "../src/server/harness/types.ts";
 import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
+import { LiveRun, LiveRunDraining, watchLiveRun } from "../src/server/live-run.ts";
 import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
 import { prEditHookFixture } from "./helpers/pr-edit-hook-fixture.ts";
@@ -207,6 +208,96 @@ async function launch(
 /** Let queued microtasks and the event pump settle. */
 const settle = () => new Promise((r) => setTimeout(r, 5));
 
+test("expiry during Codex thread startup closes the transport without submitting turn one", async () => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const server = new FakeServer(defaultReplies({
+    "thread/start": () => {
+      now = 1000;
+      return threadResponse(THREAD);
+    },
+  }));
+  await assert.rejects(launch(server, { assertCanStart: () => run.assertCanStart() }), LiveRunDraining);
+  assert.equal(server.calls("thread/start").length, 1);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(server.closed, true);
+});
+
+test("Codex checks admission before writing a start or steer request", async (t) => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, drained } = await launch(server, { prompt: "" });
+  t.after(async () => { await handle.stop(); await drained; });
+  const started = new LiveRun(1000, () => 1000, 0);
+  const assertCanSubmit = () => started.assertCanStart();
+  await assert.rejects(handle.sendIfIdle({ text: "must not start" }, assertCanSubmit), LiveRunDraining);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(await handle.send({ text: "admitted earlier" }), "started");
+  await assert.rejects(handle.send({ text: "must not steer" }, assertCanSubmit), LiveRunDraining);
+  assert.equal(server.calls("turn/start").length, 1, "the accepted turn is left active");
+  assert.equal(server.calls("turn/steer").length, 0);
+});
+
+test("a Codex seed completed before its start response does not keep timed shutdown draining", async (t) => {
+  const { HARNESSES } = await import("../src/server/harness/index.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+  const { getSdkSession } = await import("../src/server/sdk/store.ts");
+  const server = new FakeServer(defaultReplies({
+    "turn/start": () => {
+      const turn = { id: "early-finish" };
+      server.notify("turn/started", { threadId: THREAD.id, turn });
+      server.notify("thread/status/changed", { threadId: THREAD.id, status: { type: "active", activeFlags: [] } });
+      server.notify("turn/completed", { threadId: THREAD.id, turn: { ...turn, status: "completed" } });
+      return { turn: { ...turn, status: "inProgress" } };
+    },
+  }));
+  server.pid = 0;
+  const production = HARNESSES.codex.sdk;
+  HARNESSES.codex.sdk = codexSdkSpec({ connect: async () => server });
+  t.after(() => { HARNESSES.codex.sdk = production; });
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({
+    agent: "codex", name: "Finish before acknowledgement", cwd: tempDir("codex-fast-seed-"),
+    prompt: "work once", model: null, effort: null, permissionMode: null, mcp: null, taskId: null,
+  });
+  await settle();
+  assert.equal(supervisor.handleFor(session.id)?.hasActiveTurn, false);
+  assert.equal(registry.getSession(session.id)?.state, "idle");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+  assert.equal(supervisor.hasInFlightWork(), false);
+
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let now = 0;
+  const timedRun = new LiveRun(1000, () => now);
+  let shutdowns = 0;
+  const unwatch = watchLiveRun(timedRun, () => supervisor.hasInFlightWork(), () => { shutdowns++; }, () => {});
+  t.after(unwatch);
+  now = 1000;
+  t.mock.timers.tick(100);
+  assert.equal(shutdowns, 1);
+});
+
+test("expiry during an unseeded Codex reattach preserves the active native turn", async () => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const server = new FakeServer(defaultReplies({
+    "thread/resume": () => {
+      now = 1000;
+      const response = threadResponse(THREAD);
+      return { ...response, thread: { ...response.thread, status: { type: "active", activeFlags: [] },
+        turns: [{ id: "active-before-restore", status: "inProgress" }] } };
+    },
+  }));
+  const { handle, drained } = await launch(server, { resume: THREAD.id, prompt: "", assertCanStart: () => run.assertCanStart() });
+  assert.equal(handle.hasActiveTurn, true);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(server.calls("turn/steer").length, 0);
+  await handle.stop();
+  await drained;
+});
+
 test("a resumed resident retains its measured native backstop after the catalog disappears", async t => {
   const home = tempDir("codex-resident-backstop-");
   const previous = process.env.CODEX_HOME;
@@ -315,6 +406,8 @@ test("a launch initializes, starts a thread, binds it, and delivers turn one", a
   assert.deepEqual((turn?.params as { input: unknown[] })?.input, [
     { type: "text", text: "do the thing", text_elements: [] },
   ]);
+  // The handle records the turn-one text it actually delivered, for launch presentation.
+  assert.equal(handle.acceptedPromptText, "do the thing");
 
   await handle.stop();
   await drained;
@@ -456,6 +549,10 @@ test("an unusable config/read delivers standing instructions in turn one instead
     // And the handle SAYS so, because the launch snapshot records the channel that really
     // carried the text and an assignment later reads it to decide whether to repeat the rule.
     assert.equal(handle.standingInstructionsMechanism, "prompt-prefix");
+    // The handle records the bytes that were delivered, not the operator's bare request, so
+    // launch presentation hides the in-prompt block instead of showing it as the user's words.
+    assert.equal(handle.acceptedPromptText, turn.input[0]?.text);
+    assert.notEqual(handle.acceptedPromptText, "do the thing");
   }
 });
 

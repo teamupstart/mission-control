@@ -237,10 +237,9 @@ async function startJudgeRepairReview(daemon: DaemonHandle, {
   return { run, base, probe };
 }
 
-for (const { exhaustion, disablePreview, behavior } of [
-  { exhaustion: "skip", disablePreview: false, behavior: "automatic skip persists across repairs with the preview enabled" },
-  { exhaustion: "skip", disablePreview: true, behavior: "automatic skip preserves the next judge's repair allowance and survives preview disablement" },
-  { exhaustion: "pause", disablePreview: true, behavior: "an operator-selected skip persists into the next repair after disabling the preview" },
+for (const { exhaustion, behavior } of [
+  { exhaustion: "skip", behavior: "automatic skip preserves the next judge's repair allowance and persists across repairs" },
+  { exhaustion: "pause", behavior: "an operator-selected skip persists into the next repair" },
 ] as const) {
   test(behavior, async ({ dashboard, daemon }) => {
     const { run, base, probe } = await startJudgeRepairReview(daemon, {
@@ -264,10 +263,6 @@ for (const { exhaustion, disablePreview, behavior } of [
       await expect(dashboard.getByText("Repeat judge reached its limit of 1 repair round.")).toBeVisible();
       await shoot(dashboard, "judge-repair-paused-run");
 
-      const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-        data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: false },
-      });
-      expect(flag.ok()).toBe(true);
       await dashboard.reload();
       await expect(dashboard.getByText("Repeat judge reached its limit of 1 repair round.")).toBeVisible();
       const held = await probe();
@@ -275,7 +270,6 @@ for (const { exhaustion, disablePreview, behavior } of [
       expect(held.attempts.some(({ nodeId }) => nodeId === "second")).toBe(false);
       const skip = dashboard.getByRole("button", { name: "Skip judge and continue" });
       await expect(skip).toBeEnabled();
-      await shoot(dashboard, "judge-repair-preview-off-pause");
       await skip.click();
     }
     await expect.poll(async () => {
@@ -299,7 +293,7 @@ for (const { exhaustion, disablePreview, behavior } of [
     expect(firstRepairDetail.receipts.filter(({ sourceAttemptId }) => sourceAttemptId === downstream.id)
       .map(({ edgeId }) => edgeId)).toEqual(["second-fail"]);
 
-    if (exhaustion === "skip" && disablePreview) {
+    if (exhaustion === "skip") {
       // Check the finding before resubmitting, while the exhaustion round is the latest.
       await dashboard.setViewportSize({ width: 1440, height: 1000 });
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
@@ -318,14 +312,7 @@ for (const { exhaustion, disablePreview, behavior } of [
       await expect(finalFinding).toBeVisible();
       await expect(finalFinding).toContainText("Last raised in round 2");
       await shoot(dashboard, "judge-repair-exhaustion-round-archive");
-
-      const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-        data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: false },
-      });
-      expect(flag.ok()).toBe(true);
     }
-    const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(daemon, "/api/feature-flags");
-    expect(config.overrides["workflow-judge-repair-limits"]).toBe(disablePreview ? false : undefined);
     await api(daemon, `${base}/set-persona-directive`, {
       requestId: "fix-remaining-judge", nodeId: "second", feedback: "E2E_DIRECTIVE_PASS_VERDICT",
     });
@@ -352,7 +339,7 @@ for (const { exhaustion, disablePreview, behavior } of [
       await expect(judge.getByText("Skipped", { exact: true })).toBeVisible();
       await shoot(dashboard, "judge-repair-operator-skip-later-round");
     }
-    if (exhaustion === "skip" && disablePreview) {
+    if (exhaustion === "skip") {
       await dashboard.setViewportSize({ width: 1440, height: 1000 });
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
       await dashboard.getByRole("group", { name: "Select a round" })
@@ -384,13 +371,13 @@ for (const { exhaustion, disablePreview, behavior } of [
   });
 }
 
-test("the shipped policy skips a judge on the seventh unsuccessful repair without enabling a flag", async ({ daemon }) => {
+test("the shipped policy skips a judge on the fifth unsuccessful repair without a feature flag", async ({ daemon }) => {
   const { base, probe } = await startJudgeRepairReview(daemon, { maxRepairRounds: 15 });
-  expect((await probe()).binding.judgeRepairPolicy).toEqual({ maxRounds: 7, exhaustion: "skip" });
+  expect((await probe()).binding.judgeRepairPolicy).toEqual({ maxRounds: 5, exhaustion: "skip" });
 
-  for (let repair = 1; repair <= 7; repair++) {
+  for (let repair = 1; repair <= 5; repair++) {
     await api(daemon, `${base}/resubmit`, { requestId: `shipped-limit-repair-${repair}`, resubmitUnchanged: true });
-    const status = repair === 7 ? "completed" : "waiting_for_session";
+    const status = repair === 5 ? "completed" : "waiting_for_session";
     await expect.poll(async () => {
       const detail = await probe();
       return { round: detail.summary.round, status: detail.run.status };
@@ -398,10 +385,10 @@ test("the shipped policy skips a judge on the seventh unsuccessful repair withou
   }
 
   const completed = await probe();
-  const submission = completed.submissions.find(({ round }) => round === 8)!;
+  const submission = completed.submissions.find(({ round }) => round === 6)!;
   const finalAttempts = completed.attempts.filter(({ submissionId }) => submissionId === submission.id);
   expect(finalAttempts.find(({ nodeId }) => nodeId === "first")).toMatchObject({
-    output: { judgeRepairSkip: 7 }, state: "completed",
+    output: { judgeRepairSkip: 5 }, state: "completed",
   });
   expect(finalAttempts.find(({ nodeId }) => nodeId === "second")).toMatchObject({
     verdict: { verdict: "pass" }, state: "completed",
@@ -668,37 +655,4 @@ test("restart releases the paused verdict after a saved Skip decision and runs t
   const downstream = completed.attempts.filter(({ nodeId }) => nodeId === "second");
   expect(downstream).toHaveLength(1);
   expect(downstream[0]).toMatchObject({ state: "completed", runner: "claude", verdict: { verdict: "pass" } });
-});
-
-test("turning off the judge limit preview keeps an existing binding eligible for ordinary repairs", async ({
-  dashboard, daemon,
-}) => {
-  const judgeRepairPolicy = { maxRounds: 1, exhaustion: "pause" } as const;
-  const { base, probe } = await startJudgeRepairReview(daemon, { judgeRepairPolicy });
-  expect((await probe()).binding.judgeRepairPolicy).toEqual(judgeRepairPolicy);
-  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id: "workflow-judge-repair-limits", enabled: false },
-  });
-  expect(flag.ok()).toBe(true);
-
-  await api(daemon, `${base}/resubmit`, { requestId: "fail-at-judge-threshold", resubmitUnchanged: true });
-  await expect.poll(async () => {
-    const detail = await probe();
-    return { round: detail.summary.round, status: detail.run.status };
-  }, { timeout: 40_000 }).toEqual({ round: 2, status: "waiting_for_session" });
-  const waiting = await probe();
-  expect(waiting.run.currentPhase).toBe("persona_feedback");
-  expect(waiting.binding.judgeRepairPolicy).toEqual(judgeRepairPolicy);
-  const repair = waiting.submissions.find(({ round }) => round === 2)!;
-  const failure = waiting.attempts.find(({ submissionId, nodeId }) =>
-    submissionId === repair.id && nodeId === "first");
-  expect(failure).toMatchObject({ state: "completed", verdict: { verdict: "fail" } });
-  expect(failure?.output).not.toHaveProperty("judgeRepairPause");
-  expect(waiting.attempts.some(({ nodeId }) => nodeId === "second")).toBe(false);
-
-  await api(daemon, `${base}/resubmit`, { requestId: "ordinary-next-repair", resubmitUnchanged: true });
-  await expect.poll(async () => {
-    const detail = await probe();
-    return { round: detail.summary.round, phase: detail.run.currentPhase };
-  }, { timeout: 40_000 }).toEqual({ round: 3, phase: "persona_feedback" });
 });

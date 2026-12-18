@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -22,6 +24,7 @@ const { piSdkSpec, splitPiModelId, usageFrom, toolActivity } = await import(
   "../src/server/harness/pi/sdk.ts"
 );
 const { PiSdkError } = await import("../src/server/harness/pi/sdk-errors.ts");
+const { LiveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
 /** The instance type behind the dynamically imported class, for the rejection predicates. */
 type PiFailure = InstanceType<typeof PiSdkError>;
 const {
@@ -157,6 +160,25 @@ test("a live effort change is applied to the session Pi is running", async () =>
 });
 
 // ---- launch, binding, and turn one -----------------------------------------------------
+
+test("expiry while Pi binds extensions disposes the runtime without submitting turn one", async (t) => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const sdk = new FakePiSdk();
+  const session = sdk.runtime.session;
+  const bindExtensions = session.bindExtensions.bind(session);
+  t.mock.method(session, "bindExtensions", async (...args: Parameters<typeof bindExtensions>) => {
+    await bindExtensions(...args);
+    now = 1000;
+  });
+  await assert.rejects(
+    piSdkSpec(fakePiSdkDeps(sdk)).launch(launchOptions({ assertCanStart: () => run.assertCanStart() })),
+    LiveRunDraining,
+  );
+  assert.equal(sdk.created.length, 1);
+  assert.equal(session.deliveries.length, 0);
+  assert.equal(sdk.runtime.disposals, 1);
+});
 
 test("a launch binds Pi's identity and transcript before it delivers turn one", async () => {
   const { sdk, events, handle } = await launch();
@@ -449,6 +471,23 @@ test("an image attachment is read and encoded before it reaches Pi", async () =>
   assert.deepEqual(sdk.runtime.session.deliveries[0]!.images, [
     { data: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64"), mimeType: "image/png" },
   ]);
+});
+
+test("expiry while encoding an image prevents the Pi SDK from accepting it", async (t) => {
+  const png = join(home, "shot-after-expiry.png");
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const { sdk, handle } = await launch({ prompt: "" });
+  t.after(() => handle.stop());
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const sending = handle.sendIfIdle(
+    { text: "look", images: [{ path: png, mediaType: null }] },
+    () => run.assertCanStart(),
+  );
+  // The read is already in flight, but Pi has not yet been handed the image.
+  now = 1000;
+  await assert.rejects(sending, LiveRunDraining);
+  assert.equal(sdk.runtime.session.deliveries.length, 0);
 });
 
 test("an attachment whose type cannot be established is refused by name", async () => {
@@ -859,4 +898,786 @@ test("a clear that succeeds does move the live session onto the replacement serv
   await runtime.newSession();
   // `second` offers the model and `first` does not, so this resolving at all is the proof.
   await runtime.session.setModel({ provider: "amazon-bedrock", id: "deepseek.v3.2" });
+});
+
+// ---- workflow turn provenance lifecycle ----------------------------------------------------
+
+test("piSdkSpec declares confirmStartedTranscriptTurn without native clientMessageIds", () => {
+  const spec = piSdkSpec(fakePiSdkDeps(new FakePiSdk()));
+  assert.equal(spec.confirmStartedTranscriptTurn, true);
+  assert.equal(spec.clientMessageIds, undefined);
+});
+
+test("Pi SDK invokes turnLifecycle with baseline transcript offsets, refusal rollback, steered consumption, and abort cleanup", async () => {
+  const { appendFileSync } = await import("node:fs");
+  const { transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+  const dir = tempDir("pi-turn-lifecycle-");
+  const transcriptFile = join(dir, "pi-turn-lifecycle.jsonl");
+  const missingFile = join(dir, "pi-turn-lifecycle-missing.jsonl");
+  rmSync(missingFile, { force: true });
+  try {
+
+  // 1) Brand-new session whose transcript file does not exist on disk yet reports offset 0 / fileId null.
+  {
+    const session = new FakePiSession("pi-missing-file", { sessionFile: missingFile });
+    const { handle, events } = await launch({ prompt: "" }, (sdk) => {
+      sdk.runtime.session = session;
+    });
+    const trace: string[] = [];
+    assert.equal(
+      await handle.send({
+        text: "first packet",
+        turnLifecycle: {
+          beforeStart: (d) => trace.push(`beforeStart:${d?.priorSameFingerprint}:${d?.priorStartOffset}:${d?.priorStartFileId}`),
+          onSettled: (phase, delivered) => trace.push(`onSettled:${phase}:${delivered}`),
+        },
+      }),
+      "started",
+    );
+    assert.deepEqual(trace, ["beforeStart:0:0:null", "onSettled:accepted:true"]);
+    session.emit({ type: "agent_settled" });
+    session.finish();
+    await settle();
+    assert.deepEqual(trace, [
+      "beforeStart:0:0:null",
+      "onSettled:accepted:true",
+      "onSettled:finished:true",
+    ]);
+    assert.equal(events.filter((e) => e.kind === "turn_done").length, 1);
+    await handle.stop();
+  }
+
+  // 2) Existing transcript file: baseline offset/fileId reuse, refusal rollback, steered consumption,
+  //    aborted unconsumed steer rollback, and clearContext per-session reset.
+  writeFileSync(
+    transcriptFile,
+    JSON.stringify({ type: "session", id: "pi-lifecycle", cwd: "/repo", timestamp: new Date().toISOString() }) + "\n",
+  );
+  const baseline = transcriptSnapshot(transcriptFile)!;
+  assert.ok(baseline && baseline.size > 0 && baseline.fileId);
+
+  const session = new FakePiSession("pi-lifecycle", { sessionFile: transcriptFile });
+  const { handle, sdk } = await launch({ prompt: "" }, (fake) => {
+    fake.runtime.session = session;
+  });
+  const trace: string[] = [];
+  const seenFileIds: Array<string | null | undefined> = [];
+  try {
+    // Direct start (1st "same text") -> accepted, then finish.
+    assert.equal(
+      await handle.send({
+        text: "same text",
+        turnLifecycle: {
+          beforeStart: (d) => {
+            seenFileIds.push(d?.priorStartFileId);
+            trace.push(`t1:beforeStart:${d?.priorSameFingerprint}:${d?.priorStartOffset}`);
+          },
+          onSettled: (phase, delivered) => trace.push(`t1:${phase}:${delivered}`),
+        },
+      }),
+      "started",
+    );
+    // Refused sendIfIdle while busy must roll back its fingerprint count and fire finished:false
+    // without touching the active turn's lifecycle.
+    assert.equal(
+      await handle.sendIfIdle({
+        text: "same text",
+        turnLifecycle: {
+          beforeStart: () => trace.push("idleRefused:beforeStart"),
+          onSettled: (phase, delivered) => trace.push(`idleRefused:${phase}:${delivered}`),
+        },
+      }),
+      null,
+    );
+    session.emit({ type: "message_end", assistant: null, user: true });
+
+    // Grow transcript before subsequent sends so reuse of the original baseline is verified.
+    appendFileSync(
+      transcriptFile,
+      JSON.stringify({
+        type: "message",
+        id: "m-1",
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        message: { role: "user", content: [{ type: "text", text: "same text" }] },
+      }) + "\n",
+    );
+
+    // Steered turn 2 ("same text"): consumed via message_end(user:true) before abort.
+    assert.equal(
+      await handle.send({
+        text: "same text",
+        turnLifecycle: {
+          beforeStart: (d) => {
+            seenFileIds.push(d?.priorStartFileId);
+            trace.push(`steerConsumed:beforeStart:${d?.priorSameFingerprint}:${d?.priorStartOffset}`);
+          },
+          onSettled: (phase, delivered) => trace.push(`steerConsumed:${phase}:${delivered}`),
+        },
+      }),
+      "steered",
+    );
+    // Steered turn 3 ("same text"): NOT consumed before interrupt() aborts.
+    assert.equal(
+      await handle.send({
+        text: "same text",
+        turnLifecycle: {
+          beforeStart: (d) => {
+            seenFileIds.push(d?.priorStartFileId);
+            trace.push(`steerAborted:beforeStart:${d?.priorSameFingerprint}:${d?.priorStartOffset}`);
+          },
+          onSettled: (phase, delivered) => trace.push(`steerAborted:${phase}:${delivered}`),
+        },
+      }),
+      "steered",
+    );
+
+    // Emit user message_end for steerConsumed; queueMicrotask delivers its accepted callback.
+    session.emit({ type: "message_end", assistant: null, user: true });
+    await settle();
+    assert.ok(trace.includes("steerConsumed:accepted:true"), "consumed steer must fire accepted after user message_end");
+    assert.equal(trace.includes("steerAborted:accepted:true"), false, "unconsumed steer must not fire accepted");
+
+    // Interrupt aborts the run: t1 and steerConsumed finish delivered=true, steerAborted finishes delivered=false
+    // and rolls back its fingerprint count.
+    await handle.interrupt();
+    await settle();
+
+    // Next turn ("same text") must see priorSameFingerprint: 2 (t1 + steerConsumed, NOT steerAborted)
+    // and still reuse the original baseline offset & fileId.
+    session.refusal = new Error("preflight rejected");
+    await assert.rejects(
+      () => handle.send({
+        text: "same text",
+        turnLifecycle: {
+          beforeStart: (d) => {
+            seenFileIds.push(d?.priorStartFileId);
+            trace.push(`preflightRefused:beforeStart:${d?.priorSameFingerprint}:${d?.priorStartOffset}`);
+          },
+          onSettled: (phase, delivered) => trace.push(`preflightRefused:${phase}:${delivered}`),
+        },
+      }),
+    );
+
+    // Confirm preflightRefused also rolled back count (still 2).
+    assert.equal(
+      await handle.send({
+        text: "same text",
+        turnLifecycle: {
+          beforeStart: (d) => {
+            seenFileIds.push(d?.priorStartFileId);
+            trace.push(`afterRefusal:beforeStart:${d?.priorSameFingerprint}:${d?.priorStartOffset}`);
+          },
+          onSettled: (phase, delivered) => trace.push(`afterRefusal:${phase}:${delivered}`),
+        },
+      }),
+      "started",
+    );
+
+    // clearContext mid-turn settles afterRefusal on the old session and resets counts on the replacement.
+    await handle.clearContext!();
+    await settle();
+    assert.equal(
+      await handle.send({
+        text: "same text",
+        turnLifecycle: {
+          beforeStart: (d) => trace.push(`replacement:beforeStart:${d?.priorSameFingerprint}:${d?.priorStartOffset}`),
+          onSettled: (phase, delivered) => trace.push(`replacement:${phase}:${delivered}`),
+        },
+      }),
+      "started",
+    );
+    sdk.runtime.session.emit({ type: "agent_settled" });
+    sdk.runtime.session.finish();
+    await settle();
+
+    assert.deepEqual(seenFileIds, [baseline.fileId, baseline.fileId, baseline.fileId, baseline.fileId, baseline.fileId]);
+    assert.deepEqual(trace, [
+      `t1:beforeStart:0:${baseline.size}`,
+      "t1:accepted:true",
+      `steerConsumed:beforeStart:1:${baseline.size}`,
+      `steerAborted:beforeStart:2:${baseline.size}`,
+      "steerConsumed:accepted:true",
+      "t1:finished:true",
+      "steerConsumed:finished:true",
+      "steerAborted:finished:false",
+      `preflightRefused:beforeStart:2:${baseline.size}`,
+      "preflightRefused:finished:false",
+      `afterRefusal:beforeStart:2:${baseline.size}`,
+      "afterRefusal:accepted:true",
+      "afterRefusal:finished:true",
+      "replacement:beforeStart:0:0",
+      "replacement:accepted:true",
+      "replacement:finished:true",
+    ]);
+  } finally {
+    await handle.stop();
+  }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- dispatched-fingerprint cap and callback isolation --------------------------------------
+
+/** The per-session ceiling `PiSdkSession` keeps on remembered dispatch fingerprints. */
+const FINGERPRINT_CAP = 256;
+
+test("the dispatched-fingerprint cap keeps exactly 256 entries and evicts the oldest first", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    /** Deliver one turn to completion and report how many earlier same-text turns the driver counted. */
+    const deliver = async (text: string): Promise<number | undefined> => {
+      let prior: number | undefined;
+      const disposition = await handle.send({
+        text,
+        turnLifecycle: { beforeStart: (dispatch) => { prior = dispatch?.priorSameFingerprint; } },
+      });
+      assert.equal(disposition, "started");
+      session.emit({ type: "agent_settled" });
+      session.finish();
+      await settle();
+      return prior;
+    };
+
+    // 257 distinct texts: one past the cap, so exactly the oldest (fp-0) is dropped.
+    for (let i = 0; i <= FINGERPRINT_CAP; i += 1) assert.equal(await deliver(`fp-${i}`), 0);
+
+    // fp-1 survived the overflow: the cap is 256 retained, not 255, and eviction stopped at one.
+    // The resend also touches it, moving it to the newest end.
+    assert.equal(await deliver("fp-1"), 1);
+    // fp-0 was the oldest and is gone, so its count and baseline restart. Re-adding it overflows
+    // again and drops the oldest remaining entry, fp-2, because fp-1 was just touched.
+    assert.equal(await deliver("fp-0"), 0);
+    assert.equal(await deliver("fp-2"), 0);
+    // The newest entry and the touched one are both still counted.
+    assert.equal(await deliver(`fp-${FINGERPRINT_CAP}`), 1);
+    assert.equal(await deliver("fp-1"), 2);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("the dispatched-fingerprint cap never evicts a fingerprint that still has a queued steer", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    // A running turn, then the steer whose fingerprint must survive: it is the OLDEST entry once
+    // enough later steers queue behind it.
+    assert.equal(await handle.send({ text: "busy-turn" }), "started");
+    assert.equal(await handle.send({ text: "pinned-steer" }), "steered");
+    // 255 more steers take the map to 257, which evicts the one unpinned entry: the running turn.
+    for (let i = 1; i < FINGERPRINT_CAP; i += 1) {
+      assert.equal(await handle.send({ text: `queued-${i}` }), "steered");
+    }
+    // One more: every entry is now a queued steer or the current text, so nothing is evictable
+    // and the oldest pinned fingerprint must still be there. Without the pin it would go here.
+    assert.equal(await handle.send({ text: `queued-${FINGERPRINT_CAP}` }), "steered");
+
+    // The run ends with the queue drained as delivered, which keeps every count.
+    session.emit({ type: "agent_settled" });
+    session.finish();
+    await settle();
+
+    const priorOf = async (text: string): Promise<number | undefined> => {
+      let prior: number | undefined;
+      assert.equal(
+        await handle.send({
+          text,
+          turnLifecycle: { beforeStart: (dispatch) => { prior = dispatch?.priorSameFingerprint; } },
+        }),
+        "started",
+      );
+      session.emit({ type: "agent_settled" });
+      session.finish();
+      await settle();
+      return prior;
+    };
+    assert.equal(await priorOf("pinned-steer"), 1, "the pinned steer keeps its count");
+    assert.equal(await priorOf(`queued-${FINGERPRINT_CAP}`), 1, "the newest queued steer keeps its count");
+    assert.equal(await priorOf("busy-turn"), 0, "the unpinned running turn was the one evicted");
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a throwing turnLifecycle callback is logged and neither fails the send nor stalls the turn", async () => {
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    const line = args.map(String).join(" ");
+    if (line.includes("turn attribution callback failed")) logged.push(line);
+  };
+  try {
+    const { handle, sdk, events } = await launch({ prompt: "" });
+    const session = sdk.runtime.session;
+    try {
+      assert.equal(
+        await handle.send({
+          text: "throwing hooks",
+          turnLifecycle: {
+            beforeStart: () => { throw new Error("beforeStart boom"); },
+            onSettled: (phase) => { throw new Error(`onSettled ${phase} boom`); },
+          },
+        }),
+        "started",
+      );
+      session.emit({ type: "agent_settled" });
+      session.finish();
+      await settle();
+
+      // The turn still completed, and the session is idle enough to take the next one.
+      assert.equal(events.filter((e) => e.kind === "turn_done").length, 1);
+      assert.equal(await handle.send({ text: "a later turn" }), "started");
+
+      assert.equal(logged.length, 3);
+      const [beforeStart = "", accepted = "", finished = ""] = logged;
+      assert.match(beforeStart, /phase=beforeStart, session=pi-session-1.*beforeStart boom/);
+      assert.match(accepted, /phase=accepted, session=pi-session-1.*onSettled accepted boom/);
+      assert.match(finished, /phase=finished, session=pi-session-1.*onSettled finished boom/);
+    } finally {
+      await handle.stop();
+    }
+  } finally {
+    console.error = original;
+  }
+});
+
+// ---- Pi 1.10.0 dispatch outcome and interrupt ---------------------------------------------
+
+test("a send is classified by Pi's own dispatch outcome, though Pi marks an idle start's run active first", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    const trace: string[] = [];
+    const lifecycle = (label: string) => ({
+      onSettled: (phase?: string, delivered?: boolean) => trace.push(`${label}:${phase}:${delivered}`),
+    });
+    // The fake reports `streaming: true` at the moment Pi says `started`, as Pi 1.10.0 does, so
+    // reading `streaming` would call this idle packet a steer and never accept it.
+    assert.equal(await handle.send({ text: "idle packet", turnLifecycle: lifecycle("idle") }), "started");
+    assert.deepEqual(trace, ["idle:accepted:true"]);
+
+    // Into the running turn Pi answers `queued`: a steer, accepted only once Pi flushes it.
+    assert.equal(await handle.send({ text: "steered packet", turnLifecycle: lifecycle("steer") }), "steered");
+    assert.deepEqual(trace, ["idle:accepted:true"]);
+    session.emit({ type: "message_end", assistant: null, user: true });
+    session.emit({ type: "message_end", assistant: null, user: true });
+    await settle();
+    assert.deepEqual(trace, ["idle:accepted:true", "steer:accepted:true"]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an interrupt drops the steers Pi keeps across an abort before it reports them undelivered", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    let queuedWhenReported: number | null = null;
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    assert.equal(
+      await handle.send({
+        text: "queued packet",
+        turnLifecycle: {
+          onSettled: (phase, delivered) => {
+            if (phase === "finished" && delivered === false) queuedWhenReported = session.queuedSteers.length;
+          },
+        },
+      }),
+      "steered",
+    );
+    assert.deepEqual(session.queuedSteers, ["queued packet"]);
+
+    await handle.interrupt();
+    await settle();
+
+    // Pi's abort alone leaves the packet queued for the next run. It was reported undelivered
+    // only after the queue was cleared, so the report is true and nothing lands unattributed.
+    assert.equal(queuedWhenReported, 0);
+    assert.deepEqual(session.queuedSteers, []);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an interrupt clears the queue of the session it aborted, not a replacement a clear installed meanwhile", async () => {
+  const { handle, sdk, events } = await launch({ prompt: "" });
+  const first = sdk.runtime.session;
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    const gate = deferred();
+    first.abortGate = gate.promise;
+    const interrupting = handle.interrupt();
+    await settle();
+
+    // The clear lands while the interrupt still awaits the first session's abort.
+    await handle.clearContext!();
+    const second = sdk.runtime.session;
+    assert.notEqual(second, first);
+    assert.equal(await handle.send({ text: "turn on the replacement" }), "started");
+    const trace: string[] = [];
+    assert.equal(
+      await handle.send({
+        text: "steer on the replacement",
+        turnLifecycle: { onSettled: (phase, delivered) => trace.push(`${phase}:${delivered}`) },
+      }),
+      "steered",
+    );
+    const turnsDone = events.filter((e) => e.kind === "turn_done").length;
+
+    gate.resolve();
+    await interrupting;
+    await settle();
+    // The old session's interrupt neither drops the replacement's steer in Pi nor settles the
+    // replacement's turn or reports its steer: that steer is accepted when Pi flushes it.
+    assert.deepEqual(second.queuedSteers, ["steer on the replacement"]);
+    assert.equal(events.filter((e) => e.kind === "turn_done").length, turnsDone);
+    assert.deepEqual(trace, []);
+    second.emit({ type: "message_end", assistant: null, user: true });
+    second.emit({ type: "message_end", assistant: null, user: true });
+    await settle();
+    assert.deepEqual(trace, ["accepted:true"]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a second interrupt waits for the first to clear Pi's queue before any steer is reported undelivered", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    const reports: Array<number> = [];
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    assert.equal(
+      await handle.send({
+        text: "queued packet",
+        turnLifecycle: {
+          onSettled: (phase, delivered) => {
+            if (phase === "finished" && delivered === false) reports.push(session.queuedSteers.length);
+          },
+        },
+      }),
+      "steered",
+    );
+    const gate = deferred();
+    session.abortGate = gate.promise;
+    const first = handle.interrupt();
+    await settle();
+    // Pi already reads idle, so without the wait this call would skip the abort and report now.
+    const second = handle.interrupt();
+    await settle();
+    assert.deepEqual(reports, []);
+
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.deepEqual(reports, [0]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("a prompt that starts after a clear replaced its session leaves the replacement's turn state alone", async () => {
+  const { handle, sdk, events } = await launch({ prompt: "" });
+  const first = sdk.runtime.session;
+  try {
+    const gate = deferred();
+    first.preflightGate = gate.promise;
+    const trace: string[] = [];
+    const sending = handle.send({
+      text: "late packet",
+      turnLifecycle: { onSettled: (phase, delivered) => trace.push(`${phase}:${delivered}`) },
+    });
+    await settle();
+
+    await handle.clearContext!();
+    const second = sdk.runtime.session;
+    assert.notEqual(second, first);
+    const states = () => events.filter((e) => e.kind === "state");
+    const before = states().length;
+
+    gate.resolve();
+    await sending;
+    await settle();
+
+    // The stale start never marks the replacement working, and the send still completes.
+    assert.equal(states().length, before);
+    assert.equal(states().at(-1)?.state, "idle");
+    assert.equal(second.streaming, false);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an input Pi handled without queueing never takes the acceptance meant for the next steer", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    const trace: string[] = [];
+    const lifecycle = (label: string) => ({
+      onSettled: (phase?: string, delivered?: boolean) => trace.push(`${label}:${phase}:${delivered}`),
+    });
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+
+    // A hook handles this one mid-run: Pi writes no user record for it and queues nothing.
+    session.handleNext = true;
+    await handle.send({ text: "handled input", turnLifecycle: lifecycle("handled") });
+    assert.deepEqual(trace, ["handled:finished:false"]);
+
+    assert.equal(await handle.send({ text: "real steer", turnLifecycle: lifecycle("steer") }), "steered");
+    session.emit({ type: "message_end", assistant: null, user: true });
+    session.emit({ type: "message_end", assistant: null, user: true });
+    await settle();
+    assert.deepEqual(trace, ["handled:finished:false", "steer:accepted:true"]);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an interrupt tells the operator which of their queued messages it dropped, and says nothing of workflow packets", async () => {
+  const { handle, sdk, events } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    // An operator send carries no lifecycle; a workflow packet carries one.
+    assert.equal(await handle.send({ text: "please also check the   migration" }), "steered");
+    assert.equal(
+      await handle.send({ text: "workflow packet text", turnLifecycle: { onSettled: () => {} } }),
+      "steered",
+    );
+    assert.equal(session.queuedSteers.length, 2);
+
+    await handle.interrupt();
+    await settle();
+
+    assert.deepEqual(session.queuedSteers, []);
+    const note = events.filter((e) => e.kind === "state").at(-1);
+    assert.equal(note?.state, "idle");
+    assert.match(note?.activity ?? "", /A queued message was not delivered\. Send again: "please also check the migration"$/);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an interrupt on a replacement session aborts it rather than joining the replaced session's pending interrupt", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const first = sdk.runtime.session;
+  const gate = deferred();
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    first.abortGate = gate.promise;
+    const firstInterrupt = handle.interrupt();
+    await settle();
+
+    await handle.clearContext!();
+    const second = sdk.runtime.session;
+    assert.equal(await handle.send({ text: "turn on the replacement" }), "started");
+    assert.equal(second.streaming, true);
+
+    // The first session's abort is still pending, and this interrupt must not wait on it.
+    const outcome = await Promise.race([
+      handle.interrupt().then(() => "aborted"),
+      settle().then(() => "still waiting on the replaced session"),
+    ]);
+    assert.equal(outcome, "aborted");
+    assert.equal(second.aborts, 1);
+    assert.equal(second.streaming, false);
+    gate.resolve();
+    await firstInterrupt;
+  } finally {
+    // Idempotent: a failed assertion above must not leave the gated abort holding `stop`.
+    gate.resolve();
+    await handle.stop();
+  }
+});
+
+test("a send that arrives while an interrupt is still aborting waits, then starts a turn the interrupt does not touch", async () => {
+  const { handle, sdk, events } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    const gate = deferred();
+    session.abortGate = gate.promise;
+    const interrupting = handle.interrupt();
+    await settle();
+
+    // Pi already reads idle, so this send would start a turn the interrupt then clears and completes.
+    const sending = handle.send({ text: "next turn" });
+    await settle();
+    assert.equal(session.deliveries.length, 1);
+
+    gate.resolve();
+    await interrupting;
+    assert.equal(await sending, "started");
+    assert.equal(session.deliveries.length, 2);
+    assert.equal(session.streaming, true);
+    await settle();
+    assert.equal(events.filter((e) => e.kind === "state").at(-1)?.state, "working");
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an interrupt on a replacement session keeps its own abort settlement when the replaced session's interrupt exits first", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const first = sdk.runtime.session;
+  const firstGate = deferred();
+  const secondGate = deferred();
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    first.abortGate = firstGate.promise;
+    const firstInterrupt = handle.interrupt();
+    await settle();
+
+    await handle.clearContext!();
+    const second = sdk.runtime.session;
+    assert.equal(await handle.send({ text: "turn on the replacement" }), "started");
+    const finished: Array<{ delivered: boolean; queued: number }> = [];
+    assert.equal(
+      await handle.send({
+        text: "workflow packet",
+        turnLifecycle: {
+          onSettled: (phase, delivered) => {
+            if (phase === "finished") finished.push({ delivered: Boolean(delivered), queued: second.queuedSteers.length });
+          },
+        },
+      }),
+      "steered",
+    );
+    assert.equal(second.queuedSteers.length, 1);
+
+    // Pi settles the replacement only once its run unwinds, which is after the first interrupt is done.
+    second.abortGate = secondGate.promise;
+    second.settleAfterGate = true;
+    const secondInterrupt = handle.interrupt();
+    await settle();
+    firstGate.resolve();
+    await firstInterrupt;
+    await settle();
+    assert.deepEqual(finished, [], "the first interrupt's exit must not release the second's abort");
+
+    secondGate.resolve();
+    await secondInterrupt;
+    await settle();
+    // Reported undelivered, and only after the interrupt had cleared the steer Pi kept.
+    assert.deepEqual(finished, [{ delivered: false, queued: 0 }]);
+  } finally {
+    firstGate.resolve();
+    secondGate.resolve();
+    await handle.stop();
+  }
+});
+
+test("a send that waited out an interrupt does not reach Pi if the driver stopped in the meantime", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  const gate = deferred();
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    session.abortGate = gate.promise;
+    const interrupting = handle.interrupt();
+    await settle();
+
+    const sending = handle.send({ text: "too late" });
+    const outcome = sending.then(() => "delivered", (err: Error) => err.message);
+    await settle();
+    const stopping = handle.stop();
+    gate.resolve();
+    await interrupting;
+    await stopping;
+
+    assert.match(await outcome, /driver has stopped/);
+    assert.equal(session.deliveries.length, 1);
+  } finally {
+    gate.resolve();
+    await handle.stop();
+  }
+});
+
+test("a pending send that Pi handled leaves the count of a newer send of the same text alone", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  const gate = deferred();
+  try {
+    // The first X is held in Pi's input hooks, so it is counted but not yet queued or pinned.
+    session.preflightGate = gate.promise;
+    const pending = handle.send({ text: "repeated text" });
+    await settle();
+
+    const deliver = async (text: string): Promise<number | undefined> => {
+      let prior: number | undefined;
+      assert.equal(
+        await handle.send({
+          text,
+          turnLifecycle: { beforeStart: (dispatch) => { prior = dispatch?.priorSameFingerprint; } },
+        }),
+        "started",
+      );
+      session.emit({ type: "agent_settled" });
+      session.finish();
+      await settle();
+      return prior;
+    };
+    // Enough distinct sends to evict the pending X's entry, then a fresh X that starts its own.
+    for (let i = 0; i < FINGERPRINT_CAP; i += 1) assert.equal(await deliver(`other-${i}`), 0);
+    assert.equal(await deliver("repeated text"), 0);
+
+    // Pi's hook now swallows the first X, which rolls back ITS count and no one else's.
+    session.handleNext = true;
+    gate.resolve();
+    await pending;
+    await settle();
+
+    assert.equal(await deliver("repeated text"), 1, "the newer send's count survived the older one's rollback");
+  } finally {
+    gate.resolve();
+    await handle.stop();
+  }
+});
+
+test("a send whose image encoding outlasts the start of an interrupt waits for that interrupt before it reaches Pi", async () => {
+  // A FIFO holds the encode open until the test writes to it, so the interrupt can begin mid-encode.
+  const fifoDir = tempDir("pi-sdk-fifo-");
+  const fifo = join(fifoDir, "gated-shot.png");
+  execFileSync("mkfifo", [fifo]);
+  let released = false;
+  const release = async (): Promise<void> => {
+    if (released) return;
+    released = true;
+    await writeFile(fifo, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  };
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  const gate = deferred();
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    const sending = handle.send({ text: "with an image", images: [{ path: fifo, mediaType: null }] });
+    await settle();
+    assert.equal(session.deliveries.length, 1, "the send is blocked reading the image");
+
+    // The interrupt starts only now, after the send passed the point where it used to look.
+    session.abortGate = gate.promise;
+    const interrupting = handle.interrupt();
+    await settle();
+    await release();
+    // Wait out the encode: a send that skipped the interrupt would reach Pi within a few
+    // milliseconds of it, so one that has not by now is waiting on the interrupt.
+    const deadline = Date.now() + 300;
+    while (session.deliveries.length === 1 && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(session.deliveries.length, 1, "no prompt reaches Pi while the interrupt is still aborting");
+
+    gate.resolve();
+    await interrupting;
+    assert.equal(await sending, "started");
+    assert.equal(session.deliveries.length, 2);
+    assert.equal(session.deliveries[1]!.images.length, 1);
+  } finally {
+    gate.resolve();
+    await release();
+    await handle.stop();
+    rmSync(fifoDir, { recursive: true, force: true });
+  }
 });

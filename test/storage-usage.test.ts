@@ -1697,6 +1697,63 @@ for (const written of ["harness.db", "root-file"]) {
   });
 }
 
+const touch = (name: string) => `touch "$root/${name}"`;
+const grow = (name: string) => `dd if=/dev/zero bs=1024 count=64 >> "$root/${name}" 2>/dev/null`;
+const empty = (name: string) => `: > "$root/${name}"`;
+for (const {written, keeps, after} of [
+  {written: "harness.db is written in place (touch)", keeps: true, after: [touch("harness.db")]},
+  // du read the database at its opening size: the walked remainder sits at the low end of the range.
+  {written: "harness.db is written in place (append)", keeps: true, after: [grow("harness.db")]},
+  // ...or at the high end, when the database shrinks after du read it.
+  {written: "harness.db is truncated after du", keeps: true, after: [empty("harness.db")]},
+  {written: "root-file is written in place (touch)", keeps: false, after: [touch("root-file")]},
+  // The database's allowance does not absorb another file's change: below the low end...
+  {written: "harness.db and root-file both grow after du", keeps: false, after: [grow("harness.db"), grow("root-file")]},
+  // ...or above the high end.
+  {written: "harness.db and root-file are both truncated after du", keeps: false, after: [empty("harness.db"), empty("root-file")]},
+]) {
+  test(`a plain walk after a shrink ${keeps ? "keeps" : "rejects"} its newer total when ${written}`, async t => {
+    const root = tempDir("ledger-shrink-in-place-write-");
+    writeFileSync(join(root, "shrinking"), Buffer.alloc(1024 * 1024, 1));
+    writeFileSync(join(root, "root-file"), Buffer.alloc(64 * 1024, 1));
+    writeFileSync(join(root, "harness.db"), Buffer.alloc(64 * 1024, 1));
+    const db = openDb();
+    db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+    const store = new StorageLedgerStore(db);
+    let now = 1000;
+    const monitor = new StorageUsageMonitor({root, ledgerEnabled: true, now: () => now, onChange() {}, store});
+    await monitor.measure();
+    const before = monitor.usage();
+    const bin = tempDir("ledger-shrink-in-place-write-bin-");
+    const {executableLocator} = await import("../src/server/executables/locator.ts");
+    const resolve = executableLocator.resolveCommand.bind(executableLocator);
+    t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+      resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+    // The shrink lands after the opening inventory and before du; the write lands after du,
+    // before the closing inventory, as a checkpoint after the walk's own commit can.
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -e", "for root do :; done",
+      ': > "$root/shrinking"', '/usr/bin/du "$@"',
+      ...after,
+    ].join("\n"), {mode: 0o755});
+    now = 2000;
+    await monitor.measure();
+    const row = store.latestReconcile()!;
+    assert.equal(row.outcome, "complete");
+    assert.equal(monitor.usage().error, null);
+    if (keeps) {
+      assert.ok(row.walkedBytes! < before.totalBytes!);
+      assert.equal(monitor.usage().totalBytes, row.walkedBytes);
+      assert.equal(monitor.usage().updatedAt, 2000);
+    } else {
+      // Any other root file may have been linked or renamed away and back during du, and its
+      // size change is not one du's remainder can be checked against.
+      assert.equal(monitor.usage().totalBytes, before.totalBytes);
+      assert.equal(monitor.usage().updatedAt, before.updatedAt);
+    }
+  });
+}
+
 for (const {seeded, traversal} of [
   {seeded: true, traversal: "root-files-first"}, {seeded: false, traversal: "root-files-first"},
   {seeded: true, traversal: "plain"}, {seeded: false, traversal: "plain"}, {seeded: true, traversal: "mid-walk activation"},

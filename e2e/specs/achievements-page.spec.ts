@@ -4,6 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { openDisplaySection } from "../fixtures/display-items.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { startOnHistory } from "../fixtures/achievements.ts";
@@ -325,6 +326,7 @@ test("reduced motion keeps a static highlight on the named item", async ({ dashb
 test("hiding the glyph in Display > Title bar leaves the page a palette search away", async ({ dashboard: page, daemon }) => {
   await enable(page, daemon);
   await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await openDisplaySection(page, "Top bar & Line");
   const row = page.getByRole("checkbox", { name: "Achievements", exact: true });
   await row.scrollIntoViewIfNeeded();
   await expect(page.locator("label.settings-toggle").filter({ has: row })).toContainText(
@@ -437,6 +439,7 @@ test("with the flag switched off there is no glyph, route, Settings category or 
   await page.goto(`${daemon.baseURL}/#/settings/display`);
   await expect(page.getByRole("tablist", { name: "Settings categories" })).toBeVisible();
   await expect(page.getByRole("tab", { name: /Achievements/ })).toHaveCount(0);
+  await openDisplaySection(page, "Top bar & Line");
   await expect(page.getByRole("checkbox", { name: "Achievements", exact: true })).toHaveCount(0);
   await openPalette(page, "achievements");
   await expect(paletteRow(page)).toHaveCount(0);

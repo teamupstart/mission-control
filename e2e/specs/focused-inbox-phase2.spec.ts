@@ -332,15 +332,20 @@ test("reconnecting after a drafted Reply disappears preserves the missing Reply'
     const survivingReq = await send(daemon, session, "Fix CI for the spoken adapter probe.");
     await expect.poll(() => replyState(daemon, survivingReq), { timeout: 30_000 }).toBe("filed");
 
-    // Draft replies on BOTH items in the open Inbox.
+    // Draft replies on BOTH items in the open Inbox (grouped under one verified conversation row).
     const inbox = await openInbox(page);
     const options = repliesGroup(inbox).getByRole("option");
-    await expect(options).toHaveCount(2, { timeout: 15_000 });
+    await expect(options).toHaveCount(1, { timeout: 15_000 });
+    await options.first().click();
+    await inbox.getByRole("button", { name: "Show 2 originals" }).click();
+    const originalsRegion = inbox.getByRole("region", { name: "Original replies (2)" });
+    await expect(originalsRegion).toBeVisible();
 
-    for (let i = 0; i < 2; i++) {
-      await options.nth(i).click();
-      const box = inbox.getByRole("textbox", { name: "Reply to Finch" });
-      const text = await inbox.getByRole("article").first().innerText();
+    for (const ordinal of [1, 2]) {
+      await originalsRegion.getByRole("button", { name: `Select reply ${ordinal} of 2 to reply or follow up` }).click();
+      const selectedCard = originalsRegion.getByRole("article");
+      const box = selectedCard.getByRole("textbox", { name: "Reply to Finch" });
+      const text = await selectedCard.innerText();
       if (text.includes("Held during a call")) {
         await box.fill("Draft preserved across reconnect snapshot.");
       } else {

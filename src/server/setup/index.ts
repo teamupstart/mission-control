@@ -28,6 +28,7 @@ import {
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
   setupDependencyFlagOn,
+  setupRemedyFor,
   SETUP_FLAG_INPUTS,
   setupReadingFlags,
   TERMINAL_PAIR_INFO,
@@ -846,7 +847,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
           requirement: info.requirement,
           enables: info.enables,
           // The probe's own remedy when this reading has one; see `SetupProbeResult`.
-          remedy: probe.remedy ?? info.remedy,
+          remedy: probe.remedy ?? setupRemedyFor(id, flagEnabled),
           status: probe.status,
         });
       }

@@ -17,6 +17,7 @@
 /** Ranges of East Asian Wide (W) and Fullwidth (F) code points that are not emoji. */
 const WIDE_RANGES: ReadonlyArray<readonly [number, number]> = [
   [0x1100, 0x115f], // Hangul Jamo initial consonants
+  [0x2329, 0x232a], // Left- and right-pointing angle brackets
   [0x2e80, 0x303e], // CJK radicals, Kangxi radicals, ideographic description, CJK symbols and punctuation
   [0x3041, 0x33ff], // Hiragana, Katakana, Bopomofo, Hangul compatibility Jamo, Kanbun, CJK strokes, enclosed CJK, CJK compatibility
   [0x3400, 0x4dbf], // CJK unified ideographs extension A

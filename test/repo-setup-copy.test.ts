@@ -89,6 +89,11 @@ test("a repository name of wide characters is measured by terminal columns", () 
   assert.ok(Array.from(wide).length < 72, "counted by code point it would look shorter than it draws");
 });
 
+test("a name of wide angle brackets is clipped by their two columns each", () => {
+  const line = repoSetupCopy({ repoName: "\u2329".repeat(20), reasons: ["no-agents-md"] }).line;
+  assert.ok(columns(line) <= REPO_SETUP_LINE_MAX_COLUMNS, `${columns(line)} columns: ${line}`);
+});
+
 test("a name with a tab, a newline or a terminal escape still gives one row of at most 72 columns", () => {
   const unsafe = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
   assert.equal(

@@ -8,9 +8,9 @@ import {
   type RepoSetupRegistrationBlock,
   type RepoSetupView,
 } from "@shared/repo-setup.ts";
-import { isTerminalTask } from "@shared/task-status.ts";
+import { TERMINAL_TASK_STATUSES } from "@shared/task-status.ts";
 import type { Task } from "@shared/types.ts";
-import { getTask, openDb, unmergedPrUrlsForTask } from "../db.ts";
+import { getTask, openDb, pullRequestKey, unmergedPrUrlsForTask } from "../db.ts";
 import { checkRepositorySetup, type RepositorySetupCheckOptions } from "../shaping/builtin/repository-files.ts";
 import { mainRepoRoot } from "../util/git.ts";
 
@@ -147,14 +147,34 @@ export interface PreviousSetupRun {
  * closed unmerged as open, so only GitHub decides.
  */
 export function openPreviousSetupRun(repoRoot: string, options: { launching?: string } = {}): PreviousSetupRun {
-  let openTask: Task | null = null;
   const candidates: string[] = [];
+  const seen = new Set<string>();
   for (const taskId of repoSetupTaskIds(repoRoot)) {
-    const task = getTask(taskId) ?? null;
-    if (openTask === null && task && taskId !== options.launching && !isTerminalTask(task.status)) openTask = task;
-    for (const url of unmergedPrUrlsForTask(taskId)) if (!candidates.includes(url)) candidates.push(url);
+    for (const url of unmergedPrUrlsForTask(taskId)) {
+      // One pull request recorded under two spellings (owner case, a trailing path) is one candidate.
+      const key = pullRequestKey(url);
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push(url);
+      }
+    }
   }
-  return { openTask, candidates };
+  return { openTask: openSetupTask(repoRoot, options), candidates };
+}
+
+/**
+ * The newest existing setup task for a repository that is not done, cancelled or failed, leaving
+ * out `launching`, or null. One indexed query, so the view reads no more than it shows.
+ */
+export function openSetupTask(repoRoot: string, options: { launching?: string } = {}): Task | null {
+  const row = openDb()
+    .prepare(
+      `SELECT r.task_id FROM repo_setup_tasks r JOIN tasks t ON t.id = r.task_id
+        WHERE r.repo_root = ? AND t.id IS NOT ? AND t.status NOT IN (${TERMINAL_TASK_STATUSES.map(() => "?").join(", ")})
+        ORDER BY r.filed_at DESC, r.rowid DESC LIMIT 1`,
+    )
+    .get(repoSetupKey(repoRoot), options.launching ?? null, ...TERMINAL_TASK_STATUSES) as { task_id: string } | undefined;
+  return row ? getTask(row.task_id) ?? null : null;
 }
 
 /* ------------------------------------------------------------------------ the view */
@@ -210,9 +230,14 @@ export function foldRepoSetupView(
  * Never is not set, and no setup task is open.
  */
 export async function repoSetupView(repoRoot: string, options: RepoSetupViewOptions = {}): Promise<RepoSetupView> {
-  const { now = Date.now(), ...checkOptions } = options;
+  const { now: fixedNow, ...checkOptions } = options;
   const check = await checkRepositorySetup(repoRoot, checkOptions);
-  return foldRepoSetupView(repoRoot, check, readRepoSetupPrompt(repoRoot), openPreviousSetupRun(repoRoot), now);
+  // The clock is read after the check, which can take a while, so a quiet period that ended
+  // while git ran does not still hide the nudge.
+  const now = fixedNow ?? Date.now();
+  // The view shows only the open task; the pull request candidates are the setup task's to read.
+  const previous: PreviousSetupRun = { openTask: openSetupTask(repoRoot), candidates: [] };
+  return foldRepoSetupView(repoRoot, check, readRepoSetupPrompt(repoRoot), previous, now);
 }
 
 /** The registration answer's `repoSetup` block for a view, or null when the nudge does not show. */

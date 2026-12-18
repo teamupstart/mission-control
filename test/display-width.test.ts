@@ -11,6 +11,7 @@ test("narrow, wide, emoji and zero-width text take the columns a terminal draws"
   assert.equal(displayWidth("数据"), 4);
   assert.equal(displayWidth("한국어"), 6);
   assert.equal(displayWidth("ＡＢ"), 4, "fullwidth forms");
+  assert.equal(displayWidth("\u2329\u232A"), 4, "the wide angle brackets are East Asian Wide");
   assert.equal(displayWidth("🚀"), 2);
   assert.equal(displayWidth("👩‍💻"), 2, "a joined emoji sequence is one grapheme");
   assert.equal(displayWidth("🇯🇵"), 2, "a flag");

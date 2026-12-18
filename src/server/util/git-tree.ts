@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { locateExecutable } from "../executables/locator.ts";
+import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "./exec.ts";
 
 /**
@@ -12,13 +13,33 @@ import { run } from "./exec.ts";
 export const GIT_TREE_TIMEOUT_MS = 15_000;
 
 /**
- * Git with no network at all, for a read that must stay local. `GIT_NO_LAZY_FETCH` stops a partial
- * clone from fetching a missing object from its promisor remote, and `protocol.allow=never` refuses
- * every transport, which also holds on a git too old to know the variable. A read that needs an
- * object this checkout does not have then fails instead of fetching it.
+ * Git for a read that must stay local and describe exactly the named repository and commit.
+ *
+ * - No network. `GIT_NO_LAZY_FETCH` stops a partial clone from fetching a missing object from its
+ *   promisor remote. `GIT_ALLOW_PROTOCOL` names no real protocol, so every transport is refused;
+ *   it overrides `protocol.allow` and any inherited per-protocol setting such as
+ *   `protocol.file.allow=always`. `protocol.allow=never` says the same on the command line for a
+ *   git too old to know either variable. A read that needs an object this checkout does not have
+ *   then fails instead of fetching it.
+ * - No replacement objects (`--no-replace-objects`, `GIT_NO_REPLACE_OBJECTS`): a `git replace`
+ *   cannot make the read describe a commit other than the one it names.
+ * - Literal pathspecs (`GIT_LITERAL_PATHSPECS`): a path such as `:(exclude)guide.md` is a name.
+ * - No inherited repository location (`offlineGitEnv`): `GIT_DIR`, `GIT_WORK_TREE` and the rest
+ *   cannot point the read at another repository.
  */
-export const OFFLINE_GIT_ARGS: readonly string[] = ["-c", "protocol.allow=never"];
-export const OFFLINE_GIT_ENV: Readonly<Record<string, string>> = { GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" };
+export const OFFLINE_GIT_ARGS: readonly string[] = ["--no-replace-objects", "-c", "protocol.allow=never"];
+export const OFFLINE_GIT_ENV: Readonly<Record<string, string>> = {
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_ALLOW_PROTOCOL: "none",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_LITERAL_PATHSPECS: "1",
+  GIT_TERMINAL_PROMPT: "0",
+};
+
+/** `base` with every repository-location variable removed and `OFFLINE_GIT_ENV` applied. */
+export function offlineGitEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return isolatedGitEnvironment({ ...OFFLINE_GIT_ENV }, base);
+}
 
 export interface GitTreeEntry {
   mode: string;
@@ -122,7 +143,7 @@ export async function gitBlobPrefix(
     try {
       child = spawn(executable.path, [...(offline ? OFFLINE_GIT_ARGS : []), "-C", repoRoot, "cat-file", "blob", oid], {
         stdio: ["ignore", "pipe", "ignore"],
-        env: offline ? { ...executable.env, ...OFFLINE_GIT_ENV } : executable.env,
+        env: offline ? offlineGitEnv(executable.env) : executable.env,
       });
     } catch {
       resolveBlob(null);

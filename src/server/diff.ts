@@ -126,6 +126,13 @@ export async function sourceRef(cwd: string): Promise<string | null> {
 
 /** The refs `sourceRef` tries after origin's HEAD, in order. */
 const SOURCE_REF_CANDIDATES = ["origin/main", "origin/master", "main", "master"] as const;
+/** The same candidates as full ref names, so a tag or other ref of the same short name cannot shadow one. */
+const QUALIFIED_SOURCE_REFS: Record<(typeof SOURCE_REF_CANDIDATES)[number], string> = {
+  "origin/main": "refs/remotes/origin/main",
+  "origin/master": "refs/remotes/origin/master",
+  main: "refs/heads/main",
+  master: "refs/heads/master",
+};
 
 /**
  * `sourceRef`'s answer, and whether Git settled every question that answer rests on. `complete`
@@ -134,22 +141,32 @@ const SOURCE_REF_CANDIDATES = ["origin/main", "origin/master", "main", "master"]
  * another reason, such as a malformed or broken ref. The ref may then not be the one `sourceRef`
  * would choose, and a null ref does not prove there is none. `ref` is chosen exactly as
  * `sourceRef` chooses it.
+ *
+ * With `qualified`, every lookup names the full ref (`refs/heads/main`, not `main`), and
+ * `fullRef` is what to resolve: a short name resolves a tag before a branch, so a tag `main` would
+ * otherwise stand in for the branch. `ref` stays the short name for display.
  */
 export async function sourceRefAnswer(
   cwd: string,
-  options: { signal?: AbortSignal; run?: typeof run } = {},
-): Promise<{ ref: string | null; complete: boolean }> {
+  options: { signal?: AbortSignal; run?: typeof run; qualified?: boolean } = {},
+): Promise<{ ref: string | null; fullRef: string | null; complete: boolean }> {
   const ask = (args: string[]) =>
     (options.run ?? run)("git", ["-C", cwd, ...args], { timeoutMs: 15000, ...(options.signal ? { signal: options.signal } : {}) });
+  const qualified = options.qualified === true;
   // `-q`: a ref that is missing or not symbolic exits 1 quietly, so 128 is left meaning a failure.
-  const head = await ask(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]);
-  if (head.code === 0 && head.stdout.trim()) return { ref: head.stdout.trim(), complete: true }; // e.g. "origin/main"
+  const head = await ask(["symbolic-ref", "-q", ...(qualified ? [] : ["--short"]), "refs/remotes/origin/HEAD"]);
+  const target = head.stdout.trim();
+  if (head.code === 0 && target) {
+    // e.g. "origin/main", or with `qualified` "refs/remotes/origin/main"
+    return { ref: qualified ? target.replace(/^refs\/(?:remotes|heads)\//, "") : target, fullRef: target, complete: true };
+  }
   const results = await Promise.all(SOURCE_REF_CANDIDATES.map((ref) =>
-    ask(["rev-parse", "--verify", "--quiet", ref])));
+    ask(["rev-parse", "--verify", "--quiet", qualified ? QUALIFIED_SOURCE_REFS[ref] : ref])));
   const index = results.findIndex((result) => result.code === 0 && result.stdout.trim());
   const asked = index < 0 ? results : results.slice(0, index);
   const complete = refAbsent(head) && asked.every(refAbsent);
-  return { ref: index < 0 ? null : SOURCE_REF_CANDIDATES[index]!, complete };
+  const ref = index < 0 ? null : SOURCE_REF_CANDIDATES[index]!;
+  return { ref, fullRef: ref === null ? null : qualified ? QUALIFIED_SOURCE_REFS[ref] : ref, complete };
 }
 
 /**

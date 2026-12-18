@@ -242,6 +242,19 @@ test("launching leaves out that task's open status and keeps its recorded pull r
   assert.equal(state.openPreviousSetupRun(repo).openTask?.id, task.id);
 });
 
+test("a merge recorded under one spelling of a pull request URL excludes every spelling of it", () => {
+  const task = mkTask({ id: "two-spellings", status: "running" });
+  db.upsertTask(task);
+  bind(task.id, "e1", "https://github.com/O/R/pull/8", null, NOW);
+  bind(task.id, "e2", "https://github.com/o/r/pull/8", NOW, NOW + 1);
+  assert.deepEqual(db.unmergedPrUrlsForTask(task.id), [], "the same pull request, merged");
+  const open = mkTask({ id: "two-spellings-open", status: "running" });
+  db.upsertTask(open);
+  bind(open.id, "e1", "https://github.com/O/R/pull/9", null, NOW);
+  bind(open.id, "e2", "https://github.com/o/r/pull/9", null, NOW + 1);
+  assert.deepEqual(db.unmergedPrUrlsForTask(open.id), ["https://github.com/O/R/pull/9"], "one candidate, not two");
+});
+
 test("unmergedPrUrlsForTask keeps a current open pull request behind an earlier merged one", () => {
   const task = mkTask({ id: "two-bindings", status: "running" });
   db.upsertTask(task);

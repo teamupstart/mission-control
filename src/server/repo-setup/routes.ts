@@ -2,6 +2,7 @@ import type { Hono } from "hono";
 import { REPO_SETUP_FLAG_ID, RepoSetupChoiceRequestSchema, RepoSetupQuerySchema } from "@shared/repo-setup.ts";
 import { requireFeature } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
+import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import type { Registry } from "../registry.ts";
 import { answerRepoSetupChoice } from "./choice.ts";
 import { listRepoSetupNever, repoSetupView } from "./state.ts";
@@ -25,6 +26,9 @@ export function registerRepoSetupRoutes(app: Hono, registry: Pick<Registry, "emi
     return c.json(await repoSetupView(query.data.repo));
   });
   app.post("/api/repos/setup", gate, async (c) => {
+    // A browser write: a cross-site simple request (text/plain, or a foreign Origin) is refused
+    // before the body is read, as the sibling dashboard writes do.
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
     const parsed = await parseBody(c, RepoSetupChoiceRequestSchema);
     if (!parsed.ok) return parsed.res;
     const result = await answerRepoSetupChoice(parsed.data.repoRoot, parsed.data.choice, (root) => registry.emitRepoSetupChanged(root));

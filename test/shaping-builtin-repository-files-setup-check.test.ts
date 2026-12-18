@@ -21,8 +21,18 @@ beforeEach(() => clearRepositorySetupCache());
 const REAL_GIT = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
 let counter = 0;
 
+/**
+ * The environment every fixture git call runs in: the test's own, without the repository-location
+ * variables a developer's shell or a hook may export, so a fixture never writes to another repository.
+ */
+const FIXTURE_GIT_ENV = (() => {
+  const env = { ...process.env };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_INDEX_FILE"]) delete env[name];
+  return env;
+})();
+
 function gitIn(dir: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", ...args], { stdio: "pipe" }).toString().trim();
+  return execFileSync("git", ["-C", dir, "-c", "user.email=t@test", "-c", "user.name=t", ...args], { stdio: "pipe", env: FIXTURE_GIT_ENV }).toString().trim();
 }
 
 /** Write files (a value of `{ link }` writes a symbolic link) under `dir`. */
@@ -40,7 +50,7 @@ function write(dir: string, files: Record<string, string | { link: string }>): v
 function repo(files: Record<string, string | { link: string }> | null, branch = "main"): string {
   const dir = join(home, `repo-${++counter}`);
   mkdirSync(dir, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", branch, dir]);
+  execFileSync("git", ["init", "-q", "-b", branch, dir], { env: FIXTURE_GIT_ENV });
   if (files) commit(dir, files, "seed");
   return dir;
 }
@@ -119,7 +129,7 @@ test("a plain directory, a bare repository and a git that never answers are not 
   assert.deepEqual(await checkRepositorySetup(plain), { state: "not-applicable", why: "not-a-checkout" });
 
   const bare = join(home, `bare-${++counter}.git`);
-  execFileSync("git", ["init", "-q", "--bare", bare]);
+  execFileSync("git", ["init", "-q", "--bare", bare], { env: FIXTURE_GIT_ENV });
   assert.deepEqual(await checkRepositorySetup(bare), { state: "not-applicable", why: "not-a-checkout" });
 
   assert.deepEqual(await checkRepositorySetup(join(home, "missing")), { state: "not-applicable", why: "not-a-checkout" });
@@ -152,7 +162,7 @@ test("an unanswered higher-priority default-branch lookup is an error, never a f
     match(args) ? Promise.resolve(unanswered) : run(bin, args, opts);
   const isLookup = (args: string[], ref: string) => subcommand(args) === "rev-parse" && args.at(-1) === ref;
 
-  const originSilent = await checkRepositorySetup(dir, { run: silentOn((args) => isLookup(args, "origin/main")) });
+  const originSilent = await checkRepositorySetup(dir, { run: silentOn((args) => isLookup(args, "refs/remotes/origin/main")) });
   assert.equal(originSilent.state, "error", JSON.stringify(originSilent));
 
   // The same for origin's HEAD, which is asked before every candidate.
@@ -164,7 +174,7 @@ test("an unanswered higher-priority default-branch lookup is an error, never a f
 
   // A lookup BEHIND the chosen ref going unanswered changes nothing: `origin/main` is chosen first.
   clearRepositorySetupCache();
-  const behind = await checkRepositorySetup(dir, { run: silentOn((args) => isLookup(args, "master")) });
+  const behind = await checkRepositorySetup(dir, { run: silentOn((args) => isLookup(args, "refs/heads/master")) });
   assert.deepEqual(behind, { state: "set-up", ref: "origin/main", baseOid: head });
 });
 
@@ -212,7 +222,7 @@ function partialClone(files: Record<string, string | { link: string }>, filter: 
   gitIn(source, "config", "uploadpack.allowFilter", "true");
   gitIn(source, "config", "uploadpack.allowAnySHA1InWant", "true");
   const dir = join(home, `partial-${++counter}`);
-  execFileSync("git", ["clone", "-q", "--no-checkout", `--filter=${filter}`, `file://${source}`, dir], { stdio: "pipe" });
+  execFileSync("git", ["clone", "-q", "--no-checkout", `--filter=${filter}`, `file://${source}`, dir], { stdio: "pipe", env: FIXTURE_GIT_ENV });
   const objects = () => Number(/^count: (\d+)/m.exec(gitIn(dir, "count-objects", "-v"))?.[1] ?? 0)
     + Number(/^in-pack: (\d+)/m.exec(gitIn(dir, "count-objects", "-v"))?.[1] ?? 0);
   return { dir, objects };
@@ -225,7 +235,7 @@ test("a partial clone missing the commit's tree answers error and fetches nothin
   const check = await checkRepositorySetup(dir, { run: runner });
   assert.equal(check.state, "error", JSON.stringify(check));
   assert.equal(objects(), before, "no object was fetched from the promisor remote");
-  for (const args of calls) assert.deepEqual(args.slice(0, 2), ["-c", "protocol.allow=never"], args.join(" "));
+  for (const args of calls) assert.deepEqual(args.slice(0, 3), ["--no-replace-objects", "-c", "protocol.allow=never"], args.join(" "));
 });
 
 test("a partial clone missing an AGENTS.md link's blob answers error and fetches nothing", async () => {
@@ -318,9 +328,12 @@ test("an AGENTS.md link counts only when it names a committed regular file insid
  * A repository whose committed AGENTS.md is a link blob holding exactly `target`, written with git
  * plumbing: a filesystem link cannot hold a target this long on every platform, but a commit can.
  */
-function linkBlobRepo(target: string): string {
-  const dir = repo({ ".agents/memory/MEMORY.md": "x\n", "CLAUDE.md": "# Claude\n" });
-  const oid = execFileSync("git", ["-C", dir, "hash-object", "-w", "--stdin"], { input: target }).toString().trim();
+function linkBlobRepo(
+  target: string,
+  files: Record<string, string> = { ".agents/memory/MEMORY.md": "x\n", "CLAUDE.md": "# Claude\n" },
+): string {
+  const dir = repo(files);
+  const oid = execFileSync("git", ["-C", dir, "hash-object", "-w", "--stdin"], { input: target, env: FIXTURE_GIT_ENV }).toString().trim();
   gitIn(dir, "update-index", "--add", "--cacheinfo", `120000,${oid},AGENTS.md`);
   gitIn(dir, "commit", "-q", "-m", "link");
   return dir;
@@ -396,7 +409,7 @@ function movingGit(repoDir: string, mutation: string): { dir: string; log: strin
   const script = `#!/bin/sh
 printf '%s\\n' "$*" >> '${log}'
 case "$*" in
-  *"rev-parse --verify --quiet main^{commit}"*)
+  *"rev-parse --verify --quiet refs/heads/main^{commit}"*)
     out=$('${REAL_GIT}' "$@"); code=$?
     if [ ! -e '${marker}' ]; then
       : > '${marker}'
@@ -516,4 +529,59 @@ exec '${REAL_GIT}' "$@"
     return answer;
   });
   assert.equal(check.state, "error", JSON.stringify(check));
+});
+
+test("a tag of the same short name never stands in for the default branch", async () => {
+  // Git resolves a short name to a tag before a branch. The branch `main` holds both files; a tag
+  // `main` names an older commit that holds neither.
+  const dir = repo({ "README.md": "x\n" });
+  const old = gitIn(dir, "rev-parse", "HEAD");
+  const head = commit(dir, SET_UP, "set up");
+  gitIn(dir, "tag", "main", old);
+  assert.deepEqual(await checkRepositorySetup(dir), { state: "set-up", ref: "main", baseOid: head });
+});
+
+test("an AGENTS.md link through `..` or ending in `/.` does not count, though it would normalize to a file", async () => {
+  const memory = { ".agents/memory/MEMORY.md": "x\n", "CLAUDE.md": "# Claude\n" };
+  for (const [name, target] of [
+    ["through a missing directory", "missing/../CLAUDE.md"],
+    ["through an existing directory", "docs/../CLAUDE.md"],
+    ["a file named as a directory", "CLAUDE.md/."],
+  ] as const) {
+    const dir = linkBlobRepo(target, { ...memory, "docs/x.md": "x\n" });
+    const check = await checkRepositorySetup(dir);
+    assert.deepEqual(check.state === "needed" ? check.reasons : check, ["no-agents-md"], name);
+  }
+  const plainDot = linkBlobRepo("./CLAUDE.md", memory);
+  assert.equal((await checkRepositorySetup(plainDot)).state, "set-up", "a `./` prefix is harmless");
+});
+
+test("a link target that looks like pathspec magic is looked up as a literal name", async () => {
+  const target = ":(exclude)guide.md";
+  const dir = linkBlobRepo(target, { ".agents/memory/MEMORY.md": "x\n", [target]: "# Guide\n" });
+  assert.equal(gitIn(dir, "ls-tree", "--name-only", "HEAD").split("\n").includes(target), true);
+  assert.equal((await checkRepositorySetup(dir)).state, "set-up");
+});
+
+test("an inherited GIT_DIR never points the check at another repository", async () => {
+  const dir = repo(SET_UP);
+  const other = repo({ "README.md": "x\n" });
+  const before = process.env.GIT_DIR;
+  process.env.GIT_DIR = join(other, ".git");
+  try {
+    assert.deepEqual(await checkRepositorySetup(dir), { state: "set-up", ref: "main", baseOid: gitIn(dir, "rev-parse", "HEAD") });
+  } finally {
+    if (before === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = before;
+  }
+});
+
+test("a replacement object never changes which commit's tree the check reads", async () => {
+  const dir = repo(SET_UP);
+  const named = gitIn(dir, "rev-parse", "HEAD");
+  // A commit with neither file, then `git replace` the named commit with it.
+  const empty = gitIn(dir, "commit-tree", gitIn(dir, "mktree"), "-m", "empty");
+  gitIn(dir, "replace", named, empty);
+  assert.notEqual(gitIn(dir, "rev-parse", "HEAD^{tree}"), gitIn(dir, "--no-replace-objects", "rev-parse", "HEAD^{tree}"), "the replacement is in force");
+  assert.deepEqual(await checkRepositorySetup(dir), { state: "set-up", ref: "main", baseOid: named });
 });

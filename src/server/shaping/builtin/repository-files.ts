@@ -19,7 +19,7 @@ import { sourceRefAnswer } from "../../diff.ts";
 import { insideWorkTree } from "../../repos.ts";
 import { run, runUnanswered } from "../../util/exec.ts";
 import { mainRepoRoot } from "../../util/git.ts";
-import { gitBlobPrefix, gitTreeModes, OFFLINE_GIT_ARGS, OFFLINE_GIT_ENV } from "../../util/git-tree.ts";
+import { gitBlobPrefix, gitTreeModes, OFFLINE_GIT_ARGS, offlineGitEnv } from "../../util/git-tree.ts";
 import type { TransportContext, TransportReply } from "../transports/types.ts";
 
 /**
@@ -635,10 +635,11 @@ export async function checkRepositorySetup(
   if (!root) return { state: "not-applicable", why: "unknown" };
 
   // 2. Which commit? The default branch, or the main checkout's HEAD when there is none.
-  const source = await sourceRefAnswer(root, { ...(signal ? { signal } : {}), run: git });
+  // Full ref names throughout, so a tag named `main` cannot stand in for the branch.
+  const source = await sourceRefAnswer(root, { ...(signal ? { signal } : {}), run: git, qualified: true });
   if (!source.complete) return failed("rev-parse");
   const ref = source.ref ?? "HEAD";
-  const resolved = await git("git", ["-C", root, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  const resolved = await git("git", ["-C", root, "rev-parse", "--verify", "--quiet", `${source.fullRef ?? "HEAD"}^{commit}`]);
   if (runUnanswered(resolved)) return failed("rev-parse");
   const baseOid = resolved.stdout.trim();
   if (resolved.code !== 0 || !baseOid) {
@@ -693,12 +694,14 @@ async function headIsUnborn(root: string, git: typeof run): Promise<boolean | nu
 }
 
 /**
- * The process environment with lazy fetching off. PATH is left to the executable locator, which
- * supplies its own snapshot, so the same git is found as for any other call.
+ * The process environment for the check's git calls (`offlineGitEnv`): offline, without
+ * replacement objects or an inherited repository location, with literal pathspecs. PATH is left
+ * to the executable locator, which supplies its own snapshot, so the same git is found as for any
+ * other call.
  */
 function offlineEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const { PATH: _path, ...rest } = base;
-  return { ...rest, ...OFFLINE_GIT_ENV };
+  const { PATH: _path, ...rest } = offlineGitEnv(base);
+  return rest;
 }
 
 function withRef(result: SetupFileResult, ref: string, baseOid: string): RepoSetupCheck {
@@ -736,10 +739,15 @@ async function agentsFileCounts(
 
 /**
  * A committed link's target as a path from the repository root, or null when it is absolute,
- * leaves the repository, names the root, or carries a character no tree path has.
+ * leaves the repository, names the root, carries a character no tree path has, or would need a
+ * filesystem to walk through directories the tree is never asked about. A `..` segment is refused
+ * outright: normalizing `missing/../CLAUDE.md` to `CLAUDE.md` would count a link a real checkout
+ * cannot follow, since `missing` must exist for the walk to come back out of it. A target ending
+ * in `/` or `/.` names a directory, never the file it would normalize to.
  */
 function linkTargetPath(linkPath: string, raw: string): string | null {
   if (!raw || raw.includes("\0") || /[\r\n]/.test(raw) || raw.startsWith("/") || path.win32.isAbsolute(raw)) return null;
+  if (raw.split("/").includes("..") || raw.endsWith("/") || raw.endsWith("/.") || raw === ".") return null;
   const joined = path.posix.normalize(path.posix.join(path.posix.dirname(linkPath), raw));
   if (joined === "." || joined === ".." || joined.startsWith("../") || joined.endsWith("/")) return null;
   return joined;

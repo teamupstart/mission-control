@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { STATE_DIR, envVar } from "./config.ts";
 import { run, runUnanswered } from "./util/exec.ts";
@@ -982,7 +982,12 @@ export async function insideWorkTree(
   p: string,
   git: typeof run = run,
 ): Promise<"worktree" | "not-worktree" | "unknown"> {
-  if (!existsSync(p)) return "not-worktree";
+  // Asynchronous, so a stalled mount does not hold the event loop while a caller's deadline waits.
+  try {
+    await access(p);
+  } catch {
+    return "not-worktree";
+  }
   const r = await git("git", ["-C", p, "rev-parse", "--is-inside-work-tree"]);
   if (unanswered(r)) return "unknown";
   return r.code === 0 && r.stdout.trim() === "true" ? "worktree" : "not-worktree";

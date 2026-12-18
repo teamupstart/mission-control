@@ -42,8 +42,9 @@ organization's own override.
 2. **Which commit?** The default branch as `sourceRef` resolves it locally (`origin/HEAD`, then
    `origin/main`, `origin/master`, `main`, `master`). A ref is skipped only when git reports it
    plainly absent; one ahead of the chosen ref that git cannot answer for, or reports as
-   malformed or broken, makes the check an `error` rather than a fallback to a lower one. With
-   none of those, the main checkout's
+   malformed or broken, makes the check an `error` rather than a fallback to a lower one. The
+   check looks each one up by its full name (`refs/heads/main`, `refs/remotes/origin/main`), so a
+   tag named `main` never stands in for the branch. With none of those, the main checkout's
    `HEAD` commit is checked instead, with `ref` `HEAD`. A repository with no commit at all needs
    setup, with both reasons and a null `ref` and `baseOid`. That answer needs proof that `HEAD`
    is unborn: it names a branch (`symbolic-ref`) that does not exist yet (`show-ref`). A `HEAD`
@@ -54,11 +55,13 @@ organization's own override.
    both paths, the nested one included, without `-r`. It asks for no sizes, so it reads trees
    and never a file's contents. A path counts only as a regular file. `AGENTS.md` may also be a
    link, because linking it to `CLAUDE.md` is common. The target path the link stores (its blob)
-   must be at most 4,096 bytes, relative, and inside the repository, and the file it names must
-   be a regular file in the same commit. That file counts by its committed tree entry and mode
-   alone; its contents are never read, so their size does not matter. An absolute, outside or
-   missing target, a link to a link, or a stored target path longer than 4,096 bytes does not
-   count, so the answer is `needed` with `no-agents-md`. A linked memory index never counts.
+   must be at most 4,096 bytes, relative, inside the repository, free of `..` segments, and not
+   end in `/` or `/.`; the file it names must be a regular file in the same commit. A `..` is
+   refused outright, because `missing/../CLAUDE.md` would normalize to a file a real checkout
+   cannot reach. That file counts by its committed tree entry and mode alone; its contents are
+   never read, so their size does not matter. An absolute, outside, missing or `..` target, a link
+   to a link, or a stored target path longer than 4,096 bytes does not count, so the answer is
+   `needed` with `no-agents-md`. A linked memory index never counts.
 
 | Answer | When |
 | --- | --- |
@@ -67,8 +70,13 @@ organization's own override.
 | `{ state: "not-applicable", why }` | `not-a-checkout` or `unknown` |
 | `{ state: "error", reason }` | Git failed, timed out or was stopped after the checkout test |
 
-**No network.** Every git call runs with `GIT_NO_LAZY_FETCH=1` and `-c protocol.allow=never`
-(`OFFLINE_GIT_ARGS` and `OFFLINE_GIT_ENV` in `src/server/util/git-tree.ts`). A partial clone
+**No network, and only the named repository and commit.** Every git call runs with
+`GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL` naming no real protocol (which overrides an inherited
+`protocol.file.allow=always`) and `-c protocol.allow=never`; without replacement objects
+(`--no-replace-objects`, `GIT_NO_REPLACE_OBJECTS`); with literal pathspecs
+(`GIT_LITERAL_PATHSPECS`); and without an inherited `GIT_DIR`, `GIT_WORK_TREE` or other
+repository-location variable (`OFFLINE_GIT_ARGS`, `OFFLINE_GIT_ENV` and `offlineGitEnv` in
+`src/server/util/git-tree.ts`). A partial clone
 that lacks an object the check needs answers `error` instead of fetching it from its remote. The
 check needs the commit's trees, and, when `AGENTS.md` is a link, the link's own blob, which holds
 its target's path. It never reads the target file's contents: the target counts by its tree entry
@@ -125,7 +133,7 @@ passes that gate does it answer 404 `{ "feature": "repo-setup" }` while `repo-se
 | Route | Answer |
 | --- | --- |
 | `GET /api/repos/setup?repo=<root>` | The `RepoSetupView`. 400 for a missing or relative `repo`. |
-| `POST /api/repos/setup` `{ repoRoot, choice }` | `later`, `never` or `reset`: 200 `{ view, outcome: "recorded", receipt }`. `start` answers 503 `{ error, kind: "unavailable", receipt }` until the setup task ships. |
+| `POST /api/repos/setup` `{ repoRoot, choice }` | `later`, `never` or `reset`: 200 `{ view, outcome: "recorded", receipt }`. `start` answers 503 `{ error, kind: "unavailable", receipt }` until the setup task ships. A browser write: a request that is not `application/json`, or carries a foreign `Origin`, is refused 403 before its body is read. |
 | `GET /api/repos/setup/never` | `{ repos: [{ repoRoot, repoName, neverAt }] }`, newest first. |
 | `POST /dispatch/repo-setup` `{ sessionId, choice }` | The Claude Code row's door, also behind `headless-mode`. The repository is the registered session's, never the body's. `later` and `never` answer 200 `{ choice, outcome: "recorded", receipt }`; `start` 503 as above. `reset` is the dashboard's alone. |
 

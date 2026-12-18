@@ -12501,10 +12501,16 @@ function unmergedBindingPrUrls(d: DatabaseSync, taskId: string): string[] {
      UNION ALL
      SELECT pr_url, merged_at, bound_at FROM historical_task_work_episode_bindings WHERE task_id = ? AND pr_url IS NOT NULL`,
   ).all(taskId, taskId) as Array<{ pr_url: string; merged_at: number | null; bound_at: number }>;
-  const merged = new Set(rows.filter((row) => row.merged_at !== null).map((row) => row.pr_url));
+  // Compared by pull request identity, so a merge recorded under one spelling of a URL (owner case,
+  // a trailing path) also excludes the same pull request recorded under another.
+  const merged = new Set(rows.filter((row) => row.merged_at !== null).map((row) => pullRequestKey(row.pr_url)));
   const urls: string[] = [];
+  const seen = new Set<string>();
   for (const row of [...rows].sort((a, b) => a.bound_at - b.bound_at)) {
-    if (!merged.has(row.pr_url) && !urls.includes(row.pr_url)) urls.push(row.pr_url);
+    const key = pullRequestKey(row.pr_url);
+    if (merged.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    urls.push(row.pr_url);
   }
   return urls;
 }
@@ -12525,9 +12531,16 @@ function saveRepoSetupPrUrls(d: DatabaseSync, taskId: string): void {
 export function unmergedPrUrlsForTask(taskId: string): string[] {
   const d = openDb();
   const urls = unmergedBindingPrUrls(d, taskId);
+  const seen = new Set(urls.map(pullRequestKey));
   const saved = d.prepare(`SELECT pr_url FROM repo_setup_prs WHERE task_id = ? ORDER BY recorded_at, pr_url`)
     .all(taskId) as Array<{ pr_url: string }>;
-  for (const { pr_url } of saved) if (!urls.includes(pr_url)) urls.push(pr_url);
+  for (const { pr_url } of saved) {
+    const key = pullRequestKey(pr_url);
+    if (!seen.has(key)) {
+      seen.add(key);
+      urls.push(pr_url);
+    }
+  }
   return urls;
 }
 

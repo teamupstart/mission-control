@@ -130,6 +130,21 @@ test("start answers 503 unavailable in the refusal shape until the setup task sh
   assert.deepEqual(events, [], "nothing was recorded");
 });
 
+test("a cross-site write is refused before anything is recorded", async () => {
+  const repo = needsSetup();
+  const body = JSON.stringify({ repoRoot: repo, choice: "never" });
+  // A simple cross-site form post: text/plain, which a page on another origin may send without a preflight.
+  const plain = await app.request("/api/repos/setup", { method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "text/plain" }, body });
+  assert.equal(plain.status, 403);
+  const foreign = await app.request("/api/repos/setup", {
+    method: "POST", headers: { ...loopback, origin: "https://evil.example" }, body,
+  });
+  assert.equal(foreign.status, 403);
+  assert.deepEqual(events, [], "nothing was recorded or announced");
+  const list = contract.RepoSetupNeverListSchema.parse(await (await app.request("/api/repos/setup/never", { headers: loopback })).json());
+  assert.deepEqual(list.repos, []);
+});
+
 test("invalid bodies are 400", async () => {
   for (const body of [{}, { repoRoot: "relative", choice: "later" }, { repoRoot: "/x", choice: "maybe" }]) {
     assert.equal((await choose(body)).status, 400, JSON.stringify(body));

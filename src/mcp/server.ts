@@ -1,6 +1,8 @@
 import {
   PULL_REQUEST_WRITING_VERSION, PullRequestRepoSlotSchema, PullRequestWritingReadSchema, PullRequestWritingReadResultSchema, StagePullRequestDraftSchema,
 } from "@shared/pull-request-writing.ts";
+import { LAUNCH_CONTEXT_PARTS } from "@shared/home-dispatch.ts";
+import { launchContextAnswerText } from "@shared/launch-context-view.ts";
 import { finalReceiptLine, SpokenReplyInputSchema, SpokenReplyOutcomeSchema } from "@shared/voice-direct-answers.ts";
 import { resolve } from "node:path";
 import {
@@ -1137,24 +1139,47 @@ server.registerTool(
   {
     title: "Show what Mission Control injected into a task at launch (read-only)",
     description: "Operator tool, read-only: show what Mission Control injected into a task's session at launch, as the daemon stored it. " +
-      "Returns {task, liveSession, notice, launch: {sessionId, bytes, sections}}; each section has label, state (sent, absent, skipped or degraded), " +
-      "detail, bytes, note and text. The sections are standing instructions, the task skill, task context from shaping, and the Mission Control contract. " +
-      "A section whose record is no longer kept says so (state degraded, detail starting \"not kept\"); it never reads as \"none\". " +
+      "Returns {task, liveSession, notice, parts, launch: {sessionId, bytes, sections}} plus one object per shaping part that was asked for. " +
+      "The answer is a set of named parts; ask for one or several with `part`, or leave it out for every part: " +
+      "standing (standing instructions), skill (the repository task skill), contract (Mission Control's contract and manifest), " +
+      "context (a summary of the task context: state, entries, bytes, routed skill names and counts), " +
+      "shapers (every task shaper that ran: label, stage, outcome, reason, entries, bytes, duration, truncated, redacted), " +
+      "skills (every routed skill: name, state, lifecyclePoint, reasonId, routedBy, repositories, verified, reason it was not announced), " +
+      "after-work (the skills that chose the After work, and the After work prompt), and " +
+      "text (the delivered task context text: the injected context from the shapers). " +
+      "Examples: \"the task shapers that ran for Quasar\" is part [\"shapers\"]; \"and the injected context from the shapers\" adds \"text\". " +
+      "The delivered text is one stored section that includes every shaper's entries and is never split by shaper. " +
+      "When asked about one shaper, pass `shaper` (its label or id): its record is returned with the whole text and a note saying the text includes every shaper. Repeat that note to the operator. " +
+      "The shaping parts come from the same stored record as the dashboard's task context card, so they work without a live worker. " +
+      "A part whose record is no longer kept says so (state degraded, detail starting \"not kept\", or available false with a reason); it never reads as \"none\". " +
       "The states describe what Mission Control composed into the launch, not that the agent received it. " +
-      "Name the task by call sign, title or id, such as \"Quasar\". A name that fits several tasks is refused with the candidates: ask which, then call again with the id. " +
+      "Name the task by call sign or by part of its title, such as \"Quasar\". " +
+      "NEVER GUESS THE TASK. If the operator named none, or the name fits several tasks, the answer is {reason, finished, notice, candidates} instead of an error: " +
+      "running tasks only, newest launch first, each with callSign, title, status, repoName and launchedAt; when nothing is running they are the most recently finished tasks, marked finished. " +
+      "Offer the first 4 candidates to the operator: in Claude Code with the AskUserQuestion tool (its Other option covers anything else), on other harnesses as a numbered list. " +
+      "With a single candidate ask a yes/no confirmation instead (AskUserQuestion needs two options), and with none say so. " +
+      "Then call again with the chosen candidate's id, which stays unambiguous when call signs collide. " +
       "Any task in any repository and of any origin is readable, and it needs no live worker session. " +
       "Works from a hand-started Claude, Codex or Pi session without registering it. Refused inside a Mission Control worker. " +
-      "Needs the Headless mode preview. Show the sections to the operator as stored; do not summarize them away or rewrite them.",
+      "Needs the Headless mode preview. Show the parts to the operator as stored; do not summarize them away or rewrite them. " +
+      "In Claude Code the row for this tool is redrawn as one collapsed line per part; the model still receives every part in full.",
     inputSchema: {
-      task: z.string().min(1).describe("The task's call sign, title or id"),
+      task: z.string().optional().describe("The task's call sign, part of its title, or id. Leave out when the operator named none: the answer lists candidates to choose from."),
+      part: z.union([z.enum(LAUNCH_CONTEXT_PARTS), z.array(z.enum(LAUNCH_CONTEXT_PARTS)).max(LAUNCH_CONTEXT_PARTS.length)]).optional()
+        .describe("One part name or several. Omit for every part."),
+      shaper: z.string().optional().describe("Narrow shapers and skills to one shaper by label or id; text then carries the note that it includes every shaper's entries."),
     },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
-  async ({ task }, extra) => {
+  async ({ task, part, shaper }, extra) => {
     try {
       // `session` and `cwd` are how the daemon tells a worker from an operator's own session:
       // a hand-started session is not tracked by the registry, so the daemon is told, not asked.
-      const query = new URLSearchParams({ task, cwd: process.cwd() });
+      const query = new URLSearchParams({ cwd: process.cwd() });
+      if (task !== undefined && task.trim() !== "") query.set("task", task);
+      const parts = part === undefined ? [] : Array.isArray(part) ? part : [part];
+      if (parts.length > 0) query.set("part", parts.join(","));
+      if (shaper !== undefined && shaper.trim() !== "") query.set("shaper", shaper);
       if (SESSION_ID) query.set("session", SESSION_ID);
       const res = await http(`/dispatch/launch-context?${query.toString()}`, "GET", undefined, false, untilCancelledOr(extra.signal, 30_000));
       const text = await res.text();
@@ -1162,7 +1187,8 @@ server.registerTool(
         const feature = /"feature":"headless-mode"/.test(text) ? " Headless mode is off: turn on the Headless mode preview in Mission Control." : "";
         return textResult(`Could not read the launch context (${res.status}): ${text}${feature}`, true);
       }
-      return textResult(JSON.stringify(JSON.parse(text), null, 2));
+      const answer: unknown = JSON.parse(text);
+      return textResult(launchContextAnswerText(answer, server.server.getClientVersion()?.name));
     } catch (err) {
       return textResult(`Could not reach Mission Control: ${String(err)}`, true);
     }

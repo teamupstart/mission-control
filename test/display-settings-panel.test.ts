@@ -82,7 +82,7 @@ test("DisplaySettingsPanel opens on the six-card overview hub with live saved su
   assert.match(html, /Blocked: In Needs you/);
   assert.match(html, /Terminal/);
   assert.match(html, /Markdown on/);
-  assert.match(html, /Line: Condensed/);
+  assert.match(html, /Line: Disabled/);
 });
 
 test("unknown jumpAnchor leaves DisplaySettingsPanel on the overview hub", () => {

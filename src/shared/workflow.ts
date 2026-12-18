@@ -2506,7 +2506,7 @@ export interface WorkflowJudgeRepairPolicy {
 }
 
 export const DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY: WorkflowJudgeRepairPolicy = {
-  maxRounds: 7,
+  maxRounds: 5,
   exhaustion: "skip",
 };
 

@@ -13,12 +13,14 @@ import {
   ANSWER_HIDE_BELOW,
   LAUNCHER_HIDE_BELOW,
   LAUNCHER_SHORT_BELOW,
+  WORKFLOWS_HIDE_BELOW,
   ROWS_CARD,
   answerButton,
   bannerModel,
   bannerTree,
   fittedCommands,
   launcherButton,
+  workflowsButton,
   type CommandButton,
   type BannerElements,
   type BannerModel,
@@ -324,6 +326,7 @@ test("the common commands follow the inbox toggle in order, each pressing throug
   const commands = [
     launcherButton({ open: false, onToggle: () => pressed.push("launcher") }),
     answerButton({ waiting: 2, onPress: () => pressed.push("answer") }),
+    workflowsButton({ onPress: () => pressed.push("workflows") }),
   ];
   const tree = bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, withButton, { pane: { open: false, onToggle: () => pressed.push("inbox") }, commands });
   const buttons = find(tree, "Button").map((b) => b.props);
@@ -331,10 +334,11 @@ test("the common commands follow the inbox toggle in order, each pressing throug
     ["inbox-toggle", PANE_TOGGLE_OPEN, "i"],
     ["launcher-toggle", "l Open launcher", "l"],
     ["answer", "a Answer 2", "a"],
+    ["workflows", "w Workflows", "w"],
   ]);
   assert.equal(buttons[2]?.dimColor, undefined);
   for (const b of buttons) (b.onPress as () => void)();
-  assert.deepEqual(pressed, ["inbox", "launcher", "answer"]);
+  assert.deepEqual(pressed, ["inbox", "launcher", "answer", "workflows"]);
   // A menu that is up reads as closing; no buttons at all on a surface without them.
   assert.equal(launcherButton({ open: true, onToggle: () => {} }).label, "l Close launcher");
   assert.deepEqual(find(bannerTree(bannerModel(healthy(1, 1, 1), WIDE, TALL)!, fakeElements(true), { commands }), "Button"), []);
@@ -348,17 +352,23 @@ test("Answer with nothing waiting stays in place, quiet and without a count", ()
   assert.equal(answer?.dimColor, true);
 });
 
-test("a narrowing band shortens the launcher, then drops it, then Answer, and keeps the inbox toggle", () => {
+test("a narrowing band drops Workflows, shortens the launcher, then drops it, then Answer, and keeps the inbox toggle", () => {
   const withButton = { ...fakeElements(true), Button: ((props: object) => ({ type: "Button", props })) as never };
-  const commands: CommandButton[] = [launcherButton({ open: false, onToggle: () => {} }), answerButton({ waiting: 1, onPress: () => {} })];
+  const commands: CommandButton[] = [
+    launcherButton({ open: false, onToggle: () => {} }),
+    answerButton({ waiting: 1, onPress: () => {} }),
+    workflowsButton({ onPress: () => {} }),
+  ];
   const labels = (columns: number) =>
     find(bannerTree(bannerModel(healthy(1, 1, 1), columns, TALL)!, withButton, { pane: { open: false, onToggle: () => {} }, commands }), "Button").map((b) => b.props.label);
+  assert.deepEqual(labels(WORKFLOWS_HIDE_BELOW), [PANE_TOGGLE_OPEN, "l Open launcher", "a Answer 1", "w Workflows"]);
+  assert.deepEqual(labels(WORKFLOWS_HIDE_BELOW - 1), [PANE_TOGGLE_OPEN, "l Open launcher", "a Answer 1"]);
   assert.deepEqual(labels(LAUNCHER_SHORT_BELOW), [PANE_TOGGLE_OPEN, "l Open launcher", "a Answer 1"]);
   assert.deepEqual(labels(LAUNCHER_SHORT_BELOW - 1), [PANE_TOGGLE_OPEN, "l Launcher", "a Answer 1"]);
   assert.deepEqual(labels(LAUNCHER_HIDE_BELOW - 1), [PANE_TOGGLE_OPEN, "a Answer 1"]);
   assert.deepEqual(labels(ANSWER_HIDE_BELOW - 1), [PANE_TOGGLE_OPEN]);
   assert.deepEqual(labels(60), [PANE_TOGGLE_OPEN]);
   // The order the commands give way is each one's own width, whatever order they are drawn in.
-  assert.ok(LAUNCHER_SHORT_BELOW > LAUNCHER_HIDE_BELOW && LAUNCHER_HIDE_BELOW > ANSWER_HIDE_BELOW);
+  assert.ok(WORKFLOWS_HIDE_BELOW > LAUNCHER_SHORT_BELOW && LAUNCHER_SHORT_BELOW > LAUNCHER_HIDE_BELOW && LAUNCHER_HIDE_BELOW > ANSWER_HIDE_BELOW);
   assert.deepEqual(fittedCommands(LAUNCHER_HIDE_BELOW - 1, [...commands].reverse()).map((c) => c.key), ["answer"]);
 });

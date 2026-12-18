@@ -22,7 +22,7 @@ process.env.MISSION_HOME = home;
 process.env.MISSION_AGY_BIN = fileURLToPath(new URL("../e2e/fixtures/fake-agy.mjs", import.meta.url));
 process.env.MC_E2E_RECORD_DIR = home;
 
-const { closeDb, openDb, sessionCostFor, usageLedgerHasRows } = await import("../src/server/db.ts");
+const { closeDb, fleetEstimatedCostSince, fleetTokensSince, openDb, sessionCostFor, usageLedgerHasRows } = await import("../src/server/db.ts");
 const { Registry, SDK_SESSION_ID_PREFIX } = await import("../src/server/registry.ts");
 const { agyQuotaWindows, startAgyQuota } = await import("../src/server/harness/gemini/quota.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -345,4 +345,80 @@ test("Google quota, API key, Vertex and unknown logins preserve driver attributi
       cost_basis: basis, pricing_version: priced ? GEMINI_PRICE_VERSION : "",
     }]);
   }
+});
+
+test("usageFrom reconciles GenAI-inclusive cached input on gemini-4-hydrogen-xhigh without 20x cost inflation", () => {
+  // 200k prompt with 190k cached + 1k visible output + 4k thoughts = 205k totalTokens.
+  const usage = usageFrom(
+    {
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 200_000,
+        cachedReadTokens: 190_000,
+        cachedWriteTokens: 0,
+        outputTokens: 1_000,
+        thoughtTokens: 4_000,
+        totalTokens: 205_000,
+      },
+    },
+    "gemini-4-hydrogen-xhigh",
+    "agy-hydrogen:step-1",
+    "api",
+  );
+  assert.ok(usage);
+  assert.equal(usage.input, 10_000);
+  assert.equal(usage.cacheRead, 190_000);
+  assert.equal(usage.output, 5_000);
+  assert.equal(usage.reasoningOutput, 4_000);
+  // 10k * $1.50/M + 190k * $0.075/M + 5k * $7.50/M = $0.015 + $0.01425 + $0.0375 = $0.06675.
+  const expected = (10_000 * 1.5 + 190_000 * 0.075 + 5_000 * 7.5) / 1_000_000;
+  assert.ok(Math.abs(usage.costUsd! - expected) < 1e-12);
+});
+
+test("quota-only Gemini turns retain fleet tokens without poisoning fleet dollar totals, while unpriced rows still do", () => {
+  const registry = new Registry();
+  const baseTs = Date.now() + 10_000_000;
+  const paidKey = "agy-fleet-paid";
+  const quotaKey = "agy-fleet-quota";
+  const unpricedKey = "agy-fleet-unpriced";
+  for (const key of [paidKey, quotaKey, unpricedKey]) {
+    const id = SDK_SESSION_ID_PREFIX + key;
+    registry.registerSdkSession({ id, agent: "gemini", name: key, cwd: "/repo" });
+    registry.applyDriverEvent(id, { kind: "bound", agentSessionId: key, transcriptPath: null, modelId: "gemini-4-hydrogen-xhigh", pid: null });
+  }
+  const beforeQuota = Date.now() + 1;
+  // Insert rows cleanly inside a dedicated timestamp window after prior tests.
+  const db = openDb();
+  const quotaTurn = usageFrom(AGY_RESPONSE, "gemini-4-hydrogen-xhigh", `${quotaKey}:1`, "quota-only");
+  registry.applyDriverEvent(SDK_SESSION_ID_PREFIX + quotaKey, { kind: "turn_done", usage: quotaTurn });
+  // Move the real driver-recorded quota-only row into the isolated window to verify end-to-end persistence.
+  db.prepare("UPDATE usage_ledger SET ts = ? WHERE note_key = ?").run(baseTs, quotaKey);
+  assert.ok(baseTs > beforeQuota);
+  assert.equal(fleetEstimatedCostSince(baseTs), 0);
+  assert.equal(fleetTokensSince(baseTs), 6100);
+
+  // Add a priced API-key Gemini turn in the same window -> fleet reports the exact API dollar total.
+  const paidTurn = usageFrom(
+    { stopReason: "end_turn", usage: { inputTokens: 100_000, cachedReadTokens: 200_000, cachedWriteTokens: 0, outputTokens: 10_000, thoughtTokens: 0, totalTokens: 310_000 } },
+    "gemini-4-hydrogen-xhigh",
+    `${paidKey}:1`,
+    "api",
+  );
+  registry.applyDriverEvent(SDK_SESSION_ID_PREFIX + paidKey, { kind: "turn_done", usage: paidTurn });
+  db.prepare("UPDATE usage_ledger SET ts = ? WHERE note_key = ?").run(baseTs + 10, paidKey);
+  const paidCost = estimateGeminiCostUsd("gemini-4-hydrogen-xhigh", { input: 100_000, cacheRead: 200_000, output: 10_000 })!;
+  assert.ok(Math.abs(fleetEstimatedCostSince(baseTs)! - paidCost) < 1e-9);
+  assert.equal(fleetTokensSince(baseTs), 316_100);
+
+  // Adding a genuinely unpriced row in the same window still marks fleet cost unknown (null).
+  const unpricedTurn = usageFrom(
+    { stopReason: "end_turn", usage: { inputTokens: 100, cachedReadTokens: 0, cachedWriteTokens: 0, outputTokens: 50, thoughtTokens: 0, totalTokens: 150 } },
+    "claude-sonnet-5-5-medium",
+    `${unpricedKey}:1`,
+    "api",
+  );
+  registry.applyDriverEvent(SDK_SESSION_ID_PREFIX + unpricedKey, { kind: "turn_done", usage: unpricedTurn });
+  db.prepare("UPDATE usage_ledger SET ts = ? WHERE note_key = ?").run(baseTs + 20, unpricedKey);
+  assert.equal(fleetEstimatedCostSince(baseTs), null);
+  assert.equal(fleetTokensSince(baseTs), 316_250);
 });

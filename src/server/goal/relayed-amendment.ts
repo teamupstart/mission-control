@@ -1,5 +1,6 @@
 import { GOAL_AMENDMENT_DECISION, isGoalAmendmentReview, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { sameIntentWording } from "@shared/intent.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { WorkflowStore } from "../workflows/store.ts";
 import { INTENT_MAX, type ResolveReview } from "@shared/protocol.ts";
@@ -37,7 +38,7 @@ export function proposeGoalAmendment(registry: Registry, target: Session, sender
   if (intent.objective.indexOf(edit.replaces) < 0 || intent.objective.indexOf(edit.replaces) !== intent.objective.lastIndexOf(edit.replaces))
     return "The passage to amend must match exactly once in the current Goal.";
   const objective = intent.objective.replace(edit.replaces, () => edit.replacement);
-  if (!objective.trim() || objective === intent.objective || objective.length > INTENT_MAX) return "The revised Goal is empty, unchanged or too long.";
+  if (!objective.trim() || sameIntentWording(objective, intent.objective) || objective.length > INTENT_MAX) return "The revised Goal is empty, unchanged or too long.";
   const row = openDb().prepare(`
     UPDATE session_goals SET amendment_delivery_token = COALESCE(amendment_delivery_token, lower(hex(randomblob(16))))
     WHERE note_key = ? RETURNING amendment_delivery_token
@@ -93,11 +94,16 @@ export function fileAmendment(reviews: ReviewManager, p: GoalAmendmentProposal, 
   }
 }
 
-/** Project the hold from the recorded work episode. Reading a review must never start or rotate an episode. */
+/**
+ * Project the hold from the recorded work episode. Reading a review must never start or rotate an
+ * episode. An amendment whose wording is the Goal's already (filed before `proposeGoalAmendment`
+ * refused one) holds nothing, so it drops out of the inbox and the counts like a stale one.
+ */
 export function isInactiveGoalAmendment(registry: Registry, review: ReviewItem): boolean {
   if (!isGoalAmendmentReview(review)) return false;
   const proposal = loadAmendmentProposal(openDb(), review.id);
-  return proposal !== null && (review.sessionId !== proposal.sessionId || !amendmentCurrent(registry, proposal, "recorded"));
+  return proposal !== null && (review.sessionId !== proposal.sessionId || !amendmentCurrent(registry, proposal, "recorded")
+    || sameIntentWording(proposal.objective, proposal.intent.objective));
 }
 
 /** A private click authorizes just the daemon-filed review it names. */

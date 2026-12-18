@@ -1195,6 +1195,10 @@ export const HOME_DISPATCH_ROUTES = [
   { method: "POST", path: "/dispatch/tasks/:taskId/adopt-intent", owner: "editable-intent" },
   // Run one fix a blocked workflow run offered in the inbox (`run.fixes`).
   { method: "POST", path: "/dispatch/workflow-fixes", owner: "workflow-fixes" },
+  // The workflow band above the Claude Code prompt: the runs it tabs, and one run's stages at one round
+  // (`src/shared/home-dispatch-workflow-band.ts`).
+  { method: "GET", path: "/dispatch/workflow-runs", owner: "workflow-band" },
+  { method: "GET", path: "/dispatch/workflow-runs/:id", owner: "workflow-band" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

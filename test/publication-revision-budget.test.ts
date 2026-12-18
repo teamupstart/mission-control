@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { envVar } from "../src/shared/harness-runtime.mjs";
 import { PUBLICATION_REVISION_BUDGET_MS, publicationRevisionBudget } from "../src/server/workflows/publication-revision.ts";
 
 test("the publication revision budget defaults to 500 ms", () => {
   assert.equal(publicationRevisionBudget(undefined), 500);
-  assert.equal(PUBLICATION_REVISION_BUDGET_MS, 500, "the test runner sets no override, so the shipped default is what runs");
+  // The exported constant is the parser's reading of the environment as the module found it at import, so this holds
+  // whether or not a developer has the override exported in their shell.
+  assert.equal(PUBLICATION_REVISION_BUDGET_MS, publicationRevisionBudget(envVar("PUBLICATION_REVISION_BUDGET_MS")));
 });
 
 test("an override is a whole number of milliseconds from 1 to 30000, and anything else keeps the default", () => {

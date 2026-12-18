@@ -32,7 +32,7 @@ export function registerVoiceFocusIpc(
   onMainWindowClosed?.(() => reportVoiceFocusTarget(null));
   ipcMain.on("mission:voice-focus-target", (event, rawTarget: unknown) => {
     const mainWin = getMainWindow();
-    if (!mainWin || event.sender !== mainWin.webContents || event.senderFrame !== event.sender.mainFrame) return;
+    if (!mainWin || event.sender !== mainWin.webContents || event.senderFrame == null || event.senderFrame !== mainWin.webContents.mainFrame) return;
     if (rawTarget === null) {
       reportVoiceFocusTarget(null);
       return;

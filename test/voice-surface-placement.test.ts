@@ -2027,7 +2027,17 @@ test("isCompactTopCenterNotice separates short settled notices from preserved tr
       state: "not-running",
       reason: "addressed",
       parts: [{
-        target: { key: "resident:r1", name: "Steve", kind: "resident", state: "not-running" },
+        target: {
+          key: "resident:r1",
+          kind: "resident",
+          name: "Steve",
+          state: "not-running",
+          role: "Helper",
+          taskId: null,
+          sessionId: null,
+          colorId: "cyan",
+          agent: "claude",
+        },
         text: "check the build",
         unavailable: true,
         detail: "Session removed.",

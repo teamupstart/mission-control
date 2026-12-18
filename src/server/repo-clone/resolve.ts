@@ -105,7 +105,7 @@ async function indexedOrigin(checkout: string): Promise<string | null | typeof U
 
 /**
  * What the index says about `owner/name`: the checkout that already is it, or `unread` when none
- * of the checkouts read is it but some could not be read at all, so it may be among them.
+ * of the checkouts read is it but a folder named for it could not be read, so it may be that one.
  */
 export type CheckoutOnDisk = { path: string } | { unread: string[] } | null;
 
@@ -114,8 +114,13 @@ export type CheckoutOnDisk = { path: string } | { unread: string[] } | null;
  * Folders named `<name>` or `<owner>-<name>` are read first, the usual layout and the cheap answer.
  * When none of them is the repository, every other indexed checkout is read too, a few at a time,
  * because a checkout kept under a name of its own (`~/work/my-project`) is still this repository,
- * and missing it would clone a duplicate. A checkout whose origin git would not tell, even on a
- * second try, is not a "no": with no match elsewhere the answer is `unread`, never null.
+ * and missing it would clone a duplicate.
+ *
+ * A folder named for the repository whose origin git would not tell, even on a second try, is not
+ * a "no": it is very likely this repository, so with no match elsewhere the answer is `unread`,
+ * never null, and the clone is refused until git answers there. An unreadable checkout under any
+ * other name is skipped instead: it is no more likely to be this repository than any other, and
+ * one broken checkout (a volume git refuses for dubious ownership, say) must not refuse every clone.
  */
 export async function findCheckoutOnDisk(owner: string, name: string): Promise<CheckoutOnDisk> {
   let repos: string[];
@@ -140,7 +145,6 @@ export async function findCheckoutOnDisk(owner: string, name: string): Promise<C
     const origins = await Promise.all(batch.map((repo) => indexedOrigin(repo)));
     const found = batch.find((_, index) => origins[index] === identity);
     if (found) return { path: found };
-    batch.forEach((repo, index) => { if (origins[index] === UNREAD) unread.push(repo); });
   }
   return unread.length > 0 ? { unread } : null;
 }

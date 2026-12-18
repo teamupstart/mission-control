@@ -6,6 +6,7 @@ import { dispatchOperations } from "../src/shared/voice-form-targets.ts";
 import { CLONE_OPERATION_LABELS } from "../src/web/lib/repo-clone-copy.ts";
 import {
   afterCloneLanded,
+  cloneEndedWithoutCheckout,
   cloneSubmitRoute,
   doneCloneStillThere,
   repoFieldCloneReadiness,
@@ -180,4 +181,9 @@ test("a finished clone picked up on reopen is taken back only if the daemon stil
     destination: { directory: "/home/ada/code", path: "/home/ada/code/widgets", collision: "other", alternative: "/home/ada/code/ada-widgets" },
   })), false);
   assert.equal(doneCloneStillThere(landed, resolution({ onDisk: { path: "/home/ada/src/widgets" } })), false);
+});
+
+test("a failed, cancelled or interrupted clone ended without a checkout; a running or finished one did not", () => {
+  for (const state of ["failed", "cancelled", "interrupted"] as const) assert.equal(cloneEndedWithoutCheckout(state), true, state);
+  for (const state of ["queued", "resolving", "cloning", "finishing", "done"] as const) assert.equal(cloneEndedWithoutCheckout(state), false, state);
 });

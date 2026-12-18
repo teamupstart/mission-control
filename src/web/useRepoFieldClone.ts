@@ -7,6 +7,7 @@ import { trustBox, trustToSend, trustedFolderCovering, type TrustBox } from "./l
 import {
   type CloneFollowUp,
   afterCloneLanded,
+  cloneEndedWithoutCheckout,
   doneCloneStillThere,
   repoFieldCloneReadiness,
   reopenedCloneJob,
@@ -165,7 +166,7 @@ export function useRepoFieldClone({
   // A clone that failed or was cancelled takes nothing further: its row's Retry clones again, and
   // the footer's button starts it again in front of its operation.
   useEffect(() => {
-    if (job && intent?.jobId === job.id && (job.state === "failed" || job.state === "cancelled" || job.state === "interrupted")) {
+    if (job && intent?.jobId === job.id && cloneEndedWithoutCheckout(job.state)) {
       setIntent(null);
     }
   }, [job, intent]);

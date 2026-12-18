@@ -153,16 +153,35 @@ test("an origin read that fails once is tried again in the same lookup, and the 
   assert.deepEqual(await findCheckoutOnDisk("ada", "widgets"), { path: renamed });
 });
 
-test("an origin read git never answers is reported as unread, not as a miss, and the next lookup reads it and finds the checkout", async () => {
-  process.env.MISSION_GIT_BIN = flakyGit(renamed, 2);
-  // Both tries fail: this lookup cannot say whether the checkout is the repository, and says so,
-  // rather than answering "not on this machine", which would offer a duplicate clone...
-  assert.deepEqual(await findCheckoutOnDisk("ada", "widgets"), { unread: [renamed] });
+/** Index a new checkout of `repository` at `src/<folder>`, read with the real git. */
+async function indexed(folder: string, repository: string): Promise<string> {
+  const path = checkout(join(src, folder), repository);
+  process.env.MISSION_GIT_BIN = realGit;
+  invalidateReposCache();
+  assert.ok((await listRepos({ fresh: true })).map((repo) => realpathSync(repo)).includes(path));
+  process.env.MISSION_GIT_BIN = countingGit;
+  return path;
+}
+
+test("a folder named for the repository that git never answers for is reported as unread, not as a miss, and the next lookup finds it", async () => {
+  const sprocket = await indexed("sprocket", "ada/sprocket");
+  process.env.MISSION_GIT_BIN = flakyGit(sprocket, 2);
+  // Both tries fail: it is very likely this repository, so the lookup says it cannot tell, rather
+  // than answering "not on this machine", which would offer a duplicate clone...
+  assert.deepEqual(await findCheckoutOnDisk("ada", "sprocket"), { unread: [sprocket] });
   // ...and nothing about it was cached, so once git answers again it is found, not cloned twice.
   process.env.MISSION_GIT_BIN = countingGit;
-  writeFileSync(gitLog, "");
-  assert.deepEqual(await findCheckoutOnDisk("ada", "widgets"), { path: renamed });
-  assert.ok(originReads().map((path) => realpathSync(path)).includes(renamed), "the checkout was read again");
+  assert.deepEqual(await findCheckoutOnDisk("ada", "sprocket"), { path: sprocket });
+});
+
+test("an unreadable checkout under some other name is skipped, so one broken checkout never refuses every clone", async () => {
+  // A checkout git refuses on every try, as it does one it finds of dubious ownership.
+  process.env.MISSION_GIT_BIN = flakyGit(unrelated[0]!, 1000);
+  assert.equal(await findCheckoutOnDisk("ada", "gadgets-not-here"), null);
+  // The renamed checkout of ada/widgets unreadable too: it is skipped like any other, the cost of
+  // not letting an unrelated broken checkout block every clone.
+  process.env.MISSION_GIT_BIN = flakyGit(renamed, 2);
+  assert.equal(await findCheckoutOnDisk("ada", "widgets"), null);
 });
 
 test("a destination whose origin git cannot read is never overwritten, and no owner-name folder is offered beside it", async () => {
@@ -189,32 +208,34 @@ test("a destination that is a plain folder is a definite answer: refused, with t
   assert.equal(destination.alternative, join(clones, "ada-gizmo"));
 });
 
-test("a clone is refused, with origin-unread and Retry, while an indexed checkout that could be the repository cannot be read", async () => {
-  // The clone service's own fake gh: ada/widgets is readable, and the signed-in account is ada.
+test("a clone is refused, with origin-unread and Retry, while a folder named for the repository cannot be read, and only then", async () => {
+  // The clone service's own fake gh: these repositories are readable, and the signed-in account is ada.
   const fakeGh = join(root, "gh");
   copyFileSync(new URL("./fixtures/fake-gh-clone.sh", import.meta.url), fakeGh);
   chmodSync(fakeGh, 0o755);
   const originalGh = process.env.MISSION_GH_BIN;
-  Object.assign(process.env, { MISSION_GH_BIN: fakeGh, FAKE_GH_KNOWN: "ada/widgets ada/gizmo", FAKE_GH_LOG: join(root, "gh.log") });
+  Object.assign(process.env, { MISSION_GH_BIN: fakeGh, FAKE_GH_KNOWN: "ada/cog ada/gizmo", FAKE_GH_LOG: join(root, "gh.log") });
   forgetRepoCloneViewer();
   const clones = join(home, "clones-resolve");
   mkdirSync(clones, { recursive: true });
   try {
-    // The renamed checkout of ada/widgets cannot be read on either try: no destination is offered.
-    process.env.MISSION_GIT_BIN = flakyGit(renamed, 2);
-    const refused = await resolveRepoClone({ repository: "ada/widgets", directory: clones });
+    const cog = await indexed("cog", "ada/cog");
+    // The folder named cog cannot be read on either try: no destination is offered.
+    process.env.MISSION_GIT_BIN = flakyGit(cog, 2);
+    const refused = await resolveRepoClone({ repository: "ada/cog", directory: clones });
     assert.equal(refused.ok, false);
     assert.equal(refused.ok ? null : refused.error.code, "origin-unread");
     assert.equal(refused.ok ? null : refused.status, 503);
-    assert.match(refused.ok ? "" : refused.error.message, /my-project/);
+    assert.match(refused.ok ? "" : refused.error.message, /\/cog /);
     // Once git answers there, the same lookup finds the checkout instead of offering a clone.
     process.env.MISSION_GIT_BIN = countingGit;
-    const resolved = await resolveRepoClone({ repository: "ada/widgets", directory: clones });
+    const resolved = await resolveRepoClone({ repository: "ada/cog", directory: clones });
     assert.ok(resolved.ok);
-    assert.deepEqual(resolved.resolution.onDisk, { path: renamed });
-    // A repository nobody has on disk still resolves normally while every checkout can be read.
+    assert.deepEqual(resolved.resolution.onDisk, { path: cog });
+    // An unrelated checkout git refuses every time does not stop a clone of another repository.
+    process.env.MISSION_GIT_BIN = flakyGit(unrelated[1]!, 1000);
     const fresh = await resolveRepoClone({ repository: "ada/gizmo", directory: clones });
-    assert.ok(fresh.ok);
+    assert.ok(fresh.ok, fresh.ok ? "" : fresh.error.message);
     assert.equal(fresh.resolution.onDisk, null);
   } finally {
     if (originalGh === undefined) delete process.env.MISSION_GH_BIN;

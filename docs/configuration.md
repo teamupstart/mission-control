@@ -914,8 +914,10 @@ the name itself: every button stays disabled while `gh` is being asked, a clone 
 row is refused, and voice cannot send the form while it holds a name to clone. A repository already
 on this machine is offered with **Use it**, which makes that checkout the Repo value; a destination
 holding something else offers the `<owner>-<name>` folder. Closing the form leaves the clone running;
-reopening it with the same name shows the clone's progress, or, once it is done, its checkout and
-done row, and waits for a press. Attached secondary repositories keep today's behaviour. With the
+reopening it with the same name shows the clone's progress. A clone that finished meanwhile is
+taken back, its checkout made the Repo value with its done row, only if the repository is still
+where it landed; if that checkout was removed or replaced, the name resolves afresh instead. Either
+way the form waits for a press. Attached secondary repositories keep today's behaviour. With the
 flag off the field shows the GitHub-name note ("That is a GitHub repository...").
 
 **Sign in with gh.** While the flag is on, Setup's **GitHub authentication** row offers **Sign in
@@ -942,9 +944,10 @@ in the visible terminal you pick, with the daemon's own `HOME` so the sign-in la
    URL, included files followed, not the URL a `url.<base>.insteadOf` rewrite would fetch from: a
    mirror changes where git connects, not which repository the checkout is. A read git does not
    answer (a timeout or a failure) is tried once more and is never remembered. When no checkout
-   matches and one could still not be read, it may be the repository, so the clone is refused with
-   `origin-unread`, naming that checkout, and **Retry** asks again once git answers there: a clone is
-   never offered while a duplicate cannot be ruled out. A destination whose origin cannot be read is
+   matches and a folder named `<name>` or `<owner>-<name>` could still not be read, it is very likely
+   the repository, so the clone is refused with `origin-unread`, naming that checkout, and **Retry**
+   asks again once git answers there. An unreadable checkout under any other name is skipped, so one
+   broken checkout in the index never refuses every clone. A destination whose origin cannot be read is
    refused without offering the `<owner>-<name>` folder, for the same reason. A destination holding the same repository that is not indexed yet is used
    and indexed. A destination holding anything else is refused, never overwritten or merged into,
    and `<folder>/<owner>-<name>` is offered.

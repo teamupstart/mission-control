@@ -5,7 +5,7 @@
 // follows it live in `DispatchModal`, so a phase 5 GitHub row only has to fill the field.
 import { parseGitHubRepositoryReference } from "@shared/github-repository.mjs";
 import type { DispatchOperation } from "@shared/voice-form-targets.ts";
-import type { RepoCloneJob, RepoCloneResolution } from "@shared/repo-clone.ts";
+import { REPO_CLONE_TERMINAL_STATES, type RepoCloneJob, type RepoCloneResolution } from "@shared/repo-clone.ts";
 import { newestJobFor } from "../useCloneJobs.ts";
 
 /**
@@ -103,7 +103,15 @@ export function cloneSubmitRoute(readiness: RepoFieldCloneReadiness, voice: bool
   return "clone";
 }
 
-const TERMINAL = new Set<RepoCloneJob["state"]>(["done", "failed", "cancelled", "interrupted"]);
+const TERMINAL = new Set<RepoCloneJob["state"]>(REPO_CLONE_TERMINAL_STATES);
+
+/**
+ * A clone that has ended without a checkout: failed, cancelled, or interrupted by a restart. Read
+ * from the shared terminal states, so a state added there is classified here without a second list.
+ */
+export function cloneEndedWithoutCheckout(state: RepoCloneJob["state"]): boolean {
+  return TERMINAL.has(state) && state !== "done";
+}
 
 /**
  * What a clone started by a footer button does once it is done (G6). With no agent configuration
@@ -126,7 +134,7 @@ export function reopenedCloneJob(jobs: readonly RepoCloneJob[], reference: strin
   if (reference === null) return null;
   const job = newestJobFor(jobs, reference);
   if (!job) return null;
-  return job.state === "failed" || job.state === "cancelled" || job.state === "interrupted" ? null : job;
+  return cloneEndedWithoutCheckout(job.state) ? null : job;
 }
 
 function withoutTrailingSlash(path: string): string {

@@ -23,7 +23,9 @@ Object.defineProperty(globalThis, "localStorage", {
 
 const { applyVoiceIndicatorSelection } = await import("../src/web/lib/uiConfig.ts");
 const {
+  IN_WINDOW_CORNERS,
   PLACEMENT_LABELS,
+  ZONE_ORDER,
   buildScreenMapModel,
   buildScreenMapSummary,
   buildStackingAndAwayNote,
@@ -391,4 +393,75 @@ test("pure voice-placement-map builders derive effective placements, badges, sum
   assert.deepEqual(scopeBadgeFor(desktopModel.surfaces.countdown), { label: "Floats", tone: "float" });
   assert.deepEqual(scopeBadgeFor(desktopModel.surfaces.notices), { label: "Floats", tone: "float" });
   assert.equal(desktopModel.hasTranscriptCapsule, VOICE_CONFIG_DEFAULTS.transcriptStyle === "capsule");
+  assert.deepEqual(Object.keys(desktopModel.zones), [...ZONE_ORDER]);
+  assert.deepEqual(IN_WINDOW_CORNERS, ["top-left", "top-right", "bottom-left", "bottom-right"]);
+});
+
+test("buildStackingAndAwayNote covers notices-only Top center, shared non-Top-center zones, Bottom left landmarks, and capitalized macOS fallback", () => {
+  const awayFallback =
+    "On macOS, when Mission Control is unfocused and desktop notifications are enabled and granted, a silent native notification alerts you for corner pickers and held cards without stealing focus (and existing Ask-aloud speech still plays when enabled, even if notifications are off).";
+
+  const noticesOnlyTopCenter = buildScreenMapModel({
+    placements: { countdown: "top-left", notices: "top-center", picker: "top-left" },
+    voiceConfig: {
+      ...VOICE_CONFIG_DEFAULTS,
+      showTranscript: false,
+      spokenReplies: { ...VOICE_CONFIG_DEFAULTS.spokenReplies, speakerOverlay: false },
+    },
+    indicators: [],
+    desktopFloating: true,
+  });
+  assert.equal(
+    buildStackingAndAwayNote(noticesOnlyTopCenter),
+    `Top center shows short errors as compact bars that expand when needed. ${awayFallback}`,
+  );
+
+  const sharedTray = buildScreenMapModel({
+    placements: { countdown: "tray-popover", notices: "tray-popover", picker: "top-left" },
+    voiceConfig: {
+      ...VOICE_CONFIG_DEFAULTS,
+      showTranscript: false,
+      spokenReplies: { ...VOICE_CONFIG_DEFAULTS.spokenReplies, speakerOverlay: false },
+    },
+    indicators: [],
+    desktopFloating: true,
+  });
+  assert.equal(
+    buildStackingAndAwayNote(sharedTray),
+    `Tray popover stacks Send countdown and Errors together. ${awayFallback}`,
+  );
+
+  const sharedBottomLeftWithLandmarks = buildScreenMapModel({
+    placements: { countdown: "bottom-left", notices: "top-left", picker: "bottom-left" },
+    voiceConfig: {
+      ...VOICE_CONFIG_DEFAULTS,
+      showTranscript: true,
+      transcriptStyle: "card",
+      transcriptCorner: "bottom-left",
+      spokenReplies: { ...VOICE_CONFIG_DEFAULTS.spokenReplies, speakerOverlay: false },
+    },
+    indicators: ["floating"],
+    desktopFloating: true,
+  });
+  assert.equal(
+    buildStackingAndAwayNote(sharedBottomLeftWithLandmarks),
+    `Bottom left stacks Send countdown and Recipient picker together. Bottom left clears Floating mic button and lifts Live transcript above it. ${awayFallback}`,
+  );
+
+  const bottomRightWithoutPicker = buildScreenMapModel({
+    placements: { countdown: "bottom-right", notices: "top-left", picker: "top-left" },
+    voiceConfig: {
+      ...VOICE_CONFIG_DEFAULTS,
+      showTranscript: true,
+      transcriptStyle: "card",
+      transcriptCorner: "bottom-right",
+      spokenReplies: { ...VOICE_CONFIG_DEFAULTS.spokenReplies, speakerOverlay: false },
+    },
+    indicators: [],
+    desktopFloating: true,
+  });
+  assert.equal(
+    buildStackingAndAwayNote(bottomRightWithoutPicker),
+    `Top left stacks Errors and Recipient picker together. Bottom right keeps cards anchored to the corner while Live transcript lifts above them; on macOS${awayFallback.slice("On macOS".length)}`,
+  );
 });

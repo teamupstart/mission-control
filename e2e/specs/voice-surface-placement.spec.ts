@@ -445,6 +445,34 @@ test.describe("Option B Settings Screen-Zone Map UI (released preview)", () => {
       "Preview map (browser): Send countdown and Errors at Top center inside window; Recipient picker at Bottom right inside window.",
     );
 
+    remainingFailures = 1;
+    const failedReset = page.waitForResponse(
+      (response) => response.url().endsWith("/api/voice/placements") && response.request().method() === "PUT",
+    );
+    await expect(resetButton).toBeEnabled();
+    await resetButton.click();
+    expect((await failedReset).status()).toBe(500);
+
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText("Couldn't reset voice surfaces to Top center.");
+    const mapHandle = await map.elementHandle();
+    expect(mapHandle).not.toBeNull();
+    const alertBeforeMap = await alert.evaluate(
+      (alertEl, mapEl) => Boolean(mapEl && (alertEl.compareDocumentPosition(mapEl) & Node.DOCUMENT_POSITION_FOLLOWING)),
+      mapHandle,
+    );
+    expect(alertBeforeMap).toBe(true);
+    await expect(picker).toHaveValue("bottom-right");
+    await expect(resetButton).toBeEnabled();
+    await expect(map).toHaveAttribute(
+      "aria-label",
+      "Preview map (browser): Send countdown and Errors at Top center inside window; Recipient picker at Bottom right inside window.",
+    );
+
+    await alert.getByRole("button", { name: "Dismiss" }).click();
+    await expect(alert).toHaveCount(0);
+    await expect(picker).toHaveValue("bottom-right");
+
     await page.reload();
     await openVoiceTab(page, "On screen");
     await expect(picker).toHaveValue("bottom-right");

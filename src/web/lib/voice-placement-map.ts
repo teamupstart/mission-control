@@ -54,7 +54,17 @@ export const PLACEMENT_LABELS: Record<VoiceSurfacePlacement, string> = {
   "tray-popover": "Tray popover",
 };
 
-export const IN_WINDOW_CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
+export const ZONE_ORDER = [
+  "top-left",
+  "top-center",
+  "top-right",
+  "bottom-left",
+  "bottom-right",
+] as const satisfies readonly VoiceInWindowZone[];
+
+export const IN_WINDOW_CORNERS: readonly VoiceInWindowZone[] = ZONE_ORDER.filter(
+  (zone) => resolveEffectivePlacement(zone, true).kind === "in-window",
+);
 
 export const UNIFORM_TOP_CENTER: VoiceSurfacePlacements = {
   countdown: "top-center",
@@ -122,13 +132,9 @@ export function buildScreenMapModel(options: {
 }): ScreenMapModel {
   const { placements, voiceConfig, indicators, desktopFloating } = options;
   const trayChips: VoiceSurfaceCategory[] = [];
-  const chipsByZone: Record<VoiceInWindowZone, VoiceSurfaceCategory[]> = {
-    "top-left": [],
-    "top-center": [],
-    "top-right": [],
-    "bottom-left": [],
-    "bottom-right": [],
-  };
+  const chipsByZone = Object.fromEntries(
+    ZONE_ORDER.map((zone) => [zone, [] as VoiceSurfaceCategory[]]),
+  ) as Record<VoiceInWindowZone, VoiceSurfaceCategory[]>;
 
   const makeSurface = (category: VoiceSurfaceCategory): SurfaceModel => {
     const placement = placements[category];
@@ -171,19 +177,17 @@ export function buildScreenMapModel(options: {
     hasFloatingMic: zone === "bottom-left" && showFloatingMic,
   });
 
+  const zones = Object.fromEntries(
+    ZONE_ORDER.map((zone) => [zone, makeZone(zone)]),
+  ) as Record<VoiceInWindowZone, ZoneModel>;
+
   return {
     desktopFloating,
     placements,
     surfaces,
     trayBrowserFallbackZone: browserFallbackZoneFor("tray-popover"),
     trayChips,
-    zones: {
-      "top-left": makeZone("top-left"),
-      "top-center": makeZone("top-center"),
-      "top-right": makeZone("top-right"),
-      "bottom-left": makeZone("bottom-left"),
-      "bottom-right": makeZone("bottom-right"),
-    },
+    zones,
     hasTranscriptCapsule: showTranscript && transcriptStyle === "capsule",
     hasStatusLine,
   };
@@ -220,14 +224,7 @@ export function buildScreenMapSummary(model: ScreenMapModel): string {
     clauses.push(`${names(trayChips)} at Tray popover floating`);
   }
 
-  const orderedZones: readonly VoiceInWindowZone[] = [
-    "top-left",
-    "top-center",
-    "top-right",
-    "bottom-left",
-    "bottom-right",
-  ];
-  for (const key of orderedZones) {
+  for (const key of ZONE_ORDER) {
     const zone = zones[key];
     if (zone.chips.length === 0) continue;
     if (zone.floating) {
@@ -266,7 +263,7 @@ export function buildStackingAndAwayNote(model: ScreenMapModel): string {
   } else {
     const sharedZone = ([
       ["Tray popover", trayChips],
-      ...Object.values(zones).map((zone) => [zone.label, zone.chips] as const),
+      ...ZONE_ORDER.map((key) => [zones[key].label, zones[key].chips] as const),
     ] as const).find(([, categories]) => categories.length >= 2);
     if (sharedZone) {
       sentences.push(`${sharedZone[0]} stacks ${joinList(sharedZone[1].map((c) => SURFACE_META[c].summaryLabel))} together.`);

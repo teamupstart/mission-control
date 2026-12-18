@@ -13,6 +13,12 @@ struct PlaybackWord: Encodable {
 // Scoped to one WAV. The second pass can use a full-word alternative from
 // the first pass only when the holder receives the synthesis reference.
 struct PlaybackAlignment {
+    // Numbered parts can overlap synthesis of the next part. Reserve CPU-only
+    // inference and any busy recognizer for the microphone.
+    static func allowed(cpuOnly: Bool, part: Int?, busy: Bool) -> Bool {
+        !cpuOnly && part == nil && !busy
+    }
+
     var alternatives: [[PlaybackWord]] = []
     var reference: [String] = []
     var firstTokens: [PlaybackWord] = []
@@ -1006,6 +1012,40 @@ protocol HoldTranscript: Encodable {
     static func message(_ phrases: [(segment: Segment, transcript: Self?)]) -> Self?
 }
 
+/// Key-up can shorten the tail while recognition or the POST is in flight.
+/// Keep each unchanged result, including failures, at its original audio offset.
+@MainActor struct PhraseDecodes<Transcript: HoldTranscript> {
+    private var results: [(endedAt: Int64, transcript: Transcript?, failed: Bool)] = []
+    var hadFailure: Bool { results.contains { $0.failed } }
+
+    mutating func message(_ phrases: [Segment], revision: String,
+                          log: (String) -> Void = { fputs($0 + "\n", stderr) },
+                          decode: (Int, Segment) async throws -> Transcript?) async throws -> Transcript? {
+        results.removeLast(max(0, results.count - phrases.count))
+        for (index, phrase) in phrases.enumerated() {
+            try Task.checkCancellation()
+            if index < results.count, results[index].endedAt == phrase.endedAt { continue }
+            results.removeLast(results.count - index)
+            do {
+                let words = try await decode(index, phrase)
+                results.append((phrase.endedAt, words, false))
+            } catch {
+                try Task.checkCancellation()
+                // Descriptions and userInfo can contain recognized words. Keep only identifiers.
+                let nsError = error as NSError
+                let domain = nsError.domain.wholeMatch(of: #/[A-Za-z0-9._-]{1,128}/#) == nil ? "unknown" : nsError.domain
+                let duration = max(0, (phrase.endedAtHostUs - phrase.startedAtHostUs + 500) / 1000)
+                log("Voice listener dictation event=phrase-failed reason=decode-failed revision=\(revision)" +
+                    " phraseIndex=\(index + 1) phrases=\(phrases.count) audioMs=\(duration)" +
+                    " errorDomain=\(domain) errorCode=\(nsError.code) errorType=\(type(of: error))")
+                results.append((phrase.endedAt, nil, true))
+            }
+        }
+        try Task.checkCancellation()
+        return Transcript.message(zip(phrases, results).map { ($0, $1.transcript) })
+    }
+}
+
 /// The one recognizer call a capture's decode makes, so a test can observe what each decode is
 /// given. Its types are associated so this file builds without the speech model's module: the
 /// lifecycle tests compile it against a stub recognizer.
@@ -1306,16 +1346,23 @@ protocol SegmentTranscriber {
     private var alignment: Task<Void, Never>?
     private var unalignedAudio: (id: String, part: Int, wav: Data)?
 
+    private func alignmentRecognizer(part: Int?) -> Recognizer? {
+        guard let recognizer, PlaybackAlignment.allowed(cpuOnly: recognizer.cpuOnly, part: part,
+                                                        busy: current != nil || !draining.isEmpty) else { return nil }
+        return recognizer
+    }
+
     // Both recognition passes share one WAV and one job. A later fetch
     // cancels this task, including a pending upload or recovery pass.
     private func alignPlayback(id: String, part: Int) {
-        guard let audio = unalignedAudio, audio.id == id, audio.part == part, let recognizer else { return }
+        guard let audio = unalignedAudio, audio.id == id, audio.part == part else { return }
         unalignedAudio = nil
-        alignment = Task { [daemon] in
+        guard alignmentRecognizer(part: nil) != nil else { return }
+        alignment = Task { [weak self, daemon] in
             var prefix: [PlaybackWord] = []
             var alignment = PlaybackAlignment()
             for recovery in [false, true] {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let recognizer = self?.alignmentRecognizer(part: nil) else { return }
                 guard let decoded = try? await recognizer.playbackWords(audio.wav, recovery: recovery, alignment: &alignment),
                       let words = PlaybackAlignment.extending(prefix, with: decoded) else { continue }
                 let timings = PlaybackTimings(part: part, words: words)
@@ -1349,14 +1396,16 @@ protocol SegmentTranscriber {
 
     private lazy var playback = Playback(player: player ?? MacSpeechPlayer(), fetchPart: { [weak self, daemon] id, part in
         var query = part.map { [URLQueryItem(name: "part", value: String($0))] } ?? []
-        if self?.recognizer != nil { query.append(URLQueryItem(name: "timings", value: "1")) }
+        let requestTimings = self?.alignmentRecognizer(part: part) != nil
+        if requestTimings { query.append(URLQueryItem(name: "timings", value: "1")) }
         let audio = try await daemon.request("voice/speech/jobs/\(id)/audio", query: query)
         try Task.checkCancellation()
         if let batch = self?.current, batch.conversation?.overlap?.job == id {
             batch.reference = try Recognizer.playbackReference(audio.data)
         }
         self?.alignment?.cancel()
-        if self?.recognizer != nil {
+        self?.unalignedAudio = nil
+        if requestTimings {
             self?.unalignedAudio = (id, part ?? 1, audio.data)
             if audio.http.value(forHTTPHeaderField: "X-Mission-Caption-Timing") == "1" {
                 self?.alignPlayback(id: id, part: part ?? 1)
@@ -1978,9 +2027,7 @@ protocol SegmentTranscriber {
                 }
                 do {
                     var phrases = buffered
-                    // Clipping only shortens the tail, so a phrase keeps its position and a
-                    // clipped one ends sooner: its end time tells a stale decode apart.
-                    var decoded: [(endedAt: Int64, transcript: Recognizer.Transcript?)] = []
+                    var decoded = PhraseDecodes<Recognizer.Transcript>()
                     var daemonCutoff: Int64?
                     while !Task.isCancelled {
                         if let cutoff = daemonCutoff ?? batch.releasedAt, let last = phrases.last, last.endedAt > cutoff {
@@ -1996,26 +2043,18 @@ protocol SegmentTranscriber {
                         // Only the opening phrase can carry the address the roster primes. The custom words
                         // apply to every phrase, dictation included.
                         let primed = next.conversation != nil || daemon.isDictating(onset, revision: batch.revision) ? boosting?.withoutAddress : boosting
-                        var transcripts: [(segment: Segment, transcript: Recognizer.Transcript?)] = []
-                        decoded.removeLast(max(0, decoded.count - phrases.count))
-                        for (index, phrase) in phrases.enumerated() {
-                            if index < decoded.count, decoded[index].endedAt == phrase.endedAt {
-                                transcripts.append((phrase, decoded[index].transcript))
-                                continue
-                            }
-                            let words = try await batch.transcribe(phrase, using: recognizer,
-                                                                   boosting: index == 0 ? primed : primed?.withoutAddress)
-                            try Task.checkCancellation()
-                            decoded.removeLast(decoded.count - index)
-                            decoded.append((phrase.endedAt, words))
-                            transcripts.append((phrase, words))
+                        let message = try await decoded.message(phrases, revision: batch.revision) { index, phrase in
+                            try await batch.transcribe(phrase, using: recognizer,
+                                                       boosting: index == 0 ? primed : primed?.withoutAddress)
                         }
                         guard let last = phrases.last else { return }
                         // Key-up may have arrived during this very decode.
                         if let releasedAt = batch.releasedAt, last.endedAt > releasedAt { continue }
-                        guard let words = Recognizer.Transcript.message(transcripts) else {
-                            self.report(.noWords, event: "decoded-empty", revision: batch.revision, holdMs: batch.holdMs,
-                                        phrases: buffered.count, released: batch.keyReleased, notice: batch.held && batch.heardSpeech)
+                        guard let words = message else {
+                            self.report(decoded.hadFailure ? .decodeFailed : .noWords,
+                                        event: decoded.hadFailure ? "segment-dropped" : "decoded-empty",
+                                        revision: batch.revision, holdMs: batch.holdMs, phrases: buffered.count,
+                                        released: batch.keyReleased, notice: batch.held && (decoded.hadFailure || batch.heardSpeech))
                             return
                         }
                         let body = try JSONEncoder().encode(words)

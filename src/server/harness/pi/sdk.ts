@@ -104,6 +104,14 @@ export function toolActivity(toolName: string, command: string | null): string {
   return shown ? `${toolName}: ${shown}` : toolName;
 }
 
+/** The operator's line for queued messages an interrupt cleared out of Pi before Pi read them. */
+function droppedMessagesNote(texts: readonly string[]): string {
+  const shown = texts.slice(0, 3).map((text) => `"${text.replace(/\s+/g, " ").trim().slice(0, 80)}"`);
+  const more = texts.length > shown.length ? ` and ${texts.length - shown.length} more` : "";
+  const what = texts.length === 1 ? "A queued message was" : `${texts.length} queued messages were`;
+  return `Interrupted: ${what} not delivered. Send again: ${shown.join(", ")}${more}`;
+}
+
 /** Per-turn usage from the assistant message that ended it, or null when Pi reported none. */
 export function usageFrom(assistant: PiAssistantSummary | null): SdkUsage | null {
   if (!assistant?.usage) return null;
@@ -169,12 +177,16 @@ class PiSdkSession implements SdkSessionHandle {
   private abortingSession: PiSession | null = null;
   /** Pi settled while `interrupt()` was still aborting, so completing the turn is `interrupt()`'s. */
   private settledDuringAbort = false;
-  /** The interrupt in progress; a second one waits for it rather than racing its queue clear. */
-  private interrupting: Promise<void> | null = null;
+  /** The interrupt in progress on `session`; a second one on it waits rather than racing its queue clear. */
+  private interrupting: { session: PiSession; promise: Promise<void> } | null = null;
   private activeUserMessageSeen = false;
   private activeTurnLifecycle: ((delivered: boolean) => void) | null = null;
   private readonly steeredQueue: Array<{
     fingerprint: string | null;
+    /** What the sender typed, so an interrupt can tell an operator what it dropped. */
+    text: string;
+    /** Carries a turn lifecycle: a workflow packet, whose loss the workflow already records. */
+    workflow: boolean;
     onAccepted: () => void;
     onFinished: (delivered: boolean) => void;
     decrementCount: () => void;
@@ -182,6 +194,13 @@ class PiSdkSession implements SdkSessionHandle {
   private readonly consumedSteered: Array<{
     onFinished: (delivered: boolean) => void;
   }> = [];
+  /**
+   * Per-session ledger behind `beforeStart`: how many earlier turns carried the same text, and
+   * where the transcript stood at the first one. It mirrors `dispatchedBySession` in
+   * `../gemini/sdk.ts`, which fills the same fields for the Gemini driver with its own cap (512)
+   * and queue pinning. Keep the two in step, and the manager's reading of them in
+   * `workflows/manager.ts`, until one shared module replaces both.
+   */
   private static readonly MAX_DISPATCHED_FINGERPRINTS_PER_SESSION = 256;
   private readonly dispatchedBySession = new Map<
     string,
@@ -320,6 +339,9 @@ class PiSdkSession implements SdkSessionHandle {
     turn: SdkTurn,
     whenBusy: PiStreamingBehavior | null,
   ): Promise<"started" | "steered" | "refused-busy"> {
+    // Pi reads idle once it has settled, before `abort()` returns. A turn started in that window
+    // would have its queued steers cleared and its state completed by the interrupt, so it waits.
+    if (this.interrupting?.session === this.session) await this.interrupting.promise;
     const images = turn.images?.length
       ? await Promise.all(turn.images.map((image) => encodeImage(image.path, image.mediaType)))
       : undefined;
@@ -441,6 +463,8 @@ class PiSdkSession implements SdkSessionHandle {
             } else if (outcome !== "handled") {
               this.steeredQueue.push({
                 fingerprint,
+                text: turn.text,
+                workflow: Boolean(lifecycle),
                 onAccepted: notifyAccepted,
                 onFinished: notifyFinished,
                 decrementCount,
@@ -515,13 +539,14 @@ class PiSdkSession implements SdkSessionHandle {
     if (this.stopped) return;
     // The session reads idle as soon as Pi starts aborting, so a second interrupt would skip the
     // abort and complete the turn before the first has cleared Pi's queue. It waits instead.
-    if (this.interrupting) return this.interrupting;
-    const running = this.abortRun();
-    this.interrupting = running;
+    const inFlight = this.interrupting;
+    if (inFlight && inFlight.session === this.session) return inFlight.promise;
+    const entry = { session: this.session, promise: this.abortRun() };
+    this.interrupting = entry;
     try {
-      await running;
+      await entry.promise;
     } finally {
-      this.interrupting = null;
+      if (this.interrupting === entry) this.interrupting = null;
     }
   }
 
@@ -542,7 +567,13 @@ class PiSdkSession implements SdkSessionHandle {
         aborted.clearQueue();
       }
       // A clear that replaced the session already settled the aborted one's lifecycles.
-      if (this.session === aborted) this.completeTurn(true);
+      if (this.session === aborted) {
+        // Pi's `clearQueue` drops operator messages too, not only workflow packets, and an
+        // operator send carries no lifecycle to say it never arrived. Say what was lost.
+        const lost = this.steeredQueue.filter((entry) => !entry.workflow).map((entry) => entry.text);
+        this.completeTurn(true);
+        if (lost.length > 0) this.note(droppedMessagesNote(lost));
+      }
     } finally {
       this.abortingSession = null;
       // `abort()` threw after Pi had settled: no later event will complete the turn.

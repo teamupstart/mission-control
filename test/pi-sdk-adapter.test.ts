@@ -1395,3 +1395,87 @@ test("an input Pi handled without queueing never takes the acceptance meant for 
     await handle.stop();
   }
 });
+
+test("an interrupt tells the operator which of their queued messages it dropped, and says nothing of workflow packets", async () => {
+  const { handle, sdk, events } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    // An operator send carries no lifecycle; a workflow packet carries one.
+    assert.equal(await handle.send({ text: "please also check the   migration" }), "steered");
+    assert.equal(
+      await handle.send({ text: "workflow packet text", turnLifecycle: { onSettled: () => {} } }),
+      "steered",
+    );
+    assert.equal(session.queuedSteers.length, 2);
+
+    await handle.interrupt();
+    await settle();
+
+    assert.deepEqual(session.queuedSteers, []);
+    const note = events.filter((e) => e.kind === "state").at(-1);
+    assert.equal(note?.state, "idle");
+    assert.match(note?.activity ?? "", /A queued message was not delivered\. Send again: "please also check the migration"$/);
+  } finally {
+    await handle.stop();
+  }
+});
+
+test("an interrupt on a replacement session aborts it rather than joining the replaced session's pending interrupt", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const first = sdk.runtime.session;
+  const gate = deferred();
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    first.abortGate = gate.promise;
+    const firstInterrupt = handle.interrupt();
+    await settle();
+
+    await handle.clearContext!();
+    const second = sdk.runtime.session;
+    assert.equal(await handle.send({ text: "turn on the replacement" }), "started");
+    assert.equal(second.streaming, true);
+
+    // The first session's abort is still pending, and this interrupt must not wait on it.
+    const outcome = await Promise.race([
+      handle.interrupt().then(() => "aborted"),
+      settle().then(() => "still waiting on the replaced session"),
+    ]);
+    assert.equal(outcome, "aborted");
+    assert.equal(second.aborts, 1);
+    assert.equal(second.streaming, false);
+    gate.resolve();
+    await firstInterrupt;
+  } finally {
+    // Idempotent: a failed assertion above must not leave the gated abort holding `stop`.
+    gate.resolve();
+    await handle.stop();
+  }
+});
+
+test("a send that arrives while an interrupt is still aborting waits, then starts a turn the interrupt does not touch", async () => {
+  const { handle, sdk, events } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    const gate = deferred();
+    session.abortGate = gate.promise;
+    const interrupting = handle.interrupt();
+    await settle();
+
+    // Pi already reads idle, so this send would start a turn the interrupt then clears and completes.
+    const sending = handle.send({ text: "next turn" });
+    await settle();
+    assert.equal(session.deliveries.length, 1);
+
+    gate.resolve();
+    await interrupting;
+    assert.equal(await sending, "started");
+    assert.equal(session.deliveries.length, 2);
+    assert.equal(session.streaming, true);
+    await settle();
+    assert.equal(events.filter((e) => e.kind === "state").at(-1)?.state, "working");
+  } finally {
+    await handle.stop();
+  }
+});

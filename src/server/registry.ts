@@ -422,6 +422,7 @@ import {
   recordRetroStarted,
   loadRetroStartedSessionIds,
   forgetRetroStarted,
+  retroTaskIdForSession,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -9088,7 +9089,10 @@ export class Registry extends EventEmitter {
     this.retroStartedIds().delete(id);
     this.retroStartUnwritten.delete(id);
     try {
-      forgetRetroStarted(id);
+      // A retro task that is still going keeps its start: its review waits on the person, and the band finds the
+      // retro through this row when the worker's own row is gone. A finished one is forgotten with the worker.
+      const linked = retroTaskIdForSession(id);
+      if (!linked || isTerminalTask(this.tasks.get(linked)?.status ?? "done")) forgetRetroStarted(id);
     } catch (err) {
       console.error("[retro] could not forget a started retro for", id, err);
     }

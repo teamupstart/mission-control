@@ -337,6 +337,9 @@ test("the done view lists each memory's final pill and file, then where it lande
   assert.equal(walk(drawn).some((el) => el.type === "Link" && el.props.href === "https://github.com/x/y/pull/2461"), true);
   const nothing = words(draw(band([], [retro("e", { stage: "done", done: { memories: [], landed: null, nothing: "you skipped every memory, so nothing was written" } })]), open()));
   assert.match(nothing, /No memory changes {2}· {2}you skipped every memory/);
+  const unconfirmed = words(draw(band([], [retro("e", { stage: "done", done: { memories: [{ id: "m1", title: "Warm it", decision: "commit", file: null }], landed: null, nothing: "the retro ended before the memories were recorded as written" } })]), open()));
+  assert.match(unconfirmed, /Not confirmed as written {2}· {2}the retro ended before/);
+  assert.doesNotMatch(unconfirmed, /No memory changes/, "a Committed pill never sits above No memory changes");
 });
 
 test("the hint names the keys for the stage, and how to close from the prompt or the band", () => {

@@ -465,7 +465,7 @@ function drawDone(ui: RetroBandElements, inner: number, retro: HomeDispatchRetro
           ...(where.pr ? [t("done:landed:gap", "  "), ui.Link ? ui.Link({ key: `${KEY}:done:landed:pr`, href: plain(where.pr.url), children: `#${where.pr.number}` }) : t("done:landed:pr", plain(where.pr.url))] : []),
         ], { wrap: "truncate" })
         : t("done:nothing", [
-          t("done:nothing:glyph", `${GLYPH.none}  No memory changes  ·  `, { dimColor: true }),
+          t("done:nothing:glyph", `${GLYPH.none}  ${done.memories.some((memory) => memory.decision !== "skip") ? "Not confirmed as written" : "No memory changes"}  ·  `, { dimColor: true }),
           t("done:nothing:why", plain(done.nothing ?? "none were approved")),
         ], { wrap: "truncate" }),
     ],

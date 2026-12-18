@@ -9,6 +9,7 @@ import {
 } from "@shared/home-dispatch-retro.ts";
 import { callApi } from "../complete-and-close.ts";
 import { parseBody } from "../http-body.ts";
+import { isAgentCaller } from "../session-control.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // `POST /dispatch/tasks/:taskId/retro`: start the retro for a task. The route finds the task's
@@ -38,7 +39,11 @@ export const retroHandler = (deps: HomeDispatchDeps, app: Hono): Handler => asyn
   const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
   if (!session) return fail(409, `${task.title} has no worker session to run a retro from`);
 
-  const reply = await callApi(c, app, "/api/sessions/" + encodeURIComponent(session.id) + "/retro", parsed.data);
+  // The forward drops the token, so the dashboard's route would take this for the operator and let `startNow`
+  // lift Pause all. A caller that came in with the token or an agent marker is forwarded as an agent, which
+  // that route never lets override the launch hold.
+  const asAgent: Record<string, string> = isAgentCaller(c) ? { "x-mission-operation-actor": "agent" } : {};
+  const reply = await callApi(c, app, "/api/sessions/" + encodeURIComponent(session.id) + "/retro", parsed.data, asAgent);
   if (reply.status === 200) {
     // The dashboard's route answered; read its answer as the arms this knows, never as a cast.
     if (!isRetroResponse(reply.body)) {

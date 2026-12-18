@@ -367,7 +367,14 @@ async function openInEditor($: EngineInterface): Promise<void> {
     return noteOnReader($, `${name} exited with ${run.exitCode}. The memory is unchanged.`);
   }
   // Read once, then the file goes: the scratch folder keeps no copy of a memory the person did not commit.
-  const words = editorText(await $.fs.read(path).catch(() => ""));
+  // A file that cannot be read is kept, and named, so what was typed in the editor is not lost.
+  let saved: string;
+  try {
+    saved = await $.fs.read(path);
+  } catch (error) {
+    return noteOnReader($, `Could not read what you saved in ${name}: ${messageOf(error)}. The file is kept at ${path}.`);
+  }
+  const words = editorText(saved);
   await removeFile();
   if (!words || words === textOf(memory).trim()) return noteOnReader($, `Closed ${name} without changes.`);
   await update($, choiceAtom, (choice) => rewrite(choice, retro, memory.id, words, name));

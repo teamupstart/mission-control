@@ -19,8 +19,8 @@ const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
-const { closeDb, openDb, recordRetroTask } = await import("../src/server/db.ts");
-const { insertTaskOutcome } = await import("../src/server/outcome-ledger/store.ts");
+const { closeDb, openDb, recordRetroTask, bindTaskWorkEpisode } = await import("../src/server/db.ts");
+const { insertRetroReport, insertTaskOutcome } = await import("../src/server/outcome-ledger/store.ts");
 const { OUTCOME_LEDGER_FLAG_ID } = await import("../src/shared/outcome-ledger.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const flags = await import("../src/server/feature-flags/index.ts");
@@ -38,6 +38,8 @@ const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken() };
 const cli = { caller: { surface: "cli" as const, repoRoot: null }, sessionId: null, allRepos: true };
 
 beforeEach(() => {
+  // Each test starts with no retro recorded and no worker bound: both outlive a registry, and a leftover would be a subject.
+  openDb().exec("DELETE FROM session_retro_starts; DELETE FROM task_work_episode_bindings;");
   assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "headless-mode", enabled: true }).ok, true);
 });
 
@@ -215,6 +217,32 @@ test("a retro task filed for an exited worker is the vehicle: its session's revi
   assert.deepEqual(done.done?.landed, { branch: "retro/vega", pullRequest: { number: 77, url: "https://github.example/o/r/pull/77" }, followUp: true });
 });
 
+test("a retro review stays on the band, and marked in the inbox, after its worker's row is removed", () => {
+  const s = scene();
+  const w = worker(s, "/repo/gone", "Vega");
+  s.registry.markRetroStarted(w.session.id);
+  const retro = s.tasks.create({
+    repoRoot: "/repo/gone", title: `${RETRO_TASK_TITLE_PREFIX}Vega`, kind: "ship", agent: "claude", backlog: true,
+    intent: `${RETRO_SESSION_INTENT_LEAD}, and\n\nSession: Vega (${w.session.id})\n`,
+  });
+  const retroSession = s.registry.registerSdkSession({ id: "sdk:retro-band:gone", agent: "claude", name: "Retro", cwd: "/repo/gone", agentSessionId: "agent:retro-band:gone" });
+  s.registry.upsertTask({ ...s.registry.getTask(retro.id)!, status: "running", sessionId: retroSession.id, updatedAt: Date.now() });
+  recordRetroTask(w.session.id, retro.id, Date.now());
+  // The work binding is what survives the worker: removing the row clears the task's own session id.
+  bindTaskWorkEpisode({ taskId: w.task.id, episodeId: "episode-gone", sessionId: w.session.id, agentSessionId: w.session.agentSessionId!, branch: "work/gone", prUrl: null, prHeadSha: null, mergedAt: null, boundAt: Date.now() - 2_000, updatedAt: Date.now() });
+  s.reviews.create(retroSession.id, "plan-decisions", "Retro", BODY, DECISIONS);
+
+  (s.registry as unknown as { remove(id: string, reason: string): void }).remove(w.session.id, "retired");
+  assert.equal(s.registry.getSession(w.session.id), undefined, "the worker's row is gone");
+
+  const band = buildRetroBand(s.deps, cli, 3);
+  const mine = band.retros.find((r) => r.id === w.task.id);
+  assert.equal(mine?.stage, "review", "the review still has its place on the band");
+  assert.equal(mine?.review?.taskId, retro.id);
+  const marked = buildInbox(s.deps, { caller: cli.caller, sessionId: null, allRepos: true }, Date.now()).items.some((i) => i.pending?.retroReview === true);
+  assert.equal(marked, true, "and the Answer dialog still leaves it to the band");
+});
+
 // ---- the whole answer -------------------------------------------------------------------
 
 test("offers carry the daemon's reasons and what starting will do; the caller's repository comes first", () => {
@@ -351,13 +379,55 @@ test("a retro task's own report settles the retro task's row, and the worker's c
 
 // ---- how a retro task is found ---------------------------------------------------------
 
-test("with the ledger on, an answered review the retro never settled shows its memories as not written", () => {
+/** An answered review whose memories are all "add", on a worker that stays alive, with the ledger on. */
+function answeredAdd(s: Scene) {
+  const r = retroing(s);
+  const review = r.review();
+  s.reviews.resolve(review.id, "answer", "answered", "human", DECISIONS.map((d) => ({ decisionId: d.id, selected: ["add"], other: null })));
+  return { r, review };
+}
+
+test("with the ledger on, a retro that has not reported what it wrote stays Committing, however long the worker is idle", () => {
   ledgerOn(true);
   try {
     const s = scene();
-    const r = retroing(s);
-    const review = r.review();
-    s.reviews.resolve(review.id, "answer", "answered", "human", DECISIONS.map((d) => ({ decisionId: d.id, selected: ["add"], other: null })));
+    const { r, review } = answeredAdd(s);
+    patchSession(s, r.session.id, { state: "idle" });
+    const later = s.registry.getReview(review.id)!.resolvedAt! + COMMIT_GRACE_MS * 10;
+    assert.equal(read(s, r, later).stage, "committing", "no report yet, and the retro has not ended");
+  } finally {
+    ledgerOn(false);
+  }
+});
+
+test("a report the retro filed that waits for its task's completion confirms the memories, and names the files", () => {
+  ledgerOn(true);
+  try {
+    const s = scene();
+    const { r, review } = answeredAdd(s);
+    patchSession(s, r.session.id, { state: "idle", prUrl: "https://github.example/o/r/pull/12" });
+    insertRetroReport({
+      id: "report-waiting", taskId: r.task.id, episodeKey: "episode-waiting", sessionId: r.session.id, reporterTaskId: r.task.id,
+      reviewId: review.id, result: "committed", commits: [{ repoRoot: "/repo/band", sha: "a".repeat(40) }],
+      lessons: [{ repoRoot: "/repo/band", path: ".agents/memory/memory-one.md", change: "added", contentSha256: "b".repeat(64), commit: "a".repeat(40) }],
+      outcomeId: null, reportedAt: Date.now(), attachedAt: null, updatedAt: Date.now(),
+    });
+    const later = s.registry.getReview(review.id)!.resolvedAt! + COMMIT_GRACE_MS + 1;
+    const done = read(s, r, later);
+    assert.equal(done.stage, "done");
+    assert.equal(done.done?.nothing, null);
+    assert.equal(done.done?.memories[0]?.file, ".agents/memory/memory-one.md");
+    assert.equal(done.done?.landed?.pullRequest?.number, 12);
+  } finally {
+    ledgerOn(false);
+  }
+});
+
+test("with the ledger on, a retro that ended without reporting shows its memories as not confirmed, never as no change", () => {
+  ledgerOn(true);
+  try {
+    const s = scene();
+    const { r } = answeredAdd(s);
     patchSession(s, r.session.id, { state: "exited" });
     const done = read(s, r);
     assert.equal(done.stage, "done");

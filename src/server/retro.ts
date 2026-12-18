@@ -623,7 +623,7 @@ async function fileRetroTask(
   return startRetroTask(session, task, deps, true, options.overridePauseHold === true);
 }
 
-/** Records the link from a session to the retro task a non-refused result carries, as the task is created. */
+/** Records the link from a session to the retro task a non-refused result carries, once the task is filed and its launch has answered. */
 function linked(session: Session, deps: RetroDeps, result: RetroResult): RetroResult {
   if (result.kind === "dispatched" || result.kind === "started" || result.kind === "queued") {
     (deps.recordRetroTask ?? recordRetroTask)(session.id, result.task.id, Date.now());

@@ -298,7 +298,8 @@ test("startNow dispatches the retro task of a worker that cannot receive text at
   assert.equal(body.outcome, "started");
   assert.ok(body.task);
   assert.equal(f.tasks.get(body.task.id)?.status, "dispatching", "the retro is running, not filed in the backlog");
-  assert.deepEqual(launched, [{ id: body.task.id, tools: ["report_retro_outcome"], hold: true }]);
+  assert.deepEqual(launched, [{ id: body.task.id, tools: ["report_retro_outcome"], hold: false }]);
+  // The request carries the machine token, so it is an agent caller: it never lifts Pause all, whatever the forward drops.
   assert.equal(f.typed.length, 0);
 });
 

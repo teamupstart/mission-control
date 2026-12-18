@@ -232,7 +232,8 @@ test("a review that cannot be read again before the answer sends nothing", async
 
 test("a review the daemon settles between its read and the answer is refused the same way", async ($, on) => {
   const { clock, seen } = world(on);
-  seen.answerReply = { status: 409, body: { error: "already settled" } };
+  // The daemon's own words for a review settled under the caller (HOME_DISPATCH_ALREADY_SETTLED); the engine kit cannot import them.
+  seen.answerReply = { status: 409, body: { error: "this review was already settled" } };
   await start($, clock);
   await $.command.run({ command: "mission-control-retros", args: "" });
   await clock.settle();
@@ -241,7 +242,7 @@ test("a review the daemon settles between its read and the answer is refused the
   await band.press({ key: "retro-band:submit" });
   await clock.settle();
   expect(seen.answers.length).toBe(1);
-  expect(await text(band, /Nothing was sent|already|Already/)).toBeDefined();
+  expect(await text(band, /Already answered elsewhere, or withdrawn: "Auth token refresh"\. Nothing was sent\./)).toBeDefined();
   await band.unmount();
 });
 
@@ -378,6 +379,27 @@ test("with $EDITOR set, Open in the editor hands it the memory and the saved tex
   expect(await text(again, /from nvim/)).toBeDefined();
   expect((await again.find({ type: "Markdown" }))?.text).toContain("Always warm the fixture.");
   await again.unmount();
+  await band.unmount();
+});
+
+test("a saved editor file that cannot be read is kept, and its path is named", async ($, on) => {
+  const { clock } = world(on, { env: { EDITOR: "nvim" }, fileText: () => { throw new Error("EIO"); } });
+  on("process.hookEnv", () => ({ value: { CLAUDE_PLUGIN_DATA: "/data" } }));
+  on("fs.write", () => ({ value: { version: 1 } }));
+  on("process.run", () => ({ value: { exitCode: 0, stdout: "", stderr: "" } }));
+  const removed: string[] = [];
+  on("fs.remove", (_, e) => (removed.push(e.path), { value: undefined }));
+  await start($, clock);
+  await $.command.run({ command: "mission-control-retros", args: "" });
+  await clock.settle();
+  const band = await $.ui.mount(BAND);
+  await band.press({ key: "retro-band:memory:t1:0" });
+  const reader = await $.ui.mount(READER);
+  await reader.press({ key: "retro-reader:editor" });
+  expect(removed).toEqual([]);
+  expect(await text(reader, /Could not read what you saved in nvim.*The file is kept at \/data\/retro-memory-s1-memory-one-\d+\.md/)).toBeDefined();
+  expect(await text(reader, /Closed nvim without changes/)).toBeUndefined();
+  await reader.unmount();
   await band.unmount();
 });
 

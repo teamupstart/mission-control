@@ -547,7 +547,7 @@ let checkpointer: WalCheckpointer | undefined;
 //      one, so `mctl setup` turns Live delivery on only the first time and never on an upgrade.
 // 167: rebuild fleet usage buckets and triggers so quota-only Gemini rows no longer mark fleet dollar totals unknown.
 // 168: `session_retro_starts.retro_task_id`, nullable: the retro task filed or dispatched for the session,
-//      written when the task is created. An existing start keeps null and is found by its intent, as before.
+//      written once the task is filed and its launch has answered. An existing start keeps null and is found by its intent, as before.
 export const CURRENT_DATABASE_SCHEMA_VERSION = 168;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
@@ -11123,7 +11123,7 @@ export function loadRetroStarts(): Map<string, RetroStart> {
 }
 
 /**
- * Link the retro task created for a session to its start, as the task is created: a start the route
+ * Link the retro task created for a session to its start, once the task is filed and its launch has answered: a start the route
  * records later keeps this link (`recordRetroStarted` ignores a row that exists). A later task for the
  * same session replaces the link, so the band follows the newest.
  */

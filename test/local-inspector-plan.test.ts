@@ -1354,6 +1354,7 @@ for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as c
     assert.deepEqual(entry!.addedDeclarations?.map(seed => seed.name), newCount === 32 ? [...expectedNew, expectedNew[0]] : expectedNew);
     if (newCount === 32) assert.ok(entry!.addedDeclarations!.at(-1)!.offset > entry!.addedDeclarations![0]!.offset);
     const searched = new Set<string>();
+    const advisory = new Set<string>();
     const units = await collect(p.units());
     assert.ok(p.matchesPlan(units));
     for (const unit of units) {
@@ -1365,8 +1366,14 @@ for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as c
       }
       assert.deepEqual(item.searches.sort(), [...required].sort());
       for (const name of item.searches) searched.add(name);
+      for (const name of item.advisorySearches ?? []) advisory.add(name);
     }
     assert.deepEqual(searched, new Set(["api", ...expectedOld, ...expectedNew]));
+    const expectedOverflow = new Set([
+      ...(oldCount > 32 ? removed.slice(32) : []),
+      ...(newCount > 32 ? added.slice(32) : []),
+    ]);
+    assert.deepEqual(advisory, expectedOverflow);
   });
 }
 
@@ -1426,6 +1433,48 @@ test("serial planner counts hits in unchanged worktree files and demotes high-fa
   assert.ok(item.searches.includes("uniqueHelper"));
   assert.ok(!item.searches.includes("sharedHelper"));
   assert.deepEqual(item.advisorySearches, ["sharedHelper"]);
+});
+
+test("serial planner masks nested templates and regex literals and stores __proto__/toString hits safely", async t => {
+  const f = fixture(t);
+  const base = baseCommit(f, {
+    "callers.ts": "__proto__();\n".repeat(55) + "toString();\n".repeat(55),
+    "nested.ts": "export const initial = 1;\n",
+  });
+  f.write("callers.ts", "__proto__();\n".repeat(55) + "toString();\n".repeat(55));
+  f.write("nested.ts", [
+    "export const tpl = `${cond ? `let fakeInInner = 1;` : `const fakeAlt = 2;`}`;",
+    "export function afterNestedTemplate() { return 1; }",
+    "const backtickRe = /`/g;",
+    "const classRe = /[`/]/g;",
+    "export function afterRegexLiteral() { return backtickRe.test('') || classRe.test(''); }",
+    "export function __proto__() { return 0; }",
+    "export function toString() { return ''; }",
+    "",
+  ].join("\n"));
+  const input = { ...await capture(t, f, base), serial: true as const, context: 0 as const, capacity: undefined };
+  const p = await plan(t, input);
+  const [entry] = [...p.pages()].flat();
+  assert.deepEqual(entry!.addedDeclarations?.map(d => d.name), [
+    "tpl",
+    "afterNestedTemplate",
+    "backtickRe",
+    "classRe",
+    "afterRegexLiteral",
+    "__proto__",
+    "toString",
+  ]);
+  assert.equal(Object.hasOwn(entry!.searchHits!, "__proto__"), true);
+  assert.equal(entry!.searchHits!["__proto__"], 50);
+  assert.equal(entry!.searchHits!["toString"], 50);
+  const [unit] = await collect(p.units());
+  const item = contentItem(unit!, entry!);
+  assert.ok(item.searches.includes("afterNestedTemplate"));
+  assert.ok(item.searches.includes("afterRegexLiteral"));
+  assert.ok(!item.searches.includes("__proto__"));
+  assert.ok(!item.searches.includes("toString"));
+  assert.ok(item.advisorySearches?.includes("__proto__"));
+  assert.ok(item.advisorySearches?.includes("toString"));
 });
 
 test("oversized replacement windows retain both byte streams and seed removed-helper checks against surviving callers", async t => {

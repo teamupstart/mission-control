@@ -8,7 +8,7 @@ import {
   PERSONA_WORKLOAD_PROMPT_CHARS,
   REPOSITORY_DEFAULT_BUDGETS,
 } from "@shared/repository-access.ts";
-import { BRIEF_PATHS } from "../inspector/brief.ts";
+import { guidanceReadsForPaths } from "../inspector/brief.ts";
 import type { Core, Entry } from "./local-inspector-inventory.ts";
 import { requiredSearches } from "./local-inspector-edits.ts";
 import { digest, ReviewGap, type Role } from "./local-inspector-ledger.ts";
@@ -94,17 +94,7 @@ export function inspectorPromptJson(value: unknown) {
 // Child receipts carry the directory assessments. Only content assignments
 // need to walk their directory chains. All calls still probe the root.
 function guidanceReads(items: Assignment[]) {
-  const directories = new Set([""]);
-  for (const item of items) {
-    if (item.sources) continue;
-    let path = item.anchor.path;
-    while (path.includes("/")) {
-      path = path.slice(0, path.lastIndexOf("/"));
-      if (directories.has(path)) break;
-      directories.add(path);
-    }
-  }
-  return BRIEF_PATHS.length + directories.size * 2; // AGENTS.md and CLAUDE.md
+  return guidanceReadsForPaths(items.filter(item => !item.sources).map(item => item.anchor.path));
 }
 
 export function renderAssignment(promptBytes: number, frame: string, role: Role, items: Assignment[], unitId = sizingDigest) {

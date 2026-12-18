@@ -1,4 +1,5 @@
 import type { HomeDispatchInbox, HomeDispatchReceipt } from "@shared/home-dispatch.ts";
+import { HOME_DISPATCH_ALREADY_SETTLED } from "@shared/home-dispatch-inbox.ts";
 import type { DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
 import {
@@ -12,6 +13,7 @@ import {
   pageOf,
   routeOf,
   sentLine,
+  settledLine,
   waitingItems,
   type DialogAnswer,
   type DialogQuestion,
@@ -63,6 +65,8 @@ export interface AnswerDialog {
   enabled: () => boolean;
   /** `/mission-control-answer`: queues every question waiting now and returns the line to print. */
   openAll: () => string;
+  /** The person edited the prompt (`prompt.edit`): a question about to open by itself waits again. */
+  typed: () => void;
   stop: () => void;
 }
 
@@ -78,8 +82,18 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
   let dashboardUrl: string | null = null;
   let latest: HomeDispatchInbox | null = null;
   let queue: DialogQueue = EMPTY_QUEUE;
-  /** The request whose dialog is open now; one at a time. */
+  /**
+   * The request being presented now, one at a time: from the moment it is taken off the line,
+   * through any wait for the person to stop typing, until its dialog closes. The command never
+   * queues it a second time.
+   */
   let open: string | null = null;
+  /** Prompt edits seen, so an edit made and undone inside the wait still counts as typing. */
+  let edits = 0;
+  /** The command asked for the question being presented, so it opens now, as the command's own do. */
+  let hurried = false;
+  /** Ends the wait in progress early. */
+  let wake: (() => void) | null = null;
   let running = false;
   let stopped = false;
   /** Whether this session has said Direct decision answers is off since it last was. */
@@ -109,22 +123,31 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
 
   function wait(ms: number): Promise<void> {
     return new Promise((resolve) => {
-      timer = deps.after(ms, () => {
+      const done = (): void => {
+        timer?.cancel();
         timer = null;
+        wake = null;
         resolve();
-      });
+      };
+      wake = done;
+      timer = deps.after(ms, done);
     });
   }
 
-  /** Waits until the person is not typing: an empty draft, or one that did not change for `TYPING_IDLE_MS`. */
+  /**
+   * Waits until the person is not typing: an empty draft, or one with no edit for `TYPING_IDLE_MS`.
+   * An edit is counted as it happens (`typed`); comparing the draft too covers a change no
+   * `prompt.edit` carried.
+   */
   async function quietPrompt(): Promise<void> {
     for (;;) {
       const before = await deps.draft().catch(() => "");
-      if (before === "" || stopped) return;
+      if (before === "" || stopped || hurried) return;
+      const editsBefore = edits;
       await wait(TYPING_IDLE_MS);
-      if (stopped) return;
+      if (stopped || hurried) return;
       const after = await deps.draft().catch(() => "");
-      if (after === before) return;
+      if (after === before && edits === editsBefore) return;
     }
   }
 
@@ -135,6 +158,9 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
       if (result.kind === "ok") {
         deps.notify(sentLine(question.worker, result.value.sent));
         deps.answered?.();
+      } else if (result.kind === "error" && result.status === 409 && result.message === HOME_DISPATCH_ALREADY_SETTLED) {
+        // Another session or the dashboard answered first, before this session's poll could say so.
+        deps.notify(settledLine(question.title));
       } else {
         // Nothing was sent: the question stays in the inbox, and the daemon's reason is the line.
         deps.notify(refusalText(result, [question.taskId]));
@@ -145,7 +171,14 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
     }
   }
 
-  /** Asks one question, page by page, and sends what the person chose. A dismissal sends nothing. */
+  /**
+   * Asks one question, page by page, and sends what the person chose. A dismissal sends nothing.
+   *
+   * A dialog cannot be closed once open, so the question is checked again after each page: one the
+   * latest read no longer lists was settled elsewhere, and sends nothing. A pick is the person's
+   * answer and is sent even when the session moved on under the dialog (a `/clear`, a `/resume`, a
+   * reload stopped this controller); paging on is not, and ends there.
+   */
   async function ask(question: DialogQuestion): Promise<void> {
     let state: PageState = FIRST_PAGE;
     for (;;) {
@@ -157,8 +190,12 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
         deps.log(`mission-controller answer dialog: ${question.reviewId} dismissed (${error instanceof Error ? error.message : String(error)})`);
         return;
       }
-      if (stopped) return;
       const outcome = interpret(question, state, raw);
+      if (stopped && outcome.kind !== "send") return;
+      if ((outcome.kind === "next" || outcome.kind === "send") && itemFor(question.reviewId) === undefined) {
+        deps.notify(settledLine(question.title));
+        return;
+      }
       switch (outcome.kind) {
         case "next":
           state = outcome.state;
@@ -184,14 +221,17 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
       deps.notify(dashboardLine(route.title, route.link));
       return;
     }
-    if (entry.by === "poll") await quietPrompt();
-    // Answered elsewhere, or the preview turned off, while the person was typing.
-    if (!stillWaiting(entry.reviewId)) return;
     open = entry.reviewId;
     try {
+      if (entry.by === "poll") await quietPrompt();
+      // Answered elsewhere, or the preview turned off, while the person was typing.
+      if (!stillWaiting(entry.reviewId)) return;
+      // Only the command opens a question while Direct decision answers is off, which may have turned off during the wait.
+      if (entry.by === "poll" && !hurried && !directAnswers) return;
       await ask(route.question);
     } finally {
       open = null;
+      hurried = false;
     }
   }
 
@@ -238,6 +278,9 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
     },
     setFlags,
     enabled: () => on,
+    typed: () => {
+      edits += 1;
+    },
     openAll: () => {
       if (!latest) return NOT_READ_YET;
       const asked: string[] = [];
@@ -248,13 +291,18 @@ export function createAnswerDialog(deps: AnswerDialogDeps): AnswerDialog {
         else if (route) dashboard.push(dashboardLine(route.title, route.link));
       }
       queue = offerAll(queue, asked, open);
+      // The one being presented is not queued again; if it waits on the person's typing, it opens now.
+      if (open !== null && asked.includes(open)) {
+        hurried = true;
+        wake?.();
+      }
       void pump();
       return openingLine(asked.length, dashboard);
     },
     stop: () => {
       stopped = true;
-      timer?.cancel();
-      timer = null;
+      // Ends a wait in progress, so a presentation held for the person's typing finishes, opening nothing.
+      wake?.();
     },
   };
 }

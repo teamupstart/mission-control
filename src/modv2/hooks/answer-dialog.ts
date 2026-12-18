@@ -81,6 +81,11 @@ export async function answerDialogRegistered($: EngineInterface, answer: HomeSes
   await syncAnswerCommand($);
 }
 
+/** The person edited the prompt: a question about to open by itself waits for them to stop. */
+export function answerDialogTyped(): void {
+  dialog?.typed();
+}
+
 /** Every inbox the poller reads; the flags it carries apply at once. */
 export function answerDialogRead($: EngineInterface, inbox: HomeDispatchInbox): void {
   if (!dialog) return;

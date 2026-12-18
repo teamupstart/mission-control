@@ -13,6 +13,7 @@ import {
   openingLine,
   pageOf,
   pageRanges,
+  repliesReadable,
   routeOf,
   splitPicks,
   waitingItems,
@@ -183,10 +184,26 @@ test("multi select reads the person's words typed under Other beside picks", () 
   assert.deepEqual(interpret(question, FIRST_PAGE, "only the docs"), { kind: "send", answer: { text: "only the docs" } });
 });
 
-test("multi select reads labels that hold a comma, and the recommended suffix", () => {
-  assert.deepEqual(splitPicks("A, x, B", ["A, x", "B", "A"]), { picks: ["A, x", "B"], rest: "" });
-  const question = questionOf({ options: ["Red, bold", "Blue"], recommended: "Blue", multiSelect: true, dashboardOnly: true });
-  assert.deepEqual(interpret(question, FIRST_PAGE, `Blue${RECOMMENDED_SUFFIX}, Red, bold`), { kind: "send", answer: { options: ["Blue", "Red, bold"] } });
+test("multi select reads the recommended suffix among picks, and the longest label first", () => {
+  assert.deepEqual(splitPicks("Ab, B", ["A", "Ab", "B"]), { picks: ["Ab", "B"], rest: "" });
+  const question = questionOf({ options: ["Red", "Blue"], recommended: "Blue", multiSelect: true, dashboardOnly: true });
+  assert.deepEqual(interpret(question, FIRST_PAGE, `Blue${RECOMMENDED_SUFFIX}, Red`), { kind: "send", answer: { options: ["Blue", "Red"] } });
+});
+
+test("a question whose reply could name the wrong options goes to the dashboard", () => {
+  const routed = (pending: Partial<NonNullable<HomeDispatchInboxItem["pending"]>>) => routeOf(asked(pending), DASHBOARD)?.kind;
+  // Picking web and server reads back as "web, server", which is also an option.
+  assert.equal(routed({ options: ["web", "server", "web, server"], multiSelect: true, dashboardOnly: true }), "dashboard");
+  assert.equal(routed({ options: ["Red, bold", "Blue"], multiSelect: true, dashboardOnly: true }), "dashboard");
+  // A comma is fine where only one option is picked: the reply is the whole label.
+  assert.equal(routed({ options: ["Red, bold", "Blue"] }), "ask");
+  // Two options showing the same label, the recommended suffix included, or one showing as a control.
+  assert.equal(routed({ options: ["Fast", `Fast${RECOMMENDED_SUFFIX}`], recommended: "Fast" }), "dashboard");
+  assert.equal(routed({ options: ["A", "A"] }), "dashboard");
+  assert.equal(routed({ options: [SKIP_LABEL] }), "dashboard");
+  assert.equal(routed({ options: ["Keep", DASHBOARD_LABEL] }), "dashboard");
+  assert.equal(routed({ options: [...labels(6), moreLabel(3)] }), "dashboard");
+  assert.equal(repliesReadable(labels(10), "Option 4", true), true);
 });
 
 test("waiting items are what Needs you lists, oldest first", () => {

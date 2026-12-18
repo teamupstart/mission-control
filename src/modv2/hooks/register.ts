@@ -58,6 +58,7 @@ import {
   answerDialogOn,
   answerDialogRead,
   answerDialogRegistered,
+  answerDialogTyped,
   startAnswerDialog,
   stopAnswerDialog,
 } from "./answer-dialog.ts";
@@ -104,6 +105,13 @@ let defaults: Visibility = defaultsFromOptions({});
 let poller: Poller | null = null;
 /** Whether the banner is shown now; the poller also keeps reading while the answer dialog is on. */
 let bannerShown = false;
+/** Whether the last registration was answered with Headless mode on, so a flag may still turn on. */
+let headlessOn = false;
+/**
+ * Counts the wirings `stopWiring` ended, so a registration a replaced wiring sent, answered after a
+ * `/clear`, a resume or a restart, writes nothing into the wiring that replaced it.
+ */
+let wiring = 0;
 /** Set by `session.start` for a brand-new process and read once by the launcher: only then may the first menu show. */
 let freshStart = false;
 
@@ -120,8 +128,10 @@ let registerNow: InboxSession["register"] | null = null;
 const SWAPS_CONVERSATION: ReadonlySet<string> = new Set(["clear", "resume"]);
 
 function stopWiring(): void {
+  wiring += 1;
   poller?.stop();
   poller = null;
+  headlessOn = false;
   stopAnswerDialog();
   stopInbox();
   stopWorkflowFix();
@@ -159,9 +169,14 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
   return visibility;
 }
 
-/** Polls while the banner is shown or the answer dialog is on, which reads every inbox the poller reads. */
+/**
+ * Polls while the banner is shown or the answer dialog is on, which reads every inbox the poller
+ * reads. Otherwise, while Headless mode is on, it watches at the quiet pace, so the dialog's preview
+ * turned on mid-session is noticed with the banner hidden.
+ */
 function syncPoller(): void {
   poller?.setEnabled(bannerShown || answerDialogOn());
+  poller?.setWatching(headlessOn);
 }
 
 /**
@@ -208,9 +223,13 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   const registerOnce = guardRegistration(registerWithDaemon, (text) => toastVersion($, text));
   // The poller and the inbox both register; concurrent calls share one request.
   let inFlight: ReturnType<typeof registerOnce> | null = null;
+  const wiredAs = wiring;
   const register = () => {
     inFlight ??= registerOnce().then(async (answer) => {
+      // Answered for a wiring that is gone: what it says belongs to that one, not to this session's new one.
+      if (wiredAs !== wiring) return answer;
       if (answer.kind === "ok" || answer.kind === "off") {
+        headlessOn = answer.kind === "ok";
         await answerDialogRegistered($, answer.kind === "ok" ? answer.value : null);
         syncPoller();
       }
@@ -492,6 +511,12 @@ export function register(on: On, options: PluginOptions): void {
   });
 
   // The prompt waits on this hook, so nothing slow is awaited: a clock that fails must not hold it.
+  // Every burst of keys in the prompt: the answer dialog does not open under the person's typing (R9).
+  on("prompt.edit", (_$, e, next) => {
+    answerDialogTyped();
+    return next(e);
+  });
+
   on("prompt.submit", async ($, e, next) => {
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
     // The person's own message after Claude proposed a task is their reply, which its confirm needs.

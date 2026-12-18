@@ -94,6 +94,8 @@ export function routeOf(item: HomeDispatchInboxItem, dashboardUrl: string | null
   const asked = ASKED_KINDS.has(pending.kind) && (!pending.dashboardOnly || (pending.multiSelect === true && options.length > 0));
   if (!asked) return { kind: "dashboard", reviewId: pending.reviewId, title: plain(item.title), link };
   const recommended = pending.recommended !== undefined && options.includes(pending.recommended) ? pending.recommended : undefined;
+  const multiSelect = pending.multiSelect === true;
+  if (!repliesReadable(options, recommended, multiSelect)) return { kind: "dashboard", reviewId: pending.reviewId, title: plain(item.title), link };
   const ordered = recommended === undefined ? options : [recommended, ...options.filter((option) => option !== recommended)];
   const question = plainLines(pending.question ?? "").join("\n");
   const title = plain(item.title);
@@ -108,11 +110,26 @@ export function routeOf(item: HomeDispatchInboxItem, dashboardUrl: string | null
       prompt: question && question !== title ? `${title}\n\n${question}` : title || question,
       options: ordered,
       ...(recommended !== undefined ? { recommended } : {}),
-      multiSelect: pending.multiSelect === true,
+      multiSelect,
       beyondReach: Math.max(0, ordered.length - DIALOG_REACH),
       link,
     },
   };
+}
+
+const MORE_LABEL = /^More options \(\d+ more\)$/;
+
+/**
+ * Whether the dialog's reply names exactly the options the person chose. The dialog answers with the
+ * label shown, and a multi-select's picks joined by commas, so the question goes to the dashboard
+ * when two options would show the same label, one would show as the mod's own Skip, Open in
+ * dashboard or More options, or a multi-select label holds a comma, which could read as two picks.
+ */
+export function repliesReadable(options: readonly string[], recommended: string | undefined, multiSelect: boolean): boolean {
+  const shown = options.map((label) => shownLabel(label, recommended));
+  if (new Set(shown).size !== shown.length) return false;
+  if (shown.some((label) => label === SKIP_LABEL || label === DASHBOARD_LABEL || MORE_LABEL.test(label))) return false;
+  return !multiSelect || shown.every((label) => !label.includes(","));
 }
 
 /**
@@ -176,9 +193,14 @@ export function askOptionsOf(page: DialogPage): { options: string[]; header: str
   };
 }
 
-function optionChoice(question: DialogQuestion, label: string): Choice {
+/** The label the dialog shows for an option: its plain text, the recommended one marked. */
+function shownLabel(label: string, recommended: string | undefined): string {
   const shown = plain(label) || label;
-  return { shown: label === question.recommended ? `${shown}${RECOMMENDED_SUFFIX}` : shown, means: { option: label } };
+  return label === recommended ? `${shown}${RECOMMENDED_SUFFIX}` : shown;
+}
+
+function optionChoice(question: DialogQuestion, label: string): Choice {
+  return { shown: shownLabel(label, question.recommended), means: { option: label } };
 }
 
 /**
@@ -216,8 +238,9 @@ export function pageOf(question: DialogQuestion, state: PageState): DialogPage {
 
 /**
  * The labels a multi-select answer names, read left to right, and what is left once no label
- * matches: the text typed under Other. The dialog joins picks with commas, and a label may hold a
- * comma itself, so the longest label that ends at a comma or the end is taken first.
+ * matches: the text typed under Other. The dialog joins picks with commas; a multi-select whose
+ * labels hold one never reaches the dialog (`repliesReadable`). The longest label that ends at a
+ * comma or the end is taken first, so a label that starts another is not cut short.
  */
 export function splitPicks(raw: string, shown: readonly string[]): { picks: string[]; rest: string } {
   const byLength = [...new Set(shown)].sort((a, b) => b.length - a.length);
@@ -289,6 +312,12 @@ export const sentLine = (worker: string, sent: string): string => `Sent to ${wor
 export function dashboardLine(title: string, link: string | null): string {
   return link ? `"${title}" needs you in the dashboard: ${link}` : `"${title}" needs you in the dashboard.`;
 }
+
+/**
+ * A question settled while its dialog was open: answered in the dashboard or another session, or
+ * withdrawn. The inbox cannot tell those apart, so the line names both.
+ */
+export const settledLine = (title: string): string => `Already answered elsewhere, or withdrawn: "${title}". Nothing was sent.`;
 
 export const NOTHING_WAITING = "Nothing needs you right now.";
 

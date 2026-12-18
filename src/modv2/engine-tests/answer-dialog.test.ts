@@ -15,6 +15,8 @@ const COMMAND = "mission-control-answer";
 /** A reply that dismisses the dialog. */
 const DISMISS = Symbol("dismiss");
 const ACTIVE_POLL_MS = 5_000;
+/** The poll policy's quiet interval, the pace a session watches at with nothing shown. */
+const QUIET_POLL_MS = 30_000;
 
 const registration = (flags: { answerDialog?: boolean; directAnswers?: boolean }) => ({
   sessionId: "s1",
@@ -54,11 +56,15 @@ interface World {
   toasts: string[];
   commands: string[];
   draft: string;
+  /** Another session answered first: the daemon refuses this one's answer as already settled. */
+  answeredElsewhere: boolean;
+  /** Holds the next registration's answer until it settles; the answer carries the flags as they were when asked. */
+  holdNextRegistration: Promise<void> | null;
 }
 
 /** The engine beneath the mod, with a daemon whose inbox the test edits and a dialog it answers. */
 function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswers: true }) {
-  const state: World = { flags, items: [], replies: [], asks: [], posts: [], toasts: [], commands: [], draft: "" };
+  const state: World = { flags, items: [], replies: [], asks: [], posts: [], toasts: [], commands: [], draft: "", answeredElsewhere: false, holdNextRegistration: null };
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
@@ -82,10 +88,16 @@ function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswe
     if (reply === undefined || reply === DISMISS) return { deny: "dismissed" };
     return { result: { questions: e.questions, answers: { [asked.question]: reply } } };
   });
-  on("http.fetch", (_, e) => {
+  on("http.fetch", async (_, e) => {
     const path = e.url.slice(DAEMON.length);
     const reply = (status: number, body: unknown) => ({ value: { status, ok: status === 200, headers: {}, text: JSON.stringify(body) } });
-    if (path.startsWith("/dispatch/sessions")) return reply(200, registration(state.flags));
+    if (path.startsWith("/dispatch/sessions")) {
+      const flags = state.flags;
+      const held = state.holdNextRegistration;
+      state.holdNextRegistration = null;
+      if (held) await held;
+      return reply(200, registration(flags));
+    }
     if (path.startsWith("/dispatch/inbox")) {
       return reply(200, {
         items: state.items,
@@ -99,6 +111,7 @@ function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswe
     if (path.startsWith("/dispatch/answers")) {
       const body = JSON.parse(e.init.body);
       state.posts.push(body);
+      if (state.answeredElsewhere) return reply(409, { error: "this review was already settled" });
       // Answered, the question leaves the inbox, as the daemon's next read would show.
       state.items = state.items.filter((item) => item.pending.reviewId !== body.reviewId);
       const sent = body.option ?? (body.options ? body.options.join(", ") : body.text);
@@ -108,6 +121,7 @@ function world(on: On, flags: World["flags"] = { answerDialog: true, directAnswe
     return reply(404, { error: "no route" });
   });
   on("session.start", (_, e) => ({ cwd: e.cwd }));
+  on("session.end", (_, e) => ({ sessionId: e.sessionId }));
   return { clock, state };
 }
 
@@ -285,6 +299,73 @@ test("a question waits while the person is typing in the prompt", async ($, on) 
   expect(state.asks).toHaveLength(0);
   state.draft = "half a thought";
   await clock.advance(2_000);
+  expect(state.asks).toHaveLength(0);
+  await clock.advance(2_000);
+  await clock.settle();
+  expect(state.asks).toHaveLength(1);
+});
+
+test("the preview turned on mid-session is noticed with the banner hidden, and then opens what is new", async ($, on) => {
+  const { clock, state } = world(on, { answerDialog: false, directAnswers: true });
+  state.replies = ["Keep"];
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control", args: "off", origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+  await clock.settle();
+  expect(state.commands).not.toContain(COMMAND);
+
+  state.flags = { answerDialog: true, directAnswers: true };
+  await clock.advance(QUIET_POLL_MS);
+  await clock.settle();
+  expect(state.commands).toContain(COMMAND);
+
+  state.items = [question("r1", 1)];
+  await clock.advance(ACTIVE_POLL_MS);
+  await clock.settle();
+  expect(state.asks).toHaveLength(1);
+  expect(state.posts.map(answerOf)).toEqual([{ action: "answer", taskId: "t-r1", reviewId: "r1", option: "Keep" }]);
+});
+
+test("a question another session answered first says so in one line instead of the daemon's refusal", async ($, on) => {
+  const { clock, state } = world(on);
+  state.replies = ["Keep"];
+  state.answeredElsewhere = true;
+  await startThenList($, clock, state, [question("r1", 1)]);
+  expect(state.posts).toHaveLength(1);
+  expect(state.toasts).toContain('Already answered elsewhere, or withdrawn: "task r1". Nothing was sent.');
+  expect(state.toasts.some((text) => /already settled/.test(text))).toBe(false);
+});
+
+test("a registration answered after its wiring was replaced does not turn the new wiring's preview off", async ($, on) => {
+  const { clock, state } = world(on, { answerDialog: false, directAnswers: true });
+  let release = () => undefined;
+  state.holdNextRegistration = new Promise((resolve) => { release = resolve; });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  // The session ends and starts again while its first registration, asked with the preview off, is unanswered.
+  await $.session.end({ reason: "prompt_input_exit", sessionId: "s1", resume: { id: "s1" } });
+  state.flags = { answerDialog: true, directAnswers: true };
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(state.commands).toContain(COMMAND);
+
+  release();
+  await clock.settle();
+  const ran = await $.command.run({ command: COMMAND, args: "" });
+  expect(ran.text).toBe("Nothing needs you right now.");
+});
+
+test("a key typed and deleted inside the wait holds the question, though the draft reads the same", async ($, on) => {
+  const { clock, state } = world(on);
+  on("prompt.edit", (_, e) => ({ text: e.text, cursor: e.cursor }));
+  state.draft = "half a thought";
+  state.replies = ["Keep"];
+  await startThenList($, clock, state, [question("r1", 1)]);
+  expect(state.asks).toHaveLength(0);
+  await clock.advance(1_000);
+  await $.prompt.edit({ origin: { kind: "composer" }, text: state.draft, cursor: state.draft.length, start: state.draft.length, end: state.draft.length, inputText: "x" });
+  await clock.advance(1_000);
+  await clock.settle();
   expect(state.asks).toHaveLength(0);
   await clock.advance(2_000);
   await clock.settle();

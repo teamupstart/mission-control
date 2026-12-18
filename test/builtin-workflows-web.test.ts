@@ -63,6 +63,7 @@ test("the built-in sentence names Duplicate and takes precedence over an archive
   }));
   assert.match(builtin, /class="wf-state builtin"/);
   assert.match(builtin, /ships with Mission Control/);
+  assert.match(builtin, /Only its repair settings can be/);
   assert.match(builtin, /Duplicate it to make a copy you own/);
 
   const archived = renderToStaticMarkup(createElement(WorkflowStateNotice, {
@@ -182,7 +183,7 @@ test("a built-in's settings rail leaves only the repair rounds editable", async 
   const live = inputs.filter((tag) => !/\bdisabled=""/.test(tag));
   assert.equal(live.length, 4, "only the two budgets and exhaustion choices are editable");
   assert.match(live[0]!, new RegExp(`type="number"[^>]*value="${shipped.bindingDefaults.maxRepairRounds}"`));
-  assert.match(live[1]!, /type="number"[^>]*value="7"/);
+  assert.match(live[1]!, /type="number"[^>]*value="5"/);
   assert.ok(live.slice(2).every((choice) => /type="radio"/.test(choice)));
   assert.match(html, /Save repair settings/);
   assert.doesNotMatch(html, /Reset repair settings/, "an unchanged built-in has nothing to reset");

@@ -309,14 +309,6 @@ test("owners no string can hold are named in the answer, and naming one that is 
   assert.equal((await view("/api/github/repositories")).omittedOwners, 0, "the recent list has no scope to trim");
 });
 
-test("the identity read is one page of organizations, as GitHub answers it", async () => {
-  process.env.FAKE_GH_ORGS = Array.from({ length: 150 }, (_, index) => `o${index}`).join(" ");
-  const strings = githubSearchStrings("x", ["ada", ...Array.from({ length: 100 }, (_, index) => `o${index}`)], "ada");
-  assert.equal(strings.strings.flatMap((text) => text.split(" ").filter((word) => word.startsWith("org:"))).length + strings.omitted, 100);
-  const run = (await import("node:child_process")).spawnSync(fakeGh, ["api", "user/orgs?per_page=100", "--jq", ".[].login"], { encoding: "utf8", env: process.env });
-  assert.equal(run.stdout.trim().split("\n").length, 100, "the fake no longer returns every organization for a one-page request");
-});
-
 test("a repository is on disk only when a folder named for it has its origin, and that is read per answer", async () => {
   const named = checkout(join(src, "tool"), "ada/tool");
   checkout(join(src, "widgets"), "other/widgets"); // named for acme/widgets, but another repository

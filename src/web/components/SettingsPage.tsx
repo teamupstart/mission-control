@@ -472,13 +472,13 @@ export function SettingsPage({
   useEffect(() => {
     if (jump) requestFlash(jump.anchor);
   }, [jump, requestFlash, previewingPreference]);
-  // Replay a Display deep link if the display-settings-hub preview flag hydrates while
-  // the operator is on Display after the initial stacked render already consumed it.
+  // Replay a Display deep link if the display-settings-hub flag flips after hydration while
+  // the operator is on Display and the initial render already consumed it.
   const prevDisplaySettingsHub = useRef(displaySettingsHub);
   useEffect(() => {
-    const hydrated = !prevDisplaySettingsHub.current && displaySettingsHub;
+    const flipped = prevDisplaySettingsHub.current !== displaySettingsHub;
     prevDisplaySettingsHub.current = displaySettingsHub;
-    if (hydrated && shown === "display" && jump?.anchor.startsWith("display/")) {
+    if (flipped && shown === "display" && jump?.anchor.startsWith("display/")) {
       requestFlash(jump.anchor);
     }
   }, [displaySettingsHub, shown, jump, requestFlash]);

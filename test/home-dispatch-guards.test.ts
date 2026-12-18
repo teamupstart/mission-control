@@ -253,14 +253,18 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The voice shell's holders-only message adds POST /voice/shell-holders, which answers 404 with Voice off.
   // The repository clone preview adds GET and PUT /api/repos/clone/config, POST /api/repos/clone/resolve,
   // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
-  // with `repository-clone` off.
+  // with `repository-clone` off. `mctl clone` adds POST /api/repos/clone/requests/:requestId/cancel,
+  // which cancels by the request id a start carried and answers 404 with `repository-clone` off.
   // Independent voice surface placement adds PUT /api/voice/placements, which answers 404 while
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
-  assert.equal(others.length, 630);
+  // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
+  // /accept-and-start, which answer 404 with its preview off, and `workflow-unstarted` joins the
+  // snooze rules POST /api/attention/snoozes validates.
+  assert.equal(others.length, 633);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -281,8 +285,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch (404 with Voice off).
   // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
+  // Promoting storage-ledger, inbox-direct-answers, relayed-goal-amendments, automatic-worktree-cleanup,
+  // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
+  // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
+  // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "60348a0d5d813cb0fb785ae733de23239b7337823287945f2062c4774abef148");
+    "fa2b32975fcee3c6fe9ee48d8347dff819abfcf1ee69ce2f1b5e27fe1aebb49b");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -139,7 +139,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
 
   // The revision changes when the editor has received the save response.
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 2. Edits apply");
+  await expect(editor).toContainText("Revision 2. Active hours and wake cadence apply on save. Other edits apply");
   await expect.poll(async () => {
     const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
     return profiles.find((profile) => profile.id === captain.id)?.settings.identity.referenceName ?? null;
@@ -165,7 +165,7 @@ test("a reference name set on a resident's profile is checked as it is typed, su
   await referenceNameOf(identity).fill("");
   await expect(identity.getByText("Type a name to see how you would say it.")).toBeVisible();
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 3. Edits apply");
+  await expect(editor).toContainText("Revision 3. Active hours and wake cadence apply on save. Other edits apply");
   await expect.poll(async () => {
     const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
     const profile = profiles.find((candidate) => candidate.id === captain.id);
@@ -203,7 +203,7 @@ test("a warned reference name is saved as typed, and the roster lists it with it
   const sent = JSON.parse(response.request().postData() ?? "{}") as { settings?: { identity?: { referenceName?: string } } };
   expect(sent.settings?.identity?.referenceName, "the warned name is sent as typed").toBe("Stevie");
   expect(((await response.json()) as ResidentProfile).settings.identity.referenceName, "and saved as typed").toBe("Stevie");
-  await expect(editor).toContainText("Revision 2. Edits apply");
+  await expect(editor).toContainText("Revision 2. Active hours and wake cadence apply on save. Other edits apply");
   const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
   expect(profiles.find((profile) => profile.id === captain.id)?.settings.identity.referenceName).toBe("Stevie");
 
@@ -230,7 +230,7 @@ test("saving with voice off preserves the stored reference name after a hidden e
   await expect(referenceNameOf(editor)).toHaveCount(0);
   await editor.getByLabel("Description", { exact: false }).first().fill("Cuts releases");
   await editor.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(editor).toContainText("Revision 2. Edits apply");
+  await expect(editor).toContainText("Revision 2. Active hours and wake cadence apply on save. Other edits apply");
   const profiles = await api<ResidentProfile[]>(daemon, "/api/residents/profiles");
   const identity = profiles.find((p) => p.id === captain.id)?.settings.identity;
   expect(identity?.description).toBe("Cuts releases");

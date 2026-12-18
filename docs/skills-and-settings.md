@@ -108,7 +108,8 @@ any mismatch and corrects it only when the task authorizes an edit.
 
 ### Edit the Pull Request skill
 
-Turn on **Pull request writing instructions** in **Settings → Feature flags**, then open
+**Pull request writing instructions** (`pull-request-writing`) is on by default (turn it off under
+**Settings → Feature flags → Advanced**). Open
 **Settings → Skills → Pull request writing instructions** beneath the Pull Request skill.
 The editor shows the active Markdown, its content revision, and whether it is **Shipped**
 or a **Personal copy**. The setting is machine-wide, applies across repositories and is

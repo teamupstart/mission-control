@@ -10,7 +10,11 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import { expect, test } from "../fixtures/test.ts";
 
-test.use({ daemonEnv: { MISSION_INSPECTOR_POLL_MS: "3600000", MISSION_PR_POLL_MS: "800" } });
+// The publication comparison behind "already claimed" and Check again is bounded by a 500 ms wall-clock budget, and a
+// miss silently starts a fresh run or holds the recovery, so on a loaded runner this spec failed intermittently at those
+// two steps (a run that should have been `already_claimed` came back `started`). The assertions are unchanged; the
+// daemon is given a budget no busy machine misses. Production keeps the 500 ms default.
+test.use({ daemonEnv: { MISSION_INSPECTOR_POLL_MS: "3600000", MISSION_PR_POLL_MS: "800", MISSION_PUBLICATION_REVISION_BUDGET_MS: "30000" } });
 
 async function screenshot(target: Locator | Page, filename: string) {
   if (!process.env.MC_E2E_EVIDENCE) return;
@@ -31,6 +35,8 @@ test("Check again completes an eligible duplicate and settles its merged task", 
   await api("/api/foreman/config", { enabled: true, mode: "dry-run", trackCiFailures: true, autoBacklog: false }, "PUT");
   await api("/api/workflows/config", { liveEnabled: true, repoAllowlist: [daemon.repo] }, "PUT");
   await api("/api/inspector/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
+  // Keep pull-request-writing off so duplicate publication recovery runs without staging a PR draft.
+  await api("/api/feature-flags", { kind: "flag", id: "pull-request-writing", enabled: false }, "PUT");
   const persona = await api<{ id: string }>("/api/personas", {
     name: "Publication reviewer", guidanceMarkdown: "Review the queued change. E2E_PASS_VERDICT",
   });

@@ -115,6 +115,11 @@ export interface QueueTickInput {
   /** Whether Foreman is cleared to SEND for this session (live + allowlisted). */
   mayActLive: boolean;
   now: number;
+  /**
+   * Whether an active Foreman Complete binding stands in for the task's explicit Workflow
+   * (`AutomaticWrapupInput.automaticBinding`). Required for the same reason that field is.
+   */
+  automaticBinding: boolean;
 }
 
 /**
@@ -263,7 +268,10 @@ function promptedWantsATick(s: Session, triggers: readonly WrapupTrigger[]): boo
   // DRAINED queue is still the drain trigger's, and its `wrapupAskedAt` guard - not
   // this one - decides whether it has more to say.
   if ((s.queue?.totalCount ?? 0) > 0) return false;
-  if (!s.hooksSeen || !s.instrumented) return false;
+  // The same freshness `decidePromptedWrapup` step 6 accepts: a fresh hook, or a fresh
+  // transcript state from the passive poller. Requiring a hook here would strand exactly
+  // the session step 6 now admits, because the machine is never asked about it.
+  if (!s.hooksSeen || (!s.instrumented && !s.stateConfirmed)) return false;
   if (s.state !== "idle") return false;
   if (
     !s.workCycle ||
@@ -418,6 +426,7 @@ export function decideQueueTick(input: QueueTickInput): QueueAction {
     const eligibility = {
       taskKind: session.task?.kind ?? null,
       workflowId: session.task?.workflowId ?? null,
+      automaticBinding: input.automaticBinding,
       skipScoutWrapup: cfg.skipScoutWrapup,
       skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
     };

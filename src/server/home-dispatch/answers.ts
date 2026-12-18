@@ -105,22 +105,33 @@ function questionSettlement(
   const text = body.text?.trim() ? body.text : undefined;
   if (decision === null) {
     // A question with no options refuses an option and takes the text as the answer.
-    if (body.option !== undefined) return { status: 400, error: "this question takes text, not an option" };
+    if (body.option !== undefined || body.options !== undefined) return { status: 400, error: "this question takes text, not an option" };
     if (text === undefined) return { status: 400, error: "an answer needs text" };
     return { action: "answer", response: text, selections: null, approving: false, sent: text };
   }
   const labels = decision.options.map((o) => o.label);
-  const option = body.option === undefined ? undefined : decision.options.find((o) => o.label === body.option);
-  if (body.option !== undefined && !option) {
-    return { status: 400, error: `"${body.option}" is not one of the options: ${labels.join(", ")}` };
+  // Several options only for a question that takes several, and never beside a single `option`.
+  if (body.options !== undefined && decision.multiSelect !== true) {
+    return { status: 400, error: "this question takes one option, not several" };
   }
-  if (!option && text === undefined) return { status: 400, error: "an answer needs one of the options or text" };
+  if (body.options !== undefined && body.option !== undefined) {
+    return { status: 400, error: "an answer names one option or several, not both" };
+  }
+  const named = body.options ?? (body.option === undefined ? [] : [body.option]);
+  const unknown = named.find((label) => !decision.options.some((o) => o.label === label));
+  if (unknown !== undefined) {
+    return { status: 400, error: `"${unknown}" is not one of the options: ${labels.join(", ")}` };
+  }
+  // In the question's own order, each once: picks gathered over several pages arrive in any order.
+  const chosen = decision.options.filter((o) => named.includes(o.label));
+  if (chosen.length === 0 && text === undefined) return { status: 400, error: "an answer needs one of the options or text" };
   // A question with options and no free-text field refuses text alone, and text beside an option.
   if (text !== undefined && decision.allowOther !== true) {
-    return { status: 400, error: option ? "this question takes an option, not text" : `this question takes one of its options: ${labels.join(", ")}` };
+    return { status: 400, error: chosen.length > 0 ? "this question takes an option, not text" : `this question takes one of its options: ${labels.join(", ")}` };
   }
-  const selection: PlanDecisionAnswer = { decisionId: decision.id, selected: option ? [option.id] : [], other: text ?? null };
-  const sent = option ? (text !== undefined ? `${option.label}: ${text}` : option.label) : text!;
+  const selection: PlanDecisionAnswer = { decisionId: decision.id, selected: chosen.map((o) => o.id), other: text ?? null };
+  const picked = chosen.map((o) => o.label).join(", ");
+  const sent = chosen.length > 0 ? (text !== undefined ? `${picked}: ${text}` : picked) : text!;
   return {
     action: "answer",
     response: formatResponse([decision], [selection], decisionLead(review.kind)),
@@ -261,7 +272,11 @@ function callerIdentity(resolved: ResolvedCaller, body: HomeDispatchAnswerReques
   if (resolved.sessionId !== null) return resolved.sessionId;
   const asked = body as Record<string, unknown>;
   const text = typeof asked.text === "string" ? asked.text.trim() : null;
-  const canonical = JSON.stringify([body.action, body.taskId, body.reviewId, asked.option ?? null, text, asked.revisionHash ?? null]);
+  // `options` joins the key only when sent, so a key recorded before it existed still matches its retry.
+  const canonical = JSON.stringify([
+    body.action, body.taskId, body.reviewId, asked.option ?? null, text, asked.revisionHash ?? null,
+    ...(Array.isArray(asked.options) ? [asked.options] : []),
+  ]);
   return "mctl:" + createHash("sha256").update(canonical).digest("hex");
 }
 

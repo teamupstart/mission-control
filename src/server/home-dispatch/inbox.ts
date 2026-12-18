@@ -16,7 +16,7 @@ import { answeringCallSign } from "@shared/voice-practice.ts";
 import { canMessage } from "@shared/pane.ts";
 import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
-import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ANSWER_DIALOG_FLAG_ID, HEADLESS_MODE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
@@ -404,13 +404,16 @@ function unattributedItem(
     canMessage: false,
     agent: (session?.agent ?? holder?.agent)!,
     runtime: session?.runtime ?? null,
-    pending: { ...withoutForm(pendingFor(review, false)), dashboardOnly: true, allowsText: false },
+    pending: { ...unanswerable(pendingFor(review, false)), dashboardOnly: true, allowsText: false },
   };
 }
 
-/** A request no task owns cannot be answered from the pane, so it carries no form to walk. */
-function withoutForm(pending: InboxPending): InboxPending {
-  const { form: _form, ...rest } = pending;
+/**
+ * A request no task owns cannot be answered from the pane or the mod's dialog, so it carries no form
+ * to walk and no `multiSelect`, which a mod reads as answerable beside `dashboardOnly`.
+ */
+function unanswerable(pending: InboxPending): InboxPending {
+  const { form: _form, multiSelect: _multiSelect, ...rest } = pending;
   return rest;
 }
 
@@ -642,5 +645,7 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
     prefs: { idleBandHidden: getUiConfig().idleBandHidden },
     foreman: foremanPresence(),
     keyboardShortcuts: featureEnabled(HEADLESS_MODE_FLAG_ID),
+    answerDialog: featureEnabled(ANSWER_DIALOG_FLAG_ID),
+    directAnswers: featureEnabled(INBOX_DIRECT_ANSWERS_FLAG_ID),
   });
 };

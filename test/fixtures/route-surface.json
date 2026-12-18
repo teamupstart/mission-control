@@ -318,6 +318,7 @@
   "POST /api/reports/mutes": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "POST /api/reports/read-all": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "POST /api/repos/clone": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"repository-clone\"}",
+  "POST /api/repos/clone/requests/:requestId/cancel": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"repository-clone\"}",
   "POST /api/repos/clone/resolve": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"repository-clone\"}",
   "POST /api/repos/clones/:id/cancel": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"repository-clone\"}",
   "POST /api/repos/resolve": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"string\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"path\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected string, received undefined\\\"\\n  }\\n]\"}",

@@ -20,6 +20,7 @@ function job(over: Partial<RepoCloneJob>): RepoCloneJob {
     trustError: null,
     error: null,
     agentConfig: [],
+    requestIds: [],
     startedAt: 1,
     endedAt: null,
     ...over,

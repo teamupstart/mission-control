@@ -10,8 +10,29 @@ import { openCheckoutWatch } from "./checkout-watch.ts";
 import { readCheckoutRevision } from "./checkout-revision.ts";
 import { locateExecutableSync } from "../executables/locator.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
+import { envVar } from "@shared/harness-runtime.mjs";
 
-export const PUBLICATION_REVISION_BUDGET_MS = 500;
+const DEFAULT_PUBLICATION_REVISION_BUDGET_MS = 500;
+/** The widest budget the override accepts: a budget bounds how long the daemon may block, so it stays short. */
+const MAX_PUBLICATION_REVISION_BUDGET_MS = 30_000;
+
+/**
+ * The budget as configured: a whole number of milliseconds between 1 and 30 000, else the default. Only the
+ * override name (`PUBLICATION_REVISION_BUDGET_MS`, under any of the daemon's environment prefixes) is read.
+ */
+export function publicationRevisionBudget(raw: string | undefined): number {
+  const value = raw === undefined ? Number.NaN : Number(raw);
+  return Number.isInteger(value) && value >= 1 && value <= MAX_PUBLICATION_REVISION_BUDGET_MS ? value : DEFAULT_PUBLICATION_REVISION_BUDGET_MS;
+}
+
+/**
+ * How long the synchronous git read behind a publication comparison may block the daemon (500 ms by default).
+ * It is wall-clock, so a daemon on a machine that is busy with other work can miss it without the checkout
+ * being any different, and a miss is answered the safe way: the comparison is abandoned and the work gets a fresh
+ * review instead of being recognised as already published. A test daemon on a loaded runner widens it with
+ * `MISSION_PUBLICATION_REVISION_BUDGET_MS`; production keeps the default.
+ */
+export const PUBLICATION_REVISION_BUDGET_MS = publicationRevisionBudget(envVar("PUBLICATION_REVISION_BUDGET_MS"));
 
 /**
  * A short-lived revision for a publication probe. The full asynchronous evidence probe

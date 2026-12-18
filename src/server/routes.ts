@@ -3229,8 +3229,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowTrustChangeSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
     try {
-      const { policy, liveChanged, repoChanged } = changeRepositoryTrust(parsed.data);
-      return c.json({ liveEnabled: policy.liveEnabled, repoAllowlist: policy.repoAllowlist, autoTrustRepos: policy.autoTrustRepos, liveChanged, repoChanged });
+      const { policy, liveChanged, repoChanged, liveFirstSet } = changeRepositoryTrust(parsed.data);
+      return c.json({ liveEnabled: policy.liveEnabled, repoAllowlist: policy.repoAllowlist, autoTrustRepos: policy.autoTrustRepos, liveChanged, repoChanged, liveFirstSet });
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 409);
     }

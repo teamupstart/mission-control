@@ -23,7 +23,9 @@ Object.defineProperty(globalThis, "localStorage", {
 
 const { applyVoiceIndicatorSelection } = await import("../src/web/lib/uiConfig.ts");
 const {
+  IN_WINDOW_CORNERS,
   PLACEMENT_LABELS,
+  ZONE_ORDER,
   buildScreenMapModel,
   buildScreenMapSummary,
   buildStackingAndAwayNote,
@@ -391,4 +393,6 @@ test("pure voice-placement-map builders derive effective placements, badges, sum
   assert.deepEqual(scopeBadgeFor(desktopModel.surfaces.countdown), { label: "Floats", tone: "float" });
   assert.deepEqual(scopeBadgeFor(desktopModel.surfaces.notices), { label: "Floats", tone: "float" });
   assert.equal(desktopModel.hasTranscriptCapsule, VOICE_CONFIG_DEFAULTS.transcriptStyle === "capsule");
+  assert.deepEqual(Object.keys(desktopModel.zones), [...ZONE_ORDER]);
+  assert.deepEqual(IN_WINDOW_CORNERS, ["top-left", "top-right", "bottom-left", "bottom-right"]);
 });

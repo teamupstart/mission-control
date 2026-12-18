@@ -18,6 +18,7 @@ import {
   PLACEMENT_LABELS,
   SURFACE_META,
   UNIFORM_TOP_CENTER,
+  ZONE_ORDER,
   browserFallbackLabel,
   buildScreenMapModel,
   buildScreenMapSummary,
@@ -205,7 +206,7 @@ function OptionBVoiceCardPlacement({
     const isOccupied = zoneModel.chips.length > 0;
     const zoneClass = `vsm-zone${isOccupied ? " is-occupied" : ""}${zoneModel.floating && isOccupied ? " is-float" : ""}`;
     return (
-      <div className={zoneClass}>
+      <div key={zoneModel.zone} className={zoneClass}>
         <div className="vsm-zone-head">
           <span>{zoneModel.label}</span>
           <span className="vsm-zone-scope">{zoneModel.floating ? "Floats" : "In win"}</span>
@@ -290,22 +291,27 @@ function OptionBVoiceCardPlacement({
         </div>
 
         <div className="vsm-canvas">
-          {renderZone("top-left")}
-          {renderZone("top-center")}
-          {renderZone("top-right")}
-
-          <div className="vsm-center-watermark">
-            <span>Mission Control workspace</span>
-          </div>
-
-          {renderZone("bottom-left")}
-          <div className="vsm-bottom-center">
-            {mapModel.hasTranscriptCapsule && (
-              <div className="vsm-ghost">Live transcript (Floating capsule)</div>
-            )}
-            {mapModel.hasStatusLine && <span className="vsm-status-line">Status line</span>}
-          </div>
-          {renderZone("bottom-right")}
+          {ZONE_ORDER.flatMap((zone) => {
+            const nodes = [renderZone(zone)];
+            if (zone === "top-right") {
+              nodes.push(
+                <div key="watermark" className="vsm-center-watermark">
+                  <span>Mission Control workspace</span>
+                </div>,
+              );
+            }
+            if (zone === "bottom-left") {
+              nodes.push(
+                <div key="bottom-center" className="vsm-bottom-center">
+                  {mapModel.hasTranscriptCapsule && (
+                    <div className="vsm-ghost">Live transcript (Floating capsule)</div>
+                  )}
+                  {mapModel.hasStatusLine && <span className="vsm-status-line">Status line</span>}
+                </div>,
+              );
+            }
+            return nodes;
+          })}
         </div>
       </div>
 

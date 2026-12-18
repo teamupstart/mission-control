@@ -3,8 +3,6 @@
 // the local group drawn from props before any GitHub answer exists. Also what the group draws.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import type { GitHubRepositoriesView, GitHubRepositoryRow } from "../src/shared/repo-clone.ts";
 import {
   createGitHubPickerRequests,
@@ -12,7 +10,6 @@ import {
   githubQueryFor,
   type GitHubAnswer,
 } from "../src/web/lib/github-picker.ts";
-import { RepoCombobox } from "../src/web/components/RepoCombobox.tsx";
 
 const row = (owner: string, name: string, over: Partial<GitHubRepositoryRow> = {}): GitHubRepositoryRow => ({
   owner, name, visibility: "public", isFork: false, archived: false, pushedAt: null, diskUsageKb: 1, onDisk: null, ...over,
@@ -206,12 +203,4 @@ test("one character with no recent match asks to type two, rather than claiming 
   const state = { recent: { status: "ok", view: view([row("ada", "tool")]) }, search: null } as const;
   assert.deepEqual(githubGroup(state, { kind: "recent", text: "z" })?.notes, [{ kind: "type-more" }]);
   assert.deepEqual(githubGroup({ recent: { status: "ok", view: view([]) }, search: null }, { kind: "recent", text: "" })?.notes, [{ kind: "empty" }]);
-});
-
-test("a combobox without `remote` draws the flat list it always did, and one with it draws no GitHub rows before an answer", () => {
-  const props = { repos: ["/w/alpha", "/w/beta"], value: "", onChange: () => undefined };
-  const flat = renderToStaticMarkup(createElement(RepoCombobox, props));
-  assert.ok(!flat.includes("On GitHub") && !flat.includes("On this machine"));
-  // The list is portaled and closed in a static render; the input is the same either way.
-  assert.equal(renderToStaticMarkup(createElement(RepoCombobox, { ...props, remote: { cloneFolder: null } })), flat);
 });

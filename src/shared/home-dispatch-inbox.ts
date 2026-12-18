@@ -177,6 +177,12 @@ export const HOME_DISPATCH_CHAT_FIRST_TEXT =
 /** The receipt's `sent` for a `chat_first` answer. */
 export const HOME_DISPATCH_CHAT_FIRST_SENT = "chat first";
 
+/**
+ * The 409 refusal of an answer to a review that is no longer pending: answered from another
+ * surface or session, or settled some other way. Shared so a reader can say so in its own words.
+ */
+export const HOME_DISPATCH_ALREADY_SETTLED = "this review was already settled";
+
 /** The characters of a revision hash a person sees (7.8). */
 export function shortRevision(hash: string): string {
   return hash.slice(0, 7);

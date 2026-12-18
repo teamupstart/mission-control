@@ -2,11 +2,12 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, On, PluginOptions } from "claude-code";
 import { fetchInbox, registerSession } from "../../mod/client.ts";
 import { MOD_VERSION } from "../../mod/constants.ts";
-import { bannerModel, bannerTree, type PaneToggle } from "./banner.ts";
+import { answerButton, bannerModel, bannerTree, launcherButton, workflowsButton, type BannerActions, type CommandButton, type PaneToggle } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
 import type { InboxElements } from "./inbox-draw.ts";
 import {
   INBOX_PANE_ID,
+  answerClient,
   closeInbox,
   focusInbox,
   followInboxFocused,
@@ -14,6 +15,7 @@ import {
   inboxJump,
   inboxRetro,
   inboxToList,
+  refreshInbox,
   refreshInboxChords,
   renderInbox,
   setInboxShortcuts,
@@ -36,6 +38,7 @@ import {
   launcherRegistered,
   launcherSubmit,
   launcherLive,
+  launcherMenuUp,
   launcherSessionId,
   workerLaunchSections,
   renderLauncherBand,
@@ -56,12 +59,22 @@ import {
   stopWorkflowBand,
   toggleWorkflowBand,
   workflowBandFocus,
+  workflowBandAvailable,
   workflowBandKey,
   workflowBandPromptKey,
   workflowBandRegistered,
 } from "./workflow-band.ts";
 import type { WorkflowBandElements } from "./workflow-band-draw.ts";
 import { createPoller, type Poller } from "./poller.ts";
+import {
+  ANSWER_COMMAND,
+  answerButtonState,
+  answerCommand,
+  answerDialogRead,
+  answerDialogRegistered,
+  startAnswerDialog,
+  stopAnswerDialog,
+} from "./answer-dialog.ts";
 import { INITIAL_STATUS } from "./status.ts";
 import { guardRegistration } from "./version.ts";
 import {
@@ -83,8 +96,8 @@ import {
 /**
  * Wiring only: engine events in, the poller, the banner and the inbox pane out. What to fetch lives
  * in `poller.ts`, what to draw in `banner.ts`, what is shown in `visibility.ts`; the inbox pane's own
- * wiring is `inbox-pane.ts`. The launcher and the keyboard shortcuts each register here beside their own module
- * (`launcher.ts`, `shortcuts.ts`).
+ * wiring is `inbox-pane.ts`, the answer dialog's `answer-dialog.ts`. The launcher and the keyboard shortcuts
+ * each register here beside their own module (`launcher.ts`, `shortcuts.ts`).
  *
  * Everything that is handed `$` is a function declared at the top of the module: the engine follows
  * `$` through the source statically and refuses a closure it cannot see into.
@@ -103,6 +116,15 @@ const VERSION_TOAST_MS = 8000;
 /** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let defaults: Visibility = defaultsFromOptions({});
 let poller: Poller | null = null;
+/** Whether the banner is shown now, which is what the poller follows. */
+let bannerShown = false;
+/** Whether the last registration was answered with Headless mode on: the launcher and Answer buttons show only then. */
+let headlessOn = false;
+/**
+ * Counts the wirings `stopWiring` ended, so a registration a replaced wiring sent, answered after a
+ * `/clear`, a resume or a restart, writes nothing into the wiring that replaced it.
+ */
+let wiring = 0;
 /** Set by `session.start` for a brand-new process and read once by the launcher: only then may the first menu show. */
 let freshStart = false;
 
@@ -119,8 +141,11 @@ let registerNow: InboxSession["register"] | null = null;
 const SWAPS_CONVERSATION: ReadonlySet<string> = new Set(["clear", "resume"]);
 
 function stopWiring(): void {
+  wiring += 1;
   poller?.stop();
   poller = null;
+  headlessOn = false;
+  stopAnswerDialog();
   stopInbox();
   stopWorkflowFix();
   stopWorkflowBand();
@@ -151,8 +176,9 @@ async function applyOverrides($: EngineInterface, overrides: VisibilityOverrides
   }
   const visibility = resolveVisibility(defaults, overrides);
   await update($, visibilityAtom, () => visibility);
-  // The poller feeds the banner alone; the inbox pane polls for itself while it is shown.
-  poller?.setEnabled(visibility.banner);
+  // The poller feeds the banner; the inbox pane polls for itself while it is shown, and the answer command reads when it runs.
+  bannerShown = visibility.banner;
+  poller?.setEnabled(bannerShown);
   await syncInbox($, visibility.inbox);
   return visibility;
 }
@@ -201,8 +227,13 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   const registerOnce = guardRegistration(registerWithDaemon, (text) => toastVersion($, text));
   // The poller and the inbox both register; concurrent calls share one request.
   let inFlight: ReturnType<typeof registerOnce> | null = null;
+  const wiredAs = wiring;
   const register = () => {
     inFlight ??= registerOnce().then(async (answer) => {
+      // Answered for a wiring that is gone: what it says belongs to that one, not to this session's new one.
+      if (wiredAs !== wiring) return answer;
+      if (answer.kind === "ok" || answer.kind === "off") headlessOn = answer.kind === "ok";
+      if (answer.kind === "ok") answerDialogRegistered(answer.value);
       if (answer.kind === "ok") announceTrust($, answer.value);
       if (answer.kind === "ok") setInboxShortcuts(answer.value.keyboardShortcuts === true);
       if (answer.kind === "ok") await launcherRegistered($, answer.value);
@@ -220,6 +251,18 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   startWorkflowFix({ fetcher, session: { sessionId, cwd }, register });
   startWorkflowBand({ fetcher, sessionId, register });
   startInbox($, { fetcher, sessionId, cwd, register });
+  startAnswerDialog($, {
+    inbox: () => fetchInbox(fetcher, { repoRoot: null, sessionId }),
+    answer: answerClient({ fetcher, sessionId, cwd }),
+    answered: () => {
+      poller?.refresh();
+      refreshInbox();
+    },
+    headless: async () => {
+      const answer = await register();
+      return answer.kind === "ok" ? null : registrationFailedLine(answer);
+    },
+  });
   poller = createPoller({
     daemonUrl: fetcher.baseUrl,
     register,
@@ -228,6 +271,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
       await update($, statusAtom, () => status);
     },
     notify: (notices) => toastNotices($, notices),
+    read: (inbox) => answerDialogRead(inbox),
     newAsks: () => void openInboxForAsk($).catch((error: unknown) => $.ui.log(`mission-controller inbox: opening for a new ask failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" })),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
@@ -264,6 +308,40 @@ async function openInboxForAsk($: EngineInterface): Promise<void> {
 function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined {
   if (!inboxAvailable()) return undefined;
   return { open, onToggle: () => void toggleComponent($, "inbox") };
+}
+
+/**
+ * The Health row's buttons: the inbox toggle, then, while Headless mode answers, the launcher toggle
+ * (the menu `/mission-control-dispatch` opens, closed again while it is up untouched), Answer
+ * (what `/mission-control-answer` opens) and Workflows (what `/mission-control-workflows` shows or hides).
+ */
+function bannerActions($: EngineInterface, inboxOpen: boolean): BannerActions {
+  const pane = inboxToggle($, inboxOpen);
+  const answer = answerButtonState();
+  const commands: CommandButton[] = [];
+  // `/mission-control-dispatch` rides on Headless mode alone, so the button does too, not on the launcher's own flag.
+  if (headlessOn && launcherSessionId() !== null) commands.push(launcherButton({ open: launcherMenuUp(), onToggle: () => void pressLauncher($) }));
+  if (headlessOn && answer) commands.push(answerButton({ waiting: answer.waiting, onPress: () => void pressAnswer($) }));
+  if (headlessOn && workflowBandAvailable()) commands.push(workflowsButton({ onPress: () => void pressWorkflows($) }));
+  return { ...(pane ? { pane } : {}), commands };
+}
+
+/** The banner's launcher toggle, through `/mission-control-dispatch`'s path: it opens without the launcher's own flag. */
+async function pressLauncher($: EngineInterface): Promise<void> {
+  const refused = await toggleLauncher($, { requireLauncherFlag: false });
+  if (refused !== null) toastRefusal($, refused);
+}
+
+/** The banner's Answer button: `/mission-control-answer`, its line shown as a toast, the dialogs after it. */
+async function pressAnswer($: EngineInterface): Promise<void> {
+  const { text } = await answerCommand();
+  $.ui.toast(text);
+}
+
+/** The banner's Workflows button: `/mission-control-workflows` alone, its line shown only when it refuses. */
+async function pressWorkflows($: EngineInterface): Promise<void> {
+  const { text, exitCode } = await toggleWorkflowBand($, "");
+  if (exitCode) toastRefusal($, text);
 }
 
 /** Shows or hides one component for this and every later session, as its own command does. */
@@ -436,6 +514,7 @@ export function register(on: On, options: PluginOptions): void {
     );
     await $.command.register(LAUNCHER_COMMAND);
     await $.command.register(CONTROL_DISPATCH_COMMAND);
+    await $.command.register(ANSWER_COMMAND);
     await $.command.register(ADDED_COMMAND);
     await $.command.register(RETRO_COMMAND);
     await $.command.register(WORKFLOW_BAND_COMMAND);
@@ -525,6 +604,8 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: RETRO_COMMAND.name }, async ($) => retroCommand($));
   on("command.run", { command: WORKFLOW_BAND_COMMAND.name }, async ($, e) => toggleWorkflowBand($, typeof e.args === "string" ? e.args : ""));
   on("command.run", { command: CONTROL_DISPATCH_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : "", false));
+  // Part of Headless mode, read live when it runs (`answer-dialog.ts`); the only way the dialog opens, with the banner's Answer button.
+  on("command.run", { command: ANSWER_COMMAND.name }, async () => answerCommand());
 
   on("turn.complete", async ($, e, next) => {
     // A turn that ends on a question keeps the run gate waiting for the operator's typed reply.
@@ -571,7 +652,7 @@ export function register(on: On, options: PluginOptions): void {
       Client: "Client" in els ? els.Client : undefined,
       Button: "Button" in els ? els.Button : undefined,
       opensLinks: e.surface === "terminal",
-    }, inboxToggle($, visibility?.inbox ?? false));
+    }, bannerActions($, visibility?.inbox ?? false));
     const workflows = await renderWorkflowBand($, els as unknown as WorkflowBandElements, { columns: e.props.bodyColumns, maxRows: e.props.maxRows });
     const drawn = [banner, launcher, workflows].filter((tree) => tree !== null && tree !== undefined);
     if (drawn.length === 0) return next(e);

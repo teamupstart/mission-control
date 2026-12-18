@@ -173,6 +173,11 @@ function startPolling($: EngineInterface): void {
   poller = $.clock.every(POLL_MS, () => void refresh($));
 }
 
+/** Whether the band can open in this session: Headless mode registered it, so the banner offers Workflows. */
+export function workflowBandAvailable(): boolean {
+  return session !== null;
+}
+
 /**
  * `/mission-control-workflows [history N]`: alone it shows or hides the band, with the default history;
  * with `history N` it opens the band, or keeps it open, listing that many finished runs for this open.

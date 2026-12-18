@@ -104,3 +104,27 @@ test("with Headless mode off the command says so and opens nothing", async ($, o
   expect(await ui.find({ type: "Text", text: /Mod run gate/ })).toBeUndefined();
   await ui.unmount();
 });
+
+test("the banner's Workflows button shows and hides the band as the command does, and gives way on a narrow terminal", async ($, on) => {
+  const { clock } = world(on);
+  await start($, clock);
+  const WIDE = { ...BAND, props: { ...BAND.props, bodyColumns: 120 } };
+  const ui = await $.ui.mount(WIDE);
+  expect((await ui.find({ key: "workflows" }))?.props).toMatchObject({ label: "w Workflows", hotkey: "w" });
+  // The launcher and Answer keep their own hotkeys beside it.
+  expect((await ui.find({ key: "launcher-toggle" }))?.props.hotkey).toBe("l");
+
+  await ui.press({ key: "workflows" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Mod run gate/ })).toBeDefined();
+
+  await ui.press({ key: "workflows" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Mod run gate/ })).toBeUndefined();
+  await ui.unmount();
+
+  // At 100 columns the row keeps the launcher whole and leaves Workflows out first.
+  const narrow = await $.ui.mount(BAND);
+  expect(await narrow.find({ key: "workflows" })).toBeUndefined();
+  await narrow.unmount();
+});

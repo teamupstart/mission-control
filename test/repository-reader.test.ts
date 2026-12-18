@@ -473,10 +473,10 @@ test("serial Inspector rejects a successful continued search audit even on the f
       interactions: [{ source: id, edit: 0, consumer: last.items[0]!.evidenceHandleId, disposition: "compatible", reason: "Checked hit" }],
       findings: [], resolved: [], gaps: [] }),
   };
-  // Isolate the final page. The first page would independently fail the truncation check.
+  // Isolate the final page. Mandatory searches require a complete unpaged result, never a continued page.
   const read = f.audit[0]!;
   verifyInspectorUnit({ ...input, audits: [read, { ...audit, continued: false }] });
-  assert.throws(() => verifyInspectorUnit({ ...input, audits: [read, audit] }), { code: "audit" });
+  assert.throws(() => verifyInspectorUnit({ ...input, audits: [read, audit] }), { code: "search" });
 });
 
 test("search resumes a timed empty page at the next file, then paginates within its matches", async (t) => {

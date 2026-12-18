@@ -561,3 +561,21 @@ test("review repairs 3: a fresh request resets the gate, a question's answer kee
   assert.equal(runGateTaskRefusal(PREVIEW), null, "a fresh preview is still allowed");
   assert.match(runGateTaskRefusal(REAL) ?? "", /Preview first/);
 });
+
+test("review repairs 4: naming Mission Control in the answer to a question keeps the start mode", () => {
+  resetRunGate();
+  assert.equal(runGatePrompt(typed("Save this to the Mission Control backlog: fix the flaky retro test")), "backlog");
+  runGateTurnComplete("Which repository should it use?", undefined);
+  assert.equal(runGatePrompt(typed("Use backend when you run it in Mission Control.")), null);
+  const shelved = { ...CONFIRM, shelve: true };
+  assert.equal(runGateTaskRefusal(PREVIEW), null);
+  runGateTaskResult(PREVIEW, previewText(shelved), false);
+  runGateTurnComplete("Preview shown.", undefined);
+  runGatePrompt(typed("yes"));
+  assert.equal(runGateTaskRefusal(shelved), null, "the backlog request survived the answer");
+  // A timing change or a separate task is still a fresh request.
+  resetRunGate();
+  runGatePrompt(typed("Save this to the Mission Control backlog: fix the flaky retro test"));
+  runGateTurnComplete("Which repository should it use?", undefined);
+  assert.equal(runGatePrompt(typed("Actually run it now in Mission Control")), "now");
+});

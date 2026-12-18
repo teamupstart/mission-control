@@ -87,6 +87,9 @@ const FIRST_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:c
 const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
 const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.test(text);
 
+/** Words that ask for another task rather than answer the question: "another task", "create a task". */
+const SEPARATE_TASK = /\b(?:another|separate|new|second|different)\s+(?:task|one)\b|\b(?:create|add|file|open|make|raise|log)\s+(?:a|an|another|the)\s+(?:\w+\s+)?(?:task|ticket|job)\b/i;
+
 /** Forgets everything: a new conversation starts closed. */
 export function resetRunGate(): void {
   g = { ...INITIAL };
@@ -115,9 +118,11 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   }
   const matched = dispatchIntentFor(prompt.text);
   // The reply to a preview that names Mission Control again ("yes, run it in Mission Control") still answers it.
-  // A prompt that is not an approval and asks for new Mission Control work is a fresh request, not a reply about the preview.
-  const freshRequest = matched !== null && !approvesPreview(prompt.text);
-  if (g.clarifying && g.confirm !== null && !g.spent && !freshRequest) {
+  // While Claude waits on an answer, a prompt that names Mission Control is still the answer ("Use backend when you run it in
+  // Mission Control") unless it changes the timing or asks for a separate task. Only then is it a fresh request.
+  const answering = g.clarifying && !g.spent;
+  const fresh = matched !== null && (!answering || (!approvesPreview(prompt.text) && (startModeIn(prompt.text) !== null || SEPARATE_TASK.test(prompt.text))));
+  if (answering && g.confirm !== null && !fresh) {
     // The operator may change when it starts, in words; a preview that no longer agrees stops being approvable.
     const startMode = startModeIn(prompt.text) ?? g.startMode;
     const approved = approvesPreview(prompt.text);
@@ -127,11 +132,11 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   }
   // A new request carries a new task's worth of authority and starts without a preview.
   // A reply to a question that is not about a preview keeps the request's own authority, and approves nothing.
-  const answered = g.clarifying && matched === null && !approvesPreview(prompt.text);
-  g = matched !== null
+  const answered = answering && !fresh && !approvesPreview(prompt.text);
+  g = fresh && matched !== null
     ? { ...g, answeredPreview: false, spent: false, confirm: null, approved: false, startMode: matched, unknownOutcome: false, open: true, clarifying: false }
     : { ...g, startMode: g.clarifying ? (startModeIn(prompt.text) ?? g.startMode) : g.startMode, open: g.clarifying, clarifying: false, answeredPreview: answered };
-  return matched;
+  return fresh ? matched : null;
 }
 
 /** A turn of the main conversation ended: an open turn that previewed or ended on a question waits for the operator's reply. */

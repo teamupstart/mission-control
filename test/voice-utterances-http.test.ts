@@ -3703,10 +3703,13 @@ test("draining direct push-to-talk hold delivers through HTTP after mid-hold ros
 
   // (d) A draining hold released before an unmuted switch to Always-on delivers while Always-on is still active.
   const grant2 = rotatedAgain.localHold.grant;
+  await new Promise(resolve => setTimeout(resolve, 2));
   const press2Us = nextHostUs();
   assert.equal((await registerShell({ pushToTalk: true, pushToTalkPressedAtHostUs: press2Us })).status, 200);
+  await new Promise(resolve => setTimeout(resolve, 5));
   const release2Us = nextHostUs();
   assert.equal((await registerShell({ pushToTalk: false, pushToTalkReleasedAtHostUs: release2Us })).status, 200);
+  await new Promise(resolve => setTimeout(resolve, 2));
   assert.equal((await setConfig({ listeningMode: "always-on", muted: false })).status, 200);
   assert.equal((await pollDirective()).localHold, undefined);
   assert.equal(voiceStateStore.state().mode, "listening");

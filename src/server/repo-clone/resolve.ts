@@ -57,6 +57,7 @@ export function statusForRepoCloneError(error: RepoCloneError): 400 | 404 | 409 
     case "index-full":
     case "collision":
     case "trust-folders-off":
+    case "cancelled":
       return 409;
     case "gh-missing":
     case "gh-outdated":

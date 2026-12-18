@@ -17,7 +17,7 @@ list, and the Claude Code row above the prompt are later phases of
 With it off, the routes answer 404 and the Claude Code registration answer carries no
 `repoSetup` block, so nothing anyone sees changes. The `/dispatch` route and the registration
 answer sit behind `headless-mode` too, which is checked first (see [Routes](#routes)). Not gated, because none of it changes what
-anyone sees: the schema 168 migration, which creates three empty tables; the shared
+anyone sees: the schema 169 migration, which creates three empty tables; the shared
 contract in `src/shared/repo-setup.ts`; the gatherer's `checkRepositorySetup` entry point; the
 move of the tree readers to `src/server/util/git-tree.ts`; and `deleteTask` saving a setup
 task's unmerged pull request URLs, which can only happen for a task a later phase filed.
@@ -81,7 +81,7 @@ resolved. Every git call has a 15-second deadline and stops when the caller's si
 
 ## State
 
-Three tables in the daemon's database, created by schema 168 and never in the repository or a
+Three tables in the daemon's database, created by schema 169 and never in the repository or a
 setting:
 
 - **`repo_setup_prompts`**, one row per repository: `quiet_until` and `never_at`, on the

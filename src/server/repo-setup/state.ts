@@ -15,7 +15,7 @@ import { checkRepositorySetup, type RepositorySetupCheckOptions } from "../shapi
 import { mainRepoRoot } from "../util/git.ts";
 
 /**
- * Per-repository setup state (`docs/repo-setup.md`, schema 168): the stored Not now and Never, the
+ * Per-repository setup state (`docs/repo-setup.md`, schema 169): the stored Not now and Never, the
  * record of every setup task Mission Control filed, and the one view both surfaces draw.
  *
  * Every row is keyed by the main checkout root (`mainRepoRoot`), so every worktree of one

@@ -6,8 +6,8 @@ import { after, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
 import { mkTask } from "./helpers/session-fixture.ts";
 
-// Schema 168: repository setup's three tables (docs/repo-setup.md) on a fresh database and on a
-// database schema 167 wrote. They arrive empty, the append-only two refuse an update or delete,
+// Schema 169: repository setup's three tables (docs/repo-setup.md) on a fresh database and on a
+// database schema 168 wrote. They arrive empty, the append-only two refuse an update or delete,
 // and reopening is idempotent.
 
 const home = tempDir("mission-repo-setup-migration-");
@@ -22,8 +22,8 @@ const tablesOf = (d: DatabaseSync): string[] =>
   (d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
 const count = (d: DatabaseSync, table: string) => (d.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
 
-test("a fresh database gains the three empty tables at schema 168", () => {
-  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 168, "schema 168 added the repository setup tables");
+test("a fresh database gains the three empty tables at schema 169", () => {
+  assert.ok(db.CURRENT_DATABASE_SCHEMA_VERSION >= 169, "schema 169 added the repository setup tables");
   const d = new DatabaseSync(join(home, "fresh.db"));
   db.upgradeDatabaseToCurrentSchema(d);
   for (const table of TABLES) {
@@ -33,11 +33,11 @@ test("a fresh database gains the three empty tables at schema 168", () => {
   d.close();
 });
 
-test("a schema 167 database upgrades, keeps its tasks and enforces append-only rows", () => {
+test("a schema 168 database upgrades, keeps its tasks and enforces append-only rows", () => {
   const d = db.openDb();
   // A task written before the upgrade, with the fields a reader relies on.
   const before = mkTask({
-    id: "task-before-168",
+    id: "task-before-169",
     title: "Fix the parser",
     intent: "Make the parser accept trailing commas.",
     status: "running",
@@ -59,7 +59,7 @@ test("a schema 167 database upgrades, keeps its tasks and enforces append-only r
     DROP TABLE repo_setup_prompts;
     DROP TABLE repo_setup_tasks;
     DROP TABLE repo_setup_prs;
-    PRAGMA user_version = 167;
+    PRAGMA user_version = 168;
   `);
   assert.equal(tablesOf(d).includes("repo_setup_tasks"), false);
   db.closeDb();

@@ -1914,6 +1914,12 @@ export interface SessionQueue {
  * - `verification_failed`: verification INFRASTRUCTURE failed repeatedly and hit its cap.
  *   Deliberately not `held`: no model ever judged this work, so a later recovery must not
  *   send a verifier summary back that does not exist.
+ * - `operator_submitted`: the operator's **Submit now** or **Accept intent and start workflow**
+ *   started the bound Foreman Complete workflow that Foreman's own pass had not started
+ *   (`submitUnstartedWorkflow`, origin `operator`).
+ * - `auto_submitted`: reserved for Foreman's own submit of such a workflow at the end of its
+ *   countdown (origin `foreman`), and for nothing else, so a count of it measures only
+ *   unattended submits. No build writes it yet.
  */
 export const PROMPTED_COMPLETION_OUTCOMES = [
   "held",
@@ -1924,6 +1930,8 @@ export const PROMPTED_COMPLETION_OUTCOMES = [
   "empty",
   "verification_failed",
   "direct_handoff_undelivered",
+  "operator_submitted",
+  "auto_submitted",
 ] as const;
 export type PromptedCompletionOutcome = (typeof PROMPTED_COMPLETION_OUTCOMES)[number];
 
@@ -1963,6 +1971,13 @@ export interface PromptedCompletionDecision {
   gaps: PromptedCompletionGap[];
   /** Consecutive held decisions in this episode, including this one. */
   heldRound?: number;
+  /**
+   * Set only on a `retired` decision whose session had an active Foreman Complete binding when
+   * the completed diff was found to hold only review artifacts: the retire stopped Foreman's own
+   * claim, and the bound workflow is still waiting to start (`workflowUnstarted` cause
+   * `artifact_only`). Absent on every other decision and on rows written before it existed.
+   */
+  bindingPending?: true;
   decidedAt: number;
 }
 
@@ -1976,6 +1991,9 @@ export const PROMPTED_RECOVERY_REASONS = [
   "idle_ambiguous",
   "direct_handoff_missing_pr",
   "verification_failed",
+  // A bound Foreman Complete workflow that has not started after finished work. Reserved for
+  // the continuation the auto-submit phase sends; no shepherd decision produces it yet.
+  "workflow_unstarted",
 ] as const;
 export type PromptedRecoveryReason = (typeof PROMPTED_RECOVERY_REASONS)[number];
 

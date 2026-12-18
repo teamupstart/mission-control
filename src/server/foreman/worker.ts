@@ -2032,6 +2032,7 @@ function reasonLabel(reason: Exclude<ShipShepherdDecision, { kind: "skip" }>["re
     case "idle_ambiguous": return "ambiguous idle checkout";
     case "direct_handoff_missing_pr": return "missing direct-handoff PR";
     case "verification_failed": return "verification failure";
+    case "workflow_unstarted": return "unstarted bound workflow";
   }
 }
 
@@ -2100,6 +2101,21 @@ export async function automaticBindingFor(
   if ("error" in read) return { unreadable: `the ownership read failed (${read.error})` };
   if (read.context.owner === "unavailable") return { unreadable: read.context.reason };
   return { bound: read.context.owner === "workflow" && read.context.triggerMode === "foreman_complete" };
+}
+
+/**
+ * Whether this session's active binding is a Foreman Complete one that a review-artifact retire
+ * would leave waiting (`PromptedCompletionDecision.bindingPending`), for any task kind. Null when
+ * the ownership read failed. A paused or orphaned binding answers false: it starts nothing either
+ * way, and its own ownership notice is how the operator learns about it.
+ */
+export async function bindingPendingFor(
+  client: Pick<ForemanClient, "planPublicationContext">,
+  session: Pick<Session, "id">,
+): Promise<boolean | null> {
+  const context = await client.planPublicationContext(session.id).catch(() => null);
+  if (!context) return null;
+  return context.owner === "workflow" && context.triggerMode === "foreman_complete";
 }
 
 /** True only for an answer that names an active Foreman Complete binding. */
@@ -2728,6 +2744,15 @@ export async function processPromptedWrapup(
     diff.truncated ? null : diffReviewPaths(diff.patch),
   );
   if (block) {
+    // R2: a review-artifact retire on a session whose Foreman Complete binding is still waiting
+    // says so on the decision, which is what makes it visible as an unstarted workflow rather
+    // than a silent retire. Read for any task kind; a failed read holds and retries next tick,
+    // because the decision is written once and a missing mark would hide the workflow for good.
+    const pending = block.kind === "review_artifact" ? await bindingPendingFor(client, session) : false;
+    if (pending === null) {
+      log(`${session.name}: prompted wrap-up held - the workflow binding's ownership could not be read`);
+      return false;
+    }
     const current = await refreshPromptedCandidate(client, pcfg, candidate);
     if (
       !current ||
@@ -2735,11 +2760,12 @@ export async function processPromptedWrapup(
         outcome: "retired",
         summary: block.reason,
         gaps: [],
+        ...(pending ? { bindingPending: true as const } : {}),
       }))
     ) {
       return false;
     }
-    log(`${session.name}: prompted automatic wrap-up skipped - ${block.reason}`);
+    log(`${session.name}: prompted automatic wrap-up skipped - ${block.reason}${pending ? " (its bound workflow has not started)" : ""}`);
     return true;
   }
 
@@ -3175,6 +3201,7 @@ function boundedDecision(decision: PromptedCompletionDisposition): PromptedCompl
       detail: clamp(gap.detail, PROMPTED_DECISION_GAP_DETAIL_MAX),
       strikes: gap.strikes,
     })),
+    ...(decision.bindingPending ? { bindingPending: true as const } : {}),
   };
 }
 

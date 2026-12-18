@@ -9,7 +9,7 @@ import type { Task } from "../src/shared/types.ts";
 import type { PreviousSetupRun, RepoSetupPromptRow } from "../src/server/repo-setup/state.ts";
 import { run } from "../src/server/util/exec.ts";
 
-// Per-repository setup state (docs/repo-setup.md, schema 168): Not now, Never and Ask again by the
+// Per-repository setup state (docs/repo-setup.md, schema 169): Not now, Never and Ask again by the
 // plan's rule, the setup task record, and the one view both surfaces draw.
 
 const home = tempDir("mission-repo-setup-state-");

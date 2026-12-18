@@ -1,5 +1,3 @@
-import { WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { featureEnabled } from "../feature-flags/index.ts";
 import { PullRequestDraftContestationSchema, PullRequestDraftScopeSchema, PullRequestDraftCandidateSchema, PullRequestWritingSchema } from "@shared/pull-request-writing.ts";
 import { writingDigest } from "../pull-request-writing-digest.ts";
 import { externalOwnsReview } from "./external-binding.ts";
@@ -5647,10 +5645,8 @@ export class WorkflowStore {
     return this.mutate(() => {
       const judgeRepairPolicy = input.judgeRepairPolicy !== undefined
         ? input.judgeRepairPolicy
-        : featureEnabled(WORKFLOW_JUDGE_REPAIR_LIMITS_FLAG_ID)
-          ? this.getWorkflowVersionById(input.workflowVersionId)?.bindingDefaults.judgeRepairPolicy
-            ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY
-          : null;
+        : this.getWorkflowVersionById(input.workflowVersionId)?.bindingDefaults.judgeRepairPolicy
+          ?? DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY;
       this.db.prepare(
         `INSERT INTO workflow_bindings (
            id, workflow_version_id, note_key, session_id, session_agent, session_name,

@@ -47,9 +47,10 @@ The workflow flags [Live review for ensemble winners](ensembles.md#the-workflow-
 are on by default. See [Inbox and workflow flags on by default](#inbox-and-workflow-flags-on-by-default).
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`.
-`lease-owned-slot-state` and `pooled-ignored-sweep` are retired. Saved choices for them are
-ignored and dropped on the next flag write. Native pools always use
-[lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state).
+`lease-owned-slot-state`, `pooled-ignored-sweep` and `workflow-judge-repair-limits` are retired.
+Saved choices for them are ignored and dropped on the next flag write. Native pools always use
+[lease-owned slot state](worktrees-and-checks.md#lease-owned-slot-state), and
+[per-judge repair limits](workflows.md#per-judge-repair-limits) are always active by default.
 
 **Local Inspector** (`local-inspector-opt-in`) exposes the pre-PR workflow stage, its Command
 tuning and the Local review setting in GitHub Inspector. It uses the repository workload
@@ -114,13 +115,6 @@ See [Push-to-talk conversations](voice.md#push-to-talk-conversations-preview).
 
 See [when cards appear](ui.md#whats-new-cards) and
 [how card acknowledgments work](event-stream.md#card-acknowledgments).
-
-## Workflow judge repair limits
-
-[Workflow judge repair limits](workflows.md#per-judge-repair-limits-preview)
-(`workflow-judge-repair-limits`) adds a per-judge allowance and a skip-or-pause choice to
-Workflow settings and is on by default. Its switch is under **Advanced**. Only the operator
-can change it because it can let a workflow continue after a judge ran out of repairs.
 
 ## Guided tours in Setup
 

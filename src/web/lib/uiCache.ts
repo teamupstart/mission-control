@@ -5,6 +5,7 @@ import {
   RESIDENT_PLACEMENTS,
   BLOCKED_PLACEMENTS,
   seedHiddenDisplayItems,
+  seedLineHiddenDefault,
   TASK_KIND_CARD_STYLES,
   BACKGROUND_AGENTS_STYLES,
   CALL_SIGN_CARD_STYLES,
@@ -212,8 +213,20 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     // Only a stored `true` hides the idle row: anything else is the shown default.
     idleBandHidden: raw?.idleBandHidden === true,
     // A cache written by the build that stored Disabled as `lineDensity: "hidden"` (#1399)
-    // still means switched off, exactly as the daemon migrates it.
-    lineHidden: raw?.lineHidden === true || (raw?.lineDensity as string | undefined) === "hidden",
+    // still means switched off, exactly as the daemon migrates it. Otherwise an explicit
+    // boolean wins, and a miss or malformed value falls back to the shipped default (Disabled).
+    lineHidden:
+      (raw?.lineDensity as string | undefined) === "hidden"
+        ? true
+        : typeof raw?.lineHidden === "boolean"
+          ? raw.lineHidden
+          : UI_CONFIG_DEFAULTS.lineHidden,
+    // The one-time upgrade marker rides along so a cache written after the Line defaulted off
+    // is not reset again on the next cold paint if the operator re-enabled it.
+    lineHiddenDefaultApplied:
+      typeof raw?.lineHiddenDefaultApplied === "boolean"
+        ? raw.lineHiddenDefaultApplied
+        : UI_CONFIG_DEFAULTS.lineHiddenDefaultApplied,
     skin: parseSkin(raw?.skin),
     taskKindHeader: parseTaskKindHeader(raw?.taskKindHeader),
     taskKindCard: parseTaskKindCard(raw?.taskKindCard),
@@ -351,7 +364,7 @@ export function readLegacySettings(): UiConfig | null {
  */
 export function readCache(): UiConfig {
   const raw = parseJson<Partial<UiConfig>>(read(CACHE_KEY));
-  return coerce(seedHiddenDisplayItems(raw) as Partial<UiConfig> | null);
+  return coerce(seedLineHiddenDefault(seedHiddenDisplayItems(raw)) as Partial<UiConfig> | null);
 }
 
 /** Mirror the daemon's copy locally, so the next load paints it without waiting. */

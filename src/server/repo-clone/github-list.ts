@@ -124,6 +124,16 @@ const holds = new Map<string, number>();
 /** Per login: GraphQL calls (one point each at least) started and not yet answered, held against the budget. */
 const reserved = new Map<string, number>();
 
+/**
+ * Resolves once no budget read, background refresh or GraphQL call is in flight. Tests wait on this
+ * where they would otherwise sleep and hope, before asserting that nothing further was asked of GitHub.
+ */
+export async function whenGitHubListSettled(limitMs = 15_000): Promise<void> {
+  for (const deadline = Date.now() + limitMs; (probes.size > 0 || refreshing.size > 0 || flights.size > 0) && Date.now() < deadline;) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
 /** Forget every answer, flight and budget: a test, or an account switch that wants a clean slate. */
 export function forgetGitHubRepositories(): void {
   for (const flight of flights.values()) flight.controller.abort();

@@ -26,7 +26,7 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { REPOSITORY_CLONE_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { forgetRepoCloneViewer } = await import("../src/server/repo-clone/viewer.ts");
-const { forgetGitHubRepositories, githubSearchStrings, listGitHubRepositories, setGitHubListTestHooks } = await import("../src/server/repo-clone/github-list.ts");
+const { forgetGitHubRepositories, githubSearchStrings, listGitHubRepositories, setGitHubListTestHooks, whenGitHubListSettled } = await import("../src/server/repo-clone/github-list.ts");
 const { setRepoIndexConfig } = await import("../src/server/repo-index.ts");
 const { locateExecutableSync } = await import("../src/server/executables/locator.ts");
 const { invalidateReposCache } = await import("../src/server/repos.ts");
@@ -160,7 +160,7 @@ test("a stale recent list is served at once even when the budget window has pass
   assert.deepEqual(stale.repositories.map((row) => row.name), ["tool", "widgets", "api", "docs"]);
   // The refresh behind it read the budget, found it failing, and made no GraphQL call.
   for (const deadline = Date.now() + 10_000; probeCalls() < 1 && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, 25));
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await whenGitHubListSettled(); // the refresh behind the answer has ended
   assert.equal(graphqlCalls().length, 0, "no GraphQL call while the budget could not be read");
   // Back online, the next ask refreshes it: one budget read, one call, and nobody waited for either.
   delete process.env.FAKE_GH_RATE_LIMIT_FAIL;
@@ -385,7 +385,7 @@ test("a slow GitHub answers within the deadline with a timeout, and nothing is c
 
   // The read had the same budget as the answer, so it is ended (give it a moment to be): the next
   // ask is a fresh GitHub call that succeeds, not a cached answer and not a join onto a read still running.
-  await new Promise((resolve) => setTimeout(resolve, 1000));
+  await whenGitHubListSettled();
   setGitHubListTestHooks({ timeoutMs: null });
   delete process.env.FAKE_GH_GRAPHQL_DELAY;
   const callsBefore = graphqlCalls().length;
@@ -443,7 +443,7 @@ test("a read whose last caller left is not replaced past the floor: the replacem
   process.env.FAKE_GH_GRAPHQL_DELAY = "5";
   const leaving = new AbortController();
   const first = listGitHubRepositories({ query: "samequery", signal: leaving.signal });
-  await new Promise((resolve) => setTimeout(resolve, 500)); // the call has started
+  await callsReached(1); // the call has started
   assert.equal(graphqlCalls().length, 1);
   leaving.abort();
   await first;
@@ -468,7 +468,7 @@ test("calls cancelled or timed out after reaching GitHub are charged, so repeati
     }
     leaving.abort();
     await pending;
-    await new Promise((resolve) => setTimeout(resolve, 700)); // the ended read releases its reservation
+    await whenGitHubListSettled(); // the ended read has released its reservation
   }
   assert.equal(graphqlCalls().length, 3, "52, 51 and 50 remaining each allowed a call");
   // Nothing was ever reported back, yet the three started calls were charged: 49 is under the floor.
@@ -657,7 +657,7 @@ test("a call that times out after starting is charged too", async () => {
   setGitHubListTestHooks({ timeoutMs: 400 });
   process.env.FAKE_GH_GRAPHQL_DELAY = "3";
   assert.equal((await request("/api/github/repositories?q=slowone")).status, 502);
-  await new Promise((resolve) => setTimeout(resolve, 800));
+  await whenGitHubListSettled(); // the read that ran out has been ended
   assert.equal(graphqlCalls().length, 1);
   setGitHubListTestHooks({ timeoutMs: null });
   delete process.env.FAKE_GH_GRAPHQL_DELAY;

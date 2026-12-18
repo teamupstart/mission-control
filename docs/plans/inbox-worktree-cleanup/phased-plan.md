@@ -1,6 +1,6 @@
 # Actionable Automatic Worktree Cleanup in the Attention Inbox - Phased Implementation Index
 
-- **Source plan:** [plan.md](plan.md) (managed plan `dad59d69-a123-46a7-9aa2-9b1ae82f1af4`, Revision 2 approved by operator)
+- **Source plan:** [plan.md](plan.md) (operator approved managed plan `dad59d69-a123-46a7-9aa2-9b1ae82f1af4` Revision 2 in review `d0f0e8d8-3025-4a20-9ff7-9cb7ba6cac9d`; this 4-phase decomposition is an agent-authored restructuring of Revision 2's 6-step outline, with subsequent doc-link, Inspector, and feasibility hardening applied without altering any settled product decision)
 - **Target repository:** `mission-control` (single-repository implementation; every phase lands in this repository)
 - **Submitted follow-up selection:** `Create phased implementation plan` (with `Approve final bundle` on Revision 2)
 

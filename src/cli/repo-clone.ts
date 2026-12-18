@@ -432,11 +432,12 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
     if (resolved.onDisk) {
       const path = resolved.onDisk.path;
       say(`${slug} is already on disk at ${path}; nothing to clone.\n`);
-      if (request.json) rt.stdout(`${JSON.stringify({ onDisk: { path } })}\n`);
       // The trust prompt belongs to a fresh clone. An explicit --trust still applies to the checkout that is already there.
       const lines = request.trust ? await applyTrust(rt, request, path, false, false) : [];
-      if (lines.length > 0) rt.stderr(`${isTrustFailure(lines) ? "mctl clone: " : ""}${trustText(lines)}\n`);
-      if (isTrustFailure(lines)) return { status: "failed", exitCode: 1, message: trustText(lines) };
+      // The one JSON object is written once trust has settled, so a refused grant is an error object and not a success.
+      if (isTrustFailure(lines)) return failed(1, trustText(lines));
+      if (lines.length > 0) rt.stderr(`${trustText(lines)}\n`);
+      if (request.json) rt.stdout(`${JSON.stringify({ onDisk: { path } })}\n`);
       return { status: "on-disk", exitCode: 0, message: `${slug} is already on disk at ${path}` };
     }
     if (resolved.destination.collision === "other") {
@@ -478,7 +479,8 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
         if (!terminal(cancelledJob)) {
           return failed(1, `stopped waiting, and could not cancel the clone that had started; it may still be running (${cancelledJob.destination})`);
         }
-        if (request.json) rt.stdout(`${JSON.stringify(cancelledJob)}\n`);
+        // A finished clone's JSON waits for the trust it was asked for; every other ending is final here.
+        if (request.json && cancelledJob.state !== "done") rt.stdout(`${JSON.stringify(cancelledJob)}\n`);
         // The cancel route answers the job as it stands, and a terminal job is not always a cancelled one:
         // the clone may have finished, or failed, before the request reached it.
         if (cancelledJob.state === "done") {
@@ -488,12 +490,9 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
           // The clone landed, and the request id proves it is this request's, so an explicit --trust is still owed. The prompt is
           // not: the person was leaving, not asking to be questioned.
           const lines = request.trust ? await applyTrust(rt, request, cancelledJob.destination, cancelledJob.trusted, false) : [];
-          if (isTrustFailure(lines)) {
-            const failure = `${message}; ${trustText(lines)}`;
-            rt.stderr(`mctl clone: ${trustText(lines)}\n`);
-            return { status: "failed", exitCode: 1, message: failure };
-          }
+          if (isTrustFailure(lines)) return failed(1, `${message}; ${trustText(lines)}`);
           if (lines.length > 0) (request.json ? rt.stderr : rt.stdout)(`${trustText(lines)}\n`);
+          if (request.json) rt.stdout(`${JSON.stringify(cancelledJob)}\n`);
           return { status: "cloned", exitCode: 0, message };
         }
         if (cancelledJob.state !== "cancelled") {
@@ -549,7 +548,8 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
     const job = followed.job;
 
     if (followed.abandoned) return failed(1, followed.abandoned);
-    if (request.json) rt.stdout(`${JSON.stringify(job)}\n`);
+    // A finished clone's JSON waits for the trust it was asked for, so a refused grant is an error object and not a success.
+    if (request.json && job.state !== "done") rt.stdout(`${JSON.stringify(job)}\n`);
     if (job.state === "cancelled") {
       const message = followed.interrupted ? "cancelled; the partial clone was removed" : "the clone was cancelled";
       if (!request.json) rt.stderr(`mctl clone: ${message}\n`);
@@ -562,12 +562,9 @@ export async function cloneRepository(rt: CloneRuntime, request: CloneRequest): 
     agentConfigNotice(rt, job, request.json);
     // After a second press the person has stopped waiting: no prompt opens, whatever a late poll found.
     const lines = await applyTrust(rt, request, job.destination, job.trusted, canAsk && interrupts.presses < 2);
-    if (isTrustFailure(lines)) {
-      const message = `cloned ${slug} to ${job.destination}, but ${trustText(lines)}`;
-      rt.stderr(`mctl clone: ${message}\n`);
-      return { status: "failed", exitCode: 1, message };
-    }
+    if (isTrustFailure(lines)) return failed(1, `cloned ${slug} to ${job.destination}, but ${trustText(lines)}`);
     if (lines.length > 0) (request.json ? rt.stderr : rt.stdout)(`${trustText(lines)}\n`);
+    if (request.json) rt.stdout(`${JSON.stringify(job)}\n`);
     return { status: "cloned", exitCode: 0, message: `cloned ${slug} to ${job.destination}` };
   } catch (error) {
     if (error instanceof CloneCallError) {

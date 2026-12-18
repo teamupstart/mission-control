@@ -592,6 +592,44 @@ test("--json prints a result when the request was cancelled before the daemon st
   assert.deepEqual(JSON.parse(r.out()), { cancelled: { beforeStart: true } });
 });
 
+test("--json --trust writes one object, after trust settles: the job when the grant lands, an error when it is refused", async () => {
+  const refuse = (daemon: ReturnType<typeof fakeDaemon>) => async (url: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) =>
+    new URL(url).pathname === "/api/workflows/trust" ? { ok: false, status: 403, json: async () => ({ error: "no" }) } : daemon.fetch(url, init);
+  const oneObject = (text: string) => { const lines = text.trimEnd().split("\n"); assert.equal(lines.length, 1, text); return JSON.parse(lines[0]!) as Record<string, unknown>; };
+
+  // The ordinary ending.
+  const fresh = fakeDaemon({ polls: DONE });
+  const a = rig(fresh, { fetch: refuse(fresh) as NonNullable<CliIo["fetch"]> });
+  assert.equal(await runCli(["clone", "acme/widgets", "--json", "--trust"], a.io), 1);
+  assert.equal((oneObject(a.out()).error as { message: string }).message.includes("could not trust"), true, "an error object, not a completed job");
+  const granted = fakeDaemon({ polls: DONE });
+  const b = rig(granted);
+  assert.equal(await runCli(["clone", "acme/widgets", "--json", "--trust"], b.io), 0);
+  assert.equal(oneObject(b.out()).state, "done");
+
+  // A repository that is already indexed.
+  const indexed = fakeDaemon({ resolution: { onDisk: { path: "/home/dev/work/widgets" } }, polls: DONE });
+  const c = rig(indexed, { fetch: refuse(indexed) as NonNullable<CliIo["fetch"]> });
+  assert.equal(await runCli(["clone", "acme/widgets", "--json", "--trust"], c.io), 1);
+  assert.ok("error" in oneObject(c.out()));
+  const indexedOk = fakeDaemon({ resolution: { onDisk: { path: "/home/dev/work/widgets" } }, polls: DONE });
+  const d = rig(indexedOk);
+  assert.equal(await runCli(["clone", "acme/widgets", "--json", "--trust"], d.io), 0);
+  assert.deepEqual(oneObject(d.out()), { onDisk: { path: "/home/dev/work/widgets" } });
+
+  // Two presses before the start answer, when the clone had already finished.
+  let fire: () => void = () => undefined;
+  const late = fakeDaemon({ polls: [{ state: "cloning" }], onStart: () => { fire(); fire(); }, startAnswerDelayMs: 100, cancelFindsJob: { state: "done", percent: 100 } });
+  const e = rig(late, { fetch: refuse(late) as NonNullable<CliIo["fetch"]>, onInterrupt: (handler) => { fire = handler; return () => undefined; } });
+  assert.equal(await runCli(["clone", "acme/widgets", "--json", "--trust"], e.io), 1);
+  assert.ok("error" in oneObject(e.out()));
+  let again: () => void = () => undefined;
+  const lateOk = fakeDaemon({ polls: [{ state: "cloning" }], onStart: () => { again(); again(); }, startAnswerDelayMs: 100, cancelFindsJob: { state: "done", percent: 100 } });
+  const f = rig(lateOk, { onInterrupt: (handler) => { again = handler; return () => undefined; } });
+  assert.equal(await runCli(["clone", "acme/widgets", "--json", "--trust"], f.io), 0);
+  assert.equal(oneObject(f.out()).state, "done");
+});
+
 /** A daemon that lists several clones of the same repository: this request's (carrying its id), another client's, and an earlier finished run. */
 function crowdedDaemon(extra: Partial<Parameters<typeof fakeDaemon>[0]>) {
   const listed = (poll: number, cancelledIds: ReadonlySet<string>, requestId: string | null): RepoCloneJob[] => {

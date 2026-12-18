@@ -42,6 +42,7 @@ const launcherAfterWork = { value: null, label: "None", default: true, needsLive
 const launcherChoices = { kind: "ship", kindLabel: "ship", afterWorkApplies: true, afterWork: [launcherAfterWork], agents: [launcherAgent], liveEnabled: true };
 
 /** [schema name, a payload it accepts, a payload it refuses]. */
+const launchTask = { id: "t1", title: "Task", callSign: "Nova", kind: "ship", status: "done", repoName: null };
 const launchSection = {
   id: "task-skill", label: "Task skill", token: "bugfix skill", state: "absent", detail: "none", bytes: null, text: null, format: "markdown", note: null,
 };
@@ -103,6 +104,12 @@ const TABLE: Array<[string, unknown, unknown]> = [
     { sessionId: "s1", messages: [{}], next: 1, canMessage: true, state: "running", elapsedMs: 1, costUsd: null, subagents: [] }],
   ["HomeDispatchLaunchContextSectionSchema", launchSection, { ...launchSection, state: "lost" }],
   ["HomeDispatchLaunchContextSchema", { sessionId: "s1", bytes: 0, sections: [launchSection] }, { sessionId: "s1", bytes: 0 }],
+  ["HomeDispatchTaskLaunchContextQuerySchema", { task: "Quasar", cwd: "/w" }, { task: "" }],
+  ["HomeDispatchLaunchContextTaskSchema", launchTask, { ...launchTask, id: "" }],
+  ["HomeDispatchTaskLaunchContextSchema",
+    { task: launchTask, liveSession: false, notice: null, launch: { sessionId: "s1", bytes: 0, sections: [] } },
+    { task: launchTask, liveSession: false, notice: null }],
+  ["HomeDispatchLaunchContextRefusalSchema", { error: "no task named x", code: "no_such_task" }, { code: "no_such_task" }],
   ["HomeDispatchSendRequestSchema", { sessionId: "s1", text: "hello" }, { sessionId: "s1", text: "" }],
   ["HomeDispatchSendResultSchema", { ok: true, at: 1 }, { ok: true }],
   ["CodexReadinessSchema", readiness, { ...readiness, accountVerified: undefined }],

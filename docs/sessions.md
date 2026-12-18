@@ -3349,6 +3349,16 @@ The MCP tools are:
   durable work-episode bindings, so running work can report a PR before completion. See
   [MCP task-read access](security.md#mcp-task-reads) for the security contract.
   Neither tool launches, modifies, or reorders work.
+- `get_launch_context(task)` - **read-only operator tool** that shows what Mission Control
+  injected into a task's session at launch: standing instructions, the task skill, task
+  context from shaping and the Mission Control contract, each with its `state`, detail, size,
+  note and text as the daemon stored them. `task` is a call sign, title or id (so "show me what
+  Mission Control injected into Quasar" is one call); a name that fits several tasks is refused
+  with the candidates. It reads `GET /dispatch/launch-context`, the same route as
+  [`mctl describe`](cli.md#mctl-describe), so it works from a hand-started Claude, Codex or Pi
+  session that the registry does not track, for any task in any repository, with no live worker
+  session. A section whose record is gone reads `not kept`, never `none`. It is refused inside a
+  Mission Control worker and needs the Headless mode preview.
 - `update_task(taskId, ...)` - edit a task still in the backlog, using the same configuration
   fields and repository selectors as creation, plus `title` and `intent`. Only supplied fields
   change. Null `model` or `effort` restores inheritance; changing `agent` clears either override

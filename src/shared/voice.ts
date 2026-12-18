@@ -18,6 +18,7 @@ import type { CallHoldSummary } from "./voice-call-holds.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 import { StoredVoiceCustomWordsSchema, VoiceCustomWordListSchema, VoiceListenerVocabularySchema } from "./voice-custom-words.ts";
+import { VOICE_FOCUS_PRIORITIES } from "./voice-focus-runtime.ts";
 import { VOICE_RESEND_RULES } from "./voice-resend.ts";
 import type { VoiceCard } from "./voice-routing.ts";
 
@@ -69,12 +70,6 @@ export const VOICE_FORM_FILL_FLAG = "voice-form-fill" as const;
 
 /** The preview flag for independent voice surface placement across screen zones. */
 export const VOICE_SURFACE_PLACEMENT_FLAG = "voice-surface-placement" as const;
-
-/**
- * Pre-release operator gate kept false through Phases 1 and 2 so operators cannot enable
- * independent surface placements until Phase 3 ships runtime multi-surface routing.
- */
-export const VOICE_SURFACE_PLACEMENT_RELEASED = false;
 
 /**
  * Voiced audio an Always-on phrase must hold before its first live preview, while
@@ -482,6 +477,16 @@ const VOICE_NOTICE_CANCELLED_REASONS: ReadonlySet<string> = new Set([
   "form-incomplete",
   ...VOICE_RESEND_RULES,
 ]);
+
+/**
+ * Canonical urgency rank for each voice surface category, tied to `VOICE_FOCUS_PRIORITIES`
+ * so stack collision priority, compact-lane ordering, and cross-window focus share one scale.
+ */
+export const VOICE_SURFACE_CATEGORY_PRIORITY: Record<VoiceSurfaceCategory, number> = {
+  countdown: VOICE_FOCUS_PRIORITIES.pending,
+  picker: VOICE_FOCUS_PRIORITIES.unsure,
+  notices: VOICE_FOCUS_PRIORITIES.settled,
+};
 
 /** Classify a voice card into one of the three independent surface placement groups. */
 export function voiceCardSurfaceCategory(

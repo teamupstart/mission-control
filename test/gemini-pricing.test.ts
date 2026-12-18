@@ -263,6 +263,16 @@ test("normalizeAgyPromptUsage reconciles disjoint, inclusive-cache, and disjoint
     { input: 10_000, cacheRead: 190_000, cacheWrite: 0, output: 5_000, reasoningOutput: 4_000 },
   );
 
+  // Cache equal to thoughts makes the disjoint sum match an inclusive payload; thoughts above output
+  // cannot sit inside output, so it is still reconciled as inclusive input with thoughts outside output.
+  assert.deepEqual(
+    normalizeAgyPromptUsage({
+      inputTokens: 100, cachedReadTokens: 40, cachedWriteTokens: 0,
+      outputTokens: 10, thoughtTokens: 40, totalTokens: 150,
+    }),
+    { input: 60, cacheRead: 40, cacheWrite: 0, output: 50, reasoningOutput: 40 },
+  );
+
   // Absent totalTokens preserves disjoint input and clamps reasoningOutput <= output.
   assert.deepEqual(
     normalizeAgyPromptUsage({ inputTokens: 100, outputTokens: 20, thoughtTokens: 50 }),

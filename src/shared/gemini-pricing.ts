@@ -141,7 +141,9 @@ export function normalizeAgyPromptUsage(raw: unknown): GeminiTokenSplit | null {
 
   const cached = cacheRead + cacheWrite;
   if (total !== null && total > 0) {
-    if (rawInput + cached + rawOutput === total) {
+    // Thoughts larger than output cannot sit inside it, so that payload is not the disjoint shape
+    // even when the sums match (cache equal to thoughts); it falls through to the inclusive checks.
+    if (rawThought <= rawOutput && rawInput + cached + rawOutput === total) {
       input = rawInput;
       output = rawOutput;
       reasoningOutput = Math.min(rawThought, rawOutput);

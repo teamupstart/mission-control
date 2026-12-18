@@ -51,6 +51,7 @@ import {
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { startWalCheckpointer, type WalCheckpointer, type WalCheckpointMode } from "./wal-checkpointer.ts";
+import { fleetRowContribution } from "./fleet-ledger-contribution.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
 import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
@@ -19315,14 +19316,15 @@ export function sessionSpendSince(noteKeys: readonly string[], tsMs: number, ses
   if (noteKeys.length === 0 && sessionIds.length === 0) return { costUsd: 0, entries: [] };
   const byNote = noteKeys.length > 0 ? `note_key IN (${noteKeys.map(() => "?").join(",")})` : "0";
   const bySession = sessionIds.length > 0 ? ` OR session_id IN (${sessionIds.map(() => "?").join(",")})` : "";
-  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known, cost_basis FROM usage_ledger
+  // The fleet totals' own `unknown` predicate decides which rows have no measurable price, so a
+  // capped resident and the fleet strip cannot disagree: quota-only turns (such as Google OAuth
+  // Gemini) spend plan quota rather than API dollars and count as $0, not as an unknown price.
+  const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known, ${fleetRowContribution().unknown} AS unpriced FROM usage_ledger
     WHERE spend_kind = 'session' AND (${byNote}${bySession}) AND ts > ?
-    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number; cost_basis: string }>;
-  // Quota-only turns (such as Google OAuth Gemini) spend plan quota rather than API dollars, so
-  // their dollar contribution is 0 instead of an unknown price that would pause a capped resident.
+    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number; unpriced: number }>;
   const entries = rows.map((r) => ({
     at: r.ts,
-    costUsd: r.cost_known === 1 ? r.cost_usd : r.cost_basis === "quota-only" ? 0 : null,
+    costUsd: r.unpriced === 1 ? null : r.cost_known === 1 ? r.cost_usd : 0,
   }));
   return { costUsd: entries.some((r) => r.costUsd === null) ? null : entries.reduce((sum, r) => sum + r.costUsd!, 0), entries };
 }

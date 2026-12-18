@@ -443,7 +443,7 @@ test("reproduces the create_task approval prompt, removes it via Setup trust for
   await expect(
     detail.getByText(/read_sessions answered:[\s\S]*Reading other sessions requires read-only inspection or Control other sessions/i),
   ).toBeVisible({ timeout: 30_000 });
-  // Activity rail and agy's transcript.jsonl record both MCP calls and their raw tool-result receipts.
+  // Activity rail and agy's transcript_full.jsonl record both MCP calls and their raw tool-result receipts.
   const rail = detail.getByRole("region", { name: "Conversation rail" });
   await expect(rail.getByText("mission-control:create_task", { exact: true })).toBeVisible();
   await expect(rail.getByText("mission-control:read_sessions", { exact: true })).toBeVisible();
@@ -455,7 +455,7 @@ test("reproduces the create_task approval prompt, removes it via Setup trust for
     trustedSession.agentSessionId!,
     ".system_generated",
     "logs",
-    "transcript.jsonl",
+    "transcript_full.jsonl",
   );
   const transcriptLines = readFileSync(transcriptPath, "utf8")
     .trim()

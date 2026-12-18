@@ -698,6 +698,25 @@ length independent.
   **Reply delivery failures** notices surface storage save failures in the inbox; see
   [Replies in the inbox](voice.md#replies-in-the-inbox-preview) for retry, restart, and
   conversation-link behavior.
+- **Conversation summaries and unread actions.** While `focused-inbox` is on, unread Replies
+  that share a verified opaque conversation continuity key are combined into one local summary
+  card ordered by its oldest unread member. Replies with uncertain or legacy identity stay
+  isolated per request and never merge across sessions, forks, resets, or resident relaunches.
+  Each visible conversation group counts once in **to read** (alongside each visible Report,
+  labeled **items to read** in the title bar, tooltips, and accessible names), while questions,
+  plan forms, control requests, stalls, and backstops stay independent. A single unread Reply
+  uses the compact Phase 1 preview; a multi-reply group leads with the latest outcome and
+  timestamp, lists earlier timestamped updates, surfaces source-linked caveats, delivery reasons,
+  truncation notices, and links directly from the originals, and notes conflicting outcomes
+  without manufacturing resolution. Expanding **Show N originals**, playing audio, or opening the
+  conversation never marks anything read. **Mark N read** sends the explicit captured subset,
+  group key, and snapshot token to `POST /api/voice/replies/read-batch` (at most 1,000 IDs per
+  transaction), letting fresh arrivals survive untouched, treating already-cleared rows
+  idempotently, refusing stale/hidden/expired/protected targets, and retrying only outstanding
+  captured IDs on partial failure. **Cmd+Enter** and singular voice commands stay bound to one
+  explicitly selected visible original; replying to a Reply whose originating conversation changed
+  (such as a reset session or relaunched replacement resident) requires explicit handoff
+  confirmation before sending.
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
   `ui.inbox.writtenDetail` session read and operator-only write rules, and
   [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.

@@ -256,9 +256,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Independent voice surface placement adds PUT /api/voice/placements, which answers 404 while
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
+  // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
-  assert.equal(others.length, 629);
+  assert.equal(others.length, 630);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -277,12 +278,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // null advisor to GET /api/harnesses/advisor.
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
+  // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch (404 with Voice off).
   // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
   // Promoting storage-ledger, inbox-direct-answers, relayed-goal-amendments, automatic-worktree-cleanup,
   // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
   // updates GET /api/feature-flags and the newly default-on routes in the oracle.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0693b8882bace2593d8924a6c6659a0fc7b81c40860cf3c3bbddbc1cf917289c");
+    "ee6512b8fcf15ac1508150360e06202cbf9077f6e241fbae063cb0ab03ae309b");
 });
 
 function sourceFiles(dir: string): string[] {

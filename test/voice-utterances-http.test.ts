@@ -3586,3 +3586,117 @@ test("a rejected transcript request still delivers the completed phrase once to 
   assert.deepEqual(requests, ["preview rejected", "final utterance"]);
   assert.deepEqual(queued("Steve"), ["check the build"]);
 });
+
+test("draining direct push-to-talk hold delivers through HTTP after mid-hold roster churn and post-release grant rotation", async t => {
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: true });
+  t.after(() => {
+    voiceStateStore.useRoster(() => roster);
+    applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled: false });
+  });
+  const setConfig = (patch: object) => app.request("/api/voice/config", {
+    method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  const pollDirective = async () => (await app.request("/voice/listener/directive", {
+    headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+  })).json();
+  const hello43 = () => post("/voice/listener/hello", {
+    backend: "fluidaudio", version: "4.3", devices: [], microphone: "granted", modelLoaded: true,
+  }, token);
+  let lastStampUs = 0;
+  const nextHostUs = () => {
+    lastStampUs = Math.max(lastStampUs + 1, voiceHostTimeUs());
+    return lastStampUs;
+  };
+  const registerShell = (patch: object = {}) => post("/voice/shell-report", {
+    reportedAtHostUs: nextHostUs(), registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+    pushToTalkSession: voiceStateStore.state().pushToTalkSession, ...patch,
+  }, token);
+
+  assert.equal((await setConfig({ listeningMode: "push-to-talk", muted: false, hotkey: "cmd+ctrl+alt+v",
+    cancelWindow: { enabled: false } })).status, 200);
+  assert.equal((await hello43()).status, 200);
+  assert.equal((await registerShell()).status, 200);
+  const armed = await pollDirective();
+  assert.ok(armed.localHold?.grant);
+  const grant1: string = armed.localHold.grant;
+
+  // (a) Roster churn during an active Direct Push-to-Talk hold does not revoke localHold or block capture.
+  await new Promise(resolve => setTimeout(resolve, 2));
+  const pressUs = nextHostUs();
+  assert.equal((await post("/voice/shell-report", {
+    reportedAtHostUs: pressUs, registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+    pushToTalkSession: armed.localHold.session, pushToTalk: true, pushToTalkPressedAtHostUs: pressUs,
+  }, token)).status, 200);
+  let liveRoster = [...roster];
+  voiceStateStore.useRoster(() => liveRoster);
+  liveRoster = [...roster, name("Nova")];
+  voiceStateStore.publish();
+  const midHold = await pollDirective();
+  assert.equal(midHold.localHold?.grant, grant1, "active hold keeps its direct grant across roster churn");
+  assert.equal(midHold.capture, true);
+  assert.equal(voiceStateStore.state().pushToTalkBlocked, undefined, "capture is not blocked with reason=grant");
+
+  // Release the hold into draining.
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const releaseUs = nextHostUs();
+  assert.equal((await post("/voice/shell-report", {
+    reportedAtHostUs: releaseUs, registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+    pushToTalkSession: armed.localHold.session, pushToTalk: false, pushToTalkReleasedAtHostUs: releaseUs,
+  }, token)).status, 200);
+
+  // (b) Rotate localHold.grant before POST /voice/utterances (unmuted Always-on -> Push-to-talk).
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await setConfig({ listeningMode: "always-on", muted: false })).status, 200);
+  assert.equal((await pollDirective()).localHold, undefined);
+  assert.equal((await setConfig({ listeningMode: "push-to-talk", muted: false })).status, 200);
+  assert.equal((await registerShell()).status, 200);
+  const rotated = await pollDirective();
+  assert.ok(rotated.localHold?.grant);
+  assert.notEqual(rotated.localHold.grant, grant1, "localHold.grant rotated while hold was draining");
+
+  // Also rotate localHold.grant a second time while POST /voice/utterances awaits resolveDictation().
+  const focusPending = deferred();
+  const originalResolve = registry.voiceRouter!.resolveDictation.bind(registry.voiceRouter);
+  let intercepted = false;
+  t.mock.method(registry.voiceRouter!, "resolveDictation", () => {
+    if (!intercepted) {
+      intercepted = true;
+      return focusPending.promise.then(() => null);
+    }
+    return originalResolve();
+  });
+
+  const revision = `${grant1}:${pressUs}`;
+  const postHold = (id: string, includeRelease = true) => app.request(utterancePath(revision), {
+    method: "POST",
+    headers: {
+      host: "localhost", "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+      "x-voice-capture-start-host-us": String(pressUs),
+      "x-voice-capture-end-host-ms": String(Math.floor(releaseUs / 1000)),
+      ...(includeRelease && { "x-voice-local-release-us": String(releaseUs) }),
+    },
+    body: JSON.stringify({ ...capture("Steve, check the build", id), capturedAt: Date.now() }),
+  });
+
+  // Missing x-voice-local-release-us is still rejected even for a retained retired grant.
+  assert.deepEqual(await (await postHold("missing-release", false)).json(), { accepted: false });
+
+  const initialCount = queued("Steve").length;
+  const inflight = postHold("draining-after-rotation");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(intercepted, true, "utterance passed classifyUtterance and reached focus resolution");
+  assert.equal((await setConfig({ listeningMode: "always-on", muted: false })).status, 200);
+  assert.equal((await setConfig({ listeningMode: "push-to-talk", muted: false })).status, 200);
+  assert.equal((await registerShell()).status, 200);
+  const rotatedAgain = await pollDirective();
+  assert.notEqual(rotatedAgain.localHold?.grant, rotated.localHold.grant);
+  focusPending.resolve();
+
+  assert.deepEqual(await (await inflight).json(), { accepted: true }, "draining hold delivers across grant rotation");
+  assert.deepEqual(queued("Steve").slice(initialCount), ["check the build"]);
+
+  // (c) Replay is strictly rejected.
+  assert.deepEqual(await (await postHold("draining-after-rotation-replay")).json(), { accepted: false });
+  assert.equal(queued("Steve").length, initialCount + 1);
+});

@@ -545,11 +545,23 @@ while the shell key-down report is pending. On release or cancellation it posts
 `{ phase: "closed" }` to the transcript endpoint for that revision to clear the overlay.
 Late samples for the closed hold are ignored.
 
-The daemon accepts a direct release only under the currently valid grant it served to the
-listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
-no later than the current host time. Both the hold duration and the time from key-up to
-submission must be less than the negotiated hold watchdog (330 seconds with configurable capture,
-otherwise 120 seconds). A new hold's key-down must be strictly after
+The daemon accepts a direct release under the currently valid grant it served to the listener,
+or under a recently served grant in its bounded rolling window (up to eight grants for the same
+listener) when an operational change rotated or cleared `localHold` after key-up (such as a
+spoken-reply handoff, a transient push-to-talk session rotation, switching to unmuted Always-on,
+or an unpolled replacement grant). For a retired grant, key-down and key-up must precede the
+grant's withdrawal (so a partial hold cut off mid-hold is never delivered), and playback conflict
+checks (`while-speaking`) still use the original grant's issuance time. Each retired grant keeps
+its own roster binding from when it was retired, so a spoken name passing to another agent evicts
+affected retired grants without blocking a newer grant from re-binding to the current roster.
+Safety and configuration boundaries clear the rolling window immediately: an active grant's
+spoken name passing to another agent, muting or turning Voice off, losing microphone permission,
+changing the input device or capture length, opting out of Direct push-to-talk, switching to an
+Always-on conversation, or replacing the listener. Active holds, live transcript previews, and spoken-Cancel onset checks remain bound
+strictly to the currently armed grant. Key-down must be at or after grant issuance. Key-up must be
+after key-down and no later than the current host time. Both the hold duration and the time from
+key-up to submission must be less than the negotiated hold watchdog (330 seconds with configurable
+capture, otherwise 120 seconds). A new hold's key-down must be strictly after
 the most recent direct key-up the daemon has recorded. The daemon advances this boundary
 when it validates the release, before it checks the audio cutoff or accepts the utterance
 for delivery.

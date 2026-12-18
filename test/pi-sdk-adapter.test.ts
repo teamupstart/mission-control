@@ -1479,3 +1479,120 @@ test("a send that arrives while an interrupt is still aborting waits, then start
     await handle.stop();
   }
 });
+
+test("an interrupt on a replacement session keeps its own abort settlement when the replaced session's interrupt exits first", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const first = sdk.runtime.session;
+  const firstGate = deferred();
+  const secondGate = deferred();
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    first.abortGate = firstGate.promise;
+    const firstInterrupt = handle.interrupt();
+    await settle();
+
+    await handle.clearContext!();
+    const second = sdk.runtime.session;
+    assert.equal(await handle.send({ text: "turn on the replacement" }), "started");
+    const finished: Array<{ delivered: boolean; queued: number }> = [];
+    assert.equal(
+      await handle.send({
+        text: "workflow packet",
+        turnLifecycle: {
+          onSettled: (phase, delivered) => {
+            if (phase === "finished") finished.push({ delivered: Boolean(delivered), queued: second.queuedSteers.length });
+          },
+        },
+      }),
+      "steered",
+    );
+    assert.equal(second.queuedSteers.length, 1);
+
+    // Pi settles the replacement only once its run unwinds, which is after the first interrupt is done.
+    second.abortGate = secondGate.promise;
+    second.settleAfterGate = true;
+    const secondInterrupt = handle.interrupt();
+    await settle();
+    firstGate.resolve();
+    await firstInterrupt;
+    await settle();
+    assert.deepEqual(finished, [], "the first interrupt's exit must not release the second's abort");
+
+    secondGate.resolve();
+    await secondInterrupt;
+    await settle();
+    // Reported undelivered, and only after the interrupt had cleared the steer Pi kept.
+    assert.deepEqual(finished, [{ delivered: false, queued: 0 }]);
+  } finally {
+    firstGate.resolve();
+    secondGate.resolve();
+    await handle.stop();
+  }
+});
+
+test("a send that waited out an interrupt does not reach Pi if the driver stopped in the meantime", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  const gate = deferred();
+  try {
+    assert.equal(await handle.send({ text: "running turn" }), "started");
+    session.abortGate = gate.promise;
+    const interrupting = handle.interrupt();
+    await settle();
+
+    const sending = handle.send({ text: "too late" });
+    const outcome = sending.then(() => "delivered", (err: Error) => err.message);
+    await settle();
+    const stopping = handle.stop();
+    gate.resolve();
+    await interrupting;
+    await stopping;
+
+    assert.match(await outcome, /driver has stopped/);
+    assert.equal(session.deliveries.length, 1);
+  } finally {
+    gate.resolve();
+    await handle.stop();
+  }
+});
+
+test("a pending send that Pi handled leaves the count of a newer send of the same text alone", async () => {
+  const { handle, sdk } = await launch({ prompt: "" });
+  const session = sdk.runtime.session;
+  const gate = deferred();
+  try {
+    // The first X is held in Pi's input hooks, so it is counted but not yet queued or pinned.
+    session.preflightGate = gate.promise;
+    const pending = handle.send({ text: "repeated text" });
+    await settle();
+
+    const deliver = async (text: string): Promise<number | undefined> => {
+      let prior: number | undefined;
+      assert.equal(
+        await handle.send({
+          text,
+          turnLifecycle: { beforeStart: (dispatch) => { prior = dispatch?.priorSameFingerprint; } },
+        }),
+        "started",
+      );
+      session.emit({ type: "agent_settled" });
+      session.finish();
+      await settle();
+      return prior;
+    };
+    // Enough distinct sends to evict the pending X's entry, then a fresh X that starts its own.
+    for (let i = 0; i < FINGERPRINT_CAP; i += 1) assert.equal(await deliver(`other-${i}`), 0);
+    assert.equal(await deliver("repeated text"), 0);
+
+    // Pi's hook now swallows the first X, which rolls back ITS count and no one else's.
+    session.handleNext = true;
+    gate.resolve();
+    await pending;
+    await settle();
+
+    assert.equal(await deliver("repeated text"), 1, "the newer send's count survived the older one's rollback");
+  } finally {
+    gate.resolve();
+    await handle.stop();
+  }
+});

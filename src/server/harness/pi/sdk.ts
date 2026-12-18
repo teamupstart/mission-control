@@ -173,10 +173,14 @@ class PiSdkSession implements SdkSessionHandle {
   /** `agent_settled` count, so a delivery can tell whether ITS run produced a completion. */
   private settled = 0;
   private turnActive = false;
-  /** The session an `interrupt()` is aborting, so only ITS settle is deferred to that interrupt. */
-  private abortingSession: PiSession | null = null;
-  /** Pi settled while `interrupt()` was still aborting, so completing the turn is `interrupt()`'s. */
-  private settledDuringAbort = false;
+  /**
+   * The sessions an `interrupt()` is aborting, so only THEIR settle is deferred to the interrupt
+   * that owns each. A clear mid-abort lets a second interrupt abort the replacement while the
+   * first is still waiting, so this cannot be one slot: the first's exit would release the second's.
+   */
+  private readonly abortingSessions = new Set<PiSession>();
+  /** Aborting sessions Pi settled meanwhile, so completing their turn is that interrupt's to do. */
+  private readonly settledWhileAborting = new Set<PiSession>();
   /** The interrupt in progress on `session`; a second one on it waits rather than racing its queue clear. */
   private interrupting: { session: PiSession; promise: Promise<void> } | null = null;
   private activeUserMessageSeen = false;
@@ -345,6 +349,8 @@ class PiSdkSession implements SdkSessionHandle {
     const images = turn.images?.length
       ? await Promise.all(turn.images.map((image) => encodeImage(image.path, image.mediaType)))
       : undefined;
+    // A stop during the interrupt wait or the image encode leaves nothing to hand the text to.
+    this.requireLive();
     const session = this.session;
     const sessionId = session.sessionId;
     const sessionFile = session.sessionFile;
@@ -368,11 +374,14 @@ class PiSdkSession implements SdkSessionHandle {
       }
     }
     let counted = false;
+    // The entry THIS dispatch counted: eviction can drop it and a later send of the same text
+    // can start a fresh one, which this dispatch's rollback must not touch.
+    let countedEntry: { count: number; firstOffset: number | null; firstFileId: string | null } | null = null;
     const decrementCount = (): void => {
       if (!counted || !fingerprint) return;
       counted = false;
       const entry = sessionCounts.get(fingerprint);
-      if (!entry) return;
+      if (!entry || entry !== countedEntry) return;
       if (entry.count > 1) entry.count -= 1;
       else sessionCounts.delete(fingerprint);
     };
@@ -381,8 +390,10 @@ class PiSdkSession implements SdkSessionHandle {
         existing.count += 1;
         sessionCounts.delete(fingerprint);
         sessionCounts.set(fingerprint, existing);
+        countedEntry = existing;
       } else {
-        sessionCounts.set(fingerprint, { count: 1, firstOffset: priorStartOffset, firstFileId: priorStartFileId });
+        countedEntry = { count: 1, firstOffset: priorStartOffset, firstFileId: priorStartFileId };
+        sessionCounts.set(fingerprint, countedEntry);
       }
       if (sessionCounts.size > PiSdkSession.MAX_DISPATCHED_FINGERPRINTS_PER_SESSION) {
         const pinned = new Set<string>([fingerprint]);
@@ -557,7 +568,7 @@ class PiSdkSession implements SdkSessionHandle {
     // Held across the abort: a clear can replace `this.session` while it is awaited, and the
     // replacement's turn and steers are not this interrupt's to settle or drop.
     const aborted = this.session;
-    this.abortingSession = aborted;
+    this.abortingSessions.add(aborted);
     try {
       if (!aborted.idle) {
         await aborted.abort();
@@ -575,12 +586,9 @@ class PiSdkSession implements SdkSessionHandle {
         if (lost.length > 0) this.note(droppedMessagesNote(lost));
       }
     } finally {
-      this.abortingSession = null;
+      this.abortingSessions.delete(aborted);
       // `abort()` threw after Pi had settled: no later event will complete the turn.
-      if (this.settledDuringAbort) {
-        this.settledDuringAbort = false;
-        if (this.session === aborted) this.completeTurn(true);
-      }
+      if (this.settledWhileAborting.delete(aborted) && this.session === aborted) this.completeTurn(true);
       this.ui.resume();
     }
   }
@@ -766,7 +774,7 @@ class PiSdkSession implements SdkSessionHandle {
         // Pi emits this BEFORE `abort()` resolves, while it still holds the queued steers. An
         // interrupt completes the turn itself once it has cleared them, so the steers are not
         // reported undelivered while Pi could still deliver them.
-        if (this.abortingSession === this.session) this.settledDuringAbort = true;
+        if (this.abortingSessions.has(this.session)) this.settledWhileAborting.add(this.session);
         else this.completeTurn(false);
         return;
       case "thinking_level_changed":

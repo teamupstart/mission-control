@@ -58,6 +58,11 @@ export class FakePiSession implements PiSession {
   queuedSteers: string[] = [];
   /** Holds the NEXT `abort()` from resolving until it settles, so a test can act mid-abort. */
   abortGate: Promise<void> | null = null;
+  /**
+   * Makes the NEXT `abort()` end the run only once its gate opens, so Pi's `agent_settled` arrives
+   * after a caller has already been waiting - a run that takes time to unwind, not one that was idle.
+   */
+  settleAfterGate = false;
   /** Holds the NEXT `prompt()` before Pi reports anything, as input hooks and auth checks do. */
   preflightGate: Promise<void> | null = null;
   /** Makes the NEXT `prompt()` end as Pi's `handled`: an input hook or extension command took it. */
@@ -185,14 +190,17 @@ export class FakePiSession implements PiSession {
    */
   async abort(): Promise<void> {
     this.aborts += 1;
+    const gate = this.abortGate;
+    this.abortGate = null;
+    const lateSettle = this.settleAfterGate;
+    this.settleAfterGate = false;
+    if (lateSettle) await gate;
     const wasRunning = this.streaming;
     this.streaming = false;
     this.idle = true;
     // Pi emits `agent_settled` BEFORE `abort()` resolves, while it still holds its queued steers.
     if (wasRunning) this.emit({ type: "agent_settled" });
-    const gate = this.abortGate;
-    this.abortGate = null;
-    await gate;
+    if (!lateSettle) await gate;
   }
 
   async setModel(model: PiModelRef): Promise<void> {

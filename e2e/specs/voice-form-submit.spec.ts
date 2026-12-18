@@ -7,17 +7,38 @@ import { VOICE_FORM_CLAIM_HEADER, VOICE_FORM_OPERATION_HEADER } from "../../src/
 import type { VoiceFormCheck } from "../../src/shared/voice.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { attachTrail, recordTrail, withState, type Trail } from "../fixtures/failure-trail.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { activityListener, formTurns, offered, releaseTurn } from "../fixtures/voice-form.ts";
 import { beListener, sayAccepted } from "../fixtures/voice.ts";
 import { setupCards } from "../fixtures/voice-cards.ts";
 
+let trail: Trail;
+
 test.beforeEach(async ({ dashboard: page, daemon }) => {
+  trail = recordTrail(page, path => path === "/api/voice/forms" || path === "/api/tasks");
   await setupCards(page, daemon);
   expect((await page.request.put(daemon.baseURL + "/api/feature-flags", {
     data: { kind: "flag", id: "voice-form-fill", enabled: true },
   })).ok()).toBe(true);
+});
+
+// Stop is lost or never reached when the dialog is not in the state the spec expects. Record
+// what the dialog showed, not what it said.
+test.afterEach(async ({ dashboard: page }, testInfo) => {
+  await attachTrail(testInfo, "voice-form-trail", trail, () => page.evaluate(() => {
+    const dialog = document.querySelector('[role="dialog"]');
+    const stop = [...(dialog?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
+      .find(button => (button.getAttribute("aria-label") ?? button.textContent) === "Stop voice submission");
+    const box = stop?.getBoundingClientRect();
+    return {
+      dialogOpen: !!dialog,
+      stop: stop ? { disabled: stop.disabled, top: box!.top, bottom: box!.bottom, viewportHeight: innerHeight } : null,
+      statusRoles: [...(dialog?.querySelectorAll('[role="status"]') ?? [])].map(el => el.getAttribute("aria-label")),
+      focused: document.hasFocus(),
+    };
+  }));
 });
 
 function observeDispatch(page: Page) {
@@ -1035,7 +1056,9 @@ test.describe("native dispatch preparation", () => {
         const outcome = page.waitForResponse(response =>
           response.url().endsWith("/api/tasks") && response.request().method() === "POST");
         await sayAccepted(daemon, "Add to backlog");
-        await expect.poll(() => existsSync(entered)).toBe(true);
+        await withState(() => expect.poll(() => existsSync(entered)).toBe(true), () => ({
+          taskPosts: posts.length, held: existsSync(hold), status,
+        }));
         await expect(submission).toContainText("Preparing Add to backlog");
 
         await stop.click();

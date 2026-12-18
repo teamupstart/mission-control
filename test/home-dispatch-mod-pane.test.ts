@@ -186,7 +186,7 @@ test("a refused answer keeps what was typed and says why", async () => {
   r.draw().inputs![0]!.onInput("free text");
   await r.draw().inputs![0]!.onSubmit("free text");
   const view = r.draw();
-  assert.match(all(view), /✗ this question takes an option, not text Nothing was sent\./);
+  assert.match(all(view), /✗ This question takes an option, not text\. Nothing was sent\./);
   assert.equal(view.inputs![0]!.value, "free text");
   assert.equal(r.ctl.needsYou().length, 1);
 });
@@ -229,7 +229,7 @@ test("a stale revision the daemon catches is refused too, with its own reason", 
   r.draw();
   r.answerWith(() => ({ status: 409, body: { error: "the plan changed; show the new revision before approving" } }));
   await r.fake.press("Approve rev rev01234");
-  assert.match(all(r.draw()), /✗ the plan changed; show the new revision before approving Nothing was sent\./);
+  assert.match(all(r.draw()), /✗ The plan changed; show the new revision before approving\. Nothing was sent\./);
   assert.equal(r.ctl.needsYou().length, 1);
 });
 

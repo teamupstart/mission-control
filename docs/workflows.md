@@ -507,17 +507,23 @@ bindable. To have new tasks use your copy, publish it and choose it in each task
 
 #### Built-in repair settings
 
-Repair settings are editable on every built-in in both Pipeline and Graph. All built-ins
-ship with **15 maximum repair rounds** for new bindings. Saving repair settings applies to
-new bindings of any published version, including bindings Foreman creates. Existing bindings
-keep the settings they copied. Reset follows the defaults shipped by the installed build.
-For workflows you own, edit these fields in the draft and publish the version.
+Repair settings are editable on every built-in in both Pipeline and Graph. **No-Mistakes Review
+(High Rigor)**, **General Review**, and **Bug Fix Review** ship with **15 maximum repair rounds**
+and **5** per judge; **Plan Validation**, **Local Plan Validation**, and **Documentation Review**
+ship with **10 maximum repair rounds** and **3** per judge (all with **Skip this judge and
+continue** selected). Saving repair settings applies to new bindings of any published version,
+including bindings Foreman creates. Existing bindings keep the settings they copied. Reset follows
+the defaults shipped by the installed build. For workflows you own, edit these fields in the draft
+and publish the version.
 
-#### Per-judge repair limits preview
+#### Per-judge repair limits
 
 Set **Maximum repair rounds per judge** and choose what happens when a judge reaches its limit
-in Workflow settings. All built-ins ship with **7** per judge and **Skip this judge and continue**
-selected. See [Workflow judge repair limits](feature-flags.md#workflow-judge-repair-limits) for the flag controls.
+in Workflow settings. New workflow drafts default to **15** overall repair rounds, **5** per judge,
+and **Skip this judge and continue**. Built-in workflows ship with **15 / 5** for code reviews
+(**No-Mistakes Review (High Rigor)**, **General Review**, **Bug Fix Review**) and **10 / 3** for
+plan and documentation reviews (**Plan Validation**, **Local Plan Validation**, **Documentation
+Review**). Per-judge repair limits are always active by default.
 Each Persona node gets its own allowance after its first review. Repeated attempts and
 evidence captures within one round count once. Commands and GitHub Inspector use their
 own budgets. Once the workflow uses its full repair allowance, a request for another
@@ -529,8 +535,7 @@ repair is refused and the run moves to a blocked state.
   **Skip judge and continue** or **Cancel run**.
 
 See [judge policy capture and inheritance](workflow-system.md#judge-policy-inheritance) for
-how bindings get their policy. Turning off the feature prevents new judge-limit decisions.
-A run that has already skipped a judge or paused for a decision keeps that state.
+how bindings get their policy.
 Built-in repair overrides are installation settings
 in the daemon database. They are saved through `PUT /api/workflows/:id/round-limit` and are
 outside the settings backup.
@@ -589,7 +594,7 @@ a seeding step that could half-run. It is compiled into the build beside the Per
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
 draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,
 and Pipeline generates the connections. On the ordinary repair path, a failure returns the submission
-to Session. [Per-judge repair limits](#per-judge-repair-limits-preview) govern what happens when a
+to Session. [Per-judge repair limits](#per-judge-repair-limits) govern what happens when a
 judge reaches its allowance. The last stage's pass reaches End.
 
 There are two kinds of stage, and the difference is what they do to the run:
@@ -599,7 +604,7 @@ There are two kinds of stage, and the difference is what they do to the run:
 - An **evaluation** stage holds one or more Persona reviewers and deterministic Checks. They
   all read the same submission. A stage with two or more members uses an all-pass Join that
   waits for a passing result from each member. A judge skipped under
-  [per-judge repair limits](#per-judge-repair-limits-preview) supplies its own passing result.
+  [per-judge repair limits](#per-judge-repair-limits) supplies its own passing result.
   The Join still waits for passing results from the other members.
 - A **[session action](#session-actions)** stage holds exactly one action and no members. It
   does not judge the work - it *sends* an instruction to the bound session, waits for that
@@ -892,7 +897,14 @@ staging tools, preserves the failed submission's reserved evidence and coverage,
 resumes in a same-round `pull_request_draft_capture` segment once the session stages the matching
 draft and settles. Non-repairable capture failures such as pin or scope mismatches, missing
 repository slots, or an unavailable assessment model remain distinct in `capture_error`, and an
-unfinished capture can retry with a candidate restaged under the same pin. A verified unchanged
+unfinished capture can retry with a candidate restaged under the same pin. Before an unavailable
+assessment model blocks the run, Preflight retries once after 5 seconds when the call failed in a
+way likely to clear: a crash, a timeout, an empty reply, or a provider capacity or rate refusal.
+Exhausted usage, a required sign-in and a turn limit are not retried. The
+`pull_request_draft_preflight_unavailable` capture error names the provider, the model, the
+failing step (the assessment or its attribution audit) and the runner's own bounded error, so the
+dashboard says why Preflight could not run rather than only that it could not. That error is
+scrubbed of credentials, such as a proxy URL's user and password or a Bearer token, before the run stores it. A verified unchanged
 checkout needs no publication even if the author staged a candidate. An action with Pull Request
 completion asks the session to acknowledge the no-change result. Custom actions with a different
 completion type still receive their authored prompt and any required skill invocation. When
@@ -1572,7 +1584,10 @@ instead of falling back to the live Goal, and the run stays visible and diagnosa
 Repository state, transcript evidence, evidence metadata, prior Persona feedback, automated
 deliveries, and author coverage never enter criterion extraction. A separate source reconciliation call receives only those stable criteria
 and bounded author claim ids and text. Its schema and failure boundary are independent, so invalid
-mapping output leaves stable extraction intact and fails closed to deterministic mappings. Each
+mapping output leaves stable extraction intact and fails closed to deterministic mappings. The
+mapping prompt names its required keys, and a second mapping attempt after an unusable reply
+states what was wrong (the schema issue, never the reply), so a provider that cannot enforce the
+schema is not handed the identical request twice. Each
 150-second attempt cannot replace the raw evidence. An unparsable reply gets one fresh 150-second
 attempt; invalid, timed-out, or unavailable stable compaction produces a deterministic visible
 fallback.
@@ -1981,7 +1996,11 @@ immutable source supplied them. A run created before the intent snapshot existed
 behaviour: it compacts per submission and a preflight child reuses its parent's criteria only
 when their intent fingerprints match. The LLM ledger records stable extraction as
 `context_compaction`, semantic claim mapping as `context_reconciliation`, and no call for
-deterministic reuse.
+deterministic reuse. A capture-time call that fails before answering records the provider's own
+verdict where it gave one (`<purpose>_provider_retryable`, `<purpose>_token_exhausted`,
+`<purpose>_turn_limit` or `provider_authentication_required`) and `<purpose>_infrastructure`
+otherwise, and the daemon log's `model_call_finished` line carries the runner's bounded,
+secret-scrubbed error as its `message`.
 The operator may instead use **Continue to review** in the run detail. The action explains that it
 sends the current packet to reviewers without resolving the evidence preflight gaps and that Test
 Evidence Auditor may still reject it. The click records a standard append-only operator decision;

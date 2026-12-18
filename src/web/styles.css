@@ -49476,3 +49476,136 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
   grid-column: 1 / -1;
   margin-top: 6px;
 }
+
+/* Focused Inbox Phase 3: conversation summary cards, expanded originals, and safe handoff guards */
+.voice-reply-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.voice-reply-summary-latest {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.voice-reply-summary-kicker {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-reply-summary-kicker .inbox-written-preview-label {
+  margin-bottom: 0;
+}
+
+.voice-reply-time {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.voice-reply-summary-conflict {
+  border-color: color-mix(in oklab, var(--attention) 44%, var(--border));
+}
+
+.voice-reply-summary-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-reply-summary-timeline-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.4;
+}
+
+.voice-reply-summary-source {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.voice-reply-summary-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.voice-reply-group-actions {
+  margin-top: 2px;
+}
+
+.voice-reply-originals {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.voice-reply-original {
+  background: var(--bg-2);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-reply-original-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.voice-reply-original-index {
+  font-weight: 600;
+}
+
+.voice-reply-original-tag {
+  color: var(--attention);
+  font-weight: 500;
+}
+
+.voice-reply-original-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.voice-reply-original-actions {
+  margin-top: 0;
+}
+
+.voice-reply-selected-original {
+  border: 1px solid color-mix(in oklab, var(--select) 45%, var(--border));
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-2);
+}
+
+.voice-reply-handoff-guard,
+.voice-reply-batch-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid color-mix(in oklab, var(--attention) 42%, var(--border));
+}
+
+.voice-reply-history-unavailable {
+  font-size: 12px;
+}

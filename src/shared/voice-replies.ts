@@ -772,3 +772,24 @@ export const REPLY_REMOVAL_REASON_LABELS: Record<ReplyRemovalReason, string> = {
 };
 
 export const ReplyMuteRequestSchema = z.object({ sourceKey: SpeakerSourceKeySchema }).strict();
+
+/** Maximum number of distinct Reply IDs accepted per `POST /api/voice/replies/read-batch` transaction. */
+export const VOICE_REPLY_READ_BATCH_LIMIT = 1000;
+
+/** Bounded format for deterministic snapshot tokens (`v1:<64 lowercase hex>`). */
+export const VOICE_REPLY_SNAPSHOT_TOKEN_RE = /^v1:[0-9a-f]{64}$/;
+
+/**
+ * `POST /api/voice/replies/read-batch`: mark an explicit captured subset of unread Replies in one
+ * conversation group read. Rejects duplicate IDs, oversized batches, missing group keys, or
+ * malformed snapshot tokens before touching storage.
+ */
+export const VoiceReplyReadBatchSchema = z.object({
+  ids: z.array(z.string().trim().min(1, "reply id cannot be empty").max(200))
+    .min(1, "at least one reply id is required")
+    .max(VOICE_REPLY_READ_BATCH_LIMIT, `at most ${VOICE_REPLY_READ_BATCH_LIMIT} replies can be marked read per request`)
+    .refine(ids => new Set(ids).size === ids.length, "duplicate reply ids are not allowed"),
+  groupKey: z.string().trim().min(1, "groupKey is required").max(256),
+  snapshotToken: z.string().regex(VOICE_REPLY_SNAPSHOT_TOKEN_RE, "snapshotToken is invalid"),
+}).strict();
+export type VoiceReplyReadBatchRequest = z.infer<typeof VoiceReplyReadBatchSchema>;

@@ -1,16 +1,21 @@
 import { dispatchIntentFor, type DispatchIntent } from "@shared/home-dispatch.ts";
 import {
   RUN_APPROVAL_LINE,
+  RUN_BACKLOG_LINE,
   RUN_BASH_LINE,
   RUN_MISMATCH_LINE,
   RUN_NOT_ASKED_LINE,
+  RUN_NOW_LINE,
   RUN_ONCE_LINE,
   RUN_PREVIEW_FIRST_LINE,
+  RUN_UNKNOWN_LINE,
+  approvesPreview,
   endsWithQuestion,
   filedATask,
   namesMctlRun,
   previewConfirmFrom,
   sameValues,
+  startModeIn,
 } from "@shared/headless-run-gate.ts";
 import { isPersonReply, type SubmittedPrompt } from "./launcher-tool.ts";
 
@@ -23,7 +28,7 @@ import { isPersonReply, type SubmittedPrompt } from "./launcher-tool.ts";
  *
  * Inside an open gate a preview (`dryRun`) is allowed. The turn that previewed ends, and the operator's
  * typed reply continues it (`clarifying`): a change request allows another preview, a withdrawal closes
- * the gate, and any other reply approves. After an approving reply exactly one real call is allowed, and
+ * the gate, a revision or a question keeps it open without approving, and only an affirmative reply approves. After an approving reply exactly one real call is allowed, and
  * only with the values of the last preview. The call spends the request only when its result says it
  * filed a task, so a call another hook vetoed or the operator declined at a permission prompt keeps it.
  * Claude's `mctl run` in Bash is refused outright. Pure state, no engine import, so a test drives it directly.
@@ -38,8 +43,14 @@ let clarifying = false;
 let previewedThisTurn = false;
 /** The values the last preview resolved, which the real call must repeat. `null` before a preview or when it was not ready. */
 let preview: Record<string, unknown> | null = null;
-/** The operator's typed reply came after the last preview, and did not withdraw. */
+/** The operator's typed reply came after the last preview, and approved it: a revision or a question does not. */
 let approved = false;
+/** When the task starts, as the operator asked: a preview that says otherwise is not approvable. */
+let startMode: DispatchIntent = "now";
+/** The last preview disagreed with the start mode and was dropped. */
+let modeConflict = false;
+/** A real call ended with no answer, so a task may exist: nothing is retried without a fresh preview and reply. */
+let unknownOutcome = false;
 
 /** A prompt that calls the request off. A substantive answer that also declines an option ("No, use backend", "don't run a review") is not one. */
 const OFF_WORDS = String.raw`cancel|never\s*mind|nevermind|forget (?:it|that)|abort|scrap (?:it|that)|call it off`;
@@ -61,6 +72,9 @@ export function resetRunGate(): void {
   previewedThisTurn = false;
   preview = null;
   approved = false;
+  startMode = "now";
+  modeConflict = false;
+  unknownOutcome = false;
 }
 
 /** Closes the gate and drops the preview, so nothing approved before it can be used. */
@@ -69,6 +83,8 @@ function close(): void {
   clarifying = false;
   approved = false;
   preview = null;
+  modeConflict = false;
+  unknownOutcome = false;
 }
 
 /**
@@ -91,7 +107,15 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
   // The reply to a preview that names Mission Control again ("yes, run it in Mission Control") still answers it.
   const replying = clarifying && preview !== null && !spent;
   if (replying) {
-    approved = true;
+    // The operator may change when it starts, in words, and so lifts a start mode a preview disagreed with.
+    startMode = startModeIn(prompt.text) ?? startMode;
+    approved = approvesPreview(prompt.text);
+    // A reply that moves the start mode away from the stored preview leaves that preview unapprovable until it is redone.
+    if (preview !== null && (preview.shelve === true) !== (startMode === "backlog")) {
+      preview = null;
+      modeConflict = true;
+      approved = false;
+    }
     open = true;
     clarifying = false;
     return null;
@@ -101,8 +125,12 @@ export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): Dispa
     spent = false;
     preview = null;
     approved = false;
+    startMode = matched;
+    modeConflict = false;
+    unknownOutcome = false;
   }
   // A reply to a question that is not about a preview keeps the request's own authority, and approves nothing.
+  if (matched === null && clarifying) startMode = startModeIn(prompt.text) ?? startMode;
   open = matched !== null || clarifying;
   clarifying = false;
   return matched;
@@ -129,7 +157,11 @@ export function runGateTaskRefusal(call: Record<string, unknown>): string | null
   if (!open) return RUN_NOT_ASKED_LINE;
   if (spent) return RUN_ONCE_LINE;
   if (call.dryRun === true) return null;
-  if (preview === null) return RUN_PREVIEW_FIRST_LINE;
+  if (preview === null) {
+    if (unknownOutcome) return RUN_UNKNOWN_LINE;
+    if (modeConflict) return startMode === "backlog" ? RUN_BACKLOG_LINE : RUN_NOW_LINE;
+    return RUN_PREVIEW_FIRST_LINE;
+  }
   if (!approved) return RUN_APPROVAL_LINE;
   return sameValues(valuesOf(call), preview) ? null : RUN_MISMATCH_LINE;
 }
@@ -140,9 +172,22 @@ export function runGateTaskRefusal(call: Record<string, unknown>): string | null
  * withdraws any approval; a real call spends the request only when the result says it filed a task.
  */
 export function runGateTaskResult(call: Record<string, unknown>, text: string | null, isError: boolean): void {
-  if (text === null || isError) return;
+  if (text === null) return;
+  if (isError) {
+    // A real call that timed out or lost its answer may still have filed a task, and the approval must not file it twice.
+    if (call.dryRun !== true && /may already exist/i.test(text)) {
+      preview = null;
+      approved = false;
+      unknownOutcome = true;
+    }
+    return;
+  }
   if (call.dryRun === true) {
-    preview = previewConfirmFrom(text);
+    const confirm = previewConfirmFrom(text);
+    // A preview whose start disagrees with what the operator asked for (a shelved task previewed as a start) is not approvable.
+    modeConflict = confirm !== null && (confirm.shelve === true) !== (startMode === "backlog");
+    preview = modeConflict ? null : confirm;
+    if (preview !== null) unknownOutcome = false;
     previewedThisTurn = true;
     approved = false;
     return;

@@ -151,10 +151,14 @@ const BACKLOG_NAMED = new RegExp(
     String.raw`|\bbacklog\s+(?:tasks?|items?|tickets?|it|this|that)\b|\bsave\b[^.!?]*\bfor\s+later\b|\bshelv(?:e|es|ed|ing)\b|\b(?:queue|park)\s+(?:it|this|that|these|them|up|a|an|the|my)\b`,
   "i",
 );
+/** A clock time: "3 pm", "3:30", "noon". It sits apart from the word list because "p.m." ends in a dot. */
+const CLOCK_TIME = /\b\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?)(?!\w)|\b\d{1,2}:\d{2}\b|\b(?:noon|midnight)\b/i;
+/** A sentence that asks how, whether or where instead of handing work over: "How do I create a task in Mission Control?". "Could you create a task ..." is a request and stays eligible. */
+const INSTRUCTION_QUESTION = /^\W*(?:how|what|where|why|which|who|when|does|do|did|is|are|was|were|explain|describe|tell me (?:how|what|where|why|whether)|if|whether|(?:can|could|would|will|should|may|might)\s+(?:i|we|one|someone|anyone|it)\b)/i;
 /** A time word: it makes "schedule" a request for later, and "later" itself is one. */
 const TIME_WORD = /\b(?:later|tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:evening|afternoon|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|wed|thu|fri|\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}(?:st|nd|rd|th)|in\s+\d+\s+(?:minutes?|hours?|days?|weeks?))\b/i;
 /** Where one clause of a sentence ends and the next begins. */
-const CLAUSE_BREAK = /[,;:\u2013\u2014]|\s+-\s+|\s+(?:then|and then|after that|afterwards|but|so)\s+/gi;
+const CLAUSE_BREAK = /[,;\u2013\u2014]|:(?=\s|$)|\s+-\s+|\s+(?:then|and then|after that|afterwards|but|so)\s+/gi;
 /** Words that make "Mission Control" the name of an app being worked on ("the Mission Control Electron app") and not a place to send work. */
 const APP_PART = /^\s+(?:app|application|dashboard|ui|daemon|server|code|codebase|repo|repository|view|page|tab|mod|plugin|poller|settings|window|electron|extension|cli|api|docs|documentation|project|source|frontend|backend)\b/i;
 
@@ -219,11 +223,15 @@ function sentenceIntent(sentence: string): DispatchIntent | null {
     if (!addressed(sentence, start, end) || APP_PART.test(after) || /^['\u2019]s\s+(?!backlog)/i.test(after)) continue;
     const clause = clauseOf(sentence, start, end);
     if (BACKLOG_NAMED.test(clause)) return "backlog";
+    if (INSTRUCTION_QUESTION.test(clause)) continue;
     const asks = WORK_VERB.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
     if (!asks) continue;
-    // `schedule` alone starts the task now; a time word after it, in its clause, puts it off. So does a bare "later".
-    const later = /\blater\b/i.test(sentence) || sentence.split(CLAUSE_BREAK).some((part) => /\bschedule\b/i.test(part) && TIME_WORD.test(part.slice(part.search(/\bschedule\b/i))));
-    return later ? "backlog" : "now";
+    // `schedule` alone starts the task now; a time word after it puts it off. So does "later" that ends the dispatch
+    // instruction. Both are read in the clause that names Mission Control, so the task's own description
+    // ("fix the error shown when the client reconnects later") cannot change when it starts.
+    const scheduled = /\bschedule\b/i.exec(clause);
+    const timed = scheduled !== null && (TIME_WORD.test(clause.slice(scheduled.index)) || CLOCK_TIME.test(clause.slice(scheduled.index)));
+    return timed || /\blater\W*$/i.test(clause.trimEnd()) ? "backlog" : "now";
   }
   return null;
 }
@@ -240,8 +248,8 @@ function sentenceIntent(sentence: string): DispatchIntent | null {
  * task verb: run, start, kick off, spin up, launch, send, dispatch, hand, delegate, schedule, or
  * create, add, file, open or make with a task noun. How far the verb is from the name does not matter,
  * so a long request still matches. A bare "create a task" or "spin up a subagent" never matches.
- * A named backlog (backlog, shelve, queue or park an object), a bare "later", or `schedule` followed by a
- * time word in its clause gives `backlog`; otherwise a match is `now`. Work that merely concerns
+ * A named backlog (backlog, shelve, queue or park an object), "later" ending the dispatch clause, or `schedule` followed by a
+ * time word or clock time in its clause gives `backlog`; otherwise a match is `now`. Work that merely concerns
  * Mission Control, such as building it, does not match. It lives here, in browser-safe shared code,
  * because the mod runs it on the prompt as typed and sends nothing to the daemon. P3 owns it; the
  * home-session rules in `src/server/home-dispatch/sessions.ts` re-export it.

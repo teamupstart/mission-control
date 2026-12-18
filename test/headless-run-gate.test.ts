@@ -33,17 +33,17 @@ const REAL = { ...CONFIRM };
 const STARTED = "Started: Nova.";
 
 /** Opens the gate with a typed request, previews, and ends the turn on the preview. */
-function previewTurn(request = "run this in mission control: fix the flaky retro test"): void {
+function previewTurn(request = "run this in mission control: fix the flaky retro test", confirm: Record<string, unknown> = CONFIRM): void {
   resetRunGate();
   assert.notEqual(runGatePrompt(typed(request)), null);
   assert.equal(runGateTaskRefusal(PREVIEW), null);
-  runGateTaskResult(PREVIEW, previewText(), false);
+  runGateTaskResult(PREVIEW, previewText(confirm), false);
   runGateTurnComplete("Here is the preview. Say go to start it.", undefined);
 }
 
 /** The same, then the operator's typed approval. */
-function approvedPreview(request?: string): void {
-  previewTurn(request);
+function approvedPreview(request?: string, confirm?: Record<string, unknown>): void {
+  previewTurn(request, confirm);
   assert.equal(runGatePrompt(typed("go ahead")), null, "a reply to a preview carries no hint of its own");
 }
 
@@ -57,6 +57,7 @@ test("the hint tells Claude to preview with run_task, show it whole, wait, then 
   assert.match(hint, /title, never an id/);
   assert.match(hint, /standalone brief/);
   assert.match(hint, /It starts now unless they name the backlog/);
+  assert.match(hint, /workflowId: null for no After work/, "an explicit After work choice is carried into the preview");
   assert.ok(!hint.includes("--session"), "no mctl run wording");
   assert.ok(!hint.includes("mctl run"), "no mctl run wording");
   assert.ok(!/any other way/.test(hint), "the old catch-all is gone");
@@ -220,6 +221,8 @@ test("the values a preview sends back are read from the last marker, whatever th
   assert.ok(!sameValues({ a: [1, 2] }, { a: [2, 1] }));
   assert.ok(filedATask("Started: Nova."));
   assert.ok(filedATask("Saved to the backlog: Nova."));
+  assert.ok(filedATask("Saved as waiting (not started yet): Nova. It waits on Atlas and starts when they finish."));
+  assert.ok(!filedATask("The operator did not approve the start in Mission Control. Nothing was created and nothing was trusted."));
   assert.ok(!filedATask("Mission Control refused: x. Nothing was created."));
   assert.ok(!filedATask(previewText()));
 });
@@ -351,8 +354,8 @@ test("the budget is spent only when the real call filed a task", () => {
 });
 
 test("saving to the backlog spends the budget too, and the operator's next typed request renews it", () => {
-  approvedPreview("save this to the mission control backlog: fix the retro test");
-  runGateTaskResult(REAL, "Saved to the backlog: Nova.", false);
+  approvedPreview("save this to the mission control backlog: fix the retro test", { ...CONFIRM, shelve: true });
+  runGateTaskResult({ ...CONFIRM, shelve: true }, "Saved to the backlog: Nova.", false);
   assert.ok(runGateTaskRefusal(REAL));
   runGateTurnComplete("Saved it to the backlog.", undefined);
   assert.equal(runGatePrompt(typed("run another task in mission control: fix the retry test")), "now");
@@ -381,4 +384,116 @@ test("a reply to an unrelated question approves nothing, and a subagent's turn e
   assert.equal(runGateTaskRefusal(PREVIEW), null);
   runGateTurnComplete("done", "agent-1");
   assert.equal(runGateTaskRefusal(PREVIEW), null, "the subagent's turn ending closed nothing");
+});
+
+/* ----------------------------------------------------- review follow-ups */
+
+test("a clock time after schedule is a request for later", () => {
+  for (const tail of ["for 3 pm", "at 3pm", "at 3:30", "at 3 p.m.", "for 9 am", "for noon", "at midnight"]) {
+    assert.equal(dispatchIntentFor(`Schedule a task in Mission Control ${tail}`), "backlog", tail);
+  }
+  assert.equal(dispatchIntentFor("Schedule a task in Mission Control to fix the 3 failing tests"), "now", "a number alone is not a time");
+});
+
+test("a request for instructions is not a hand-off, and a polite request is", () => {
+  for (const words of [
+    "How do I create a task in Mission Control?",
+    "How can I file a ticket in Mission Control",
+    "Can I create a task in Mission Control?",
+    "What does it take to create a task in Mission Control?",
+    "Where do I spin up a subagent in Mission Control?",
+  ]) assert.equal(dispatchIntentFor(words), null, words);
+  for (const words of [
+    "Could you create a task in Mission Control to fix the retro test?",
+    "Can you run this in Mission Control?",
+    "Would you file a ticket in Mission Control for the flaky test",
+    "Please create a task in Mission Control for the flaky test",
+  ]) assert.equal(dispatchIntentFor(words), "now", words);
+});
+
+test("timing words in the task's own description do not change when it starts", () => {
+  assert.equal(dispatchIntentFor("Run this in Mission Control: fix the error shown when the client reconnects later"), "now");
+  assert.equal(dispatchIntentFor("Run this in Mission Control, then fix the error shown tomorrow"), "now");
+  assert.equal(dispatchIntentFor("Run this in Mission Control later"), "backlog", "later that ends the instruction still counts");
+  assert.equal(dispatchIntentFor("Schedule this in Mission Control: fix the error shown at 3 pm"), "now", "a time inside the description is not the schedule");
+});
+
+test("the Bash refusal also reads forms the shell resolves first", () => {
+  for (const command of [
+    "m=mctl; $m run x",
+    '"$MCTL" run x',
+    "$(which mctl) run x",
+    'eval "mctl run x"',
+    "sh -c 'mctl run x'",
+    "for i in 1 2; do mctl run x; done",
+    "xargs -I{} mctl run {} < tasks.txt",
+  ]) assert.ok(namesMctlRun(command), command);
+  for (const command of ["cd $REPO && mctl doctor && npm run build", "mctl ls | grep run", "echo run mctl", "mctl describe task run-1"]) {
+    assert.ok(!namesMctlRun(command), command);
+  }
+});
+
+test("only an affirmative reply approves the preview: a revision or a question keeps the gate open without approving", () => {
+  for (const reply of ["use opus instead", "which repository is that?", "make it high effort", "yes, but use opus", "what is the after work?", "wait, hold on", "the poller one"]) {
+    previewTurn();
+    assert.equal(runGatePrompt(typed(reply)), null, reply);
+    assert.match(runGateTaskRefusal(REAL) ?? "", /has not replied to the preview|Preview first/, reply);
+    assert.equal(runGateTaskRefusal(PREVIEW), null, `${reply}: the gate stays open for a revision`);
+  }
+  for (const reply of ["yes", "Yes, go ahead", "looks good", "LGTM", "ok", "go", "do it", "approved", "sounds good, start it"]) {
+    previewTurn();
+    runGatePrompt(typed(reply));
+    assert.equal(runGateTaskRefusal(REAL), null, reply);
+  }
+});
+
+test("the requested start mode is kept: a conflicting preview is not approvable until the operator changes it", () => {
+  // A shelve request previewed as an immediate start.
+  previewTurn("shelve this in mission control: fix the flaky retro test");
+  runGatePrompt(typed("yes"));
+  assert.match(runGateTaskRefusal(REAL) ?? "", /asked for the backlog, so preview again with shelve true/);
+  // The right preview is approvable.
+  const shelved = { ...CONFIRM, shelve: true };
+  runGateTaskResult(PREVIEW, previewText(shelved), false);
+  runGateTurnComplete("Preview shown.", undefined);
+  runGatePrompt(typed("yes"));
+  assert.equal(runGateTaskRefusal(shelved), null);
+  assert.match(runGateTaskRefusal(REAL) ?? "", /exactly the values/);
+  // The reverse: no backlog asked, a shelved preview.
+  previewTurn("run this in mission control: fix the flaky retro test", shelved);
+  runGatePrompt(typed("yes"));
+  assert.match(runGateTaskRefusal(shelved) ?? "", /did not ask for the backlog, so preview again without shelve/);
+  // The operator changes it in words: the stored preview no longer matches, so it is redone.
+  previewTurn("shelve this in mission control: fix the flaky retro test", shelved);
+  runGatePrompt(typed("actually start it now"));
+  assert.match(runGateTaskRefusal(shelved) ?? "", /did not ask for the backlog/);
+  runGateTaskResult(PREVIEW, previewText(), false);
+  runGateTurnComplete("Preview shown.", undefined);
+  runGatePrompt(typed("yes"));
+  assert.equal(runGateTaskRefusal(REAL), null, "the operator changed the mode, so a start preview is approvable");
+});
+
+test("a real call that ended without an answer may have filed a task: it needs a fresh preview and reply", () => {
+  approvedPreview();
+  runGateTaskResult(REAL, "Could not reach Mission Control: timeout. If this was the real call, the task may already exist: check the backlog before running this again.", true);
+  assert.match(runGateTaskRefusal(REAL) ?? "", /Check the backlog/);
+  // A fresh preview and the operator's reply make a new approval possible.
+  assert.equal(runGateTaskRefusal(PREVIEW), null);
+  runGateTaskResult(PREVIEW, previewText(), false);
+  runGateTurnComplete("Preview shown.", undefined);
+  runGatePrompt(typed("yes, nothing is in the backlog"));
+  assert.equal(runGateTaskRefusal(REAL), null);
+  // A refusal that says nothing was created keeps the approval as it was.
+  runGateTaskResult(REAL, "Mission Control refused: Live delivery is off. Nothing was created.", true);
+  assert.equal(runGateTaskRefusal(REAL), null);
+});
+
+test("an explicit After work choice is carried through the confirmation", () => {
+  const none = { ...CONFIRM, workflowId: null };
+  const review = { ...CONFIRM, workflowId: "review" };
+  approvedPreview("run this in mission control with no after work: fix the flaky retro test", none);
+  assert.equal(runGateTaskRefusal(none), null, "no After work, as previewed");
+  assert.match(runGateTaskRefusal(review) ?? "", /exactly the values/, "the configured default cannot replace the choice");
+  const { workflowId: _omitted, ...without } = none;
+  assert.match(runGateTaskRefusal(without) ?? "", /exactly the values/, "an omitted After work is not the previewed one");
 });

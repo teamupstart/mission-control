@@ -33,7 +33,7 @@ function world(on: On) {
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
   const seen = { commands: [] as string[], hints: [] as string[], tools: [] as string[], taskCalls: [] as unknown[] };
-  const engine = { outcome: "tool" as "tool" | "veto" | "declined" | "error" };
+  const engine = { outcome: "tool" as "tool" | "veto" | "declined" | "error" | "unknown" };
   on("ui.log", () => ({ value: undefined }));
   on("command.register", (_, e) => ({ value: { command: e.name } }));
   on("tool.register", (_, e) => {
@@ -56,6 +56,7 @@ function world(on: On) {
       seen.taskCalls.push(e);
       if (engine.outcome === "veto") return { deny: "another plugin said no" };
       if (engine.outcome === "declined") return { result: "The user doesn't want to proceed with this tool use.", text: "The user doesn't want to proceed with this tool use.", isError: true };
+      if (engine.outcome === "unknown") return { result: "Could not reach Mission Control: timeout. If this was the real call, the task may already exist: check the backlog before running this again.", text: "Could not reach Mission Control: timeout. If this was the real call, the task may already exist: check the backlog before running this again.", isError: true };
       if (engine.outcome === "error") return { result: "Mission Control refused: Live delivery is off. Nothing was created.", text: "Mission Control refused: Live delivery is off. Nothing was created.", isError: true };
       const text = e.dryRun === true ? PREVIEW_TEXT() : STARTED;
       return { result: text, text };
@@ -200,6 +201,42 @@ test("a change request allows another preview, and the real call must match the 
   await $.prompt.submit(typed("yes"));
   expect(seen.taskCalls.length).toBe(2);
   expect(answered(await task($, REAL))).toContain(STARTED);
+});
+
+test("a revision or a question after the preview does not approve it, and only an affirmative reply does", async ($, on) => {
+  const { clock } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
+  await task($, PREVIEW);
+  await turnEnds($, clock, "Here is the preview. Reply to start it.");
+  await $.prompt.submit(typed("use opus instead"));
+  expect(answered(await task($, REAL))).toMatch(/has not replied to the preview/);
+  await turnEnds($, clock, "Revised preview?");
+  await $.prompt.submit(typed("which repository is that?"));
+  expect(answered(await task($, REAL))).toMatch(/has not replied to the preview|Preview first/);
+  expect(answered(await task($, PREVIEW))).toContain("Mission Control task preview");
+  await turnEnds($, clock, "It is the mission-control repository.");
+  await $.prompt.submit(typed("yes"));
+  expect(answered(await task($, REAL))).toContain(STARTED);
+});
+
+test("a shelve request previewed as a start cannot be approved, and a call that ended without an answer needs a fresh approval", async ($, on) => {
+  const { clock, engine } = world(on);
+  await start($, clock);
+  await $.prompt.submit(typed("shelve this in mission control: fix the flaky retro test"));
+  await task($, PREVIEW);
+  await turnEnds($, clock, "Here is the preview. Reply to start it.");
+  await $.prompt.submit(typed("yes"));
+  expect(answered(await task($, REAL))).toMatch(/asked for the backlog, so preview again with shelve true/);
+  // A start request: the real call times out with an unknown outcome, so the approval is gone.
+  await $.prompt.submit(typed("run this in mission control: fix the flaky retro test"));
+  await task($, PREVIEW);
+  await turnEnds($, clock, "Here is the preview. Reply to start it.");
+  await $.prompt.submit(typed("yes"));
+  engine.outcome = "unknown";
+  expect(answered(await task($, REAL))).toContain("may already exist");
+  engine.outcome = "tool";
+  expect(answered(await task($, REAL))).toMatch(/Check the backlog/);
 });
 
 test("a withdrawal after the preview closes the gate", async ($, on) => {

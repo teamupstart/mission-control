@@ -227,6 +227,7 @@
   "GET /dispatch/residents": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/residents/profile-defaults": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/residents/profiles": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
+  "GET /dispatch/retros": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/runs/:taskId": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/runs/:taskId/events": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",
   "GET /dispatch/sessions": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"headless-mode\"}",

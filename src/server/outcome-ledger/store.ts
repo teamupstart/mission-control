@@ -452,6 +452,15 @@ export function retireWaitingRetroReports(taskId: string, takenId: string, at: n
   return Number(result.changes);
 }
 
+/** The open report (not attached, not retired) a retro filed for this review, if any: the retro told the ledger what it wrote, and the task's completion has not attached it yet. */
+export function waitingRetroReportForReview(reviewId: string): RetroReport | null {
+  const row = openDb()
+    .prepare(`SELECT * FROM retro_outcome_reports WHERE review_id = ? AND outcome_id IS NULL AND retired_at IS NULL
+      ORDER BY reported_at DESC, id DESC LIMIT 1`)
+    .get(reviewId) as unknown as RetroReportRow | undefined;
+  return row ? toReport(row) : null;
+}
+
 /** The report attached to an outcome row, if any. */
 export function retroReportForOutcome(outcomeId: string): RetroReport | null {
   const row = openDb()

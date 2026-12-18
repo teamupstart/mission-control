@@ -291,7 +291,7 @@ export type HomeDispatchStage = z.infer<typeof HomeDispatchStageSchema>;
  * the options' own ids and labels. `revisionHash` names exactly this version of it, and an answer
  * for any other version is refused.
  */
-const HomeDispatchDecisionFormSchema = z.object({
+export const HomeDispatchDecisionFormSchema = z.object({
   revisionHash: z.string(),
   body: z.string(),
   decisions: z.array(z.object({
@@ -515,6 +515,13 @@ export const HomeDispatchInboxItemSchema = z.object({
      * to the dashboard; a mod that reads it answers here instead. Absent for every other request.
      */
     form: HomeDispatchDecisionFormSchema.optional(),
+    /**
+     * True when this is the memory review of a retro (`request_plan_decisions` filed by a retro the
+     * daemon started, with the retro skill's add or skip decisions). The retro band above the Claude Code
+     * prompt answers it, so the pane leaves it out of Needs you; the dashboard still answers it.
+     * Optional and additive, so an older mod's parse ignores it.
+     */
+    retroReview: z.literal(true).optional(),
   }).optional(),
   resident: z.object({ runId: Text, name: z.string() }).optional(),
   /**
@@ -1141,6 +1148,9 @@ export const HOME_DISPATCH_ROUTES = [
   // (`src/shared/home-dispatch-workflow-band.ts`).
   { method: "GET", path: "/dispatch/workflow-runs", owner: "workflow-band" },
   { method: "GET", path: "/dispatch/workflow-runs/:id", owner: "workflow-band" },
+  // The retro band above the Claude Code prompt: the retros it tabs, from offer to history
+  // (`src/shared/home-dispatch-retro-band.ts`).
+  { method: "GET", path: "/dispatch/retros", owner: "retro-band" },
   // A choice pressed on the Claude Code agent setup row (docs/repo-setup.md); `start` by phase 2.
   { method: "POST", path: "/dispatch/repo-setup", owner: "repo-setup" },
 ] as const;

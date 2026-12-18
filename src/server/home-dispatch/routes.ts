@@ -25,6 +25,7 @@ import { runTaskHandler } from "./run-task.ts";
 import { runWatchHandler } from "./run-watch.ts";
 import { repoSetupChoiceHandler } from "./repo-setup.ts";
 import { registerSessionHandler } from "./sessions.ts";
+import { retroBandHandler } from "./retro-band.ts";
 import { workflowBandDetailHandler, workflowBandRunsHandler } from "./workflow-band.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
@@ -67,6 +68,7 @@ export function registerHomeDispatchRoutes(
   app.post("/dispatch/workflow-fixes", workflowFixHandler(deps, app));
   app.get("/dispatch/workflow-runs", workflowBandRunsHandler(deps));
   app.get("/dispatch/workflow-runs/:id", workflowBandDetailHandler(deps));
+  app.get("/dispatch/retros", retroBandHandler(deps));
   app.get("/dispatch/config", configHandler(deps));
   app.post("/dispatch/dispatch-options", dispatchOptionsHandler(deps));
   app.post("/dispatch/launcher/repos", launcherReposHandler(deps));

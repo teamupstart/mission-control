@@ -27,9 +27,18 @@ export const HEADLESS_RETRO_REFUSALS: Readonly<Record<RetroRefusalCode, string>>
     + "If the worker has since reloaded its skills, running it again now also works.",
 };
 
+/**
+ * The optional body of `POST /api/sessions/:id/retro` and `POST /dispatch/tasks/:taskId/retro`. There
+ * is still exactly one retro: `startNow` only decides, where the worker cannot receive text, whether
+ * its retro task is filed in the backlog (absent or false) or dispatched at once and answered `started`.
+ * It lives here, not in `protocol.ts`, so the Claude Code mod can send it without bundling the dashboard's protocol.
+ */
+export const RetroRequestSchema = z.object({ startNow: z.boolean().optional() });
+export type RetroRequest = z.infer<typeof RetroRequestSchema>;
+
 const TaskRefSchema = z.object({ id: z.string().min(1), title: z.string() });
 
-/** What starting a retro did: `sent` (typed into the live worker), `filed` (a backlog task), `started` (a follow-up task after a merge) or `queued`. */
+/** What starting a retro did: `sent` (typed into the live worker), `filed` (a backlog task), `started` (a task dispatched at once: the follow-up after a merge, or a retro `startNow` asked for) or `queued`. */
 export const HEADLESS_RETRO_OUTCOMES = ["sent", "filed", "started", "queued"] as const;
 export type HeadlessRetroOutcome = (typeof HEADLESS_RETRO_OUTCOMES)[number];
 

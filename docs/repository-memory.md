@@ -215,8 +215,10 @@ holds. `POST /dispatch/tasks/<task-id>/retro` starts the retro: it finds the tas
 the same route as above, so a live worker is typed the retro, a worker that cannot receive text gets
 a backlog task, and a merged pull request gets the one follow-up task (asked twice, it is the same
 task). Its refusals are worded for the command line, and a failed delivery says whether the text
-reached the worker's prompt box, so the caller knows whether a retry would type the retro twice. See
-[Headless mode](headless-mode.md#one-global-status).
+reached the worker's prompt box, so the caller knows whether a retry would type the retro twice. Its
+optional body `{ "startNow": true }` dispatches the retro task at once where the daemon would file it.
+Claude Code's retro band (`/mission-control-retros`) runs retros and answers their memory reviews
+this way: see [The retro band](headless-mode.md#the-retro-band-preview).
 
 ## When the dashboard offers one
 

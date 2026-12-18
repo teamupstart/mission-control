@@ -1103,6 +1103,43 @@ server.registerTool(
 );
 
 server.registerTool(
+  "get_launch_context",
+  {
+    title: "Show what Mission Control injected into a task at launch (read-only)",
+    description: "Operator tool, read-only: show what Mission Control injected into a task's session at launch, as the daemon stored it. " +
+      "Returns {task, liveSession, notice, launch: {sessionId, bytes, sections}}; each section has label, state (sent, absent, skipped or degraded), " +
+      "detail, bytes, note and text. The sections are standing instructions, the task skill, task context from shaping, and the Mission Control contract. " +
+      "A section whose record is no longer kept says so (state degraded, detail starting \"not kept\"); it never reads as \"none\". " +
+      "The states describe what Mission Control composed into the launch, not that the agent received it. " +
+      "Name the task by call sign, title or id, such as \"Quasar\". A name that fits several tasks is refused with the candidates: ask which, then call again with the id. " +
+      "Any task in any repository and of any origin is readable, and it needs no live worker session. " +
+      "Works from a hand-started Claude, Codex or Pi session without registering it. Refused inside a Mission Control worker. " +
+      "Needs the Headless mode preview. Show the sections to the operator as stored; do not summarize them away or rewrite them.",
+    inputSchema: {
+      task: z.string().min(1).describe("The task's call sign, title or id"),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ task }, extra) => {
+    try {
+      // `session` and `cwd` are how the daemon tells a worker from an operator's own session:
+      // a hand-started session is not tracked by the registry, so the daemon is told, not asked.
+      const query = new URLSearchParams({ task, cwd: process.cwd() });
+      if (SESSION_ID) query.set("session", SESSION_ID);
+      const res = await http(`/dispatch/launch-context?${query.toString()}`, "GET", undefined, false, untilCancelledOr(extra.signal, 30_000));
+      const text = await res.text();
+      if (!res.ok) {
+        const feature = /"feature":"headless-mode"/.test(text) ? " Headless mode is off: turn on the Headless mode preview in Mission Control." : "";
+        return textResult(`Could not read the launch context (${res.status}): ${text}${feature}`, true);
+      }
+      return textResult(JSON.stringify(JSON.parse(text), null, 2));
+    } catch (err) {
+      return textResult(`Could not reach Mission Control: ${String(err)}`, true);
+    }
+  },
+);
+
+server.registerTool(
   "update_task",
   {
     title: "Edit a backlog task",

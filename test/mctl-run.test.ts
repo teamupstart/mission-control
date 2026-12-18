@@ -170,7 +170,7 @@ test("the summary marks kind, After work, provider, model and effort as defaults
   assert.match(text, /model {7}Opus 5\.5 \(default\)/);
   assert.match(text, /effort {6}high \(default\)/);
   assert.match(text, /Next: mctl ls/);
-  // `open` is implemented and listed now, so its hint appears; `mctl describe` and the rest are still stubs.
+  // `open` is implemented and listed now, so its hint appears; the rest are still stubs.
   assert.match(text, /Next: mctl ls, mctl open Granite/);
   assert.doesNotMatch(text, /mctl (describe|logs)/, "a hint never names a command help does not list");
 });

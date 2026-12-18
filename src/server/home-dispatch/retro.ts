@@ -4,9 +4,12 @@ import {
   isRetroResponse,
   headlessRetroSuccess,
   isRetroRefusalCode,
+  RetroRequestSchema,
   type HomeDispatchRetroResult,
 } from "@shared/home-dispatch-retro.ts";
 import { callApi } from "../complete-and-close.ts";
+import { parseBody } from "../http-body.ts";
+import { isAgentCaller } from "../session-control.ts";
 import type { HomeDispatchDeps } from "./stub.ts";
 
 // `POST /dispatch/tasks/:taskId/retro`: start the retro for a task. The route finds the task's
@@ -19,9 +22,14 @@ import type { HomeDispatchDeps } from "./stub.ts";
 // repository on its own (the approval ceremony is the retro skill's), and the group is already
 // behind the loopback, token and `headless-mode` gates.
 
-/** `POST /dispatch/tasks/:taskId/retro`. No body: there is exactly one retro. */
+/**
+ * `POST /dispatch/tasks/:taskId/retro`. There is exactly one retro; the body's one optional field,
+ * `startNow`, is handed to the dashboard's route unchanged (see `RetroRequestSchema`).
+ */
 export const retroHandler = (deps: HomeDispatchDeps, app: Hono): Handler => async (c) => {
   const taskId = c.req.param("taskId") ?? "";
+  const parsed = await parseBody(c, RetroRequestSchema, { strict: true });
+  if (!parsed.ok) return parsed.res;
   const fail = (status: 404 | 409, message: string) =>
     c.json({ ok: false, taskId, message } satisfies HomeDispatchRetroResult, status);
   const task = deps.registry.getTask(taskId);
@@ -31,7 +39,11 @@ export const retroHandler = (deps: HomeDispatchDeps, app: Hono): Handler => asyn
   const session = task.sessionId ? deps.registry.getSession(task.sessionId) : undefined;
   if (!session) return fail(409, `${task.title} has no worker session to run a retro from`);
 
-  const reply = await callApi(c, app, "/api/sessions/" + encodeURIComponent(session.id) + "/retro", undefined);
+  // The forward drops the token, so the dashboard's route would take this for the operator and let `startNow`
+  // lift Pause all. A caller that came in with the token or an agent marker is forwarded as an agent, which
+  // that route never lets override the launch hold.
+  const asAgent: Record<string, string> = isAgentCaller(c) ? { "x-mission-operation-actor": "agent" } : {};
+  const reply = await callApi(c, app, "/api/sessions/" + encodeURIComponent(session.id) + "/retro", parsed.data, asAgent);
   if (reply.status === 200) {
     // The dashboard's route answered; read its answer as the arms this knows, never as a cast.
     if (!isRetroResponse(reply.body)) {

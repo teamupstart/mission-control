@@ -92,6 +92,7 @@ import type { CopilotSupervisor } from "./copilot/supervisor.ts";
 import type { CopilotMemory } from "./copilot/memory.ts";
 import { copilotSettingsPatchOverrides, type ResidentProfileOverrides } from "@shared/resident-overrides.ts";
 import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@shared/protocol.ts";
+import { RetroRequestSchema } from "@shared/home-dispatch-retro.ts";
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
@@ -7709,11 +7710,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   // Ask a session to run its own retrospective, or create the appropriate follow-up Task.
   //
-  // No request body, deliberately: there is exactly one retro and nothing about it is a
+  // The one optional body field, `startNow`, only decides whether the task an unreachable session's
+  // retro files is dispatched at once; there is exactly one retro and nothing else about it is a
   // parameter. What the daemon does is decided by durable pull-request posture first: a merged
   // work review gets one linked, immediately dispatched Task, while a current open review keeps
   // the same-session delivery. With no merged source posture, an unreachable session gets the
-  // existing backlog fallback. None is a choice the caller may override. See `runRetro`.
+  // backlog fallback, or that task dispatched at once under `startNow`. None is a choice the caller
+  // may override. See `runRetro`.
   //
   // 404 is the session, and it means the registry has no row at all: an EXITED session is not a
   // 404 here, it is the fallback's ordinary input, and it is the only place the branch and pull
@@ -7721,11 +7724,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/sessions/:id/retro", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
+    // Strict: a garbled body must not quietly become the default retro.
+    const parsed = await parseBody(c, RetroRequestSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
     const result = await runRetro(session, {
       tasks,
       sdkSessions,
       promptBlocker: (id) => registry.promptResourceBlockerForSession(id),
-    });
+    }, { ...parsed.data, overridePauseHold: parsed.data.startNow === true && mayOverridePauseHold(c) });
     // Lesson learned reads the proposal review of a memory retro the operator asked for, so the
     // retro is remembered where it went: the session it was typed into, or the task filed for
     // it. A resident's retro proposes instruction changes, not memories, and is not one.

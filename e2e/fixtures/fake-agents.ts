@@ -666,6 +666,24 @@ export interface FakeGhCloneScript {
   viewHoldFile?: string;
   /** Like `viewHoldFile`, for one repository: its `repo view` waits until its own file exists. */
   viewHolds?: Record<string, string>;
+  /**
+   * The picker's GitHub group (`gh api graphql`: `viewer.repositories` and `search`): the
+   * repositories the account sees, most recently pushed first. A string is `owner/name`.
+   */
+  repositories?: (string | { slug: string; visibility?: "PUBLIC" | "PRIVATE" | "INTERNAL"; fork?: boolean; archived?: boolean })[];
+  /** What `rateLimit` reports in every graphql answer (default 4900 remaining, far from the floor). */
+  rate?: { remaining: number; resetAt: string };
+  /** `totalCount` / `repositoryCount` to report, to say GitHub holds more than the rows returned. */
+  total?: number;
+  /** Every graphql call appends a line here (`recent` or `search <q>`), so a spec counts them. */
+  graphqlLog?: string;
+  /**
+   * An organization that enforces SAML SSO for the picker's graphql answers: the good rows, then the
+   * refusal and its authorize link, and exit 1, as `gh api graphql` does when errors arrive beside data.
+   */
+  listSso?: string;
+  /** A graphql call waits until this file exists before answering, so a spec can look at the picker while GitHub has not. */
+  graphqlHoldFile?: string;
 }
 
 /** Where a spec scripts `FAKE_GH`'s clone behavior for one daemon. */
@@ -835,6 +853,44 @@ if (argv[0] === "--version") {
     diskUsage: clone.sizeKb || 120, defaultBranchRef: { name: "main" }, viewerPermission: "WRITE",
     owner: { login: owner },
   }) + "\\n");
+} else if (cloneScripted && argv[0] === "api" && argv[1] === "rate_limit") {
+  // GitHub's own figure, free of charge: what the picker reads before its first graphql call.
+  if (clone.signedOut) signedOutExit();
+  const rate = clone.rate || { remaining: 4900, resetAt: "2999-01-01T00:00:00Z" };
+  const reset = Math.floor(Date.parse(rate.resetAt) / 1000);
+  process.stdout.write(JSON.stringify({ resources: { graphql: { limit: 5000, remaining: rate.remaining, reset } } }) + "\\n");
+} else if (cloneScripted && command.startsWith("api graphql") && argv.some((a) => a.includes("repositories(") || a.includes("search("))) {
+  // The picker's GitHub group. \`viewer.repositories\` (no \`q\`) is the recent list; \`search(\` carries \`-f q=<text> in:name ...\`.
+  if (clone.signedOut) signedOutExit();
+  const fs = require("node:fs");
+  const doc = argv.find((a) => a.startsWith("query=")) || "";
+  const searching = doc.includes("search(");
+  const qArg = argv.find((a) => a.startsWith("q0=")) || "q0=";
+  const needle = qArg.slice(3).split(/\\s+/)[0].toLowerCase();
+  if (clone.graphqlLog) fs.appendFileSync(clone.graphqlLog, (searching ? "search " + qArg.slice(3) : "recent") + "\\n");
+  if (clone.graphqlHoldFile) {
+    const until = Date.now() + 60000;
+    while (!fs.existsSync(clone.graphqlHoldFile) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  const all = (clone.repositories || []).map((entry) => typeof entry === "string" ? { slug: entry } : entry);
+  const picked = all.filter((entry) => !searching || entry.slug.split("/")[1].toLowerCase().includes(needle)).slice(0, searching ? 20 : 30);
+  const nodes = picked.map((entry, index) => ({
+    name: entry.slug.split("/")[1], owner: { login: entry.slug.split("/")[0] }, visibility: entry.visibility || "PUBLIC",
+    isFork: Boolean(entry.fork), isArchived: Boolean(entry.archived), pushedAt: "2026-12-1" + (index % 9) + "T10:00:00Z", diskUsage: 120 + index,
+  }));
+  const total = clone.total !== undefined ? clone.total : nodes.length;
+  const rate = clone.rate || { remaining: 4900, resetAt: "2999-01-01T00:00:00Z" };
+  const data = searching
+    ? { s0: { repositoryCount: total, nodes } }
+    : { viewer: { repositories: { totalCount: total, nodes } } };
+  const body = { data: { ...data, rateLimit: rate } };
+  if (clone.listSso) {
+    const message = "Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.";
+    process.stdout.write(JSON.stringify({ ...body, errors: [{ type: "FORBIDDEN", message }] }) + "\\n");
+    process.stderr.write("gh: " + message + "\\nAuthorize in your web browser:  https://github.com/orgs/" + clone.listSso + "/sso?authorization_request=abc123\\n");
+    process.exit(1);
+  }
+  process.stdout.write(JSON.stringify(body) + "\\n");
 } else if (command.startsWith("repo clone")) {
   if (clone.signedOut) signedOutExit();
   const fs = require("node:fs");

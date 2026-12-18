@@ -11,6 +11,7 @@ import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
 import type {
+  GitHubRepositoriesView,
   RepoCloneConfigView,
   RepoCloneErrorCode,
   RepoCloneJob,
@@ -1345,9 +1346,16 @@ export type RepoCloneResult<T> =
 /** Long enough for `gh repo view` (20 s) and the viewer's three `gh` calls, short of a hung daemon. */
 export const REPO_CLONE_REQUEST_TIMEOUT_MS = 90_000;
 
-async function repoCloneRequest<T>(method: "GET" | "PUT" | "POST", url: string, body?: unknown): Promise<RepoCloneResult<T>> {
+async function repoCloneRequest<T>(
+  method: "GET" | "PUT" | "POST",
+  url: string,
+  body?: unknown,
+  /** The caller's own patience: aborting it ends this request, which the daemon sees as the caller leaving. */
+  caller?: AbortSignal,
+): Promise<RepoCloneResult<T>> {
   try {
-    const signal = AbortSignal.timeout(REPO_CLONE_REQUEST_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(REPO_CLONE_REQUEST_TIMEOUT_MS);
+    const signal = caller ? AbortSignal.any([timeout, caller]) : timeout;
     const res = await actionFetch(url, body === undefined ? { method, signal } : {
       method,
       headers: { "content-type": "application/json" },
@@ -1386,6 +1394,18 @@ export const resolveClone = (repository: string, directory?: string) =>
 /** Start a clone, or join the one already running for the same repository. */
 export const startClone = (request: RepoCloneStart) =>
   repoCloneRequest<RepoCloneStarted>("POST", "/api/repos/clone", request);
+/**
+ * The picker's GitHub group: the signed-in account's recently pushed repositories (no `query`), or
+ * a scoped name search (`query` of two or more characters). `signal` ends the request, so a search
+ * the user has typed past never keeps a daemon call waiting.
+ */
+export const fetchGitHubRepositories = (query: string | null, signal?: AbortSignal) =>
+  repoCloneRequest<GitHubRepositoriesView>(
+    "GET",
+    query === null ? "/api/github/repositories" : `/api/github/repositories?q=${encodeURIComponent(query)}`,
+    undefined,
+    signal,
+  );
 /** Active clone jobs first, then the last finished ones. */
 export const fetchCloneJobs = () => repoCloneRequest<RepoClonesView>("GET", "/api/repos/clones");
 /** Stop a clone and remove what it wrote. A job already finishing is left as it is (`cancelled: false`). */

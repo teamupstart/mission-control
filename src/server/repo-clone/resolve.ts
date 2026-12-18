@@ -130,21 +130,46 @@ export async function findCheckoutOnDisk(owner: string, name: string): Promise<C
     if (!isScanUnavailable(error)) throw error;
     return null;
   }
-  const wanted = new Set([name.toLowerCase(), `${owner}-${name}`.toLowerCase()]);
+  const named = await findNamedCheckout(repos, owner, name);
+  if (named && "path" in named) return named;
+  const unread = named?.unread ?? [];
+  const wanted = namedFolders(owner, name);
   const identity = `${owner}/${name}`.toLowerCase();
-  const unread: string[] = [];
-  const named = repos.filter((repo) => wanted.has(basename(repo).toLowerCase()));
-  for (const repo of named) {
-    const origin = await indexedOrigin(repo);
-    if (origin === identity) return { path: repo };
-    if (origin === UNREAD) unread.push(repo);
-  }
   const others = repos.filter((repo) => !wanted.has(basename(repo).toLowerCase()));
   for (let start = 0; start < others.length; start += ORIGIN_READ_CONCURRENCY) {
     const batch = others.slice(start, start + ORIGIN_READ_CONCURRENCY);
     const origins = await Promise.all(batch.map((repo) => indexedOrigin(repo)));
     const found = batch.find((_, index) => origins[index] === identity);
     if (found) return { path: found };
+  }
+  return unread.length > 0 ? { unread } : null;
+}
+
+/** The folder names (lower-cased) a checkout of `owner/name` usually has: `<name>` and `<owner>-<name>`. */
+function namedFolders(owner: string, name: string): Set<string> {
+  return new Set([name.toLowerCase(), `${owner}-${name}`.toLowerCase()]);
+}
+
+/**
+ * The folder-name pass alone: the checkout among `repos` named `<name>` or `<owner>-<name>` whose
+ * git origin is `owner/name`, or the named folders git would not read. No other checkout is
+ * opened, so it costs one read per folder that carries the repository's name - which is what lets
+ * the GitHub group in the picker mark many rows "already on disk" without a pass over the index
+ * for each. `findCheckoutOnDisk` runs it first and widens to the rest of the index only when this
+ * finds nothing.
+ */
+export async function findNamedCheckout(
+  repos: readonly string[],
+  owner: string,
+  name: string,
+): Promise<CheckoutOnDisk> {
+  const wanted = namedFolders(owner, name);
+  const identity = `${owner}/${name}`.toLowerCase();
+  const unread: string[] = [];
+  for (const repo of repos.filter((candidate) => wanted.has(basename(candidate).toLowerCase()))) {
+    const origin = await indexedOrigin(repo);
+    if (origin === identity) return { path: repo };
+    if (origin === UNREAD) unread.push(repo);
   }
   return unread.length > 0 ? { unread } : null;
 }

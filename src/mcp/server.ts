@@ -16,6 +16,7 @@ import {
 import { ScheduleNextIterationSchema } from "@shared/residents.ts";
 import { COPILOT_SETTINGS_PATCH_FIELDS } from "@shared/resident-overrides.ts";
 import { requestInputReview } from "@shared/request-input.ts";
+import { RUN_TASK_CONFIRM_MARKER } from "@shared/headless-run-gate.ts";
 import { MEANWHILE_MAX_CHARS } from "@shared/async-input.ts";
 import {
   ProposeResidentInstructionChangesSchema,
@@ -1274,7 +1275,7 @@ server.registerTool(
         return textResult(
           renderRunTaskPreview(preview.data) +
             (preview.data.ready
-              ? "\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; their answer there is the approval:\n" + JSON.stringify(preview.data.confirm, null, 2)
+              ? "\n\nTo start it, call run_task again with exactly the values below. That files an approval card in the operator's Mission Control inbox; " + RUN_TASK_CONFIRM_MARKER + JSON.stringify(preview.data.confirm, null, 2)
               : "\n\nThe real call will be refused until the blocker above is resolved."),
         );
       }

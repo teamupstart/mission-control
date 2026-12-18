@@ -1,24 +1,46 @@
 import { dispatchIntentFor, type DispatchIntent } from "@shared/home-dispatch.ts";
-import { RUN_NESTED_LINE, RUN_NOT_ASKED_LINE, RUN_ONCE_LINE, RUN_SHELVE_LINE, endsWithQuestion, readMctlRuns, runSessionLine } from "@shared/headless-run-gate.ts";
+import {
+  RUN_APPROVAL_LINE,
+  RUN_BASH_LINE,
+  RUN_MISMATCH_LINE,
+  RUN_NOT_ASKED_LINE,
+  RUN_ONCE_LINE,
+  RUN_PREVIEW_FIRST_LINE,
+  endsWithQuestion,
+  filedATask,
+  namesMctlRun,
+  previewConfirmFrom,
+  sameValues,
+} from "@shared/headless-run-gate.ts";
 import { isPersonReply, type SubmittedPrompt } from "./launcher-tool.ts";
 
 /**
- * The guard on Claude's own `mctl run`. A non-dry-run run goes through only while the turn is
- * open: begun by a prompt the operator typed (at the terminal or through Remote Control) that
- * the Mission Control intent matcher flags, or by the typed reply right after Claude's clarifying
- * question in such a turn. A slash command, a notification, another session's message or any
- * prompt the operator did not type closes it, so tool output and file contents, which never begin
- * a turn of their own, cannot open it. `--dry-run` always passes. The run must name this session.
- * Pure state, no engine import, so a test drives it directly.
+ * The guard on Claude's `run_task` calls. The gate opens only for a prompt the operator typed (at the
+ * terminal or through Remote Control) that the Mission Control matcher flags: one that names Mission
+ * Control as where the work goes. A slash command, a notification, another session's message or any
+ * prompt the operator did not type closes it, so tool output and file contents, which never begin a
+ * turn of their own, cannot open it.
+ *
+ * Inside an open gate a preview (`dryRun`) is allowed. The turn that previewed ends, and the operator's
+ * typed reply continues it (`clarifying`): a change request allows another preview, a withdrawal closes
+ * the gate, and any other reply approves. After an approving reply exactly one real call is allowed, and
+ * only with the values of the last preview. The call spends the request only when its result says it
+ * filed a task, so a call another hook vetoed or the operator declined at a permission prompt keeps it.
+ * Claude's `mctl run` in Bash is refused outright. Pure state, no engine import, so a test drives it directly.
  */
 
 let open = false;
-/** The intent the opening request carried: a backlog request may only save the task, never start it. */
-let intent: DispatchIntent = "now";
-/** The turn already started its one task. */
+/** The turn already filed its one task. */
 let spent = false;
-/** Claude's last turn in an open turn ended on a question, so the operator's next typed reply continues it. */
+/** Claude's last turn in an open turn ended on a question or on a preview, so the operator's next typed reply continues it. */
 let clarifying = false;
+/** A preview ran in the current turn: the turn is waiting on the operator whether or not it ended on a question. */
+let previewedThisTurn = false;
+/** The values the last preview resolved, which the real call must repeat. `null` before a preview or when it was not ready. */
+let preview: Record<string, unknown> | null = null;
+/** The operator's typed reply came after the last preview, and did not withdraw. */
+let approved = false;
+
 /** A prompt that calls the request off. A substantive answer that also declines an option ("No, use backend", "don't run a review") is not one. */
 const OFF_WORDS = String.raw`cancel|never\s*mind|nevermind|forget (?:it|that)|abort|scrap (?:it|that)|call it off`;
 const NEGATED_RUN = String.raw`(?:don'?t|do not|never)\s+(?:run|start|file|dispatch|launch|send|do)\s+(?:it|that|this|anything|the task|a task)\b`;
@@ -31,90 +53,104 @@ const FIRST_OFF = new RegExp(String.raw`^\W*(?:actually|ok|okay|no|wait)?\W*(?:c
 const BARE_NO = /^\W*(no|nope|nah|stop|cancel|no thanks)\W*$/i;
 const withdraws = (text: string): boolean => CALLS_OFF.test(text) || BARE_NO.test(text);
 
-/** A start verb with a timing word after it: "start it now", "run it immediately". Timing words alone ("save it right now") do not count. */
-const NOW_WORDS = /\b(?:start|run|launch|file|dispatch)\b[^.!?]*\b(?:now|immediately|straight away|right away)\b/i;
-/** Words ahead of the timing words in their clause that turn them down: "no need to start it now", "don't start it now". */
-const REFUSES_BEFORE = /\b(?:no need|need not|don'?t|do not|doesn'?t|not|never|no|wait|hold|later)\b/i;
-/** Words in the timing clause that put it off: "start it later", "not yet", or a save to the backlog. */
-const PUTS_OFF = /\b(?:later|yet|backlog|queue|queued|shelve|save)\b/i;
-/** A reply that asks outright to leave the backlog: "not the backlog", "instead of the backlog". */
-const LEAVES_BACKLOG = /\b(?:instead of (?:the )?backlog|not (?:in )?the backlog)\b(?![^.!?]*\b(?:yet|later|wait|hold)\b)/i;
-/**
- * Whether a reply to a backlog question affirmatively asks to start now. Each clause is read alone and a
- * refusal counts only when it comes before the timing words, so "start it now without a review" asks and
- * "no need to start it now" does not.
- */
-const startsNowIn = (text: string): boolean =>
-  LEAVES_BACKLOG.test(text) ||
-  text.split(/[.!?;:,]+(?=\s|$)|\n+|\s+(?:and|but)\s+/).some((clause) => {
-    const found = NOW_WORDS.exec(clause);
-    return found !== null && !REFUSES_BEFORE.test(clause.slice(0, found.index)) && !PUTS_OFF.test(clause);
-  });
-
 /** Forgets everything: a new conversation starts closed. */
 export function resetRunGate(): void {
   open = false;
   spent = false;
-  intent = "now";
   clarifying = false;
+  previewedThisTurn = false;
+  preview = null;
+  approved = false;
+}
+
+/** Closes the gate and drops the preview, so nothing approved before it can be used. */
+function close(): void {
+  open = false;
+  clarifying = false;
+  approved = false;
+  preview = null;
 }
 
 /**
- * A prompt entered the session. Returns the intent the matcher found when the operator typed it, so the
- * caller can attach the hint, or `null`. Anything the operator did not type closes the gate.
+ * A prompt entered the session. Returns the intent the matcher found when the operator typed a new request,
+ * so the caller can attach the hint, or `null`. Anything the operator did not type closes the gate. A typed
+ * reply to a preview is the operator's answer to it, not a new request, and carries no hint of its own.
  */
 export function runGatePrompt(prompt: SubmittedPrompt & { text: string }): DispatchIntent | null {
   if (!isPersonReply(prompt)) {
-    open = false;
-    clarifying = false;
+    close();
     return null;
   }
-  // A prompt that calls the request off ends it, whatever else the matcher reads in it: a reply to Claude's
-  // question by any wording, a first prompt only when it opens with the cancellation.
+  // A prompt that calls the request off ends it, whatever else the matcher reads in it: a reply to a preview
+  // or a question by any wording, a first prompt only when it opens with the cancellation.
   if (clarifying ? withdraws(prompt.text) : FIRST_OFF.test(prompt.text)) {
-    open = false;
-    clarifying = false;
+    close();
     return null;
   }
   const matched = dispatchIntentFor(prompt.text);
-  // A reply to Claude's question about a backlog request stays a backlog request, whatever run-words it holds,
-  // unless it says outright that the task should start now: that needs no mention of Mission Control and
-  // no new run, because it changes when the same request runs.
-  const backlogReply = clarifying && intent === "backlog";
-  const startsNow = backlogReply && startsNowIn(prompt.text);
-  const found = startsNow ? "now" : backlogReply && matched !== null ? "backlog" : matched;
-  // A new request carries a new task's worth of authority; the reply to a question keeps the request's own.
-  if (found !== null) {
-    intent = found;
-    if (!startsNow) spent = false;
+  // The reply to a preview that names Mission Control again ("yes, run it in Mission Control") still answers it.
+  const replying = clarifying && preview !== null && !spent;
+  if (replying) {
+    approved = true;
+    open = true;
+    clarifying = false;
+    return null;
   }
-  open = found !== null || clarifying;
+  // A new request carries a new task's worth of authority and starts without a preview.
+  if (matched !== null) {
+    spent = false;
+    preview = null;
+    approved = false;
+  }
+  // A reply to a question that is not about a preview keeps the request's own authority, and approves nothing.
+  open = matched !== null || clarifying;
   clarifying = false;
-  return found;
+  return matched;
 }
 
-/** A turn of the main conversation ended: an open turn that ended on a question waits for the operator's reply. */
+/** A turn of the main conversation ended: an open turn that previewed or ended on a question waits for the operator's reply. */
 export function runGateTurnComplete(answer: string, agentId: string | undefined): void {
   if (agentId !== undefined) return;
-  clarifying = open && endsWithQuestion(answer);
+  clarifying = open && (previewedThisTurn || endsWithQuestion(answer));
   open = false;
+  previewedThisTurn = false;
+  // An approval covers the turn that follows it and no other.
+  approved = false;
 }
 
-/** The sentence a Bash call is refused with, or `null` when it may run. `sessionId` is this home session, `null` before it registered. */
-export function runGateRefusal(command: string, sessionId: string | null): string | null {
-  const reading = readMctlRuns(command);
-  const live = reading.runs.filter((run) => !run.dryRun);
-  // A run inside a wrapper or substitution cannot be read, so it is never waved through, dry or not.
-  if (reading.nested) return RUN_NESTED_LINE;
-  if (live.length === 0) return null;
-  if (!open || sessionId === null) return RUN_NOT_ASKED_LINE;
-  for (const run of live) if (run.sessions.length !== 1 || run.sessions[0] !== sessionId) return runSessionLine(sessionId);
-  if (intent === "backlog" && live.some((run) => !run.shelve)) return RUN_SHELVE_LINE;
-  if (spent || live.length > 1) return RUN_ONCE_LINE;
-  return null;
+/** The arguments of a `run_task` call as the operator's preview stood for them: everything but the call's own bookkeeping. */
+function valuesOf(call: Record<string, unknown>): Record<string, unknown> {
+  const { tool: _tool, tool_use_id: _id, consent: _consent, dryRun: _dryRun, ...values } = call;
+  return values;
 }
 
-/** The one task the turn may start is being started: later runs are refused until the operator asks again. */
-export function runGateSpend(): void {
-  spent = true;
+/** The sentence a `run_task` call is refused with, or `null` when it may run. */
+export function runGateTaskRefusal(call: Record<string, unknown>): string | null {
+  if (!open) return RUN_NOT_ASKED_LINE;
+  if (spent) return RUN_ONCE_LINE;
+  if (call.dryRun === true) return null;
+  if (preview === null) return RUN_PREVIEW_FIRST_LINE;
+  if (!approved) return RUN_APPROVAL_LINE;
+  return sameValues(valuesOf(call), preview) ? null : RUN_MISMATCH_LINE;
+}
+
+/**
+ * A `run_task` call that was let through has answered. `text` is its result, or `null` when a hook vetoed it
+ * or the operator declined it, which leaves the gate as it was. A preview stores the values it resolved and
+ * withdraws any approval; a real call spends the request only when the result says it filed a task.
+ */
+export function runGateTaskResult(call: Record<string, unknown>, text: string | null, isError: boolean): void {
+  if (text === null || isError) return;
+  if (call.dryRun === true) {
+    preview = previewConfirmFrom(text);
+    previewedThisTurn = true;
+    approved = false;
+    return;
+  }
+  if (filedATask(text)) spent = true;
+}
+
+/** The sentence a Bash call is refused with, or `null` when it may run: every `mctl run` is, dry run or not. */
+export function runGateBashRefusal(command: string): string | null {
+  return namesMctlRun(command) ? RUN_BASH_LINE : null;
 }

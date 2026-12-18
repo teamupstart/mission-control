@@ -130,16 +130,33 @@ export const HOME_DISPATCH_MIN_MOD_API = 2;
 export type DispatchIntent = "now" | "backlog";
 
 const NAMES_MISSION_CONTROL = /\bmission[ -]control\b|\bmc\b/gi;
-const SCHEDULE_WORD = /\b(?:schedule|backlog|later|queue|park)\b/gi;
-const RUN_VERB = /\b(?:run|start|kick\s+off|send|dispatch|hand|delegate)\b/gi;
+/**
+ * Verbs that hand work over by themselves: with Mission Control named as the destination, any of them
+ * asks for a task. `schedule` is one of them: it is a backlog request only with a time word after it.
+ */
+const WORK_VERB = /\b(?:run|start|kick\s+off|spin\s+up|launch|fire\s+off|send|dispatch|hand|delegate|schedule|assign|submit|offload)\b/i;
+/** Verbs that only ask for a task when the sentence names one: "create a task", "file a ticket", never "add a button". */
+const CREATE_VERB = /\b(?:create|add|file|open|make|raise|log|set\s+up)\b/i;
+/** The task noun a creation verb needs, unless it is the start of a screen ("a task view") and not a task. */
+const TASK_NOUN = /\b(?:tasks?|tickets?|jobs?|to-?dos?|sub-?agents?)\b(?!\s+(?:view|list|page|tab|column|card|panel|filter|detail|row|menu|field|button|table|board|sidebar|drawer|modal))/i;
 /** `ship` and `scout` also ask for a task, but only said as an order: "Ship this in Mission Control", never a question about shipping. */
-const ORDER_VERB = /\b(?:ship|scout)\b/gi;
+const ORDER_VERB = /\b(?:ship|scout)\b/i;
 /** A sentence that asks or wonders rather than orders: a question mark, an opening question word or auxiliary, or a "when I ship". */
 const ASKS = /\?\s*$|^\W*(?:what|when|where|why|how|which|who|does|do|did|is|are|was|were|can|could|will|would|should|if|whether|explain|tell me|describe)\b|\b(?:when|if|whether|what happens)\b/i;
 const WORD = /[\p{L}\p{N}_'-]+/gu;
 
-/** The most words that may sit between the Mission Control name and its trigger word. */
-export const DISPATCH_INTENT_MAX_WORD_GAP = 6;
+/** The operator names the backlog: a destination ("to the Mission Control backlog"), a backlog task, `shelve`, or `queue` or `park` with an object. */
+const BACKLOG_NAMED = new RegExp(
+  String.raw`\b(?:to|in|into|on|onto)\s+(?:(?:the|my|our)\s+)?(?:(?:mission[ -]control|mc)(?:['\u2019]s)?\s+)?backlog\b(?!\s+(?:view|page|tab|column|ui|screen|code|logic|bugs?|issues?|filters?|list|panel))` +
+    String.raw`|\bbacklog\s+(?:tasks?|items?|tickets?|it|this|that)\b|\bsave\b[^.!?]*\bfor\s+later\b|\bshelv(?:e|es|ed|ing)\b|\b(?:queue|park)\s+(?:it|this|that|these|them|up|a|an|the|my)\b`,
+  "i",
+);
+/** A time word: it makes "schedule" a request for later, and "later" itself is one. */
+const TIME_WORD = /\b(?:later|tomorrow|tonight|next\s+(?:week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:evening|afternoon|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|mon|tue|wed|thu|fri|\d{4}-\d{2}-\d{2}|\d{1,2}[/.]\d{1,2}(?:[/.]\d{2,4})?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\d{1,2}(?:st|nd|rd|th)|in\s+\d+\s+(?:minutes?|hours?|days?|weeks?))\b/i;
+/** Where one clause of a sentence ends and the next begins. */
+const CLAUSE_BREAK = /[,;:\u2013\u2014]|\s+-\s+|\s+(?:then|and then|after that|afterwards|but|so)\s+/gi;
+/** Words that make "Mission Control" the name of an app being worked on ("the Mission Control Electron app") and not a place to send work. */
+const APP_PART = /^\s+(?:app|application|dashboard|ui|daemon|server|code|codebase|repo|repository|view|page|tab|mod|plugin|poller|settings|window|electron|extension|cli|api|docs|documentation|project|source|frontend|backend)\b/i;
 
 /** Drops text that quotes or mentions things instead of asking: fenced code, inline code and `>` quoted lines. */
 function withoutQuotedText(prompt: string): string {
@@ -178,43 +195,61 @@ function addressed(sentence: string, start: number, end: number): boolean {
   return before.trim() === "" && /^\s*,/.test(sentence.slice(end));
 }
 
-/** Whether a name and a trigger in one sentence sit within the word gap of each other, in either order. */
-function nearby(sentence: string, trigger: RegExp): boolean {
-  const spans = (re: RegExp): Array<[number, number]> => [...sentence.matchAll(re)].map((m) => [m.index, m.index + m[0].length]);
-  const names = spans(NAMES_MISSION_CONTROL);
-  const triggers = spans(trigger);
-  for (const [ns, ne] of names) {
-    if (!addressed(sentence, ns, ne)) continue;
-    for (const [ts, te] of triggers) {
-      const between = ne <= ts ? sentence.slice(ne, ts) : te <= ns ? sentence.slice(te, ns) : "";
-      if ((between.match(WORD)?.length ?? 0) <= DISPATCH_INTENT_MAX_WORD_GAP) return true;
+/** The clause of a sentence that holds a name, or the whole sentence when the name opens it ("In Mission Control, create a task ..."). */
+function clauseOf(sentence: string, start: number, end: number): string {
+  if ((sentence.slice(0, start).match(WORD)?.length ?? 0) <= 2) return sentence;
+  let from = 0;
+  let to = sentence.length;
+  for (const m of sentence.matchAll(CLAUSE_BREAK)) {
+    if (m.index + m[0].length <= start) from = m.index + m[0].length;
+    else if (m.index >= end) {
+      to = m.index;
+      break;
     }
   }
-  return false;
+  return sentence.slice(from, to);
+}
+
+/** Whether a sentence asks to run or to save for later: the first name that is a destination decides, whatever its distance from the verb. */
+function sentenceIntent(sentence: string): DispatchIntent | null {
+  for (const name of sentence.matchAll(NAMES_MISSION_CONTROL)) {
+    const start = name.index;
+    const end = start + name[0].length;
+    const after = sentence.slice(end);
+    if (!addressed(sentence, start, end) || APP_PART.test(after) || /^['\u2019]s\s+(?!backlog)/i.test(after)) continue;
+    const clause = clauseOf(sentence, start, end);
+    if (BACKLOG_NAMED.test(clause)) return "backlog";
+    const asks = WORK_VERB.test(clause) || (CREATE_VERB.test(clause) && TASK_NOUN.test(clause)) || (!ASKS.test(sentence) && ORDER_VERB.test(clause));
+    if (!asks) continue;
+    // `schedule` alone starts the task now; a time word after it, in its clause, puts it off. So does a bare "later".
+    const later = /\blater\b/i.test(sentence) || sentence.split(CLAUSE_BREAK).some((part) => /\bschedule\b/i.test(part) && TIME_WORD.test(part.slice(part.search(/\bschedule\b/i))));
+    return later ? "backlog" : "now";
+  }
+  return null;
 }
 
 /**
  * Whether a prompt asks to run a task in Mission Control now or to save it for later (7.20).
  *
  * Pure and case-insensitive. Fenced code, inline code and `>` quoted lines are ignored. The rest is
- * split into sentences on `.`, `!` or `?` followed by whitespace, and on newlines (so periods in
- * file names and versions stay inside a sentence). A sentence matches only when it names
- * Mission Control (`mission control`, `mission-control`, or `MC` as a whole word) as the place the
- * work goes (after in, into, to, via, through, ask, tell, have or let, or as an opening address
- * such as "Mission Control, run this") and has a trigger word at most {@link DISPATCH_INTENT_MAX_WORD_GAP} words away, in either order. A schedule word gives
- * `backlog`, else a run verb gives `now`, else null. Work that merely concerns Mission Control, such
- * as building it, does not match. It lives here, in browser-safe shared code, because the mod runs it
- * on the prompt as typed and sends nothing to the daemon. P3 owns it; the home-session rules in
- * `src/server/home-dispatch/sessions.ts` re-export it.
+ * split into sentences after `.`, `!` or `?` followed by whitespace, and on newlines (so periods in
+ * file names and versions stay inside a sentence). The destination is the requirement: a sentence
+ * matches only when it names Mission Control (`mission control`, `mission-control`, or `MC` as a whole
+ * word) as the place the work goes (after in, into, to, via, through, ask, tell, have or let, or as an
+ * opening address such as "Mission Control, run this"), and the sentence's clause asks for work with any
+ * task verb: run, start, kick off, spin up, launch, send, dispatch, hand, delegate, schedule, or
+ * create, add, file, open or make with a task noun. How far the verb is from the name does not matter,
+ * so a long request still matches. A bare "create a task" or "spin up a subagent" never matches.
+ * A named backlog (backlog, shelve, queue or park an object), a bare "later", or `schedule` followed by a
+ * time word in its clause gives `backlog`; otherwise a match is `now`. Work that merely concerns
+ * Mission Control, such as building it, does not match. It lives here, in browser-safe shared code,
+ * because the mod runs it on the prompt as typed and sends nothing to the daemon. P3 owns it; the
+ * home-session rules in `src/server/home-dispatch/sessions.ts` re-export it.
  */
 export function dispatchIntentFor(prompt: string): DispatchIntent | null {
-  const sentences = withoutQuotedText(prompt).split(/[.!?]+(?=\s|$)|\n+/);
-  if (sentences.some((sentence) => nearby(sentence, SCHEDULE_WORD))) return "backlog";
-  if (sentences.some((sentence) => nearby(sentence, RUN_VERB))) return "now";
-  // Kept with their terminators, so a question mark still marks the sentence a question.
-  const ordered = (withoutQuotedText(prompt).match(/[^.!?\n]+[.!?]*/g) ?? []).filter((sentence) => !ASKS.test(sentence));
-  if (ordered.some((sentence) => nearby(sentence, ORDER_VERB))) return "now";
-  return null;
+  const found = withoutQuotedText(prompt).split(/(?<=[.!?])(?=\s)|\n+/).map(sentenceIntent);
+  if (found.includes("backlog")) return "backlog";
+  return found.includes("now") ? "now" : null;
 }
 
 /* -------------------------------------------------------------------- inbox (7.7) */

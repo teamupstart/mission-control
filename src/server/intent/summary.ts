@@ -3,6 +3,7 @@ import { EDITABLE_INTENT_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { INTENT_MAX } from "@shared/protocol.ts";
 import type { ReviewItem } from "@shared/types.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
+import { withdrawNoopIntentProposals } from "./proposals.ts";
 import { runJobStructured } from "../llm/jobs.ts";
 import { createLimiter, ModelReplyMiss, parseModelReply } from "../llm/structured.ts";
 import type { IntentPair, Registry } from "../registry.ts";
@@ -148,6 +149,8 @@ export function startIntentSummaries(registry: Registry, summarize = summarizeIn
   }
   function scan(): void {
     if (!featureEnabled(EDITABLE_INTENT_FLAG_ID)) return;
+    // A card that asks to change nothing is closed first, so no stale notice is published for it.
+    withdrawNoopIntentProposals(registry);
     for (const review of registry.pendingReviews()) {
       if (registry.refreshIntentProposalApplicability(review)) observe(review);
     }

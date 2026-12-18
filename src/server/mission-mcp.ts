@@ -81,6 +81,7 @@ export const MISSION_MCP_TOOLS = [
   "dispatch_task",
   "list_tasks",
   "get_task",
+  "get_launch_context",
   "update_task",
   "cancel_task",
   "delete_task",

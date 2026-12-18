@@ -17,7 +17,7 @@ export interface VoiceAwayNotificationEnv {
   notificationPermission(): NotificationPermission | "unsupported";
   showDesktopNotice?: (input: VoiceCardNotice) => Promise<VoiceCardNoticeResult>;
   dismissDesktopNotice?: (id: string) => void;
-  showBrowserNotice?: (title: string, body: string, tag: string, remainingMs: number) => () => void;
+  showBrowserNotice?: (title: string, body: string, tag: string, remainingMs: number) => (() => void) | null;
   playInfoChime: () => void;
   now: () => number;
   newId: () => string;
@@ -349,6 +349,7 @@ export class VoiceAwayNotificationController {
 
     if (this.env.showBrowserNotice) {
       const closeBrowser = this.env.showBrowserNotice(payload.title, payload.body, "voice-" + cardId, remainingMs);
+      if (!closeBrowser) return;
       const close = () => {
         if (!active) return;
         active = false;
@@ -422,8 +423,9 @@ function createAwayEnv(
         timer = window.setTimeout(close, Math.max(0, remainingMs));
         note.onclick = () => { window.focus(); close(); };
         return close;
-      } catch {
-        return () => {};
+      } catch (error) {
+        console.warn("[voice] browser notification unavailable", error);
+        return null;
       }
     },
     playInfoChime: () => playChime("info"),

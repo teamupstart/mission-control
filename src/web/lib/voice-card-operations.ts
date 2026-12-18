@@ -26,6 +26,7 @@ interface CardOperationEntry {
 export interface VoiceCardOperationsStore {
   getOperation(card: Pick<DashboardVoiceCard, "id" | "state">): VoiceCardOperationHandle;
   evictMissing(activeIds: ReadonlySet<string> | ReadonlyMap<string, unknown>): void;
+  revive(): void;
   dispose(): void;
 }
 
@@ -172,6 +173,9 @@ export function createVoiceCardOperationsStore(
       }
       if (changed && !disposed) onChange();
     },
+    revive() {
+      disposed = false;
+    },
     dispose() {
       disposed = true;
       callbacks.clear();
@@ -196,8 +200,11 @@ export function useVoiceCardOperations(
   useEffect(() => {
     storeRef.current?.evictMissing(cards);
   }, [cards]);
-  useEffect(() => () => {
-    storeRef.current?.dispose();
+  useEffect(() => {
+    storeRef.current?.revive();
+    return () => {
+      storeRef.current?.dispose();
+    };
   }, []);
   return storeRef.current;
 }

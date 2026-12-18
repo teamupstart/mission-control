@@ -273,7 +273,10 @@ test.describe("Option B Settings Screen-Zone Map UI (released preview)", () => {
     await page.getByLabel("Transcript style").selectOption("card");
     await expect(page.getByLabel("Transcript style")).toHaveValue("card");
     await expect(map).not.toContainText("Floating capsule");
-    await resetButton.click();
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/voice/placements") && res.request().method() === "PUT" && res.ok()),
+      resetButton.click(),
+    ]);
     await expect(countdown).toHaveValue("top-center");
     await expect(notices).toHaveValue("top-center");
     await expect(picker).toHaveValue("top-center");
@@ -330,7 +333,10 @@ test.describe("Option B Settings Screen-Zone Map UI (released preview)", () => {
     await expect(notices).toHaveValue("top-center");
     await expect(picker).toHaveValue("bottom-right");
 
-    await resetButton.click();
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/voice/placements") && res.request().method() === "PUT" && res.ok()),
+      resetButton.click(),
+    ]);
     await expect(picker).toHaveValue("top-center");
     await expect(resetButton).toBeDisabled();
     await page.reload();
@@ -440,7 +446,10 @@ test.describe("Option B Settings Screen-Zone Map UI (released preview)", () => {
     const resetButton = section.getByRole("button", { name: "Reset all to Top center" });
     const map = section.getByRole("img");
 
-    await resetButton.click();
+    await Promise.all([
+      page.waitForResponse((res) => res.url().endsWith("/api/voice/placements") && res.request().method() === "PUT" && res.ok()),
+      resetButton.click(),
+    ]);
     await expect(picker).toHaveValue("top-center");
     await expect(resetButton).toBeDisabled();
 
@@ -789,6 +798,9 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
         const states = await compactLane.locator(".voice-card").evaluateAll((els) =>
           els.map((el) => el.getAttribute("data-card-state")),
         );
+        expect(states).toContain("pending");
+        expect(states).toContain("unsure");
+        expect(states).toContain("not-running");
         expect(states.indexOf("pending")).toBeLessThan(states.indexOf("unsure"));
         expect(states.indexOf("unsure")).toBeLessThan(states.indexOf("not-running"));
 
@@ -1028,7 +1040,9 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
     expect(boxesOverlap2D(laneBox, micBox)).toBe(false);
 
     // Trigger second layout pass at unchanged 160x160 (adding a card)
+    const countBeforeSecondPass = await compactLane.locator(".voice-card").count();
     await say(daemon, "Steve, second pass check");
+    await expect.poll(() => compactLane.locator(".voice-card").count()).toBeGreaterThan(countBeforeSecondPass);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await expect(page.locator(".app")).toHaveAttribute("data-voice-mic-compact", "true");
     await expect(compactLane.locator('[data-origin-zone="bottom-left"]')).toHaveCount(1);
@@ -1056,7 +1070,9 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
     expect(boxesOverlap2D(laneBox, micBox)).toBe(false);
 
     // Second layout pass at exact same 130x104 viewport must not oscillate
+    const countBeforeThirdPass = await compactLane.locator(".voice-card").count();
     await say(daemon, "Steve, third pass stability check");
+    await expect.poll(() => compactLane.locator(".voice-card").count()).toBeGreaterThan(countBeforeThirdPass);
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await expect(page.locator(".app")).toHaveAttribute("data-voice-compact-mic-bottom", "true");
     await expect.poll(async () => {
@@ -1122,11 +1138,17 @@ test.describe("Phase 3 runtime positioning, collisions, and host-move preservati
     abortFirstReply.resolve();
     await expect(tcHomer.getByRole("button", { name: "Relaunch Homer" })).toBeEnabled({ timeout: 10_000 });
 
-    // Retry Relaunch on destination host: sends exact same requestId and deduplicates to 1 session
+    // Retry Relaunch on destination host: sends exact same requestId, then verify daemon reservation replay deduplicates to 1 session
     await tcHomer.getByRole("button", { name: "Relaunch Homer" }).click();
     await expect(tcHomer).toHaveCount(0, { timeout: 15_000 });
     expect(homerLaunchIds.length).toBe(2);
     expect(homerLaunchIds[1]).toBe(homerLaunchIds[0]);
+
+    // Replay the committed requestId against the daemon to verify idempotent reservation replay creates no duplicate session
+    const replayRes = await page.request.post(`${daemon.baseURL}/api/residents/profiles/${encodeURIComponent(homerId)}/launch`, {
+      data: { repoRoot: daemon.repo, requestId: homerLaunchIds[0] },
+    });
+    expect(replayRes.ok(), await replayRes.text()).toBe(true);
 
     await expect.poll(async () => {
       const sessionsAfterD1 = (await (await page.request.get(daemon.baseURL + "/api/sessions")).json()) as Array<{ task?: { kind?: string } }>;

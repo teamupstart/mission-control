@@ -2136,6 +2136,11 @@ test("createVoiceCardOperationsStore preserves in-flight busy, feedback, and Rel
   store.evictMissing(new Set());
   assert.equal(store.getOperation(cardA).feedback, "");
   assert.equal(store.getOperation(cardA).getLaunchId("resident:r1"), "req-2");
+  // StrictMode effect cleanup + replay: dispose() followed by revive() re-enables actions
+  store.dispose();
+  store.revive();
+  await store.getOperation(cardA).run(() => Promise.resolve({ ok: true }), "Revived ok.");
+  assert.equal(store.getOperation(cardA).feedback, "Revived ok.", "revive() must re-enable card operations after StrictMode cleanup");
   store.dispose();
 });
 
@@ -2524,6 +2529,27 @@ test("solveVoiceStackCollisions covers Branch 1 (top-only mic clearance + bottom
   assert.ok(c8c160.compactLanes[0]!.maxHeight >= MIN_OPERABLE_LANE_HEIGHT);
   assert.equal(c8c160.dockMicBottom, false);
 
+  // (e1b) Compact lanes clear horizontally overlapping top overlays when an operable lane fits below
+  const compactWithTopOverlay = solveVoiceStackCollisions({
+    viewportWidth: 380,
+    viewportHeight: 300,
+    safeTop: 56,
+    safeBottom: 270,
+    hasFloatingMic: false,
+    hasStatusLine: false,
+    topOverlays: [{ left: 100, right: 372, top: 48, bottom: 112 }],
+    stacks: [
+      { zone: "top-right", wide: false, topCenterPill: false, priority: 3, naturalHeight: 110 },
+      { zone: "bottom-right", wide: false, topCenterPill: false, priority: 1, naturalHeight: 110 },
+    ],
+  });
+  assert.equal(compactWithTopOverlay.compactLanes.length, 1);
+  assert.ok(
+    compactWithTopOverlay.compactLanes[0]!.top >= 120,
+    "compact lane must start below horizontally conflicting top overlay when an operable lane fits",
+  );
+  assert.ok(compactWithTopOverlay.compactLanes[0]!.maxHeight >= MIN_OPERABLE_LANE_HEIGHT);
+
   // (e2) Case 2c ultra-narrow 130x104 with .vi-status-line OFF across two consecutive passes, then restore at 1280x800
   const pass1_104 = solveVoiceStackCollisions({
     viewportWidth: 130,
@@ -2692,21 +2718,129 @@ test("VoiceAwayNotificationController preserves live corner picker notifications
   controller.onFocus();
   assert.equal(dismissed.length, 3);
 
-  // (d2) Disabling notifications suppresses native picker notices without touching Ask-aloud speech sentence/dispatch
+  // (d2) Disabling notifications suppresses native picker notices while actual Ask-aloud dispatch still emits one speech job
   focused = false;
   controller.sync({ ...baseInput, notifications: false, cards: new Map([[card1.id, card1]]) });
   assert.equal(shown.length, 3, "notifications=false suppresses native picker notice");
-  const { askAloudPossible, askSentence } = await import("../src/shared/voice-speech.ts");
+  const { Hono } = await import("hono");
+  const { registerVoiceUtteranceRoutes } = await import("../src/server/voice/routes.ts");
+  const { VoiceStateStore } = await import("../src/server/voice/state.ts");
+  const { voiceAnswersUnsure } = await import("../src/shared/voice-decide.ts");
   const { VOICE_CONFIG_DEFAULTS } = await import("../src/shared/voice.ts");
-  assert.equal(askSentence(["Steve", "Stevie"]), "Steve or Stevie?");
-  assert.equal(
-    askAloudPossible(
-      { ...VOICE_CONFIG_DEFAULTS, whenUnsure: "ask" },
-      { mode: "listening", capabilities: { "speech-output": { available: true, reason: null } } } as never,
-    ),
-    true,
-    "disabling desktop notifications leaves Ask-aloud speech dispatch completely intact",
-  );
+  const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const prevVoiceEnabled = featureEnabled("voice");
+  const prevVoice = getVoiceConfig();
+  const openedSpeech: Array<{ purpose: string; text: string; cardId: string | null }> = [];
+  const publishedUnsure: VoiceCard[] = [];
+  try {
+    if (!prevVoiceEnabled) applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
+    setVoiceConfig({ ...VOICE_CONFIG_DEFAULTS, whenUnsure: "ask" });
+    const fakeState = {
+      mode: "listening" as const,
+      capabilities: { "speech-output": { available: true, reason: null } },
+      speech: { voice: { id: "v1", engine: "apple" } },
+    };
+    const roster = [
+      { key: "task:t1", name: "Steve", kind: "session" as const, taskId: "t1", sessionId: "s1", role: "API work", colorId: null, agent: "claude" as const, state: "running" as const },
+      { key: "task:t2", name: "Steve", kind: "session" as const, taskId: "t2", sessionId: "s2", role: "Web work", colorId: null, agent: "claude" as const, state: "running" as const },
+    ];
+    const fakeStore = {
+      state: () => fakeState,
+      routingState: () => ({ mode: "listening" as const, roster, backend: "fluidaudio" as const }),
+      hostNowUs: () => Date.now() * 1000,
+      warmForAsk: () => {},
+      setCancelWindowOpen: () => {},
+      beginOnsetWindow: () => {},
+      callDetected: () => false,
+      onHoldNotSent: () => () => {},
+      speech: {
+        open(purpose: string, text: string, cardId: string | null) {
+          openedSpeech.push({ purpose, text, cardId });
+          return { id: "speech-1" };
+        },
+        stopCard: () => {},
+      },
+    } as unknown as InstanceType<typeof VoiceStateStore>;
+    const voiceRouter = registerVoiceUtteranceRoutes(
+      new Hono(),
+      { deliver: async () => "sent" as const },
+      (card) => { publishedUnsure.push(card); },
+      { ask: async (questions) => ({ rung: "none" as const, answers: voiceAnswersUnsure(questions), detail: "ambiguous" }) },
+      undefined,
+      () => false,
+      fakeStore,
+    );
+    await voiceRouter.accept({ id: "u-ask-1", text: "Steve, check tests", words: [], capturedAt: Date.now(), backend: "fluidaudio" });
+    await voiceRouter.resolution("u-ask-1");
+    assert.equal(openedSpeech.length, 1, "Ask-aloud must still dispatch one speech job when desktop notifications are disabled");
+    assert.equal(openedSpeech[0]!.purpose, "ask");
+    assert.ok(openedSpeech[0]!.text.includes(" or ") && openedSpeech[0]!.text.endsWith("?"));
+    const dispatchedUnsure = publishedUnsure.find((c) => c.state === "unsure");
+    assert.ok(dispatchedUnsure, "router published unsure card");
+    const shownBefore = shown.length;
+    controller.sync({ ...baseInput, notifications: false, cards: new Map([[dispatchedUnsure.id, dispatchedUnsure]]) });
+    assert.equal(shown.length, shownBefore, "disabling desktop notifications suppresses native notice for dispatched unsure card");
+  } finally {
+    setVoiceConfig(prevVoice);
+    if (!prevVoiceEnabled) applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
+  }
+
+  // (d3) Browser notice creation failure returns null and does not register a bogus notice
+  let browserAttempts = 0;
+  let browserFail = true;
+  const browserController = new VoiceAwayNotificationController({
+    hasFocus: () => false,
+    notificationPermission: () => "granted",
+    showBrowserNotice: () => {
+      browserAttempts++;
+      if (browserFail) return null;
+      return () => {};
+    },
+    playInfoChime: () => {},
+    now: () => 1_000,
+    newId: () => "b-1",
+    runCardAction: () => {},
+  });
+  const pendingCard: VoiceCard & { localDeadline: number } = {
+    id: "card-browser-retry",
+    state: "pending",
+    reason: "addressed",
+    deadline: 30_000,
+    localDeadline: 30_000,
+    parts: [{
+      target: { key: "task:t1", name: "Steve", kind: "session", taskId: "t1", sessionId: "s1", role: "API work", colorId: null, agent: "claude", state: "running" },
+      text: "run tests",
+    }],
+    candidates: [],
+    openQuestions: 0,
+  };
+  browserController.sync({
+    enabled: true,
+    independentPlacement: true,
+    legacyInWindow: false,
+    desktopFloating: false,
+    desktopVoice: false,
+    placements: { countdown: "bottom-right", notices: "top-center", picker: "bottom-right" },
+    cards: new Map([[pendingCard.id, pendingCard]]),
+    notifications: true,
+    sound: false,
+  });
+  assert.equal(browserAttempts, 1);
+  browserFail = false;
+  browserController.sync({
+    enabled: true,
+    independentPlacement: true,
+    legacyInWindow: false,
+    desktopFloating: false,
+    desktopVoice: false,
+    placements: { countdown: "bottom-right", notices: "top-center", picker: "bottom-right" },
+    cards: new Map([[pendingCard.id, pendingCard]]),
+    notifications: true,
+    sound: false,
+  });
+  assert.equal(browserAttempts, 2, "failed browser notice creation must not block subsequent sync attempts");
+  browserController.dispose();
 
   // Permission denied also suppresses native picker notice
   permission = "denied";

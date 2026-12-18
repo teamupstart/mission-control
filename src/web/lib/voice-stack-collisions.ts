@@ -469,8 +469,26 @@ export function solveVoiceStackCollisions(
         columnRight - laneWidth,
       );
       const intersectsFloatingMic = columnIntersectsFloatingMic;
+      const overlayClearedTop = (left: number, right: number): number => {
+        let top = safeTop;
+        for (const overlay of topOverlays) {
+          if (horizontallyConflicts(left, right, overlay.left, overlay.right)) {
+            top = Math.max(top, Math.ceil(overlay.bottom) + STACK_GAP);
+          }
+        }
+        return top;
+      };
+      const pickCompactTop = (left: number, right: number, bottomLimit: number, minSpan: number): number => {
+        const cleared = overlayClearedTop(left, right);
+        return bottomLimit - cleared >= minSpan ? cleared : safeTop;
+      };
+      const micBottomLimit = Math.min(safeBottom, undockedMicTop - STACK_GAP);
+      const laneOverlayTop = overlayClearedTop(laneLeft, laneLeft + laneWidth);
+      const heightAWithOverlay = intersectsFloatingMic
+        ? Math.max(0, micBottomLimit - laneOverlayTop)
+        : Math.max(0, safeBottom - laneOverlayTop);
       const heightA = intersectsFloatingMic
-        ? Math.max(0, Math.min(safeBottom, undockedMicTop - STACK_GAP) - safeTop)
+        ? Math.max(0, micBottomLimit - safeTop)
         : Math.max(0, safeBottom - safeTop);
 
       let dockMicBottom = false;
@@ -482,8 +500,11 @@ export function solveVoiceStackCollisions(
         // Case 2a
         dockMicBottom = false;
         if (intersectsFloatingMic) {
-          compactTop = safeTop;
-          compactBottom = Math.min(safeBottom, undockedMicTop - STACK_GAP);
+          compactTop = heightAWithOverlay >= MIN_STACK_HEIGHT ? laneOverlayTop : safeTop;
+          compactBottom = micBottomLimit;
+        } else if (safeBottom - laneOverlayTop >= MIN_OPERABLE_LANE_HEIGHT) {
+          compactTop = laneOverlayTop;
+          compactBottom = safeBottom;
         } else if (safeBottom - safeTop >= MIN_OPERABLE_LANE_HEIGHT) {
           compactTop = safeTop;
           compactBottom = safeBottom;
@@ -507,7 +528,11 @@ export function solveVoiceStackCollisions(
         } else {
           laneWidth = Math.min(laneWidth, Math.max(0, viewportRight - laneLeft));
         }
-        if (safeBottom - safeTop >= MIN_OPERABLE_LANE_HEIGHT) {
+        const shiftedOverlayTop = overlayClearedTop(laneLeft, laneLeft + laneWidth);
+        if (safeBottom - shiftedOverlayTop >= MIN_OPERABLE_LANE_HEIGHT) {
+          compactTop = shiftedOverlayTop;
+          compactBottom = safeBottom;
+        } else if (safeBottom - safeTop >= MIN_OPERABLE_LANE_HEIGHT) {
           compactTop = safeTop;
           compactBottom = safeBottom;
         } else {
@@ -523,8 +548,8 @@ export function solveVoiceStackCollisions(
         laneWidth = Math.max(0, viewportWidth - 2 * VIEWPORT_EDGE);
         if (heightA >= MIN_OPERABLE_LANE_HEIGHT) {
           dockMicBottom = false;
-          compactTop = safeTop;
-          compactBottom = Math.min(safeBottom, undockedMicTop - STACK_GAP);
+          compactTop = pickCompactTop(laneLeft, laneLeft + laneWidth, micBottomLimit, MIN_OPERABLE_LANE_HEIGHT);
+          compactBottom = micBottomLimit;
         } else {
           compactTop = VIEWPORT_VERTICAL_EDGE;
           dockMicBottom = undockedMicTop - STACK_GAP - compactTop < MIN_OPERABLE_LANE_HEIGHT;

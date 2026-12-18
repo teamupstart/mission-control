@@ -1397,17 +1397,21 @@ export function App(): React.JSX.Element {
     };
     if (!independentVoicePlacement) {
       const legacyHost = voiceCategoryHosts.countdown.host;
-      pushHostCandidates(legacyHost, voiceCards.values(), false, legacyHost === "dashboard" ? "bottom-right" : undefined);
+      if (!(legacyHost === "floating-popover" && historyOpen)) {
+        pushHostCandidates(legacyHost, voiceCards.values(), false, legacyHost === "dashboard" ? "bottom-right" : undefined);
+      }
       return selectVoiceFocusTarget(candidates);
     }
     pushHostCandidates("floating-pill", partitionedVoice.pillCards.values(), partitionedVoice.pillHasMuteFailure);
-    pushHostCandidates("floating-popover", partitionedVoice.popoverCards.values(), partitionedVoice.popoverHasMuteFailure);
+    if (!historyOpen) {
+      pushHostCandidates("floating-popover", partitionedVoice.popoverCards.values(), partitionedVoice.popoverHasMuteFailure);
+    }
     const compactZones = voiceStackCollisions?.compactZones;
     for (const [zone, bucket] of partitionedVoice.inWindow) {
       pushHostCandidates("dashboard", bucket.cards.values(), bucket.hasMuteFailure, compactZones?.has(zone) ? "compact-lane" : zone);
     }
     return selectVoiceFocusTarget(candidates);
-  }, [spokenNames, standalone, independentVoicePlacement, voiceCategoryHosts, voiceCards, partitionedVoice, voiceStackCollisions]);
+  }, [spokenNames, standalone, independentVoicePlacement, historyOpen, voiceCategoryHosts, voiceCards, partitionedVoice, voiceStackCollisions]);
   useEffect(() => {
     window.missionDesktop?.reportVoiceFocusTarget?.(bestVoiceFocusTarget);
   }, [bestVoiceFocusTarget]);

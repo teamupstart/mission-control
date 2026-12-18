@@ -163,7 +163,7 @@ const asksBacklog = (text: string): boolean => BACKLOG_NAMED.test(text) && !NEGA
 /** The start mode a typed reply asks for: starting now, the backlog (the same words the matcher reads, and a timed `schedule`), or neither. */
 export function startModeIn(text: string): DispatchIntent | null {
   if (START_NOW.test(text)) return "now";
-  return asksBacklog(text) || scheduledForLater(text) ? "backlog" : null;
+  return asksBacklog(text) || scheduledForLater(text) || /\blater\W*$/i.test(text.trimEnd()) ? "backlog" : null;
 }
 
 /** A clock time: "3 pm", "3:30", "noon". It sits apart from the word list because "p.m." ends in a dot. */

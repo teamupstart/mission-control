@@ -579,3 +579,15 @@ test("review repairs 4: naming Mission Control in the answer to a question keeps
   runGateTurnComplete("Which repository should it use?", undefined);
   assert.equal(runGatePrompt(typed("Actually run it now in Mission Control")), "now");
 });
+
+test("review repairs 5: a reply ending in later moves a start-now request to the backlog", () => {
+  assert.equal(startModeIn("Run it in Mission Control later"), "backlog");
+  assert.equal(startModeIn("Run it in Mission Control later."), "backlog");
+  previewTurn();
+  runGatePrompt(typed("Run it in Mission Control later"));
+  const shelved = { ...CONFIRM, shelve: true };
+  runGateTaskResult(PREVIEW, previewText(shelved), false);
+  runGateTurnComplete("Preview shown.", undefined);
+  runGatePrompt(typed("yes"));
+  assert.equal(runGateTaskRefusal(shelved), null);
+});

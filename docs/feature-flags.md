@@ -241,7 +241,7 @@ problems. `mctl setup --off` disables the flag without uninstalling the mod. Wit
 has an expandable `mctl setup` sub-menu that checks and fixes the install; see
 [Set up from Settings](headless-mode.md#set-up-from-settings).
 
-`headless-mode` is the only flag for everything headless: the launcher menu and Claude's own `mctl run`, the `ctrl+x` keyboard shortcuts, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
+`headless-mode` is the only flag for everything headless: the launcher menu and Claude's own `mctl run`, the `ctrl+x` keyboard shortcuts, `/mission-control-answer`, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
 transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
 `GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher`, `modv2-keys` and `task-proposal-card` previews are
@@ -425,8 +425,8 @@ with the lease even when a saved path matches them.
   sources, as Sidekick, Agent Shepherd and Copilot do, also files an informational Inbox report,
   "<name> switched to Codex"; one on pinned sources, as Bug Fix Inspector is, posts no notice for a
   move that succeeds, so the chip is its only sign. A move that is refused leaves the run on its
-  primary and shows "Fallback blocked" with the reason in the resident's console and the Residents
-  dock. The off switch is under Advanced; what it does to a run already on its fallback is in
+  primary and shows "Fallback blocked". The reason is printed in the resident's console and on
+  expanded Residents drawer cards, and appears on hover in the Residents dock and on the Board. The off switch is under Advanced; what it does to a run already on its fallback is in
   [Model fallback](residents.md#model-fallback).
 
 ### Inbox and workflow flags on by default

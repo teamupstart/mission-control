@@ -12,10 +12,15 @@ import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
 import {
   INTENT_KEPT_RATIONALE,
   INTENT_NOTICE_LEAD,
+  INTENT_PROPOSAL_ACCEPT,
   INTENT_PROPOSAL_DECISION,
+  INTENT_PROPOSAL_KEEP,
+  INTENT_UNCHANGED_RATIONALE,
   isIntentProposalReview,
+  sameIntentWording,
   type SessionIntentChange,
 } from "../src/shared/intent.ts";
+import { INTENT_MAX } from "../src/shared/protocol.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
@@ -41,6 +46,7 @@ const { readSessionIntent } = await import("../src/server/intent/read.ts");
 const { setIntentStopAsking } = await import("../src/server/intent/stop-asking.ts");
 const { bindIntentNoticeOutbox } = await import("../src/server/intent/notice.ts");
 const { classifyPending } = await import("../src/server/foreman/pending.ts");
+const { clampPromptWithin } = await import("../src/server/util/prompt-text.ts");
 const { reviewShapeOf } = await import("../src/server/home-dispatch/approval.ts");
 
 after(() => {
@@ -1761,4 +1767,294 @@ test("a judged session whose card cannot be filed keeps its intent instead of re
 test("an intent proposal row cannot be stored without its review id", () => {
   assert.throws(() => db.openDb().prepare(`INSERT INTO intent_proposals
     (review_id, note_key, session_id, source, objective_version, proposed, created_at) VALUES (NULL, 'k', 's', 'session', 1, 'x', 1)`).run());
+});
+
+// ---- the no-op rule: a proposal that does not change the intent's wording asks nobody ----
+
+test("wording is compared ignoring spacing and line endings, never the words or the handoff hold line", () => {
+  assert.equal(sameIntentWording("Ship the parser", "  Ship   the\tparser \n"), true);
+  assert.equal(sameIntentWording("Ship the parser\nand its docs", "Ship the parser\r\n\r\n\r\nand  its docs\r\n"), true);
+  assert.equal(sameIntentWording("Ship the parser", "Ship the lexer"), false);
+  assert.equal(sameIntentWording(`Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`, "Ship the parser"), false, "dropping the hold is a change");
+  assert.equal(sameIntentWording(`Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`, `Ship the parser\n  ${GOAL_OPERATOR_HANDOFF_ONLY}  `), true);
+  const code = "Run:\n```py\nif x:\n    go()\n```";
+  assert.equal(sameIntentWording(code, "Run:\n```py\nif x:\n  go()\n```"), false, "a code example keeps its indentation");
+  assert.equal(sameIntentWording(code, `${code}\n`), true);
+});
+
+test("a replace that leaves the intent's wording as it is files no card, with or without a grant, and keeps the version", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "noop-replace");
+  const same = classifierCard(registry, reviews, s, "keep going as planned", "replace", "  Ship   the parser\n");
+  assert.equal(same.kind, "steer");
+  assert.match(same.kind === "steer" ? same.rationale : "", new RegExp(`^${INTENT_UNCHANGED_RATIONALE}`));
+  assert.equal(registry.openIntentProposal(noteKeyFor(s)), null);
+  assert.deepEqual(registry.reviewsFor(s.id), [], "no review of any kind was filed");
+
+  const taskId = withTask(registry, s);
+  assert.equal(setIntentStopAsking(registry, taskId, s.id, true, { actor: "human", surface: "browser" }).ok, true);
+  const granted = classifierCard(registry, reviews, s, "keep going as planned again", "replace", "Ship the parser");
+  assert.equal(granted.kind, "steer", "under a grant the unchanged replace is steering, not a version bump");
+  assert.equal(registry.getGoal(s.id)?.objectiveVersion, 1);
+
+  // A replace with no text of its own has nothing to offer either: it is kept as steering.
+  const bare = opened(registry, "noop-replace-blank");
+  const blank = classifierCard(registry, reviews, bare, "and again", "replace", "   ");
+  assert.equal(blank.kind, "steer");
+  assert.match(blank.kind === "steer" ? blank.rationale : "", /^Kept, as no intent card could be filed:/);
+  assert.deepEqual(registry.reviewsFor(bare.id), []);
+});
+
+test("a replace that changes the wording, and an unclear verdict whose box holds the current intent, still ask", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const changed = opened(registry, "noop-contrast-changed");
+  assert.deepEqual(classifierCard(registry, reviews, changed, "write the docs instead"), { kind: "filed" });
+  assert.equal(card(registry, changed).intentProposal?.proposed, "Write the docs");
+
+  const unclear = opened(registry, "noop-contrast-unclear");
+  assert.deepEqual(classifierCard(registry, reviews, unclear, "maybe the docs?", "unclear"), { kind: "filed" });
+  const review = card(registry, unclear);
+  assert.equal(review.intentProposal?.proposed, "Ship the parser", "the box holds the current intent");
+  assert.equal(proposals.isInactiveIntentProposal(registry, review), false);
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0, "the question is not withdrawn");
+  assert.equal(registry.getReview(review.id)?.status, "pending");
+});
+
+test("a replace that drops the handoff hold is a change and still asks", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "noop-hold", `Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+  assert.deepEqual(classifierCard(registry, reviews, s, "ship the parser, hold or not", "replace", "Ship the parser"), { kind: "filed" });
+  assert.equal(card(registry, s).intentProposal?.proposed, "Ship the parser");
+  assert.equal(registry.getGoal(s.id)?.objective, `Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+});
+
+test("a session's proposal of the current wording, however spaced, is refused with no card, and never joins an open one", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "noop-session");
+  for (const text of ["Ship the parser", "  Ship  the parser\r\n", "Ship\tthe parser"]) {
+    assert.deepEqual(proposals.proposeSessionIntent(registry, reviews, s, text, "restating it"),
+      { kind: "refused", status: 409, reason: proposals.SESSION_PROPOSAL_REFUSALS.unchanged });
+  }
+  assert.equal(registry.openIntentProposal(noteKeyFor(s)), null);
+  assert.deepEqual(registry.reviewsFor(s.id), []);
+
+  // With a card open it is not an alternative either: the card keeps the one wording that differs.
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, s, "Parse and format", "formatting too").kind, "filed");
+  const refused = proposals.proposeSessionIntent(registry, reviews, s, "Ship  the parser", "restating it");
+  assert.equal(refused.kind, "refused");
+  assert.deepEqual(card(registry, s).intentProposal?.alternatives, []);
+
+  // Lifting the hold is a different wording: it still asks.
+  const held = opened(registry, "noop-session-hold", `Ship the parser\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, held, `Ship the parser\r\n${GOAL_OPERATOR_HANDOFF_ONLY}\r\n`, "same").kind, "refused");
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, held, "Ship the parser", "no hold needed").kind, "filed");
+});
+
+test("Foreman's filing of the current wording is refused, including the shortened copy of an over-long intent", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const s = opened(registry, "noop-foreman");
+  const foreman = (proposed: string, over: Partial<Parameters<typeof proposals.fileIntentProposal>[2]> = {}) =>
+    proposals.fileIntentProposal(registry, reviews, {
+      sessionId: s.id, source: "foreman", proposed, instruction: "the operator asked for the lexer", objectiveVersion: 1,
+      episodeKey: "intent:1:1", mismatchTrigger: "stale", gaps: ["src/lexer.ts: missing"], ...over,
+    });
+  for (const text of ["Ship the parser", " Ship  the   parser "]) {
+    assert.deepEqual(foreman(text), { kind: "refused", reason: proposals.INTENT_PROPOSAL_REFUSALS.unchanged });
+  }
+  assert.equal(db.loadForemanIntentProposal(noteKeyFor(s), "intent:1:1"), null, "the episode still has no Foreman card");
+  assert.deepEqual(registry.reviewsFor(s.id), []);
+  assert.equal(foreman("Ship the lexer").kind, "filed");
+
+  const long = opened(registry, "noop-foreman-long", `${"x".repeat(INTENT_MAX)}\n\nrestriction`);
+  const objective = registry.getGoal(long.id)!.objective!;
+  assert.ok(objective.length > INTENT_MAX);
+  // Both producers of the fallback: the worker's cut, and the card's stored copy.
+  for (const fallback of [objective.slice(0, INTENT_MAX), clampPromptWithin(objective, INTENT_MAX)]) {
+    const refusal = proposals.fileIntentProposal(registry, reviews, {
+      sessionId: long.id, source: "foreman", proposed: fallback, instruction: "why", objectiveVersion: 1,
+      episodeKey: "intent:1:1", mismatchTrigger: "stale", gaps: [],
+    });
+    assert.equal(refusal.kind, "refused", `a ${fallback.length}-character fallback`);
+  }
+});
+
+test("a shortened copy of an over-long intent that lost the handoff hold in the cut is a proposal to lift it, so it still asks", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const filing = (sessionId: string, proposed: string) => proposals.fileIntentProposal(registry, reviews, {
+    sessionId, source: "foreman", proposed, instruction: "why", objectiveVersion: 1,
+    episodeKey: "intent:1:1", mismatchTrigger: "stale", gaps: [],
+  });
+  const unchangedRefusal = { kind: "refused", reason: proposals.INTENT_PROPOSAL_REFUSALS.unchanged };
+
+  // The hold line is the last line: the worker's cut (the first INTENT_MAX characters) loses it, and
+  // the card's stored copy (head and tail) keeps it.
+  const atEnd = opened(registry, "noop-long-hold-end", `${"x".repeat(INTENT_MAX)}\n${GOAL_OPERATOR_HANDOFF_ONLY}`);
+  const endObjective = registry.getGoal(atEnd.id)!.objective!;
+  assert.deepEqual(filing(atEnd.id, clampPromptWithin(endObjective, INTENT_MAX)), unchangedRefusal, "the copy that keeps the hold changes nothing");
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, atEnd, endObjective.trim().slice(0, INTENT_MAX), "fits the box").kind,
+    "filed", "the cut that lost it asks");
+  assert.ok(registry.openIntentProposal(noteKeyFor(atEnd)), "the operator is asked about lifting the hold");
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0, "that card is not withdrawn as a no-op");
+
+  // The hold line is between the stored copy's head (INTENT_MAX less its last 1,000 characters) and the
+  // cut's end: the cut keeps it, and the stored copy's elision loses it.
+  const inMiddle = opened(registry, "noop-long-hold-middle",
+    `${"x".repeat(INTENT_MAX - 500)}\n${GOAL_OPERATOR_HANDOFF_ONLY}\n${"y".repeat(1500)}`);
+  const middleObjective = registry.getGoal(inMiddle.id)!.objective!;
+  assert.deepEqual(filing(inMiddle.id, middleObjective.trim().slice(0, INTENT_MAX)), unchangedRefusal, "the cut that keeps the hold changes nothing");
+  assert.equal(filing(inMiddle.id, clampPromptWithin(middleObjective, INTENT_MAX)).kind, "filed", "the stored copy that lost it asks");
+
+  // Without a hold, either copy changes nothing.
+  const plain = opened(registry, "noop-long-plain", `${"x".repeat(INTENT_MAX)}\n\nrestriction`);
+  const plainObjective = registry.getGoal(plain.id)!.objective!;
+  assert.deepEqual(proposals.proposeSessionIntent(registry, reviews, plain, plainObjective.trim().slice(0, INTENT_MAX), "fits the box"),
+    { kind: "refused", status: 409, reason: proposals.SESSION_PROPOSAL_REFUSALS.unchanged });
+
+  // An unedited Accept of the box still reads as a Keep, as before the no-op rule.
+  proposals.resolveIntentProposal(registry, reviews, card(registry, atEnd).id, answer("accept"), "human", OPERATOR);
+  assert.equal(registry.getGoal(atEnd.id)!.objectiveVersion, 1, "the intent is kept, hold and all");
+  assert.equal(registry.getGoal(atEnd.id)!.objective, endObjective);
+});
+
+/** A card the way `fileIntentProposal` stored one before the no-op rule: it refuses one now. */
+function legacyCard(registry: RegistryT, reviews: Reviews, s: Session, over: {
+  source: "classifier" | "session" | "foreman";
+  proposed: string;
+  relationship?: string | null;
+  promptRevision?: number | null;
+  alternatives?: Array<{ source: "classifier" | "session" | "foreman"; text: string; instruction: string | null }>;
+}): ReviewItem {
+  const goal = registry.getGoal(s.id)!;
+  const foreman = over.source === "foreman";
+  const review = reviews.create(s.id, "input", "Change this session's intent?", `Current intent\n${goal.objective}\n\nProposed intent\n${over.proposed}`, [{
+    id: INTENT_PROPOSAL_DECISION,
+    question: "Change the intent to the text in the box?",
+    options: [{ id: INTENT_PROPOSAL_ACCEPT, label: "Accept" }, { id: INTENT_PROPOSAL_KEEP, label: "Keep current intent" }],
+  }], {
+    persistWith(created) {
+      db.insertIntentProposal({
+        reviewId: created.id, noteKey: noteKeyFor(s), sessionId: s.id, taskId: null, source: over.source,
+        objectiveVersion: goal.objectiveVersion, promptRevision: over.promptRevision ?? null, relationship: over.relationship ?? null,
+        episodeKey: foreman ? "intent:1:1" : null, mismatchTrigger: foreman ? "stale" : null, gaps: foreman ? ["a gap"] : null,
+        instruction: "an instruction", proposed: over.proposed, alternatives: over.alternatives ?? [], createdAt: Date.now(),
+      });
+    },
+  });
+  return registry.getReview(review.id)!;
+}
+
+test("a card that offers nothing to decide drops out, holds nothing, and is closed when read, written or swept", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const foreman = opened(registry, "legacy-foreman");
+  const session = opened(registry, "legacy-session");
+  const classifier = opened(registry, "legacy-classifier");
+  registry.captureAcceptedPrompt(classifier.id, "keep going", classifier.agentSessionId!);
+  const revision = registry.getGoal(classifier.id)!.promptRevision;
+  const real = opened(registry, "legacy-real");
+  const unclear = opened(registry, "legacy-unclear");
+  registry.captureAcceptedPrompt(unclear.id, "maybe", unclear.agentSessionId!);
+  const withAlternative = opened(registry, "legacy-alternative");
+
+  const noops = [
+    legacyCard(registry, reviews, foreman, { source: "foreman", proposed: "Ship the parser" }),
+    legacyCard(registry, reviews, session, { source: "session", proposed: " Ship  the parser\n" }),
+    legacyCard(registry, reviews, classifier, { source: "classifier", relationship: "replace", promptRevision: revision, proposed: "Ship the parser" }),
+  ];
+  const keeps = [
+    legacyCard(registry, reviews, real, { source: "session", proposed: "Ship the lexer" }),
+    legacyCard(registry, reviews, unclear, { source: "classifier", relationship: "unclear", promptRevision: registry.getGoal(unclear.id)!.promptRevision, proposed: "Ship the parser" }),
+    legacyCard(registry, reviews, withAlternative, {
+      source: "session", proposed: "Ship the parser", alternatives: [{ source: "session", text: "Ship the lexer", instruction: "lexer" }],
+    }),
+  ];
+  for (const review of noops) {
+    assert.equal(proposals.isInactiveIntentProposal(registry, review), true, review.id);
+    assert.equal(registry.reviewStillApplies(review), false);
+    assert.equal(registry.actionablePendingReviews(review.sessionId).includes(review), false, "it is not in the inbox");
+    assert.equal(registry.openIntentProposal(noteKeyFor(registry.getSession(review.sessionId)!)), null);
+    assert.equal(registry.completionHeldByQuestion(registry.getSession(review.sessionId)!), false, "it holds no completion");
+  }
+  for (const review of keeps) {
+    assert.equal(proposals.isInactiveIntentProposal(registry, review), false, review.id);
+    assert.equal(registry.reviewStillApplies(review), true);
+  }
+  assert.equal(proposals.refinerIntentHooks(registry, reviews).cardOpen(classifier), false, "the classifier reads on");
+
+  // With the flag off nothing is closed; with it on the sweep closes exactly the no-op cards, once.
+  const changesBefore = history(foreman).length;
+  setFlag(false);
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0);
+  setFlag(true);
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 3);
+  assert.equal(proposals.withdrawNoopIntentProposals(registry), 0);
+  for (const review of noops) {
+    assert.equal(registry.getReview(review.id)?.status, "superseded");
+    assert.equal(db.loadIntentProposal(review.id)?.outcome, "superseded");
+  }
+  for (const review of keeps) assert.equal(registry.getReview(review.id)?.status, "pending");
+  assert.equal(history(foreman).length, changesBefore, "closing a card changes no intent");
+  assert.equal(sent.length, 0, "and tells no session anything");
+});
+
+test("reading the Intent tab or filing a proposal closes a no-op card instead of joining it", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const read = opened(registry, "legacy-read");
+  const noopRead = legacyCard(registry, reviews, read, { source: "foreman", proposed: "Ship the parser" });
+  assert.equal(readSessionIntent(registry, read.id)?.proposal, null);
+  assert.equal(registry.getReview(noopRead.id)?.status, "superseded");
+
+  const write = opened(registry, "legacy-write");
+  const noopWrite = legacyCard(registry, reviews, write, { source: "session", proposed: "Ship the parser" });
+  assert.equal(proposals.proposeSessionIntent(registry, reviews, write, "Parse and format", "formatting").kind, "filed");
+  assert.equal(registry.getReview(noopWrite.id)?.status, "superseded");
+  const open = card(registry, write);
+  assert.notEqual(open.id, noopWrite.id);
+  assert.deepEqual(open.intentProposal?.alternatives, [], "the new card did not take the no-op one's place");
+});
+
+test("an operator who answers a no-op card before it is swept keeps the intent, and a re-spaced edit is still an edit", () => {
+  const registry = new Registry();
+  const reviews = new ReviewManager(registry);
+  const unedited = opened(registry, "legacy-answer");
+  const review = legacyCard(registry, reviews, unedited, { source: "session", proposed: "Ship  the parser" });
+  const result = proposals.resolveIntentProposal(registry, reviews, review.id, answer("accept"), "human", OPERATOR);
+  assert.equal(result?.kind, "committed");
+  assert.equal(registry.getGoal(unedited.id)?.objectiveVersion, 1, "Accept of an unedited no-op box is a Keep");
+  assert.equal(registry.getGoal(unedited.id)?.objective, "Ship the parser");
+  assert.equal(db.loadIntentProposal(review.id)?.outcome, "kept");
+
+  const edited = opened(registry, "legacy-answer-edited");
+  const other = legacyCard(registry, reviews, edited, { source: "session", proposed: "Ship the parser" });
+  proposals.resolveIntentProposal(registry, reviews, other.id, answer("accept", { intentText: "Ship  the parser" }), "human", OPERATOR);
+  assert.equal(registry.getGoal(edited.id)?.objectiveVersion, 2, "the operator's own text is applied as written");
+});
+
+test("after a restart the first observation of sessions closes a no-op card and publishes nothing for it", async (t) => {
+  const original = new Registry();
+  const reviews = new ReviewManager(original);
+  const noop = opened(original, "restored-noop");
+  const real = opened(original, "restored-real");
+  const noopId = legacyCard(original, reviews, noop, { source: "foreman", proposed: "Ship the parser" }).id;
+  const realId = legacyCard(original, reviews, real, { source: "session", proposed: "Ship the lexer" }).id;
+
+  const restored = new Registry();
+  const calls: string[] = [];
+  t.after(startIntentSummaries(restored, async (_current, proposed) => (calls.push(proposed), "Replace the parser with the lexer.")));
+  for (const s of [noop, real]) {
+    restored.registerSdkSession({ id: s.id, name: s.name!, cwd: s.cwd!, agent: s.agent, agentSessionId: s.agentSessionId! });
+  }
+  restored.applyDiscovery([]);
+  await new Promise<void>((done) => setImmediate(done));
+  assert.equal(restored.getReview(noopId)?.status, "superseded");
+  assert.equal(restored.getReview(noopId)?.intentProposal?.summaryState, undefined, "no stale notice for a card that was withdrawn");
+  assert.equal(restored.getReview(realId)?.status, "pending");
+  assert.deepEqual(calls, ["Ship the lexer"], "only the card with something to decide is summarized");
 });

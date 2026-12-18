@@ -1178,8 +1178,10 @@ function closureRefusal(result: ActionResult): string {
 export async function mergedPublicationCoversCheckout(session: Session, url: string, exec = run): Promise<boolean> {
   const parsed = parsePrUrl(url);
   const pr = parsed ? getInspectorPr(parsed.key) : null;
-  if (!session.cwd || !pr?.repoRoot || pr.observedState !== "MERGED" || !pr.observedHeadSha
-    || !pr.headRefName || pr.headRefName !== session.gitBranch) return false;
+  const merged = pr?.observedState === "MERGED" || pr?.mergedAt != null;
+  const detached = session.gitBranch === null;
+  if (!session.cwd || !pr?.repoRoot || !merged || !pr.observedHeadSha
+    || (!detached && (!pr.headRefName || pr.headRefName !== session.gitBranch))) return false;
   const git = (root: string, args: string[]) => exec("git", ["-C", root, ...args]);
   const [localRepo, adoptedRepo, status, headTree, mergedTree, branch] = await Promise.all([
     git(session.cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
@@ -1191,7 +1193,7 @@ export async function mergedPublicationCoversCheckout(session: Session, url: str
   ]);
   const matches = localRepo.code === 0 && adoptedRepo.code === 0
     && realpathSync(localRepo.stdout.trim()) === realpathSync(adoptedRepo.stdout.trim())
-    && branch.code === 0 && branch.stdout.trim() === pr.headRefName
+    && branch.code === 0 && (detached ? branch.stdout.trim() === "" : branch.stdout.trim() === pr.headRefName)
     && status.code === 0 && !status.stdout.trim()
     && headTree.code === 0 && headTree.stdout.trim() === mergedTree;
   if (!matches) return false;
@@ -1663,8 +1665,13 @@ export class TaskManager {
     // The other way a task ends: its work landed. See `settleMergedTask`.
     this.subscriptions.push(registry.onTaskPrMerged((e) => this.settleMergedTask(e)));
     // And the periodic backstop for the tasks that announcement cannot reach: whatever the
-    // by-URL poller recorded this tick. No timer of its own - the poller's tick is it.
-    this.subscriptions.push(registry.onPrMergesRecorded(() => this.reconcileMergedTasks()));
+    // by-URL poller recorded this tick. Also revisit live idle sessions (for example a
+    // rolled-over episode whose historical PR merged after its workflow finished, or a
+    // secondary repo merge). No timer of its own - the poller's tick is it.
+    this.subscriptions.push(registry.onPrMergesRecorded(() => {
+      for (const session of this.registry.sessionList()) this.settleIfEpisodeFinished(session);
+      this.reconcileMergedTasks();
+    }));
     // A same-session stacked pull request merged or closed. Its task's agent may be here and
     // idle with nothing else coming to touch it, so the live settle is asked for that session.
     this.subscriptions.push(registry.onStackedPrsMoved((taskId) => {
@@ -7723,9 +7730,9 @@ export class TaskManager {
     id: string,
     conflict: T,
     fn: () => Promise<T>,
+    task = this.registry.getTask(id),
   ): Promise<T> {
     if (this.cleanupReservations.has(id) || transferForTask(id)) return conflict;
-    const task = this.registry.getTask(id);
     if (task) {
       const episode = episodeForTask(task);
       if ((episode && episode.state !== "ended") || managedCheckoutHeld(task)) return conflict;
@@ -8718,12 +8725,15 @@ export class TaskManager {
     if (!opts?.allowInFlightSourceClose && isTaskSourceCloseInFlight(id)) {
       return { ok: false, error: "a source close for this task is currently in progress - wait for it to finish" };
     }
-    const t = this.registry.getTask(id);
+    // The Registry bounds its finished-task history. A record can still be deleted
+    // after it ages out, through the same reservation and archive checks as live tasks.
+    const t = this.registry.getTask(id) ?? getDurableTask(id);
     if (!t) return { ok: false, error: "no such task" };
     return this.withCleanupReservation<Ok>(
       id,
       { ok: false, error: "this task's resources are being cleaned up - try again in a moment" },
       () => this.removeReserved(id, t, opts),
+      t,
     );
   }
 

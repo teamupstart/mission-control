@@ -12,6 +12,7 @@ export {
   GEMINI_STANDARD_PRICES,
   estimateGeminiCostUsd,
   geminiTokenPrice,
+  normalizeAgyPromptUsage,
   normalizeGeminiTokenUsage,
   type GeminiTokenPrice,
   type GeminiTokenSplit,
@@ -24,6 +25,7 @@ export function estimateGeminiApiUsage(event: HarnessUsageEvent): PricedUsage | 
   const costUsd = estimateGeminiCostUsd(event.modelId, {
     input: event.input,
     cacheRead: event.cacheRead,
+    cacheWrite: event.cacheWrite,
     output: event.output,
   });
   if (costUsd === null) return null;

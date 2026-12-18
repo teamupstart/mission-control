@@ -48,8 +48,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/sessions/:id/end`).
   // `GET /dispatch/residents/profiles` and `POST /dispatch/residents/profiles/:id/launch` for `mctl resident ls` and `start`.
   // `GET /dispatch/workers/:workerSessionId/launch-context` for a headless dispatcher reading a worker's launch context.
+  // `GET /dispatch/launch-context` for `mctl describe` and `get_launch_context`.
+  // `POST /dispatch/run-task` for the operator MCP tool `run_task`.
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
-  assert.equal(dispatch.length, 39);
+  assert.equal(dispatch.length, 41);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -254,7 +256,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 628);
+  // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
+  assert.equal(others.length, 629);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -269,10 +272,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/health now advertises workflow-evidence-replacements-v1 for explicit proof replacement.
   // Editable intent now reaches the seven dashboard handlers by default, including the Foreman-only mismatch routes.
   // What's new bulk dismissal adds POST /api/whats-new/ack, which validates its batch ids array.
+  // Factory registration adds its default fields to GET /api/harnesses/config and the explicit
+  // null advisor to GET /api/harnesses/advisor.
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "b78d0145c36fe0b5cb05df069406c43051307c4fa9cf53085fe1b662c9a90ff3");
+    "663402dfe1ffb6c4d7df6a36de74ebe2a293d41ccfc4ba37aacdeff8384f0839");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -11,7 +11,13 @@ import { withDaemonDb } from "./daemon-db.ts";
  */
 
 export interface IntentRead {
-  goal: { objective: string | null; objectiveVersion: number };
+  goal: {
+    objective: string | null;
+    objectiveVersion: number;
+    promptRevision: number;
+    resolvedPromptRevision: number;
+    relationship: string | null;
+  };
   proposal: { reviewId: string; source: string; proposed: string } | null;
   stopAsking: { taskId: string | null; enabled: boolean };
 }
@@ -72,16 +78,21 @@ export async function settled(daemon: DaemonHandle, sessionId: string): Promise<
   }, { message: "the session should finish its turns" }).toBe(true);
 }
 
-/** Send the session a message, from its composer, that the fake classifier reads as a `replace`. Leaves the Conversation tab open. */
-export async function sendReplace(page: Page, daemon: DaemonHandle, sessionId: string, objective: string): Promise<void> {
+/** Send the session a message from its composer, and wait for its turn to finish. Leaves the Conversation tab open. */
+export async function sendMessage(page: Page, daemon: DaemonHandle, sessionId: string, text: string): Promise<void> {
   // The composer lives on the Conversation tab.
   const detail = page.locator(".console-detail");
   await detail.getByRole("tablist", { name: "Session detail" }).getByRole("tab").first().click();
   const reply = detail.getByPlaceholder(/^Reply to this session/);
   await expect(reply).toBeEnabled();
-  await reply.fill(`E2E_INTENT_REPLACE ${objective}`);
+  await reply.fill(text);
   await reply.press("Enter");
   await settled(daemon, sessionId);
+}
+
+/** Send the session a message, from its composer, that the fake classifier reads as a `replace`. Leaves the Conversation tab open. */
+export async function sendReplace(page: Page, daemon: DaemonHandle, sessionId: string, objective: string): Promise<void> {
+  await sendMessage(page, daemon, sessionId, `E2E_INTENT_REPLACE ${objective}`);
 }
 
 /** The pending intent cards the daemon holds for one session. */

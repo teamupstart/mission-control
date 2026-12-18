@@ -1,5 +1,7 @@
 import { createSdkChildOwner } from "./child-lifetime.ts";
 import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
+import { factoryDispatchEnabled } from "../harness/factory.ts";
+import { dispatchHarnessUnavailable } from "../harness/dispatch-availability.ts";
 import { ResumeDeferred } from "../harness/restore-deferred.ts";
 import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
@@ -508,6 +510,11 @@ export class SdkSupervisor {
         // made is reported as none, never guessed.
         let workUnitId: string | null = null;
         try {
+          if (row.agent && capabilitiesFor(row.agent).interactiveDispatchOnly && !factoryDispatchEnabled()) {
+            // An off preview is not a native resume failure. Keep the conversation for a later boot.
+            setSdkSessionStatus(row.id, "suspended");
+            continue;
+          }
           workUnitId = this.restoreWorkUnitId(row);
           await this.resume(row, null, workUnitId);
           clearSdkSessionResumeDeferrals(row.id);
@@ -677,6 +684,12 @@ export class SdkSupervisor {
     if (this.shuttingDown) throw new Error("the SDK supervisor is shutting down");
     const spec = sdkFor(input.agent);
     if (!spec) throw new Error(`${input.agent} has no embedded driver`);
+    if (capabilitiesFor(input.agent).interactiveDispatchOnly) {
+      const task = input.taskId ? this.registry.getTask(input.taskId) : null;
+      const refused = dispatchHarnessUnavailable(input.agent, task?.kind === "document" && task.status === "dispatching"
+        && !!task.worktreePath && task.worktreePath === input.cwd && task.agent === input.agent);
+      if (refused) throw new Error(refused);
+    }
     const id = input.sessionId ?? newSdkSessionId();
     const childOwner = createSdkChildOwner(id);
     const stateHome = input.mcp?.env.MISSION_HOME ?? createDisposableAgentStateHome();
@@ -2005,6 +2018,9 @@ export class SdkSupervisor {
     const agent = row.agent;
     const spec = sdkFor(agent);
     if (!spec) throw new Error(`${row.agent} has no embedded driver in this build`);
+    const scoped = capabilitiesFor(agent).interactiveDispatchOnly === true;
+    if (scoped && !factoryDispatchEnabled()) throw new Error("Factory Droid preview is unavailable.");
+    const continueInterrupted = row.turnInProgress && !scoped;
     if (!row.agentSessionId) {
       throw new Error("it never reported a session id, so there is nothing to continue");
     }
@@ -2129,7 +2145,7 @@ export class SdkSupervisor {
       const resumedSize = resumedPreflight ? resumedRequestSize(row) : { tokens: null, unreadable: false };
       const resumedTokens = resumedSize.tokens;
       // An interrupted restore sends its continuation as the resumed conversation's next turn.
-      const continuation = row.turnInProgress ? RESTART_CONTINUATION_PROMPT : null;
+      const continuation = continueInterrupted ? RESTART_CONTINUATION_PROMPT : null;
       const contextPreflight = resumedPreflight && {
         ...resumedPreflight, resumedRequestTokens: resumedTokens, resumedFixedTokens: row.contextFixedTokens ?? null,
         ...(resumedSize.unreadable ? { resumedUnreadable: true as const } : {}),
@@ -2256,7 +2272,7 @@ export class SdkSupervisor {
           // An idle resume emits a binding but owes no assistant/result frame, so carry the
           // durable no-turn fact into the card that binding confirms. Fresh launches and
           // interrupted restores stay `starting`; the latter receives its recovery turn below.
-          initialState: row.turnInProgress ? "starting" : "idle",
+          initialState: continueInterrupted ? "starting" : "idle",
           permissionMode: row.permissionMode,
           gitBranch: task?.branch ?? null,
           gitRoot: task && !taskHasRepository(task) ? null : row.cwd,
@@ -2274,7 +2290,7 @@ export class SdkSupervisor {
           effort: row.effort,
           advisorModel: row.advisorModel,
           agentSessionId: row.agentSessionId,
-          turnInProgress: row.turnInProgress,
+          turnInProgress: continueInterrupted,
           acceptedTurns: 0,
         },
       });
@@ -2313,7 +2329,7 @@ export class SdkSupervisor {
         this.registry.endManagedPipelineLaunch(task.id, row.id);
       }
     }
-    if (row.turnInProgress) {
+    if (continueInterrupted) {
       // BEFORE the send, not after it. This send is the one non-human delivery in the daemon
       // that was never written down at all: `send` already declines to seed a Goal from it -
       // no `acceptedGoal` is passed - but the agent's own prompt hook echoes the text straight

@@ -15809,6 +15809,10 @@ select:not([multiple]) option:focus-visible {
   color: var(--danger);
   white-space: normal;
 }
+.report-sub.report-failure-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .report-task-notice.is-trust {
   color: var(--attention);
   white-space: normal;
@@ -48353,6 +48357,13 @@ button.vi { cursor: pointer; }
   color: var(--attention);
   background: color-mix(in srgb, var(--attention) 12%, transparent);
   border: 1px solid color-mix(in srgb, var(--attention) 40%, transparent);
+}
+.residents-drawer-fallback-problem {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--attention);
+  overflow-wrap: anywhere;
 }
 .resident-mode-chip.is-on-call {
   color: var(--hibernated);

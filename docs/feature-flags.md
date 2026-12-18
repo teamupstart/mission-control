@@ -201,11 +201,30 @@ running it and checks only for a readable key, not whether Factory accepts it. N
 Droid process, or Factory network request happens from Setup. Remove the key file to clear the
 reading, and revoke the key at Factory if it was exposed.
 
+The default-off flag does not release interactive Dispatch on its own. The daemon
+keeps launch and account catalog discovery unavailable until the CLI compatibility
+and credential isolation checks in [#2393](https://github.com/teamupstart/mission-control/issues/2393)
+are verified. Offline browser tests substitute only that release decision and use
+a fake CLI that makes no network requests.
+
+The Dispatch preview is for manually started, SDK-only Document sessions with one
+repository, no after-work workflow or Persona, and no Mission Control tools.
+Chat needs scheduling and dispatch tools, and Editable intent requires its own
+tools, so neither is compatible with this plain-text path. Terminal handoff,
+schedules, backlog automation and noninteractive runners are not part of the
+preview. The model control lists enabled account IDs and the explicit effort
+choices for the selected model; leaving both unset asks Droid to use its defaults.
+
 The offline smoke test bundles Mission Control's [Factory connection probe](harnesses-and-terminals.md#factory-droid-sdk-probe).
 It opens, closes, and resumes a session against a local executable fixture without sending a prompt.
 Run `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` to repeat the smoke
-with a staged macOS app and its Electron runtime. A real CLI, Factory account, and shell-tool and
-MCP child credential inheritance require separate validation before dispatch.
+with a staged macOS app and its Electron runtime. A real Factory account and shell-tool and MCP
+child credential inheritance require separate validation before dispatch. Factory is also not
+offered as a background-job provider: an EC2-SSM host probe of Droid CLI 1.35.0 on Ubuntu 22.04
+x86_64 found `ToolSearch`, `Script`, and `Execute` available despite `--require-folder-trust`, and the
+CLI rejects an empty `--only-tools` list. No tool invocation was attempted, so zero-tool execution,
+invocation refusal, and credential isolation remain unproven; see
+[Models](models.md#the-background-jobs) and issue #2398.
 
 ## Operator controls
 
@@ -222,7 +241,7 @@ problems. `mctl setup --off` disables the flag without uninstalling the mod. Wit
 has an expandable `mctl setup` sub-menu that checks and fixes the install; see
 [Set up from Settings](headless-mode.md#set-up-from-settings).
 
-`headless-mode` is the only flag for everything headless: the launcher menu and Claude's own `mctl run`, the `ctrl+x` keyboard shortcuts, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
+`headless-mode` is the only flag for everything headless: the launcher menu and Claude's own `mctl run`, the `ctrl+x` keyboard shortcuts, `/mission-control-answer`, and the pane all turn on and off together with it. The Workflows and Residents tabs and chat
 in the [Mission Control pane](headless-mode.md#the-mission-control-pane) are part of it: the residents,
 transcript, transcript stream and send routes answer, and `home-dispatch-pane-extras-v1` is listed in
 `GET /api/health`, exactly while Headless mode is on. The earlier `headless-pane-extras`, `modv2-launcher`, `modv2-keys` and `task-proposal-card` previews are
@@ -406,8 +425,8 @@ with the lease even when a saved path matches them.
   sources, as Sidekick, Agent Shepherd and Copilot do, also files an informational Inbox report,
   "<name> switched to Codex"; one on pinned sources, as Bug Fix Inspector is, posts no notice for a
   move that succeeds, so the chip is its only sign. A move that is refused leaves the run on its
-  primary and shows "Fallback blocked" with the reason in the resident's console and the Residents
-  dock. The off switch is under Advanced; what it does to a run already on its fallback is in
+  primary and shows "Fallback blocked". The reason is printed in the resident's console and on
+  expanded Residents drawer cards, and appears on hover in the Residents dock and on the Board. The off switch is under Advanced; what it does to a run already on its fallback is in
   [Model fallback](residents.md#model-fallback).
 
 ### Inbox and workflow flags on by default

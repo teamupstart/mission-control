@@ -414,7 +414,18 @@ test.describe("blocked fallback without auto mode on dispatch", () => {
     const drawer = page.getByRole("complementary", { name: "Residents", exact: true });
     const card = drawer.getByRole("listitem").filter({ has: page.getByRole("button", { name: /^Sidekick, / }) });
     await expect(card.getByRole("status").filter({ hasText: /^Fallback blocked$/ })).toBeVisible();
+    await expect(card).toContainText("Enable auto mode on dispatch and restore auto before moving.");
     await capture(drawer, "sidekick-fallback-blocked-drawer");
+
+    // A compressed card keeps the chip but not the cause paragraph, and expanding it brings it back.
+    const head = card.getByRole("button", { name: /^Sidekick, / });
+    await head.click();
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    await expect(card.getByRole("status").filter({ hasText: /^Fallback blocked$/ })).toBeVisible();
+    await expect(card).not.toContainText("Enable auto mode on dispatch and restore auto before moving.");
+    await head.click();
+    await expect(head).toHaveAttribute("aria-expanded", "true");
+    await expect(card).toContainText("Enable auto mode on dispatch and restore auto before moving.");
   });
 });
 

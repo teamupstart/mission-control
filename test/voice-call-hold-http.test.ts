@@ -1938,3 +1938,92 @@ test("with Spoken inbox announcements off no reply is spoken or held, call or no
   assert.deepEqual((await held()).body.lines.map(line => line.text), ["I published “Preview on, call on” in your inbox."]);
   assert.equal(synthesized.length, 0);
 });
+
+// A held reply already playing when the call changes what it may do: the held line's own validity reads whether the call mutes speech.
+async function playingHeldLine(t: TestContext) {
+  settle(t);
+  const rigged = rig(t);
+  const { voice, player, held, call } = rigged;
+  await player.start();
+  // One line held by an earlier call.
+  setVoiceConfig({ spokenReplies: CALL_MODES.hold });
+  call(true);
+  voice.publish();
+  await reports.post(registry.getSession("sdk:Steve")!, { title: "Held and playing", body: "Kept." });
+  await flush();
+  const [line] = (await held()).body.lines;
+  assert.ok(line);
+  call(false);
+  voice.publish();
+  return { ...rigged, line };
+}
+
+/** Start a held line from the list and take it as far as the listener reporting it started. */
+async function startHeldLine(rigged: Awaited<ReturnType<typeof playingHeldLine>>) {
+  const { player, held, line } = rigged;
+  assert.equal((await held("/api/voice/held/play", { ids: [line.id] })).status, 200);
+  let directive = await player.poll();
+  for (let wait = 0; wait < 20 && !directive.speak; wait++) { await new Promise(resolve => setTimeout(resolve, 25)); await flush(); directive = await player.poll(); }
+  assert.equal(directive.speak?.kind, "audio", "the held line is offered to the listener");
+  assert.equal((await player.audio(directive.speak.id)).status, 200);
+  assert.equal((await player.event(directive.speak.id, "started")).status, 200);
+  return directive.speak.id as string;
+}
+
+test("a held reply playing when a muting call starts is stopped and stays unread", async t => {
+  const rigged = await playingHeldLine(t);
+  const { voice, player, held, call, line } = rigged;
+  setVoiceConfig({ spokenReplies: CALL_MODES.mute });
+  voice.publish();
+  const id = await startHeldLine(rigged);
+  assert.equal((await held()).body.summary.playing, line.id);
+
+  call(true);
+  voice.publish();
+  assert.equal(voice.mutingForCall(), true);
+  assert.deepEqual((await player.poll()).speak, { id, stop: true }, "the listener is told to stop the held line");
+  assert.equal((await player.event(id, "ended")).status, 200);
+  await flush();
+  const after = (await held()).body;
+  assert.equal(after.summary.unread, 1, "the interrupted line was not played to the end, so it is still unread");
+  assert.equal(after.lines[0]!.readAt, null);
+  assert.equal(after.summary.playing, null);
+});
+
+test("a held reply playing when muting is turned on during a call is stopped and stays unread", async t => {
+  const rigged = await playingHeldLine(t);
+  const { voice, player, held, call } = rigged;
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  call(true);
+  voice.publish();
+  assert.equal(voice.mutingForCall(), false);
+  const id = await startHeldLine(rigged);
+
+  setVoiceConfig({ spokenReplies: CALL_MODES.mute });
+  voice.publish();
+  assert.deepEqual((await player.poll()).speak, { id, stop: true }, "turning muting on mid-call stops the held line");
+  assert.equal((await player.event(id, "ended")).status, 200);
+  await flush();
+  const after = (await held()).body;
+  assert.equal(after.summary.unread, 1);
+  assert.equal(after.lines[0]!.readAt, null);
+});
+
+test("a held reply keeps playing when the call does not mute, and is read once it ends", async t => {
+  const rigged = await playingHeldLine(t);
+  const { voice, player, held, call } = rigged;
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  call(true);
+  voice.publish();
+  const id = await startHeldLine(rigged);
+
+  // The call carries on and the state is published again: the line is left alone.
+  voice.publish();
+  assert.deepEqual((await player.poll()).speak, { id, kind: "audio", durationMs: 40 }, "still offered, never stopped");
+  assert.equal((await held()).body.summary.playing, rigged.line.id);
+  assert.equal((await player.event(id, "ended")).status, 200);
+  await flush();
+  const after = (await held()).body;
+  assert.equal(after.summary.unread, 0, "played to the end during the call, so it leaves the count");
+  assert.notEqual(after.lines[0]!.readAt, null);
+});

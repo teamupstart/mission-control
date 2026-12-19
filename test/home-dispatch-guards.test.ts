@@ -295,9 +295,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
   // updates GET /api/feature-flags and the newly default-on routes in the oracle (including GET /api/setup/checks
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
+  // The Sign-ins Setup family follows `task-shaping` and `shaper-sign-in`, so both join
+  // SETUP_FLAG_INPUTS and GET /api/setup/checks' `flagsKey` gains two characters; GET /api/ui/config's
+  // default body gains `shapingSignInReminders: {}` (no new route).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "24ef96fe80e9fb835c38bc455c3c0e59353bc90014f4f13c47d846afb0111588");
+    "ca3c3f8690182fbf24eecdcf9125e523e60d5c87e43d3231bee6a6af975d334f");
 });
 
 function sourceFiles(dir: string): string[] {

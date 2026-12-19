@@ -71,6 +71,8 @@ function rig(t: TestContext, store = memoryCallHoldStore(), speakerMuted?: (sour
       assert.equal(hello.status, 200);
     },
     async poll() { return (await request("/voice/listener/directive")).json(); },
+    /** The listener fetching an offered line's audio, which it does before it reports the line started. */
+    audio(id: string) { return request("/voice/speech/jobs/" + id + "/audio"); },
     event(id: string, type: "started" | "ended", part?: number) {
       return request("/voice/speech/jobs/" + id + "/events", { type, part, ...(type === "ended" && { outcome: "finished" }) });
     },
@@ -93,15 +95,18 @@ function rig(t: TestContext, store = memoryCallHoldStore(), speakerMuted?: (sour
   return { voice, synthesized, player, held, raw, call, store };
 }
 
+/** What a call that mutes refuses a line with, naming the setting behind it. */
+const MUTED_CALL = "A call is in progress and Mute spoken replies during calls is on.";
+
 function enable(on: boolean) {
   applyFeatureFlagIntent({ kind: "flag", id: VOICE_SPOKEN_REPLIES_FLAG, enabled: on });
 }
 
 function settle(t: TestContext) {
   enable(true);
-  t.after(() => { enable(false); setVoiceConfig({ autoMuteDuringCalls: true, spokenReplies: { holdDuringCalls: true } }); });
+  t.after(() => { enable(false); setVoiceConfig({ autoMuteDuringCalls: true, spokenReplies: { muteDuringCalls: true, holdDuringCalls: true } }); });
   setVoiceConfig({ muted: false, autoMuteDuringCalls: false, speech: { playback: true },
-    spokenReplies: { inboxQuestions: true, reports: true, privateAnnouncements: false, holdDuringCalls: true } });
+    spokenReplies: { inboxQuestions: true, reports: true, privateAnnouncements: false, muteDuringCalls: true, holdDuringCalls: true } });
 }
 
 test("a call holds the line it cut off, the one waiting and every new one; nothing speaks and its end plays nothing", async t => {
@@ -360,12 +365,12 @@ test("with the hold off, a call drops lines and keeps none; a direct answer coun
   await player.start();
   call(true);
   const voiceId = speakerStore.voice("session:sdk:Steve");
-  assert.equal(voice.speakerUnavailable(voiceId), "A call is in progress.");
+  assert.equal(voice.speakerUnavailable(voiceId), MUTED_CALL);
   assert.equal(voice.speakerUnavailable(voiceId, undefined, true), null, "a direct answer may be produced: the call holds it");
   setVoiceConfig({ spokenReplies: { holdDuringCalls: false } });
   voice.publish();
   assert.equal(voice.holdingForCall(), false);
-  assert.equal(voice.speakerUnavailable(voiceId, undefined, true), "A call is in progress.");
+  assert.equal(voice.speakerUnavailable(voiceId, undefined, true), MUTED_CALL);
   await reports.post(registry.getSession("sdk:Steve")!, { title: "Dropped", body: "Not kept." });
   await flush();
   assert.equal((await held()).body.summary.total, 0);
@@ -593,7 +598,7 @@ test("a call is logged once when seen and once when it ends, with whether it hel
   await flush();
   const calls = () => lines.filter(line => line.startsWith("[voice] call detected") || line.startsWith("[voice] call cleared"));
   assert.equal(calls().length, 1, "a repeated report of the same call adds no line");
-  assert.match(calls()[0]!, /^\[voice\] call detected holding=yes autoMute=off detection=ok apps=us\.zoom\.xos$/u);
+  assert.match(calls()[0]!, /^\[voice\] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=off detection=ok apps=us\.zoom\.xos$/u);
   call(false);
   await flush();
   assert.equal(calls().length, 2);
@@ -608,7 +613,7 @@ test("a failing detection query is named in the call line, since the shell keeps
   voice.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true,
     capabilities: { "call-detection": { available: false, reason: "Retrying microphone check. CoreAudio input query failed (1852797029)." } } }));
   await flush();
-  assert.ok(lines.includes("[voice] call detected holding=yes autoMute=off detection=failing apps=unknown"), lines.join("\n"));
+  assert.ok(lines.includes("[voice] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=off detection=failing apps=unknown"), lines.join("\n"));
 });
 
 test("a routing question or sample that opens is logged by purpose and length, never its words", async t => {
@@ -644,7 +649,7 @@ test("a hold that starts or ends while the call continues is logged on its own, 
   voice.publish();
   await flush();
   assert.equal(holds().length, 2);
-  assert.match(holds()[1]!, /^\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ apps=us\.zoom\.xos$/u);
+  assert.match(holds()[1]!, /^\[voice\] call hold ended reason=hold-off durationMs=\d+ unread=\d+ apps=us\.zoom\.xos$/u);
   assert.equal(calls().length, 1, "the call did not change, so no call line was added");
 
   // A different app takes the microphone mid-call: the next hold line names it.
@@ -653,7 +658,7 @@ test("a hold that starts or ends while the call continues is logged on its own, 
   voice.publish();
   await flush();
   assert.equal(holds().length, 3);
-  assert.match(holds()[2]!, /^\[voice\] call hold started reason=setting-on unread=\d+ apps=com\.example\.dictation$/u);
+  assert.match(holds()[2]!, /^\[voice\] call hold started reason=hold-on unread=\d+ apps=com\.example\.dictation$/u);
   call(false);
   await flush();
   assert.equal(holds().length, 4);
@@ -673,7 +678,7 @@ test("a call is logged when it starts and ends even while Voice is off, and noth
   call(true, ["us.zoom.xos"]);
   await flush();
   assert.equal(calls().length, 1, lines.join("\n"));
-  assert.match(calls()[0]!, /^\[voice\] call detected holding=no autoMute=\w+ detection=ok apps=us\.zoom\.xos$/u);
+  assert.match(calls()[0]!, /^\[voice\] call detected muting=yes holding=no muteSetting=on holdSetting=on autoMute=\w+ detection=ok apps=us\.zoom\.xos$/u);
   voice.publish();
   assert.equal(calls().length, 1, "turning nothing on or off adds no line, and the call is not reported cleared");
   call(false);
@@ -693,7 +698,7 @@ test("the lines that end a call and its hold name the last holder reported, even
   call(true, ["com.example.dictation"]);
   await flush();
   const quiet = lines.filter(line => line.startsWith("[voice] call "));
-  assert.equal(quiet.length, 2, "only the call and the hold started lines so far: " + lines.join("\n"));
+  assert.equal(quiet.length, 3, "only the call, the mute and the hold started lines so far: " + lines.join("\n"));
   call(false);
   await flush();
   const ends = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
@@ -740,7 +745,7 @@ test("a hold that starts after the holder vanished names nobody, and only the ca
   voice.publish();
   await flush();
   assert.match(lines.filter(line => line.startsWith("[voice] call hold started")).at(-1)!,
-    /^\[voice\] call hold started reason=setting-on unread=\d+ apps=unknown$/u);
+    /^\[voice\] call hold started reason=hold-on unread=\d+ apps=unknown$/u);
   call(false);
   await flush();
   const ends = lines.filter(line => line.startsWith("[voice] call cleared") || line.startsWith("[voice] call hold ended"));
@@ -782,7 +787,7 @@ test("a hold change says which condition moved: the call, the setting, the previ
   call(false);
   await flush();
   assert.deepEqual(holds(), [
-    "started reason=call-started", "ended reason=setting-off", "started reason=setting-on",
+    "started reason=call-started", "ended reason=hold-off", "started reason=hold-on",
     "ended reason=preview-off", "started reason=preview-on", "ended reason=voice-off", "started reason=voice-on",
     "ended reason=call-ended",
   ]);
@@ -872,10 +877,10 @@ for (const next of [["com.example.dictation"], []] as const) {
     // The call lapsed and a new one began, but the held list never ended: the log says the first and
     // the second, and writes no hold line, since none started or ended.
     assert.deepEqual(marks, [
-      "[voice] call detected holding=yes autoMute=off detection=ok apps=us.zoom.xos",
+      "[voice] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=off detection=ok apps=us.zoom.xos",
       "[voice] call hold started reason=call-started apps=us.zoom.xos",
       "[voice] call cleared reason=shell-report-lapsed apps=us.zoom.xos",
-      `[voice] call detected holding=yes autoMute=off detection=ok apps=${nextApps}`,
+      `[voice] call detected muting=yes holding=yes muteSetting=on holdSetting=on autoMute=off detection=ok apps=${nextApps}`,
     ], "the expired call is finalized with Zoom before the new report applies, with no hold line:\n" + lines.join("\n"));
 
     // The hold really ends with the new call, and both end lines name the new call's holder, or none: never Zoom.
@@ -906,7 +911,7 @@ test("a hold that starts while the shell's scan is failing marks the names it ke
   await flush();
   const started = lines.filter(line => line.startsWith("[voice] call hold started"));
   assert.equal(started.length, 1, lines.join("\n"));
-  assert.match(started[0]!, /^\[voice\] call hold started reason=setting-on unread=\d+ apps=last-known:us\.zoom\.xos$/u);
+  assert.match(started[0]!, /^\[voice\] call hold started reason=hold-on unread=\d+ apps=last-known:us\.zoom\.xos$/u);
   assert.equal(voice.holdingForCall(), true, "the hold itself is unchanged by the marking");
 
   // A later scan that succeeds confirms the names again.
@@ -934,7 +939,7 @@ test("a hold transition names the holder the shell sent after its last report, w
   await flush();
   const ended = lines.filter(line => line.startsWith("[voice] call hold ended"));
   assert.equal(ended.length, 1, lines.join("\n"));
-  assert.match(ended[0]!, /^\[voice\] call hold ended reason=setting-off durationMs=\d+ unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u,
+  assert.match(ended[0]!, /^\[voice\] call hold ended reason=hold-off durationMs=\d+ unread=\d+ confirmed=us\.zoom\.xos apps=unattached:com\.example\.dictation$/u,
     "the line names who held the microphone then, marked as not yet tied to the call by a report, beside the report's holder");
   // And the call ends naming that holder too.
   call(false);
@@ -1490,4 +1495,446 @@ test("a newer active report that omits the holder list reads as unknown, and the
   await flush();
   assert.ok(lines.filter(line => line.startsWith("[voice] call cleared")).at(-1)!.endsWith(" apps=us.zoom.xos"),
     "the end line keeps the historical fallback:\n" + lines.join("\n"));
+});
+
+// ---- Mute spoken replies during calls, and Hold muted replies for after the call ----
+//
+// One matrix of the two settings. Play (muting off) speaks during a call exactly as outside it;
+// mute (muting on, holding off) speaks nothing and keeps nothing; hold (both on) speaks nothing and
+// keeps every line for after the call. Play plus queue is not a state: it has no row here.
+
+const CALL_MODES = {
+  play: { muteDuringCalls: false, holdDuringCalls: false },
+  mute: { muteDuringCalls: true, holdDuringCalls: false },
+  hold: { muteDuringCalls: true, holdDuringCalls: true },
+} as const;
+type CallMode = keyof typeof CALL_MODES;
+const speaksDuringCall = (mode: CallMode) => mode === "play";
+
+for (const mode of Object.keys(CALL_MODES) as CallMode[]) {
+  for (const callOn of [false, true]) {
+    const name = `${mode} mode, call ${callOn ? "on" : "off"}`;
+
+    test(`${name}: an announcement plays, is silenced, or is held`, async t => {
+      settle(t);
+      setVoiceConfig({ spokenReplies: CALL_MODES[mode] });
+      const { voice, player, held, call, synthesized } = rig(t);
+      await player.start();
+      call(callOn);
+      voice.publish();
+      await reports.post(registry.getSession("sdk:Steve")!, { title: "Matrix report", body: "Done." });
+      await flush();
+      const heard = !callOn || speaksDuringCall(mode);
+      const directive = await player.poll();
+      assert.equal(directive.speak?.kind === "audio", heard, `${name}: ${JSON.stringify(directive.speak)}`);
+      assert.equal(synthesized.length, heard ? 1 : 0, `${name}: nothing is synthesized unless it can be heard`);
+      const kept = callOn && mode === "hold" ? 1 : 0;
+      assert.equal((await held()).body.summary.total, kept, `${name}: lines kept`);
+      assert.equal(voice.mutingForCall(), callOn && mode !== "play");
+      assert.equal(voice.holdingForCall(), callOn && mode === "hold");
+    });
+
+    test(`${name}: every gate agrees on whether a call refuses speech`, async t => {
+      settle(t);
+      setVoiceConfig({ spokenReplies: CALL_MODES[mode] });
+      const { voice, player, call } = rig(t);
+      await player.start();
+      call(callOn);
+      voice.publish();
+      const voiceId = speakerStore.voice("session:sdk:Steve");
+      const refused = callOn && mode !== "play";
+      // A line that plays now (announcement, start or final line spoken at once).
+      assert.equal(voice.speakerUnavailable(voiceId), refused ? MUTED_CALL : null, `${name}: plays now`);
+      // A line that may wait (direct answer, start and final lines): accepted while the call holds it.
+      assert.equal(voice.speakerUnavailable(voiceId, undefined, true), callOn && mode === "mute" ? MUTED_CALL : null, `${name}: may wait`);
+      // The operator's own Play of a stored reply is never queued: it is refused whenever the call mutes.
+      assert.equal(voice.replyPlayUnavailable(voiceId), refused ? MUTED_CALL : null, `${name}: operator Play of a reply`);
+      assert.equal(voice.callRefusal(true), callOn && mode === "mute" ? MUTED_CALL : null);
+    });
+  }
+}
+
+test("Play of a held line during a call: refused while muting, played when calls play", async t => {
+  settle(t);
+  const { voice, player, held, call, synthesized } = rig(t);
+  await player.start();
+  // A line held by an earlier call, still waiting.
+  call(true);
+  await reports.post(registry.getSession("sdk:Steve")!, { title: "Earlier report", body: "Held." });
+  await flush();
+  const [line] = (await held()).body.lines;
+  assert.ok(line);
+  call(false);
+  assert.equal(synthesized.length, 0);
+
+  for (const mode of ["hold", "mute"] as const) {
+    setVoiceConfig({ spokenReplies: CALL_MODES[mode] });
+    call(true);
+    voice.publish();
+    const refused = await held("/api/voice/held/play", { ids: [line.id] });
+    assert.equal(refused.status, 409, mode);
+    assert.equal(refused.body.reason, "Wait for the call to end.", mode);
+    assert.equal(synthesized.length, 0, `${mode}: nothing played during the call`);
+    call(false);
+    voice.publish();
+  }
+
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  call(true);
+  voice.publish();
+  assert.equal(voice.mutingForCall(), false);
+  const accepted = await held("/api/voice/held/play", { ids: [line.id] });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  await flush();
+  assert.deepEqual(synthesized.map(entry => entry.text), ["I published “Earlier report” in your inbox."]);
+  assert.equal((await player.poll()).speak?.kind, "audio", "the held line plays through the call");
+});
+
+test("a call that starts while a line plays stops it only when calls are muted", async t => {
+  settle(t);
+  for (const mode of ["play", "mute"] as const) {
+    setVoiceConfig({ spokenReplies: CALL_MODES[mode] });
+    const { voice, player, call } = rig(t);
+    await player.start();
+    await reports.post(registry.getSession("sdk:Steve")!, { title: "Cut off " + mode, body: "Mid-line." });
+    await flush();
+    const playing = await player.poll();
+    assert.equal(playing.speak.kind, "audio");
+    assert.equal((await player.event(playing.speak.id, "started")).status, 200);
+    call(true);
+    voice.publish();
+    const next = (await player.poll()).speak;
+    if (mode === "play") assert.deepEqual(next, playing.speak, "a line playing is left alone and still offered to the listener");
+    else assert.deepEqual(next, { id: playing.speak.id, stop: true }, "muting stops the line playing");
+    call(false);
+    voice.publish();
+  }
+});
+
+test("play plus queue cannot be requested or stored", async () => {
+  const { callRepliesConflict, VoiceConfigSchema, applyVoiceConfigPatch } = await import("../src/shared/voice.ts");
+  const stored = (muteDuringCalls: boolean) => ({ muteDuringCalls });
+  // The wire check: holding on needs muting on, whether the same patch or the stored value says so.
+  assert.ok(callRepliesConflict(stored(false), { holdDuringCalls: true }));
+  assert.ok(callRepliesConflict(stored(true), { muteDuringCalls: false, holdDuringCalls: true }));
+  assert.equal(callRepliesConflict(stored(false), { muteDuringCalls: true, holdDuringCalls: true }), null);
+  assert.equal(callRepliesConflict(stored(true), { holdDuringCalls: true }), null);
+  assert.equal(callRepliesConflict(stored(false), { holdDuringCalls: false }), null);
+  assert.equal(callRepliesConflict(stored(false), undefined), null);
+  // Whatever reaches storage is normalized: muting off never keeps a hold.
+  const base = VoiceConfigSchema.parse({});
+  const play = applyVoiceConfigPatch(base, { spokenReplies: { muteDuringCalls: false } });
+  assert.deepEqual([play.spokenReplies.muteDuringCalls, play.spokenReplies.holdDuringCalls], [false, false],
+    "turning muting off alone drops the hold with it");
+  assert.equal(applyVoiceConfigPatch(play, { spokenReplies: { holdDuringCalls: true } }).spokenReplies.holdDuringCalls, false);
+});
+
+test("the config route answers 409 when a write asks for play plus queue, and stores nothing", async t => {
+  settle(t);
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  const { held } = rig(t);
+  const refused = await held("/api/voice/config", { spokenReplies: { holdDuringCalls: true } }, "PUT");
+  assert.equal(refused.status, 409);
+  assert.match(String(refused.body.reason), /needs muting during calls/u);
+  const both = await held("/api/voice/config", { spokenReplies: { muteDuringCalls: false, holdDuringCalls: true } }, "PUT");
+  assert.equal(both.status, 409);
+  assert.deepEqual([getVoiceConfig().spokenReplies.muteDuringCalls, getVoiceConfig().spokenReplies.holdDuringCalls], [false, false]);
+  // Muting back on and holding in one write is the way back.
+  const back = await held("/api/voice/config", { spokenReplies: { muteDuringCalls: true, holdDuringCalls: true } }, "PUT");
+  assert.equal(back.status, 200);
+  assert.deepEqual([getVoiceConfig().spokenReplies.muteDuringCalls, getVoiceConfig().spokenReplies.holdDuringCalls], [true, true]);
+  // Muting off by itself is allowed and takes the hold with it.
+  assert.equal((await held("/api/voice/config", { spokenReplies: { muteDuringCalls: false } }, "PUT")).status, 200);
+  assert.deepEqual([getVoiceConfig().spokenReplies.muteDuringCalls, getVoiceConfig().spokenReplies.holdDuringCalls], [false, false]);
+});
+
+test("the log names the setting behind each mute and hold, and a call that plays logs neither", async t => {
+  settle(t);
+  const lines = captureLog(t);
+  const { voice, call } = rig(t);
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  voice.publish();
+  call(true, ["us.zoom.xos"]);
+  await flush();
+  assert.match(lines.find(line => line.startsWith("[voice] call detected"))!,
+    /^\[voice\] call detected muting=no holding=no muteSetting=off holdSetting=off autoMute=off detection=ok apps=us\.zoom\.xos$/u);
+  assert.equal(lines.filter(line => /^\[voice\] call (mute|hold) /u.test(line)).length, 0, "playing mutes and holds nothing");
+  setVoiceConfig({ spokenReplies: CALL_MODES.mute });
+  voice.publish();
+  await flush();
+  assert.match(lines.filter(line => line.startsWith("[voice] call mute started")).at(-1)!, /^\[voice\] call mute started reason=mute-on setting=on preview=on$/u);
+  assert.equal(lines.filter(line => line.startsWith("[voice] call hold started")).length, 0, "muting alone holds nothing");
+  setVoiceConfig({ spokenReplies: CALL_MODES.hold });
+  voice.publish();
+  await flush();
+  assert.match(lines.filter(line => line.startsWith("[voice] call hold started")).at(-1)!, /^\[voice\] call hold started reason=hold-on /u);
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  voice.publish();
+  await flush();
+  assert.match(lines.filter(line => line.startsWith("[voice] call hold ended")).at(-1)!, /^\[voice\] call hold ended reason=mute-off\+hold-off /u);
+  assert.match(lines.filter(line => line.startsWith("[voice] call mute ended")).at(-1)!, /^\[voice\] call mute ended reason=mute-off\+hold-off durationMs=\d+ setting=off preview=on$/u);
+});
+
+test("a call that starts while a voice sample plays stops it only when calls are muted, whatever auto-mute says", async t => {
+  settle(t);
+  for (const mode of ["play", "mute"] as const) {
+    setVoiceConfig({ autoMuteDuringCalls: false, spokenReplies: CALL_MODES[mode] });
+    const { voice, player, held, call } = rig(t);
+    await player.start();
+    const started = await held("/api/voice/speech/audition", undefined, "POST");
+    assert.equal(started.status, 200, mode);
+    await flush();
+    const playing = await player.poll();
+    assert.equal(playing.speak.kind, "audio", mode);
+    assert.equal((await player.event(playing.speak.id, "started")).status, 200);
+    call(true);
+    voice.publish();
+    const next = (await player.poll()).speak;
+    if (mode === "play") assert.deepEqual(next, playing.speak, "a sample playing is left alone in a call that plays");
+    else assert.deepEqual(next, { id: playing.speak.id, stop: true }, "muting stops the sample, though call auto-mute is off");
+    // A new sample is refused outright while the call mutes. In a call that plays it is accepted like any other.
+    const again = await held("/api/voice/speech/audition", undefined, "POST");
+    if (mode === "mute") {
+      assert.equal(again.status, 409);
+      assert.match(String(again.body.reason), /spoken replies are muted/u);
+    } else assert.equal(again.status, 200);
+    call(false);
+    voice.publish();
+  }
+});
+
+// Calls that do not silence speech: play with a call, and every setting state with no call. The start line, the final line and the direct answer
+// each reach the listener as audio, in the speaker's voice, exactly as outside a call.
+for (const [mode, callOn] of [["play", true], ["play", false], ["mute", false], ["hold", false]] as const) {
+test(`${mode} mode, call ${callOn ? "on" : "off"}: the start line, the final line and the direct answer each reach the listener as audio, in the speaker's voice`, async t => {
+  settle(t);
+  setVoiceConfig({ spokenReplies: { ...CALL_MODES[mode], directAnswers: true, completionAcknowledgment: true, workStarted: true } });
+  t.after(() => setVoiceConfig({ spokenReplies: { workStarted: false, completionAcknowledgment: false } }));
+  const { voice, player, held, call, synthesized } = rig(t);
+  await player.start();
+  // The producers speak through the daemon's one store: point it at this rig's, which has the listener.
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  t.mock.getter(voiceStateStore, "speech", () => voice.speech);
+  t.mock.method(voiceStateStore, "speakerUnavailable", (...args: Parameters<typeof voice.speakerUnavailable>) => voice.speakerUnavailable(...args));
+  t.mock.method(voiceStateStore, "speechParts", () => voice.speechParts());
+  const { createPendingTurn, claimNextPendingTurn, retireDeliveredPendingTurnKey } = await import("../src/server/db.ts");
+  const { bindWrittenReply, stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
+  const { admitWrittenAnswer, admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { toMessage } = await import("../src/server/harness/claude/transcript.ts");
+  const sessionId = "sdk:Steve";
+  const identity = registry.operatorReplyIdentity(sessionId)!;
+  let now = 1;
+  const deliver = (requestId: string, text: string) => {
+    createPendingTurn({ noteKey: sessionId, id: requestId, text, now: now++, operatorTarget: { sessionId, answerPolicy: "explicit" } });
+    const turn = claimNextPendingTurn(sessionId, now++)!;
+    retireDeliveredPendingTurnKey(requestId, turn.revision, Date.now(), null, sessionId, identity);
+  };
+  const verifyFinal = (requestId: string, kind: "work" | "information", takeaway: string) => {
+    const receipt = stageWrittenReply(sessionId, identity, { requestId, kind, final: true, takeaway })?.receipt;
+    assert.ok(receipt);
+    const message = toMessage({ type: "assistant", uuid: requestId + "-final", message: { role: "assistant", stop_reason: "end_turn",
+      content: takeaway + "\n\n[mission-control:final receipt=" + receipt + "]" } })!;
+    assert.equal(bindWrittenReply(identity, message), requestId);
+    admitWrittenAnswer(registry, sessionId, requestId, "receipt", { recordId: requestId + "-final", text: takeaway });
+  };
+
+  const work = "listener-work-" + randomUUID();
+  const answer = "listener-answer-" + randomUUID();
+  deliver(work, "Fix CI");
+  deliver(answer, "Did CI pass?");
+  call(callOn);
+  voice.publish();
+  assert.equal(voice.mutingForCall(), false, "no call, or a call that does not mute");
+  // Each line is offered to the listener in turn and played to its end, in the speaker's own voice. The start line
+  // plays before its final arrives: a start line still waiting when its final is confirmed is withdrawn as obsolete.
+  const heard: string[] = [];
+  const playOne = async (label: string) => {
+    let directive = await player.poll();
+    // The line's audio is prepared as the last one ends: give it its turn.
+    for (let wait = 0; wait < 20 && !directive.speak; wait++) { await new Promise(resolve => setTimeout(resolve, 25)); await flush(); directive = await player.poll(); }
+    assert.equal(directive.speak?.kind, "audio", `the ${label} is offered to the listener during the call`);
+    heard.push(synthesized.at(-1)!.text);
+    assert.equal((await player.audio(directive.speak.id)).status, 200, `the listener fetches the ${label}'s audio`);
+    assert.equal((await player.event(directive.speak.id, "started")).status, 200, label);
+    assert.equal((await player.event(directive.speak.id, "ended")).status, 200);
+    await flush();
+  };
+  assert.equal(admitWorkStart(registry, sessionId, identity, work), true);
+  await flush();
+  await playOne("start line");
+  verifyFinal(work, "work", "Phase 1 is merged.");
+  verifyFinal(answer, "information", "CI passed on the branch.");
+  await flush();
+  await playOne("final line");
+  await playOne("direct answer");
+  assert.deepEqual(heard, ["I\u2019m on it.", "Phase 1 is merged.", "CI passed on the branch."], "start line, final line, direct answer");
+  assert.deepEqual([...new Set(synthesized.map(entry => entry.voice))], [speakerStore.voice("session:" + sessionId)]);
+  assert.equal((await player.poll()).speak, null, "nothing more is waiting");
+  assert.equal((await held()).body.summary.total, 0, "and nothing was kept");
+});
+}
+
+test("Play all during a call: refused while calls are muted, and plays every held line oldest first when calls play", async t => {
+  settle(t);
+  const { voice, player, held, call, synthesized } = rig(t);
+  await player.start();
+  // Two lines held by an earlier call.
+  call(true);
+  await reports.post(registry.getSession("sdk:Steve")!, { title: "First held", body: "One." });
+  await reports.post(registry.getSession("sdk:Steve")!, { title: "Second held", body: "Two." });
+  await flush();
+  assert.equal((await held()).body.lines.length, 2);
+  call(false);
+  assert.equal(synthesized.length, 0);
+
+  for (const mode of ["hold", "mute"] as const) {
+    setVoiceConfig({ spokenReplies: CALL_MODES[mode] });
+    call(true);
+    voice.publish();
+    const refused = await held("/api/voice/held/play", {});
+    assert.equal(refused.status, 409, `${mode}: Play all is refused during the call`);
+    assert.equal(refused.body.reason, "Wait for the call to end.", mode);
+    assert.equal(synthesized.length, 0, `${mode}: nothing played`);
+    assert.equal(voice.speech.live, null, `${mode}: nothing is queued for the listener`);
+    call(false);
+    voice.publish();
+  }
+
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  call(true);
+  voice.publish();
+  assert.equal(voice.mutingForCall(), false);
+  const accepted = await held("/api/voice/held/play", {});
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  const heard: string[] = [];
+  for (let line = 0; line < 2; line++) {
+    let directive = await player.poll();
+    for (let wait = 0; wait < 20 && !directive.speak; wait++) { await new Promise(resolve => setTimeout(resolve, 25)); await flush(); directive = await player.poll(); }
+    assert.equal(directive.speak?.kind, "audio", `held line ${line + 1} is offered to the listener during the call`);
+    heard.push(synthesized.at(-1)!.text);
+    assert.equal((await player.event(directive.speak.id, "started")).status, 200);
+    assert.equal((await player.event(directive.speak.id, "ended")).status, 200);
+    await flush();
+  }
+  assert.deepEqual(heard, ["I published “First held” in your inbox.", "I published “Second held” in your inbox."], "oldest first");
+  const after = (await held()).body;
+  assert.equal(after.summary.unread, 0, "every line was played to the end and left the count");
+});
+
+test("turning call muting on while a line plays stops it, and the next line plays once muting is turned off", async t => {
+  settle(t);
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  const { voice, player, call, synthesized } = rig(t);
+  await player.start();
+  call(true);
+  voice.publish();
+  await reports.post(registry.getSession("sdk:Steve")!, { title: "Mid call", body: "Playing." });
+  await flush();
+  const playing = await player.poll();
+  assert.equal(playing.speak.kind, "audio", "the call does not mute, so the line is offered");
+  assert.equal((await player.event(playing.speak.id, "started")).status, 200);
+  assert.deepEqual((await player.poll()).speak, playing.speak, "and plays on");
+
+  // Muting turns on during the call, with the line already playing.
+  setVoiceConfig({ spokenReplies: CALL_MODES.mute });
+  voice.publish();
+  assert.deepEqual((await player.poll()).speak, { id: playing.speak.id, stop: true }, "the listener is told to stop it");
+  assert.equal((await player.event(playing.speak.id, "ended")).status, 200);
+  await flush();
+  assert.equal(voice.speech.live, null);
+
+  // A line arriving while calls are muted is silent.
+  await reports.post(registry.getSession("sdk:Steve")!, { title: "While muted", body: "Silent." });
+  await flush();
+  assert.equal(voice.speech.live, null, "nothing is queued for the listener while calls are muted");
+  const before = synthesized.length;
+
+  // Muting turns off with the call still on: the next line plays.
+  setVoiceConfig({ spokenReplies: CALL_MODES.play });
+  voice.publish();
+  await reports.post(registry.getSession("sdk:Steve")!, { title: "After unmute", body: "Heard." });
+  await flush();
+  let next = await player.poll();
+  for (let wait = 0; wait < 20 && !next.speak; wait++) { await new Promise(resolve => setTimeout(resolve, 25)); await flush(); next = await player.poll(); }
+  assert.equal(next.speak?.kind, "audio", `the next line plays once muting is off; ${JSON.stringify({ synthesized, live: voice.speech.live, muting: voice.mutingForCall(), holding: voice.holdingForCall(), mode: voice.state().mode, next })}`);
+  assert.equal(synthesized.at(-1)!.text, "I published “After unmute” in your inbox.");
+  assert.ok(synthesized.length > before);
+});
+
+// Held lines are played after a call ends, in every setting state: a defect that stopped Play outside a call would fail here.
+for (const mode of ["play", "mute", "hold"] as const) {
+  test(`no call, ${mode} mode: Play on one held line and Play all both reach the listener, oldest first`, async t => {
+    settle(t);
+    const { voice, player, held, call, synthesized } = rig(t);
+    await player.start();
+    // Three lines held by an earlier call that held them.
+    setVoiceConfig({ spokenReplies: CALL_MODES.hold });
+    call(true);
+    voice.publish();
+    for (const title of ["Held one", "Held two", "Held three"]) await reports.post(registry.getSession("sdk:Steve")!, { title, body: "Kept." });
+    await flush();
+    const lines = (await held()).body.lines;
+    assert.equal(lines.length, 3);
+    call(false);
+    setVoiceConfig({ spokenReplies: CALL_MODES[mode] });
+    voice.publish();
+    assert.equal(voice.mutingForCall(), false, "no call, so nothing is muted");
+
+    const playNext = async (label: string) => {
+      let directive = await player.poll();
+      for (let wait = 0; wait < 20 && !directive.speak; wait++) { await new Promise(resolve => setTimeout(resolve, 25)); await flush(); directive = await player.poll(); }
+      assert.equal(directive.speak?.kind, "audio", `${label} is offered to the listener`);
+      const text = synthesized.at(-1)!.text;
+      assert.equal((await player.event(directive.speak.id, "started")).status, 200);
+      assert.equal((await player.event(directive.speak.id, "ended")).status, 200);
+      await flush();
+      return text;
+    };
+    // Play on the middle line alone.
+    assert.equal((await held("/api/voice/held/play", { ids: [lines[1]!.id] })).status, 200);
+    assert.equal(await playNext("the chosen line"), "I published “Held two” in your inbox.");
+    // Play all takes what is left, oldest first.
+    assert.equal((await held("/api/voice/held/play", {})).status, 200);
+    assert.equal(await playNext("the first unread line"), "I published “Held one” in your inbox.");
+    assert.equal(await playNext("the second unread line"), "I published “Held three” in your inbox.");
+    assert.equal((await held()).body.summary.unread, 0);
+  });
+}
+
+test("with Spoken inbox announcements off no reply is spoken or held, call or not, and the stored hold applies again when it is back on", async t => {
+  settle(t);
+  setVoiceConfig({ spokenReplies: CALL_MODES.hold });
+  const { voice, player, held, call, synthesized } = rig(t);
+  await player.start();
+  const steve = registry.getSession("sdk:Steve")!;
+  assert.deepEqual(getVoiceConfig().spokenReplies.holdDuringCalls, true, "the stored setting is mute and hold");
+  enable(false);
+  voice.publish();
+
+  // A report and a question during a call: nothing is spoken and nothing is held, exactly as with no call.
+  call(true);
+  voice.publish();
+  await reports.post(steve, { title: "Preview off, call on", body: "Done." });
+  reviews.create("sdk:Steve", "input", "Preview off question", "Which day?");
+  await flush();
+  assert.equal(synthesized.length, 0, "nothing is spoken during the call");
+  assert.equal(voice.speech.live, null);
+  assert.equal(voice.callHolds.summary().total, 0, "nothing is held: no spoken reply was made to hold");
+  call(false);
+  voice.publish();
+  await reports.post(steve, { title: "Preview off, call off", body: "Done." });
+  await flush();
+  assert.equal(synthesized.length, 0, "and with no call nothing is spoken either, so the call discarded nothing");
+  assert.equal(voice.callHolds.summary().total, 0);
+
+  // The preview back on: the same stored hold holds the next reply during a call.
+  enable(true);
+  voice.publish();
+  call(true);
+  voice.publish();
+  assert.equal(voice.holdingForCall(), true);
+  await reports.post(steve, { title: "Preview on, call on", body: "Done." });
+  await flush();
+  assert.deepEqual((await held()).body.lines.map(line => line.text), ["I published “Preview on, call on” in your inbox."]);
+  assert.equal(synthesized.length, 0);
 });

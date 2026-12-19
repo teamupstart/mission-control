@@ -576,6 +576,9 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     const keys = ["voice.spokenReplies.workStarted", "voice.spokenReplies.completionAcknowledgment", "voice.spokenReplies.directAnswers", "voice.spokenReplies.scope", "voice.spokenReplies.intent", "voice.spokenReplies.inboxQuestions", "voice.spokenReplies.reports", "voice.spokenReplies.privateAnnouncements", "voice.spokenReplies.sayCallSign", "voice.spokenReplies.holdDuringCalls"];
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
     for (const key of keys) await call(claude, { ...get, key }, "unknown_key");
+    // Muting gates every spoken line, preview or not, so it is always readable, and a session can still only turn it on.
+    await call(claude, { ...get, key: "voice.spokenReplies.muteDuringCalls" });
+    await call(claude, { ...set, key: "voice.spokenReplies.muteDuringCalls", value: false }, "protected", "Manage this setting in Settings > Voice.");
     applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
     try {
       const before = getVoiceConfig().spokenReplies;
@@ -598,6 +601,17 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
         "Manage this setting in Settings > Voice.");
       assert.equal(getVoiceConfig().spokenReplies.holdDuringCalls, false, "the refused write changed nothing");
       setVoiceConfig({ spokenReplies: { holdDuringCalls: true } });
+      // Playing during a call lets the call hear every reply: a session may mute, never switch muting off.
+      await call(claude, { ...set, key: "voice.spokenReplies.muteDuringCalls", value: false }, "protected",
+        "Manage this setting in Settings > Voice.");
+      assert.equal(getVoiceConfig().spokenReplies.muteDuringCalls, true, "the refused write changed nothing");
+      await call(claude, { ...set, key: "voice.spokenReplies.muteDuringCalls", value: true });
+      // The operator turns muting off. Holding is the operator's alone to turn on, so a session cannot set up play plus queue.
+      setVoiceConfig({ spokenReplies: { muteDuringCalls: false, holdDuringCalls: false } });
+      assert.deepEqual([getVoiceConfig().spokenReplies.muteDuringCalls, getVoiceConfig().spokenReplies.holdDuringCalls], [false, false]);
+      await call(claude, { ...set, key: "voice.spokenReplies.holdDuringCalls", value: true }, "protected",
+        "Manage this setting in Settings > Voice.");
+      setVoiceConfig({ spokenReplies: { muteDuringCalls: true, holdDuringCalls: true } });
       // The operator's own write (the dashboard's config owner) can.
       setVoiceConfig({ spokenReplies: { privateAnnouncements: false } });
       await setPreference("voice.spokenReplies.reports", true);

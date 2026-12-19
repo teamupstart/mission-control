@@ -354,16 +354,16 @@ test("the conversation card draws its review only for the launch it was opened u
   assert.deepEqual(opened, [key]);
 });
 
-test("the key a reveal is bound to is one value, whoever builds it, and is not the mark's own scoped key", () => {
+test("the key a reveal is bound to names the launch by its record and task, not by the mark's session", () => {
   const degraded = record("s1", "degraded");
-  // The mark, the detail across a tab switch and the panel waiting on the text all build it from
-  // the record and its task, so a click made for one launch is recognised as that launch everywhere.
-  assert.equal(shapingRevealKey(degraded, "t1"), shapingRevealKey({ ...degraded }, "t1"));
   assert.notEqual(shapingRevealKey(degraded, "t1"), shapingRevealKey(degraded, "t2"), "another task");
   assert.notEqual(shapingRevealKey(degraded, "t1"), shapingRevealKey({ ...degraded, at: 2 }, "t1"), "another launch");
-  assert.equal(pendingRevealAction(shapingRevealKey(degraded, "t1"), shapingRevealKey(degraded, "t1"), false), "run");
-  // The mark's own open state is scoped by the session as well, and must not be what a reveal carries.
+  assert.notEqual(shapingRevealKey(degraded, "t1"), shapingRevealKey(record("s2", "degraded"), "t1"), "another session's record");
+  // The mark's own open state is scoped by the session it is drawn in too; a reveal must not carry that key.
   assert.notEqual(shapingRevealKey(degraded, "t1"), shapingLaunchKey(degraded, "s1", "t1"));
+  // A click is honoured only while the conversation still shows the launch it was made for.
+  assert.equal(pendingRevealAction(shapingRevealKey(degraded, "t1"), shapingRevealKey(degraded, "t1"), false), "run");
+  assert.equal(pendingRevealAction(shapingRevealKey(degraded, "t1"), shapingRevealKey({ ...degraded, at: 2 }, "t1"), false), "discard");
 });
 
 test("a reveal that waited for the text belongs to the launch whose mark was clicked", () => {

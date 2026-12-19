@@ -1,7 +1,10 @@
 import { isUtf8 } from "node:buffer";
 import { setImmediate } from "node:timers/promises";
 import { INSPECTOR_UNIT_SATURATION } from "@shared/inspector-review.ts";
+import { REPOSITORY_DEFAULT_BUDGETS, type RepositoryViewDescriptor } from "@shared/repository-access.ts";
+import { approvedPath } from "@shared/repository-policy.ts";
 import { holdsSecretShape } from "@shared/secret-shapes.ts";
+import { guidanceReadsForPaths } from "../inspector/brief.ts";
 import { REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { sha256 } from "./repository-artifact/format.ts";
@@ -10,9 +13,244 @@ import { InventoryGap, type Inventory, type Pair, type Core, type Entry, type en
 
 const rangeLimit = 4096;
 const declarationLimit = 32;
+const overflowDeclarationLimit = 128;
 // One small byte read per declaration leaves room for the anchor, searches
-// and other declarations in the same 24 KiB journal, including base64 framing.
+// and other declarations in the same journal, including base64 framing.
 const declarationWindowBytes = 512;
+const NON_CODE_DECLARATION_EXTENSIONS = new Set([
+  ".md", ".mdx", ".markdown", ".json", ".jsonc", ".yaml", ".yml", ".toml",
+  ".css", ".scss", ".less", ".html", ".htm", ".xml", ".svg", ".csv", ".lock", ".snap",
+]);
+
+function supportsCodeDeclarations(path: string | null) {
+  if (!path) return false;
+  const dot = path.lastIndexOf(".");
+  if (dot <= path.lastIndexOf("/")) return true;
+  return !NON_CODE_DECLARATION_EXTENSIONS.has(path.slice(dot).toLowerCase());
+}
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return", "case", "throw", "in", "typeof", "void", "delete",
+  "new", "yield", "await", "else", "do", "export", "default", "extends",
+]);
+
+const CONTROL_HEADER_KEYWORDS = new Set(["if", "while", "with"]);
+
+function isIdentStart(byte: number) {
+  return (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte === 95 || byte === 36;
+}
+
+function isIdentPart(byte: number) {
+  return isIdentStart(byte) || (byte >= 48 && byte <= 57);
+}
+
+/**
+ * Replace comments, string/template literals, and regex literals with spaces of identical
+ * byte length so lexical declaration extraction preserves exact byte offsets while ignoring
+ * prose inside strings, templates, regexes, and comments.
+ */
+export function maskStringsAndComments(data: Buffer): string {
+  const out = Buffer.from(data);
+  const n = out.length;
+  const templateBraces: number[] = [];
+  const parenStack: ("for" | "control" | "other")[] = [];
+  let lastKeyword: string | null = null;
+  let afterDot = false;
+  let regexAllowed = true;
+  let i = 0;
+
+  const scanTemplate = () => {
+    while (i < n) {
+      const c = out[i]!;
+      if (c === 92 && i + 1 < n) {
+        out[i++] = 32;
+        if (out[i] !== 10) out[i] = 32;
+        i++;
+        continue;
+      }
+      if (c === 96) {
+        out[i++] = 32;
+        regexAllowed = false;
+        lastKeyword = null;
+        afterDot = false;
+        return;
+      }
+      if (c === 36 && out[i + 1] === 123) {
+        out[i++] = 32;
+        out[i++] = 32;
+        templateBraces.push(0);
+        regexAllowed = true;
+        lastKeyword = null;
+        afterDot = false;
+        return;
+      }
+      if (c !== 10) out[i] = 32;
+      i++;
+    }
+  };
+
+  while (i < n) {
+    const c = out[i]!;
+    const next = out[i + 1];
+    // Whitespace preserves regexAllowed and lastKeyword state.
+    if (c === 32 || c === 9 || c === 10 || c === 13) {
+      i++;
+      continue;
+    }
+    // Line comment: // ... \n
+    if (c === 47 && next === 47) {
+      while (i < n && out[i] !== 10) out[i++] = 32;
+      continue;
+    }
+    // Block comment: /* ... */
+    if (c === 47 && next === 42) {
+      out[i++] = 32;
+      out[i++] = 32;
+      while (i < n && !(out[i] === 42 && out[i + 1] === 47)) {
+        if (out[i] !== 10) out[i] = 32;
+        i++;
+      }
+      if (i < n) {
+        out[i++] = 32;
+        if (i < n) out[i++] = 32;
+      }
+      continue;
+    }
+    // Regex literal: /pattern/flags (cannot span an unescaped newline).
+    if (c === 47 && regexAllowed) {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < n) {
+        const ch = out[j]!;
+        if (ch === 10 || ch === 13) break;
+        if (ch === 92 && j + 1 < n && out[j + 1] !== 10 && out[j + 1] !== 13) {
+          j += 2;
+          continue;
+        }
+        if (ch === 91) inClass = true;
+        else if (ch === 93) inClass = false;
+        else if (ch === 47 && !inClass) {
+          closed = true;
+          break;
+        }
+        j++;
+      }
+      if (closed) {
+        for (let k = i; k <= j; k++) out[k] = 32;
+        i = j + 1;
+        while (i < n && ((out[i]! >= 65 && out[i]! <= 90) || (out[i]! >= 97 && out[i]! <= 122))) out[i++] = 32;
+        regexAllowed = false;
+        lastKeyword = null;
+        afterDot = false;
+        continue;
+      }
+      i++;
+      regexAllowed = true;
+      lastKeyword = null;
+      afterDot = false;
+      continue;
+    }
+    // Single-quoted or double-quoted string (terminates on unescaped LF to avoid desync).
+    if (c === 34 || c === 39) {
+      const quote = c;
+      out[i++] = 32;
+      while (i < n && out[i] !== quote && out[i] !== 10) {
+        if (out[i] === 92 && i + 1 < n) {
+          out[i++] = 32;
+          if (out[i] !== 10) out[i++] = 32;
+          continue;
+        }
+        out[i++] = 32;
+      }
+      if (i < n && out[i] === quote) out[i++] = 32;
+      regexAllowed = false;
+      lastKeyword = null;
+      afterDot = false;
+      continue;
+    }
+    // Backtick template literal with nested ${...} support.
+    if (c === 96) {
+      out[i++] = 32;
+      lastKeyword = null;
+      afterDot = false;
+      scanTemplate();
+      continue;
+    }
+    // Track brace nesting inside template interpolations.
+    if (templateBraces.length) {
+      if (c === 123) {
+        templateBraces[templateBraces.length - 1]!++;
+        regexAllowed = true;
+        lastKeyword = null;
+        afterDot = false;
+        i++;
+        continue;
+      }
+      if (c === 125) {
+        const depth = templateBraces[templateBraces.length - 1]!;
+        if (depth === 0) {
+          templateBraces.pop();
+          out[i++] = 32;
+          lastKeyword = null;
+          afterDot = false;
+          scanTemplate();
+          continue;
+        }
+        templateBraces[templateBraces.length - 1] = depth - 1;
+        regexAllowed = false;
+        lastKeyword = null;
+        afterDot = false;
+        i++;
+        continue;
+      }
+    }
+    if (isIdentStart(c)) {
+      const start = i++;
+      while (i < n && isIdentPart(out[i]!)) i++;
+      const word = out.toString("latin1", start, i);
+      if (afterDot) {
+        regexAllowed = false;
+        lastKeyword = null;
+        afterDot = false;
+      } else {
+        regexAllowed = REGEX_PRECEDING_KEYWORDS.has(word) || (word === "of" && parenStack.at(-1) === "for");
+        lastKeyword = word;
+      }
+      continue;
+    }
+    if (c >= 48 && c <= 57) {
+      i++;
+      while (i < n && (isIdentPart(out[i]!) || out[i] === 46)) i++;
+      regexAllowed = false;
+      lastKeyword = null;
+      afterDot = false;
+      continue;
+    }
+    if (c === 40) {
+      parenStack.push(lastKeyword === "for" ? "for" : lastKeyword && CONTROL_HEADER_KEYWORDS.has(lastKeyword) ? "control" : "other");
+      regexAllowed = true;
+      lastKeyword = null;
+      afterDot = false;
+      i++;
+      continue;
+    }
+    if (c === 41) {
+      const kind = parenStack.pop();
+      regexAllowed = kind === "control" || kind === "for";
+      lastKeyword = null;
+      afterDot = false;
+      i++;
+      continue;
+    }
+    // Punctuation: closing brackets disallow regex; operators/delimiters allow it.
+    regexAllowed = c !== 93;
+    lastKeyword = null;
+    afterDot = c === 46;
+    i++;
+  }
+  return out.toString("latin1");
+}
 
 type Bodies = Record<Core["side"], Buffer>;
 type Source = Awaited<ReturnType<typeof enumerate>>;
@@ -271,7 +509,7 @@ export function* declarationsInRange(seeds: Entry["removedDeclarations"], start:
   for (; lo < seeds.length && seeds[lo]!.offset < end; lo++) yield seeds[lo]!;
 }
 
-export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
+function candidateSearches(path: string, entry: Entry, ranges: Core[]) {
   const file = path.split("/").at(-1)!;
   const terms = new Map<string, Set<number>>([[file.replace(/\.[^.]+$/, "") || file, new Set()]]);
   const mixed = ranges.some(range => range.edit !== ranges[0]!.edit);
@@ -284,54 +522,226 @@ export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
         terms.set(name, edits);
       }
   }
-  // In a mixed assignment a declaration hit belongs to each declaring edit.
-  // A module-only search leaves the choice of responsible edit to the reviewer.
-  return { searches: [...terms.keys()], ...(mixed && { searchEdits: [...terms.values()].map(ids => [...ids]) }) };
+  return { terms, mixed };
 }
 
-// The reader returns one hit per matching line per case-sensitive search.
-function matchingLines(data: Buffer, query: string) {
-  let hits = 0;
-  for (let pos = 0; pos < data.length && hits < INSPECTOR_UNIT_SATURATION;) {
-    const match = data.indexOf(query, pos);
-    if (match < 0) break;
-    hits++;
-    const lf = data.indexOf(10, match);
-    if (lf < 0) break;
-    pos = lf + 1;
+export function requiredSearches(path: string, entry: Entry, ranges: Core[]) {
+  const { terms, mixed } = candidateSearches(path, entry, ranges);
+  const overflowNames: string[] = [];
+  if (entry.overflowDeclarations?.length) {
+    const seenOverflow = new Set<string>();
+    for (const side of ["old", "new"] as const) {
+      const seeds = entry.overflowDeclarations.filter(d => d.side === side);
+      if (!seeds.length) continue;
+      for (const range of ranges) if (range.side === side)
+        for (const { name } of declarationsInRange(seeds, range.start, range.end)) {
+          if (!terms.has(name) && !seenOverflow.has(name)) {
+            seenOverflow.add(name);
+            overflowNames.push(name);
+          }
+        }
+    }
   }
-  return hits;
+  if (!entry.searchHits) {
+    // In a mixed assignment a declaration hit belongs to each declaring edit.
+    // A module-only search leaves the choice of responsible edit to the reviewer.
+    return {
+      searches: [...terms.keys()],
+      ...(mixed && { searchEdits: [...terms.values()].map(ids => [...ids]) }),
+      ...(overflowNames.length && { advisorySearches: overflowNames }),
+      ...(entry.omittedDeclarations && { omittedDeclarations: entry.omittedDeclarations }),
+    };
+  }
+  const searches: string[] = [];
+  const searchEdits: number[][] = [];
+  const advisory: string[] = [];
+  const maxSearches = Math.max(0, REPOSITORY_DEFAULT_BUDGETS.attemptCalls - 1 - guidanceReadsForPaths([path]));
+  for (const [term, edits] of terms) {
+    const hits = Object.hasOwn(entry.searchHits, term) ? entry.searchHits[term]! : 0;
+    const editIds = [...edits];
+    if (hits >= INSPECTOR_UNIT_SATURATION || searches.length >= maxSearches) {
+      advisory.push(term);
+      continue;
+    }
+    searches.push(term);
+    if (mixed) searchEdits.push(editIds);
+  }
+  for (const name of overflowNames) {
+    if (!advisory.includes(name)) advisory.push(name);
+  }
+  return {
+    searches,
+    ...(mixed && { searchEdits }),
+    ...(advisory.length && { advisorySearches: advisory }),
+    ...(entry.omittedDeclarations && { omittedDeclarations: entry.omittedDeclarations }),
+  };
 }
+
+// Single-pass byte-level Aho-Corasick matcher so worktree hit counting stays O(blobBytes)
+// regardless of how many distinct search terms are active. Counts at most one hit per line
+// per term (matching reader.ts case-sensitive line search) and caps each term at saturation.
+function buildMultiPatternMatcher(terms: readonly string[]) {
+  const next: Map<number, number>[] = [new Map()];
+  const fail: number[] = [0];
+  const outputs: number[][] = [[]];
+  for (let t = 0; t < terms.length; t++) {
+    const bytes = Buffer.from(terms[t]!, "utf8");
+    if (!bytes.length) continue;
+    let state = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i]!;
+      let child = next[state]!.get(b);
+      if (child === undefined) {
+        child = next.length;
+        next[state]!.set(b, child);
+        next.push(new Map());
+        fail.push(0);
+        outputs.push([]);
+      }
+      state = child;
+    }
+    outputs[state]!.push(t);
+  }
+  const queue: number[] = [];
+  for (const child of next[0]!.values()) queue.push(child);
+  for (let head = 0; head < queue.length; head++) {
+    const state = queue[head]!;
+    for (const [b, child] of next[state]!) {
+      queue.push(child);
+      let f = fail[state]!;
+      while (f !== 0 && !next[f]!.has(b)) f = fail[f]!;
+      fail[child] = next[f]!.get(b) ?? 0;
+      const inherited = outputs[fail[child]!]!;
+      if (inherited.length) outputs[child]!.push(...inherited);
+    }
+  }
+  const lastLine = new Int32Array(terms.length);
+  return {
+    scan(data: Buffer, weight: number, counts: Int32Array, activeCount: { value: number }) {
+      if (!activeCount.value || !data.length) return;
+      lastLine.fill(-1);
+      let state = 0;
+      let line = 0;
+      for (let i = 0; i < data.length; i++) {
+        const b = data[i]!;
+        if (b === 10) {
+          state = 0;
+          line++;
+          continue;
+        }
+        while (state !== 0 && !next[state]!.has(b)) state = fail[state]!;
+        state = next[state]!.get(b) ?? 0;
+        const matched = outputs[state]!;
+        if (matched.length) {
+          for (let k = 0; k < matched.length; k++) {
+            const t = matched[k]!;
+            if (counts[t]! >= INSPECTOR_UNIT_SATURATION || lastLine[t] === line) continue;
+            lastLine[t] = line;
+            const updated = Math.min(INSPECTOR_UNIT_SATURATION, counts[t]! + weight);
+            counts[t] = updated;
+            if (updated >= INSPECTOR_UNIT_SATURATION) {
+              activeCount.value--;
+              if (!activeCount.value) return;
+            }
+          }
+        }
+      }
+    },
+  };
+}
+
+type WorktreeFile = Pick<RepositoryViewDescriptor["worktree"][number], "path" | "kind" | "binary" | "blob">;
 
 // A declaration may be seeded after its callers in path order. Collect all terms
-// first, then count against each verified new regular file, one blob at a time.
-async function indexSearchHits(store: Inventory, signal: AbortSignal) {
+// first, then count against every verified new regular file in the sealed worktree
+// (changed files first, then unchanged worktree blobs) in one pass per blob. Terms
+// that reach saturation are recorded and demoted to advisory searches rather than
+// refusing the review.
+async function indexSearchHits(store: Inventory, signal: AbortSignal, worktree?: readonly WorktreeFile[]) {
+  const termIndex = new Map<string, number>();
+  const allTerms: string[] = [];
+  const changedPaths = new Set<string>();
+  const entryTerms = new Map<string, string[]>();
   for (const entry of store.entries()) {
     signal.throwIfAborted();
     if (!entry.path) throw new InventoryGap("policy", entry.id);
-    for (const query of requiredSearches(entry.path, entry, entry.ranges).searches) store.seedSearch(query);
-  }
-  let scanned = 0;
-  for (const entry of store.entries()) {
-    signal.throwIfAborted();
-    if (!entry.newMode.startsWith("100") || !entry.newBytes) continue;
-    const data = await store.read("blob", entry.newId, signal);
-    for (const { query, hits } of store.searches()) {
-      // A single required search cannot be divided across assignments.
-      const count = matchingLines(data, query);
-      if (hits + count >= INSPECTOR_UNIT_SATURATION) throw new InventoryGap("unsplittable", entry.id);
-      if (count) store.addSearchHits(query, count);
-      // Let the deadline interrupt a large file with many distinct terms.
-      scanned += data.length;
-      if (scanned >= 64 * 1024 * 1024) {
-        await setImmediate(undefined, { signal });
-        scanned = 0;
+    changedPaths.add(entry.path);
+    const terms = [...candidateSearches(entry.path, entry, entry.ranges).terms.keys()];
+    entryTerms.set(entry.id, terms);
+    for (const query of terms) {
+      store.seedSearch(query);
+      if (!termIndex.has(query)) {
+        termIndex.set(query, allTerms.length);
+        allTerms.push(query);
       }
     }
   }
+  const counts = new Int32Array(allTerms.length);
+  const activeCount = { value: allTerms.length };
+  const matcher = allTerms.length ? buildMultiPatternMatcher(allTerms) : null;
+  let scanned = 0;
+  const applyBlob = async (data: Buffer, weight: number) => {
+    if (!matcher || !activeCount.value) return;
+    matcher.scan(data, weight, counts, activeCount);
+    // Let the deadline interrupt scanning across many large files.
+    scanned += data.length;
+    if (scanned >= 64 * 1024 * 1024) {
+      await setImmediate(undefined, { signal });
+      scanned = 0;
+    }
+  };
+  for (const entry of store.entries()) {
+    signal.throwIfAborted();
+    if (!activeCount.value) break;
+    if (!entry.newMode.startsWith("100") || !entry.newBytes) continue;
+    const data = await store.read("blob", entry.newId, signal);
+    await applyBlob(data, 1);
+  }
+  if (worktree && activeCount.value) {
+    // Scan remaining approved regular text files in the sealed worktree so symbols with
+    // >= 50 callers across unchanged files are also detected before runtime search saturation.
+    const unchangedByBlob = new Map<string, number>();
+    for (const file of worktree) {
+      if (changedPaths.has(file.path) || file.kind !== "file" || file.binary || !file.blob || !approvedPath(file.path)) continue;
+      unchangedByBlob.set(file.blob, (unchangedByBlob.get(file.blob) ?? 0) + 1);
+    }
+    const blobs = [...unchangedByBlob.entries()];
+    const batchSize = 16;
+    for (let i = 0; i < blobs.length && activeCount.value; i += batchSize) {
+      signal.throwIfAborted();
+      const batch = blobs.slice(i, i + batchSize);
+      const loaded = await Promise.all(batch.map(async ([blobId, weight]) => {
+        try {
+          const data = await store.read("blob", blobId, signal);
+          if (data.includes(0) || !isUtf8(data)) return null;
+          return { data, weight };
+        } catch (error) {
+          if (signal.aborted) throw error;
+          return null;
+        }
+      }));
+      for (const item of loaded) {
+        if (!item || !activeCount.value) continue;
+        await applyBlob(item.data, item.weight);
+      }
+    }
+  }
+  for (let t = 0; t < allTerms.length; t++) {
+    const hits = counts[t]!;
+    if (hits) store.addSearchHits(allTerms[t]!, hits);
+  }
+  for (const { entry, save } of store.rows()) {
+    const terms = entryTerms.get(entry.id);
+    if (!terms) continue;
+    const hits: Record<string, number> = Object.create(null);
+    for (const query of terms) hits[query] = counts[termIndex.get(query)!] ?? 0;
+    entry.searchHits = hits;
+    save();
+  }
 }
 
-export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal, serial = false) {
+export async function indexEdits(source: Source, store: Inventory, context: 0 | 3, signal: AbortSignal,
+  serial = false, worktree?: readonly WorktreeFile[]) {
   let expanded = 0, gaps = 0, single = source.count > 0 && source.count <= REVIEW_PROMPT_CAPS.changedPathRows;
   for (const pair of source.pairs()) {
     signal.throwIfAborted();
@@ -376,7 +786,11 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
       else await replay(source, entry, data, text);
     }
     const names = { old: new Set<string>(), new: new Set<string>() };
+    const overflowNames = { old: new Set<string>(), new: new Set<string>() };
+    const omittedNames = { old: new Set<string>(), new: new Set<string>() };
     const changedBytes = { old: 0, new: 0 };
+    const codeFile = supportsCodeDeclarations(entry.path);
+    const masked: Partial<Record<Core["side"], string>> = {};
     for (const r of entry.ranges) {
       if (serial) {
         // Count unchanged bytes once on the verified ranges, before packing
@@ -384,19 +798,40 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
         r.edit = r.start - changedBytes[r.side];
         changedBytes[r.side] += r.end - r.start;
       }
+      if (!codeFile) continue;
       // Lexical hints for consumer searches cannot prove absence.
       if (!serial && (r.side !== "old" || entry.removedDeclarations.length >= 32)) continue;
       const seeds = r.side === "old" ? entry.removedDeclarations : entry.addedDeclarations ??= [];
-      const changed = data[r.side].toString("latin1", r.start, r.end);
-      const declaration = /\b(?:class|function|const|let|def|interface|type|enum)\s+([a-zA-Z_$][\w$]{0,127})(?![\w$])/g;
-      // Count distinct terms against the search budget, but retain offsets
-      // until the planner has assigned each occurrence to a unit or split child.
+      const whole = masked[r.side] ??= maskStringsAndComments(data[r.side]);
+      // Only match module-level or exported declarations, never indented local
+      // const/let bindings or prose inside comments/strings.
+      const lineStartOffset = r.start > 0 && data[r.side][r.start - 1] !== 10
+        ? (whole.indexOf("\n", r.start) < 0 ? r.end : whole.indexOf("\n", r.start) + 1)
+        : r.start;
+      const changed = lineStartOffset < r.end ? whole.slice(lineStartOffset, r.end) : "";
+      const declaration = /^([ \t]*export\s+(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?|(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?)(?:class|function\*?|const|let|def|interface|type|enum)\s+([a-zA-Z_$][\w$]{0,127})(?![\w$])/gm;
+      // Bound mandatory seeded search terms per side without aborting the review:
+      // declarations past the 32-name cap are surfaced in advisorySearches.
       for (const match of changed.matchAll(declaration)) {
-        const name = match[1]!;
-        if (serial && (names[r.side].add(name).size > declarationLimit || seeds.length >= declarationLimit * rangeLimit))
-          throw new InventoryGap("quota", entry.id);
-        const offset = r.start + match.index;
-        const nameEnd = offset + match[0].length;
+        const prefix = match[1]!;
+        const name = match[2]!;
+        const offset = lineStartOffset + match.index + prefix.length;
+        const nameEnd = lineStartOffset + match.index + match[0].length;
+        if (serial) {
+          if ((!names[r.side].has(name) && names[r.side].size >= declarationLimit) || seeds.length >= declarationLimit * rangeLimit) {
+            if (!names[r.side].has(name) && !overflowNames[r.side].has(name)) {
+              if (overflowNames[r.side].size < overflowDeclarationLimit) {
+                overflowNames[r.side].add(name);
+                (entry.overflowDeclarations ??= []).push({ side: r.side, name, offset, nameEnd });
+              } else if (!omittedNames[r.side].has(name)) {
+                omittedNames[r.side].add(name);
+                entry.omittedDeclarations = (entry.omittedDeclarations ?? 0) + 1;
+              }
+            }
+            continue;
+          }
+          names[r.side].add(name);
+        }
         if (serial && r.side === "old" && r.end - r.start > declarationWindowBytes) {
           // The latin1 match indices are byte offsets. Keep the complete name
           // even when a long whitespace run separates it from the keyword.
@@ -411,6 +846,6 @@ export async function indexEdits(source: Source, store: Inventory, context: 0 | 
     ranges += entry.ranges.length;
     save();
   }
-  if (serial && !gaps) await indexSearchHits(store, signal);
+  if (serial && !gaps) await indexSearchHits(store, signal, worktree);
   return { gaps, patch: !replaced && ranges <= 8192 ? patch?.text : undefined };
 }

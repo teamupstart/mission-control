@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { readToken } from "../../shared/harness-runtime.mjs";
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import type { CheckExecutionResult } from "./checks.ts";
 import { scrubCheckEnv } from "./check-env.ts";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
@@ -112,6 +113,7 @@ export async function runSupervisedCheck(
 
   const env = scrubCheckEnv(deps.env ?? process.env, deps.daemonToken ?? readToken());
   let outcome: CheckSpawnOutcome;
+  let deferred = false;
   try {
     outcome = await spawnCheckProcess({
       signal: request.signal,
@@ -128,9 +130,13 @@ export async function runSupervisedCheck(
       // THE GATE, and its ordering is the invariant this whole module exists for: identity is
       // durable before the command is released, so there is no window in which branch code runs
       // without a persisted owner. A throw here closes the gate and kills the supervisor with
-      // nothing ever started, which leaves the row carrying its sentinel - the positive proof
-      // recovery needs to tell "never ran" from "may still be running".
-      onSupervisorReady: ({ pid, identity }) => deps.registry.record(request.attemptId, pid, identity),
+      // nothing ever started. Recheck admission after persisting because readiness and the
+      // write both happen after the caller's pre-spawn check.
+      onSupervisorReady: ({ pid, identity }) => {
+        deps.registry.record(request.attemptId, pid, identity);
+        deferred = !liveRun.allowsStart();
+        if (deferred) throw new LiveRunDraining();
+      },
     });
   } finally {
     cleanupAgentSubprocessEnv(env);
@@ -139,7 +145,10 @@ export async function runSupervisedCheck(
   // Cleared only on PROVEN emptiness, never on the leader having exited. A row that keeps its
   // identity is a row whose group might still be writing into the tree, and that is precisely
   // what stops the lease being handed back.
-  if (outcome.emptiness === "empty" && outcome.supervisor) deps.registry.clear(request.attemptId);
+  if (outcome.emptiness === "empty") {
+    if (outcome.supervisor || deferred) deps.registry.clear(request.attemptId);
+    if (deferred) throw new LiveRunDraining();
+  }
   return outcome;
 }
 

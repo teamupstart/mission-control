@@ -312,7 +312,12 @@ budget still applies. Manual bindings continue to require manual submission.
 
 **Each consumed completion records why it stopped.** The queue row carries the current
 generation's outcome - `held`, `workflow_claimed`, `asked`, `direct_handoff`, `retired`,
-`empty`, or `verification_failed` - with a bounded summary and, for a hold, its blocking gaps.
+`empty`, `verification_failed`, or `operator_submitted` - with a bounded summary and, for a hold,
+its blocking gaps. A `retired` decision for a review-artifact diff also says whether an active
+Foreman Complete binding was left waiting (`bindingPending`), which the
+[unstarted-workflow row](workflows.md#when-a-bound-workflow-has-not-started) reads. If the
+binding cannot be read, Foreman holds the generation and tries again on its next pass instead
+of retiring it.
 New decisions also carry the intent episode and consecutive held round. Each persisted gap keeps
 its verifier kind, severity, and strike count, so the next completed generation in that same
 episode can show the verifier which demands have already survived a recovery turn. A legacy
@@ -445,7 +450,11 @@ Guarded drain writes use a dedicated daemon route. A worker connected to an olde
 receives a missing-route error and leaves the drain untouched. Desktop updates stop the owned
 worker and daemon before switching bundles. See [desktop updates](desktop-and-packaging.md#updates-from-the-installed-app).
 
-To recover a prompted completion that Foreman already retired as a review artifact, first check the
+With the `foreman-workflow-auto-submit` preview on, a retired review-artifact completion whose
+Foreman Complete binding is still waiting is listed in the inbox with **Submit now**, which starts
+the bound workflow on the session's current objective. See
+[When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started).
+Otherwise, to recover a prompted completion that Foreman already retired as a review artifact, first check the
 session's completion entry in `foreman.log` for the retired generation and artifact reason. Verify
 that the session still owns the checkout, the intended Foreman-complete binding has no submission,
 and no PR or direct shipping handoff already owns the work. Send a new human instruction naming

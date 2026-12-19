@@ -18,6 +18,7 @@ import {
   workflowBindChipTitle,
   workflowCompletionStall,
 } from "../../lib/held.ts";
+import { useUnstartedWorkflow } from "../../lib/workflow-unstarted.ts";
 import { ActionBar } from "../ActionBar.tsx";
 import { Keycap } from "../Keycap.tsx";
 import { ModePicker } from "../ModePicker.tsx";
@@ -268,7 +269,10 @@ export function ConsoleDetail({
   const workflowBinding = view.workflowBindingBySession?.get(session.id) ?? null;
   // A Foreman-complete binding whose cycle finished under an unresolved goal: the chip says so
   // and its click opens the dialog that offers the ways forward.
-  const workflowStall = workflowCompletionStall(session, workflowBinding, workflowRuns);
+  // With the `foreman-workflow-auto-submit` preview, the daemon's unstarted-workflow facts name
+  // every cause the inbox row names, from the same stall.
+  const unstartedWorkflow = useUnstartedWorkflow(session.id);
+  const workflowStall = workflowCompletionStall(session, workflowBinding, workflowRuns, unstartedWorkflow);
   /** The guided workflows tour's handle on the binding chip. Inert unless a tour runs. */
   const tourBindChipRef = useTourTargetRef<HTMLButtonElement>("workflows:binding-chip");
   const ensembleLink = session.task?.ensemble ?? null;

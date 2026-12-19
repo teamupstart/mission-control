@@ -52,6 +52,7 @@ ensureNativeStateLockAddon();
 type TreehouseCli = import("./helpers/modeled-check-provider.ts").TreehouseCli;
 type CheckTreeProvider = import("../src/server/workflows/check-lease.ts").CheckTreeProvider;
 type CheckSpawnOutcome = import("../src/server/workflows/check-supervisor.ts").CheckSpawnOutcome;
+type CheckRuntimeDeps = import("../src/server/workflows/check-runtime.ts").CheckRuntimeDeps;
 type ArtifactService = InstanceType<typeof WorkflowCommandArtifactService>;
 
 const db = openDb();
@@ -189,7 +190,7 @@ interface Fixture {
 /** Timings the ladder is driven with here: the same shape, in test time rather than build time. */
 const TEARDOWN = { graceMs: 300, confirmMs: 3_000, pollMs: 20 };
 
-function fixture(over: { slots?: number } = {}): Fixture {
+function fixture(over: { slots?: number; supervise?: CheckRuntimeDeps["supervise"] } = {}): Fixture {
   const { repoRoot, headSha } = gitRepo();
   const pool = fakePool(repoRoot, over.slots ?? 2);
   const leases = new CheckLeaseManager(db, {
@@ -198,7 +199,7 @@ function fixture(over: { slots?: number } = {}): Fixture {
     verifyBase: verifyPinnedBase,
     acquisitionProvider: modeledProvider(pool.cli),
   });
-  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs: 30_000 });
+  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs: 30_000, supervise: over.supervise });
   return { repoRoot, headSha, pool, leases, runtime };
 }
 
@@ -2113,4 +2114,82 @@ test("lease-owned slot state: the engine reports a proved run's verdict instead 
     await engine.stop();
     await h.settle();
   }
+});
+
+test("a check that crosses the live deadline during lease preparation releases its tree without spawning", { skip: !SUPPORTED }, async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  // Model the later supervisor gate: the result would still be a drain refusal if the early guard regressed.
+  const supervise = t.mock.fn(async () => { throw new LiveRunDraining(); });
+  const f = fixture({ supervise });
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const acquire = f.leases.acquireForAttempt.bind(f.leases);
+  t.mock.method(f.leases, "acquireForAttempt", async (...args: Parameters<typeof acquire>) => {
+    const path = await acquire(...args);
+    admitting = false;
+    return path;
+  });
+  const { ref, result } = run(f);
+  await assert.rejects(result, LiveRunDraining);
+  assert.equal(supervise.mock.callCount(), 0);
+  assert.equal(leaseRows.get(ref.attemptId), null);
+  assert.deepEqual(f.pool.trees.filter(tree => tree.state === "leased"), []);
+});
+
+for (const discardFails of [false, true]) test(`expiry at the supervisor gate returns the lease (${discardFails ? "capture discard fails" : "retryable"})`, { skip: !SUPPORTED }, async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const outputRoot = join(home, `deferred-command-output-${seq++}`);
+  const artifacts = new WorkflowCommandArtifactService(db, outputRoot);
+  if (discardFails) {
+    const begin = artifacts.beginCapture.bind(artifacts);
+    t.mock.method(artifacts, "beginCapture", (...args: Parameters<typeof begin>) => {
+      const capture = begin(...args);
+      const discard = capture.discardUnstarted.bind(capture);
+      t.mock.method(capture, "discardUnstarted", () => {
+        discard();
+        throw new Error("capture discard failed");
+      });
+      return capture;
+    });
+  }
+  const runtime = new CheckRuntime(f.leases, { artifacts, leaseStore: leaseRows, teardown: TEARDOWN, timeoutMs: 30_000 });
+  const marker = join(f.repoRoot, "command-ran");
+  let admitting = true;
+  let deferredPid: number | undefined;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const record = f.leases.processes.record.bind(f.leases.processes);
+  t.mock.method(f.leases.processes, "record", (...args: Parameters<typeof record>) => {
+    record(...args);
+    if (deferredPid === undefined) {
+      deferredPid = args[1];
+      admitting = false;
+    }
+  });
+  const ref = { ...attemptRef(), runId: `run-deferred-command-${seq++}` };
+  const request = { command: [process.execPath, "-e", "require('node:fs').writeFileSync(process.argv[1], 'ran')", marker], ref };
+  const result = run({ ...f, runtime }, request).result;
+  if (discardFails) {
+    const outcome = await result;
+    assert.equal(outcome.kind, "infrastructure");
+    assert.equal(outcome.cleanupFailed, true);
+    assert.equal(outcome.ranNothing, true);
+    assert.equal(outcome.started, false);
+    assert.match(outcome.reason, /capture discard failed/);
+  } else await assert.rejects(result, LiveRunDraining);
+  assert.ok(deferredPid, "the supervisor reached the gate");
+  assert.equal(processStartIdentity(deferredPid), null, "the unreleased supervisor has stopped");
+  assert.equal(existsSync(marker), false, "the gate did not release the command");
+  assert.equal(leaseRows.get(ref.attemptId), null, "no returned lease can block retrying this attempt");
+  assert.ok(f.pool.calls.some(call => call.cmd === "return"), "the provider confirmed the lease was returned");
+  assert.deepEqual(f.pool.trees.filter(tree => tree.state === "leased"), []);
+  assert.deepEqual(artifacts.listForAttempt(ref.attemptId), []);
+  assert.deepEqual(readdirSync(join(outputRoot, ".tmp")), []);
+  assert.equal(db.prepare("SELECT 1 FROM workflow_command_artifact_reservations WHERE attempt_id = ?").get(ref.attemptId), undefined);
+
+  admitting = true;
+  const retry = await run({ ...f, runtime }, request).result;
+  assert.equal(retry.kind, "exited");
+  assert.ok(existsSync(marker), "the deferred command ran after admission reopened");
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
 });

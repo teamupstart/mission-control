@@ -7,7 +7,7 @@ import type { TerminalExec } from "./exec.ts";
 
 export interface WeztermSocket {
   incarnation: string;
-  exec: (args: string[], opts?: { input?: string; timeoutMs?: number }) => ReturnType<TerminalExec>;
+  exec: (args: string[], opts?: Omit<NonNullable<Parameters<TerminalExec>[2]>, "env">) => ReturnType<TerminalExec>;
 }
 
 /**

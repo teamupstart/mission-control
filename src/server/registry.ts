@@ -423,6 +423,8 @@ import {
   recordRetroStarted,
   loadRetroStartedSessionIds,
   forgetRetroStarted,
+  retroTaskIdForSession,
+  retroStartSessionsLinkedTo,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -6199,6 +6201,7 @@ export class Registry extends EventEmitter {
       // write through `upsertTask` does: a reset that cancels the task leaves nothing to wait for.
       if (isTerminalTask(task.status) && previous && !isTerminalTask(previous.status)) {
         this.clearAwaitingsForTask(task, previous, at);
+        this.releaseRetroStarts(task.id);
       }
     }
     this.resyncSessionTask(sessionId);
@@ -8301,6 +8304,16 @@ export class Registry extends EventEmitter {
     return [...this.sessions.values()].filter((s) => s.state !== "exited");
   }
 
+  /** A missed discovery sweep can mark a terminal exited before its active turn has settled. */
+  hasInFlightTerminalWork(): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.runtime === "terminal" &&
+        ((session.stateConfirmed && (session.state === "working" || session.state === "starting"))
+          || session.workCycle?.active === true)) return true;
+    }
+    return false;
+  }
+
   /**
    * Apply a Claude statusLine reading (the authoritative live source: exact
    * context %, thinking level, model). Binds to a session by pane/id/cwd like a
@@ -9129,7 +9142,10 @@ export class Registry extends EventEmitter {
     this.retroStartedIds().delete(id);
     this.retroStartUnwritten.delete(id);
     try {
-      forgetRetroStarted(id);
+      // A retro task that is still going keeps its start: its review waits on the person, and the band finds the
+      // retro through this row when the worker's own row is gone. A finished one is forgotten with the worker.
+      const linked = retroTaskIdForSession(id);
+      if (!linked || isTerminalTask(this.tasks.get(linked)?.status ?? "done")) forgetRetroStarted(id);
     } catch (err) {
       console.error("[retro] could not forget a started retro for", id, err);
     }
@@ -10155,6 +10171,7 @@ export class Registry extends EventEmitter {
     if (task.sessionId) this.resyncSessionTask(task.sessionId);
     if (isTerminalTask(task.status)) this.clearBlockersForTask(task, previous);
     if (isTerminalTask(task.status)) this.clearAwaitingsForTask(task, previous);
+    if (isTerminalTask(task.status)) this.releaseRetroStarts(task.id);
     if (isTerminalTask(task.status)) this.pruneTerminalTasks();
     if (dependenciesChanged && !deferDependencyCleanup) this.cleanupDependencyProvenance();
   }
@@ -10208,6 +10225,21 @@ export class Registry extends EventEmitter {
     if (removed) this.cleanupDependencyProvenance();
   }
 
+  /**
+   * A retro task that finished or was deleted no longer needs its start record to find it: the record stays
+   * only for a worker that still has its row (the band lists that retro as history until the worker goes,
+   * and `remove` forgets it then). The other half of `remove`'s rule, so a record is never left behind.
+   */
+  private releaseRetroStarts(retroTaskId: string): void {
+    try {
+      for (const sessionId of retroStartSessionsLinkedTo(retroTaskId)) {
+        if (!this.sessions.has(sessionId)) forgetRetroStarted(sessionId);
+      }
+    } catch (err) {
+      console.error("[retro] could not release the starts of retro task", retroTaskId, err);
+    }
+  }
+
   removeTask(id: string, opts?: { beforeCommit?: () => void }): void {
     const t = this.tasks.get(id);
     const commission = this.pipelineCommissionForTask(id);
@@ -10217,6 +10249,7 @@ export class Registry extends EventEmitter {
     // Published for a stored task too, not only a cached one: a task already evicted from
     // memory can still be held by a subscriber, such as the voice roster keeping its name.
     const cached = this.tasks.delete(id);
+    this.releaseRetroStarts(id);
     if (cached || stored) this.emitEvent({ type: "task_remove", id });
     if (t) this.syncSessionsForWorktree(t.worktreePath);
     if (t?.sessionId) this.resyncSessionTask(t.sessionId);
@@ -10360,11 +10393,14 @@ export class Registry extends EventEmitter {
    */
   waitForPromptAcceptedAtCwd(
     cwd: string,
-    timeoutMs: number,
+    timeoutMs: number | null,
     signal?: AbortSignal,
     sessionId?: string,
+    taskId?: string,
   ): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false);
+    if (signal?.aborted || (taskId !== undefined && this.getTask(taskId)?.status !== "dispatching")) {
+      return Promise.resolve(false);
+    }
     return new Promise<boolean>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -10379,8 +10415,14 @@ export class Registry extends EventEmitter {
       };
       const onAbort = (): void => finish(false);
 
-      timer = unref(setTimeout(() => finish(false), timeoutMs));
+      if (timeoutMs !== null) timer = unref(setTimeout(() => finish(false), timeoutMs));
       unsub = this.subscribe((e) => {
+        if ((e.type === "session_remove" && e.id === sessionId)
+          || (e.type === "task_remove" && e.id === taskId)
+          || (e.type === "task_upsert" && e.task.id === taskId && e.task.status !== "dispatching")) {
+          finish(false);
+          return;
+        }
         if (e.type === "session_upsert" && e.session.cwd === cwd && e.session.state === "working" &&
           (sessionId === undefined || e.session.id === sessionId)) {
           finish(true);

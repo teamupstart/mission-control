@@ -301,3 +301,27 @@ test("the Answer count is how many questions the command would open, by the last
   h.dialog.read(inboxOf([waiting("r1", 1), waiting("r2", 2), waiting("plan", 3, { kind: "plan", options: undefined })]));
   assert.equal(h.dialog.waiting(), 2, "what the dashboard keeps is not counted");
 });
+
+test("a retro's memory review is not lined up and not counted: the command names it and points at /mission-control-retros", async () => {
+  const h = harness();
+  h.daemon.items = [
+    waiting("ask", 10),
+    waiting("retro", 5, { kind: "plan-decisions", dashboardOnly: true, decisions: 2, retroReview: true }),
+  ];
+  h.dialog.read(inboxOf(h.daemon.items));
+  assert.equal(h.dialog.waiting(), 1, "the banner's Answer count leaves the retro review out");
+  const line = await h.command();
+  assert.match(line, /^Opening 1 question\./);
+  assert.match(line, /"task retro" has a retro review waiting: answer it in \/mission-control-retros\./);
+  assert.equal(/needs you in the dashboard/.test(line), false);
+  assert.equal(h.asked.length, 1);
+  assert.match(h.asked[0]!.question, /task ask/);
+  await h.reply("Keep");
+  assert.equal(h.sent.length, 1, "only the ordinary question was answered here");
+
+  const only = harness();
+  only.daemon.items = [waiting("retro", 5, { kind: "plan-decisions", dashboardOnly: true, decisions: 2, retroReview: true })];
+  const alone = await only.command();
+  assert.match(alone, /answer it in \/mission-control-retros/);
+  assert.equal(only.asked.length, 0);
+});

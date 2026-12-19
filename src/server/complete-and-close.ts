@@ -14,8 +14,8 @@ export interface Reply {
 }
 
 /** Calls one of the daemon's own routes in process, as a client on the same host would. */
-export async function callApi(c: Context, app: Hono, path: string, body: unknown): Promise<Reply> {
-  const headers: Record<string, string> = { host: c.req.header("host") ?? "127.0.0.1", "content-type": "application/json" };
+export async function callApi(c: Context, app: Hono, path: string, body: unknown, extraHeaders: Record<string, string> = {}): Promise<Reply> {
+  const headers: Record<string, string> = { host: c.req.header("host") ?? "127.0.0.1", "content-type": "application/json", ...extraHeaders };
   const surface = c.req.header("x-harness-surface");
   if (surface) headers["x-harness-surface"] = surface;
   const reply = await app.request(path, { method: "POST", headers, body: JSON.stringify(body ?? {}) });

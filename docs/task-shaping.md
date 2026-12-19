@@ -1318,6 +1318,11 @@ The summary and facts are handed to the selectors in their requests. They are no
 section by themselves. A path is relative to the worktree, and every repository attached to a
 task is read at the same paths in its own worktree, so two worktrees give two entries.
 
+The gatherer has a second entry point, outside shaping: `checkRepositorySetup`, which reads
+`AGENTS.md` and the memory index from a repository's committed default branch to say whether it
+has run agent setup. It reads no facts file and changes nothing above. See
+[Agent setup for a repository](repo-setup.md#the-setup-check).
+
 ### How a file is read
 
 Every check is made on the file that is read, never on a path looked up beforehand, because a

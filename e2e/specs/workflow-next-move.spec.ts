@@ -6,6 +6,7 @@ import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
 import { mkdirSync } from "node:fs";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { routeSwitchable } from "../fixtures/switchable-route.ts";
 
 /**
  * The one derived next move, driven the way an operator drives it.
@@ -139,8 +140,13 @@ test("recovery controls follow daemon capabilities and fail closed for an unknow
   await expect(header.getByRole("button", { name: "Preview fresh evidence" })).toBeVisible();
   await expect(header.getByRole("button", { name: "Cancel run" })).toBeVisible();
 
+  // One route for the run's detail, switched between answers rather than unrouted: a stream event
+  // can read the detail again while the reload's read is still open, and unrouting with two reads
+  // in flight hands the second to the network mid-handler (see `fixtures/switchable-route.ts`).
+  const detail = await routeSwitchable(dashboard, url);
+
   // Simulate a newer daemon withdrawing permissions without changing its explanatory phase.
-  await dashboard.route(url, async (route) => {
+  await detail.use(async (route) => {
     const response = await route.fetch();
     const data = await response.json() as WorkflowRunDetail;
     data.summary.recovery = { ...data.summary.recovery!, operations: [], primary: null, triage: null };
@@ -152,9 +158,8 @@ test("recovery controls follow daemon capabilities and fail closed for an unknow
   await expect(header.locator("button.btn-primary")).toHaveCount(0);
   await expect(header.getByRole("button", { name: "Cancel run" })).toHaveCount(0);
 
-  await dashboard.unrouteAll({ behavior: "wait" });
   // A new explanatory phase must not withdraw an operation explicitly offered by that daemon.
-  await dashboard.route(url, async (route) => {
+  await detail.use(async (route) => {
     const response = await route.fetch();
     const data = await response.json() as WorkflowRunDetail;
     data.run.currentPhase = data.summary.phase = "a_new_daemon_phase";
@@ -162,8 +167,9 @@ test("recovery controls follow daemon capabilities and fail closed for an unknow
   });
   await dashboard.reload();
   await expect(header.getByRole("button", { name: "Preview fresh evidence" })).toBeVisible();
-  // SSE can request another detail while an assertion passes. Drain its handler before reload.
-  await dashboard.unrouteAll({ behavior: "wait" });
+  // Back to the daemon's own answer. Every read already being rewritten finishes before the
+  // database write and reload below.
+  await detail.use(null);
 
   // Now the stored phase itself is unknown to the daemon. Its projection permits cancellation only.
   withDaemonDb(daemon, (db) => db.prepare(

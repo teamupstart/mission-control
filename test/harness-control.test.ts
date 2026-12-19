@@ -41,7 +41,8 @@ import { bindSession } from "../src/server/terminal/registry.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
-after(() => rmSync(home, { recursive: true, force: true }));
+// A background write can still land in the home as the file ends; retry instead of failing the run on ENOTEMPTY.
+after(() => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
 
 const TMUX = mkMuxHandle();
 const session = (over: Partial<Session>): Session =>

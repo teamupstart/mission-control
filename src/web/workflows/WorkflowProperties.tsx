@@ -10,7 +10,10 @@ import type {
   WorkflowJudgeRepairPolicy,
   WorkflowDraftGraph,
   WorkflowMissingPrAction,
+  WorkflowResumptionPolicy,
 } from "@shared/workflow.ts";
+import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   CODERABBIT_COMMAND_STATUS_NOTE,
   DEFAULT_WORKFLOW_JUDGE_REPAIR_POLICY,
@@ -237,6 +240,24 @@ function DraftJudgeRepairFields({ workflow, readOnly, onUpdate }: {
 }
 
 /**
+ * The workflow's `resumptionPolicy`, read-only. The builder has no control for it, but sessions
+ * and the API can set it, so the operator can at least see which one a draft carries. Shown only
+ * while the authoring preview is on.
+ */
+export function RepairResumptionRow({ policy }: { policy: WorkflowResumptionPolicy }): React.JSX.Element {
+  const labelId = useId();
+  return (
+    <div className="workflow-readonly-setting" role="group" aria-labelledby={labelId}>
+      <span id={labelId} className="workflow-readonly-setting-label">Repair resumption</span>
+      <span className="workflow-readonly-setting-value">
+        {policy === "auto" ? "Resumes automatically" : "Waits for a manual resubmit"}
+      </span>
+      <span className="settings-hint">Sessions and the API can change this.</span>
+    </div>
+  );
+}
+
+/**
  * The one set of workflow-level fields, shared by both right rails.
  *
  * The trigger, delivery and final-gate options used to be labelled with the plan phase that
@@ -256,6 +277,7 @@ export function WorkflowSettingsFields({
   /** Present for a built-in whose repair settings can be changed in place. */
   roundLimit?: WorkflowRoundLimitControl;
 }): React.JSX.Element {
+  const authoringPreview = useFeatureFlag(WORKFLOW_MCP_AUTHORING_FLAG_ID);
   return (
     <section className="workflow-policy-fields">
       <p className="workflow-eyebrow">Workflow settings</p>
@@ -285,6 +307,7 @@ export function WorkflowSettingsFields({
             <DraftJudgeRepairFields workflow={workflow} readOnly={readOnly} onUpdate={onUpdate} />
           </>
         )}
+      {authoringPreview && <RepairResumptionRow policy={workflow.resumptionPolicy} />}
       <WorkflowPolicyChoices
         legend="Evidence preflight"
         choices={WORKFLOW_EVIDENCE_READINESS_POLICIES}
@@ -329,6 +352,9 @@ export function WorkflowSettingsFields({
   );
 }
 
+/** How a warning entry is labelled in both rails, so it never reads as an error. */
+const WARNING_LABEL = "Warning";
+
 /**
  * Diagnostics as sentences, not codes.
  *
@@ -343,9 +369,23 @@ export function pipelineValidationSentences(
   stageCount: number,
 ): string[] {
   const errors = diagnostics.filter((item) => item.severity === "error");
-  if (errors.length === 0) return [];
-  if (stageCount === 0) return ["Add a reviewer to route the submission."];
-  return [...new Set(errors.map((item) => item.message))];
+  // Warnings follow the errors and never replace them. They block nothing, so the rail still
+  // says the draft is ready to publish beside them. Only builds with the authoring preview on
+  // pass the inputs that produce one.
+  const warnings = [...new Set(diagnostics
+    .filter((item) => item.severity === "warning")
+    .map((item) => `${WARNING_LABEL}: ${item.message}`))];
+  if (errors.length === 0) return warnings;
+  if (stageCount === 0) return ["Add a reviewer to route the submission.", ...warnings];
+  return [...new Set(errors.map((item) => item.message)), ...warnings];
+}
+
+/** "N errors", and "· M warnings" only when there is a warning, for the Graph rail's heading. */
+export function validationHeading(diagnostics: readonly WorkflowDiagnostic[]): string {
+  const errors = diagnostics.filter((item) => item.severity === "error").length;
+  const warnings = diagnostics.filter((item) => item.severity === "warning").length;
+  const counted = `Validation · ${errors} error${errors === 1 ? "" : "s"}`;
+  return warnings > 0 ? `${counted} · ${warnings} warning${warnings === 1 ? "" : "s"}` : counted;
 }
 
 /**
@@ -367,7 +407,11 @@ function DiagnosticList({
   return (
     <ul>
       {diagnostics.map((item, index) => (
-        <li key={`${item.code}-${item.nodeId ?? item.edgeId ?? index}`}>
+        <li
+          key={`${item.code}-${item.nodeId ?? item.edgeId ?? index}`}
+          className={item.severity === "warning" ? "workflow-diagnostic-warning" : undefined}
+        >
+          {item.severity === "warning" && <span className="workflow-diagnostic-severity">{WARNING_LABEL}</span>}
           <span className="workflow-diagnostic-message">{item.message}</span>
           <Tooltip label="The validator's own name for this rule - quote it in a bug report">
             <code className="workflow-diagnostic-code">{item.code}</code>
@@ -398,14 +442,14 @@ export function WorkflowPipelineProperties({
   roundLimit?: WorkflowRoundLimitControl;
 }): React.JSX.Element {
   const sentences = pipelineValidationSentences(diagnostics, stageCount);
+  const hasErrors = diagnostics.some((item) => item.severity === "error");
   return (
     <aside className="workflow-properties" aria-label="Workflow settings and validation">
       <WorkflowSettingsFields workflow={workflow} readOnly={readOnly} onUpdate={onUpdate} roundLimit={roundLimit} />
       <section className="workflow-validation">
         <h4>Validation</h4>
-        {sentences.length === 0
-          ? <p className="workflow-valid">{workflowValidSentence(workflow.builtin)}</p>
-          : <ul>{sentences.map((sentence) => <li key={sentence}>{sentence}</li>)}</ul>}
+        {!hasErrors && <p className="workflow-valid">{workflowValidSentence(workflow.builtin)}</p>}
+        {sentences.length > 0 && <ul>{sentences.map((sentence) => <li key={sentence}>{sentence}</li>)}</ul>}
       </section>
     </aside>
   );
@@ -446,8 +490,10 @@ export function WorkflowProperties({
   const visibleCommandSlots = useWorkflowCommandSlots();
   const selectedNode = selection?.kind === "node" ? workflow.draft.nodes.find((node) => node.id === selection.id) : null;
   const selectedEdge = selection?.kind === "edge" ? workflow.draft.edges.find((edge) => edge.id === selection.id) : null;
+  // With nothing selected, workflow-level errors narrow the list. A workflow-level warning (an
+  // outdated published snapshot) does not, so it never hides the node errors and Check warnings.
   const scoped = diagnostics.filter((item) =>
-    (!selection && !item.nodeId && !item.edgeId) ||
+    (!selection && !item.nodeId && !item.edgeId && item.severity === "error") ||
     (selection?.kind === "node" && item.nodeId === selection.id) ||
     (selection?.kind === "edge" && item.edgeId === selection.id),
   );
@@ -720,10 +766,9 @@ export function WorkflowProperties({
         )}
       </section>
       <section className="workflow-validation">
-        <h4>Validation · {errorCount} error{errorCount === 1 ? "" : "s"}</h4>
-        {diagnostics.length === 0
-          ? <p className="workflow-valid">{workflowValidSentence(workflow.builtin)}</p>
-          : <DiagnosticList diagnostics={scoped.length ? scoped : diagnostics} />}
+        <h4>{validationHeading(diagnostics)}</h4>
+        {errorCount === 0 && <p className="workflow-valid">{workflowValidSentence(workflow.builtin)}</p>}
+        {diagnostics.length > 0 && <DiagnosticList diagnostics={scoped.length ? scoped : diagnostics} />}
       </section>
     </aside>
   );

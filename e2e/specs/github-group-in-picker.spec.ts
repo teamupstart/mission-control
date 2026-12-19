@@ -8,7 +8,7 @@ import { writeGhCloneScript, type FakeGhCloneScript } from "../fixtures/fake-age
 import { expect, test } from "../fixtures/test.ts";
 
 /**
- * The On GitHub group in Dispatch's Repo picker (`repository-clone` preview): the account's
+ * The On GitHub group in Dispatch's Repo picker (`repository-clone`, on by default): the account's
  * recently pushed repositories when the list opens, a scoped search as the user types, a pick that
  * hands `owner/name` to the field's clone row, and a call budget that holds (one GitHub call per
  * cache window, none under two characters, none while paused). The local group is drawn first and
@@ -41,7 +41,6 @@ const calls = (daemon: DaemonHandle): string[] => {
 };
 
 async function start(page: Page, daemon: DaemonHandle, over: FakeGhCloneScript = {}): Promise<string> {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: true }, "PUT");
   const bare = join(daemon.home, "unused.git");
   writeGhCloneScript(daemon.home, {
     known: ["ada/widgets"],
@@ -276,7 +275,7 @@ test("an SSO note names the organization and its Authorize link works with the l
   await expect(github(dashboard).getByText("acme needs SSO authorization to be listed.")).toBeVisible();
 });
 
-test("with the preview off the Repo list is the flat local list, and Settings > Trust's Add repositories never asks GitHub", async ({ dashboard, daemon }) => {
+test("with cloning switched off the Repo list is the flat local list, and Settings > Trust's Add repositories never asks GitHub", async ({ dashboard, daemon }) => {
   await start(dashboard, daemon);
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: false }, "PUT");
   await dashboard.reload();
@@ -284,6 +283,7 @@ test("with the preview off the Repo list is the flat local list, and Settings > 
   await expect(dashboard.getByRole("listbox").getByRole("option", { name: /demo-repo/ })).toBeVisible();
   await expect(dashboard.getByText("On GitHub")).toHaveCount(0);
   await expect(dashboard.getByText("On this machine")).toHaveCount(0);
+  await shoot(dashboard, "09-switched-off");
   await field.blur();
 
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: true }, "PUT");

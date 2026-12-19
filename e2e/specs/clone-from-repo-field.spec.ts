@@ -99,7 +99,7 @@ async function tasksFor(daemon: DaemonHandle, intent: string): Promise<TaskRow[]
 }
 
 /**
- * The preview on (unless `flag: false`), `gh` scripted, the workspace saved as the clone folder,
+ * Cloning as it ships (on by default, so the flag is left alone; `flag: false` switches it off), `gh` scripted, the workspace saved as the clone folder,
  * and every task the dashboard posts recorded, so a spec can say none ever named a reference.
  */
 async function start(
@@ -108,7 +108,7 @@ async function start(
   over: FakeGhCloneScript = {},
   { flag = true, configured = false }: { flag?: boolean; configured?: boolean } = {},
 ): Promise<{ folder: string; posted: string[] }> {
-  if (flag) await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: true }, "PUT");
+  if (!flag) await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: false }, "PUT");
   writeGhCloneScript(daemon.home, {
     known: ["ada/widgets"],
     orgs: ["acme"],
@@ -426,7 +426,7 @@ test("a finished clone whose checkout was replaced by another repository is not 
   await shoot(dashboard, "24-reopen-replaced");
 });
 
-test("with the preview off, a GitHub name keeps the GitHub-name note and the footer is unchanged", async ({ dashboard, daemon }) => {
+test("with cloning switched off, a GitHub name keeps the GitHub-name note and the footer is unchanged", async ({ dashboard, daemon }) => {
   await start(dashboard, daemon, {}, { flag: false });
   const dialog = await openDispatch(dashboard);
   await dialog.getByPlaceholder(REPO_FIELD).fill("ada/widgets");
@@ -1045,7 +1045,6 @@ test.describe("on a first run, with nothing indexed", () => {
 
   test("the Repo field clones and dispatches in one action beside the first-run card", async ({ dashboard, daemon }) => {
     await dashboard.setViewportSize({ width: 1280, height: 1500 });
-    await api(daemon, "/api/feature-flags", { kind: "flag", id: "repository-clone", enabled: true }, "PUT");
     writeGhCloneScript(daemon.home, { known: ["ada/widgets"], orgs: ["acme"], bare: makeBare("widgets", false) });
     const empty = join(ROOT, `first-run-empty-${Date.now()}`);
     mkdirSync(empty, { recursive: true });

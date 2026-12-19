@@ -666,7 +666,7 @@ export const FEATURE_FLAGS = [
     id: REPOSITORY_CLONE_FLAG_ID,
     label: "Clone repositories from GitHub",
     description: "Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Only the operator can turn on cloning, which writes into folders that may be trusted.",
     keywords: ["clone", "github", "repository", "first run"],
   },

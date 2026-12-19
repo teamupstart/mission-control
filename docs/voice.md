@@ -2930,7 +2930,9 @@ during calls says, as it does when the microphone is muted by hand or the talk k
 
 **Upgrading from the single switch.** Until this change the one switch was "Hold spoken replies during
 calls". On kept what a call silenced. Off dropped the replies of sessions and residents: they were not
-spoken and not kept, and were filed as text, which the label did not say. It never silenced everything:
+spoken and not kept, which the label did not say. With [Replies in the inbox](#replies-in-the-inbox-preview)
+on, a reply nobody heard was also filed there as text, as far as its reply scope and filing mode allow (a
+typed request files only under scope **all** when no cue was spoken). It never silenced everything:
 **Play sample** still played, and a routing question stayed silent only while **Auto-mute on calls** was on.
 The stored value moves over once, decided by the absence of
 `muteDuringCalls` in the stored settings: on becomes **Mute and hold**, and off becomes **Play**,

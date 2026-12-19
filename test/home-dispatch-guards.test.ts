@@ -263,6 +263,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch, which answers 404 with Voice off.
+  // Focused Inbox Phase 4 adds POST /api/reports/:id/read-with-reply, which answers 404 with `focused-inbox` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
   // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
@@ -272,7 +273,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
   // Agent setup for a repository adds GET and POST /api/repos/setup and GET /api/repos/setup/never,
   // which answer 404 with `repo-setup` off.
-  assert.equal(others.length, 641);
+  assert.equal(others.length, 642);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -293,6 +294,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox adds the preview flag to GET /api/feature-flags and `inbox.writtenDetail` to GET /api/ui/config.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id (404 with Voice off).
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch (404 with Voice off).
+  // Focused Inbox Phase 4 adds POST /api/reports/:id/read-with-reply (404 with focused-inbox off).
   // Disabling the Line by default sets `lineHidden: true` and adds `lineHiddenDefaultApplied: true` in GET /api/ui/config.
   // Promoting storage-ledger, inbox-direct-answers, relayed-goal-amendments, automatic-worktree-cleanup,
   // gemini-integration, display-settings-hub, pull-request-writing, and resident-loop-settings to default-on
@@ -303,7 +305,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // default body gains `shapingSignInReminders: {}` (no new route).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "fe00c05c73548b836a3470bb04b45d2538a1fd91e3272806a1a688b829a9dd73");
+    "e39ef48fcc70dab483e7b822c712bd75c45953f75ca87a473810a94f3eca5616");
 });
 
 function sourceFiles(dir: string): string[] {

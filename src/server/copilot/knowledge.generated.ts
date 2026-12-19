@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44186 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44223 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1464,7 +1464,7 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`voice-surface-placement\` | Independent voice surface placement | opt-in preview | Choose separate screen positions for send countdowns, errors and small notices, and the recipient picker in Settings > Voice > On screen. |
 | \`workflow-decision-recording\` | Workflow decision recording | on by default | Record a decision directly on a live workflow run from the desktop app. |
 | \`workflow-history-retention\` | Workflow history retention | on by default | Expire finished history by age and automatically cancel stale blocked runs. |
-| \`workflow-mcp-authoring\` | Workflow authoring through MCP | preview | Let sessions read the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, and dry-run validation of a draft. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting. |
+| \`workflow-mcp-authoring\` | Workflow authoring through MCP | preview | Let sessions read and write the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, dry-run validation, and direct edits to workflow drafts, Personas nothing uses and custom Session Actions, each audited on the session. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting. |
 | \`workflow-persona-model-fallback\` | Workflow Persona model fallback | on by default | Continue a Persona review on Codex when Claude reaches its account usage limit. |
 | \`workflow-session-recovery\` | Workflow recovery from sessions | on by default | When a workflow run owned by a Claude session stops and offers recovery moves, tell that session and let it ask you to pick one with the same labels the dashboard shows. |
 
@@ -1876,4 +1876,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "5c80a98cf5c2b8ea30103f1c8c7090bbb06bffa3c1b24d0b7e74c45eb45c0f7f";
+export const COPILOT_DIGEST_HASH = "3def87caccc754622b6aca96dca90d7e81be96a1a005dace2ae776de8f397f46";

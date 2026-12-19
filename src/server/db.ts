@@ -562,10 +562,13 @@ let checkpointer: WalCheckpointer | undefined;
 // 168: the unstarted-workflow safety net's nullable `foreman_queues.workflow_auto_submit` record.
 // 169: `session_retro_starts.retro_task_id`, nullable: the retro task filed or dispatched for the session,
 //      written once the task is filed and its launch has answered. An existing start keeps null and is found by its intent, as before.
-// 170: repository setup (`repo_setup_prompts`, and the append-only `repo_setup_tasks` and
+// 170: Focused Inbox Phase 4 verified Report-to-request correlation provenance: nullable
+//      `reports.request_link_source` and `reports.request_conversation_key` beside upgrades,
+//      with no backfill so pre-upgrade candidate `request_id` rows are never treated as proof.
+// 171: repository setup (`repo_setup_prompts`, and the append-only `repo_setup_tasks` and
 //      `repo_setup_prs`), three new empty tables written only while the `repo-setup` flag is on,
 //      except that `deleteTask` saves a setup task's unmerged pull request URLs whatever the flag.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 170;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 171;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7293,6 +7296,10 @@ function migrate(d: DatabaseSync): void {
   d.exec("BEGIN IMMEDIATE;");
   try {
     addColumn(d, "reports", "request_id", "TEXT");
+    // Schema 170: Focused Inbox Phase 4 verified correlation provenance. Nullable with no backfill:
+    // pre-upgrade `request_id` values keep `request_link_source IS NULL` and are never treated as proof.
+    addColumn(d, "reports", "request_link_source", "TEXT");
+    addColumn(d, "reports", "request_conversation_key", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {
@@ -7540,7 +7547,7 @@ function migrateIntentProposals(d: DatabaseSync): void {
 }
 
 /**
- * Repository setup (schema 170, `src/server/repo-setup/state.ts`, `docs/repo-setup.md`).
+ * Repository setup (schema 171, `src/server/repo-setup/state.ts`, `docs/repo-setup.md`).
  *
  * `repo_setup_prompts` is one row per repository, keyed by its main checkout root: the 7-day Not
  * now (`quiet_until`, the daemon's clock; an expired one is ignored when read, so nothing sweeps
@@ -12610,7 +12617,7 @@ export function deleteTask(
   if (ownsTransaction) d.exec("BEGIN IMMEDIATE");
   try {
     // First, before its bindings go: a setup task's unmerged pull request URLs stay findable
-    // (schema 170), so the setup task's previous-run check still sees them once it is deleted.
+    // (schema 171), so the setup task's previous-run check still sees them once it is deleted.
     saveRepoSetupPrUrls(d, id);
     d.prepare(
       `DELETE FROM pipeline_commission_events

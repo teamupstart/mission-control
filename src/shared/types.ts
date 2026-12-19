@@ -4481,6 +4481,12 @@ export type ServerEvent =
        */
       storageHealth?: import("./storage-health.ts").StorageHealth | null;
       /**
+       * Worktrees automatic cleanup left for the operator, read live from the daemon's sweep.
+       * The empty state while `automatic-worktree-cleanup` is off. Optional so a snapshot from
+       * an older daemon still parses; absent reads as nothing flagged.
+       */
+      worktreeCleanupAttention?: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState;
+      /**
        * The latest committed restore marker, or null when this daemon has restored nothing.
        * Bounded to the same three public scalars as the incremental event. A fresh browser
        * baselines it; a reconnect compares it with the marker seen before the stream gap.
@@ -4734,6 +4740,12 @@ export type ServerEvent =
    * summary, which the retention nudger ignores so a sweep never schedules the next one.
    */
   | { type: "worktrees_changed"; source?: "automatic_cleanup" }
+  /**
+   * What automatic worktree cleanup has flagged for the operator changed: a sweep finished, a
+   * flagged worktree was resolved elsewhere, or a question about them was asked or answered.
+   * Carries the whole bounded state (at most 128 records), replaced whole by the receiver.
+   */
+  | { type: "worktree_cleanup_changed"; state: import("./worktree-automatic-cleanup.ts").WorktreeCleanupAttentionState }
   /**
    * The database backup config was saved. Content-free: `GET /api/storage` is the one reader
    * of that config, and `storage_health` cannot stand in, because a save that prunes nothing

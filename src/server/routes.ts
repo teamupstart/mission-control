@@ -10796,6 +10796,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
         // A task keeps its call sign when redispatched under a new session author.
         const sameTask = (taskId: string | null) => target.kind === "session" && target.taskId !== null && target.taskId === taskId;
+        const focused = featureEnabled(FOCUSED_INBOX_FLAG_ID);
+        const visibleOpenReports = (authorKey: string) => {
+          const all = reports ? reports.openReportsBy(authorKey).filter(reportToRead) : [];
+          return focused && reports ? reports.filterVisibleInInbox(all) : all;
+        };
         if (open?.kind === "reply") {
           const reply = replies?.get(open.id);
           return reply && replies?.isListedVisible(reply) && (reply.author.key === key || sameTask(reply.taskId)) ? open : undefined;
@@ -10806,17 +10811,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           return report.author.key === key || sameTask(report.taskId) ? open : undefined;
         }
         if (!key) return undefined;
-        // The agent's only unread item, counting its listed Replies with its reports.
-        const report = reports ? resolveMarkReadTarget(key, reports.openReportsBy(key), null) : null;
-        const reportCount = reports ? reports.openReportsBy(key).filter(reportToRead).length : 0;
+        // The agent's only unread item, counting its listed Replies with its visible reports.
+        // A paired Report + Reply still has two distinct unread sources (so singular voice
+        // commands never implicitly clear both without opening the card).
+        const openReports = visibleOpenReports(key);
+        const report = resolveMarkReadTarget(key, openReports, null);
         const listed = replies?.listedFor(key) ?? [];
-        if (reportCount + listed.length !== 1) return undefined;
+        if (openReports.length + listed.length !== 1) return undefined;
         return report ? { kind: "report", id: report.id } : { kind: "reply", id: listed[0]!.id };
       },
       unreadKind: target => {
         const key = target.kind === "resident" ? target.key : target.sessionId && sessionAuthorKey(target.sessionId);
         if (!key) return undefined;
-        if (reports?.openReportsBy(key).some(reportToRead)) return "report";
+        const openReports = reports ? reports.openReportsBy(key).filter(reportToRead) : [];
+        const visibleReports = featureEnabled(FOCUSED_INBOX_FLAG_ID) && reports
+          ? reports.filterVisibleInInbox(openReports)
+          : openReports;
+        if (visibleReports.length > 0) return "report";
         return replies?.listedFor(key).length ? "reply" : undefined;
       },
       markUndrawnRead: async read => read.kind === "reply"

@@ -319,6 +319,7 @@
   "POST /api/reports/:id/opened": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "POST /api/reports/:id/publish": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "POST /api/reports/:id/read": "503 {\"error\":\"Reports are unavailable in this build\"}",
+  "POST /api/reports/:id/read-with-reply": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"focused-inbox\"}",
   "POST /api/reports/:id/reply": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "POST /api/reports/mutes": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "POST /api/reports/read-all": "503 {\"error\":\"Reports are unavailable in this build\"}",

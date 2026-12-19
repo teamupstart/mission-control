@@ -2,14 +2,21 @@
 // `docs/plans/mcp-workflow-authoring/phased-plan.md`). It checks the machine token, then the
 // signed caller, then the preview flag, then the operation name and its input, and only then
 // dispatches. Reads project from the same store and managers the Library's `/api` routes use, so
-// a session and the builder see the same workflow. The existing Copilot gate middleware has
-// already refused anything a wake turn may not call before this route runs.
+// a session and the builder see the same workflow. Writes (Phase 3) go through those same
+// managers, which check revisions, publish the events an open builder reloads from and refresh
+// workflow summaries; each one also leaves a `workflow_library_write` audit event and records one
+// telemetry action. The existing Copilot gate middleware has already refused anything a wake turn
+// may not call before this route runs.
+import { randomUUID } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { z } from "zod";
+import { COPILOT_WAKE_CANNOT_ACT } from "@shared/copilot-show.ts";
 import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { NEW_WORKFLOW_DRAFT } from "@shared/protocol.ts";
-import { kindsDefaultingToWorkflow } from "@shared/task.ts";
+import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
+import { MISSION_MCP_TOOL_HEADER, missionMcpCallTag } from "@shared/mission-mcp-calls.ts";
+import { CreateWorkflowSchema, NEW_WORKFLOW_DRAFT, UpdateWorkflowSchema } from "@shared/protocol.ts";
+import { TASK_KIND_INFO, kindsDefaultingToWorkflow, type HarnessLaunchedTaskKind } from "@shared/task.ts";
 import {
   WORKFLOW_BODY_MAX_BYTES,
   WORKFLOW_CHECK_SLOTS,
@@ -18,6 +25,7 @@ import {
   sessionActionIsStage,
   sessionActionSnapshotIsOutdated,
   workflowCommandName,
+  workflowDuplicateInput,
 } from "@shared/workflow.ts";
 import type {
   Persona,
@@ -35,6 +43,7 @@ import {
 } from "@shared/workflow-graph.ts";
 import { WORKFLOW_MCP_RESULT_MAX_BYTES } from "@shared/workflow-mcp.ts";
 import {
+  WORKFLOW_LIBRARY_ACTIONS,
   WORKFLOW_LIBRARY_ROUTE,
   WorkflowLibraryToolInputSchema,
   compactStages,
@@ -50,14 +59,21 @@ import {
   type WorkflowLibraryFailure,
   type WorkflowLibraryInput,
   type WorkflowLibraryOperationName,
+  type WorkflowLibraryTargetKind,
+  type WorkflowLibraryWriteOperation,
 } from "@shared/workflow-library-mcp.ts";
+import { missionMcpCredential, systemResidentCredential } from "../copilot/caller.ts";
+import { COPILOT_TOOL_NOT_ALLOWED, copilotWakeTurn } from "../copilot/tool-gate.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { parseBody } from "../http-body.ts";
 import type { Registry } from "../registry.ts";
+import { recordWorkflowLibraryAction } from "../telemetry/workflow-actions.ts";
+import { repositoryAccessRule } from "./authoring-rules.ts";
 import { getWorkflowPolicy } from "./config.ts";
+import { logLibraryWrite } from "./library-audit.ts";
 import type { WorkflowManager } from "./manager.ts";
 import { callerFor } from "./mcp.ts";
-import type { PersonaManager } from "./personas.ts";
+import type { PersonaManager, PersonaUses } from "./personas.ts";
 import { sessionActionCapabilities } from "./session-action-adapters.ts";
 import type { SessionActionManager } from "./session-actions.ts";
 import type { WorkflowStore } from "./store.ts";
@@ -184,7 +200,8 @@ function workflowFields(workflow: WorkflowDefinition, publishedVersion: number |
   };
 }
 
-type Handlers = { [N in WorkflowLibraryOperationName]: (input: WorkflowLibraryInput<N>) => Reply };
+type ReadOperationName = Exclude<WorkflowLibraryOperationName, WorkflowLibraryWriteOperation>;
+type Handlers = { [N in ReadOperationName]: (input: WorkflowLibraryInput<N>) => Reply };
 
 function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
   const store = (): WorkflowStore | null => deps.workflows()?.store ?? null;
@@ -445,6 +462,381 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
   };
 }
 
+// --- Direct writes (Phase 3) ------------------------------------------------------------------
+
+/** What a write's audit event names, beside its operation, outcome and actor (C7). */
+interface WriteTarget {
+  targetKind: WorkflowLibraryTargetKind;
+  targetId: string | null;
+  revisionBefore: number | null;
+  revisionAfter: number | null;
+}
+type WriteReply = Reply & { audit: WriteTarget };
+type WriteHandlers = { [N in WorkflowLibraryWriteOperation]: (input: WorkflowLibraryInput<N>) => WriteReply };
+
+/** A manager's or store's refusal: every catalog shares this shape and most of its reasons. */
+interface ManagerRefusal {
+  reason: string;
+  current: unknown;
+  kinds?: readonly HarnessLaunchedTaskKind[];
+}
+
+const NOUN: Record<WorkflowLibraryTargetKind, string> = {
+  workflow: "workflow",
+  persona: "Persona",
+  session_action: "Session Action",
+};
+const READ_AGAIN: Record<WorkflowLibraryTargetKind, string> = {
+  workflow: "Read it again with get_workflow and retry against its draftRevision.",
+  persona: "Read it again with get_persona and retry against its revision.",
+  session_action: "Read it again with get_session_action and retry against its revision.",
+};
+const BUILTIN: Record<WorkflowLibraryTargetKind, { message: string; hint: string }> = {
+  workflow: {
+    message: "This workflow ships with Mission Control and cannot be edited, archived, restored or deleted.",
+    hint: "Copy it with duplicate_workflow, then edit the copy.",
+  },
+  persona: {
+    message: "This Persona ships with Mission Control and cannot be changed.",
+    hint: "Create your own with create_persona.",
+  },
+  session_action: {
+    message: "This Session Action ships with Mission Control and cannot be changed through this tool.",
+    hint: "Create your own with create_session_action. Only the operator can change a built-in such as Grill, in the Library.",
+  },
+};
+
+/** The live state a revision or name conflict reports, so the caller can retry without a read. */
+function conflictState(kind: WorkflowLibraryTargetKind, current: unknown): Record<string, unknown> | undefined {
+  if (!current || typeof current !== "object") return undefined;
+  if (kind === "workflow") {
+    const workflow = current as WorkflowDefinition;
+    return { id: workflow.id, name: workflow.name, draftRevision: workflow.draftRevision, archived: workflow.archivedAt !== null };
+  }
+  if (kind === "persona") {
+    const persona = current as Persona;
+    return {
+      id: persona.id, name: persona.name, revision: persona.revision,
+      repositoryAccess: persona.repositoryAccess ?? "none", repositoryAccessRevision: persona.repositoryAccessRevision ?? null,
+      archived: persona.archivedAt !== null,
+    };
+  }
+  const action = current as SessionAction;
+  return { id: action.id, name: action.name, revision: action.revision, archived: action.archivedAt !== null };
+}
+
+/**
+ * A manager or store refusal as the tool's error (C2). The reasons keep their names; only the
+ * sentence and the status are this route's, and `current` carries what a retry needs.
+ */
+function managerRefusal(kind: WorkflowLibraryTargetKind, id: string | null, result: ManagerRefusal): Reply {
+  const noun = NOUN[kind];
+  const state = conflictState(kind, result.current);
+  switch (result.reason) {
+    case "not_found":
+      return notFound(noun, id ?? "");
+    case "revision_conflict":
+      return refuse(409, workflowLibraryFailure("revision_conflict", `The ${noun} changed since you read it.`, {
+        ...(state ? { current: state } : {}),
+        hint: READ_AGAIN[kind],
+      }));
+    case "name_conflict":
+      return refuse(409, workflowLibraryFailure("name_conflict", `A ${noun} with this name already exists${state ? `: ${String(state.id)}` : ""}.`, {
+        ...(state ? { current: state } : {}),
+        hint: "Choose another name. A create retried after it succeeded lands here, naming the one it made.",
+      }));
+    case "builtin":
+      return refuse(409, workflowLibraryFailure("builtin", BUILTIN[kind].message, { hint: BUILTIN[kind].hint }));
+    case "archived":
+      return refuse(409, workflowLibraryFailure("archived", `This ${noun} is archived.`,
+        kind === "workflow" ? { hint: "Restore it with restore_workflow first." } : {}));
+    case "not_archived":
+      return refuse(409, workflowLibraryFailure("not_archived", `This ${noun} is not archived.`));
+    case "active_binding":
+      return refuse(409, workflowLibraryFailure("active_binding", "A session is bound to a version of this workflow.", {
+        hint: "It can be archived once no session is bound to it.",
+      }));
+    case "published":
+      return refuse(409, workflowLibraryFailure("published", "This workflow has published versions, so it cannot be deleted.", {
+        hint: "Archive it with archive_workflow instead.",
+      }));
+    case "kind_default": {
+      const kinds = [...(result.kinds ?? [])];
+      return refuse(409, workflowLibraryFailure("kind_default",
+        `This workflow is the dispatch default for ${kinds.map((value) => TASK_KIND_INFO[value].label).join(", ")}.`, {
+          current: { kinds },
+          hint: "Only the operator can choose another dispatch default, in Settings > Workflows.",
+        }));
+    }
+    case "flag_disabled":
+      return refuse(403, workflowLibraryFailure("flag_disabled", "Persona repository access is turned off.", {
+        hint: "Only the operator can turn on the Persona repository access preview, in Settings > Advanced.",
+      }));
+    case "unsupported_effort":
+      return refuse(400, workflowLibraryFailure("unsupported_effort", "This provider and model do not offer that reasoning effort.", {
+        hint: "Choose another effort, or leave it out to inherit the default.",
+      }));
+    default:
+      // A reason this tool's operations never produce, such as `not_builtin` or `not_imported`.
+      return refuse(409, workflowLibraryFailure("invalid_input", `The ${noun} refused this write (${result.reason}).`));
+  }
+}
+
+/** Parse a manager's input with the very schema its `/api` route uses, as `invalid_input` on failure. */
+function managerInput<S extends z.ZodType>(schema: S, value: unknown, what: string): { ok: true; data: z.output<S> } | { ok: false; reply: Reply } {
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return { ok: true, data: parsed.data };
+  return { ok: false, reply: refuse(400, workflowLibraryFailure("invalid_input", `The ${what} is not one the Library accepts.`, {
+    issues: workflowLibraryIssues(parsed.error.issues),
+  })) };
+}
+
+/** Drop fields left out, so a patch names only what it changes. */
+function defined<T extends Record<string, unknown>>(value: T): Partial<T> {
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as Partial<T>;
+}
+
+/** The draft-input resolver's refusal (C3). */
+function draftRefusal(resolved: Extract<ReturnType<typeof resolveWorkflowDraftInput>, { ok: false }>): Reply {
+  return refuse(resolved.code === "graph_only_draft" ? 409 : 400, workflowLibraryFailure(resolved.code, resolved.message,
+    resolved.blockers ? { blockers: resolved.blockers } : {}));
+}
+
+function personaInUse(uses: PersonaUses): Reply {
+  const parts = [
+    uses.residents.length ? `${uses.residents.length} resident${uses.residents.length === 1 ? "" : "s"}` : "",
+    uses.tasks.length ? `${uses.tasks.length} open task${uses.tasks.length === 1 ? "" : "s"}` : "",
+  ].filter(Boolean);
+  return refuse(409, workflowLibraryFailure("persona_in_use", `This Persona is in use by ${parts.join(" and ")}, which would see the change at once.`, {
+    current: { uses },
+    hint: "Only the operator can change a Persona in use, in the Library. Create a new Persona instead to change nothing in use.",
+  }));
+}
+
+const inUse = (uses: PersonaUses) => uses.residents.length > 0 || uses.tasks.length > 0;
+
+function writeHandlers(deps: WorkflowLibraryMcpDeps): WriteHandlers {
+  const workflowTarget = (targetId: string | null, revisionBefore: number | null, revisionAfter: number | null = null): WriteTarget =>
+    ({ targetKind: "workflow", targetId, revisionBefore, revisionAfter });
+  const personaTarget = (targetId: string | null, revisionBefore: number | null, revisionAfter: number | null = null): WriteTarget =>
+    ({ targetKind: "persona", targetId, revisionBefore, revisionAfter });
+  const actionTarget = (targetId: string | null, revisionBefore: number | null, revisionAfter: number | null = null): WriteTarget =>
+    ({ targetKind: "session_action", targetId, revisionBefore, revisionAfter });
+  const audited = (reply: Reply, audit: WriteTarget): WriteReply => ({ ...reply, audit });
+
+  /** A written workflow as every workflow write returns it: what `get_workflow` shows of its draft. */
+  const workflowResult = (manager: WorkflowManager, workflow: WorkflowDefinition, publishedVersion: number | null, extra: Record<string, unknown> = {}) => {
+    const library = manager.store;
+    const names = catalogs(library);
+    const validation = library.validateDraft(workflow, names);
+    return ok({
+      workflow: workflowFields(workflow, publishedVersion),
+      draftRevision: workflow.draftRevision,
+      stages: compactStages(workflow.draft, names),
+      pipelineView: pipelineViewOf(workflow.draft, names),
+      validation: splitDiagnostics(
+        withWarnings(validation.diagnostics, workflow.draft, warningInputs(library, workflow, names)),
+        workflow.draft,
+      ),
+      ...extra,
+    });
+  };
+
+  /** Archive, restore and delete: the manager owns every refusal, the kind-default rule included. */
+  const lifecycle = (
+    input: { workflowId: string; expectedDraftRevision: number },
+    write: (manager: WorkflowManager) => ReturnType<WorkflowManager["archive"]>,
+  ): WriteReply => {
+    const manager = deps.workflows();
+    if (!manager) return audited(unavailable("workflow library"), workflowTarget(input.workflowId, null));
+    const result = write(manager);
+    if (!result.ok) {
+      return audited(managerRefusal("workflow", input.workflowId, result), workflowTarget(input.workflowId, input.expectedDraftRevision));
+    }
+    return audited(ok({ workflow: workflowFields(result.workflow, result.summary.publishedVersion), draftRevision: result.workflow.draftRevision }),
+      workflowTarget(result.workflow.id, input.expectedDraftRevision, result.workflow.draftRevision));
+  };
+
+  /**
+   * A Persona edit while nothing uses it (C10). The check and the write run in one synchronous
+   * call, with no `await` between them, so no use can appear in between.
+   */
+  const personaEdit = (
+    personaId: string,
+    revisionBefore: number,
+    write: (personas: PersonaManager) => ReturnType<PersonaManager["update"]>,
+    /** Which revision the write's token names: the Persona's own, or its repository access's. */
+    revisionOf: (persona: Persona) => number | null = (persona) => persona.revision,
+  ): WriteReply => {
+    const target = personaTarget(personaId, revisionBefore);
+    const personas = deps.personas();
+    if (!personas) return audited(unavailable("Persona library"), target);
+    const persona = personas.get(personaId);
+    if (!persona) return audited(notFound("Persona", personaId), target);
+    if (persona.builtin) return audited(managerRefusal("persona", personaId, { reason: "builtin", current: persona }), target);
+    const uses = personas.uses(personaId);
+    if (inUse(uses)) return audited(personaInUse(uses), target);
+    const result = write(personas);
+    if (!result.ok) return audited(managerRefusal("persona", personaId, result), target);
+    return audited(ok({ persona: personaFields(result.persona) }), personaTarget(personaId, revisionBefore, revisionOf(result.persona)));
+  };
+
+  /** A custom Session Action edit. Every built-in is refused here, Grill included (C10). */
+  const actionEdit = (
+    sessionActionId: string,
+    revisionBefore: number,
+    write: (actions: SessionActionManager) => ReturnType<SessionActionManager["update"]>,
+  ): WriteReply => {
+    const actions = deps.sessionActions();
+    if (!actions) return audited(unavailable("Session Action library"), actionTarget(sessionActionId, revisionBefore));
+    const action = actions.get(sessionActionId);
+    if (!action) return audited(notFound("Session Action", sessionActionId), actionTarget(sessionActionId, revisionBefore));
+    if (action.builtin) {
+      return audited(managerRefusal("session_action", sessionActionId, { reason: "builtin", current: action }), actionTarget(sessionActionId, revisionBefore));
+    }
+    const result = write(actions);
+    if (!result.ok) return audited(managerRefusal("session_action", sessionActionId, result), actionTarget(sessionActionId, revisionBefore));
+    return audited(ok({ sessionAction: actionFields(result.action, availableCompletions()) }),
+      actionTarget(sessionActionId, revisionBefore, result.action.revision));
+  };
+
+  return {
+    create_workflow: (input) => {
+      const manager = deps.workflows();
+      if (!manager) return audited(unavailable("workflow library"), workflowTarget(null, null));
+      let draft: WorkflowDraftGraph = NEW_WORKFLOW_DRAFT;
+      if (input.stages || input.graph) {
+        const resolved = resolveWorkflowDraftInput({ stages: input.stages, graph: input.graph }, NEW_WORKFLOW_DRAFT, catalogs(manager.store));
+        if (!resolved.ok) return audited(draftRefusal(resolved), workflowTarget(null, null));
+        draft = resolved.graph;
+      }
+      const body = managerInput(CreateWorkflowSchema, defined({
+        name: input.name,
+        description: input.description,
+        draft,
+        completionPolicy: input.completionPolicy,
+        resumptionPolicy: input.resumptionPolicy,
+        evidenceReadinessPolicy: input.evidenceReadinessPolicy,
+        bindingDefaults: input.bindingDefaults,
+      }), "workflow");
+      if (!body.ok) return audited(body.reply, workflowTarget(null, null));
+      const result = manager.create(body.data);
+      if (!result.ok) return audited(managerRefusal("workflow", null, result), workflowTarget(null, null));
+      return audited(workflowResult(manager, result.workflow, result.summary.publishedVersion),
+        workflowTarget(result.workflow.id, null, result.workflow.draftRevision));
+    },
+
+    duplicate_workflow: (input) => {
+      const manager = deps.workflows();
+      if (!manager) return audited(unavailable("workflow library"), workflowTarget(null, null));
+      const source = manager.store.getWorkflow(input.sourceWorkflowId);
+      if (!source) return audited(notFound("workflow", input.sourceWorkflowId), workflowTarget(null, null));
+      // The one definition of Duplicate, shared with the builder's button.
+      const { input: copy, evidenceReadinessReset } = workflowDuplicateInput(source, input.name);
+      const body = managerInput(CreateWorkflowSchema, copy, "copy");
+      if (!body.ok) return audited(body.reply, workflowTarget(null, null));
+      const result = manager.create(body.data);
+      if (!result.ok) return audited(managerRefusal("workflow", null, result), workflowTarget(null, null));
+      return audited(workflowResult(manager, result.workflow, result.summary.publishedVersion, {
+        sourceWorkflowId: source.id,
+        evidenceReadinessReset,
+      }), workflowTarget(result.workflow.id, null, result.workflow.draftRevision));
+    },
+
+    update_workflow: (input) => {
+      const manager = deps.workflows();
+      const target = workflowTarget(input.workflowId, input.expectedDraftRevision);
+      if (!manager) return audited(unavailable("workflow library"), target);
+      const workflow = manager.store.getWorkflow(input.workflowId);
+      if (!workflow) return audited(notFound("workflow", input.workflowId), target);
+      // Refused before the draft is resolved: no stage list is worth compiling against a draft
+      // this write cannot change, or against a revision it was not read from.
+      if (workflow.builtin) return audited(managerRefusal("workflow", workflow.id, { reason: "builtin", current: workflow }), target);
+      if (workflow.archivedAt !== null) return audited(managerRefusal("workflow", workflow.id, { reason: "archived", current: workflow }), target);
+      if (workflow.draftRevision !== input.expectedDraftRevision) {
+        return audited(managerRefusal("workflow", workflow.id, { reason: "revision_conflict", current: workflow }), target);
+      }
+      let draft: WorkflowDraftGraph | undefined;
+      if (input.stages || input.graph) {
+        const resolved = resolveWorkflowDraftInput(
+          { stages: input.stages, graph: input.graph, confirmReplaceGraph: input.confirmReplaceGraph },
+          workflow.draft,
+          catalogs(manager.store),
+        );
+        if (!resolved.ok) return audited(draftRefusal(resolved), target);
+        draft = resolved.graph;
+      }
+      const body = managerInput(UpdateWorkflowSchema, defined({
+        expectedDraftRevision: input.expectedDraftRevision,
+        name: input.name,
+        description: input.description,
+        draft,
+        completionPolicy: input.completionPolicy,
+        resumptionPolicy: input.resumptionPolicy,
+        evidenceReadinessPolicy: input.evidenceReadinessPolicy,
+        bindingDefaults: input.bindingDefaults,
+      }), "edit");
+      if (!body.ok) return audited(body.reply, target);
+      const result = manager.update(workflow.id, body.data);
+      if (!result.ok) return audited(managerRefusal("workflow", workflow.id, result), target);
+      return audited(workflowResult(manager, result.workflow, result.summary.publishedVersion),
+        workflowTarget(workflow.id, input.expectedDraftRevision, result.workflow.draftRevision));
+    },
+
+    delete_workflow: (input) => {
+      const manager = deps.workflows();
+      const target = workflowTarget(input.workflowId, input.expectedDraftRevision);
+      if (!manager) return audited(unavailable("workflow library"), target);
+      const result = manager.remove(input.workflowId, input.expectedDraftRevision);
+      if (!result.ok) return audited(managerRefusal("workflow", input.workflowId, result), target);
+      return audited(ok({ deletedWorkflowId: result.id }), target);
+    },
+
+    archive_workflow: (input) => lifecycle(input, (manager) => manager.archive(input.workflowId, input.expectedDraftRevision)),
+
+    restore_workflow: (input) => lifecycle(input, (manager) => manager.unarchive(input.workflowId, input.expectedDraftRevision)),
+
+    create_persona: (input) => {
+      const personas = deps.personas();
+      if (!personas) return audited(unavailable("Persona library"), personaTarget(null, null));
+      // Guidance text only: there is no import from a path through this tool.
+      const result = personas.create(input);
+      if (!result.ok) return audited(managerRefusal("persona", null, result), personaTarget(null, null));
+      return audited(ok({ persona: personaFields(result.persona) }), personaTarget(result.persona.id, null, result.persona.revision));
+    },
+
+    update_persona: ({ personaId, ...patch }) =>
+      personaEdit(personaId, patch.expectedRevision, (personas) => personas.update(personaId, defined(patch) as typeof patch)),
+
+    archive_persona: (input) =>
+      personaEdit(input.personaId, input.expectedRevision, (personas) => personas.archive(input.personaId, input.expectedRevision)),
+
+    set_persona_repository_access: ({ personaId, ...access }) => {
+      // The preview flag first, as the manager checks it, so a refusal while it is off never
+      // depends on the row or its uses.
+      const flag = repositoryAccessRule("set", access.repositoryAccess);
+      if (flag) return audited(managerRefusal("persona", personaId, { ...flag, current: null }), personaTarget(personaId, null));
+      return personaEdit(personaId, access.expectedAccessRevision, (personas) => personas.setRepositoryAccess(personaId, access),
+        (persona) => persona.repositoryAccessRevision ?? null);
+    },
+
+    create_session_action: (input) => {
+      const actions = deps.sessionActions();
+      if (!actions) return audited(unavailable("Session Action library"), actionTarget(null, null));
+      const result = actions.create(input);
+      if (!result.ok) return audited(managerRefusal("session_action", null, result), actionTarget(null, null));
+      return audited(ok({ sessionAction: actionFields(result.action, availableCompletions()) }),
+        actionTarget(result.action.id, null, result.action.revision));
+    },
+
+    update_session_action: ({ sessionActionId, ...patch }) =>
+      actionEdit(sessionActionId, patch.expectedRevision, (actions) => actions.update(sessionActionId, defined(patch) as typeof patch)),
+
+    archive_session_action: (input) =>
+      actionEdit(input.sessionActionId, input.expectedRevision, (actions) => actions.archive(input.sessionActionId, input.expectedRevision)),
+  };
+}
+
 function personaFields(persona: Persona) {
   return {
     id: persona.id,
@@ -482,37 +874,97 @@ function actionFields(action: SessionAction, available: ReadonlySet<string>) {
 }
 
 /** The signed caller, or the refusal: 401 without the machine token, `caller_required` without a credential. */
-function libraryCaller(c: Context, registry: Registry): Response | null {
+function libraryCaller(c: Context, registry: Registry): { caller: string; response?: never } | { response: Response } {
   const auth = callerFor(c, registry);
-  if (!auth.response) return null;
-  if (auth.response.status === 401) return auth.response;
-  return c.json(workflowLibraryFailure("caller_required", "A current signed session credential is required.", {
+  if (!auth.response) return { caller: auth.caller };
+  if (auth.response.status === 401) return { response: auth.response };
+  return { response: c.json(workflowLibraryFailure("caller_required", "A current signed session credential is required.", {
     hint: "Call this tool from a Mission Control session's own MCP server.",
+  }), 403) };
+}
+
+const WRITE_OPERATIONS: ReadonlySet<string> = new Set(Object.keys(WORKFLOW_LIBRARY_ACTIONS));
+
+/** 403 `flag_disabled` while the preview is off, read when called. */
+function authoringOff(c: Context): Response | null {
+  if (featureEnabled(WORKFLOW_MCP_AUTHORING_FLAG_ID)) return null;
+  return c.json(workflowLibraryFailure("flag_disabled", "Workflow authoring through MCP is off.", {
+    hint: "Only the operator can turn on the Workflow authoring through MCP preview, in Settings > Advanced.",
   }), 403);
+}
+
+/**
+ * Copilot's write check at the route, as other Copilot write routes make it. The tool gate decides
+ * on the call's tag before the body is read, and this route dispatches on the body's operation, so
+ * a system resident's write must carry the tag of that same operation. Its turn is read again here
+ * because it can change while the body is read. Every other caller passes untouched.
+ */
+function copilotWriteRefusal(c: Context, registry: Registry, operation: string): Response | null {
+  // Either header may name the caller: `libraryCaller` reads the submission header, the gate the MCP one.
+  const credentials = [c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER), missionMcpCredential(c)];
+  if (!credentials.some((credential) => systemResidentCredential(registry, credential))) return null;
+  const tag = missionMcpCallTag("workflow_library", { operation });
+  if (c.req.header(MISSION_MCP_TOOL_HEADER) !== tag) {
+    return c.json({ code: COPILOT_TOOL_NOT_ALLOWED, error: `Copilot must call \`${tag}\` to make this write.`, tool: tag }, 403);
+  }
+  if (copilotWakeTurn(c, registry)) {
+    return c.json({ code: COPILOT_WAKE_CANNOT_ACT, error: `Copilot may not call \`${tag}\` on a wake turn: a wake only suggests.`, tool: tag }, 403);
+  }
+  return null;
+}
+
+/**
+ * Run one write and account for it: the `workflow_library_write` audit event (C7) under the
+ * caller's session, and one telemetry action (C9), whether the write applied or was refused.
+ * Every refusal here comes after the input parsed; the route refuses malformed input before.
+ */
+function runWrite(write: (value: unknown) => WriteReply, operation: WorkflowLibraryWriteOperation, input: unknown, caller: string): Reply {
+  const startedAt = Date.now();
+  const reply = write(input);
+  const applied = reply.status === 200;
+  const { audit } = reply;
+  logLibraryWrite({
+    sessionId: caller,
+    actor: `session:${caller}`,
+    operation,
+    ...audit,
+    revisionAfter: applied ? audit.revisionAfter : null,
+    outcome: applied ? "applied" : "refused",
+    ...(applied ? {} : { code: (reply.body as WorkflowLibraryFailure).code }),
+  });
+  const refs: Record<string, string> = {};
+  if (audit.targetId && audit.targetKind === "workflow") refs.workflow_id = audit.targetId;
+  if (audit.targetId && audit.targetKind === "persona") refs.persona_id = audit.targetId;
+  recordWorkflowLibraryAction({ action: WORKFLOW_LIBRARY_ACTIONS[operation], outcome: applied ? "applied" : "refused",
+    operationId: randomUUID(), startedAt, refs });
+  return { status: reply.status, body: reply.body };
 }
 
 export function registerWorkflowLibraryMcpRoute(app: Hono, deps: WorkflowLibraryMcpDeps): void {
   const run = handlers(deps);
+  const writes = writeHandlers(deps);
   const budget = deps.resultMaxBytes ?? WORKFLOW_MCP_RESULT_MAX_BYTES;
-  app.post(WORKFLOW_LIBRARY_ROUTE, bodyLimit({
+  // A literal, checked against the shared constant, so the telemetry manifest's route scan
+  // (`test/telemetry-primary-actions.test.ts`) finds it.
+  app.post("/mcp/workflow-library" satisfies typeof WORKFLOW_LIBRARY_ROUTE, bodyLimit({
     maxSize: WORKFLOW_BODY_MAX_BYTES,
     onError: (c) => c.json(workflowLibraryFailure("invalid_input", `The request is larger than ${WORKFLOW_BODY_MAX_BYTES} bytes.`), 400),
   }), async (c) => {
     const refused = libraryCaller(c, deps.registry);
-    if (refused) return refused;
-    if (!featureEnabled(WORKFLOW_MCP_AUTHORING_FLAG_ID)) {
-      return c.json(workflowLibraryFailure("flag_disabled", "Workflow authoring through MCP is off.", {
-        hint: "Only the operator can turn on the Workflow authoring through MCP preview, in Settings > Advanced.",
-      }), 403);
-    }
+    if (refused.response) return refused.response;
+    const off = authoringOff(c);
+    if (off) return off;
     const parsed = await parseBody(c, WorkflowLibraryToolInputSchema, { strict: true });
     if (!parsed.ok) {
       return c.json(workflowLibraryFailure("invalid_input", parsed.error,
         parsed.issues ? { issues: workflowLibraryIssues(parsed.issues as readonly z.core.$ZodIssue[], "") } : {}), 400);
     }
-    // Reading the body yields: check the signed caller again before reading any state.
+    // Reading the body yields: check the signed caller and the flag again before reading any state.
+    // Nothing below awaits, so these hold when the operation dispatches.
     const current = libraryCaller(c, deps.registry);
-    if (current) return current;
+    if (current.response) return current.response;
+    const offNow = authoringOff(c);
+    if (offNow) return offNow;
     const operation = workflowLibraryOperation(parsed.data.operation);
     if (!operation) {
       return c.json(workflowLibraryFailure("invalid_input", `There is no operation named ${parsed.data.operation}.`, {
@@ -526,8 +978,14 @@ export function registerWorkflowLibraryMcpRoute(app: Hono, deps: WorkflowLibrary
         hint: `Call describe with input {"operation": "${operation.name}"} for its schema.`,
       }), 400);
     }
-    const handler = run[operation.name as WorkflowLibraryOperationName] as (value: unknown) => Reply;
-    const reply = handler(input.data);
+    if (WRITE_OPERATIONS.has(operation.name)) {
+      const copilotRefusal = copilotWriteRefusal(c, deps.registry, operation.name);
+      if (copilotRefusal) return copilotRefusal;
+    }
+    const reply = WRITE_OPERATIONS.has(operation.name)
+      ? runWrite(writes[operation.name as WorkflowLibraryWriteOperation] as (value: unknown) => WriteReply,
+        operation.name as WorkflowLibraryWriteOperation, input.data, current.caller)
+      : (run[operation.name as ReadOperationName] as (value: unknown) => Reply)(input.data);
     // The tool returns this JSON as MCP text, which escapes it again: measure the frame it becomes.
     const text = JSON.stringify(reply.body);
     if (Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text }], isError: reply.status !== 200 })) > budget) {

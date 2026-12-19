@@ -457,7 +457,7 @@ test("each input the fold reads invalidates the counts only while the flag is on
   const gated = [
     "review_upsert", "review_remove", "ensemble_upsert", "ensemble_remove", "resident_run_upsert",
     "resident_run_remove", "workflow_run_upsert", "workflow_run_remove", "report_upsert",
-    "attention_dismissals_changed", "settings_restored",
+    "attention_dismissals_changed", "settings_restored", "worktree_cleanup_changed",
   ];
   try {
     for (const enabled of [false, true]) {

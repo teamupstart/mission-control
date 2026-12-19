@@ -3,7 +3,8 @@ import type { MiddlewareHandler } from "hono";
 import type { WorkflowStore } from "../workflows/store.ts";
 import { workflowRunResumesItself } from "@shared/workflow.ts";
 import type { WorkflowRun } from "@shared/workflow.ts";
-import { matchWorkflowAction, type WorkflowAction } from "@shared/workflow-actions.ts";
+import { WORKFLOW_ACTION_ROUTES, matchWorkflowAction, type WorkflowAction } from "@shared/workflow-actions.ts";
+import type { PrimaryAction } from "@shared/telemetry-sources/primary-actions.ts";
 import { resolveOperationContext, type TelemetryOperationContext } from "@shared/telemetry-ingress.ts";
 import { ACTION_RESULT_EVENT, type ACTION_INTENTS, type ACTION_CAUSES } from "@shared/telemetry-sources/actions.ts";
 import { captureTelemetry } from "./capture.ts";
@@ -11,6 +12,7 @@ import { observeWorkflowWrite, workflowWait } from "./workflows.ts";
 import { openDb } from "../db.ts";
 import { findSourceIdentity } from "./store.ts";
 import { markUnknownGapPending } from "./retention.ts";
+import { recordPrimaryAction } from "./experience.ts";
 
 export function workflowActionCause(action: WorkflowAction, run: WorkflowRun | null, automaticResumption: boolean | null = null): {
   intent: typeof ACTION_INTENTS[number]; cause: typeof ACTION_CAUSES[number];
@@ -54,6 +56,41 @@ export function recordWorkflowAction(input: {
     });
   } catch { markUnknownGapPending(); }
 }
+const WORKFLOW_ACTION_IDS: ReadonlySet<string> = new Set(WORKFLOW_ACTION_ROUTES.map((route) => route[2]));
+
+/**
+ * One `workflow_library` write's action (C9 in `docs/plans/mcp-workflow-authoring/phased-plan.md`),
+ * recorded by the library route itself because its one route carries every operation. The actor
+ * is the daemon's own finding: the route verified the signed session credential before running
+ * the write, so an agent on the MCP surface is known, not declared.
+ *
+ * A `workflow.*` or `persona.*` action goes through `recordWorkflowAction`, as the Library's route
+ * of the same action does; a `library.action_*` one through `recordPrimaryAction`, as the
+ * `/api/session-actions` routes' do. Observation never fails the write.
+ */
+export function recordWorkflowLibraryAction(input: {
+  action: WorkflowAction | PrimaryAction;
+  outcome: "applied" | "refused";
+  operationId: string;
+  startedAt: number;
+  refs?: Record<string, string>;
+}): void {
+  const context: TelemetryOperationContext = {
+    operationId: input.operationId,
+    surface: "mcp",
+    actor: { kind: "agent", origin: "mcp", basis: "owner" },
+  };
+  try {
+    if (WORKFLOW_ACTION_IDS.has(input.action)) {
+      recordWorkflowAction({ action: input.action as WorkflowAction, context, operationId: input.operationId,
+        outcome: input.outcome, startedAt: input.startedAt, now: Date.now(), before: null, refs: input.refs });
+      return;
+    }
+    recordPrimaryAction({ action: input.action as PrimaryAction, feature: "library", context,
+      operationId: input.operationId, startedAt: input.startedAt, outcome: input.outcome });
+  } catch { markUnknownGapPending(); }
+}
+
 /** Observe the route's authoritative result, without changing request, response or permissions. */
 export function workflowActionTelemetry(store: () => WorkflowStore | null): MiddlewareHandler {
   return async (c, next) => {

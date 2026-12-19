@@ -403,6 +403,10 @@ and `trigger_workflow_action` grants rounds, cancels, retries, restarts, and per
 dashboard recovery actions. Sessions can control their own workflows by default. Access to another
 session's workflows requires the operator's **Control other sessions** opt-in on the caller.
 Signed session identity, existing server checks, and explicit acknowledgements still apply.
+Behind the **Workflow authoring through MCP** preview, the `workflow_library` tool also lets a
+session read the workflow library and edit workflow drafts, Personas and Session Actions through
+the Library's own checks, with every write audited; see
+[Workflow authoring through MCP](docs/workflows.md#workflow-authoring-through-mcp).
 
 ![Mission Control workflow run](docs/images/workflows.png)
 

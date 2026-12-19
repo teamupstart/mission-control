@@ -1296,8 +1296,11 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       mkdirSync(leftover, { recursive: true });
       writeFileSync(join(leftover, "notes.txt"), "x".repeat(64 * 1024));
       const sweep = createDaemonWorktreeSweep({
-        registry: { listTasks: () => [], sessionList: () => [], emitWorktreesChanged: () => {} },
-        worktrees: { store: { slots: () => [] } } as never,
+        registry: {
+          listTasks: () => [], sessionList: () => [], emitWorktreesChanged: () => {}, getSession: () => undefined,
+          emitWorktreeCleanupChanged: () => {},
+        },
+        worktrees: { store: { slots: () => [], pools: () => [] } } as never,
         tasks: { departedSessionBlocker: () => "none", settleDepartedTask: () => "none" },
         notice: () => {},
         holdingRoot: join(home, "worktree-holding"),

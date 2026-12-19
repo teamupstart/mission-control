@@ -32,7 +32,7 @@ precedents, and this scope reuses both patterns.
 ## Decisions (settled with Jordan, 2026-12-19)
 
 Each decision was asked with a recommendation and alternatives. The answer column is what
-Jordan chose. All twenty-one matched the recommendation.
+Jordan chose. D1 to D21 all matched the recommendation. D22 and D23 came from Jordan after the grill.
 
 | # | Question | Answer |
 |---|---|---|
@@ -66,6 +66,11 @@ review: **at least five different designs for every view the feature touches**, 
 selects one per view. The section 5 designs are placeholders until then: where a selected
 mock-up differs from them, the mock-up wins and this plan is updated to match before Phase 1
 starts.
+
+**D23 (Jordan).** The implementation sessions implement the selected mock-ups. Every
+implementation task depends on the Phase 0 task. Before Phase 0 completes, it updates each
+waiting implementation task so that the task names the selected mock-ups it must build. See
+[Task structure](#task-structure).
 
 ## Design
 
@@ -377,6 +382,8 @@ ships, ask whether it gets a "what's new" card.
    - Jordan selects one design per view. The selected mock-ups move beside this plan in
      `docs/plans/work-streams/` and are committed with it. This plan is then updated to match
      them, and the rejected designs stay uncommitted.
+   - Every implementation task depends on this one. Before completing, it updates each of
+     them to name the mock-ups it must build (D23, [Task structure](#task-structure)).
 1. **Foundation, behind the flag, no UI.**
    - The table and column, the shared module, routes, snapshot and events.
    - The stream resolver in `TaskManager.create` with automatic inheritance on every path in
@@ -400,6 +407,54 @@ ships, ask whether it gets a "what's new" card.
    - The telemetry ref and automatic completion.
    - Stream descriptions and Dispatch defaults.
    - The flag's default-on and retirement pull requests.
+
+## Task structure
+
+When this plan is phased into Mission Control tasks, the shape is fixed by D22 and D23.
+
+**Dependencies.**
+
+- **Phase 0, the mock-up task**, is created first and depends on nothing.
+- **Every implementation task**, in Phases 1, 2 and 3, carries a `type: "task"` dependency on
+  the Phase 0 task. The dependency is not satisfied until Phase 0 completes, so no
+  implementation session starts before the mock-ups are chosen. Phase 1 has no UI of its own,
+  but it waits too: the chosen designs can change its data and route shapes, such as what the
+  switcher counts or what the Mark complete dialog sends.
+- The order among Phases 1 to 3 is unchanged: Phase 2 depends on Phase 1, and Phase 3 on
+  Phase 2.
+- All of them sit in the backlog while they wait, which is what lets Phase 0 still edit them.
+  `update_task` refuses a task that has left the backlog.
+
+**What Phase 0 must finish before it completes.**
+
+1. Produce at least five mock-ups for each of the eleven views listed under Phase 0.
+2. Get Jordan's selection, one per view, through `request_input`.
+3. Move the selected mock-ups beside this plan in `docs/plans/work-streams/` and commit them
+   with the plan.
+4. Rewrite section 5 of this plan to describe the selected designs, and record each selection
+   as a decision.
+5. Update every waiting implementation task with `update_task`:
+   - its intent names, view by view, the selected mock-up files it must implement;
+   - its acceptance criteria say that the built UI matches them.
+   Phase 1's intent names any data or route shape a selected design needs.
+6. Only then complete, which satisfies the dependency and releases Phase 1.
+
+If the implementation tasks do not exist yet when Phase 0 finishes, they are created afterwards
+with the same intents and the same dependency on Phase 0. That dependency is already satisfied,
+so they can start at once.
+
+**What the implementation tasks must do.**
+
+- **Build the selected mock-ups.** The selected mock-up is the specification for its view. A
+  difference that cannot be avoided, such as a constraint the mock-up did not show, goes to
+  Jordan through `request_input` before it ships. An implementation session never decides a
+  deviation on its own.
+- **Prove it.** Each view's Playwright spec asserts what the selected mock-up shows:
+  - the controls and their accessible names;
+  - the copy;
+  - which elements are present in each state.
+  The pull request attaches screenshots of the built view beside its mock-up as evidence, and
+  never commits them.
 
 ## Risks
 

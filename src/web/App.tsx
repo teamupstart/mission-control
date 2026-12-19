@@ -3754,7 +3754,10 @@ export function App(): React.JSX.Element {
   // `did not start` figure opening the inbox on the newest one instead of the board.
   const inboxLaunchFailures = resolveFeatureFlag(INBOX_LAUNCH_FAILURES_FLAG_ID, featureFlags);
   const inboxCategories = useUiConfig().inbox.categories;
-  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules);
+  // Read only once the daemon's flag snapshot is applied. Before it, `inboxRules` is the registry
+  // stage (default-on), which a stored off contradicts; the daemon answers a read it gates with a
+  // 404, so asking early logs a console error on every load of an install with the flag off.
+  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules && hasSnapshot);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
   // inbox holds back as it does for unknown dismissals.
   const attentionHeld = attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null);

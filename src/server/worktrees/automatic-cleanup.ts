@@ -801,9 +801,10 @@ export class WorktreeSweep {
             return { kind: "skipped", reasons: [String(error)], targets: [] };
           });
         // A skipped request names the first blocker its preview gave; any targets it lists were
-        // already moved before a later one refused. A proof that threw proved nothing: an earlier
-        // record of its entries is kept.
-        if (!threw && planned.request.action === "removeLeftovers") for (const id of planned.request.entries) tried.add(id);
+        // already moved before a later one refused. A proof that threw, or whose preview could not
+        // complete a read it needed, proved nothing: an earlier record of its entries is kept.
+        const proved = !threw && !(outcome.kind === "skipped" && outcome.inconclusive === true);
+        if (proved && planned.request.action === "removeLeftovers") for (const id of planned.request.entries) tried.add(id);
         if (outcome.kind === "skipped") {
           const reason = outcome.reasons[0] ?? "its preview refused";
           tallies.skip(planned.class, reason, outcome.needsOperator === true);

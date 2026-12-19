@@ -1168,6 +1168,9 @@ test("an occupied folder, or one whose occupancy is unknown, is skipped and left
   w.occupy(async (paths) => new Map(paths.map((p): [string, WorktreeOccupancy] => [p, { status: "unknown", reason: "lsof failed" }])));
   const unknown = await w.operations.automaticLeftover({ action: "removeLeftovers", entries: ["task/task-busy"] }, w.disposal);
   assert.deepEqual(unknown.kind === "skipped" && unknown.reasons, ["lsof failed"]);
+  // Unknown occupancy proves nothing; a known occupant is a completed refusal.
+  assert.equal(unknown.kind === "skipped" && unknown.inconclusive, true);
+  assert.equal(busy.kind === "skipped" && busy.inconclusive, undefined);
   assert.ok(existsSync(path));
   assert.deepEqual(await w.area.list(), []);
 });
@@ -1887,7 +1890,7 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = {
   mkdirSync(dirty.worktreePath!, { recursive: true });
   let listing: "ok" | "fails" = "ok";
   let taskRoot: "complete" | "truncated" | "unreadable" = "complete";
-  let proofs: "refuse" | "throw" | "clean" = "refuse";
+  let proofs: "refuse" | "throw" | "clean" | "inconclusive" = "refuse";
   const unlisted = new Set<string>();
   const changes: WorktreeCleanupAttentionState[] = [];
   const entries = () => [
@@ -1907,6 +1910,7 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = {
     },
     runLeftover: async () => {
       if (proofs === "throw") throw new Error("the preview could not be read");
+      if (proofs === "inconclusive") return { kind: "skipped", inconclusive: true, targets: [], reasons: ["lsof failed"] };
       if (proofs === "clean") return { kind: "skipped", targets: [], reasons: ["its blocker is gone"] };
       return { kind: "skipped", needsOperator: true, targets: [], reasons: ["it holds files no commit holds; review it in Settings > Worktrees > Leftover checkouts"] };
     },
@@ -1962,7 +1966,7 @@ test("a sweep records what needs the operator as live attention state, and still
   assert.deepEqual(w.state().attention.issues.map((issue) => issue.id), attention.issues.map((issue) => issue.id));
 });
 
-test("a leftover whose proof throws keeps its record; a proof that completes clean drops it", async (t) => {
+test("a leftover whose proof throws or cannot read occupancy keeps its record; a proof that completes clean drops it", async (t) => {
   const w = attentionWorld(t);
   await w.sweep.run("manual");
   const flagged = ["leftover:task/local", "registered:task/reg"];
@@ -1970,6 +1974,10 @@ test("a leftover whose proof throws keeps its record; a proof that completes cle
   w.setProofs("throw");
   await w.sweep.run("manual");
   for (const id of flagged) assert.ok(w.state().attention.issues.some((issue) => issue.id === id), `${id} survives a proof that threw`);
+  // A preview that could not read process occupancy is a skip that proves nothing either.
+  w.setProofs("inconclusive");
+  await w.sweep.run("manual");
+  assert.ok(w.state().attention.issues.some((issue) => issue.id === "leftover:task/local"), "survives an inconclusive occupancy read");
   // A proof that completes and no longer needs the operator resolves it.
   w.setProofs("clean");
   await w.sweep.run("manual");

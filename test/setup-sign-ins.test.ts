@@ -39,9 +39,10 @@ import type { SetupDeps } from "../src/server/setup/types.ts";
 import { SetupPanel } from "../src/web/components/SetupPanel.tsx";
 import { ShaperSignInLapseBannerView, signInConnectionsOf } from "../src/web/components/ShaperSignInLapseBanner.tsx";
 import { signInConnectionRow, shaperSignInRow } from "../src/web/lib/shaping-settings.ts";
+import { shapingKeyRefresh } from "../src/web/useSetupChecks.ts";
 import { shapingSetupKey } from "../src/web/lib/shaping-sign-ins.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
-import { SHAPER_SIGN_IN_OFF, ShaperSignInProvider, type ShaperSignInProps } from "../src/web/useShaperSignIn.ts";
+import { shaperLabels, SHAPER_SIGN_IN_OFF, ShaperSignInProvider, type ShaperSignInProps } from "../src/web/useShaperSignIn.ts";
 
 const TARGET = { url: "https://tools.acme.example/mcp", scope: "mcp:context", issuer: null };
 const ID = connectionId(TARGET);
@@ -135,21 +136,44 @@ test("reminders are pruned once a connection is gone, signed in or its day has p
   assert.deepEqual(pruneSignInReminders(reminders, [], [ID, OTHER_ID], now), reminders, "a list that does not hold the connection yet keeps it");
 });
 
-test("a prune that repeats an earlier result still writes on a later cycle, and a refused write is not retried at once", () => {
+test("a refused prune is not resubmitted by its rollback, and a later cycle still writes after a success", () => {
   const now = 100;
   const signedIn = [entry({ state: "signed_in" })];
   const held = { [ID]: now + 50 };
-  // First cycle: remind, then sign in. The prune writes {}.
+  // Remind, then sign in: the prune writes {}.
   let step = nextReminderPrune(held, signedIn, [ID], now, "");
   assert.deepEqual(step.write, {});
-  // The write lands: the record is {} and needs no pruning, so the attempt is forgotten.
+  // The optimistic update shows {}, which needs no pruning: the attempt is kept, not forgotten.
   step = nextReminderPrune({}, signedIn, [ID], now, step.attempted);
-  assert.deepEqual(step, { write: null, attempted: "" });
-  // Second cycle prunes to {} again and must write again.
-  step = nextReminderPrune(held, signedIn, [ID], now, step.attempted);
-  assert.deepEqual(step.write, {});
-  // A refused write leaves the record as it was: the same effect run does not try twice.
-  assert.deepEqual(nextReminderPrune(held, signedIn, [ID], now, step.attempted).write, null);
+  assert.deepEqual(step.write, null);
+  assert.equal(step.attempted, JSON.stringify({}));
+  // The daemon refuses and the rollback restores the stale record: not written again.
+  assert.equal(nextReminderPrune(held, signedIn, [ID], now, step.attempted).write, null);
+  // After a successful write the caller clears the attempt, so the next cycle writes the same record.
+  assert.deepEqual(nextReminderPrune(held, signedIn, [ID], now, "").write, {});
+});
+
+test("the first shaping key to arrive reads Setup again, and an unchanged or absent key does not", () => {
+  assert.equal(shapingKeyRefresh(null, "k1"), true, "a read taken before the first snapshot had no key");
+  assert.equal(shapingKeyRefresh("k1", "k1"), false);
+  assert.equal(shapingKeyRefresh("k1", "k2"), true);
+  assert.equal(shapingKeyRefresh("k1", null), false, "a key that goes with the flags is the flag stamp's to answer");
+  assert.equal(shapingKeyRefresh(null, null), false);
+});
+
+test("the owning entry's label wins for a repeated shaper id", () => {
+  const config = { shapers: [{ id: "a", label: "First" }, { id: "b", label: "Other" }, { id: "a", label: "Repeat" }] } as never;
+  assert.deepEqual(shaperLabels(config), { a: "First", b: "Other" });
+  assert.deepEqual(shaperLabels(null), {});
+});
+
+test("the Setup row's enablement follows the flags captured for the read, not the live ones", async () => {
+  let live = true;
+  const view = await setupChecksView(setupDeps({
+    flagEnabled: () => true,
+    shaperSignIns: { enabled: () => live, view: () => [LAPSED], config: () => config([shaper("acme", TARGET)], { acme: true }), folder: async () => { live = false; return []; } },
+  }));
+  assert.equal(view.rows.some((row) => row.family === "sign-ins"), true, "a live flag that flips mid-read does not drop the row the stamp promised");
 });
 
 test("the Sign-ins row is satisfied only when every connection is signed in", () => {

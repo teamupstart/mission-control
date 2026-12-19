@@ -820,6 +820,8 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   // rows under a stamp that says Voice is on, and the dashboard would never read it again.
   const flagEnabled = flagsAsOfNow(deps.flagEnabled ?? featureEnabled);
   const scoped: SetupDeps = { ...deps, flagEnabled };
+  // The Sign-ins row reads the same captured flags as its gate and the view's flagsKey, not the live ones.
+  const signInsSeam = deps.shaperSignIns && { ...deps.shaperSignIns, enabled: () => setupFamilyFlagOn("sign-ins", flagEnabled) };
   await deps.refreshPath?.();
   // Hidden dependencies are neither probed nor listed, so they cannot raise the banner or
   // count toward any family. See `shared/conductor-integration.ts`.
@@ -837,7 +839,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
       ? readEnterprisePackages(deps.environment, join(stateDir(), "enterprise-packages.json"), deps.piAgentDir)
       : undefined,
     // Only while both flags are on, and only when a switched-on shaper names a connection.
-    setupFamilyFlagOn("sign-ins", flagEnabled) ? shaperSignInsRow(deps.shaperSignIns) : null,
+    setupFamilyFlagOn("sign-ins", flagEnabled) ? shaperSignInsRow(signInsSeam) : null,
   ]);
   const probeById = new Map(dependencyIds.map((id, i) => [id, probed[i]!]));
   const usable = targets.find((target) => target.unavailable === null);

@@ -49,13 +49,14 @@ export function setupFlagsRefresh(
 }
 
 /**
- * Whether the shaping config moving from `previous` to `next` is a reason to read Setup again
- * (`shapingSetupKey`). Only a change between two keys is: the first key seen came with the read
- * that was already made, and a key that appears or goes with the flags is the flag stamp's to
- * answer (`setupFlagsRefresh`), so neither reads the whole machine a second time.
+ * Whether the shaping config's key `next` (`shapingSetupKey`) is a reason to read Setup again,
+ * given the key the latest read was taken under: it differs, and there is a key at all. A read
+ * taken before the first snapshot had none, so the first key to arrive reads again (and only
+ * while both sign-in flags are on, since the key is null otherwise); a key that goes away with
+ * the flags is the flag stamp's to answer (`setupFlagsRefresh`).
  */
-export function shapingKeyRefresh(previous: string | null, next: string | null): boolean {
-  return previous !== null && next !== null && previous !== next;
+export function shapingKeyRefresh(readWith: string | null, next: string | null): boolean {
+  return next !== null && next !== readWith;
 }
 
 /**
@@ -84,7 +85,12 @@ export function useSetupChecks(
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
+  // The shaping key the latest read was taken under, so a key that arrives or changes afterwards reads again.
+  const shapingKeyNow = useRef(shapingKey);
+  shapingKeyNow.current = shapingKey;
+  const readWithKey = useRef<string | null>(null);
   const refresh = useCallback(async (): Promise<void> => {
+    readWithKey.current = shapingKeyNow.current;
     const id = ++request.current;
     setLoading(true);
     setError(null);
@@ -116,11 +122,8 @@ export function useSetupChecks(
   }, [flagsKey, enabled, view, loading, refresh]);
   // A shaper switched on or off, or replaced, changes which sign-ins Setup lists: read it again
   // when the config frame says so. The first key seen is the mount read's own, so it reads nothing.
-  const seenShapingKey = useRef<string | null>(shapingKey);
   useEffect(() => {
-    const refreshNow = shapingKeyRefresh(seenShapingKey.current, shapingKey);
-    seenShapingKey.current = shapingKey;
-    if (refreshNow && enabled && viewRef.current !== null) void refresh();
+    if (enabled && shapingKeyRefresh(readWithKey.current, shapingKey)) void refresh();
   }, [shapingKey, enabled, refresh]);
   return { view, loading, error, refresh, dismissBanner };
 }

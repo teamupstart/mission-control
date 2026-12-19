@@ -138,9 +138,10 @@ export function shaperSignInsStatus(
 
 /**
  * What the banner's prune effect does next. `attempted` is the pruned record it last tried to
- * write; it only stops an immediate retry of a write the daemon refused. Once the record needs no
- * pruning the attempt is over, so it is forgotten: a later cycle that prunes to the same record
- * (remind, sign in, remind, sign in) must write again.
+ * write; it stops a refused write from being resubmitted, which the optimistic update and its
+ * rollback would otherwise do in a loop. It is kept while there is nothing to prune (the
+ * optimistic record looks pruned before the daemon answers) and cleared by the caller once the
+ * write succeeds, so a later cycle that prunes to the same record writes again.
  */
 export function nextReminderPrune(
   reminders: SignInReminders,
@@ -150,7 +151,7 @@ export function nextReminderPrune(
   attempted: string,
 ): { write: SignInReminders | null; attempted: string } {
   const pruned = pruneSignInReminders(reminders, signIns, connections, now);
-  if (pruned === reminders) return { write: null, attempted: "" };
+  if (pruned === reminders) return { write: null, attempted };
   const key = JSON.stringify(pruned);
   return key === attempted ? { write: null, attempted } : { write: pruned, attempted: key };
 }

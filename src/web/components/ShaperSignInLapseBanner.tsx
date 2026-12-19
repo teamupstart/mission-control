@@ -102,7 +102,10 @@ export function ShaperSignInLapseBanner({ setup }: { setup: SetupChecksView | nu
     const next = nextReminderPrune(reminders, signIn.signIns, connections, Date.now(), attempted.current);
     attempted.current = next.attempted;
     // One attempt for each outcome: a write the daemon refuses must not be retried in a loop.
-    if (next.write) void updateUiConfig({ shapingSignInReminders: next.write });
+    if (next.write) {
+      // Forgotten only once the write is in, so a later cycle that prunes to the same record writes again.
+      void updateUiConfig({ shapingSignInReminders: next.write }).then((saved) => { if (saved) attempted.current = ""; });
+    }
   }, [signIn.enabled, signIn.signIns, connections, reminders]);
   const entries = useMemo(() => signIn.signIns.filter((entry) => ids.includes(entry.id)), [signIn.signIns, ids]);
   const onRemind = (connection: string): void => {

@@ -272,7 +272,9 @@ const NO_LABELS: Readonly<Record<string, string>> = Object.freeze({});
 /** Each registered shaper's label by id, from the config view the event stream carries. */
 export function shaperLabels(config: ShapingConfigView | null): Readonly<Record<string, string>> {
   if (!config) return NO_LABELS;
-  return Object.fromEntries(config.shapers.map((entry) => [entry.id, entry.label]));
+  // The first entry for an id owns it, as `shapingList` gives it the controls: a repeat never relabels it.
+  const first = config.shapers.filter((entry, at) => config.shapers.findIndex((other) => other.id === entry.id) === at);
+  return Object.fromEntries(first.map((entry) => [entry.id, entry.label]));
 }
 
 /**

@@ -2929,8 +2929,10 @@ affects is a routing question, which stops while the listener is muted for the c
 during calls says, as it does when the microphone is muted by hand or the talk key is held.
 
 **Upgrading from the single switch.** Until this change the one switch was "Hold spoken replies during
-calls". On kept what a call silenced. Off dropped it, so nothing was spoken during a call and nothing
-was kept, which the label did not say. The stored value moves over once, decided by the absence of
+calls". On kept what a call silenced. Off dropped the replies of sessions and residents: they were not
+spoken and not kept, and were filed as text, which the label did not say. It never silenced everything:
+**Play sample** still played, and a routing question stayed silent only while **Auto-mute on calls** was on.
+The stored value moves over once, decided by the absence of
 `muteDuringCalls` in the stored settings: on becomes **Mute and hold**, and off becomes **Play**,
 which is what "off" read as. Anyone who turned the hold off will now hear replies during calls, so
 check the setting before the next one. A settings backup from before the split is read the same way

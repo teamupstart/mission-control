@@ -596,7 +596,8 @@ export class VoiceStateStore {
    * spoken replies during calls is on. Off, a call changes nothing about what is spoken.
    */
   mutingForCall(): boolean {
-    return muteRuleMet(this.holdInputs());
+    // Every spoken line and every published state asks this, so without a call it must not read the config or the flags.
+    return this.callActive() && muteRuleMet(this.holdInputs());
   }
 
   /**
@@ -606,7 +607,7 @@ export class VoiceStateStore {
    * the held list instead.
    */
   holdingForCall(): boolean {
-    return holdRuleMet(this.holdInputs());
+    return this.callActive() && holdRuleMet(this.holdInputs());
   }
 
   /** The rule's inputs, read once, so the decision and the log's reason for a change can never read different ones. */

@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { SkillsConfigPatchSchema } from "@shared/skills-config.ts";
 import {
   PULL_REQUEST_WRITING_MAX_BYTES, PullRequestRepoSlotSchema,
@@ -91,6 +92,7 @@ import type { CopilotSupervisor } from "./copilot/supervisor.ts";
 import type { CopilotMemory } from "./copilot/memory.ts";
 import { copilotSettingsPatchOverrides, type ResidentProfileOverrides } from "@shared/resident-overrides.ts";
 import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@shared/protocol.ts";
+import { RetroRequestSchema } from "@shared/home-dispatch-retro.ts";
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
@@ -172,8 +174,17 @@ import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes,
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
 import { ACHIEVEMENTS_FLAG_ID, EDITABLE_INTENT_FLAG_ID, FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID, TRUSTED_FOLDERS_FLAG_ID, WORKFLOW_AUTO_SUBMIT_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { WorkflowUnstartedSubmitSchema } from "@shared/workflow-unstarted.ts";
-import { acceptAndStartUnstartedWorkflow, submitUnstartedWorkflow } from "./workflow-unstarted.ts";
+import { unstartedAdmitsChat, WorkflowUnstartedSubmitSchema } from "@shared/workflow-unstarted.ts";
+import {
+  acceptAndStartUnstartedWorkflow,
+  armUnstartedAfterRecoveryClaim,
+  holdUnstartedWorkflow,
+  settleUnstartedArmDelivery,
+  submitUnstartedWorkflow,
+  type UnstartedDeps,
+  unstartedView,
+  unstartedViews,
+} from "./workflow-unstarted.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
 import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
@@ -430,7 +441,7 @@ import {
   UpdateWorkflowBindingSchema,
   WrapupSchema,
 } from "@shared/protocol.ts";
-import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
+import { advertisedDaemonCapabilities, LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import {
   HEADLESS_MODE_FLAG_ID,
   LEFTOVER_CHECKOUTS_FLAG_ID,
@@ -557,6 +568,7 @@ import {
   foremanPlannerControl,
   foremanStatus,
   getForemanConfig,
+  holdsForemanLease,
   recordForemanPlannerHealth,
   recordForemanHealth,
   dismissForemanHealthIssues,
@@ -564,6 +576,7 @@ import {
   requestForemanPlannerRetry,
   setForemanConfig,
 } from "./foreman/config.ts";
+import { holdForemanLiveWork, releaseForemanLiveWork } from "./foreman/live-admission.ts";
 import { getBacklogPlan, setBacklogPlan } from "./backlog.ts";
 import { getAwayConfig, setAwayConfig } from "./away/config.ts";
 import { buildDigest } from "./away/digest.ts";
@@ -2190,6 +2203,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     c.json({
       ok: true,
       service: "mission-control",
+      liveRun: liveRun.state,
       version: SERVICE_VERSION,
       pid: process.pid,
       capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID) }),
@@ -7100,6 +7114,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (result.ok && result.pendingTurn) retainTurnOperation(result.pendingTurn.id, promptActor(origin, c.req.raw.headers));
       return c.json(result, result.ok ? 200 : 409);
     }
+    // A literal newline can submit a terminal prompt even without the trailing Enter.
+    const literalSubmit = /[\r\n]/.test(parsed.data.text);
+    const startsTerminalTurn = session.runtime === "terminal" && (parsed.data.submit || literalSubmit);
+    const draining = () => ({
+      ok: false as const, pasted: false as const, error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE,
+    });
+    if (startsTerminalTurn && !liveRun.allowsStart()) return c.json(draining(), 409);
     // These words may race a delegated send of the same ones; say so before they are written.
     // An unsubmitted draft counts too: the operator's Enter turns it into a message outside
     // Mission Control, so it stays in flight until the race window closes.
@@ -7146,6 +7167,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         actor: promptActor(origin, c.req.raw.headers),
         operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
       });
+      if (sent.code === LIVE_RUN_DRAINING_CODE) return c.json(sent, 409);
       return c.json(
         {
           ok: sent.ok,
@@ -7155,13 +7177,29 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         sent.ok ? 200 : 500,
       );
     }
-    const r = await sendText(
-      session,
-      parsed.data.text,
-      parsed.data.submit,
-      undefined,
-      () => foremanBlockedNow(registry, session.id, origin) ?? registry.promptResourceBlockerForSession(session.id),
-    );
+    using _operation = startsTerminalTurn ? liveRun.track() : undefined;
+    let admitted = false;
+    let drainRefused = false;
+    let releaseSubmission: (() => void) | undefined;
+    const r = await sendText(session, parsed.data.text, parsed.data.submit, undefined, phase => {
+      const blocker = foremanBlockedNow(registry, session.id, origin) ?? registry.promptResourceBlockerForSession(session.id);
+      if (blocker) return blocker;
+      if (startsTerminalTurn && !admitted) {
+        if (!liveRun.allowsStart()) {
+          drainRefused = true;
+          return draining().error;
+        }
+        admitted = true;
+      }
+      if (startsTerminalTurn && (phase === "submit" || literalSubmit)) {
+        releaseSubmission ??= pendingTurns?.retainTerminalSubmission(session.id, Date.now());
+      }
+      return null;
+    });
+    if (r.pasted === false || (r.submitRefused && !literalSubmit)) releaseSubmission?.();
+    if (r.pasted === false) {
+      if (drainRefused && otherSend) withdrawOtherSend(otherSend);
+    }
     // Refused before anything reached the pane (no handle, the pane lock held, a guard): the
     // person's words never landed. A write that was attempted, even one whose Enter failed and
     // left a draft, keeps the announcement.
@@ -7175,6 +7213,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       actor: promptActor(origin, c.req.raw.headers),
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
+    if (drainRefused) return c.json(draining(), 409);
     return c.json(r, r.ok ? 200 : 500);
   });
 
@@ -7596,6 +7635,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
           ?? registry.promptResourceBlockerForSession(session.id),
         origin,
+        (sessionId, boundaryAt) => pendingTurns?.retainTerminalSubmission(sessionId, boundaryAt),
       )
     ).catch((error: unknown) => ({ ok: false, error: String(error), pasted: undefined }))
       .finally(() => {
@@ -7658,16 +7698,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return c.json({ ...r, amendmentError: "Could not file the Goal amendment confirmation." });
       }
     }
-    return c.json(r, r.ok ? 200 : 500);
+    return c.json(r, r.ok ? 200 : "code" in r && r.code === LIVE_RUN_DRAINING_CODE ? 409 : 500);
   });
 
   // Ask a session to run its own retrospective, or create the appropriate follow-up Task.
   //
-  // No request body, deliberately: there is exactly one retro and nothing about it is a
+  // The one optional body field, `startNow`, only decides whether the task an unreachable session's
+  // retro files is dispatched at once; there is exactly one retro and nothing else about it is a
   // parameter. What the daemon does is decided by durable pull-request posture first: a merged
   // work review gets one linked, immediately dispatched Task, while a current open review keeps
   // the same-session delivery. With no merged source posture, an unreachable session gets the
-  // existing backlog fallback. None is a choice the caller may override. See `runRetro`.
+  // backlog fallback, or that task dispatched at once under `startNow`. None is a choice the caller
+  // may override. See `runRetro`.
   //
   // 404 is the session, and it means the registry has no row at all: an EXITED session is not a
   // 404 here, it is the fallback's ordinary input, and it is the only place the branch and pull
@@ -7675,11 +7717,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/sessions/:id/retro", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
+    // Strict: a garbled body must not quietly become the default retro.
+    const parsed = await parseBody(c, RetroRequestSchema, { strict: true });
+    if (!parsed.ok) return parsed.res;
     const result = await runRetro(session, {
       tasks,
       sdkSessions,
       promptBlocker: (id) => registry.promptResourceBlockerForSession(id),
-    });
+    }, { ...parsed.data, overridePauseHold: parsed.data.startNow === true && mayOverridePauseHold(c) });
     // Lesson learned reads the proposal review of a memory retro the operator asked for, so the
     // retro is remembered where it went: the session it was typed into, or the task filed for
     // it. A resident's retro proposes instruction changes, not memories, and is not one.
@@ -8542,6 +8587,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Claim one exact pre-PR recovery attempt before Foreman types. The worker's earlier
   // snapshot is never authority: re-read every live owner and the checkout diff here, then
   // let the database compare-and-set the exact current recovery sequence.
+  // The unstarted-workflow wrappers' one set of deps. A record write emits no registry event, so
+  // each wrapper reports it through `onRecordChanged`, and the away watcher re-reads the Stuck
+  // rows and chips at once instead of on its next one-minute pass.
+  const unstartedRecordChanged = { onRecordChanged: () => away?.tick() };
+  const unstartedDepsFor = (workflows: NonNullable<ReturnType<typeof workflowManager>>): UnstartedDeps => ({
+    registry,
+    workflows,
+    ...unstartedRecordChanged,
+  });
+
   app.post("/api/sessions/:id/queue/ship-recovery/claim", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
@@ -8555,11 +8610,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // `foreman_complete` workflow still waits on Foreman's completion claim.
     const planStartsWorkflow = task?.kind === "plan"
       && planStartsWorkflowOnCompletion(task, manager.planPublicationContext(session.id));
+    // The unstarted-workflow net's own read (`foreman-workflow-auto-submit`): it admits a bound chat
+    // session for its continuation and held-gap relay, and names the cause the shepherd sends for.
+    const unstartedDeps = unstartedDepsFor(manager);
+    const unstarted = unstartedView(unstartedDeps, session);
     if (
       !queue
       || !task
       || session.task?.id !== task.id
-      || !heldGapRecoveryApplies(task.kind, planStartsWorkflow)
+      || !(heldGapRecoveryApplies(task.kind, planStartsWorkflow) || unstartedAdmitsChat(task.kind, unstarted?.autoBound ?? false))
       || !isActiveTask(task.status)
     ) {
       return c.json({ error: "the managed task is no longer current" }, 409);
@@ -8576,7 +8635,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // ownership so a stale foreman_complete answer cannot authorize this attempt.
     const livePlanStartsWorkflow = task.kind === "plan"
       && planStartsWorkflowOnCompletion(task, manager.planPublicationContext(session.id));
-    if (!heldGapRecoveryApplies(task.kind, livePlanStartsWorkflow)) {
+    const liveUnstarted = unstartedView(unstartedDeps, live);
+    if (!(heldGapRecoveryApplies(task.kind, livePlanStartsWorkflow) || unstartedAdmitsChat(task.kind, liveUnstarted?.autoBound ?? false))) {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     const cfg = getForemanConfig();
@@ -8597,6 +8657,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       featureEnabled: cfg.keepShipTasksMoving,
       mayActLive: foremanMayActLive(cfg, session.cwd, session.repoRoot),
       recoveryMinutes: cfg.shipRecoveryMinutes,
+      unstarted: liveUnstarted,
       now: Date.now(),
     };
     const decision = parsed.data.deliveryRoute === "immediate-held"
@@ -8615,9 +8676,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ error: "the ship recovery attempt is no longer eligible" }, 409);
     }
     const claimed = registry.claimPromptedRecovery(session.id, parsed.data);
-    return claimed
-      ? c.json(claimed)
-      : c.json({ error: "the ship recovery state changed before it could be claimed" }, 409);
+    if (!claimed) return c.json({ error: "the ship recovery state changed before it could be claimed" }, 409);
+    // The unstarted-workflow precondition was just sent: arm its countdown. A failed arm costs the
+    // auto-submit for this send, never the send itself.
+    try {
+      armUnstartedAfterRecoveryClaim(unstartedDeps, session.id, parsed.data);
+    } catch (error) {
+      console.error(`[workflow-unstarted] could not arm ${session.id}:`, error);
+    }
+    return c.json(claimed);
   });
 
   // A success confirms the audit projection. Only positive evidence that nothing reached
@@ -8629,9 +8696,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, PromptedRecoveryDeliverySchema);
     if (!parsed.ok) return parsed.res;
     const resolved = registry.resolvePromptedRecoveryDelivery(session.id, parsed.data);
-    return resolved
-      ? c.json(resolved)
-      : c.json({ error: "no matching current ship recovery claim" }, 409);
+    if (!resolved) return c.json({ error: "no matching current ship recovery claim" }, 409);
+    try {
+      settleUnstartedArmDelivery(unstartedRecordChanged, session, parsed.data);
+    } catch (error) {
+      console.error(`[workflow-unstarted] could not follow the delivery for ${session.id}:`, error);
+    }
+    return c.json(resolved);
   });
 
   // The full intent record, including its durable objective and latest human prompt.
@@ -8670,9 +8741,40 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // The unstarted-workflow safety net (docs/workflows.md#when-a-bound-workflow-has-not-started):
-  // the inbox row's Submit now, and Accept intent and start workflow for an unresolved intent.
-  // The operator's alone: Foreman's own submit is a later phase with its own route. Each names the
-  // episode it was drawn for, and the daemon recomputes the classification before acting.
+  // the inbox row's Submit now and Hold, and Accept intent and start workflow for an unresolved
+  // intent, which are the operator's; and Foreman's view and claim, which are the worker's. Each
+  // action names the episode it was drawn for, and the daemon recomputes the classification first.
+  app.get("/api/workflow-unstarted", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), (c) => {
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    return c.json({ items: unstartedViews(unstartedDepsFor(manager), registry.sessionList()) });
+  });
+  // Foreman's own submit at the end of the countdown. The worker's due list is never authority:
+  // `submitUnstartedWorkflow` re-reads every condition and wins only an `armed` record.
+  app.post("/api/sessions/:id/workflow-unstarted/claim", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
+    if (!isForemanCaller(c)) return c.json({ error: "Only Foreman claims an unstarted workflow." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = submitUnstartedWorkflow(
+      unstartedDepsFor(manager), c.req.param("id"), parsed.data.expected, "foreman",
+    );
+    return result.ok
+      ? c.json({ record: result.record, runId: result.runId, idempotent: result.idempotent }, result.idempotent ? 200 : 202)
+      : c.json({ error: result.error, code: result.code, record: result.record }, result.status);
+  });
+  app.post("/api/sessions/:id/workflow-unstarted/hold", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
+    if (!isIntentOperator(c)) return c.json({ error: "Only the operator can hold this workflow." }, 403);
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
+    if (!parsed.ok) return parsed.res;
+    const result = holdUnstartedWorkflow(unstartedDepsFor(manager), c.req.param("id"), parsed.data.expected);
+    return result.ok
+      ? c.json({ record: result.record, idempotent: result.idempotent })
+      : c.json({ error: result.error, code: result.code }, result.status);
+  });
   app.post("/api/sessions/:id/workflow-unstarted/submit", requireFeature(WORKFLOW_AUTO_SUBMIT_FLAG_ID), async (c) => {
     if (!isIntentOperator(c)) return c.json({ error: "Only the operator can start this workflow from here." }, 403);
     const manager = workflowManager();
@@ -8680,7 +8782,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
     if (!parsed.ok) return parsed.res;
     const result = submitUnstartedWorkflow(
-      { registry, workflows: manager }, c.req.param("id"), parsed.data.expected, "operator",
+      unstartedDepsFor(manager), c.req.param("id"), parsed.data.expected, "operator",
     );
     return result.ok
       ? c.json({ record: result.record, runId: result.runId, idempotent: result.idempotent }, result.idempotent ? 200 : 202)
@@ -8698,7 +8800,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorkflowUnstartedSubmitSchema);
     if (!parsed.ok) return parsed.res;
     const result = acceptAndStartUnstartedWorkflow(
-      { registry, workflows: manager },
+      unstartedDepsFor(manager),
       c.req.param("id"),
       parsed.data.expected,
       featureEnabled(EDITABLE_INTENT_FLAG_ID),
@@ -9029,7 +9131,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/foreman/heartbeat", async (c) => {
     const parsed = await parseBody(c, ForemanHeartbeatSchema);
     if (!parsed.ok) return parsed.res;
-    return c.json(claimForemanLease(parsed.data.workerId));
+    const { workerId, liveWork } = parsed.data;
+    if (!liveWork) return c.json({ ...claimForemanLease(workerId), liveRun: liveRun.state });
+    if (liveWork.kind === "release") {
+      releaseForemanLiveWork(workerId, liveWork.id);
+      return c.body(null, 204);
+    }
+    // Work admission is subordinate to the existing lease. It cannot acquire leadership.
+    if (!holdsForemanLease(workerId)) return c.json({ error: "that worker does not hold the Foreman lease" }, 409);
+    if (!liveRun.allowsStart()) {
+      return c.json({ error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE }, 409);
+    }
+    const remainingMs = liveRun.remainingMs;
+    if (remainingMs === null) return c.body(null, 204);
+    if (remainingMs <= 0) {
+      return c.json({ error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE }, 409);
+    }
+    return holdForemanLiveWork(workerId, liveWork.id, c.req.raw.signal, remainingMs)
+      ?? c.json({ error: "that Foreman live grant is unavailable" }, 409);
   });
 
   // A leader handing the lease back on a clean shutdown, so a standby takes over
@@ -11135,6 +11254,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         task: alongside ? createWithin(create, alongside) : create(),
       };
     } catch (error) {
+      if (error instanceof LiveRunDraining) {
+        return { ok: false, status: 409, body: { error: `${error.message} Use Add to backlog to save this task.` } };
+      }
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) {
         return { ok: false, status: 409, body: { error: error.message } };
       }
@@ -11794,11 +11916,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         error: `The tour model changed to ${create.model}. Check the Model field before dispatching again.`,
       }, 409);
     }
-    const task = tasks.create(
-      create,
-      undefined,
-      MANUAL_DISPATCH_TASK_CREATE,
-    );
+    let task: Task;
+    try { task = tasks.create(create, undefined, MANUAL_DISPATCH_TASK_CREATE); }
+    catch (error) {
+      if (error instanceof LiveRunDraining) return c.json({ ok: false, error: error.message, code: LIVE_RUN_DRAINING_CODE }, 409);
+      throw error;
+    }
     if (!recipe.dispatch) return c.json({ ok: true, task });
     const launched = await tasks.dispatch(task.id, {
       overrideDisabled: recipe.dispatch.overrideDisabled,
@@ -12042,7 +12165,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       // The last wait before anything launches: from here to the answer, no stop can come between.
       if (run.abandoned) return pageLeft();
       const agents: VoicePracticeAgent[] = [];
-      const abandon = async (error: string, status: 500) => {
+      const abandon = async (error: string, status: 409 | 500) => {
         for (const agent of agents) {
           const task = registry.getTask(agent.taskId);
           const recipe = task && tourRecipeFor(tour, task);
@@ -12061,7 +12184,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           agents.push({ role, taskId: task.id, callSign });
           if (role === "absent") stopWhenGreeted(task.id);
         } catch (error) {
-          return abandon(error instanceof Error ? error.message : String(error), 500);
+          return abandon(error instanceof Error ? error.message : String(error), error instanceof LiveRunDraining ? 409 : 500);
         }
       }
       run.taskIds = agents.map((agent) => agent.taskId);

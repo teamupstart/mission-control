@@ -265,10 +265,10 @@ export function cmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
    * JSON, and a backend that answers `[]` for a tick because it warned about a command name
    * is a backend that drops every card on the machine.
    */
-  const cmux = (args: string[], opts: { timeoutMs?: number } = {}) =>
+  const cmux = (args: string[], opts: Parameters<TerminalExec>[2] = {}) =>
     exec(bin(), args, { ...opts, env: { ...binEnv(CMUX_BIN), CMUX_QUIET: "1" } });
-  const cmd = async (args: string[], fail: string, timeoutMs?: number): Promise<TerminalResult> =>
-    toResult(await cmux(args, timeoutMs ? { timeoutMs } : {}), fail);
+  const cmd = async (args: string[], fail: string, timeoutMs?: number, beforeSpawn?: () => void): Promise<TerminalResult> =>
+    toResult(await cmux(args, { ...(timeoutMs ? { timeoutMs } : {}), ...(beforeSpawn ? { beforeSpawn } : {}) }), fail);
 
   /**
    * A socket method with JSON params.
@@ -300,7 +300,7 @@ export function cmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
   const rpc = (
     method: string,
     params: Record<string, unknown>,
-    opts: { timeoutMs?: number } = {},
+    opts: Parameters<TerminalExec>[2] = {},
   ) => cmux(["rpc", method, JSON.stringify(params)], opts);
 
   return {
@@ -425,9 +425,9 @@ export function cmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
        * which half of it has happened: either the whole block reached the pane or none of
        * it did.
        */
-      paste: async (t, text) => {
+      paste: async (t, text, beforePaste) => {
         const res = toResult(
-          await rpc("terminal.paste", { surface_id: t.paneId, text }),
+          await rpc("terminal.paste", { surface_id: t.paneId, text }, beforePaste ? { beforeSpawn: beforePaste } : undefined),
           "cmux terminal.paste failed",
         );
         // Asserted from the CR being unconditional, not read back from the response: a
@@ -525,6 +525,7 @@ export function cmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
           ],
           "cmux new-workspace failed",
           SESSION_TIMEOUT_MS,
+          spec.beforeSpawn,
         );
         // `sidePane` is deliberately not honoured, and this is the one refusal here that
         // costs a feature rather than declaring an absence. cmux can split - `new-split`

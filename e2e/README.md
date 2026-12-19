@@ -214,6 +214,16 @@ Video is off. Recording it cost 16s of every CI shard whether or not anything fa
 showed nothing the trace does not already replay. A failure still leaves a trace and a
 screenshot; open the trace with `npx playwright show-trace`.
 
+### Desktop quit after a timed live run
+
+`live-duration-desktop.spec.ts` starts the production Electron shell with an isolated daemon
+and a scripted Pi turn waiting for an answer. The window remains open through expiry. After
+the test answers the question, it verifies the scripted reply was saved, the daemon logged
+its orderly shutdown, and the Electron process exited. Run under a desktop session or
+`xvfb-run` on Linux. Set `MC_E2E_EVIDENCE=1` to capture the window during drain.
+The same spec verifies that an invalid duration shows a startup error and leaves the
+owned daemon stopped.
+
 ### Closing a source item on backlog delete
 
 `backlog-delete-close-source.spec.ts` exercises the `backlog-delete-close-source` preview flag

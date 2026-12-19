@@ -43,3 +43,46 @@ export function unstartedExpected(facts: UnstartedStallFacts): WorkflowUnstarted
     generation: facts.generation,
   };
 }
+
+/**
+ * A confirmation the stall notice drew after one of its actions. `episodeKey` names the
+ * instruction it describes, or is null when it holds whatever the session does next.
+ */
+export interface UnstartedConfirmation {
+  text: string;
+  episodeKey: string | null;
+}
+
+/**
+ * The confirmation to draw now: one scoped to an instruction shows only while the notice is
+ * still about that instruction, so "Held auto-submit for this instruction" never describes a
+ * newer one that Hold is offered for again.
+ */
+export function unstartedConfirmationText(
+  confirmation: UnstartedConfirmation | null,
+  unstarted: Pick<UnstartedStallFacts, "episodeKey"> | null,
+): string | null {
+  if (!confirmation) return null;
+  if (confirmation.episodeKey !== null && confirmation.episodeKey !== unstarted?.episodeKey) return null;
+  return confirmation.text;
+}
+
+/** Whether the row counts down to Foreman's own start: armed, in auto mode, and not held. */
+export function unstartedCountingDown(facts: Pick<UnstartedStallFacts, "mode" | "dueAt" | "heldAt">): boolean {
+  return facts.mode === "auto" && facts.dueAt !== null && facts.heldAt === null;
+}
+
+/**
+ * The countdown sentence the row and the chip share, in whole minutes rounded up, so it never
+ * reads zero while time remains. Past its due time it says the start is imminent: the worker
+ * claims it on its next pass.
+ */
+export function unstartedCountdownText(dueAt: number, now: number): string {
+  const minutes = Math.ceil((dueAt - now) / 60_000);
+  return minutes > 0
+    ? `Starts automatically in ${minutes} min`
+    : "Starts automatically any moment now";
+}
+
+/** The held row's sentence, shared by the row and the chip. */
+export const UNSTARTED_HELD_TEXT = "Auto-submit held for this instruction";

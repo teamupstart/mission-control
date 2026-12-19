@@ -3612,13 +3612,14 @@ bound to an active Foreman Complete binding is listed when all of these are true
 - nothing is queued for it, and no pull request its task owns is open.
 
 It then gets one **Stuck** row in the attention inbox, after the same quiet window that
-**Idle with work open** uses. The row names the workflow and version and says why it did not
+**Idle with work open** uses, or at once when its automatic start is counting down or held. The row names the workflow and version and says why it did not
 start, in plain words. Its controls:
 
 | Cause | Control |
 | --- | --- |
 | The latest instruction is unresolved | **Accept intent and start workflow**: accepts the objective the row quotes as the session's intent, then starts the workflow on it. The run's Intent tab shows that objective |
 | Every other cause | **Submit now**: starts the bound version on the session's current objective |
+| Counting down (see below) | **Submit now**, and **Hold**, which stops the automatic start for this instruction |
 
 The binding's chip in the session header shows the same sentence and turns stalled, and the
 `stuck` desktop alert fires once for each intent episode, however often the row clears and
@@ -3626,7 +3627,7 @@ returns within it. A refused start (an open run, an open intent card, a binding 
 active, or a version that changed) is recorded and shown on the row, and the row stays so you
 can try again. The row says when no Foreman worker is running.
 
-Both controls are the operator's alone. Each request names the binding, version, intent episode
+These controls are the operator's alone. Each request names the binding, version, intent episode
 and work generation the row was drawn for. The daemon recomputes the row from live state and
 refuses a stale request. One compare-and-set on the conversation's queue row decides the single
 winner of two clicks, or of a click and Foreman's own claim. A start on a generation Foreman had
@@ -3640,9 +3641,47 @@ reserves the session's registered [workflow evidence](#evidence-preflight) exact
 claim does, and the request id is fixed by the episode and generation, so a repeated click
 answers with the run it already started.
 
-In this release nothing starts the workflow automatically: the row is a notice. Automatic
-submission, with a countdown you can hold, is a later preview phase. The plan is in
-[the unstarted-workflow safety net](plans/foreman-unstarted-workflow-safety-net/plan.md).
+#### Automatic start after one continuation
+
+With **Settings > Foreman > Safety > Auto-submit idle bound workflows** on (the default inside the
+preview), Foreman starts the workflow itself for the causes it may act on:
+
+1. Foreman sends the session one continuation, after one quiet window
+   (`shipRecoveryMinutes`, 20 minutes by default) from the completion. It names the workflow and
+   asks the agent to finish or verify the work, register any required workflow evidence and
+   report completion, without committing, pushing or opening a pull request. For work Foreman
+   held with gaps, the first gap relay is this step instead, and the later relays are not sent
+   while the countdown runs.
+2. Sending it arms a countdown. The row and the chip read "Starts automatically in N min", which
+   runs out one quiet window after the continuation was delivered.
+3. When it runs out and the session is still idle and the workflow still unstarted, Foreman
+   submits the bound version through the same start the row's **Submit now** uses. The
+   generation's decision is `auto_submitted`, and the workflow's reviewers judge whether the work
+   meets the intent.
+
+The continuation is sent once for each instruction. If the agent answers it and Foreman's normal
+completion pass starts the workflow, the countdown is moot. If the answer is retired again, the
+countdown carries to the new completion and runs out one quiet window after it. A new
+instruction from you starts again from step 1.
+
+**Hold** on the row or in the bind dialog stops the automatic start for the current instruction.
+The row then reads "Auto-submit held for this instruction" and keeps **Submit now**. If a
+**Submit now** after a hold is refused, the hold stays. Only a new instruction from you clears it. **Dismiss** only hides the row: it does not stop the
+countdown.
+
+Foreman never starts these on its own, and they keep the notice row with **Submit now** only:
+
+- an unresolved latest instruction, or your "do not open a PR" instruction;
+- a session with no task, or a resident session;
+- Foreman off, in dry-run or semi-auto, or not trusted in the repository;
+- the setting off, or **Keep Ship tasks moving** off, which sends no continuation.
+
+A chat session bound at Foreman Complete, by Dispatch or from its bind chip, gets the
+continuation and the held-gap relay through this net; it gets no other pre-PR recovery. Each step
+writes one `[foreman] unstarted-workflow` line to `foreman.log` with `event=armed` or `event=held`
+and its origin, and the start itself is the completion line with `origin=foreman` or
+`origin=operator`. Turning the setting off mid-countdown returns the row to a notice at once. The
+plan is in [the unstarted-workflow safety net](plans/foreman-unstarted-workflow-safety-net/plan.md).
 
 ### GitHub Inspector final gate
 

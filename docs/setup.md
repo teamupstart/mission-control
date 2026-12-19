@@ -145,6 +145,21 @@ the row reads **Needs setup** with the reason and **Retry**. It follows the down
 every window, without a Re-check. Both rows are optional, so neither raises the Setup banner. See
 [Voice addressing](voice.md#the-speech-model).
 
+The **Sign-ins** family appears only while **Task shaping** (`task-shaping`) and **Shaper sign-in**
+(`shaper-sign-in`) are both on and a switched-on shaper names a server that asks you to sign in.
+Your organization's shaping file names those servers. Its one recommended row, **Sign in to your task
+shaping services**, lists each such connection with the shaper's name, the server and scope, and the
+same controls as [Settings > Task shaping](task-shaping.md#signing-in-from-settings), so a first
+sign-in needs no trip to that panel. The rows follow the live sign-in list in every window: signing
+in, or the server ending a sign-in, moves the tick and the family's count without a **Re-check**.
+The row is recommended, never required, because tasks still start while a shaper is not signed in.
+Until you sign in, that shaper is not called, and each session it would have shaped shows Context
+degraded with the reason. The family is hidden while no row names a connection, and Setup is read
+again when a shaper is switched on or off. A change made only in the shapers folder is picked up at
+the next read. When the server ends a sign-in, an
+[app banner](task-shaping.md#from-setup-and-the-app-banner) says so, because Setup's own reminder
+counts required rows only.
+
 The **Runtime** family identifies the process serving this dashboard: the app's bundled
 Electron runtime, development Electron, or standalone Node. Connecting an Electron window to
 an existing source daemon does not change that daemon's runtime. Older daemons without this

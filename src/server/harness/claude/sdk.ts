@@ -1,4 +1,5 @@
 import { injectionFingerprint } from "../../injections.ts";
+import { LiveRunDraining } from "../../live-run.ts";
 import { cumulativeUsageBaseline, cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 export { cumulativeUsageDelta as claudeUsageDelta } from "../../sdk/cumulative-usage.ts";
 import { resolveTranscriptPath } from "./transcript.ts";
@@ -565,9 +566,10 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * Run the start check on a query that is already attached, so its pump is reading the
    * process's own output and the check can see an authentication failure in it. A refusal ends
    * the session with the check's reason BEFORE the process is closed: closing first would let the
-   * pump end the session with a generic reason of its own.
+   * pump end the session with a generic reason of its own. A replacement recovery may retain
+   * a drain-refused query for daemon shutdown; an initial unadopted launch still closes it.
    */
-  async checkStart(query: ClaudeSdkQuery): Promise<void> {
+  async checkStart(query: ClaudeSdkQuery, retainOnDrain = false): Promise<void> {
     if (!this.startCheck) return;
     try {
       await this.startCheck(query, {
@@ -575,6 +577,8 @@ class ClaudeSdkSession implements SdkSessionHandle {
         outcome: this.startOutcome(query).settled,
       });
     } catch (error) {
+      // Timed refusal ends admission, not ownership. Shutdown still owns this query.
+      if (retainOnDrain && error instanceof LiveRunDraining) throw error;
       this.finish(error instanceof Error ? error.message : String(error));
       await query.return(undefined).catch(() => {});
       throw error;
@@ -611,11 +615,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
    * one-completion reservation on `steered` and holds it on `queued`, so calling a steer a
    * queue leaves the supervisor waiting for a second `result` the CLI will never send.
    */
-  async send(turn: SdkTurn): Promise<SdkSendDisposition> {
+  async send(turn: SdkTurn, assertCanSubmit?: () => void): Promise<SdkSendDisposition> {
     if (this.stopped) throw new Error("this session's driver has stopped");
     await this.recoverIfAuthenticationFailed();
     const steering = this.turnActive;
-    this.acceptTurn(turn);
+    this.acceptTurn(turn, assertCanSubmit);
     return steering ? "steered" : "started";
   }
 
@@ -632,11 +636,11 @@ class ClaudeSdkSession implements SdkSessionHandle {
     return completed;
   };
 
-  async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
+  async sendIfIdle(turn: SdkTurn, assertCanSubmit?: () => void): Promise<"started" | null> {
     if (this.stopped) throw new Error("this session's driver has stopped");
     await this.recoverIfAuthenticationFailed();
     if (this.turnActive) return null;
-    this.acceptTurn(turn);
+    this.acceptTurn(turn, assertCanSubmit);
     return "started";
   }
 
@@ -721,22 +725,30 @@ class ClaudeSdkSession implements SdkSessionHandle {
       this.attach(fresh);
       // Attached first, so the replacement's own output - an authentication failure included -
       // is read while it is checked, exactly as the first start's is.
-      await this.checkStart(fresh);
+      await this.checkStart(fresh, true);
     } catch (error) {
-      this.finish(error instanceof Error ? error.message : String(error));
+      if (error instanceof LiveRunDraining) {
+        // No new turn was accepted. Keep the query owned, including an already-started
+        // replacement, so daemon shutdown suspends rather than evicts the conversation.
+        this.authenticationFailed = true;
+      } else {
+        this.finish(error instanceof Error ? error.message : String(error));
+      }
       throw error;
     }
   }
 
-  private acceptTurn(turn: SdkTurn): void {
-    this.turnsGiven += 1;
-    this.turns.push({
+  private acceptTurn(turn: SdkTurn, assertCanSubmit?: () => void): void {
+    const message: ClaudeSdkUserMessage = {
       type: "user",
       message: { role: "user", content: turnContent(turn) },
       ...(turn.clientMessageId && { uuid: turn.clientMessageId }),
       parent_tool_use_id: null,
       ...(this.agentSessionId ? { session_id: this.agentSessionId } : {}),
-    });
+    };
+    assertCanSubmit?.();
+    this.turnsGiven += 1;
+    this.turns.push(message);
     this.turnActive = true;
     // Accepting a turn IS the transition to working, and saying so here rather than waiting
     // for the first assistant frame is what keeps the card honest during the seconds a
@@ -1706,8 +1718,8 @@ function assistantText(message: ClaudeSdkMessage): string {
 const CLAUDE_ANSWERS_REQUESTS = true;
 
 /**
- * Opt the embedded session in to Claude Code's `Artifact` tool, which the Files tab's
- * Publish control asks it to call.
+ * Opt the embedded session in to Claude Code's `Artifact` tool, one of the tools that can
+ * carry out the Files tab's Publish request (the prompt names no tool).
  *
  * The CLI withholds that tool from every `sdk-ts` entrypoint unless `CLAUDE_CODE_ARTIFACT`
  * is truthy (its own withheld reason is `sdk_default_off`), while an interactive pane has
@@ -2304,6 +2316,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // A resident's login is checked before anything is started or any MCP credential issued,
       // so an expired login is reported as itself and never as a server that did not appear.
       if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
+      opts.assertCanStart?.();
       const options: ClaudeSdkQueryOptions = {
         cwd: opts.cwd,
         pathToClaudeCodeExecutable: executable,
@@ -2395,15 +2408,23 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         // The relaunch after a lost login is a start like any other: an operator who has not
         // signed in again is told so before a replacement process is started.
         if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
+        opts.assertCanStart?.();
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), onFailedStartClosure, prompt, options: {
-          ...base,
-          ...claudeFlagOptions(opts, session.missionOnly),
-          // The original options predate any accepted live model change.
-          ...(modelOverride ? { model: modelOverride } : {}),
-          resume,
-        } });
+        const fresh = await deps.query({
+          childOwner: opts.childOwner,
+          ...(scriptedRuntime ? { scriptedRuntime } : {}),
+          assertCanStart: opts.assertCanStart,
+          onFailedStartClosure,
+          prompt,
+          options: {
+            ...base,
+            ...claudeFlagOptions(opts, session.missionOnly),
+            // The original options predate any accepted live model change.
+            ...(modelOverride ? { model: modelOverride } : {}),
+            resume,
+          },
+        });
         // The replacement starts its servers again, so the session holds it to the same start
         // check as the first, once it is attached; a refusal there ends the session with its reason.
         return fresh;
@@ -2442,27 +2463,37 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
           session.contextFixedTokens = fit.fixedTokens;
           const outcome = preflightOutcome(fit, { ...preflight, canDropConnectors: !session.missionOnly && session.untouched });
           if (outcome.kind === "fits") {
+            // The query was admitted to measure context, not to send its held opening turn.
+            const releaseOpening = holdOpening && !session.openingSent;
+            if (releaseOpening) opts.assertCanStart?.();
             session.emitContextNotice(session.missionOnly ? session.droppedNotice : null);
+            if (releaseOpening) session.seed(opts.prompt);
             return;
           }
           if (outcome.kind === "refuse") throw new Error(outcome.message);
           // A system resident: start again with Mission Control's own server only, for this start
           // and every resume of it, then hold the replacement to this same check.
+          opts.assertCanStart?.();
           session.missionOnly = true;
           session.droppedNotice = { kind: "connectors_dropped", message: outcome.message, at: Date.now() };
           console.warn(`[claude-sdk] ${session.droppedNotice.message}`);
           const fresh = await session.replaceUntouched(prompt => deps.query({
             childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), prompt,
+            assertCanStart: opts.assertCanStart,
             options: { ...(openingId ? { ...options, sessionId: openingId } : options), ...claudeFlagOptions(opts, true) },
           }));
           await session.checkStart(fresh);
         });
       }
-      const query = await deps.query({ childOwner: opts.childOwner, ...(scriptedRuntime ? { scriptedRuntime } : {}), prompt: session.input(),
-        options: openingId ? { ...options, sessionId: openingId } : options });
+      const query = await deps.query({
+        childOwner: opts.childOwner,
+        ...(scriptedRuntime ? { scriptedRuntime } : {}),
+        assertCanStart: opts.assertCanStart,
+        prompt: session.input(),
+        options: openingId ? { ...options, sessionId: openingId } : options,
+      });
       session.attach(query);
       await session.checkStart(query);
-      if (holdOpening) session.seed(opts.prompt);
       if (openingId) {
         try {
           session.bindOpening(openingId);

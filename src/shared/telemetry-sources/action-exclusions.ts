@@ -52,6 +52,8 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/sessions/:id/inbox-message", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/workflow-unstarted/submit", "Submit now on an unstarted bound workflow: the workflow owner records the run it starts, and Foreman's completion decision log records the operator's request."],
   ["POST", "/api/sessions/:id/workflow-unstarted/accept-and-start", "Accept intent and start workflow: the intent owner records the acceptance and the workflow owner the run it starts; add request surface only."],
+  ["POST", "/api/sessions/:id/workflow-unstarted/hold", "Hold on an unstarted workflow's automatic start: an operator control recorded in Foreman's log, not a primary action."],
+  ["POST", "/api/sessions/:id/workflow-unstarted/claim", "Foreman's own automatic start of an unstarted bound workflow: the workflow owner records the run it starts, and Foreman's completion decision log records the submit."],
   ["POST", "/api/sessions/:id/select-option", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/submit-options", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/sessions/:id/handoff", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],

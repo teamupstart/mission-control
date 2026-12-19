@@ -210,3 +210,49 @@ test("editing a Persona the published version froze warns in both rails that the
   await expect(dashboard.getByRole("heading", { name: "Validation · 0 errors" })).toBeVisible();
   await expect(dashboard.getByText(STALE, { exact: false })).toHaveCount(0);
 });
+
+test("with nothing selected, an outdated snapshot is listed beside a Check's warning rather than hiding it", async ({
+  dashboard,
+  daemon,
+}) => {
+  const persona = await api<{ id: string; revision: number }>(daemon, "/api/personas", "POST", {
+    name: STALE_REVIEWER,
+    guidanceMarkdown: "Read the submitted change.",
+  });
+  // Session, the Persona, then an unconfigured `test` Check: one node warning, and after the edit
+  // below one workflow-level warning with no node.
+  const { workflow } = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", "POST", {
+    name: "Freezes a reviewer before a check",
+    draft: {
+      nodes: [
+        { id: "session", kind: "session", position: { x: 0, y: 0 } },
+        { id: "review", kind: "persona", personaId: persona.id, position: { x: 220, y: 0 } },
+        { id: "tests", kind: "check", slot: "test", position: { x: 440, y: 0 } },
+        { id: "end", kind: "end", outcome: "Approved", position: { x: 660, y: 0 } },
+      ],
+      edges: [
+        { id: "session~submitted~review~activate", source: "session", sourcePort: "submitted", target: "review", targetPort: "activate" },
+        { id: "review~pass~tests~activate", source: "review", sourcePort: "pass", target: "tests", targetPort: "activate" },
+        { id: "review~fail~session~return_for_changes", source: "review", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+        { id: "tests~pass~end~terminal", source: "tests", sourcePort: "pass", target: "end", targetPort: "terminal" },
+        { id: "tests~fail~session~return_for_changes", source: "tests", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+      ],
+    },
+  });
+  await api(daemon, `/api/workflows/${workflow.id}/publish`, "POST", { expectedDraftRevision: 1 });
+  await api(daemon, `/api/personas/${persona.id}`, "PATCH", {
+    expectedRevision: persona.revision,
+    guidanceMarkdown: "Read the submitted change and its tests.",
+  });
+  const name = dashboard.locator("section.workflow-policy-fields").getByLabel("Name");
+  const entries = dashboard.locator("li.workflow-diagnostic-warning");
+
+  await setFeatureFlag(daemon.baseURL, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  await dashboard.goto(`${daemon.baseURL}/#/library/workflows/${workflow.id}`);
+  await expect(name).toHaveValue("Freezes a reviewer before a check");
+  await dashboard.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect(dashboard.getByRole("heading", { name: "Validation · 0 errors · 2 warnings" })).toBeVisible();
+  await expect(entries).toHaveCount(2);
+  await expect(entries.getByText(STALE)).toBeVisible();
+  await expect(entries.getByText(WARNING)).toBeVisible();
+});

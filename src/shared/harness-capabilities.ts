@@ -1043,14 +1043,22 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
         sdk: "claude-sdk-system-prompt-append",
       },
     },
-    // Claude Code's `Artifact` tool publishes a local file to a private claude.ai page. Its
-    // content comes only from `file_path` - the vendor schema has no inline-content
-    // parameter (`ArtifactInput`, `sdk-tools.d.ts`) - so naming the file and forbidding a
-    // copy is what keeps the shared page byte-for-byte the file on disk. The extensions are
-    // the tool's documented source types. The SDK driver lifts the CLI's SDK default-off
-    // (`withArtifactTool`, `claude/sdk.ts`); past that, whether the tool is enabled is the
-    // account's and settings' decision, which a session can only find out by asking, hence
-    // the stop rule.
+    // A Claude session can create a Claude artifact from a local file through more than one
+    // tool: Claude Code's built-in `Artifact` tool, or an artifacts MCP server's publish-from-
+    // file tool. The prompt therefore names none of them. It asks for the capability, so a
+    // session with an equivalent tool under another name does not read "no tool called
+    // Artifact" as "cannot publish" and stop (2026-12-18, a delivery-statistics report.html).
+    //
+    // The byte-for-byte guarantee lives in the prompt, not in a tool schema. The built-in
+    // tool takes its content only from `file_path` (the vendor schema has no inline-content
+    // parameter, `ArtifactInput`, `sdk-tools.d.ts`), but an artifacts MCP server also exposes
+    // a tool that takes the page's text as an argument, which would route the file through
+    // the model. So the prompt names the file, asks for a tool that reads it from its path,
+    // and forbids pasting or copying it. The stop rule fires only for a session with no way
+    // at all to create a Claude artifact. The extensions are the built-in tool's documented
+    // source types. The SDK driver lifts the CLI's SDK default-off for that tool
+    // (`withArtifactTool`, `claude/sdk.ts`); past that, whether it is enabled is the
+    // account's and settings' decision, which a session can only find out by asking.
     artifactPublishing: {
       publishes: true,
       label: "Claude artifact",
@@ -1058,10 +1066,14 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       prompt: (path) => [
         `Publish ${path} as a Claude artifact.`,
         "",
-        "Call the Artifact tool with file_path set to exactly that file. Publish it as it is: " +
-          "do not edit, rewrite, reformat, regenerate or copy it first, and do not add or " +
-          "change any content. If the Artifact tool is not available in this session, say so " +
-          "and stop without publishing anything else.",
+        "Create the Claude artifact from the file at exactly that path, using whichever of " +
+          "your available tools creates a Claude artifact from a local file. Choose a tool " +
+          "that reads the file from its path, not one that takes the page's text as an " +
+          "argument, and never create the artifact by pasting, retyping or copying the " +
+          "file's content. Publish it as it is: do not edit, rewrite, reformat, regenerate " +
+          "or copy it first, and do not add or change any content. If this session has no " +
+          "way at all to create a Claude artifact, say so and stop without publishing " +
+          "anything else.",
         "",
         "Reply with the artifact's claude.ai link.",
       ].join("\n"),

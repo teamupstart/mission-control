@@ -4068,6 +4068,42 @@ body {
   border-color: color-mix(in oklab, var(--attention) 42%, var(--border));
   background: color-mix(in oklab, var(--attention) 9%, var(--panel));
 }
+/* Task shaping's sign-in lapse banner: Setup's amber, one line for each connection. */
+.app-banner-sign-in {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  border-color: color-mix(in oklab, var(--attention) 42%, var(--border));
+  background: color-mix(in oklab, var(--attention) 9%, var(--panel));
+}
+.app-banner-sign-in-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.app-banner-sign-in-line + .app-banner-sign-in-line {
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in oklab, var(--attention) 22%, var(--border));
+}
+.app-banner-sign-in-line .app-banner-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+}
+/* The shared controls bring their own wrapper and refusal line; here they sit inline with the
+   banner's own button, so the refusal drops under the line instead of squeezing the buttons. */
+.app-banner-sign-in-line .shaping-sign-in-actions { flex-wrap: nowrap; }
+.app-banner-sign-in-line [role="alert"] { margin: 0; flex-basis: 100%; font-size: 12px; color: var(--attention); text-align: right; }
+@media (max-width: 640px) {
+  .app-banner-sign-in-line {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .app-banner-sign-in-line .app-banner-actions { justify-content: flex-start; }
+  .app-banner-sign-in-line [role="alert"] { text-align: left; }
+}
 .app-banner-organization {
   border-color: color-mix(in oklab, var(--select) 42%, var(--border));
   background: color-mix(in oklab, var(--select) 8%, var(--panel));
@@ -14373,6 +14409,56 @@ select:not([multiple]) option:focus-visible {
   font-size: 11px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* The GitHub group (Dispatch's Repo field under the clone preview): two labelled groups in one list. */
+.combobox-group-label {
+  padding: 6px 9px 3px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.combobox-list [role="group"] + [role="group"] {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.combobox-group-sub {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.combobox-gh-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.combobox-badge {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 15px;
+}
+.combobox-note {
+  padding: 6px 9px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: normal;
+}
+.combobox-note.is-warn {
+  color: var(--fg);
+}
+.combobox-note-refusal .cr-line {
+  display: block;
+}
+.combobox-note-refusal .cr-fail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
 }
 .combobox-option.is-active {
   color: var(--fg-strong);
@@ -45046,6 +45132,27 @@ body.foreman-sidecar-open .modal-backdrop {
   text-align: right;
 }
 
+/* Sign-ins sub-rows sit in the aside slot but are content, not a trailing control: they take the
+   row's free width, read left to right, and stack under the copy when the pane is narrow. */
+.setup-row-aside.setup-sign-ins {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  text-align: left;
+}
+.setup-sign-in-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.setup-sign-in-name strong { color: var(--fg); font-weight: 600; }
+
 .setup-row-aside .launch-head {
   display: block;
   padding: 0 0 3px;
@@ -47268,6 +47375,36 @@ button.vi { cursor: pointer; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) { display: inline; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) svg { color: var(--vi); }
 .vi-floating:is(.vi-muted, .vi-waiting-for-key) { box-shadow: var(--shadow); border-color: var(--border); }
+.app > .vi-floating:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
+.app:has(.voice-card-stack[data-zone], .voice-card-stack[data-compact-lane]) > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+  width: 36px;
+  max-width: 36px;
+  padding: 0;
+  border-radius: 50%;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating,
+.app[data-voice-compact-mic-bottom="true"] > .vi-floating {
+  z-index: 75;
+}
+.app[data-voice-compact-mic-bottom="true"] > .vi-floating,
+.app[data-voice-compact-mic-bottom="true"]:has(> .vi-status-line) > .vi-floating {
+  bottom: 8px;
+  left: 12px;
+}
 .vi-edge-line {
   position: relative; height: 3px; background: var(--vi);
   box-shadow: 0 0 14px 1px color-mix(in oklab, var(--vi) 65%, transparent);

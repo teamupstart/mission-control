@@ -382,10 +382,30 @@ test("a run waiting on a pull request that merged before its gate opened holds a
     "PUT",
   );
   strandAwaitingMergedRow(daemon, runId);
+  const strandedAt = Date.now();
 
   await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
   const header = dashboard.locator("header.wf-run-head");
-  await expect(header.getByText("Waiting for GitHub Inspector", { exact: true })).toBeVisible();
+  // The wait is a state the daemon is free to leave on its own: its gate evaluation holds a retired row as closed on any
+  // wakeup, and only the pollers are silenced above. CI run 50254580797 (shard 85) found the run already Blocked about
+  // 1.6 s after the stranding write, before the page drew the wait, and the cause of that wakeup was never recorded. When
+  // the wait is not drawn, print how the run moved after the write and what the daemon logged, so the next failure names it.
+  try {
+    await expect(header.getByText("Waiting for GitHub Inspector", { exact: true })).toBeVisible();
+  } catch (error) {
+    const detail = await probe(daemon, runId);
+    const moved = (detail as unknown as { events: Array<{ kind: string; timestamp: number }> }).events
+      .filter((event) => event.timestamp >= strandedAt - 1_000)
+      .map((event) => `+${event.timestamp - strandedAt}ms ${event.kind}`);
+    const sessions = await api<Array<{ id: string; state: string; lastActivity: number }>>(daemon, "/api/sessions");
+    console.log(`STRANDED WAIT NOT DRAWN\n${JSON.stringify({
+      run: detail.run,
+      eventsSinceStranding: moved,
+      sessions: sessions.map((session) => ({ state: session.state, lastActivityMsAfterStranding: session.lastActivity - strandedAt })),
+      daemonLogTail: daemon.readLog().split("\n").slice(-40),
+    }, null, 2)}`);
+    throw error;
+  }
   const checkAgain = header.getByRole("button", { name: "Check again" });
   await expect(checkAgain).toBeVisible();
   await shoot(dashboard, header, "11-stranded-merged-wait-offers-check-again");

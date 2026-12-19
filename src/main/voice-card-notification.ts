@@ -56,7 +56,35 @@ export function registerVoiceCardNotifications(
     if (!ownsMainFrame(event, owner) || !NativeNotification.isSupported()) return null;
     const parsed = VoiceCardNoticeSchema.safeParse(input);
     if (!parsed.success) return null;
-    if (parsed.data.kind !== "countdown") return null;
+    if (parsed.data.kind === "picker") {
+      const { id, title, body } = parsed.data;
+      if (dismiss.has(id)) return null;
+      if (owner.isFocused()) return "window-focused";
+      return new Promise<null>(resolve => {
+        const notice = new NativeNotification({
+          title,
+          subtitle: "Click to open Mission Control",
+          body,
+          silent: true,
+        });
+        const finish = () => {
+          if (dismiss.get(id) !== pending) return;
+          dismiss.delete(id);
+          notice.close();
+          resolve(null);
+        };
+        const pending = { contents: owner.webContents, close: finish };
+        dismiss.set(id, pending);
+        watchPage(owner.webContents);
+        notice.once("click", () => {
+          if (dismiss.get(id) === pending) owner.show();
+          finish();
+        });
+        notice.once("close", finish);
+        notice.once("failed", finish);
+        notice.show();
+      });
+    }
     const { id, title, body, remainingMs, scope } = parsed.data;
     const ms = Math.min(VOICE_CANCEL_WINDOW_SECONDS.max * 1000, remainingMs);
     const deadline = performance.now() + ms;

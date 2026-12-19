@@ -2369,8 +2369,13 @@ roles, labels, and placeholders. Never add `data-testid`.
    round in eight left that read pending, and `specs/route-once.spec.ts` shows `routeOnce`
    leaving none of 30. `routeOnce` in `fixtures/route-once.ts` runs the handler for the first
    match and passes the rest on. It fixed `voice-conversation.spec.ts`'s muted-speaker switch,
-   where the speaker read after the 409 never completed on two main runs. A route that must
-   stop applying after its first use and has nothing else in flight can still use `times`.
+   where the speaker read after the 409 never completed on two main runs. The same switch-off
+   also drops a stub registered while it runs: Playwright clears interception without awaiting
+   it, and a `page.route` that reaches its server first is lost when the clear finishes. In
+   `focused-inbox-summaries.spec.ts` the `read-batch` 503 registered right after a spent
+   `times: 1` reply stub went to the daemon and really marked the group read, on PR and main
+   runs alike. Register each stub in a sequence with `routeOnce`. A route that must stop
+   applying after its first use, with no other route registered after it, can still use `times`.
 
 Each test gets its own daemon (`fixtures/test.ts`). That costs about a second and a half and
 buys independence: a spec asserting "exactly one session on the fleet" must not silently

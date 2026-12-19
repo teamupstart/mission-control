@@ -169,6 +169,7 @@ import { PersonaManager } from "./workflows/personas.ts";
 import { SessionActionManager } from "./workflows/session-actions.ts";
 import { WorkflowCommandManager } from "./workflows/commands.ts";
 import { WorkflowManager } from "./workflows/manager.ts";
+import { connectCatalogEffects } from "./workflows/catalog-effects.ts";
 import { EnsembleManager } from "./ensembles/manager.ts";
 import { TaskManagerGateway } from "./ensembles/member-launch.ts";
 import { createFinalizeDeps, resolveEnsembleWorkflowVersion } from "./ensembles/finalize-deps.ts";
@@ -781,6 +782,8 @@ const workflows = new WorkflowManager(registry, personas.store, {
   canBindSessionToWorkflow: (sessionId) => ensembles.canBindSessionToWorkflow(sessionId),
   externalBindingEligibility: ({ sessionId }) => ensembles.canBindSessionToWorkflow(sessionId),
 });
+// Every Persona and Session Action write, through any surface, refreshes workflow summaries.
+connectCatalogEffects(workflows, personas, sessionActions);
 // The selected workflow's own graph decides this, and the task's KIND does not. Any kind can
 // carry a workflow - `DispatchModal` only defaults a diffless kind to None and drops that
 // default the moment an operator picks one by hand - and `bindDispatchedTaskWorkflow` arms

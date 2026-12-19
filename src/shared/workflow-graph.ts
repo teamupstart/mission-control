@@ -3,6 +3,9 @@ import type {
   SessionAction,
   SessionActionCompletionCapability,
   SessionActionCompletionKind,
+  PublishedWorkflowGraph,
+  WorkflowCheckSlot,
+  WorkflowCommandView,
   WorkflowCompletionPolicy,
   WorkflowDiagnostic,
   WorkflowDiagnosticCode,
@@ -15,13 +18,88 @@ import type {
 } from "./workflow.ts";
 import {
   SESSION_ACTION_COMPLETION_CAPABILITIES,
+  WORKFLOW_COMMAND_INTERPRETERS,
   WORKFLOW_LIMITS,
   WORKFLOW_MISSING_PR_ACTIONS,
   personaEffortLevels,
+  personaSnapshotIsOutdated,
   sessionActionIsStage,
+  sessionActionSnapshotIsOutdated,
+  workflowCommandName,
 } from "./workflow.ts";
 
-export interface WorkflowGraphValidationInput {
+/** What the `check_command_unconfigured` warning needs to know about one Command slot. */
+export interface WorkflowCommandReadiness {
+  slot: WorkflowCheckSlot;
+  interpreter: (typeof WORKFLOW_COMMAND_INTERPRETERS)[WorkflowCheckSlot];
+  hasDefaultCommand: boolean;
+  overrideCount: number;
+}
+
+/** A Persona or Session Action the current published version froze and that has changed since. */
+export interface WorkflowStaleSnapshot {
+  kind: "persona" | "session_action";
+  sourceId: string;
+  name: string;
+}
+
+/**
+ * The three inputs that turn on the non-blocking warnings (C5). Each one is optional, and
+ * leaving it out turns its warning off, so a caller asks only the questions it can answer. The
+ * store's own `validateDraft`, which drives publish and the Library list counts, passes none.
+ */
+export interface WorkflowWarningInputs {
+  /** The Command catalog, for `check_command_unconfigured`. */
+  commands?: readonly WorkflowCommandReadiness[];
+  /** The slots this build offers, for `check_slot_not_offered`. */
+  offeredSlots?: readonly WorkflowCheckSlot[];
+  /** Snapshots the current published version froze that have moved on, for `published_snapshot_outdated`. */
+  staleSnapshots?: readonly WorkflowStaleSnapshot[];
+}
+
+/** The catalog projection `commands` takes, from the views the daemon and the browser both hold. */
+export function workflowCommandReadiness(
+  views: readonly Pick<WorkflowCommandView, "slot" | "defaultCommand" | "overrides">[],
+): WorkflowCommandReadiness[] {
+  return views.map((view) => ({
+    slot: view.slot,
+    interpreter: WORKFLOW_COMMAND_INTERPRETERS[view.slot],
+    hasDefaultCommand: Boolean(view.defaultCommand && view.defaultCommand.length > 0),
+    overrideCount: view.overrides.length,
+  }));
+}
+
+/**
+ * The Personas and Session Actions a published version froze whose source has changed since,
+ * judged by the same two helpers Version history uses, so both say "outdated" about the same
+ * snapshots. One entry per source, however many nodes froze it.
+ */
+export function staleSnapshotsOf(
+  version: { graph: PublishedWorkflowGraph } | null | undefined,
+  personas: readonly Persona[],
+  sessionActions: readonly SessionAction[],
+): WorkflowStaleSnapshot[] {
+  if (!version) return [];
+  const livePersonas = new Map(personas.map((persona) => [persona.id, persona]));
+  const liveActions = new Map(sessionActions.map((action) => [action.id, action]));
+  const stale = new Map<string, WorkflowStaleSnapshot>();
+  for (const node of version.graph.nodes) {
+    if (node.kind === "persona") {
+      const key = `persona:${node.persona.sourcePersonaId}`;
+      if (!stale.has(key) && personaSnapshotIsOutdated(node.persona, livePersonas.get(node.persona.sourcePersonaId))) {
+        stale.set(key, { kind: "persona", sourceId: node.persona.sourcePersonaId, name: node.persona.name });
+      }
+    } else if (node.kind === "session_action") {
+      const key = `session_action:${node.action.sourceSessionActionId}`;
+      if (!stale.has(key) && sessionActionSnapshotIsOutdated(node.action, liveActions.get(node.action.sourceSessionActionId))) {
+        stale.set(key, { kind: "session_action", sourceId: node.action.sourceSessionActionId, name: node.action.name });
+      }
+    }
+  }
+  return [...stale.values()];
+}
+
+export interface WorkflowGraphValidationInput extends WorkflowWarningInputs {
   graph: WorkflowDraftGraph;
   personas?: readonly Pick<Persona, "id" | "archivedAt">[];
   /**
@@ -169,6 +247,59 @@ const diagnostic = (
   message: string,
   at: Pick<WorkflowDiagnostic, "nodeId" | "edgeId"> = {},
 ): WorkflowDiagnostic => ({ code, severity: "error", message, ...at });
+
+/** The same shape at `warning` severity. A warning never makes a draft invalid. */
+const warning = (
+  code: WorkflowDiagnostic["code"],
+  message: string,
+  at: Pick<WorkflowDiagnostic, "nodeId" | "edgeId"> = {},
+): WorkflowDiagnostic => ({ code, severity: "warning", message, ...at });
+
+/**
+ * The non-blocking warnings alone, for a caller that already holds the errors from the store's
+ * own validation (the library route) and must not ask the store to emit warnings.
+ * `validateWorkflowGraph` calls this too, so the two cannot disagree.
+ */
+export function workflowGraphWarnings(
+  graph: Pick<WorkflowDraftGraph, "nodes">,
+  inputs: WorkflowWarningInputs,
+): WorkflowDiagnostic[] {
+  const warnings: WorkflowDiagnostic[] = [];
+  const commands = inputs.commands ? new Map(inputs.commands.map((command) => [command.slot, command])) : null;
+  const offered = inputs.offeredSlots ? new Set(inputs.offeredSlots) : null;
+  for (const node of graph.nodes) {
+    if (node.kind !== "check") continue;
+    const name = workflowCommandName(node.slot);
+    if (offered && !offered.has(node.slot)) {
+      warnings.push(warning(
+        "check_slot_not_offered",
+        `This build does not offer the ${name} Command, so this check cannot run here.`,
+        { nodeId: node.id },
+      ));
+      continue;
+    }
+    if (!commands) continue;
+    // A slot the catalog does not list is as unconfigured as one it lists empty: the daemon
+    // projects every slot, so a missing one is a slot nobody has written.
+    const command = commands.get(node.slot);
+    const interpreter = command?.interpreter ?? WORKFLOW_COMMAND_INTERPRETERS[node.slot];
+    if (interpreter !== "exit_code") continue;
+    if (command?.hasDefaultCommand || (command?.overrideCount ?? 0) > 0) continue;
+    warnings.push(warning(
+      "check_command_unconfigured",
+      `No ${name} Command is configured for this machine or any repository, so this check will be skipped at run time.`,
+      { nodeId: node.id },
+    ));
+  }
+  for (const snapshot of inputs.staleSnapshots ?? []) {
+    const what = snapshot.kind === "persona" ? "Persona" : "Session Action";
+    warnings.push(warning(
+      "published_snapshot_outdated",
+      `The published version froze the ${what} “${snapshot.name}”, which has changed since. Republish to pick up the change.`,
+    ));
+  }
+  return warnings;
+}
 
 function duplicates(values: readonly string[]): Set<string> {
   const seen = new Set<string>();
@@ -457,6 +588,7 @@ export function validateWorkflowGraph(input: WorkflowGraphValidationInput): Work
     }
   }
 
+  diagnostics.push(...workflowGraphWarnings(graph, input));
   return { valid: diagnostics.every((item) => item.severity !== "error"), diagnostics };
 }
 

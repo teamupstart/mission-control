@@ -1,6 +1,6 @@
 // `workflow_library` reads end to end: a stdio MCP client, the real daemon routes and SQLite.
 // Phase 1 of docs/plans/mcp-workflow-authoring/: every read operation, the C2 refusals, and
-// `PersonaManager.uses` (C4).
+// `PersonaManager.uses` (C4). Phase 2 adds the C5 warnings to `validate` and `get_workflow`.
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
 import { readFileSync, rmSync } from "node:fs";
@@ -12,7 +12,7 @@ import { serve } from "@hono/node-server";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { tempDir } from "./temp-root.mjs";
-import { WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, WORKFLOW_MCP_AUTHORING_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { NEW_WORKFLOW_DRAFT } from "../src/shared/protocol.ts";
 import { DEFAULT_WORKFLOW_BINDING_DEFAULTS, WORKFLOW_BODY_MAX_BYTES, type WorkflowDraftGraph } from "../src/shared/workflow.ts";
 import { compileStages } from "../src/shared/workflow-stages.ts";
@@ -208,6 +208,58 @@ test("with the flag on, describe and every read work for a custom workflow and a
   const test = commands.commands.find((entry: { slot: string }) => entry.slot === "test");
   assert.equal(test.interpreter, "exit_code");
   assert.equal(test.offered, true);
+});
+
+test("validate and get_workflow return the three warnings with their locators, and they never make a draft invalid", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  overrideFeatureFlag(t, LOCAL_INSPECTOR_FLAG_ID, false);
+  const f = await fixture(t);
+  const persona = seedPersona(f);
+  const { workflow } = seedWorkflow(f, persona.id);
+  // `lint` gets a default, so only the unconfigured `test` check warns.
+  const commands = new WorkflowCommandManager(f.registry, f.workflows.store);
+  const lint = commands.get("lint")!;
+  assert.ok(commands.replace("lint", { expectedRevision: lint.revision, defaultCommand: ["npm", "run", "lint"],
+    overrides: [], maxRuns: 1, timeoutMs: null, onUnavailable: "skip", onBudgetExhausted: "skip" }).ok);
+  t.after(() => {
+    const current = commands.get("lint")!;
+    commands.replace("lint", { expectedRevision: current.revision, defaultCommand: null,
+      overrides: [], maxRuns: 1, timeoutMs: null, onUnavailable: "skip", onBudgetExhausted: "skip" });
+  });
+  // Version 1 froze this Persona, so editing it makes the published snapshot outdated.
+  assert.ok(f.personas.update(persona.id, { expectedRevision: persona.revision, guidanceMarkdown: "# Review\nRead twice.\n" }).ok);
+
+  type Located = { code: string; severity: string; message: string; nodeId?: string; stage?: number; member?: number };
+  const codes = (items: Located[]) => items.map((item) => [item.code, item.nodeId ?? null, item.stage ?? null, item.member ?? null]);
+
+  const stored = await f.library("validate", { workflowId: workflow.id, expectedDraftRevision: workflow.draftRevision });
+  assert.equal(stored.valid, true, "warnings never make a draft invalid");
+  assert.deepEqual(stored.errors, []);
+  assert.deepEqual(codes(stored.warnings), [
+    ["check_command_unconfigured", "tests", 0, 1],
+    ["published_snapshot_outdated", null, null, null],
+  ]);
+  assert.ok(stored.warnings.every((item: Located) => item.severity === "warning"));
+  assert.match(stored.warnings[1].message, new RegExp(persona.name));
+
+  const read = await f.library("get_workflow", { workflowId: workflow.id });
+  assert.equal(read.validation.valid, true);
+  assert.deepEqual(codes(read.validation.warnings), codes(stored.warnings));
+
+  // A candidate naming a slot this build hides warns about that slot, not about its command.
+  const candidate = await f.library("validate", { workflowId: workflow.id, candidate: { stages: [
+    { members: [{ persona: persona.id, nodeId: "reviewer" }, { check: "inspector", nodeId: "local" }] },
+  ] } });
+  assert.equal(candidate.valid, true);
+  assert.deepEqual(codes(candidate.warnings), [
+    ["check_slot_not_offered", "local", 0, 1],
+    ["published_snapshot_outdated", null, null, null],
+  ]);
+  // The store's own validation, which drives publish and the list counts, stays warning-free.
+  assert.equal(f.workflows.store.validateDraft(f.workflows.store.getWorkflow(workflow.id)!).diagnostics
+    .some((item) => item.severity === "warning"), false);
+  const listed = await f.library("list_workflows", { query: workflow.name });
+  assert.equal(listed.workflows[0].warningCount, 0);
 });
 
 test("validate checks a candidate stage list and a graph with no positions, saving nothing", async (t) => {

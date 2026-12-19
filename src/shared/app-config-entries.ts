@@ -324,6 +324,8 @@ const uiFields = {
   announcedTours: "setting",
   whatsNewSeen: "operational",
   trustStaged: "setting",
+  // `operational`: a restored snapshot must not carry another machine's Remind me tomorrow.
+  shapingSignInReminders: "operational",
   hiddenDisplayItems: "setting",
   hiddenDisplayItemsSeed: "setting",
   groupBoardByRepo: "setting",

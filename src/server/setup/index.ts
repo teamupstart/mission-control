@@ -1,4 +1,8 @@
 import { MACOS_TERMINAL_ID } from "@shared/terminal.ts";
+import { shaperSignInsRow } from "./shaper-sign-ins.ts";
+import { noteShaperFolderScan, shaperSignIns as shaperSignInService, shaperSignInEnabled } from "../shaping/sign-in/index.ts";
+import { discoverShapers } from "../shaping/discovery.ts";
+import { getShapingConfig } from "../shaping/index.ts";
 import { GH_MINIMUM_VERSION, ghVersionAtLeast } from "@shared/gh-version.ts";
 import { mcpTrustStatus } from "./mcp-trust.ts";
 import { codeRabbitAuthReading, codeRabbitVersionReading, CODERABBIT_MANAGED_ENV, type CodeRabbitVersionReading } from "../workflows/coderabbit.ts";
@@ -28,6 +32,7 @@ import {
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
   setupDependencyFlagOn,
+  setupFamilyFlagOn,
   setupRemedyFor,
   SETUP_FLAG_INPUTS,
   setupReadingFlags,
@@ -785,6 +790,18 @@ export function defaultSetupDeps(): SetupDeps {
       };
     },
     environmentChecks: environmentCheckViews,
+    shaperSignIns: {
+      enabled: shaperSignInEnabled,
+      view: () => shaperSignInService.view(),
+      config: getShapingConfig,
+      // Reported to the sign-in service as Settings' own reads of the folder are, so a folder shaper
+      // added since the daemon started is a connection the service lists and can sign in.
+      folder: async () => {
+        const scan = await discoverShapers();
+        noteShaperFolderScan(scan);
+        return scan;
+      },
+    },
     readBannerDismissal: getSetupBannerDismissal,
     writeBannerDismissal: setSetupBannerDismissal,
   };
@@ -803,6 +820,8 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   // rows under a stamp that says Voice is on, and the dashboard would never read it again.
   const flagEnabled = flagsAsOfNow(deps.flagEnabled ?? featureEnabled);
   const scoped: SetupDeps = { ...deps, flagEnabled };
+  // The Sign-ins row reads the same captured flags as its gate and the view's flagsKey, not the live ones.
+  const signInsSeam = deps.shaperSignIns && { ...deps.shaperSignIns, enabled: () => setupFamilyFlagOn("sign-ins", flagEnabled) };
   await deps.refreshPath?.();
   // Hidden dependencies are neither probed nor listed, so they cannot raise the banner or
   // count toward any family. See `shared/conductor-integration.ts`.
@@ -811,7 +830,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   const dependencyIds = availableSetupDependencyIds(deps.conductorIntegration?.() ?? conductorIntegrationEnabled())
     .filter((id) => setupDependencyFlagOn(id, flagEnabled))
     .filter((id) => id !== MACOS_TERMINAL_ID || showMacosTerminal);
-  const [probed, environment, repositories, catalog] = await Promise.all([
+  const [probed, environment, repositories, catalog, signInsRow] = await Promise.all([
     // A fresh object per check: per-check readings shared between rows key on it.
     Promise.all(dependencyIds.map((id) => runProbe(id, scoped))),
     deps.environmentChecks(deps.environment),
@@ -819,6 +838,8 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
     flagEnabled(ENTERPRISE_PACKAGES_FLAG)
       ? readEnterprisePackages(deps.environment, join(stateDir(), "enterprise-packages.json"), deps.piAgentDir)
       : undefined,
+    // Only while both flags are on, and only when a switched-on shaper names a connection.
+    setupFamilyFlagOn("sign-ins", flagEnabled) ? shaperSignInsRow(signInsSeam) : null,
   ]);
   const probeById = new Map(dependencyIds.map((id, i) => [id, probed[i]!]));
   const usable = targets.find((target) => target.unavailable === null);
@@ -854,6 +875,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
     }
     if (family === "terminals") rows.push(derived);
     if (family === "repositories") rows.push(repositories);
+    if (family === "sign-ins" && signInsRow) rows.push(signInsRow);
     rows.push(...environmentRows.filter((row) => row.family === family));
   }
   const readingFlags = setupReadingFlags(flagEnabled);

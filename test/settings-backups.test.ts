@@ -436,3 +436,45 @@ test("retention keeps 90 daily and 10 pre-restore snapshots independently", () =
   assert.equal(names.filter((name) => name.startsWith("pre-restore-")).length, 10);
   for (const name of names) chmodSync(join(root, name), 0o600);
 });
+
+test("call mute and hold survive a backup and restore, and a backup taken before the split restores each old hold state as mute and hold, or as play", async () => {
+  const { getVoiceConfig, setVoiceConfig } = await import("../src/server/voice/config.ts");
+  const store = new SettingsBackupStore(join(home, "call-mute-restore"));
+  const service = new SettingsBackupService(workflowStore, store);
+  const pair = () => { const { muteDuringCalls, holdDuringCalls } = getVoiceConfig().spokenReplies; return [muteDuringCalls, holdDuringCalls]; };
+  const withSpokenReplies = (edit: (replies: Record<string, unknown>) => Record<string, unknown>) =>
+    [...captureSettingsConfig(), ...captureSettingsCatalogs(workflowStore)].sort((a, b) => a.domain.localeCompare(b.domain)).map(domain => {
+      if (domain.domain !== "voice") return domain;
+      const payload = domain.payload as { spokenReplies: Record<string, unknown> };
+      return { ...domain, payload: { ...payload, spokenReplies: edit(payload.spokenReplies) } };
+    });
+  let day = 10;
+  const write = (domains: ReturnType<typeof withSpokenReplies>) => {
+    const id = "daily-2026-12-" + String(day++).padStart(2, "0");
+    const snapshot = createSettingsBackupEnvelope({ format: SETTINGS_BACKUP_FORMAT, formatVersion: SETTINGS_BACKUP_FORMAT_VERSION,
+      id, kind: "daily", createdAt: `${id.slice(6)}T12:00:00.000Z`, localDate: id.slice(6), appVersion: "2.4.0",
+      domains, counts: settingsCatalogCounts(captureSettingsCatalogs(workflowStore)) });
+    store.write(snapshot);
+    return snapshot;
+  };
+  const restore = async (snapshot: ReturnType<typeof write>) => assert.equal((await service.restore(snapshot.id, snapshot.digest)).status, "restored");
+
+  // A backup of each current state restores that state.
+  for (const state of [{ muteDuringCalls: false, holdDuringCalls: false }, { muteDuringCalls: true, holdDuringCalls: false }, { muteDuringCalls: true, holdDuringCalls: true }]) {
+    setVoiceConfig({ spokenReplies: state });
+    const saved = write(withSpokenReplies(replies => replies));
+    setVoiceConfig({ spokenReplies: { muteDuringCalls: true, holdDuringCalls: true } });
+    setVoiceConfig({ spokenReplies: { muteDuringCalls: !state.muteDuringCalls, holdDuringCalls: !state.muteDuringCalls } });
+    await restore(saved);
+    assert.deepEqual(pair(), [state.muteDuringCalls, state.holdDuringCalls]);
+  }
+
+  // A build before the split stored one switch, `holdDuringCalls`, and no `muteDuringCalls`.
+  for (const [legacy, expected] of [[true, [true, true]], [false, [false, false]]] as const) {
+    const older = write(withSpokenReplies(({ muteDuringCalls: _omitted, ...replies }) => ({ ...replies, holdDuringCalls: legacy })));
+    assert.equal(settingsBackupFileText(older).includes("muteDuringCalls"), false, "the older backup carries no value for the new setting");
+    setVoiceConfig({ spokenReplies: { muteDuringCalls: !legacy, holdDuringCalls: false } });
+    await restore(older);
+    assert.deepEqual(pair(), expected, `an old backup with the hold ${legacy ? "on" : "off"} restores to ${expected[0] ? "mute and hold" : "play"}`);
+  }
+});

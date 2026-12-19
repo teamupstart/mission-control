@@ -148,9 +148,15 @@ function listenerVocabulary(hello: VoiceListenerHello | undefined, words: VoiceC
   return words.map(({ word, heardAs, boost }) => ({ word, heardAs: [...heardAs], boost }));
 }
 
-/** What decides whether a call holds spoken lines. */
-interface HoldInputs { call: boolean; voice: boolean; preview: boolean; setting: boolean }
-const holdRuleMet = (inputs: HoldInputs) => inputs.voice && inputs.preview && inputs.setting && inputs.call;
+/**
+ * What decides what a call does to spoken lines: `mute` is "Mute spoken replies during calls" and
+ * `hold` is "Hold muted replies for after the call", which only counts while muting is on.
+ */
+interface HoldInputs { call: boolean; voice: boolean; preview: boolean; mute: boolean; hold: boolean }
+/** Whether a detected call silences every spoken line. The setting alone decides it; no preview gates it. */
+const muteRuleMet = (inputs: HoldInputs) => inputs.call && inputs.mute;
+/** Whether the lines a call silences are kept for after it. */
+const holdRuleMet = (inputs: HoldInputs) => inputs.voice && inputs.preview && inputs.mute && inputs.hold && inputs.call;
 
 /**
  * Who each spoken name reaches, by normalized name: the agent keys a message addressed to it can go to.
@@ -392,6 +398,10 @@ export class VoiceStateStore {
   private holdingCall = false;
   /** When the hold in force began, for the line that says it ended. */
   private holdSince = 0;
+  /** Whether the last publication was silencing speech for a call, so each start and end is seen once. */
+  private mutingCall = false;
+  /** When the mute in force began, for the line that says it ended. */
+  private muteSince = 0;
   /**
    * Every reading of who holds the microphone the daemon has, from a shell report or a holders message, in the
    * order the shell sampled them (never the order they arrived), each marked when it came from a failing scan.
@@ -482,8 +492,8 @@ export class VoiceStateStore {
       callSign: speaker => this.deps.config().spokenReplies.sayCallSign ? speakerCallSign(speaker, this.rosterSource?.() ?? []) : null,
       divert: announcement => !announcement.conversation && this.holdingForCall() && this.holdLine(announcement),
       target: (purpose, voice) => {
-        // A call holds every spoken line, Mission Control's own included: nothing plays until it ends.
-        if (this.holdingForCall()) return null;
+        // A call that mutes silences every spoken line, Mission Control's own included: nothing plays until it ends.
+        if (this.mutingForCall()) return null;
         const state = this.state();
         const instance = this.liveHello()?.speechInstance;
         if (purpose === "announcement" || purpose === "reply") {
@@ -492,7 +502,7 @@ export class VoiceStateStore {
         }
         if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
         // Checked again once the audio is prepared: turning playback off or a call that starts meanwhile silences it.
-        if (purpose === "confirmation" && !focusLinePossible(this.deps.config(), state, this.callActive())) return null;
+        if (purpose === "confirmation" && !focusLinePossible(this.deps.config(), state, this.mutingForCall())) return null;
         return { instance, voice: state.speech.voice };
       },
       changed: () => this.publish(),
@@ -531,8 +541,9 @@ export class VoiceStateStore {
   /**
    * Why a session or resident's built-in voice cannot speak now, or null when it can. A speaker
    * never falls back to the global choice or a system voice: it stays silent until its own voice
-   * is ready. A detected call silences it whatever auto-mute says; microphone mute controls
-   * listening only and does not block spoken playback.
+   * is ready. A detected call silences it when "Mute spoken replies during calls" is on, whatever
+   * auto-mute says, and does not touch it when that is off; microphone mute controls listening
+   * only and does not block spoken playback.
    *
    * `queueDuringTalk` asks for a line that may wait instead of playing at once: holding the talk
    * key does not make the speaker unavailable then, and neither does a call that holds lines,
@@ -543,7 +554,8 @@ export class VoiceStateStore {
     if (!this.deps.config().speech.playback) return SPEECH_PLAYBACK_OFF.reason;
     const failure = this.manager?.listenerFailure;
     if (failure) return failure.reason;
-    if (this.callActive() && !(queueDuringTalk && this.holdingForCall())) return "A call is in progress.";
+    const call = this.callRefusal(queueDuringTalk);
+    if (call) return call;
     if (!queueDuringTalk && state.mode === "push-to-talk") return "You are holding the talk key.";
     const listener = this.liveHello();
     const blocked = speechListenerBlock(listener?.hello ?? null, !!listener?.speechInstance && this.speech.announced.has(listener.speechInstance), false);
@@ -555,11 +567,23 @@ export class VoiceStateStore {
 
   /**
    * Why the operator's Play of a stored Reply cannot start now, or null. Holding the talk key only
-   * delays it, as for any line that may wait. A call refuses it even while calls hold lines: the
-   * held list keeps lines a session or resident would have spoken, never the operator's own replay.
+   * delays it, as for any line that may wait. A call that mutes refuses it even while calls hold
+   * lines: the held list keeps lines a session or resident would have spoken, never the operator's
+   * own replay. A call that does not mute leaves it alone, like any line.
    */
   replyPlayUnavailable(voiceId: string): string | null {
-    return this.speakerUnavailable(voiceId, this.state(), true) ?? (this.callActive() ? "A call is in progress." : null);
+    return this.speakerUnavailable(voiceId, this.state(), true) ?? this.callRefusal();
+  }
+
+  /**
+   * Why a detected call refuses a spoken line now, or null: the call gate of `speakerUnavailable`
+   * alone. A call that does not mute refuses nothing. One that mutes refuses every line, except that
+   * a line which may wait (`queueDuringTalk`) is accepted while the call also holds, since the held
+   * list keeps it for after the call.
+   */
+  callRefusal(queueDuringTalk = false): string | null {
+    return this.mutingForCall() && !(queueDuringTalk && this.holdingForCall())
+      ? "A call is in progress and Mute spoken replies during calls is on." : null;
   }
 
   /** Whether the shell reports a call in progress now, as every spoken line checks it. */
@@ -568,18 +592,29 @@ export class VoiceStateStore {
   }
 
   /**
-   * Whether a detected call holds spoken lines now: the Spoken inbox announcements preview and
-   * Hold spoken replies during calls are on and the shell reports a call. Nothing plays then, and
-   * every line a session or resident would speak goes to the held list instead.
+   * Whether a detected call silences every spoken line now: the shell reports a call and Mute
+   * spoken replies during calls is on. Off, a call changes nothing about what is spoken.
+   */
+  mutingForCall(): boolean {
+    // Every spoken line and every published state asks this, so without a call it must not read the config or the flags.
+    return this.callActive() && muteRuleMet(this.holdInputs());
+  }
+
+  /**
+   * Whether a detected call holds spoken lines now: the Spoken inbox announcements preview, Mute
+   * spoken replies during calls and Hold muted replies for after the call are on and the shell
+   * reports a call. Nothing plays then, and every line a session or resident would speak goes to
+   * the held list instead.
    */
   holdingForCall(): boolean {
-    return holdRuleMet(this.holdInputs());
+    return this.callActive() && holdRuleMet(this.holdInputs());
   }
 
   /** The rule's inputs, read once, so the decision and the log's reason for a change can never read different ones. */
   private holdInputs(): HoldInputs {
+    const { muteDuringCalls, holdDuringCalls } = this.deps.config().spokenReplies;
     return { voice: this.deps.enabled(VOICE_FLAG), preview: this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG),
-      setting: this.deps.config().spokenReplies.holdDuringCalls, call: this.callActive() };
+      mute: muteDuringCalls, hold: holdDuringCalls, call: this.callActive() };
   }
 
   /** The lines held during calls: the one queue, read on first use. */
@@ -630,7 +665,7 @@ export class VoiceStateStore {
    */
   private readonly heldPlayer: HeldLinePlayer = {
     play: (line, done) => {
-      if (this.callActive()) return "Wait for the call to end.";
+      if (this.mutingForCall()) return "Wait for the call to end.";
       if (this.deps.speakerMuted?.(line.speaker)) return `${line.name} is muted. Unmute it to play its replies.`;
       const reason = this.speakerUnavailable(line.voiceId);
       if (reason) return reason;
@@ -641,9 +676,9 @@ export class VoiceStateStore {
       const job = this.speech.open("announcement", "", null, {
         eventKey: "held:" + line.id + ":" + randomUUID(), priority: "interactive", heldLineId: line.id,
         voice: { engine: "neural", id: line.voiceId }, speaker: line.speaker, speakerName: line.name, kind: line.kind,
-        // Rechecked at every publication: a call, a source mute or the preview turning off stops it.
+        // Rechecked at every publication: a call that mutes, a source mute or the preview turning off stops it.
         valid: () => this.deps.enabled(VOICE_FLAG) && this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) &&
-          this.deps.config().speech.playback && !this.callActive() && !this.deps.speakerMuted?.(line.speaker) &&
+          this.deps.config().speech.playback && !this.mutingForCall() && !this.deps.speakerMuted?.(line.speaker) &&
           (!line.level || canPlayParts()) && this.callHolds.has(line.id),
         render: () => line.text,
         budget: () => line.level ?? null,
@@ -671,14 +706,17 @@ export class VoiceStateStore {
    * and for how long. `unread` at the end is the list's real unread count then, whether or not lines
    * were held when the call began. Never a word of any line.
    */
-  private logCall(detected: boolean, holding: boolean): void {
+  private logCall(inputs: HoldInputs, muting: boolean, holding: boolean): void {
     const now = this.deps.now();
-    if (detected && !this.callLogged) {
+    if (inputs.call && !this.callLogged) {
       this.callLogged = { since: now };
       const detection = this.report?.report.capabilities["call-detection"];
-      console.warn(`[voice] call detected holding=${holding ? "yes" : "no"} autoMute=${this.deps.config().autoMuteDuringCalls ? "on" : "off"} ` +
+      // `mute` and `hold` are the settings' own values as the rule reads them; `muting` and `holding` are what they decided.
+      console.warn(`[voice] call detected muting=${muting ? "yes" : "no"} holding=${holding ? "yes" : "no"} ` +
+        `muteSetting=${inputs.mute ? "on" : "off"} holdSetting=${inputs.hold ? "on" : "off"} ` +
+        `autoMute=${this.deps.config().autoMuteDuringCalls ? "on" : "off"} ` +
         `detection=${detection?.available === false ? "failing" : "ok"} ${this.holderFields(true)}`);
-    } else if (!detected && this.callLogged) {
+    } else if (!inputs.call && this.callLogged) {
       // A report that still says a call but has lapsed ended it here, not at the shell.
       this.logCallCleared(now, this.report?.report.callActive ? "shell-report-lapsed" : "shell-reported");
     }
@@ -692,22 +730,44 @@ export class VoiceStateStore {
       `reason=${reason} apps=${this.appsLast(boundaryUs)}`);
   }
 
+  /** Names each condition that moved since the last publication, so a log line can say which setting caused it. */
+  private changedConditions(now: HoldInputs): string {
+    const before = this.holdConditions;
+    // `startup` is the first publication; `other` is a change while none of the rule's inputs did.
+    if (!before) return "startup";
+    const labels = { call: ["call-started", "call-ended"], voice: ["voice-on", "voice-off"],
+      preview: ["preview-on", "preview-off"], mute: ["mute-on", "mute-off"], hold: ["hold-on", "hold-off"] } as const;
+    return (Object.keys(labels) as (keyof typeof labels)[])
+      .filter(key => before[key] !== now[key]).map(key => labels[key][now[key] ? 0 : 1]).join("+") || "other";
+  }
+
+  /**
+   * One line when a call starts silencing every spoken line and one when that ends, whatever the
+   * call itself did: the mute can start after the call (Mute spoken replies during calls turns on
+   * mid-call) or end before it (it turns off, and the next line plays). `reason` names every
+   * condition that moved, `mute-on` and `mute-off` being that setting. Never a word of any line.
+   */
+  private logMute(muting: boolean, now: HoldInputs): void {
+    const at = this.deps.now();
+    const reason = this.changedConditions(now);
+    if (muting) {
+      this.muteSince = at;
+      console.warn(`[voice] call mute started reason=${reason} setting=${now.mute ? "on" : "off"} preview=${now.preview ? "on" : "off"}`);
+    } else {
+      console.warn(`[voice] call mute ended reason=${reason} durationMs=${Math.round(at - this.muteSince)} setting=${now.mute ? "on" : "off"} preview=${now.preview ? "on" : "off"}`);
+    }
+  }
+
   /**
    * One line when lines start being held and one when that ends, whatever the call itself did: a
    * hold can start after the call (the setting or the preview turns on mid-call) or end before it.
    * `reason` names every condition that changed since the last publication (`call-ended`,
-   * `setting-off`, `preview-off`, `voice-off` and their opposites), `startup` when none did.
+   * `mute-off`, `hold-off`, `preview-off`, `voice-off` and their opposites), `startup` when none did.
    * `unread` is what the list holds at that moment. Never a word of any line.
    */
   private logHold(holding: boolean, now: HoldInputs): void {
     const at = this.deps.now();
-    const before = this.holdConditions;
-    const labels = { call: ["call-started", "call-ended"], voice: ["voice-on", "voice-off"],
-      preview: ["preview-on", "preview-off"], setting: ["setting-on", "setting-off"] } as const;
-    const changed = before ? (Object.keys(labels) as (keyof typeof labels)[])
-      .filter(key => before[key] !== now[key]).map(key => labels[key][now[key] ? 0 : 1]) : [];
-    // `startup` is the first publication; `other` is a hold that changed while none of the rule's inputs did.
-    const reason = before ? changed.join("+") || "other" : "startup";
+    const reason = this.changedConditions(now);
     if (holding) {
       this.holdSince = at;
       console.warn(`[voice] call hold started reason=${reason} unread=${this.callHolds.summary().unread} ${this.holderFields(now.call)}`);
@@ -2067,7 +2127,7 @@ export class VoiceStateStore {
         { pushToTalkBlocked: this.holdBlock!.reason }),
       planFormsByVoice: config.planFormsByVoice,
       ...(this.deps.enabled(VOICE_SPOKEN_REPLIES_FLAG) && {
-        callHold: this.callHolds.summary(), speakerMuteRevision: this.speakerMuteRevision,
+        callHold: { ...this.callHolds.summary(), muting: this.mutingForCall(), call: this.callActive() }, speakerMuteRevision: this.speakerMuteRevision,
       }),
       muted: config.muted,
       mode,
@@ -2330,13 +2390,19 @@ export class VoiceStateStore {
       // A routing question stops for three different reasons: say which one, since only the call is the detector's.
       this.manager?.stopAll("ask", muted ? "muted" : config?.listeningMode === "push-to-talk" ? "push-to-talk" : "call-auto-mute");
     }
-    // A call that holds lines (Hold spoken replies during calls) starts and ends once each. Its
-    // start retires every line waiting or playing, keeping each announcement in the held list, and
-    // stops Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
+    // A call that mutes (Mute spoken replies during calls) silences every line while it lasts. One
+    // that also holds (Hold muted replies for after the call) starts and ends once each: its start
+    // retires every line waiting or playing, keeping each announcement in the held list, and stops
+    // Mission Control's own lines too. Its end plays nothing: the list waits for the operator.
     const conditions = this.holdInputs();
     const holding = holdRuleMet(conditions);
-    // The call itself is logged whether or not Voice is on: only whether lines are held depends on the flags.
-    this.logCall(conditions.call, holding);
+    const muting = muteRuleMet(conditions);
+    // The call itself is logged whether or not Voice is on: only whether lines are muted or held depends on the flags.
+    this.logCall(conditions, muting, holding);
+    if (muting !== this.mutingCall) {
+      this.mutingCall = muting;
+      this.logMute(muting, conditions);
+    }
     if (holding !== this.holdingCall) {
       this.holdingCall = holding;
       this.logHold(holding, conditions);
@@ -2347,13 +2413,13 @@ export class VoiceStateStore {
     if (holding) {
       this.manager?.holdAnnouncementsForCall((announcement, delivered) => { this.holdLine(announcement, delivered); });
       this.manager?.stopAll(undefined, "call-hold");
-    } else if (enabled && this.callActive()) {
-      // Without the hold, a detected call still silences announcements even with call auto-mute
-      // off, and a focus confirmation whatever its stage: one already handed to the listener stops
-      // through the listener's stop handshake. Holding the talk key silences a confirmation too.
-      this.manager?.stopAll("announcement", "call");
-      this.manager?.stopAll("reply", "call");
-      this.manager?.stopAll("confirmation", "call");
+    } else if (enabled && muting) {
+      // Without the hold, a call that mutes still silences every spoken line, even with call
+      // auto-mute off: announcements, replies, a focus confirmation whatever its stage, a voice
+      // sample and a routing question. One already handed to the listener stops through the
+      // listener's stop handshake. A call that does not mute reaches none of this: what is playing
+      // keeps playing.
+      this.manager?.stopAll(undefined, "call");
     } else if (enabled && this.state().mode === "push-to-talk") {
       this.manager?.stopAll("confirmation", "push-to-talk");
       // Pressing the talk key interrupts a spoken reply, and that press is then recorded.
@@ -2629,6 +2695,7 @@ export class VoiceStateStore {
     this.held = undefined;
     this.heldJob = undefined;
     this.holdingCall = false;
+    this.mutingCall = false;
     this.holderSamples = [];
     this.evictedHolder = undefined;
     this.callFloorUs = undefined;

@@ -160,6 +160,18 @@ Command or Action when it names none. A graph needs node ids; a missing edge id 
 cell on the builder's grid. Sending a stage list against a draft only Graph view can show is
 refused with `graph_only_draft` and its blockers, unless `confirmReplaceGraph` is set.
 
+**Warnings.** `validate` and `get_workflow` list three non-blocking warnings beside the errors.
+A draft with warnings and no errors is still `valid`, and publishing never checks them.
+
+| Code | When |
+| --- | --- |
+| `check_command_unconfigured` | A Check names a command slot that has no default command and no repository override, so the check will be skipped at run time |
+| `check_slot_not_offered` | A Check names a slot this build hides, such as `inspector` while `local-inspector-opt-in` is off |
+| `published_snapshot_outdated` | The current published version froze a Persona or Session Action that has changed since. Republishing would pick up the change |
+
+The Workflow Builder shows the same warnings in its validation rails while the preview is on.
+See [the workflow builder's warnings](library-and-line.md#warnings-and-repair-resumption-in-the-workflow-builder).
+
 **Errors.** Every failure is `{ok: false, code, message, hint?, issues?, current?, blockers?}`.
 `issues` lists each schema problem with its path from `input`.
 

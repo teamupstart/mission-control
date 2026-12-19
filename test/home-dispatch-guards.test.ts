@@ -256,6 +256,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
   // with `repository-clone` off. `mctl clone` adds POST /api/repos/clone/requests/:requestId/cancel,
   // which cancels by the request id a start carried and answers 404 with `repository-clone` off.
+  // The GitHub group in the Repo picker adds GET /api/github/repositories, which answers 404 with
+  // `repository-clone` off.
   // Independent voice surface placement adds PUT /api/voice/placements, which answers 404 while
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
@@ -267,7 +269,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // snooze rules POST /api/attention/snoozes validates. Its automatic start adds GET
   // /api/workflow-unstarted and POST /api/sessions/:id/workflow-unstarted/hold and /claim, which
   // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
-  assert.equal(others.length, 637);
+  assert.equal(others.length, 638);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -295,7 +297,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c0a3fca59cd6a9a9d54225608151e9c620e4084c30e65dd54652e24b2bb26934");
+    "24ef96fe80e9fb835c38bc455c3c0e59353bc90014f4f13c47d846afb0111588");
 });
 
 function sourceFiles(dir: string): string[] {

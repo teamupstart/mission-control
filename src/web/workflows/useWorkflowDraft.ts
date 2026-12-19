@@ -1,4 +1,5 @@
 import type { WorkflowJudgeRepairPolicy } from "@shared/workflow.ts";
+import { workflowDuplicateInput } from "@shared/workflow.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   WorkflowDefinition,
@@ -437,22 +438,10 @@ export function useWorkflowDraft(
     const current = workflowRef.current;
     if (!current) return null;
     try {
+      // The shared definition of Duplicate, so the library tool's copy is this copy.
       const response = await workflowRequest<WorkflowWriteResponse>("/api/workflows", {
         method: "POST",
-        body: JSON.stringify({
-          name,
-          description: current.description,
-          draft: current.draft,
-          completionPolicy: current.completionPolicy,
-          // Carried explicitly, because the create schema's default is `auto` and Duplicate
-          // means "a copy of this one". Omitting it would silently turn a duplicate of a
-          // `manual` workflow - every shipped built-in before version 7 - into one that
-          // resubmits its own repair rounds.
-          resumptionPolicy: current.resumptionPolicy,
-          // Copies start advisory. Their owners can opt in on the new draft.
-          evidenceReadinessPolicy: "off",
-          bindingDefaults: current.bindingDefaults,
-        }),
+        body: JSON.stringify(workflowDuplicateInput(current, name).input),
       });
       return response.summary;
     } catch (caught) {

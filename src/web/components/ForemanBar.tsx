@@ -7,6 +7,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { ForemanGuide, ForemanInfoButton } from "./ForemanGuide.tsx";
 import { ForemanErrors } from "./ForemanErrors.tsx";
 import type { ForemanHealthIssue } from "@shared/foreman-health.ts";
+import { FOREMAN_MAX_SESSIONS_LIMITS } from "@shared/protocol.ts";
 
 // Topbar control for Foreman, the auto-responder. Shows whether it's off /
 // drafting (dry-run) / acting (live), how deep its queue is, and whether the
@@ -172,6 +173,9 @@ export function NumberSetting({
   onCommit: (n: number) => void;
 }): React.JSX.Element {
   const [draft, setDraft] = useState(String(value));
+  // A value the field refused on blur. The draft snaps back to the setting in force, so
+  // without this the person sees their entry vanish and cannot tell a bound exists.
+  const [refused, setRefused] = useState(false);
 
   // One auto-save controller for the life of the field. `onCommit` is a fresh closure each
   // parent render, so the saver (created once) reaches it through a ref rather than capturing
@@ -187,6 +191,7 @@ export function NumberSetting({
   useEffect(() => {
     saver.cancel();
     setDraft(String(value));
+    setRefused(false);
   }, [saver, value]);
 
   const legal = draft.trim() !== "" && Number.isInteger(Number(draft)) &&
@@ -197,28 +202,42 @@ export function NumberSetting({
   // to press Enter to save it" bug.
   useEffect(() => () => saver.flush(), [saver]);
 
+  const outOfRange = !legal && draft.trim() !== "";
+
   return (
-    <label className="alert-row">
-      <input
-        type="number"
-        min={min}
-        max={max}
-        value={draft}
-        disabled={disabled}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          saver.edit(e.target.value, value, min, max);
-        }}
-        onBlur={() => {
-          saver.flush();
-          if (!legal) setDraft(String(value));
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-        }}
-      />
-      {label}
-    </label>
+    <>
+      <label className="alert-row">
+        <input
+          type="number"
+          min={min}
+          max={max}
+          value={draft}
+          disabled={disabled}
+          aria-invalid={outOfRange || refused}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setRefused(false);
+            saver.edit(e.target.value, value, min, max);
+          }}
+          onBlur={() => {
+            saver.flush();
+            if (!legal) {
+              setRefused(true);
+              setDraft(String(value));
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+        />
+        {label}
+      </label>
+      {(outOfRange || refused) && (
+        <p className="alert-hint number-setting-error" role="alert">
+          Enter a whole number from {min} through {max}.
+        </p>
+      )}
+    </>
   );
 }
 
@@ -487,8 +506,8 @@ export function ForemanPopover({
         </Tooltip>
         <NumberSetting
           value={config.maxSessions}
-          min={1}
-          max={20}
+          min={FOREMAN_MAX_SESSIONS_LIMITS.min}
+          max={FOREMAN_MAX_SESSIONS_LIMITS.max}
           label="Max agents running at once"
           onCommit={(n) => void update({ maxSessions: n })}
         />

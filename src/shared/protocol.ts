@@ -2642,6 +2642,22 @@ export type SetGoal = z.infer<typeof SetGoalSchema>;
 export const REPO_ALLOWLIST_MAX = 500;
 
 /**
+ * The bounds of `ForemanConfig.maxSessions`, the one place the schema and the Foreman
+ * popover's input both read them. The ceiling counts every live agent session on the
+ * machine, so `max` is a statement about machine load, not a protocol limit.
+ *
+ * Only ever RAISE `max`. A stored value above the schema bound makes `getForemanConfig()`
+ * throw (the parse has no clamp), so lowering it needs a migration that clamps stored
+ * values first.
+ *
+ * The worktree pool does not gate autopilot before this ceiling does. Its `maxSlots`
+ * (default 16, at most 128) is per repository, and `provisionWorktree` in `dispatcher.ts`
+ * answers an unacquired native lease ("native pool capacity N is exhausted") by cutting a
+ * throwaway git worktree instead, so a full pool slows a launch but never refuses it.
+ */
+export const FOREMAN_MAX_SESSIONS_LIMITS = { min: 1, max: 64 } as const;
+
+/**
  * Foreman's operating config. `dry-run` drafts answers without sending; `live`
  * sends on the human's behalf (only for repos on the allowlist); `semi-auto`
  * drafts a one-click-confirmable action. Ships disabled + dry-run.
@@ -2943,7 +2959,7 @@ export const ForemanConfigSchema = z.object({
    * button you pressed because a background scheduler had reserved the budget is a
    * worse surprise than briefly running over the line.
    */
-  maxSessions: z.number().int().min(1).max(20).default(3),
+  maxSessions: z.number().int().min(FOREMAN_MAX_SESSIONS_LIMITS.min).max(FOREMAN_MAX_SESSIONS_LIMITS.max).default(3),
   /**
    * Model id for the backlog dependency read. Falls back to the FOREMAN_BACKLOG_MODEL
    * env var, then a Sonnet default. Not the triage router's model: this is a judgment

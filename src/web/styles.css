@@ -49752,3 +49752,57 @@ body:has(.copilot-console) .voice-transcript { z-index: 36; }
 .voice-reply-history-unavailable {
   font-size: 12px;
 }
+
+.agent-report-additional-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+}
+
+.agent-report-additional-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.agent-report-additional-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-report-additional-original {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.agent-report-additional-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-report-additional-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.agent-report-answer-inline {
+  position: static;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}

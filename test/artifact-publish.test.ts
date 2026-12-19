@@ -39,42 +39,11 @@ test("a Claude session is asked to create a Claude artifact from the exact file,
 });
 
 /**
- * Everything in a publish prompt that reads as the name of a tool, server or function: code
- * spans, `mcp__` names, snake_case and camelCase identifiers, MCP or server mentions, "the
- * <word> tool", "tool called ...", and any capitalised word that does not start a sentence
- * (a proper name such as `Artifact` or `Publish`, but not "Claude"). The whole prompt is
- * examined, first line included; only the exact file path it was given is removed first,
- * since a path may legitimately look like an identifier.
- */
-function namedTools(prompt: string, path: string): string[] {
-  const body = prompt.split(path).join("").trim();
-  const found: string[] = [];
-  for (const pattern of [
-    /`[^`]*`/g,
-    /\bmcp__\S+/g,
-    /\b[a-z0-9]+_[a-z0-9_]+\b/g,
-    /\b[a-z]+[A-Z][A-Za-z]*\b|\b[A-Z][a-z]+[A-Z][A-Za-z]*\b/g,
-    /\b(?:MCP|server|function|plugin)\b/gi,
-    /\bthe [\w-]+ tools?\b/gi,
-    /\btools? (?:called|named)\b/gi,
-  ]) {
-    found.push(...(body.match(pattern) ?? []));
-  }
-  for (const sentence of body.split(/(?<=[.!?:])\s+/)) {
-    for (const word of sentence.split(/\s+/).slice(1)) {
-      const bare = word.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, "");
-      if (/^[A-Z][A-Za-z]*$/.test(bare) && bare !== "Claude") found.push(bare);
-    }
-  }
-  return found;
-}
-
-/**
- * Every word the Claude publish prompt uses. Patterns can only recognise a tool name by its
- * shape, and a plain lowercase word such as "upload" has none, so the prompt is held to a
- * closed vocabulary instead: a word that is not listed fails until someone adds it here,
- * which is the moment to ask whether it names a tool. The words are compared lowercased,
- * with surrounding punctuation stripped.
+ * Every word the Claude publish prompt uses. A tool can be named in any shape, including a
+ * plain lowercase word such as "upload", so the prompt is held to a closed vocabulary rather
+ * than to patterns: a word that is not listed fails until someone adds it here, which is the
+ * moment to ask whether it names a tool. The words are compared lowercased, with surrounding
+ * punctuation stripped.
  */
 const PROMPT_VOCABULARY = new Set(
   (
@@ -103,56 +72,19 @@ test("the Claude publish prompt names no tool, so an equivalent under another na
   const state = artifactPublishState(session(), REPORT, false);
   assert.equal(state.ok, true);
   if (!state.ok) return;
-  assert.deepEqual(namedTools(state.prompt, REPORT), []);
   assert.deepEqual(unknownWords(state.prompt, REPORT), []);
   // The first line is part of that: a path that looks like an identifier is not a tool name.
   const oddPath = "docs/reports/My_Report.v2/reportFinal.html";
   const odd = artifactPublishState(session(), oddPath, false);
   assert.equal(odd.ok, true);
-  if (odd.ok) {
-    assert.deepEqual(namedTools(odd.prompt, oddPath), []);
-    assert.deepEqual(unknownWords(odd.prompt, oddPath), []);
-  }
+  if (odd.ok) assert.deepEqual(unknownWords(odd.prompt, oddPath), []);
   assert.doesNotMatch(state.prompt, /\bArtifact tool\b|file_path|publish_files|publish_version/);
   // The stop rule is no longer conditional on a tool by name.
   assert.doesNotMatch(state.prompt, /is not available/);
 });
 
-test("a prompt that tells the session which tool to call is caught, whatever the tool is named", () => {
-  // The check above is only as good as the detector, so each plausible way of naming another
-  // tool must make it fail.
-  const state = artifactPublishState(session(), REPORT, false);
-  assert.equal(state.ok, true);
-  if (!state.ok) return;
-  for (const instruction of [
-    "Call the Artifacts tool with the path.",
-    "Use the publish_files tool.",
-    "Use mcp__claude-artifacts__publish_files.",
-    "Call PublishFiles with the path.",
-    "Call Publish with the path.",
-    "Use the artifacts MCP server.",
-    "Run the `publish` command.",
-    "Use the publish tool.",
-    "Use the tool called share.",
-  ]) {
-    assert.notDeepEqual(namedTools(`${state.prompt}\n\n${instruction}`, REPORT), [], instruction);
-  }
-  // The first line is examined too: the path is allowed there, a tool is not.
-  const firstLine = state.prompt.split("\n")[0]!;
-  assert.deepEqual(namedTools(firstLine, REPORT), []);
-  for (const mutated of [
-    `${firstLine} Use the publish tool.`,
-    `Publish ${REPORT} with the Artifacts tool as a Claude artifact.`,
-    `Publish ${REPORT} as a Claude artifact using mcp__claude-artifacts__publish_files.`,
-    `Publish ${REPORT} as a Claude artifact via PublishFiles.`,
-  ]) {
-    assert.notDeepEqual(namedTools(state.prompt.replace(firstLine, mutated), REPORT), [], mutated);
-  }
-});
-
-test("a lowercase tool name, which has no identifier shape, is caught by the closed vocabulary", () => {
-  // "Call upload." has no code span, underscore, capital, "tool" or "server" for a pattern to
-  // find, and it leaves the other prompt assertions passing. Each mutation below edits the
+test("a word outside the prompt's vocabulary, such as a plain lowercase tool name, is caught", () => {
+  // "Call upload." leaves every other prompt assertion passing. Each mutation below edits the
   // generated prompt itself, so the check is shown to reject the real text.
   const state = artifactPublishState(session(), REPORT, false);
   assert.equal(state.ok, true);
@@ -171,12 +103,15 @@ test("a lowercase tool name, which has no identifier shape, is caught by the clo
       state.prompt.replace("as a Claude artifact.", "as a Claude artifact with share."),
       ["share"],
     ],
+    [
+      "an instruction on the first line made of listed words, caught by its verb",
+      state.prompt.replace("as a Claude artifact.", "as a Claude artifact. Use the publish tool."),
+      ["use"],
+    ],
   ];
   for (const [label, mutated, added] of cases) {
     assert.notEqual(mutated, state.prompt, `${label} changed the prompt`);
     assert.deepEqual(unknownWords(mutated, REPORT), added, label);
-    // The shape patterns alone miss every one of these, which is why the vocabulary exists.
-    assert.deepEqual(namedTools(mutated, REPORT), [], label);
   }
 });
 

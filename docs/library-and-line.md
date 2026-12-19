@@ -147,6 +147,31 @@ as every unknown hash always has.
 An editor with unsaved changes still holds a navigation away from it and asks first, whichever
 home you are leaving for.
 
+### Warnings and Repair resumption in the workflow builder
+
+These two additions to the workflow builder are a preview. They appear only while the
+`workflow-mcp-authoring` flag is on in Settings > Advanced. With the flag off, the builder looks
+as it always has.
+
+**Warnings.** The validation rails list three warnings after any errors. A warning blocks
+nothing: a draft with warnings and no errors still reads **Ready to publish.** and can be
+published.
+
+- A Check whose command slot has no default command and no repository override. At run time that
+  check would be skipped, so the warning shows it before the workflow runs.
+- A Check that names a slot this build hides, such as Local Inspector while its flag is off.
+- A Persona or Session Action that the current published version froze and that has changed
+  since. Republishing would pick up the change.
+
+In Graph view the heading reads **Validation · N errors · M warnings**, and each warning entry
+is labelled **Warning**. Pipeline view lists each warning, prefixed **Warning:**, after the
+errors. The `workflow_library` MCP tool's `validate` and `get_workflow` return the same warnings;
+see [workflow authoring through MCP](workflows.md#workflow-authoring-through-mcp).
+
+**Repair resumption.** Workflow settings show the draft's repair resumption policy read-only:
+**Resumes automatically** or **Waits for a manual resubmit**. The builder has no control for it.
+Sessions and the API can change it.
+
 ### Getting back out of an authoring surface
 
 Every authoring rail begins with a **← Library** row, above its own heading, so the way back is

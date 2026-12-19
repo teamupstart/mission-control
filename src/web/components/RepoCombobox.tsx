@@ -1,6 +1,11 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { GitHubRepositoryRow } from "@shared/repo-clone.ts";
 import { repoLeaf } from "../lib/format.ts";
+import { githubGroup, githubQueryFor, type GitHubGroup, type GitHubGroupNote, type GitHubQuery } from "../lib/github-picker.ts";
+import { CLONE_COPY } from "../lib/repo-clone-copy.ts";
+import { useGitHubPicker } from "../useGitHubPicker.ts";
+import { CloneRefusal } from "./CloneJobRow.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -38,6 +43,13 @@ import { Tooltip } from "./Tooltip.tsx";
  * (`onPick`), that an Escape was swallowed in here (`onEscape`), and where to put
  * the caret (`inputRef`). The guided dispatch pass is the one caller with all
  * three; they are inert for the two callers that pass none.
+ *
+ * `remote` is a seventh, and the one that adds a second GROUP rather than a fact: Dispatch's
+ * Repo field passes it (under the `repository-clone` preview) and nothing else does, so Trust's
+ * **Add repositories** and every other caller draw exactly the flat list they always did. With
+ * it, the list draws **On this machine** first, from `repos` and with no wait, and **On GitHub**
+ * under it from `useGitHubPicker`, whose rules (once per opening, debounced and aborted searches,
+ * nothing under two characters) are in `lib/github-picker.ts`. GitHub never gates the local rows.
  */
 
 /**
@@ -171,6 +183,8 @@ function ancestor(segments: string[], up: number): string | null {
 const LIST_GAP = 4;
 /** Tallest the dropdown ever gets, when the viewport has room for it. */
 const LIST_MAX_HEIGHT = 220;
+/** Tallest when the list holds two groups (On this machine and On GitHub), which need the room for their labels. */
+const GROUPED_LIST_MAX_HEIGHT = 360;
 /** Breathing room kept between the dropdown and the viewport's edge. */
 const VIEWPORT_MARGIN = 8;
 
@@ -194,24 +208,84 @@ export type ListPlacement = { left: number; width: number; maxHeight: number } &
 export function placeList(
   input: { top: number; bottom: number; left: number; width: number },
   viewportHeight: number,
+  listMaxHeight: number = LIST_MAX_HEIGHT,
 ): ListPlacement {
   const below = viewportHeight - input.bottom - LIST_GAP - VIEWPORT_MARGIN;
   const above = input.top - LIST_GAP - VIEWPORT_MARGIN;
   const { left, width } = input;
-  if (below >= LIST_MAX_HEIGHT || below >= above) {
+  if (below >= listMaxHeight || below >= above) {
     return {
       top: input.bottom + LIST_GAP,
       left,
       width,
-      maxHeight: Math.min(LIST_MAX_HEIGHT, below),
+      maxHeight: Math.min(listMaxHeight, below),
     };
   }
   return {
     bottom: viewportHeight - input.top + LIST_GAP,
     left,
     width,
-    maxHeight: Math.min(LIST_MAX_HEIGHT, above),
+    maxHeight: Math.min(listMaxHeight, above),
   };
+}
+
+/** One selectable row of the list: a checkout on this machine, or a repository on GitHub. */
+type SelectableRow = { kind: "local"; repo: string } | { kind: "github"; row: GitHubRepositoryRow };
+
+/** `<folder>/<name>` for a row's "clone to", short enough for a menu as narrow as its input; the tooltip has the whole path. */
+function cloneTarget(folder: string | null, name: string): string {
+  if (!folder) return name;
+  const parts = folder.replace(/\/+$/, "").split("/").filter(Boolean);
+  const tail = parts.slice(-2).join("/");
+  return `${parts.length > 2 ? "…/" : "/"}${tail}/${name}`;
+}
+
+function githubRowDetail(row: GitHubRepositoryRow, cloneFolder: string | null): string {
+  return row.onDisk ? "already on disk" : `clone to ${cloneTarget(cloneFolder, row.name)}`;
+}
+
+function GitHubNote({ note, onRetry }: { note: GitHubGroupNote; onRetry: () => void }): React.JSX.Element {
+  switch (note.kind) {
+    case "loading":
+      return <div className="combobox-note" role="status">Asking GitHub…</div>;
+    case "more":
+      return <div className="combobox-note">keep typing to narrow</div>;
+    case "empty":
+      return <div className="combobox-note">No matching repositories on GitHub.</div>;
+    case "type-more":
+      return <div className="combobox-note">No recent repository matches. Type two characters to search GitHub.</div>;
+    case "paused":
+      return (
+        <div className="combobox-note" role="status">
+          GitHub search paused until {new Date(note.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+        </div>
+      );
+    case "scope":
+      return (
+        <div className="combobox-note">
+          {note.omitted} {note.omitted === 1 ? "organization was" : "organizations were"} not searched. Type owner/name to search one.
+        </div>
+      );
+    case "sso":
+      return (
+        // The press must not move focus off the input, or the list closes before the click lands.
+        <div className="combobox-note is-warn" role="presentation" onMouseDown={(event) => event.preventDefault()}>
+          {note.note.org ? `${note.note.org} needs SSO authorization to be listed.` : "An organization needs SSO authorization to be listed."}{" "}
+          {note.note.authorizeUrl && (
+            <Tooltip label="Open GitHub to authorize this token for the organization, then type again">
+              <a href={note.note.authorizeUrl} target="_blank" rel="noreferrer">{CLONE_COPY.authorize}</a>
+            </Tooltip>
+          )}
+        </div>
+      );
+    case "error":
+      return (
+        // Its own mousedown never reaches the input's blur, so Sign in with gh and Retry can be pressed with the list open.
+        <div className="combobox-note combobox-note-refusal" role="presentation" onMouseDown={(event) => event.preventDefault()}>
+          <CloneRefusal error={{ code: note.error.code ?? "unknown", message: note.error.message, authorizeUrl: note.error.authorizeUrl ?? undefined }} onRetry={onRetry} />
+        </div>
+      );
+  }
 }
 
 export function RepoCombobox({
@@ -224,6 +298,7 @@ export function RepoCombobox({
   inputRef: externalInputRef,
   placeholder = "search repos or type a path…",
   disabled = false,
+  remote,
 }: {
   repos: string[];
   value: string;
@@ -263,6 +338,12 @@ export function RepoCombobox({
   placeholder?: string;
   /** A row mid-write. The list closes with the input rather than floating over a dead field. */
   disabled?: boolean;
+  /**
+   * Adds the **On GitHub** group under **On this machine**. Present only on Dispatch's Repo
+   * field. `cloneFolder` is where a clone lands (the saved folder, else the suggestion), for
+   * each row's "clone to <folder>/<name>"; null until the daemon has said.
+   */
+  remote?: { cloneFolder: string | null };
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -277,12 +358,28 @@ export function RepoCombobox({
   // Names, plus one disambiguating folder name on the rows a name alone cannot tell apart.
   // Derived from `matches` and not from `repos`, so the hint answers the list on screen.
   const options = repoOptionLabels(matches);
+
+  // The GitHub group: only with `remote`, and only for text that is a name (or empty). `picked` is
+  // the `owner/name` this group last wrote into the field, which is an answer and asks nothing.
+  const pickedRef = useRef<string | null>(null);
+  const remoteOn = remote !== undefined && !disabled;
+  const query: GitHubQuery = remoteOn ? githubQueryFor({ value, repos, picked: pickedRef.current }) : { kind: "none" };
+  const picker = useGitHubPicker({ active: remoteOn, open, query });
+  const group: GitHubGroup | null = remoteOn ? githubGroup(picker.state, query) : null;
+  const grouped = group !== null;
+  const hasGroup = group !== null && (group.rows.length > 0 || group.notes.length > 0);
+  // One highlight runs across both groups: the local rows, then the GitHub rows. Status rows
+  // (loading, an error, a pause, "keep typing") are never selectable.
+  const selectable: SelectableRow[] = [
+    ...matches.map((repo): SelectableRow => ({ kind: "local", repo })),
+    ...(group?.rows ?? []).map((row): SelectableRow => ({ kind: "github", row })),
+  ];
   // Nothing to offer once the text already equals the only remaining match. `disabled` is
   // read here too, but only to cover the single render before the effect below lands: it
   // stops a live dropdown being painted over a field that has just stopped taking input.
   // Suppressing the render is NOT what keeps it shut - see that effect.
   const showList =
-    open && !disabled && matches.length > 0 && !(matches.length === 1 && matches[0] === value);
+    open && !disabled && selectable.length + (hasGroup ? 1 : 0) > 0 && !(matches.length === 1 && matches[0] === value && !hasGroup);
 
   // Track the input so the portaled list stays glued to it. The scroll listener
   // captures, so an ancestor pane scrolling - not just the window - repositions.
@@ -290,7 +387,7 @@ export function RepoCombobox({
     if (!showList) return;
     function place(): void {
       const r = inputRef.current?.getBoundingClientRect();
-      if (r) setPos(placeList(r, window.innerHeight));
+      if (r) setPos(placeList(r, window.innerHeight, grouped ? GROUPED_LIST_MAX_HEIGHT : LIST_MAX_HEIGHT));
     }
     place();
     window.addEventListener("scroll", place, true);
@@ -301,7 +398,7 @@ export function RepoCombobox({
     };
     // `inputRef` is either the caller's ref object or this widget's own, both stable; it is
     // listed so a caller swapping refs re-places the list against the new input.
-  }, [showList, inputRef]);
+  }, [showList, inputRef, grouped]);
 
   // Collapse when focus/click leaves the widget. The list is portaled outside
   // rootRef, so it has to count as "inside" or picking an option would close
@@ -333,13 +430,14 @@ export function RepoCombobox({
 
   // Keep the highlighted row in range as the match list shrinks.
   useEffect(() => {
-    setActive((a) => Math.min(a, Math.max(0, matches.length - 1)));
-  }, [matches.length]);
+    setActive((a) => Math.max(0, Math.min(a, selectable.length - 1)));
+  }, [selectable.length]);
 
   // Keep the highlighted row visible while arrowing through a long repo list.
   useEffect(() => {
     if (!showList) return;
-    const el = listRef.current?.children[active] as HTMLElement | undefined;
+    // The options, not the list's children: a group label or a status row is a child too.
+    const el = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[active];
     el?.scrollIntoView({ block: "nearest" });
   }, [active, showList]);
 
@@ -350,19 +448,41 @@ export function RepoCombobox({
     setOpen(false);
   }
 
+  /** A GitHub row writes `owner/name` for the clone row to resolve; one already on disk writes its path. */
+  function chooseRow(row: GitHubRepositoryRow): void {
+    if (row.onDisk) {
+      pickedRef.current = null;
+      choose(row.onDisk.path);
+      return;
+    }
+    pickedRef.current = `${row.owner}/${row.name}`;
+    choose(pickedRef.current);
+  }
+
+  function chooseSelectable(item: SelectableRow): void {
+    if (item.kind === "local") chooseLocal(item.repo);
+    else chooseRow(item.row);
+  }
+
+  /** A checkout from the list: whatever GitHub row was picked before no longer describes the field. */
+  function chooseLocal(repo: string): void {
+    pickedRef.current = null;
+    choose(repo);
+  }
+
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>): void {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (!showList) setOpen(true);
-      else setActive((a) => Math.min(a + 1, matches.length - 1));
+      else setActive((a) => Math.max(0, Math.min(a + 1, selectable.length - 1)));
     } else if (e.key === "ArrowUp") {
       if (!showList) return;
       e.preventDefault();
       setActive((a) => Math.max(a - 1, 0));
     } else if (e.key === "Enter") {
-      if (showList && matches[active]) {
+      if (showList && selectable[active]) {
         e.preventDefault();
-        choose(matches[active]);
+        chooseSelectable(selectable[active]);
       }
     } else if (e.key === "Escape" && open) {
       // Close only the dropdown; keep the surrounding modal/popover open. The caller hears
@@ -372,6 +492,57 @@ export function RepoCombobox({
       setOpen(false);
       onEscape?.();
     }
+  }
+
+  function renderLocal(repo: string, name: string, hint: string | null, i: number): React.JSX.Element {
+    return (
+      <Tooltip key={repo} label={repo}>
+        <div
+          role="option"
+          // Focus stays in the input while the arrow keys move the highlight; -1 keeps
+          // the option out of the tab order, and its prevented mousedown never focuses it.
+          tabIndex={-1}
+          aria-selected={i === active}
+          className={`combobox-option${i === active ? " is-active" : ""}`}
+          onMouseEnter={() => setActive(i)}
+          onMouseDown={(e) => {
+            // Pick before the input's blur fires, so the click registers.
+            e.preventDefault();
+            chooseLocal(repo);
+          }}
+        >
+          <span className="combobox-option-name">{name}</span>
+          {hint && <span className="combobox-option-hint">{hint}</span>}
+        </div>
+      </Tooltip>
+    );
+  }
+
+  function renderGitHub(row: GitHubRepositoryRow, i: number): React.JSX.Element {
+    const full = `${row.owner}/${row.name}`;
+    return (
+      <Tooltip key={full} label={row.onDisk ? row.onDisk.path : remote?.cloneFolder ? `${full} - clones into ${remote.cloneFolder}` : full}>
+        <div
+          role="option"
+          tabIndex={-1}
+          aria-selected={i === active}
+          className={`combobox-option${i === active ? " is-active" : ""}`}
+          onMouseEnter={() => setActive(i)}
+          onMouseDown={(e) => {
+            e.preventDefault();
+            chooseRow(row);
+          }}
+        >
+          <span className="combobox-option-name">{full}</span>
+          <span className="combobox-option-hint combobox-gh-detail">
+            {row.visibility !== "public" && <span className="combobox-badge">{row.visibility}</span>}
+            {row.isFork && <span className="combobox-badge">fork</span>}
+            {row.archived && <span className="combobox-badge">archived</span>}
+            <span>{githubRowDetail(row, remote?.cloneFolder ?? null)}</span>
+          </span>
+        </div>
+      </Tooltip>
+    );
   }
 
   return (
@@ -388,6 +559,8 @@ export function RepoCombobox({
         disabled={disabled}
         value={value}
         onChange={(e) => {
+          // Typing makes the field the user's again: a GitHub row picked before is no longer its answer.
+          pickedRef.current = null;
           onChange(e.target.value);
           setOpen(true);
         }}
@@ -411,27 +584,26 @@ export function RepoCombobox({
             ref={listRef}
             style={pos}
           >
-            {options.map(({ repo, name, hint }, i) => (
-              <Tooltip key={repo} label={repo}>
-                <div
-                  role="option"
-                  // Focus stays in the input while the arrow keys move the highlight; -1 keeps
-                  // the option out of the tab order, and its prevented mousedown never focuses it.
-                  tabIndex={-1}
-                  aria-selected={i === active}
-                  className={`combobox-option${i === active ? " is-active" : ""}`}
-                  onMouseEnter={() => setActive(i)}
-                  onMouseDown={(e) => {
-                    // Pick before the input's blur fires, so the click registers.
-                    e.preventDefault();
-                    choose(repo);
-                  }}
-                >
-                  <span className="combobox-option-name">{name}</span>
-                  {hint && <span className="combobox-option-hint">{hint}</span>}
+            {group ? (
+              <>
+                {options.length > 0 && (
+                  <div role="group" aria-labelledby={`${listId}-local`}>
+                    <div className="combobox-group-label" id={`${listId}-local`}>On this machine</div>
+                    {options.map(({ repo, name, hint }, i) => renderLocal(repo, name, hint, i))}
+                  </div>
+                )}
+                <div role="group" aria-labelledby={`${listId}-github`}>
+                  <div className="combobox-group-label" id={`${listId}-github`}>
+                    On GitHub
+                    {group.login && <span className="combobox-group-sub"> signed in as {group.login}</span>}
+                  </div>
+                  {group.rows.map((row, i) => renderGitHub(row, options.length + i))}
+                  {group.notes.map((note, i) => <GitHubNote key={`${note.kind}-${i}`} note={note} onRetry={picker.retry} />)}
                 </div>
-              </Tooltip>
-            ))}
+              </>
+            ) : (
+              options.map(({ repo, name, hint }, i) => renderLocal(repo, name, hint, i))
+            )}
           </div>,
           document.body,
         )}

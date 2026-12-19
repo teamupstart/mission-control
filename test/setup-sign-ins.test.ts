@@ -171,7 +171,9 @@ test("the Setup row's enablement follows the flags captured for the read, not th
   let live = true;
   const view = await setupChecksView(setupDeps({
     flagEnabled: () => true,
-    shaperSignIns: { enabled: () => live, view: () => [LAPSED], config: () => config([shaper("acme", TARGET)], { acme: true }), folder: async () => { live = false; return []; } },
+    // The flag flips while the read waits on the PATH refresh, before the row's own enablement check.
+    refreshPath: async () => { live = false; },
+    shaperSignIns: { enabled: () => live, view: () => [LAPSED], config: () => config([shaper("acme", TARGET)], { acme: true }), folder: async () => [] },
   }));
   assert.equal(view.rows.some((row) => row.family === "sign-ins"), true, "a live flag that flips mid-read does not drop the row the stamp promised");
 });

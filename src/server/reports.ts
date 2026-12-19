@@ -471,19 +471,20 @@ export interface ReportReplyPort {
    * against the caller's delivered uncancelled request, native conversation, resident run, and
    * 24-hour window. Returns null without leaking other sessions when unverifiable.
    */
-  resolveReportRequest?(
+  resolveReportRequest(
     sessionId: string,
     options: {
       explicitRequestId?: string;
       inherited?: { requestId: string; conversationKey: string | null };
+      startingEpisode?: { identity: string | null; residentRunId: string | null };
     },
   ): ResolvedReportRequest | null;
   /** Inspect a Reply row inside an active SQLite transaction for joint read validation. */
-  inspectReplyForPair?(requestId: string): PairReplyInspection;
+  inspectReplyForPair(requestId: string): PairReplyInspection;
   /** Guarded DB write only (inside caller's transaction): mark one Reply handled as `read`. */
-  handleReplyForPairInTransaction?(requestId: string, at: number): boolean;
+  handleReplyForPairInTransaction(requestId: string, at: number): boolean;
   /** Post-commit publication after a joint read transaction commits. */
-  publishReplyHandled?(requestId: string, by: ReplyHandledBy): void;
+  publishReplyHandled(requestId: string, by: ReplyHandledBy): void;
 }
 
 export interface ReportManagerOptions {
@@ -887,6 +888,16 @@ export class ReportManager {
   async post(session: Session, input: PostReportBody): Promise<ReportItem> {
     const author = this.authorFor(session);
     const replaced = input.replaces ? this.replaceable(author, input.replaces) : null;
+    // Capture the caller's episode before awaiting document staging so an implicit request lookup
+    // after staging never binds to a later episode or replacement resident run.
+    const startingEpisode = this.replies
+      ? {
+          identity: this.registry.operatorReplyIdentity(session.id),
+          residentRunId: session.task?.id
+            ? (this.registry.listResidentRuns().find((run) => run.taskId === session.task!.id)?.id ?? null)
+            : null,
+        }
+      : undefined;
     const document = input.file ? await this.stageDocument(session, input.file) : null;
     const now = this.now();
     // The directory a document was copied into during the transaction, if any. The copy lands
@@ -943,7 +954,7 @@ export class ReportManager {
       throw error;
     }
     const { created, superseded, inheritedLink } = result;
-    this.bindRequest(created.id, session.id, input.requestId, inheritedLink);
+    this.bindRequest(created.id, session.id, input.requestId, inheritedLink, startingEpisode);
     const published = this.getRow(created.id) ?? created;
     if (superseded) this.registry.upsertReport(superseded);
     this.registry.upsertReport(published);
@@ -1003,13 +1014,15 @@ export class ReportManager {
     sessionId: string,
     explicitRequestId?: string,
     inherited?: { requestId: string; conversationKey: string | null },
+    startingEpisode?: { identity: string | null; residentRunId: string | null },
   ): void {
     if (!this.replies) return;
     try {
-      if (featureEnabled(FOCUSED_INBOX_FLAG_ID) && this.replies.resolveReportRequest) {
+      if (featureEnabled(FOCUSED_INBOX_FLAG_ID)) {
         const resolved = this.replies.resolveReportRequest(sessionId, {
           ...(explicitRequestId !== undefined ? { explicitRequestId } : {}),
           ...(inherited ? { inherited } : {}),
+          ...(startingEpisode ? { startingEpisode } : {}),
         });
         if (!resolved) return;
         openDb().prepare(
@@ -1017,6 +1030,15 @@ export class ReportManager {
            SET request_id = ?, request_link_source = ?, request_conversation_key = ?
            WHERE id = ? AND request_id IS NULL`,
         ).run(resolved.requestId, resolved.source, resolved.conversationKey, reportId);
+        return;
+      }
+      if (
+        startingEpisode !== undefined
+        && (
+          startingEpisode.identity === null
+          || this.registry.operatorReplyIdentity(sessionId) !== startingEpisode.identity
+        )
+      ) {
         return;
       }
       const requestId = this.replies.openRequestFor(sessionId);
@@ -1256,6 +1278,18 @@ export class ReportManager {
   }
 
   /**
+   * Filter waiting report rows by Inbox visibility, capturing the daemon visibility context once
+   * for the entire batch rather than reloading dismissals/mutes per item.
+   */
+  filterVisibleInInbox<T extends Pick<ReportItem, "rootId" | "author" | "readAt" | "supersededBy">>(
+    items: readonly T[],
+  ): T[] {
+    if (items.length === 0) return [];
+    const visibility = readDaemonReportVisibilityContext();
+    return items.filter((item) => isSharedReportVisibleInInbox(item, visibility));
+  }
+
+  /**
    * Transactional joint read (`POST /api/reports/:id/read-with-reply`, Focused Inbox Phase 4).
    *
    * Validates report existence, exact current version (refusing stale replacements rather than
@@ -1268,11 +1302,8 @@ export class ReportManager {
     if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) {
       return { ok: false, status: 404, error: "Paired report actions are not enabled." };
     }
-    if (
-      !this.replies?.inspectReplyForPair
-      || !this.replies.handleReplyForPairInTransaction
-      || !this.replies.publishReplyHandled
-    ) {
+    const replies = this.replies;
+    if (!replies) {
       return { ok: false, status: 503, error: "Replies are unavailable in this build." };
     }
 
@@ -1295,7 +1326,7 @@ export class ReportManager {
           });
         }
 
-        const replyInspection = this.replies!.inspectReplyForPair!(input.replyId);
+        const replyInspection = replies.inspectReplyForPair(input.replyId);
         if (replyInspection.status === "missing") {
           abort({ ok: false, status: 404, error: "The linked reply is no longer in the inbox." });
         }
@@ -1394,7 +1425,7 @@ export class ReportManager {
             error: "This report changed while marking read. Refresh and try again.",
           });
         }
-        const replyChanged = this.replies!.handleReplyForPairInTransaction!(input.replyId, at);
+        const replyChanged = replies.handleReplyForPairInTransaction(input.replyId, at);
         if (!replyChanged) {
           abort({
             ok: false,
@@ -1413,7 +1444,7 @@ export class ReportManager {
 
     // Publish only after the joint transaction committed.
     this.registry.upsertReport(outcome.report);
-    this.replies.publishReplyHandled(input.replyId, "read");
+    replies.publishReplyHandled(input.replyId, "read");
     return outcome;
   }
 

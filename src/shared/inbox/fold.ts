@@ -25,7 +25,7 @@ import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-fail
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
-import { projectVisibleReplyGroups } from "./reply-groups.ts";
+import { filterVisibleReplies, projectVisibleReplyGroups } from "./reply-groups.ts";
 import { projectReportReplyPairs, standaloneReplyMembershipRevision } from "./report-pairs.ts";
 
 /**
@@ -1065,18 +1065,12 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   let replyMembershipRevision: string | undefined;
 
   if (input.focusedInbox) {
-    const repliesCategoryOn = inboxCategoryOn(input.categories, "replies");
-    const visibleReplies: VoiceReplyItem[] = [];
-    if (repliesCategoryOn) {
-      const seenReplyIds = new Set<string>();
-      for (const reply of input.voiceReplies ?? []) {
-        if (!reply.id || seenReplyIds.has(reply.id)) continue;
-        seenReplyIds.add(reply.id);
-        if (input.mutedReplySpeakers?.has(reply.author.key)) continue;
-        if (input.replyExpiresBefore !== undefined && reply.filedAt <= input.replyExpiresBefore) continue;
-        visibleReplies.push(reply);
-      }
-    }
+    const visibleReplies = filterVisibleReplies({
+      voiceReplies: input.voiceReplies,
+      mutedReplySpeakers: input.mutedReplySpeakers,
+      categories: input.categories,
+      replyExpiresBefore: input.replyExpiresBefore,
+    });
 
     const pairProjection = projectReportReplyPairs({ visibleReports, visibleReplies });
     pairedReplyByReportId = pairProjection.pairedReplyByReportId;
@@ -1089,10 +1083,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
 
     const replyGroups = projectVisibleReplyGroups({
       voiceReplies: visibleReplies,
-      mutedReplySpeakers: input.mutedReplySpeakers,
-      categories: input.categories,
       pairedReplyIds: effectivePairedReplyIds,
-      replyExpiresBefore: input.replyExpiresBefore,
     });
     replyMembershipRevision = standaloneReplyMembershipRevision(replyGroups, effectivePairedReplyIds);
     for (const group of replyGroups) {

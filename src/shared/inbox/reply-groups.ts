@@ -245,6 +245,28 @@ const byFilingOrder = (a: VoiceReplyItem, b: VoiceReplyItem): number =>
   a.filedAt - b.filedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /**
+ * Filter unread voice Replies by the single shared visibility rule: Replies category, muted
+ * speakers, paired extras (Phase 4 seam), expiry cutoff, and duplicate IDs.
+ */
+export function filterVisibleReplies(input: ProjectReplyGroupsInput): VoiceReplyItem[] {
+  if (!inboxCategoryOn(input.categories, "replies")) return [];
+  const raw = input.voiceReplies;
+  if (!raw?.length) return [];
+
+  const seenIds = new Set<string>();
+  const visible: VoiceReplyItem[] = [];
+  for (const reply of raw) {
+    if (!reply.id || seenIds.has(reply.id)) continue;
+    seenIds.add(reply.id);
+    if (input.mutedReplySpeakers?.has(reply.author.key)) continue;
+    if (input.pairedReplyIds?.has(reply.id)) continue;
+    if (input.replyExpiresBefore !== undefined && reply.filedAt <= input.replyExpiresBefore) continue;
+    visible.push(reply);
+  }
+  return visible;
+}
+
+/**
  * Pure projection over the currently visible standalone unread Replies.
  *
  * Filters category visibility, speaker mutes, paired extras (Phase 4 seam), expiry cutoffs, and
@@ -253,18 +275,11 @@ const byFilingOrder = (a: VoiceReplyItem, b: VoiceReplyItem): number =>
  * oldest unread with deterministic ID and group-key tie-breaks.
  */
 export function projectVisibleReplyGroups(input: ProjectReplyGroupsInput): VisibleReplyGroup[] {
-  if (!inboxCategoryOn(input.categories, "replies")) return [];
-  const raw = input.voiceReplies;
-  if (!raw?.length) return [];
+  const visible = filterVisibleReplies(input);
+  if (visible.length === 0) return [];
 
-  const seenIds = new Set<string>();
   const buckets = new Map<string, VoiceReplyItem[]>();
-  for (const reply of raw) {
-    if (!reply.id || seenIds.has(reply.id)) continue;
-    seenIds.add(reply.id);
-    if (input.mutedReplySpeakers?.has(reply.author.key)) continue;
-    if (input.pairedReplyIds?.has(reply.id)) continue;
-    if (input.replyExpiresBefore !== undefined && reply.filedAt <= input.replyExpiresBefore) continue;
+  for (const reply of visible) {
     const key = voiceReplyGroupKey(reply);
     const list = buckets.get(key);
     if (list) list.push(reply);

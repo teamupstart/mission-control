@@ -94,7 +94,8 @@ export function InboxAnswer({
             className="btn"
             tooltip={`Dispatch the follow-up task this ${noun} already started. It is never filed twice; if that task was deleted, you are asked for instructions for a new one`}
             disabled={busy}
-            cardOpen
+            cardOpen={enableDictation}
+            voiceEnabled={enableDictation}
             onClick={() => run(onFollowUp, "")}
           />
         ),
@@ -169,6 +170,7 @@ export function InboxAnswer({
               tooltip={sendBlockedReason ?? `Send this reply to the agent as your message (Cmd+Enter in the reply box). It marks the ${noun} read`}
               disabled={busy || !draft.trim() || Boolean(sendBlockedReason)}
               cardOpen={enableDictation}
+              voiceEnabled={enableDictation}
               onDictate={enableDictation ? text => run(onReply, text) : undefined}
               dictateDisabled={busy || Boolean(sendBlockedReason)}
               onClick={() => run(onReply, draft)}
@@ -182,6 +184,7 @@ export function InboxAnswer({
               tooltip={`Dispatch a new task in this ${noun}'s repository with your words and the ${noun} as context (Cmd+Enter in the box). It marks the ${noun} read once the task is dispatched`}
               disabled={busy || !draft.trim()}
               cardOpen={enableDictation}
+              voiceEnabled={enableDictation}
               onDictate={enableDictation ? text => run(onFollowUp, text) : undefined}
               dictateDisabled={busy}
               onClick={() => run(onFollowUp, draft)}

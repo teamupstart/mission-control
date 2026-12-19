@@ -4091,7 +4091,7 @@ An agent tells you it has finished something you need to read with the Mission C
 reports), and `requestId` (the originating request id from a `[mission-control:...]` request marker
 when answering a specific operator request). A standalone report needs no `requestId` and creates
 no Reply; under [Focused Inbox](attention-and-alerts.md#focused-inbox-preview), a verified
-`requestId` (or unique open request on older clients) lets the Inbox pair a matching unread Reply
+`requestId` (or, when omitted, the only open request for this session within 24 hours) lets the Inbox pair a matching unread Reply
 beside the report without copying Reply text into permanent report storage or altering report
 history on `GET /api/sessions/:id/reports`. The tool returns at once with a receipt naming the report's id (`r-42`) and telling the
 agent not to wait for a reply. Its description tells the agent when to report: by default, when

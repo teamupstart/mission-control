@@ -7,19 +7,25 @@ import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { comparePairedReplyToReport } from "@shared/inbox/report-pairs.ts";
 import { reportUpdatedNote, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import { hasInlineExternalLink, plainLinkText, safeExternalHref } from "@shared/inbox-links.ts";
-import { NO_SPOKEN_VERSION, REPLY_DELIVERY_REASON_LABELS, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
+import { REPLY_DELIVERY_REASON_LABELS, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { rememberReplyDraftSource, reportDraft } from "../lib/reportDrafts.ts";
 import { useReportAuthorIdentity, type ReportPublishState } from "../lib/sessionReports.ts";
 import { relativeTime } from "../lib/format.ts";
 import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
-import { readHistory } from "../lib/transcript-history.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { InboxHead } from "./InboxHead.tsx";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxAnswer } from "./InboxAnswer.tsx";
 import { InboxWrittenPreview } from "./InboxWrittenPreview.tsx";
 import { InlineLinks } from "./InlineLinks.tsx";
-import { replyDraftKey, type InboxReplyControls } from "./ReplyCard.tsx";
+import {
+  historyUnavailableCopy,
+  replyDraftKey,
+  ReplyHandoffGuard,
+  ReplyTimestamp,
+  useReplyCardControls,
+  type InboxReplyControls,
+} from "./ReplyCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -150,10 +156,16 @@ export function ReportCard({
     if (!pairedReply || !onMarkReadWithReply || pairBusy) return;
     setPairBusy(true);
     setPairError(null);
-    void onMarkReadWithReply(report, pairedReply).then((refused) => {
-      setPairBusy(false);
-      if (refused) setPairError(refused);
-    });
+    void onMarkReadWithReply(report, pairedReply).then(
+      (refused) => {
+        setPairBusy(false);
+        if (refused) setPairError(refused);
+      },
+      (err) => {
+        setPairBusy(false);
+        setPairError(err instanceof Error ? err.message : "Could not mark the report and reply read together.");
+      },
+    );
   };
   // A report opened from its notification may already be read; there is nothing to mark.
   const markRead = (drafting: boolean) => report.readAt === null ? (
@@ -376,23 +388,13 @@ function ReportDocumentControls({
   );
 }
 
-function PairedReplyTimestamp({ filedAt, now }: { filedAt: number; now?: number }): React.JSX.Element {
-  const date = new Date(filedAt);
-  const valid = Number.isFinite(filedAt) && !Number.isNaN(date.getTime());
-  const time = (
-    <time className="voice-reply-time" dateTime={valid ? date.toISOString() : undefined}>
-      {relativeTime(filedAt, now)}
-    </time>
-  );
-  return valid ? <Tooltip label={date.toLocaleString()}>{time}</Tooltip> : time;
-}
-
 /**
  * Focused Inbox Phase 4: the verified paired Reply surfaced alongside its Report under
  * "Additional details". Collapses ONLY an exact repeat behind "Show original"; keeps unique
  * details, caveats, truncated/uncertain content, independent Play/Mark reply read/Open
  * conversation/Mute, and an independent composer whose draft (`reply:<id>`) follows the original
- * across reparenting.
+ * across reparenting. All nested buttons pass `voiceEnabled={false}` so Report-level voice
+ * commands (such as "mark read") always target the Report itself.
  */
 function PairedReplySection({
   report,
@@ -423,9 +425,6 @@ function PairedReplySection({
     () => hasExistingDraft || reply.followUpTaskId !== null,
   );
   const [error, setError] = useState<string | null>(null);
-  const [unavailable, setUnavailable] = useState<string | null>(reply.playable ? null : NO_SPOKEN_VERSION);
-  const [confirmedTargetId, setConfirmedTargetId] = useState<string | null>(null);
-  const [serverHandoff, setServerHandoff] = useState<{ sessionId: string; targetName: string; message: string } | null>(null);
 
   useEffect(() => {
     rememberReplyDraftSource({ replyId: reply.id, sessionId: reply.sessionId, authorName: name, title: replyTitle(reply.text) });
@@ -441,60 +440,23 @@ function PairedReplySection({
     }
   }, [draftKey, reply.followUpTaskId, deepLinked]);
 
-  const playUnavailable = controls?.playUnavailable;
-  const voiceRevision = controls?.voiceRevision;
-  useEffect(() => {
-    if (!reply.playable || !playUnavailable) return;
-    let current = true;
-    void playUnavailable(reply).then((reason) => { if (current) setUnavailable(reason); });
-    return () => { current = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the Reply's identity is its id
-  }, [reply.id, reply.playable, voiceRevision, playUnavailable]);
-
-  const target = controls ? controls.targetFor(reply) : null;
-  const liveTargetId = target?.kind === "live" ? target.sessionId : null;
-  useEffect(() => {
-    if (confirmedTargetId !== null && confirmedTargetId !== liveTargetId) setConfirmedTargetId(null);
-    if (serverHandoff !== null && serverHandoff.sessionId !== liveTargetId) setServerHandoff(null);
-  }, [reply.id, liveTargetId, confirmedTargetId, serverHandoff]);
-
-  const isReplacementSession = focusedInbox && target?.kind === "live" && target.sessionId !== reply.sessionId;
-  const targetChanged = focusedInbox && target?.kind === "live" && (isReplacementSession || serverHandoff?.sessionId === target.sessionId);
-  const needsHandoffConfirm = targetChanged && confirmedTargetId !== target.sessionId;
-  const currentTargetName =
-    serverHandoff?.targetName
-    ?? (liveTargetId ? controls?.sessionNameFor?.(liveTargetId) : null)
-    ?? name;
-
-  const job = controls?.playing(reply) ?? null;
-  const playReason = job ? null : unavailable;
-  const sessionLive = Boolean(reply.sessionId) && Boolean(controls?.liveSessionIds?.has(reply.sessionId));
-  const hasCachedHistory = Boolean(reply.sessionId) && readHistory(reply.sessionId) !== null;
-  const showHistoryUnavailable = focusedInbox && controls?.liveSessionIds !== undefined && !sessionLive && !hasCachedHistory;
+  const {
+    target,
+    liveTargetId,
+    needsHandoffConfirm,
+    currentTargetName,
+    handoffMessage,
+    confirmHandoff,
+    sendReply,
+    job,
+    playReason,
+    sessionLive,
+    showHistoryUnavailable,
+  } = useReplyCardControls(reply, controls, name, focusedInbox);
 
   const act = (work: () => Promise<string | null>) => () => {
     setError(null);
     void work().then((refused) => { if (refused) setError(refused); });
-  };
-
-  const sendReply = async (text: string): Promise<string | null> => {
-    if (!controls) return "Replies are unavailable.";
-    if (needsHandoffConfirm) return `Not sent. Allow the send to ${currentTargetName} first.`;
-    if (controls.onReplyWithHandoff) {
-      const res = await controls.onReplyWithHandoff(
-        reply,
-        text,
-        targetChanged && confirmedTargetId === liveTargetId ? confirmedTargetId ?? undefined : undefined,
-      );
-      if (res.error && res.code === "target-changed" && res.currentTargetSessionId) {
-        setConfirmedTargetId(null);
-        const targetName = res.currentTargetName ?? currentTargetName;
-        setServerHandoff({ sessionId: res.currentTargetSessionId, targetName, message: res.error });
-        return `Not sent. Allow the send to ${targetName} first.`;
-      }
-      return res.error;
-    }
-    return controls.onReply(reply, text);
   };
 
   return (
@@ -506,7 +468,7 @@ function PairedReplySection({
       <header className="agent-report-additional-head">
         <span className="inbox-written-preview-label">Additional details</span>
         <span className="dim"> · Matching reply · </span>
-        <PairedReplyTimestamp filedAt={reply.filedAt} now={now} />
+        <ReplyTimestamp filedAt={reply.filedAt} now={now} />
         {reply.followUpTaskId !== null && (
           <span className="voice-reply-original-tag"> · Follow-up retry pending</span>
         )}
@@ -573,11 +535,7 @@ function PairedReplySection({
         <p className="inbox-line dim">This reply is longer than the inbox keeps. The rest is in the conversation.</p>
       )}
       {showHistoryUnavailable && (
-        <p className="inbox-line dim voice-reply-history-unavailable">
-          {reply.truncated
-            ? "Conversation history is no longer available in this window. Showing the stored start of this reply (truncated at 64 KiB)."
-            : "Conversation history is no longer available in this window. The full stored copy of this reply remains available here."}
-        </p>
+        <p className="inbox-line dim voice-reply-history-unavailable">{historyUnavailableCopy(reply)}</p>
       )}
 
       <div className="agent-report-actions agent-report-additional-actions">
@@ -587,6 +545,7 @@ function PairedReplySection({
             name={author}
             label={showOriginal ? "Hide original" : "Show original"}
             className="btn btn-ghost"
+            voiceEnabled={false}
             ariaExpanded={showOriginal}
             ariaControls={showOriginal ? originalId : undefined}
             tooltip={showOriginal
@@ -603,6 +562,7 @@ function PairedReplySection({
               label="Mark reply read"
               ariaLabel="Mark linked reply read"
               className="btn btn-ghost"
+              voiceEnabled={false}
               tooltip="Mark only this linked reply read. The report stays unread"
               onClick={act(() => controls.onMarkRead(reply))}
             />
@@ -612,6 +572,7 @@ function PairedReplySection({
               label={job ? "Stop" : "Play"}
               ariaLabel={job ? "Stop playing linked reply" : "Play linked reply"}
               className="btn btn-ghost"
+              voiceEnabled={false}
               disabled={job ? job.state === "stopping" : playReason !== null}
               tooltip={job ? "Stop playing this reply" : playReason ?? `Hear ${name}'s spoken version again, in its own voice. Playing never marks it read`}
               onClick={act(() => controls.onPlay(reply))}
@@ -622,6 +583,7 @@ function PairedReplySection({
               label={composerOpen ? "Hide reply composer" : "Reply to original"}
               ariaLabel={composerOpen ? "Hide composer for linked reply" : "Reply or follow up on linked reply"}
               className="btn btn-ghost"
+              voiceEnabled={false}
               ariaExpanded={composerOpen}
               tooltip="Reply to or follow up on this linked reply independently of the report"
               onClick={() => setComposerOpen((current) => !current)}
@@ -633,6 +595,7 @@ function PairedReplySection({
                 label="Open conversation"
                 ariaLabel="Open conversation for linked reply"
                 className="btn btn-ghost"
+                voiceEnabled={false}
                 tooltip="Open this reply's conversation without marking anything read"
                 onClick={() => controls.onOpenSession!(reply.sessionId)}
               />
@@ -643,6 +606,7 @@ function PairedReplySection({
               name={author}
               label={`Mute ${name}'s replies`}
               className="btn btn-ghost"
+              voiceEnabled={false}
               tooltip={`Stop listing ${name}'s replies in the inbox. Nothing is marked read and replies are still filed`}
               onClick={act(() => controls.onMute(reply))}
             />
@@ -656,19 +620,13 @@ function PairedReplySection({
       {composerOpen && controls && target && (
         <div className="agent-report-additional-composer">
           {needsHandoffConfirm && liveTargetId && (
-            <div className="voice-reply-handoff-guard" role="status">
-              <p className="inbox-line">
-                {serverHandoff?.message ?? `The originating conversation changed. ${name} is now running in "${currentTargetName}". Your draft was not sent automatically.`}
-              </p>
-              <InboxActionButton
-                action="confirm-handoff"
-                name={author}
-                label={`Allow send to ${currentTargetName}`}
-                className="btn btn-ghost"
-                tooltip={`Confirm sending your reply to ${currentTargetName} instead of the original conversation`}
-                onClick={() => setConfirmedTargetId(liveTargetId)}
-              />
-            </div>
+            <ReplyHandoffGuard
+              author={author}
+              targetName={currentTargetName}
+              message={handoffMessage}
+              voiceEnabled={false}
+              onConfirm={confirmHandoff}
+            />
           )}
           <InboxAnswer
             noun="reply"

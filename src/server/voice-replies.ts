@@ -1235,8 +1235,16 @@ export class ReplyManager {
     if (deleted) this.emptyWalSoon();
   }
 
+  /**
+   * Whether a legacy substitution candidate report (written with `request_link_source IS NULL`
+   * when `focused-inbox` is off) stands in for this request. Verified Phase 4 links carry
+   * `request_link_source IS NOT NULL` and never suppress a pending supplemental Reply even if
+   * `focused-inbox` is later turned off before that Reply settles.
+   */
   private reportBound(requestId: string): boolean {
-    return !!openDb().prepare("SELECT 1 FROM reports WHERE request_id = ? LIMIT 1").get(requestId);
+    return !!openDb()
+      .prepare("SELECT 1 FROM reports WHERE request_id = ? AND request_link_source IS NULL LIMIT 1")
+      .get(requestId);
   }
 
   /**
@@ -2256,15 +2264,16 @@ export class ReplyManager {
    *   confirmed for late posts, and resolving multiple open candidates). Rejects forged or
    *   unverifiable IDs by returning null without falling back or leaking other sessions.
    * - `inherited` (from `replaces`): carries the verified link only when the same uncancelled
-   *   request, verified conversation, and resident run continue.
-   * - Omitted (older clients): links only when uniquely established by a single open uncancelled
-   *   request within 24h for this caller.
+   *   request within 24h, verified conversation, and resident run continue.
+   * - Omitted `requestId`: links only when uniquely established by a single open uncancelled
+   *   request within 24h for this caller in the episode that started the post.
    */
   resolveReportRequest(
     sessionId: string,
     options: {
       explicitRequestId?: string;
       inherited?: { requestId: string; conversationKey: string | null };
+      startingEpisode?: { identity: string | null; residentRunId: string | null };
     } = {},
   ): ResolvedReportRequest | null {
     if (!this.enabled || !focusedInboxEnabled()) return null;
@@ -2341,10 +2350,20 @@ export class ReplyManager {
          FROM operator_request_deliveries WHERE request_id = ?`,
       ).get(options.inherited.requestId) as DeliveryRow | undefined;
       if (!delivery) return null;
-      const convKey = verifyDelivery(delivery, false);
+      const convKey = verifyDelivery(delivery, true);
       if (!convKey) return null;
       if (options.inherited.conversationKey && options.inherited.conversationKey !== convKey) return null;
       return { requestId: delivery.request_id, source: "inherited", conversationKey: convKey };
+    }
+
+    if (
+      options.startingEpisode !== undefined
+      && (
+        options.startingEpisode.identity !== liveIdentity
+        || options.startingEpisode.residentRunId !== liveResidentRunId
+      )
+    ) {
+      return null;
     }
 
     const open = d.prepare(

@@ -1,5 +1,6 @@
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { HintName } from "@shared/inbox.ts";
 import {
   buildReplyGroupLocalSummary,
   type ReplyGroupTimelineEntry,
@@ -85,12 +86,12 @@ export interface InboxReplyControls {
   sessionNameFor?: (sessionId: string) => string | null;
 }
 
-function ReplyTimestamp({ filedAt }: { filedAt: number }): React.JSX.Element {
+export function ReplyTimestamp({ filedAt, now }: { filedAt: number; now?: number }): React.JSX.Element {
   const date = new Date(filedAt);
   const valid = Number.isFinite(filedAt) && !Number.isNaN(date.getTime());
   const time = (
     <time className="voice-reply-time" dateTime={valid ? date.toISOString() : undefined}>
-      {relativeTime(filedAt)}
+      {relativeTime(filedAt, now)}
     </time>
   );
   return valid ? <Tooltip label={date.toLocaleString()}>{time}</Tooltip> : time;
@@ -101,10 +102,131 @@ function handoffRefusedCopy(targetName: string): string {
   return `Not sent. Allow the send to ${targetName} first.`;
 }
 
-function historyUnavailableCopy(reply: Pick<VoiceReplyItem, "truncated">): string {
+export function historyUnavailableCopy(reply: Pick<VoiceReplyItem, "truncated">): string {
   return reply.truncated
     ? "Conversation history is no longer available in this window. Showing the stored start of this reply (truncated at 64 KiB)."
     : "Conversation history is no longer available in this window. The full stored copy of this reply remains available here.";
+}
+
+/**
+ * Shared state and guard logic for a single voice Reply surface (`ReplyCard` and `ReportCard`'s
+ * `PairedReplySection`): playability probe, replacement-target / changed-conversation handoff
+ * guard, live-session / cached-history availability, and guarded send.
+ */
+export function useReplyCardControls(
+  reply: VoiceReplyItem,
+  controls: InboxReplyControls | undefined,
+  authorName: string,
+  focusedInbox: boolean,
+) {
+  const [unavailable, setUnavailable] = useState<string | null>(reply.playable ? null : NO_SPOKEN_VERSION);
+  const playUnavailable = controls?.playUnavailable;
+  const voiceRevision = controls?.voiceRevision;
+  useEffect(() => {
+    if (!reply.playable || !playUnavailable) return;
+    let current = true;
+    void playUnavailable(reply).then((reason) => { if (current) setUnavailable(reason); });
+    return () => { current = false; };
+    // Asked again when voice state changes: a mute, a call, playback off or a voice download.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the Reply's identity is its id
+  }, [reply.id, reply.playable, voiceRevision, playUnavailable]);
+
+  // Replacement-target / changed-conversation protection (Focused Inbox Phase 3):
+  // Never silently send an old draft to a replacement resident or a reset conversation.
+  const target = controls ? controls.targetFor(reply) : null;
+  const [confirmedTargetId, setConfirmedTargetId] = useState<string | null>(null);
+  const [serverHandoff, setServerHandoff] = useState<{ sessionId: string; targetName: string; message: string } | null>(null);
+  const liveTargetId = target?.kind === "live" ? target.sessionId : null;
+  useEffect(() => {
+    if (confirmedTargetId !== null && confirmedTargetId !== liveTargetId) setConfirmedTargetId(null);
+    if (serverHandoff !== null && serverHandoff.sessionId !== liveTargetId) setServerHandoff(null);
+  }, [reply.id, liveTargetId, confirmedTargetId, serverHandoff]);
+
+  const isReplacementSession = focusedInbox && target?.kind === "live" && target.sessionId !== reply.sessionId;
+  const targetChanged = focusedInbox && target?.kind === "live" && (isReplacementSession || serverHandoff?.sessionId === target.sessionId);
+  const needsHandoffConfirm = targetChanged && confirmedTargetId !== target.sessionId;
+  const currentTargetName =
+    serverHandoff?.targetName
+    ?? (liveTargetId ? controls?.sessionNameFor?.(liveTargetId) : null)
+    ?? authorName;
+  const handoffMessage =
+    serverHandoff?.message
+    ?? `The originating conversation changed. ${authorName} is now running in "${currentTargetName}". Your draft was not sent automatically.`;
+
+  const job = controls?.playing(reply) ?? null;
+  const playReason = job ? null : unavailable;
+  const sessionLive = Boolean(reply.sessionId) && Boolean(controls?.liveSessionIds?.has(reply.sessionId));
+  const hasCachedHistory = Boolean(reply.sessionId) && readHistory(reply.sessionId) !== null;
+  const showHistoryUnavailable = focusedInbox && controls?.liveSessionIds !== undefined && !sessionLive && !hasCachedHistory;
+
+  const confirmHandoff = () => {
+    if (liveTargetId) setConfirmedTargetId(liveTargetId);
+  };
+
+  const sendReply = async (text: string): Promise<string | null> => {
+    if (!controls) return "Replies are unavailable.";
+    if (needsHandoffConfirm) return handoffRefusedCopy(currentTargetName);
+    if (controls.onReplyWithHandoff) {
+      const res = await controls.onReplyWithHandoff(
+        reply,
+        text,
+        targetChanged && confirmedTargetId === liveTargetId ? confirmedTargetId ?? undefined : undefined,
+      );
+      if (res.error && res.code === "target-changed" && res.currentTargetSessionId) {
+        setConfirmedTargetId(null);
+        const targetName = res.currentTargetName ?? currentTargetName;
+        setServerHandoff({ sessionId: res.currentTargetSessionId, targetName, message: res.error });
+        // The handoff guard above the box carries the daemon's sentence; the alert only points at it.
+        return handoffRefusedCopy(targetName);
+      }
+      return res.error;
+    }
+    return controls.onReply(reply, text);
+  };
+
+  return {
+    target,
+    liveTargetId,
+    needsHandoffConfirm,
+    currentTargetName,
+    handoffMessage,
+    confirmHandoff,
+    sendReply,
+    job,
+    playReason,
+    sessionLive,
+    showHistoryUnavailable,
+  };
+}
+
+/** Shared replacement-target confirmation banner used by `ReplyCard` and `PairedReplySection`. */
+export function ReplyHandoffGuard({
+  author,
+  targetName,
+  message,
+  onConfirm,
+  voiceEnabled = true,
+}: {
+  author: HintName;
+  targetName: string;
+  message: string;
+  onConfirm: () => void;
+  voiceEnabled?: boolean;
+}): React.JSX.Element {
+  return (
+    <div className="voice-reply-handoff-guard" role="status">
+      <p className="inbox-line">{message}</p>
+      <InboxActionButton
+        action="confirm-handoff"
+        name={author}
+        label={`Allow send to ${targetName}`}
+        className="btn btn-ghost"
+        voiceEnabled={voiceEnabled}
+        tooltip={`Confirm sending your reply to ${targetName} instead of the original conversation`}
+        onClick={onConfirm}
+      />
+    </div>
+  );
 }
 
 /**
@@ -151,67 +273,25 @@ export function ReplyCard({
     rememberReplyDraftSource({ replyId: reply.id, sessionId: reply.sessionId, authorName: name, title });
   }, [reply.id, reply.sessionId, name, title]);
 
-  const job = controls.playing(reply);
   const [error, setError] = useState<string | null>(null);
-  const [unavailable, setUnavailable] = useState<string | null>(reply.playable ? null : NO_SPOKEN_VERSION);
-  const { playUnavailable, voiceRevision } = controls;
-  useEffect(() => {
-    if (!reply.playable) return;
-    let current = true;
-    void playUnavailable(reply).then(reason => { if (current) setUnavailable(reason); });
-    return () => { current = false; };
-    // Asked again when voice state changes: a mute, a call, playback off or a voice download.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the Reply's identity is its id
-  }, [reply.id, reply.playable, voiceRevision, playUnavailable]);
-
-  // Replacement-target / changed-conversation protection (Focused Inbox Phase 3):
-  // Never silently send an old draft to a replacement resident or a reset conversation.
-  const target = controls.targetFor(reply);
-  const [confirmedTargetId, setConfirmedTargetId] = useState<string | null>(null);
-  const [serverHandoff, setServerHandoff] = useState<{ sessionId: string; targetName: string; message: string } | null>(null);
-  const liveTargetId = target.kind === "live" ? target.sessionId : null;
-  useEffect(() => {
-    if (confirmedTargetId !== null && confirmedTargetId !== liveTargetId) setConfirmedTargetId(null);
-    if (serverHandoff !== null && serverHandoff.sessionId !== liveTargetId) setServerHandoff(null);
-  }, [reply.id, liveTargetId, confirmedTargetId, serverHandoff]);
-
-  const isReplacementSession = focusedInbox && target.kind === "live" && target.sessionId !== reply.sessionId;
-  const targetChanged = focusedInbox && target.kind === "live" && (isReplacementSession || serverHandoff?.sessionId === target.sessionId);
-  const needsHandoffConfirm = targetChanged && confirmedTargetId !== target.sessionId;
-  const currentTargetName =
-    serverHandoff?.targetName
-    ?? (liveTargetId ? controls.sessionNameFor?.(liveTargetId) : null)
-    ?? name;
-
-  const sessionLive = Boolean(reply.sessionId) && Boolean(controls.liveSessionIds?.has(reply.sessionId));
-  const hasCachedHistory = Boolean(reply.sessionId) && readHistory(reply.sessionId) !== null;
-  const showHistoryUnavailable = focusedInbox && controls.liveSessionIds !== undefined && !sessionLive && !hasCachedHistory;
+  const {
+    target,
+    liveTargetId,
+    needsHandoffConfirm,
+    currentTargetName,
+    handoffMessage,
+    confirmHandoff,
+    sendReply,
+    job,
+    playReason,
+    sessionLive,
+    showHistoryUnavailable,
+  } = useReplyCardControls(reply, controls, name, focusedInbox);
 
   const act = (work: () => Promise<string | null>) => () => {
     setError(null);
     void work().then(refused => { if (refused) setError(refused); });
   };
-  const sendReply = async (text: string): Promise<string | null> => {
-    if (needsHandoffConfirm) return handoffRefusedCopy(currentTargetName);
-    if (controls.onReplyWithHandoff) {
-      const res = await controls.onReplyWithHandoff(
-        reply,
-        text,
-        targetChanged && confirmedTargetId === liveTargetId ? confirmedTargetId ?? undefined : undefined,
-      );
-      if (res.error && res.code === "target-changed" && res.currentTargetSessionId) {
-        setConfirmedTargetId(null);
-        const targetName = res.currentTargetName ?? currentTargetName;
-        setServerHandoff({ sessionId: res.currentTargetSessionId, targetName, message: res.error });
-        // The handoff guard above the box carries the daemon's sentence; the alert only points at it.
-        return handoffRefusedCopy(targetName);
-      }
-      return res.error;
-    }
-    return controls.onReply(reply, text);
-  };
-
-  const playReason = job ? null : unavailable;
   const inGroup = memberOrdinal !== undefined && memberTotal !== undefined;
   const cardFacts: ReactNode[] = [
     <ReplyTimestamp key="time" filedAt={reply.filedAt} />,
@@ -281,26 +361,19 @@ export function ReplyCard({
           <p className="inbox-line dim voice-reply-history-unavailable">{historyUnavailableCopy(reply)}</p>
         )}
         {needsHandoffConfirm && liveTargetId && (
-          <div className="voice-reply-handoff-guard" role="status">
-            <p className="inbox-line">
-              {serverHandoff?.message ?? `The originating conversation changed. ${name} is now running in "${currentTargetName}". Your draft was not sent automatically.`}
-            </p>
-            <InboxActionButton
-              action="confirm-handoff"
-              name={author}
-              label={`Allow send to ${currentTargetName}`}
-              className="btn btn-ghost"
-              tooltip={`Confirm sending your reply to ${currentTargetName} instead of the original conversation`}
-              onClick={() => setConfirmedTargetId(liveTargetId)}
-            />
-          </div>
+          <ReplyHandoffGuard
+            author={author}
+            targetName={currentTargetName}
+            message={handoffMessage}
+            onConfirm={confirmHandoff}
+          />
         )}
         <InboxAnswer
           noun="reply"
           author={reply.author}
           draftKey={replyDraftKey(reply)}
           pendingFollowUp={reply.followUpTaskId !== null}
-          target={target}
+          target={target!}
           onReply={sendReply}
           onFollowUp={text => controls.onFollowUp(reply, text)}
           sendBlockedReason={needsHandoffConfirm ? `Confirm handoff to ${currentTargetName} before sending` : null}

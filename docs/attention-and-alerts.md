@@ -720,8 +720,8 @@ length independent.
   confirmation before sending.
 - **Linked Reports and additional details.** While `focused-inbox` is on, a visible unread Report
   and a visible unread Reply that share a verified originating request correlation (an explicit
-  validated `requestId` on `post_report`, a unique open uncancelled request within 24 hours on
-  older clients, or verified `replaces` continuity in the same conversation and resident run) pair
+  validated `requestId` on `post_report`, a single open uncancelled request within 24 hours when
+  `requestId` is omitted, or verified `replaces` continuity within 24 hours in the same conversation and resident run) pair
   into one **to read** entry under **Reports**, removing that Reply from standalone Reply grouping
   without copying Reply text into permanent Report storage or extending Reply retention. Pre-upgrade
   candidate bindings, Mission Control notices, competing roots, and cross-run replacements never

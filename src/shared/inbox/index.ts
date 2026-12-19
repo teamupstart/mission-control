@@ -38,6 +38,7 @@ export {
 export {
   buildReplyGroupLocalSummary,
   chunkReplyBatch,
+  filterVisibleReplies,
   isVerifiedReplyConversationKey,
   projectVisibleReplyGroups,
   replyBatchSnapshotToken,

@@ -994,7 +994,10 @@ export function App(): React.JSX.Element {
         replyId: reply.id,
         pairToken,
       });
-      if (!result.ok) return result.error ?? "Could not mark the report and reply read together";
+      if (!result.ok) {
+        if (result.timedOut) refreshPinned(report.id);
+        return result.error ?? "Could not mark the report and reply read together";
+      }
       setOpenReportId((current) => (current === report.id ? null : current));
       refreshPinned(report.id);
       return null;

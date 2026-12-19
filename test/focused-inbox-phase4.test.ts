@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { after, type TestContext } from "node:test";
@@ -233,7 +233,11 @@ test("post_report verifies explicit requestId, handles both arrival orders, 24h 
   assert.equal(disambiguated.linkedRequestId, "req-multi-b");
 
   // Arrival order 2 (Final & Reply BEFORE Report = late post):
-  // Omitting requestId does NOT link; explicit requestId DOES link (even though final_record_id is set).
+  // Settle all prior open deliveries first so req-late is the only recent delivery, proving
+  // omitted requestId specifically excludes finalized deliveries rather than failing on ambiguity.
+  openDb()
+    .prepare("UPDATE operator_request_deliveries SET final_record_id = 'settled-' || request_id WHERE session_id = ? AND final_record_id IS NULL")
+    .run(s1.id);
   insertDelivery({
     requestId: "req-late",
     sessionId: s1.id,
@@ -241,6 +245,9 @@ test("post_report verifies explicit requestId, handles both arrival orders, 24h 
     deliveredAt: now + 300,
     finalRecordId: "rec-late",
   });
+  const fLate = replies.confirm(s1.id, "req-late", { recordId: "rec-late", text: "Late caveat." }, "receipt", "Late caveat.");
+  assert.ok(fLate);
+  fLate.file("playback-failed");
   const lateOmitted = await reports.post(s1, { title: "Late no id", body: "Posted after final." });
   assert.equal(lateOmitted.linkedRequestId, undefined);
   const lateExplicit = await reports.post(s1, { title: "Late with id", body: "Posted after final.", requestId: "req-late" });
@@ -265,7 +272,7 @@ test("post_report verifies explicit requestId, handles both arrival orders, 24h 
   const forgedCancelled = await reports.post(s1, { title: "Cancelled id", body: "Body.", requestId: "req-cancelled" });
   assert.equal(forgedCancelled.linkedRequestId, undefined);
 
-  // Replacement in the same conversation carries the verified link (`inherited`).
+  // Replacement in the same conversation within 24h carries the verified link (`inherited`).
   const replacedSame = await reports.post(s1, {
     title: "Exact match v2",
     body: "Updated body.",
@@ -275,14 +282,90 @@ test("post_report verifies explicit requestId, handles both arrival orders, 24h 
   assert.equal(replacedSame.linkedRequestId, "req-multi-b");
   assert.equal(replacedSame.linkedConversationKey, disambiguated.linkedConversationKey);
 
-  // Replacement after session reset (different conversation / episode): does NOT carry link (separates original).
+  // Replacement after the 24-hour delivery window expires drops the inherited link.
+  now = T0 + 200 + DAY_MS + 1;
+  const replacedExpired = await reports.post(s1, {
+    title: "Exact match v2.5 (past 24h)",
+    body: "Updated past 24h window.",
+    replaces: replacedSame.id,
+  });
+  assert.equal(replacedExpired.version, 3);
+  assert.equal(replacedExpired.linkedRequestId, undefined, "inherited link enforces the 24-hour delivery window");
+
+  // Re-establish a fresh linked report, then verify a session reset separates the original Reply.
+  insertDelivery({ requestId: "req-pre-reset", sessionId: s1.id, callerIdentity: id1, deliveredAt: now });
+  const beforeReset = await reports.post(s1, {
+    title: "Pre-reset report",
+    body: "Before reset.",
+    requestId: "req-pre-reset",
+  });
+  assert.equal(beforeReset.linkedRequestId, "req-pre-reset");
   registry.resetWorkEpisode(s1.id, { at: now + 1 });
   const replacedAfterReset = await reports.post(
     registry.getSession(s1.id)!,
-    { title: "Exact match v3", body: "Post-reset update.", replaces: replacedSame.id },
+    { title: "Pre-reset report v2", body: "Post-reset update.", replaces: beforeReset.id },
   );
-  assert.equal(replacedAfterReset.version, 3);
+  assert.equal(replacedAfterReset.version, 2);
   assert.equal(replacedAfterReset.linkedRequestId, undefined, "reset conversation separates the original Reply");
+});
+
+test("attachment post skips implicit request binding if the caller episode changes during document staging", async (t) => {
+  enableFlags(t, {
+    voice: true,
+    "voice-spoken-replies": true,
+    "voice-inbox-replies": true,
+    [FOCUSED_INBOX_FLAG_ID]: true,
+  });
+
+  const checkoutDir = join(home, "staging-checkout");
+  mkdirSync(checkoutDir, { recursive: true });
+  writeFileSync(join(checkoutDir, "notes.md"), "# Notes\n\nStaged body.\n", "utf8");
+
+  let now = T0;
+  const registry = new Registry();
+  registry.registerSdkSession({
+    id: "sdk:staging",
+    name: "Staging",
+    cwd: checkoutDir,
+    agent: "claude",
+    agentSessionId: "native-staging-1",
+  });
+  const replies = new ReplyManager(registry, { now: () => now });
+  t.after(() => replies.stop());
+
+  let switchedDuringStage = false;
+  const reports = new ReportManager(registry, {
+    replies,
+    stateDir: home,
+    now: () => now,
+    beforeCompanionCapture: () => {
+      if (switchedDuringStage) return;
+      switchedDuringStage = true;
+      // Simulate the session moving to a new work episode with its own open request while staging.
+      registry.resetWorkEpisode("sdk:staging", { at: now + 50 });
+      const newIdentity = registry.operatorReplyIdentity("sdk:staging")!;
+      insertDelivery({
+        requestId: "req-new-episode",
+        sessionId: "sdk:staging",
+        callerIdentity: newIdentity,
+        deliveredAt: now + 60,
+      });
+    },
+  });
+  t.after(() => reports.stop());
+
+  const sessionAtStart = registry.getSession("sdk:staging")!;
+  const implicitPost = await reports.post(sessionAtStart, {
+    title: "Staged attachment",
+    body: "Attached notes.",
+    file: "notes.md",
+  });
+  assert.equal(switchedDuringStage, true);
+  assert.equal(
+    implicitPost.linkedRequestId,
+    undefined,
+    "implicit request resolution must not bind an attachment post to a later episode",
+  );
 });
 
 test("resident replacement across runs separates the original Reply", async (t) => {
@@ -675,6 +758,39 @@ test("comparePairedReplyToReport collapses only provable exact repeats and prese
     { kind: "full-original", uniqueText: null },
   );
 
+  // Structured Markdown (fenced code) stays expanded even when whitespace normalization matches.
+  const fencedReport = mkReport({
+    id: "r-code",
+    title: "Code change",
+    body: "```js\nconst x = 1;\n```",
+  });
+  assert.deepEqual(
+    comparePairedReplyToReport(fencedReport, mkReply({ id: "req-code-1", text: "```js\nconst  x = 1;\n```" })),
+    { kind: "full-original", uniqueText: null },
+    "whitespace changes inside fenced code never collapse as exact-repeat",
+  );
+  assert.deepEqual(
+    comparePairedReplyToReport(fencedReport, mkReply({ id: "req-code-2", text: "```js\nconst x = 1;\n```" })),
+    { kind: "full-original", uniqueText: null },
+    "structured Markdown stays expanded intact",
+  );
+
+  // Reordered paragraphs never collapse as exact-repeat.
+  const orderedReport = mkReport({
+    id: "r-order",
+    title: "Rollout steps",
+    body: "Disable the old writer.\n\nEnable the new writer.",
+  });
+  assert.deepEqual(
+    comparePairedReplyToReport(orderedReport, mkReply({ id: "req-order-1", text: "Enable the new writer.\n\nDisable the old writer." })),
+    { kind: "full-original", uniqueText: null },
+    "reordered paragraphs are not an exact repeat",
+  );
+  assert.deepEqual(
+    comparePairedReplyToReport(orderedReport, mkReply({ id: "req-order-2", text: "Disable the old writer.\n\nEnable the new writer." })),
+    { kind: "exact-repeat", uniqueText: null },
+  );
+
   // Render ReportCard with exact repeat vs unique caveat.
   const dummyControls: InboxReplyControls = {
     targetFor: () => ({ kind: "live", sessionId: "sdk:finch" }),
@@ -711,6 +827,13 @@ test("comparePairedReplyToReport collapses only provable exact repeats and prese
   assert.match(exactHtml, /Mark report and reply read/);
   assert.match(exactHtml, /Mark reply read/);
 
+  // Voice "mark read" on a paired Report card must ONLY bind to the Report's own Mark read button,
+  // never the paired Reply's "Mark reply read" button that renders earlier in the DOM.
+  const markReadVoiceButtons = [...exactHtml.matchAll(/<button[^>]*data-voice-action="mark-read"[^>]*>([^<]*)<\/button>/g)];
+  assert.equal(markReadVoiceButtons.length, 1, "exactly one button binds voice mark-read on a paired ReportCard");
+  assert.equal(markReadVoiceButtons[0]?.[1], "Mark read", "voice mark-read targets the Report, not the linked Reply");
+  assert.doesNotMatch(exactHtml, /data-voice-action="mute-replies"/, "paired Reply mute button does not hijack card voice actions");
+
   const caveatHtml = renderCard(mkReply({
     id: "req-2",
     text: "Migration complete. Zero rows dropped.\n\nCaveat: staging worker still needs a restart.",
@@ -721,6 +844,9 @@ test("comparePairedReplyToReport collapses only provable exact repeats and prese
   assert.match(caveatHtml, /Show original/);
   assert.match(caveatHtml, /Mark report and reply read/);
   assert.match(caveatHtml, /Reply to original/);
+  const caveatVoiceButtons = [...caveatHtml.matchAll(/<button[^>]*data-voice-action="mark-read"[^>]*>([^<]*)<\/button>/g)];
+  assert.equal(caveatVoiceButtons.length, 1);
+  assert.equal(caveatVoiceButtons[0]?.[1], "Mark read");
 });
 
 // ---- 5. Transactional joint read route, atomicity, stale replacement refusal, split reads, and failed write rollback ----
@@ -1369,11 +1495,37 @@ test("visible verified Report updates spoken cue destination, both policies beha
   assert.ok(alwaysReply, "always retains the paired original even after complete speech");
   assert.equal(comparePairedReplyToReport(rAlways, alwaysReply).kind, "exact-repeat");
 
+  // Pending supplemental Reply awaiting outcome when a verified Report is posted under focused-inbox:
+  // turning focused-inbox OFF before the incomplete answer settles must still file the caveat rather
+  // than discarding it as a legacy substitution.
+  setVoiceConfig({ spokenReplies: { replyFiling: "unspoken" } });
+  insertDelivery({ requestId: "req-pending-caveat", sessionId: s1.id, callerIdentity: identity, deliveredAt: now });
+  const fPendingCaveat = replies.confirm(
+    s1.id,
+    "req-pending-caveat",
+    { recordId: "rec-pc", text: "Migration complete.\n\nCaveat: worker restart still pending." },
+    "receipt",
+    "Migration complete.",
+  )!;
+  const rVerifiedBeforeOff = await reports.post(s1, {
+    title: "Migration complete",
+    body: "Migration complete.",
+    requestId: "req-pending-caveat",
+  });
+  assert.equal(rVerifiedBeforeOff.linkedRequestId, "req-pending-caveat");
+
   // Live rollback: turning focused-inbox OFF strips linkedRequestId from live reports, keeps existing
-  // retained Replies accessible, and restores legacy substitution for NEW work only.
+  // retained Replies accessible, preserves pending supplemental Replies whose verified Report posted
+  // under focused-inbox, and restores legacy substitution for NEW work only.
   applyFeatureFlagIntent({ kind: "flag", id: FOCUSED_INBOX_FLAG_ID, enabled: false });
   assert.equal(reports.get(rAlways.id)?.linkedRequestId, undefined);
   assert.ok(replies.get("req-complete-always"), "existing retained Reply stays accessible after rollback");
+  fPendingCaveat.file("playback-failed");
+  assert.equal(
+    replies.get("req-pending-caveat")?.text,
+    "Migration complete.\n\nCaveat: worker restart still pending.",
+    "pending supplemental Reply still files when Focused Inbox is turned off before it settles",
+  );
 
   // New work with focused-inbox OFF uses legacy substitution.
   insertDelivery({ requestId: "req-legacy-new", sessionId: s1.id, callerIdentity: identity, deliveredAt: now });

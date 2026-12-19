@@ -10796,7 +10796,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         const focused = featureEnabled(FOCUSED_INBOX_FLAG_ID);
         const visibleOpenReports = (authorKey: string) => {
           const all = reports ? reports.openReportsBy(authorKey).filter(reportToRead) : [];
-          return focused && reports ? all.filter((item) => reports.isReportVisibleInInbox(item)) : all;
+          return focused && reports ? reports.filterVisibleInInbox(all) : all;
         };
         if (open?.kind === "reply") {
           const reply = replies?.get(open.id);
@@ -10822,7 +10822,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         if (!key) return undefined;
         const openReports = reports ? reports.openReportsBy(key).filter(reportToRead) : [];
         const visibleReports = featureEnabled(FOCUSED_INBOX_FLAG_ID) && reports
-          ? openReports.filter((item) => reports.isReportVisibleInInbox(item))
+          ? reports.filterVisibleInInbox(openReports)
           : openReports;
         if (visibleReports.length > 0) return "report";
         return replies?.listedFor(key).length ? "reply" : undefined;

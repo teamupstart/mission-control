@@ -211,6 +211,10 @@ export function comparePairedReplyToReport(
   const normalizedBody = normalizeProseBlock(report.body);
   const normalizedTitle = normalizeProseBlock(report.title);
 
+  if (STRUCTURED_MARKDOWN_RE.test(reply.text)) {
+    return { kind: "full-original", uniqueText: null };
+  }
+
   if (
     normalizedReply === normalizedBody
     || normalizedReply === `${normalizedTitle}\n${normalizedBody}`
@@ -221,30 +225,44 @@ export function comparePairedReplyToReport(
     return { kind: "exact-repeat", uniqueText: null };
   }
 
-  if (STRUCTURED_MARKDOWN_RE.test(reply.text)) {
-    return { kind: "full-original", uniqueText: null };
-  }
-
   const replyParagraphs = splitParagraphs(reply.text);
   if (replyParagraphs.length === 0) {
     return { kind: "full-original", uniqueText: null };
   }
 
-  const reportParagraphSet = new Set(splitParagraphs(report.body).map(normalizeProseBlock));
-  if (normalizedTitle) {
-    reportParagraphSet.add(normalizedTitle);
-    reportParagraphSet.add(`# ${normalizedTitle}`);
-    reportParagraphSet.add(`## ${normalizedTitle}`);
-  }
+  const reportBodyParagraphs = splitParagraphs(report.body).map(normalizeProseBlock);
+  const reportBodySet = new Set(reportBodyParagraphs);
+  const titleForms = normalizedTitle
+    ? new Set([normalizedTitle, `# ${normalizedTitle}`, `## ${normalizedTitle}`])
+    : new Set<string>();
 
   const uniqueParagraphs: string[] = [];
   let matchedCount = 0;
+  let nextBodyIndex = 0;
+  let titleMatched = false;
+  let outOfOrder = false;
+
   for (const raw of replyParagraphs) {
-    if (reportParagraphSet.has(normalizeProseBlock(raw))) {
+    const norm = normalizeProseBlock(raw);
+    if (nextBodyIndex === 0 && !titleMatched && titleForms.has(norm)) {
+      titleMatched = true;
       matchedCount += 1;
-    } else {
-      uniqueParagraphs.push(raw);
+      continue;
     }
+    const bodyIndex = reportBodyParagraphs.indexOf(norm, nextBodyIndex);
+    if (bodyIndex !== -1) {
+      matchedCount += 1;
+      nextBodyIndex = bodyIndex + 1;
+      continue;
+    }
+    if (reportBodySet.has(norm) || titleForms.has(norm)) {
+      outOfOrder = true;
+    }
+    uniqueParagraphs.push(raw);
+  }
+
+  if (outOfOrder) {
+    return { kind: "full-original", uniqueText: null };
   }
 
   if (uniqueParagraphs.length === 0) {

@@ -2781,8 +2781,8 @@ optionally pass the originating `requestId` from its `[mission-control:...]` req
 filing no Reply and removing any Reply already filed for that request. With `focused-inbox` on,
 Mission Control validates an explicit `requestId` against that caller's delivered uncancelled
 request, native conversation, resident run, and 24-hour window (including a final just confirmed),
-links older clients only when a single open uncancelled request is uniquely established, and carries
-a verified link across `replaces` only when the same identity, conversation, and run continue.
+links a report that omits `requestId` only when a single open uncancelled request is uniquely established, and carries
+a verified link across `replaces` only when the same identity, conversation, run, and 24-hour window continue.
 Forged or unverifiable IDs are rejected without revealing other sessions while keeping an otherwise
 authorized report standalone. Eligible written Replies are preserved rather than discarded and pair
 with their single visible matching Report in **Additional details** (collapsing only exact repeats

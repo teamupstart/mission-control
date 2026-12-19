@@ -295,12 +295,30 @@ test("pipeline validation speaks sentences, and the fresh draft gets guidance no
       [
         { code: "archived_persona", severity: "error", message: "Security is archived.", nodeId: "a" },
         { code: "archived_persona", severity: "error", message: "Security is archived.", nodeId: "b" },
-        { code: "unreachable_node", severity: "warning", message: "ignored", nodeId: "c" },
       ],
       2,
     ),
     ["Security is archived."],
   );
+});
+
+test("pipeline validation lists warnings after the errors, labelled, and alone when there is no error", () => {
+  const warning = {
+    code: "check_command_unconfigured",
+    severity: "warning",
+    message: "No test Command is configured.",
+    nodeId: "c",
+  } as const;
+  assert.deepEqual(
+    pipelineValidationSentences(
+      [{ code: "archived_persona", severity: "error", message: "Security is archived.", nodeId: "a" }, warning],
+      2,
+    ),
+    ["Security is archived.", "Warning: No test Command is configured."],
+  );
+  assert.deepEqual(pipelineValidationSentences([warning, { ...warning, nodeId: "d" }], 2), [
+    "Warning: No test Command is configured.",
+  ]);
 });
 
 test("a check is added, reordered and removed by the same handlers a reviewer is", () => {

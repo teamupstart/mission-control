@@ -2606,6 +2606,13 @@ export const api = {
       { expected },
       { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
     ),
+  /** Stop Foreman's automatic start of this unstarted workflow for the current instruction. */
+  holdUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/hold`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
   /** Accept the session's current intent, then start its unstarted workflow on it, as one request. */
   acceptAndStartUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
     post<UnstartedWorkflowResult>(

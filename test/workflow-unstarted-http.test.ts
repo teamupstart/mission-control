@@ -32,6 +32,7 @@ const {
   getQueueRow,
   readWorkflowAutoSubmit,
   beginWorkflowUnstartedSubmit,
+  settleWorkflowUnstartedSubmit,
   refuseInterruptedWorkflowUnstartedSubmits,
 } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -45,8 +46,15 @@ const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { foremanLogPath } = await import("../src/server/foreman/decision-log.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { WORKFLOW_AUTO_SUBMIT_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
-const { unstartedProjections } = await import("../src/server/workflow-unstarted.ts");
+const {
+  armUnstartedAfterRecoveryClaim,
+  holdUnstartedWorkflow,
+  settleUnstartedArmDelivery,
+  submitUnstartedWorkflow,
+  unstartedProjections,
+} = await import("../src/server/workflow-unstarted.ts");
 const { unstartedRequestId } = await import("../src/shared/workflow-unstarted.ts");
+type AwayWatcher = import("../src/server/away/watcher.ts").AwayWatcher;
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
 
 openDb();
@@ -56,7 +64,11 @@ const personas = new PersonaManager(registry);
 const workflows = new WorkflowManager(registry, personas.store, {
   compactContext: async (raw) => fallbackWorkflowContext(raw, "test fallback"),
 });
+// The away watcher, counting the stall passes a record write asks for. Only `tick` is reached.
+let stallPasses = 0;
+const away = { tick: () => { stallPasses += 1; }, stalls: () => [] } as unknown as AwayWatcher;
 const app = buildApp({
+  away,
   registry,
   reviews: new ReviewManager(registry),
   tasks: new TaskManager(registry),
@@ -579,4 +591,377 @@ test("the run reserves the session's registered evidence like a Foreman claim", 
     staged.artifacts.map((item) => item.id),
     "the operator's submit did not carry the registered evidence",
   );
+});
+
+// ---- phase 3: Foreman's own submit, arming, Hold and the setting ----
+
+const { armWorkflowUnstarted } = await import("../src/server/db.ts");
+const { shipRecoveryMarker } = await import("../src/shared/ship-recovery.ts");
+const { getForemanConfig } = await import("../src/server/foreman/config.ts");
+
+const foremanHeaders = { ...headers, "x-mission-operation-actor": "foreman" };
+
+async function foremanClaim(sessionId: string, expected: unknown, as: Record<string, string> = foremanHeaders) {
+  return app.request(`/api/sessions/${sessionId}/workflow-unstarted/claim`, {
+    method: "POST",
+    headers: as,
+    body: JSON.stringify({ expected }),
+  });
+}
+
+async function hold(sessionId: string, expected: unknown) {
+  return app.request(`/api/sessions/${sessionId}/workflow-unstarted/hold`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ expected }),
+  });
+}
+
+/** Arm the countdown the way a delivered continuation does, with its due time `dueIn` from now. */
+function arm(seeded: Seeded, dueIn: number, generation = 1, episodeKey = "intent:1:1") {
+  const now = Date.now();
+  const armed = armWorkflowUnstarted(seeded.noteKey, { ...expectedFor(seeded, episodeKey), generation },
+    "artifact_only", now - 60_000, now + dueIn);
+  assert.ok(armed, "the record did not arm");
+  return armed;
+}
+
+/** Complete one more work cycle in the same episode, `agoMs` before now. */
+function completeAnotherGeneration(seeded: Seeded, agoMs: number): number {
+  markWorkCycleActive(seeded.noteKey, Date.now() - agoMs - 5_000);
+  completeWorkCycle(seeded.noteKey, Date.now() - agoMs, Date.now() - agoMs);
+  const session = registry.getSession(seeded.sessionId)!;
+  session.workCycle = workCycleFor(seeded.noteKey) ?? undefined;
+  session.lastActivity = Date.now() - agoMs;
+  return session.workCycle!.generation;
+}
+
+async function codeOf(response: Response): Promise<string> {
+  return ((await response.clone().json()) as { code?: string }).code ?? `status ${response.status}`;
+}
+
+function withConfig<T>(patch: Parameters<typeof setForemanConfig>[0], body: () => Promise<T>): Promise<T> {
+  const before = getForemanConfig();
+  setForemanConfig(patch);
+  return body().finally(() => setForemanConfig({
+    mode: before.mode,
+    repoAllowlist: before.repoAllowlist,
+    autoSubmitUnstartedWorkflows: before.autoSubmitUnstartedWorkflows,
+  }));
+}
+
+test("the recovery claim arms the countdown, delivery re-stamps it, and a release disarms it", async () => {
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_AUTO_SUBMIT_FLAG_ID, enabled: true });
+  for (const delivery of ["delivered", "confirmed_undelivered"] as const) {
+    const seeded = seed(`arm-${delivery}`, { decision: RETIRED_PENDING });
+    const claim = {
+      taskId: `unstarted-task-arm-${delivery}`,
+      logicalKey: seeded.noteKey,
+      generation: 1,
+      episodeKey: "intent:1:1",
+      decisionGeneration: 1,
+      decisionOutcome: "retired" as const,
+      reason: "workflow_unstarted" as const,
+      attempt: 1,
+      marker: shipRecoveryMarker({
+        taskId: `unstarted-task-arm-${delivery}`, logicalKey: seeded.noteKey, generation: 1, reason: "workflow_unstarted", attempt: 1,
+      }),
+      payloadSummary: "This task's bound workflow, Ship review v1, has not started.",
+      deliveryRoute: "shepherd" as const,
+    };
+    const before = Date.now();
+    const passesBefore = stallPasses;
+    const claimed = await app.request(`/api/sessions/${seeded.sessionId}/queue/ship-recovery/claim`, {
+      method: "POST", headers: foremanHeaders, body: JSON.stringify(claim),
+    });
+    assert.equal(claimed.status, 200, await claimed.clone().text());
+    assert.equal(stallPasses, passesBefore + 1, "arming did not re-read the stall rows");
+    const armed = readWorkflowAutoSubmit(seeded.noteKey);
+    assert.equal(armed?.state, "armed", "the claimed continuation did not arm the countdown");
+    assert.ok(armed!.armedAt! >= before);
+    assert.equal(armed!.dueAt, armed!.armedAt! + 60_000, "the countdown is not one quiet window");
+    const facts = project(seeded.sessionId);
+    assert.equal(facts?.mode, "auto");
+    assert.equal(facts?.dueAt, armed!.dueAt);
+    assert.match(readFileSync(foremanLogPath(), "utf8"),
+      new RegExp(`unstarted-workflow event=armed origin=foreman session=${seeded.sessionId} .*cause=artifact_only`));
+
+    const { deliveryRoute: _route, payloadSummary: _summary, ...identity } = claim;
+    void _route; void _summary;
+    const resolved = await app.request(`/api/sessions/${seeded.sessionId}/queue/ship-recovery/delivery`, {
+      method: "POST", headers: foremanHeaders, body: JSON.stringify({ ...identity, delivery }),
+    });
+    assert.equal(resolved.status, 200, await resolved.clone().text());
+    assert.equal(stallPasses, passesBefore + 2, "the delivery did not re-read the stall rows");
+    const after = readWorkflowAutoSubmit(seeded.noteKey);
+    if (delivery === "delivered") {
+      assert.equal(after?.state, "armed");
+      assert.ok(after!.armedAt! >= armed!.armedAt!, "delivery did not re-stamp the arming");
+    } else {
+      assert.equal(after, null, "a positively undelivered continuation kept its countdown");
+      assert.equal(project(seeded.sessionId)?.mode, "notice");
+    }
+  }
+});
+
+test("Foreman's claim refuses early, held, unsettled, not Live, untrusted, setting off and flag off", async () => {
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_AUTO_SUBMIT_FLAG_ID, enabled: true });
+  const seeded = seed("foreman-refusals", { decision: RETIRED_PENDING });
+  const expected = expectedFor(seeded);
+
+  // Only Foreman: the operator's own request is refused here.
+  assert.equal((await foremanClaim(seeded.sessionId, expected, headers)).status, 403);
+  // Nothing armed yet: Foreman submits only what its continuation armed.
+  assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "not_armed");
+
+  arm(seeded, 5 * 60_000);
+  assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "not_due");
+
+  arm(seeded, -1_000);
+  const session = registry.getSession(seeded.sessionId)!;
+  session.lastActivity = Date.now() - 10_000;
+  assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "not_settled",
+    "a session active since arming was submitted");
+  session.lastActivity = Date.now() - 2 * 60_000;
+
+  await withConfig({ mode: "dry-run" }, async () => {
+    assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "not_live");
+  });
+  await withConfig({ repoAllowlist: [] }, async () => {
+    assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "not_live");
+  });
+  await withConfig({ autoSubmitUnstartedWorkflows: false }, async () => {
+    assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "auto_submit_off");
+    // The countdown disappears with the setting: the row is a notice again.
+    const facts = project(seeded.sessionId);
+    assert.equal(facts?.mode, "notice");
+    assert.equal(facts?.dueAt, null);
+  });
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_AUTO_SUBMIT_FLAG_ID, enabled: false });
+  try {
+    assert.equal((await foremanClaim(seeded.sessionId, expected)).status, 404);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_AUTO_SUBMIT_FLAG_ID, enabled: true });
+  }
+
+  const passesBeforeHold = stallPasses;
+  const held = await hold(seeded.sessionId, expected);
+  assert.equal(held.status, 200, await held.clone().text());
+  assert.equal(stallPasses, passesBeforeHold + 1, "Hold did not re-read the stall rows at once");
+  assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "held");
+  assert.match(readFileSync(foremanLogPath(), "utf8"),
+    new RegExp(`unstarted-workflow event=held origin=operator session=${seeded.sessionId}`));
+  const facts = project(seeded.sessionId);
+  assert.ok(facts?.heldAt, "the held row lost its hold");
+  assert.equal(facts?.dueAt, null);
+  // Every refusal left the record as the Hold wrote it, and started no run.
+  assert.equal(readWorkflowAutoSubmit(seeded.noteKey)?.state, "held");
+  assert.equal(workflows.store.latestRunForBinding(seeded.bindingId), null);
+  // Submit now still starts it.
+  const submitted = await post(seeded.sessionId, "submit", expected);
+  assert.equal(submitted.status, 202, await submitted.clone().text());
+});
+
+test("Foreman's claim at the end of the countdown submits once and records auto_submitted", async () => {
+  const seeded = seed("foreman-submit", { decision: RETIRED_PENDING });
+  arm(seeded, -1_000);
+  const first = await foremanClaim(seeded.sessionId, expectedFor(seeded));
+  assert.equal(first.status, 202, await first.clone().text());
+  const body = (await first.json()) as { runId: string; record: { state: string } };
+  assert.equal(body.record.state, "submitted");
+  const run = workflows.store.getRun(body.runId);
+  assert.equal(run?.bindingId, seeded.bindingId);
+  // The retired decision stands; the start is a second decision with its origin.
+  assert.equal(getQueueRow(seeded.noteKey)?.promptedDecision?.outcome, "retired");
+  const line = readFileSync(foremanLogPath(), "utf8").split("\n")
+    .find((entry) => entry.includes(seeded.sessionId) && entry.includes("outcome=auto_submitted"));
+  assert.ok(line, "Foreman's submit wrote no auto_submitted line");
+  assert.match(line, /previous=retired/);
+  assert.match(line, /origin=foreman/);
+  assert.match(line, new RegExp(`run=${body.runId}`));
+
+  // A replay after a lost response answers with the same run.
+  const replay = await foremanClaim(seeded.sessionId, expectedFor(seeded));
+  assert.equal(replay.status, 200, await replay.clone().text());
+  assert.equal(((await replay.json()) as { runId: string }).runId, body.runId);
+});
+
+test("Foreman's claim loses to an operator submit already in flight", async () => {
+  const seeded = seed("foreman-loses", { decision: RETIRED_PENDING });
+  const armed = arm(seeded, -1_000);
+  const operator = beginWorkflowUnstartedSubmit({
+    noteKey: seeded.noteKey,
+    sessionCwd: repo,
+    expected: expectedFor(seeded),
+    cause: "artifact_only",
+    observedRecord: armed,
+    consumedOutcome: "retired",
+    outcome: "operator_submitted",
+    summary: "test",
+    now: Date.now(),
+  });
+  assert.equal(operator.ok, true);
+  const claimed = await foremanClaim(seeded.sessionId, expectedFor(seeded));
+  assert.equal(claimed.status, 409);
+  assert.equal(await codeOf(claimed), "submit_in_progress");
+  // And the database alone: a Foreman compare-and-set never moves a record that is not armed.
+  const lost = beginWorkflowUnstartedSubmit({
+    noteKey: seeded.noteKey,
+    sessionCwd: repo,
+    expected: expectedFor(seeded),
+    cause: "artifact_only",
+    observedRecord: armed,
+    consumedOutcome: "retired",
+    outcome: "auto_submitted",
+    summary: "test",
+    now: Date.now(),
+  });
+  assert.deepEqual(lost, { ok: false, reason: "record_changed" });
+});
+
+test("the countdown carries to a later generation of the episode; Hold persists in it and a new episode clears it", async () => {
+  const seeded = seed("episode", { decision: RETIRED_PENDING });
+  const first = arm(seeded, 30_000);
+  // The continuation's own turn completed a new generation, which Foreman has not judged.
+  const generation = completeAnotherGeneration(seeded, 90_000);
+  assert.equal(generation, 2);
+  registry.getSession(seeded.sessionId)!.instrumented = true;
+  const later = project(seeded.sessionId);
+  assert.equal(later?.generation, 2);
+  assert.equal(later?.mode, "auto", "the armed episode did not carry to the later generation");
+  assert.equal(later?.dueAt, Math.max(first.dueAt!, registry.getSession(seeded.sessionId)!.workCycle!.completedAt! + 60_000));
+
+  const expected2 = { ...expectedFor(seeded), generation: 2 };
+  const held = await hold(seeded.sessionId, expected2);
+  assert.equal(held.status, 200, await held.clone().text());
+  // A third generation in the same episode is still held.
+  completeAnotherGeneration(seeded, 80_000);
+  const third = project(seeded.sessionId);
+  assert.equal(third?.generation, 3);
+  assert.ok(third?.heldAt, "the Hold did not persist across a generation of the same episode");
+  assert.equal(third?.dueAt, null);
+  assert.equal(armWorkflowUnstarted(seeded.noteKey, { ...expected2, generation: 3 }, "unknown_skip", Date.now(), Date.now() + 60_000),
+    null, "a held episode was armed again");
+
+  // A new accepted human prompt opens a new episode: the Hold does not reach it.
+  registry.upsertGoal(seeded.sessionId, { objectiveVersion: 2, promptRevision: 2, resolvedPromptRevision: 2 });
+  completeAnotherGeneration(seeded, 70_000);
+  const fresh = project(seeded.sessionId);
+  assert.equal(fresh?.episodeKey, "intent:2:2");
+  assert.equal(fresh?.heldAt, null, "the Hold reached a new episode");
+  assert.ok(armWorkflowUnstarted(seeded.noteKey, { ...expectedFor(seeded, "intent:2:2"), generation: fresh!.generation },
+    "unknown_skip", Date.now(), Date.now() + 60_000), "a new episode could not arm");
+});
+
+test("a refused Submit now after a Hold keeps the Hold for the rest of the episode", async () => {
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_AUTO_SUBMIT_FLAG_ID, enabled: true });
+  const seeded = seed("hold-refused", { decision: RETIRED_PENDING });
+  const expected = expectedFor(seeded);
+  arm(seeded, 30_000);
+  const held = await hold(seeded.sessionId, expected);
+  assert.equal(held.status, 200, await held.clone().text());
+  const heldAt = readWorkflowAutoSubmit(seeded.noteKey)!.heldAt;
+  assert.ok(heldAt);
+
+  // The operator's Submit now over the held record wins, then its start is refused.
+  const begun = beginWorkflowUnstartedSubmit({
+    noteKey: seeded.noteKey,
+    sessionCwd: repo,
+    expected,
+    cause: "artifact_only",
+    observedRecord: readWorkflowAutoSubmit(seeded.noteKey),
+    consumedOutcome: "retired",
+    outcome: "operator_submitted",
+    summary: "test",
+    now: Date.now(),
+  });
+  assert.equal(begun.ok, true);
+  const refused = settleWorkflowUnstartedSubmit(seeded.noteKey, expected,
+    { state: "refused", refusal: "A run is already open.", refusalCode: "run_active" }, Date.now());
+  assert.equal(refused?.state, "refused");
+  assert.equal(refused?.heldAt, heldAt, "the refused start dropped the Hold");
+
+  // The row shows both the refusal and the Hold, with no countdown, and Foreman stays refused.
+  const facts = project(seeded.sessionId);
+  assert.equal(facts?.heldAt, heldAt, "the refused row lost its Hold");
+  assert.equal(facts?.dueAt, null);
+  assert.equal(facts?.refusal, "A run is already open.");
+  assert.equal(await codeOf(await foremanClaim(seeded.sessionId, expected)), "held");
+  // A repeated Hold answers with the standing one and writes nothing.
+  assert.equal((await hold(seeded.sessionId, expected)).status, 200);
+  assert.equal(readWorkflowAutoSubmit(seeded.noteKey)?.state, "refused");
+
+  // A later generation of the same episode is still held: nothing arms it again.
+  const generation = completeAnotherGeneration(seeded, 90_000);
+  registry.getSession(seeded.sessionId)!.instrumented = true;
+  const later = project(seeded.sessionId);
+  assert.equal(later?.generation, generation);
+  assert.equal(later?.heldAt, heldAt, "the Hold did not reach the next generation after a refusal");
+  assert.equal(armWorkflowUnstarted(seeded.noteKey, { ...expected, generation }, "unknown_skip", Date.now(), Date.now() + 60_000),
+    null, "a held episode was armed again after a refused Submit now");
+
+  // A Submit now for that later generation, refused too, still carries the episode's Hold.
+  const expectedLater = { ...expected, generation };
+  const laterBegun = beginWorkflowUnstartedSubmit({
+    noteKey: seeded.noteKey,
+    sessionCwd: repo,
+    expected: expectedLater,
+    cause: "unknown_skip",
+    observedRecord: readWorkflowAutoSubmit(seeded.noteKey),
+    consumedOutcome: null,
+    outcome: "operator_submitted",
+    summary: "test",
+    now: Date.now(),
+  });
+  assert.equal(laterBegun.ok, true, JSON.stringify(laterBegun));
+  assert.equal(laterBegun.ok && laterBegun.record.heldAt, heldAt, "a later generation's submit dropped the Hold");
+  const laterRefused = settleWorkflowUnstartedSubmit(seeded.noteKey, expectedLater,
+    { state: "refused", refusal: "A run is already open.", refusalCode: "run_active" }, Date.now());
+  assert.equal(laterRefused?.heldAt, heldAt);
+  assert.equal(armWorkflowUnstarted(seeded.noteKey, { ...expected, generation: generation + 1 }, "unknown_skip", Date.now(), Date.now() + 60_000),
+    null, "the next generation armed after a later refused Submit now");
+});
+
+test("Foreman reads one view per bound session, with the auto-submit authority it needs", async () => {
+  const seeded = seed("view", { decision: RETIRED_PENDING });
+  const response = await app.request("/api/workflow-unstarted", { headers: foremanHeaders });
+  assert.equal(response.status, 200);
+  const { items } = (await response.json()) as { items: { sessionId: string; autoBound: boolean; result: { cause: string; workflowName: string } | null }[] };
+  const view = items.find((item) => item.sessionId === seeded.sessionId);
+  assert.equal(view?.autoBound, true);
+  assert.equal(view?.result?.cause, "artifact_only");
+  assert.equal(view?.result?.workflowName, "Ship review");
+  await withConfig({ autoSubmitUnstartedWorkflows: false }, async () => {
+    const off = (await (await app.request("/api/workflow-unstarted", { headers: foremanHeaders })).json()) as { items: { sessionId: string; autoBound: boolean }[] };
+    assert.equal(off.items.find((item) => item.sessionId === seeded.sessionId)?.autoBound, false);
+  });
+});
+
+test("each wrapper that moves the record tells onRecordChanged itself, and a write that changes nothing does not", () => {
+  // The rows are drawn from the record, which emits no registry event. The wrappers own telling
+  // the daemon so, rather than each route remembering to: these calls go through no route.
+  applyFeatureFlagIntent({ kind: "flag", id: WORKFLOW_AUTO_SUBMIT_FLAG_ID, enabled: true });
+  const seeded = seed("record-changed", { decision: RETIRED_PENDING });
+  let changes = 0;
+  const deps = { registry, workflows, onRecordChanged: () => { changes += 1; } };
+  const sent = { reason: "workflow_unstarted" as const, generation: 1, episodeKey: "intent:1:1" };
+
+  assert.ok(armUnstartedAfterRecoveryClaim(deps, seeded.sessionId, sent), "the continuation did not arm");
+  assert.equal(changes, 1, "arming did not report the change");
+  assert.equal(armUnstartedAfterRecoveryClaim(deps, seeded.sessionId, { ...sent, reason: "idle_no_changes" as never }), null);
+  assert.equal(changes, 1, "a claim for another reason reported a change it did not make");
+
+  const session = registry.getSession(seeded.sessionId)!;
+  assert.equal(settleUnstartedArmDelivery(deps, session, { ...sent, delivery: "delivered" }), true);
+  assert.equal(changes, 2, "the delivery re-stamp did not report the change");
+
+  const expected = expectedFor(seeded);
+  assert.equal(holdUnstartedWorkflow(deps, seeded.sessionId, expected).ok, true);
+  assert.equal(changes, 3, "Hold did not report the change");
+  assert.equal(holdUnstartedWorkflow(deps, seeded.sessionId, expected).ok, true);
+  assert.equal(changes, 3, "a repeated Hold changed nothing and still reported");
+
+  const submitted = submitUnstartedWorkflow(deps, seeded.sessionId, expected, "operator");
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  assert.equal(changes, 4, "the submit did not report its settled record");
 });

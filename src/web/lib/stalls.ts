@@ -86,6 +86,22 @@ export function currentStalls(
 }
 
 /**
+ * What a poll compares to decide whether anything a row draws changed.
+ *
+ * `forMs` climbs every tick, so it is deliberately not part of it: comparing on it would
+ * re-render on each poll for a stall nothing changed about. The alert engine edge-triggers on
+ * (session, kind) anyway. The facts are in it because a Stuck row draws them, and they can move
+ * while the sentence and the dismissal key hold still: an unstarted-workflow row keeps one key
+ * for its episode while its countdown arms, is held or is refused. Facts never carry a clock
+ * reading, so minutes passing change nothing.
+ */
+export function stallsPollSignature(stalls: readonly Stall[]): string {
+  return stalls
+    .map((s) => `${s.sessionId}:${s.kind}:${s.reason}:${s.fingerprint}:${s.since}:${JSON.stringify(s.facts ?? null)}`)
+    .join("|");
+}
+
+/**
  * The daemon's currently-stuck sessions, polled into the client.
  *
  * This is what gives the `stuck` alert a delivery path. Detection is server-side by
@@ -123,11 +139,7 @@ export function useStalls(sessions: readonly Session[], runs: readonly WorkflowR
       const response = await fetchAwayStalls().finally(() => { reading = false; });
       if (!alive || !response) return;
       const next = captureStalls(response, atStart);
-      // `forMs` climbs every tick, so it is deliberately not part of the signature:
-      // comparing on it would re-render on each poll for a stall nothing changed
-      // about. The alert engine edge-triggers on (session, kind) anyway. The fingerprint is in
-      // it because a Stuck row draws the facts, which can change while the sentence does not.
-      const sig = next.map((s) => `${s.sessionId}:${s.kind}:${s.reason}:${s.fingerprint}:${s.since}`).join("|");
+      const sig = stallsPollSignature(next);
       if (sig === seen.current) return;
       seen.current = sig;
       setPoll({ reported: response.length ? response : NONE, observed: next.length ? next : NONE });

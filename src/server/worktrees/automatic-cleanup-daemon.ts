@@ -15,6 +15,7 @@ import { REPORT_ONLY_ELIGIBLE } from "../task-worktree-retention.ts";
 import { removeTree } from "../util/remove-tree.ts";
 import { unref } from "../util/timers.ts";
 import { WorktreeSweep } from "./automatic-cleanup.ts";
+import { normalizePrState, prNumberFromUrl, slotOwnerTaskId } from "./cleanup-attention.ts";
 import { getWorktreesConfig } from "./config.ts";
 import { WorktreeHolding } from "./holding.ts";
 import { inspectWorktreeOccupancy } from "./occupancy.ts";
@@ -28,7 +29,7 @@ export const WORKTREE_HOLDING_DIR = join(STATE_DIR, "worktree-holding");
 
 /** The daemon's sweep, built from the owners each class already has. */
 export function createDaemonWorktreeSweep(input: {
-  registry: Pick<Registry, "listTasks" | "sessionList" | "emitWorktreesChanged">;
+  registry: Pick<Registry, "listTasks" | "sessionList" | "emitWorktreesChanged" | "getSession" | "emitWorktreeCleanupChanged">;
   worktrees: Pick<WorktreeManager, "store">;
   operations: Pick<WorktreeOperationsService, "leftoverInventoryForSweep" | "automaticLeftover" | "exclusive">;
   tasks: Pick<TaskManager, "departedSessionBlocker" | "settleDepartedTask">;
@@ -43,12 +44,16 @@ export function createDaemonWorktreeSweep(input: {
     now,
     facts: () => {
       const slots = input.worktrees.store.slots();
+      const retention = listTaskWorktreeRetention();
       const tasks = new Map<string, Task>(input.registry.listTasks().map((task) => [task.id, task]));
       // The registry's map is bounded. A slot's owner missing from it is read from SQLite, so
-      // "its owning task no longer exists" is said only of a task that really is gone.
-      for (const slot of slots) {
-        const key = slot.activeOwnerKind === "task" ? slot.activeOwnerKey : null;
-        const id = key ? key.slice(0, key.lastIndexOf(":")) : null;
+      // "its owning task no longer exists" is said only of a task that really is gone. A task
+      // retention tracks is read the same way, so the operator's record of it names it.
+      const owners = [
+        ...slots.map(slotOwnerTaskId),
+        ...retention.map((row) => row.taskId),
+      ];
+      for (const id of owners) {
         if (id && !tasks.has(id)) {
           const durable = getTask(id);
           if (durable) tasks.set(id, durable);
@@ -56,8 +61,9 @@ export function createDaemonWorktreeSweep(input: {
       }
       return {
         tasks: [...tasks.values()],
-        retention: listTaskWorktreeRetention(),
+        retention,
         slots,
+        pools: input.worktrees.store.pools(),
         liveSessions: input.registry.sessionList()
           .filter((session) => session.state !== "exited")
           .map((session) => ({ id: session.id, cwd: session.cwd })),
@@ -102,7 +108,57 @@ export function createDaemonWorktreeSweep(input: {
     notice: input.notice,
     // Tagged, so the retention nudger does not answer a sweep's own summary with another sweep.
     changed: () => input.registry.emitWorktreesChanged("automatic_cleanup"),
+    // The task row does not carry its primary pull request; its session does.
+    taskPr: (task) => {
+      const session = task.sessionId ? input.registry.getSession(task.sessionId) : undefined;
+      return session?.prUrl
+        ? { prUrl: session.prUrl, prNumber: session.prNumber ?? prNumberFromUrl(session.prUrl), prState: normalizePrState(session.prState) }
+        : null;
+    },
+    attentionChanged: (state) => input.registry.emitWorktreeCleanupChanged(state),
   });
+}
+
+/** How long a burst of task and worktree changes is gathered before one re-validation. */
+export const CLEANUP_ATTENTION_REVALIDATE_DELAY_MS = 2_000;
+
+/**
+ * Keep what automatic worktree cleanup flagged for the operator truthful between sweeps: a
+ * worktree change made anywhere but the sweep itself (Settings > Worktrees, a task's own
+ * cleanup, retention), and any task change or removal, schedules one cheap re-validation.
+ * A change of feature flags re-announces the state, so turning the flag off empties every
+ * open dashboard's copy and turning it on fills it. Returns the unsubscriber.
+ */
+export function subscribeCleanupAttention(
+  registry: Pick<Registry, "subscribe" | "emitWorktreeCleanupChanged">,
+  sweep: Pick<WorktreeSweep, "revalidateAttention" | "attentionState">,
+  options: { delayMs?: number; schedule?: (run: () => void, ms: number) => () => void } = {},
+): () => void {
+  const delay = options.delayMs ?? CLEANUP_ATTENTION_REVALIDATE_DELAY_MS;
+  const schedule = options.schedule ?? ((run, ms) => {
+    const timer = unref(setTimeout(run, ms));
+    return () => clearTimeout(timer);
+  });
+  let cancel: (() => void) | null = null;
+  const unsubscribe = registry.subscribe((event) => {
+    if (event.type === "feature_flags") {
+      registry.emitWorktreeCleanupChanged(sweep.attentionState());
+      return;
+    }
+    const relevant = (event.type === "worktrees_changed" && event.source !== "automatic_cleanup") ||
+      event.type === "task_upsert" || event.type === "task_remove";
+    // Nothing flagged means nothing to re-validate: the common case costs one array read.
+    if (!relevant || cancel || sweep.attentionState().issues.length === 0) return;
+    cancel = schedule(() => {
+      cancel = null;
+      sweep.revalidateAttention().catch((error) => console.error("[worktrees] cleanup attention re-validation failed:", error));
+    }, delay);
+  });
+  return () => {
+    unsubscribe();
+    cancel?.();
+    cancel = null;
+  };
 }
 
 /**

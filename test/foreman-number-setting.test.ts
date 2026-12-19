@@ -151,3 +151,15 @@ test("an empty, unchanged, or out-of-range edit arms nothing, so flush stays sil
   clock.tick(1000);
   assert.deepEqual(commits, [], "a value the human never chose reached the daemon");
 });
+
+test("the Foreman agent ceiling schema and popover share one bound", async () => {
+  const { ForemanConfigSchema, ForemanConfigPatchSchema, FOREMAN_MAX_SESSIONS_LIMITS } = await import("../src/shared/protocol.ts");
+  const { min, max } = FOREMAN_MAX_SESSIONS_LIMITS;
+  assert.ok(max > 20, "the ceiling is above the old cap of 20; never lower it without a migration");
+  assert.equal(ForemanConfigPatchSchema.safeParse({ maxSessions: max }).success, true);
+  assert.equal(ForemanConfigPatchSchema.safeParse({ maxSessions: max + 1 }).success, false);
+  assert.equal(ForemanConfigPatchSchema.safeParse({ maxSessions: min - 1 }).success, false);
+  assert.equal(ForemanConfigSchema.parse({ maxSessions: 21 }).maxSessions, 21);
+  assert.equal(pendingCommit(String(max), 3, min, max), max);
+  assert.equal(pendingCommit(String(max + 1), 3, min, max), null);
+});

@@ -15,7 +15,7 @@ import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { receiveAchievementsEvent, syncAchievements } from "./achievements/store.ts";
 import { syncTourSignal } from "./achievements/tour-signal.ts";
 import type { ShapingConfigView, ShapingSignInView } from "@shared/shaping.ts";
-import { receiveVoiceCard, receiveVoiceCountdown, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention, type VoiceClockSample } from "./lib/voice-card-clock.ts";
+import { receiveVoiceCard, receiveVoiceCountdown, streamClockSample, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention, type VoiceClockSample } from "./lib/voice-card-clock.ts";
 import { voiceCardCanExpire, type VoiceCard } from "@shared/voice-routing.ts";
 import type { VoiceState } from "@shared/voice.ts";
 import type { SessionTransferPage, SessionTransferSummary } from "@shared/session-transfer.ts";
@@ -36,6 +36,7 @@ import type {
 import type { LineSummary } from "@shared/line.ts";
 import type { StorageHealth } from "@shared/storage-health.ts";
 import { EMPTY_PAUSE_STATE, type PauseState } from "@shared/pause.ts";
+import { EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE, type WorktreeCleanupAttentionState } from "@shared/worktree-automatic-cleanup.ts";
 import type {
   PersonaView,
   SessionAction,
@@ -318,6 +319,13 @@ export interface MissionState {
    */
   storageHealth: StorageHealth | null;
   /**
+   * Worktrees automatic cleanup left for the operator, with any question being investigated and
+   * the answers so far. Seeded by the snapshot and replaced whole by every
+   * `worktree_cleanup_changed` frame; empty before the first snapshot, from an older daemon,
+   * and while `automatic-worktree-cleanup` is off.
+   */
+  worktreeCleanupAttention: WorktreeCleanupAttentionState;
+  /**
    * How many times the per-harness dispatch defaults have changed since this stream opened,
    * plus one per (re)connect. A COUNTER, not the config: `harnesses_config_changed` carries
    * no body, so surfaces that name those defaults - the Harnesses panel and the dispatch
@@ -531,6 +539,7 @@ export function useEventStream(): MissionState {
   const [keepAwakeStatus, setKeepAwakeStatus] = useState<KeepAwakeStatus | null>(null);
   const [pauseState, setPauseState] = useState<PauseState>(EMPTY_PAUSE_STATE);
   const [storageHealth, setStorageHealth] = useState<StorageHealth | null>(null);
+  const [worktreeCleanupAttention, setWorktreeCleanupAttention] = useState<WorktreeCleanupAttentionState>(EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE);
   const [harnessesRevision, setHarnessesRevision] = useState(0);
   const [worktreesRevision, setWorktreesRevision] = useState(0);
   const [storageConfigRevision, setStorageConfigRevision] = useState(0);
@@ -661,9 +670,7 @@ export function useEventStream(): MissionState {
           if (msg.changed) setLatestSessionTransfer(msg.changed);
           break;
         case "snapshot":
-          setDaemonClockSample(msg.daemonMonotonicTime === undefined ? undefined : {
-            sent: connectionStartedAt, received: performance.now(), stamp: msg.daemonMonotonicTime,
-          });
+          setDaemonClockSample(streamClockSample(connectionStartedAt, performance.now(), msg.daemonMonotonicTime));
           const reconnecting = windowId !== undefined;
           windowId = msg.windowId;
           setVoiceWindowId(windowId);
@@ -785,6 +792,8 @@ export function useEventStream(): MissionState {
           setPauseState(msg.pause ?? EMPTY_PAUSE_STATE);
           // The `?? null` is the version-skew guard: an older daemon's snapshot has no field.
           setStorageHealth(msg.storageHealth ?? null);
+          // Version-skew guard: an older daemon's snapshot carries no cleanup attention.
+          setWorktreeCleanupAttention(msg.worktreeCleanupAttention ?? EMPTY_WORKTREE_CLEANUP_ATTENTION_STATE);
           // A fresh window loaded current settings before this first snapshot, so the marker
           // is only its baseline. On reconnect, a changed marker means the one-shot event
           // landed during the gap. Reuse the same ownership check as the live event so an
@@ -1165,6 +1174,10 @@ export function useEventStream(): MissionState {
         case "storage_health":
           setStorageHealth(msg.health);
           break;
+        // Replaced whole: the frame carries the entire bounded state, never a patch.
+        case "worktree_cleanup_changed":
+          setWorktreeCleanupAttention(msg.state);
+          break;
         // Counted, not stored: the event carries no config (see its declaration), so the
         // number is the whole signal - it tells the harness pickers to re-read the route.
         case "harnesses_config_changed":
@@ -1356,6 +1369,7 @@ export function useEventStream(): MissionState {
     keepAwakeStatus,
     pauseState,
     storageHealth,
+    worktreeCleanupAttention,
     harnessesRevision,
     worktreesRevision,
     storageConfigRevision,

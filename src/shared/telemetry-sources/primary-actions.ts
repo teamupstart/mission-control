@@ -60,6 +60,7 @@ export const PRIMARY_ACTION_ROUTES = [
   ["POST", "/mcp/reports", "attention.report_post", "permissions"],
   ["POST", "/api/reports/:id/opened", "attention.report_open", "permissions"],
   ["POST", "/api/reports/:id/read", "attention.report_read", "permissions"],
+  ["POST", "/api/reports/:id/read-with-reply", "attention.report_read_with_reply", "permissions"],
   ["POST", "/api/reports/:id/reply", "attention.report_reply", "permissions"],
   ["POST", "/api/reports/:id/follow-up", "attention.report_follow_up", "permissions"],
   ["POST", "/api/reports/:id/publish", "attention.report_publish", "permissions"],

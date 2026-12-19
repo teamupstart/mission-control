@@ -70,6 +70,8 @@ import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { COPILOT_CONSOLE_DEFAULTS, CopilotConsoleConfigPatchSchema, CopilotConsoleConfigSchema } from "./copilot-console.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
+import { RequestIdSchema } from "./voice-direct-answers.ts";
+import { VOICE_REPLY_SNAPSHOT_TOKEN_RE } from "./voice-replies.ts";
 import { REPORT_GUIDANCE_LIMIT, REPORT_ID_PATTERN, REPORT_LIMITS, REPORT_READ_ALL_BATCH } from "./reports.ts";
 import {
   type StandingInstructionsDelivery,
@@ -1296,6 +1298,8 @@ export const PostReportBodySchema = z.object({
     .refine((v) => /^https?:\/\//i.test(v), { message: "must be an http(s) URL" }).optional(),
   /** The id of this agent's own earlier report that this one replaces. */
   replaces: z.string().trim().regex(REPORT_ID_PATTERN, "must be a report id such as r-12").optional(),
+  /** Optional originating operator request id from a `[mission-control:...]` marker for verified pairing. */
+  requestId: RequestIdSchema.optional(),
 });
 export type PostReportBody = z.infer<typeof PostReportBodySchema>;
 
@@ -1395,6 +1399,19 @@ export const ReportMuteBodySchema = z.object({
 export const ReportReadAllSchema = z.object({
   ids: z.array(z.string().regex(REPORT_ID_PATTERN, "must be a report id such as r-12")).min(1).max(REPORT_READ_ALL_BATCH),
 }).strict();
+
+/**
+ * `POST /api/reports/:id/read-with-reply`: explicitly labeled transactional joint read for one
+ * visible paired Report and linked Reply (`focused-inbox` Phase 4). Validates the exact Report
+ * version, linked Reply id, and bounded pair snapshot token so stale replacements refuse rather
+ * than retargeting.
+ */
+export const ReportReadWithReplySchema = z.object({
+  reportVersion: z.number().int().min(1),
+  replyId: RequestIdSchema,
+  pairToken: z.string().regex(VOICE_REPLY_SNAPSHOT_TOKEN_RE, "pairToken is invalid"),
+}).strict();
+export type ReportReadWithReplyRequest = z.infer<typeof ReportReadWithReplySchema>;
 
 /**
  * `POST /api/reports/:id/publish`: Publish as scout. Takes nothing but the report id in its path.
@@ -2643,6 +2660,22 @@ export type SetGoal = z.infer<typeof SetGoalSchema>;
 export const REPO_ALLOWLIST_MAX = 500;
 
 /**
+ * The bounds of `ForemanConfig.maxSessions`, the one place the schema and the Foreman
+ * popover's input both read them. The ceiling counts every live agent session on the
+ * machine, so `max` is a statement about machine load, not a protocol limit.
+ *
+ * Only ever RAISE `max`. A stored value above the schema bound makes `getForemanConfig()`
+ * throw (the parse has no clamp), so lowering it needs a migration that clamps stored
+ * values first.
+ *
+ * The worktree pool does not gate autopilot before this ceiling does. Its `maxSlots`
+ * (default 16, at most 128) is per repository, and `provisionWorktree` in `dispatcher.ts`
+ * answers an unacquired native lease ("native pool capacity N is exhausted") by cutting a
+ * throwaway git worktree instead, so a full pool slows a launch but never refuses it.
+ */
+export const FOREMAN_MAX_SESSIONS_LIMITS = { min: 1, max: 64 } as const;
+
+/**
  * Foreman's operating config. `dry-run` drafts answers without sending; `live`
  * sends on the human's behalf (only for repos on the allowlist); `semi-auto`
  * drafts a one-click-confirmable action. Ships disabled + dry-run.
@@ -2951,7 +2984,7 @@ export const ForemanConfigSchema = z.object({
    * button you pressed because a background scheduler had reserved the budget is a
    * worse surprise than briefly running over the line.
    */
-  maxSessions: z.number().int().min(1).max(20).default(3),
+  maxSessions: z.number().int().min(FOREMAN_MAX_SESSIONS_LIMITS.min).max(FOREMAN_MAX_SESSIONS_LIMITS.max).default(3),
   /**
    * Model id for the backlog dependency read. Falls back to the FOREMAN_BACKLOG_MODEL
    * env var, then a Sonnet default. Not the triage router's model: this is a judgment

@@ -1664,7 +1664,12 @@ function DispatchModal({
    * That persisted progress is read only where a pass applies. Edit and Ensemble forms must
    * hold the no-pass value even while the separate new-dispatch draft has saved progress.
    */
-  const pass = guidedApplies ? (guidedPass ?? startGuidedPass()) : NO_GUIDED_PASS;
+  // The first question of an untouched draft is built once per opening, not once per render. The repo-focus effect below
+  // is keyed on the pass OBJECT, so a fresh object on every render would take the caret back to the repo field whenever
+  // anything re-rendered the modal while the operator was on another field. Clear still restarts a pass: it stores a new
+  // `startGuidedPass()` through `setPass`, which changes the object this reads.
+  const untouchedPass = useMemo(() => startGuidedPass(), []);
+  const pass = guidedApplies ? (guidedPass ?? untouchedPass) : NO_GUIDED_PASS;
   const setPass = useCallback(
     (next: GuidedPass | null): void => onGuidedPassChange?.(next),
     [onGuidedPassChange],

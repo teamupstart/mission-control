@@ -22871,6 +22871,10 @@ td.wf-command-rule-action {
 .workflow-policy-fields { display: flex; flex-direction: column; gap: 9px; }
 .workflow-properties label { display: flex; flex-direction: column; gap: 4px; font-size: 10.5px; color: var(--dim); }
 .workflow-properties textarea { min-height: 68px; resize: vertical; }
+/* A setting the builder shows but cannot change, laid out like the labelled fields around it. */
+.workflow-readonly-setting { display: flex; flex-direction: column; gap: 4px; font-size: 10.5px; color: var(--dim); }
+.workflow-readonly-setting-value { color: var(--fg); }
+.workflow-readonly-setting .settings-hint { margin: 0; }
 /* A built-in's round limit: the one live field among disabled ones, with its own Save. */
 .workflow-round-limit { display: flex; flex-direction: column; gap: 6px; }
 .workflow-round-limit.with-judge-limit { gap: 9px; }
@@ -22931,6 +22935,8 @@ td.wf-command-rule-action {
    thing an operator reads, which is what made the panel look like a compiler. */
 .workflow-diagnostic-code { justify-self: start; font: 9px var(--mono); color: var(--dim); }
 .workflow-valid { color: var(--wf-success); }
+/* A warning blocks nothing, so it is labelled rather than coloured as an error. */
+.workflow-diagnostic-severity { justify-self: start; font-size: 9px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--attention); }
 .workflow-edge-list { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
 .workflow-edge-list ul { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .workflow-edge-list li { display: grid; gap: 5px; padding: 7px; border: 1px solid var(--border-soft); border-radius: 7px; }

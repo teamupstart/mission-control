@@ -36565,6 +36565,8 @@ span.line-run-prov {
 
 /* ---- board tile ---- */
 .tile {
+  --tile-border-tone: var(--tone-color, var(--neutral));
+  --tile-border-mix: 0%;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -36575,7 +36577,7 @@ span.line-run-prov {
   font: inherit;
   color: var(--fg);
   background: linear-gradient(var(--panel), var(--panel-2));
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in oklab, var(--tile-border-tone) var(--tile-border-mix), var(--border));
   border-radius: 10px;
   box-shadow: var(--shadow);
   cursor: pointer;
@@ -36629,12 +36631,18 @@ span.line-run-prov {
 }
 /* Non-geometric hover feedback only: translating a card upward on `:hover` lifts its own
    hit-test box off a pointer resting on the bottom edge, which cancels `:hover` and drops
-   the card back onto the pointer every frame. */
+   the card back onto the pointer every frame. Raising `--tile-border-mix` here lets every
+   tone-bordered state own its resting tint in one place while keeping hover at (0,2,0)
+   specificity so selected, expanded, resident, and drop-over rules still override cleanly. */
 .tile:hover {
-  border-color: color-mix(in oklab, var(--tone-color, var(--neutral)) 42%, var(--border));
+  border-color: color-mix(
+    in oklab,
+    var(--tile-border-tone) clamp(42%, calc(var(--tile-border-mix) + 24%), 72%),
+    var(--border)
+  );
 }
 .tile.attention {
-  border-color: color-mix(in oklab, var(--attention) 45%, var(--border));
+  --tile-border-mix: 45%;
   box-shadow:
     var(--shadow),
     0 0 20px color-mix(in oklab, var(--attention) 13%, transparent);
@@ -36676,7 +36684,7 @@ span.line-run-prov {
    which is a different statement from not worth reading. A tint, not a fade. */
 .tile.is-held {
   --tone-color: var(--held);
-  border-color: color-mix(in oklab, var(--held) 30%, var(--border));
+  --tile-border-mix: 30%;
   background: linear-gradient(color-mix(in oklab, var(--held) 7%, var(--panel)), var(--panel-2));
 }
 /* A tile standing on a durable session blocker: waiting on someone other than you. The
@@ -36684,7 +36692,7 @@ span.line-run-prov {
    already defines `--danger`. Declared after `.is-held` so blocked wins the spine. */
 .tile.is-blocked {
   --tone-color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  --tile-border-mix: 45%;
   background: linear-gradient(color-mix(in srgb, var(--danger) 7%, var(--panel)), var(--panel-2));
 }
 .tile-flag.tf-blocked {
@@ -36772,7 +36780,7 @@ span.line-run-prov {
   padding: 8px 10px 8px 13px;
   border-radius: 8px;
   --tone-color: var(--stalled);
-  border-color: color-mix(in oklab, var(--stalled) 28%, var(--border));
+  --tile-border-mix: 28%;
 }
 .tile.is-stalled::before {
   inset-block: 6px;
@@ -36994,7 +37002,7 @@ span.line-run-prov {
 }
 .tile.is-paused {
   --tone-color: var(--paused);
-  border-color: color-mix(in oklab, var(--paused) 34%, var(--border));
+  --tile-border-mix: 34%;
   background: linear-gradient(color-mix(in oklab, var(--paused) 6%, var(--panel)), var(--panel-2));
 }
 /* Hatched rather than solid, so a paused spine never reads as a solid tone at a glance. The
@@ -37004,7 +37012,8 @@ span.line-run-prov {
   background: repeating-linear-gradient(180deg, var(--paused) 0 5px, transparent 5px 8px);
 }
 .tile.is-priority {
-  border-color: color-mix(in oklab, var(--fg) 46%, var(--border));
+  --tile-border-tone: var(--fg);
+  --tile-border-mix: 46%;
   box-shadow:
     var(--shadow),
     0 0 0 1px color-mix(in oklab, var(--fg) 22%, transparent),
@@ -37012,14 +37021,6 @@ span.line-run-prov {
 }
 .tile.is-priority::before {
   background: linear-gradient(var(--fg), var(--working));
-}
-/* Non-geometric hover feedback for tone-bordered states whose resting borders sit at 28-46%
-   of `--tone-color`: raising the border mix keeps hover legible without translating the box. */
-.tile:is(.attention, .is-held, .is-blocked, .is-stalled, .is-paused):not(.selected):not(.workflow-expanded):not(.drop-over):hover {
-  border-color: color-mix(in oklab, var(--tone-color, var(--neutral)) 68%, var(--border));
-}
-.tile.is-priority:not(.selected):not(.workflow-expanded):not(.drop-over):hover {
-  border-color: color-mix(in oklab, var(--fg) 68%, var(--border));
 }
 .tile-flag.tf-paused,
 .tile-flag.tf-priority {

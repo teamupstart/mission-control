@@ -411,6 +411,12 @@ test("a registered check worktree with local work, unpushed commits, a lock, a p
   w.occupy(async (paths) => new Map(paths.map((p): [string, WorktreeOccupancy] =>
     [p, { status: "known", occupants: [{ pid: 7, command: "node", kind: "cwd" } as never] }])));
   assert.deepEqual(await reasons(busy), ["a process is still in it", false]);
+  // An occupancy read that cannot complete is a skip that proves nothing; a known occupant is not.
+  const busyOutcome = await w.run(busy);
+  assert.equal(busyOutcome.kind === "skipped" && busyOutcome.inconclusive, undefined);
+  w.occupy(async (paths) => new Map(paths.map((p): [string, WorktreeOccupancy] => [p, { status: "unknown", reason: "lsof failed" }])));
+  const unread = await w.run(busy);
+  assert.deepEqual(unread.kind === "skipped" && [unread.reasons, unread.inconclusive], [["its process occupancy could not be verified"], true]);
   for (const path of [dirty, untracked, committed, sharedLocally, locked, escaping, recent, busy]) assert.ok(existsSync(join(path, ".git")), path);
   assert.deepEqual(await w.area.list(), []);
 });
@@ -1916,6 +1922,7 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = {
     },
     runRegistered: async () => {
       if (proofs === "throw") throw new Error("the proof could not be read");
+      if (proofs === "inconclusive") return { kind: "skipped", inconclusive: true, targets: [], reasons: ["its process occupancy could not be verified"] };
       if (proofs === "clean") return { kind: "skipped", targets: [], reasons: ["its blocker is gone"] };
       return { kind: "skipped", needsOperator: true, targets: [], reasons: ["checkout has unpublished commits"] };
     },
@@ -1977,7 +1984,7 @@ test("a leftover whose proof throws or cannot read occupancy keeps its record; a
   // A preview that could not read process occupancy is a skip that proves nothing either.
   w.setProofs("inconclusive");
   await w.sweep.run("manual");
-  assert.ok(w.state().attention.issues.some((issue) => issue.id === "leftover:task/local"), "survives an inconclusive occupancy read");
+  for (const id of flagged) assert.ok(w.state().attention.issues.some((issue) => issue.id === id), `${id} survives an inconclusive occupancy read`);
   // A proof that completes and no longer needs the operator resolves it.
   w.setProofs("clean");
   await w.sweep.run("manual");

@@ -838,7 +838,8 @@ export class WorktreeSweep {
           threw = true;
           return { kind: "skipped", reasons: [String(error)], targets: [] };
         });
-        if (!threw) tried.add(planned.entry.id);
+        // The same rule as above: a proof that threw or could not complete a read proved nothing.
+        if (!threw && !(outcome.kind === "skipped" && outcome.inconclusive === true)) tried.add(planned.entry.id);
         if (outcome.kind === "skipped") {
           const reason = outcome.reasons[0] ?? "its proof refused";
           tallies.skip(planned.class, reason, outcome.needsOperator === true);

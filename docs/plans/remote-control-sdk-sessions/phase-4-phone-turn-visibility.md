@@ -45,11 +45,13 @@ Non-goals: inbox tools, approvals and wait mode (Phase 5); residents (Phase 6).
 
 1. Driver: keep a bounded set of sent `clientMessageId`s; parse `command_lifecycle`; track the
    current remote command; register a `UserPromptSubmit` hook callback that pairs text and
-   `prompt_id` with it; after `result`, confirm from the JSONL row (`claudeSdkTranscriptPath`) by
-   `turnAttributionKey`; emit `remote_turn` (source plan section 4, steps 1 to 5). Expose the
+   `prompt_id` with it; emit `remote_turn` at `started` (text null), again when the hook pairs
+   the text, and after `result` with `endedAt` once the JSONL row (`claudeSdkTranscriptPath`)
+   confirms by `turnAttributionKey` (source plan section 4, steps 1 to 5). Expose the
    current remote turn on the driver for Phase 5's approval hook.
-2. Registry: handle `remote_turn`; keep `currentRemoteTurn(sessionId)`; set and clear
-   `turn_in_progress` and the working state; capture the prompt as accepted operator steering
+2. Registry: handle `remote_turn`; keep `currentRemoteTurn(sessionId)`; set
+   `turn_in_progress` and the working state on the first emission and clear them on the one
+   with `endedAt`; capture the prompt as accepted operator steering
    with origin `remote`; dedupe the settings-hook capture by `prompt_id`.
 3. `TurnOrigin`: append `"remote"` last; attribution marks the JSONL user row by
    `turnAttributionKey` with platform.
@@ -68,7 +70,8 @@ tags the transcript and `currentRemoteTurn` reports the text as unknown (Phase 5
 
 ## 7. Tests and verification
 
-- Unit: own ids ignored; unknown id tagged; hook pairing; JSONL confirmation wins on mismatch;
+- Unit: own ids ignored; unknown id tagged; hook pairing; JSONL text wins for transcript and Goal on mismatch while
+  `currentRemoteTurn` keeps the hook text;
   missing hook; phone message during a running dashboard turn; dedupe of the settings-hook
   capture; Goal and Foreman readers count `remote` as the operator.
 - E2E (`e2e/specs/remote-control-phone-turn.spec.ts`): a scripted phone prompt shows the tag
@@ -83,11 +86,15 @@ Tests pass; a real phone message appears tagged in the transcript and in Goal.
 ## 9. Downstream handoff
 
 Phase 5 relies on `Registry.currentRemoteTurn(sessionId)` returning `{ commandUuid, promptId,
-text, clientPlatform, startedAt }` or null, and on the driver knowing, inside `canUseTool`,
+text, clientPlatform, startedAt }` from the turn's `started` emission until its `endedAt`
+emission, and null otherwise. `text` is the hook text, null until the hook fires, and is not
+replaced by the JSONL text while the turn runs. Phase 5 also relies on the driver knowing, inside `canUseTool`,
 whether the current turn is remote. Neither may be weakened later.
 
 ## 10. Cross-phase audit
 
 - Uses Phase 3's event union and driver state without changing them.
+- PR #2526 review: `remote_turn` is emitted at start, on hook text and at the end, so Phase 5
+  can read the text while the turn runs.
 - Phase 6 needs nothing from this phase except that resident sessions get the same behaviour,
   which they do because residents run on the same driver.

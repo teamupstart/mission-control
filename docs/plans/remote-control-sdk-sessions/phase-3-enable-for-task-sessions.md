@@ -64,8 +64,11 @@ built here).
    `SdkEvent` `remote_control`.
 5. Handle and supervisor: optional `setRemoteControl` on `SdkSessionHandle`;
    `SdkSupervisor.setRemoteControl` serialized and persisted; pass `remoteControl: { wanted,
-   bridgeId }` into `spec.launch` from `resume()`, `wake`, `reopenAfterExit`; on session end call
-   `setRemoteControl(false)` before stop and clear `wanted` (D17).
+   bridgeId }` into `spec.launch` from `resume()`, `wake`, `reopenAfterExit`. On session end only (task settled, cancelled or archived; operator stops
+   the resident; operator disables) call `setRemoteControl(false)` before stop and clear `wanted`
+   and `bridgeId` (D17). `stopAll`, `hibernate`, auth and preflight restarts and resident
+   relaunch stop without the disable call and keep both (source plan 5.1). Expose that
+   keep-state stop for Phase 6. Never rely on reattaching a disabled bridge session.
 6. Migration: the four `sdk_sessions` columns (source plan 3.3), next schema version, beside the
    upgrade path; store setters.
 7. Wire and registry: `Session.remoteControl`, comparator entry, `Registry.applyDriverEvent`
@@ -129,3 +132,5 @@ Control).
   a `bridgeId` from a previous run.
 - D27: the route refuses Copilot here, so Phase 6 needs no second check.
 - Phase 2 edits the resolve route in `src/server/routes.ts`; no overlap with the new routes.
+- PR #2526 review: session end (D17) is limited to settle, operator stop and operator disable;
+  every other stop keeps `wanted` and `bridgeId`, so Phase 6's relaunch can reattach.

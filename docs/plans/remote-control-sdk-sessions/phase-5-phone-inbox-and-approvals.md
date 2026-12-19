@@ -44,9 +44,11 @@ Phase 2.
    finding the calling session by env as `createMcpReview` does.
 2. List: cards in scope (D11: a session whose task kind launches as a resident, `TASK_KIND_BEHAVIOR[kind].launch === "resident"` in `src/shared/task.ts`, sees every pending card;
    any other session only cards it filed), each with id, kind, title, question, options and the
-   filing session's name; record "shown in remote turn <commandUuid>" per card.
+   filing session's name; record "shown in remote turn <commandUuid>" per card. Step 6 records each approval card it files
+   the same way.
 3. Answer: enforce source plan 6.2 (flag on; Remote Control `on`; current turn remote with known
-   text; card shown in a remote turn of this session; in scope; pending). Every kind is allowed
+   text, read from `currentRemoteTurn`; card shown in a remote turn of this session, by a list
+   or by being filed there; in scope; pending). Every kind is allowed
    (D13). Resolve through the review manager with `by: "human"` and `via`, so workflow decision
    verification, managed-plan approval and Foreman treat it as the operator. Refusals return a
    sentence the agent can relay.
@@ -55,7 +57,8 @@ Phase 2.
 5. Wait mode: `decideWaitMode` gains `remote`; when true and the session can take a message, every
    kind returns `message` (D14). A call already blocked when Remote Control turns on stays blocked
    (D29); document it.
-6. Approvals (D22): in a remote turn, `canUseTool` files the card, resolves at once with `deny`
+6. Approvals (D22): in a remote turn, `canUseTool` files the card, records it as shown in the current remote turn (step 2),
+   resolves at once with `deny`
    and the relay message of source plan 6.4; an approving answer stores a one-time grant keyed by
    session, tool name and canonical input JSON (sorted keys), expiring after 10 minutes or first
    use (D28); a matching later call consumes it and returns `allow`. Dashboard-started turns keep
@@ -99,4 +102,6 @@ whole inbox) applying to resident sessions without change.
 
 - Does not touch the Phase 2 guard; answers go through the review manager, not the resolve route.
 - Uses Phase 4's remote-turn state read-only.
+- PR #2526 review: an approval card filed in a remote turn counts as shown, so the first phone
+  answer is accepted without a list call.
 - Resident scope is decided by task kind here, so Phase 6 adds no inbox logic.

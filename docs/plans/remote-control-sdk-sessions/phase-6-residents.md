@@ -53,8 +53,9 @@ scoped by task kind); any change to the wake loop.
 4. Launch: after the resident's SDK session starts, if its pinned revision has the setting on,
    call `setRemoteControl(true)` with name `<resident name> · <profile>` (D19) and no
    confirmation.
-5. Relaunch: when the previous run had Remote Control on (by profile or per-run toggle), pass its
-   stored bridge id as `remoteControl.bridgeId` so the new run tries to reattach; on refusal Phase
+5. Relaunch: read the previous run's `wanted` and `bridgeId` before ending it, and end it
+   through Phase 3's keep-state stop, never the D17 path. When it had Remote Control on (by
+   profile or per-run toggle), pass its stored bridge id as `remoteControl.bridgeId` so the new run tries to reattach; on refusal Phase
    3's fallback gives a new link and one notice (D16).
 6. Per-run toggle: the Phase 3 control on resident session cards (Phase 3's route already refuses Copilot); turning it off for a run the
    profile turns on lasts until that run ends.
@@ -87,5 +88,7 @@ Nothing later depends on this phase. The profile key and field name are final on
 ## 10. Cross-phase audit
 
 - Uses Phase 3's supervisor method and launch option unchanged; adds no second enable path.
+- PR #2526 review: relaunch ends the old run through Phase 3's keep-state stop, so the bridge
+  id survives for the reattach.
 - If Phase 5 merges first, resident sessions already get the inbox tools with whole-inbox scope;
   if this merges first, they get them when Phase 5 lands. Either order is valid.

@@ -230,9 +230,13 @@ It is stated once here.
    the first assistant frame of that command and is paired with the current remote command.
 4. After the turn's `result`, the driver reads the JSONL row whose `turnAttributionKey` equals
    the `command_uuid` and confirms `origin.kind === "human"` and `clientPlatform`. Text from the
-   row wins over the hook if they differ.
+   row wins over the hook for the transcript and Goal if they differ.
 5. The driver emits `remote_turn { commandUuid, promptId, text, clientPlatform, startedAt,
-   endedAt? }`.
+   endedAt? }` three times: at `started` (`text` null), when the hook supplies the text, and
+   after the JSONL confirmation with `endedAt` set. The Registry sets `turn_in_progress` and
+   `currentRemoteTurn` on the first and clears both on the one with `endedAt`. While the turn
+   runs, `currentRemoteTurn` carries the hook text, and the acceptance rule (6.2) reads only that.
+   A differing JSONL text is logged and never changes a decision already made.
 
 If Mission Control's own frames also produce lifecycle frames (unverified, 1.2), rule 2 still
 holds because their ids are known. If a phone message arrives while a turn is running, the CLI
@@ -286,9 +290,17 @@ flowchart TD
 - **Daemon restart**: `stopAll` marks rows suspended; the remote session survives on claude.ai
   because it was created with `keepSessionOnExit`; `restore()` re-enables with reattach. While the
   daemon is down the phone shows the session disconnected.
-- **Session end** (D17): when a task settles (done, cancelled, archived) or a resident is stopped,
-  the supervisor sends `enableRemoteControl(false)` before stopping the Query and clears `wanted`.
-  No idle timeout.
+- **Session end** (D17): a session ends when its task settles (done, cancelled, archived), the
+  operator stops the resident, or the operator disables Remote Control. Only these send
+  `enableRemoteControl(false)` before stopping the Query and clear `wanted` and `bridgeId`. No
+  idle timeout.
+- **Stops that keep the state**: daemon stop (`stopAll`), `hibernate` followed by `wake`, auth
+  recovery and preflight restarts, and resident relaunch (restart on a new profile, fallback and
+  primary moves). These stop the Query without the disable call and keep `wanted` and `bridgeId`,
+  so the next Query reattaches. A resident relaunch reads the old run's state before ending it
+  (5.2).
+- **After a disable**: the spike did not test reattaching a disabled bridge session, so nothing
+  relies on it. A disable clears `bridgeId`, and the next Enable creates a new link.
 - **Continue in terminal** on an SDK session with Remote Control on: the handoff coordinator
   disables Remote Control before `supervisor.stop`, and the dialog says so; the terminal session
   then offers the terminal button (5.3).
@@ -308,7 +320,9 @@ flowchart TD
 - The per-run toggle is the same control and route as task sessions. Turning it off for a run
   that the profile turns on lasts until that run ends; the next run follows the profile.
 - Relaunch (restart on new profile, model fallback moves in `src/server/residents/fallback.ts`)
-  starts a new run and a new agent session. Copilot is out of scope (D27). The new
+  starts a new run and a new agent session. Copilot is out of scope (D27). The relaunch reads
+  the old run's `wanted` and `bridgeId` before ending it and ends it through a stop that keeps
+  the state (5.1), never through the D17 path. The new
   run re-enables when the profile or the previous run had it on, first trying
   `reattachSessionId` of the previous run; if the CLI refuses, D16 applies (new link, one
   notice). Reattach into a new agent session is on the manual checklist.
@@ -349,7 +363,9 @@ The daemon accepts `remote_inbox_answer` only when all hold:
 
 1. The flag is on and the calling session has Remote Control `on`.
 2. The calling session's current turn is a remote turn (section 4) whose prompt text is known.
-3. The card was returned by `remote_inbox_list` in a remote turn of this session.
+3. The card was returned by `remote_inbox_list` in a remote turn of this session, or this
+   session's `canUseTool` filed it during a remote turn (6.4). Filing records it as shown to that
+   turn.
 4. The card is in scope (D11) and still pending.
 
 Every card kind is answerable (D13), including plan forms and final managed-plan approvals. The
@@ -371,7 +387,9 @@ the card in `remote_inbox_list` cannot be answered until it returns (documented)
 In a remote turn, `canUseTool` does not hold the call. It files the approval card (the existing
 projection), resolves the call at once with `deny` and the message "Approval requested in Mission
 Control as card {id}. Tell the user what you want to run and why. If they agree, answer the card
-with remote_inbox_answer, then make the same call again." An approving answer (from the phone or
+with remote_inbox_answer, then make the same call again." Filing the card records it as shown
+in the current remote turn (6.2, condition 3), so the user's answer in a later remote turn is
+accepted without a list call. An approving answer (from the phone or
 the dashboard) stores a **one-time grant** keyed by session, tool name and canonical JSON of the
 input (sorted keys), expiring after 10 minutes or first use. The next `canUseTool` call that
 matches consumes it and returns `allow` with the same input. A denying answer stores nothing.
@@ -528,6 +546,11 @@ The operator answered the plan review (inbox review 46e8c812, revision 1 approve
 | D28 | How long does a one-time tool grant from the phone last? | 10 minutes or first use, whichever comes first |
 | D29 | A question already blocking when Remote Control is turned on | Leave it blocked and document it |
 | D30 | After the plan is finalized | Create a phased implementation plan (`phased-plan.md`) |
+
+The PR #2526 review then settled three gaps without changing a decision: which stops end Remote
+Control and which keep its state (5.1, 5.2); an approval card filed in a remote turn counts as
+shown to that turn (6.2, 6.4); and `remote_turn` is emitted at start, on hook text and at the
+end (section 4).
 
 Because of D27, the relaunch paths in 5.2 are the profile-resident ones (restart on new profile
 and the model fallback moves in `src/server/residents/fallback.ts`), not

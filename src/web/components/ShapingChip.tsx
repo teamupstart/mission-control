@@ -3,8 +3,8 @@ import {
   announcedSkills,
   currentShaping,
   SHAPER_OUTCOME_WORDS,
-  shapingChipLabel,
   shapingDegradedReason,
+  formatShapingDuration,
   shapingEntriesLabel,
   type ShapingShaperSummary,
   type ShapingSkillSummary,
@@ -40,9 +40,20 @@ export function sessionShaping(session: Pick<Session, "id" | "task">): TaskShapi
   return currentShaping({ shaping: record, sessionId: session.id, shapingDelivery: session.task?.shapingDelivery ?? null });
 }
 
-// Moved to `@shared/shaping.ts` so the conversation card (and later the mod) words a record the
-// same way; re-exported so the chip's callers and tests keep their import.
-export { shapingChipLabel, shapingDegradedReason };
+/**
+ * Which launch an opened review belongs to: the record's session and time, and any scope the
+ * opener adds (the session and task a header mark was drawn for). A review is open only for the
+ * key it was opened under, so a redispatch, a handover or another session's record closes it by
+ * construction instead of reopening on a launch nobody clicked.
+ */
+export function shapingLaunchKey(record: Pick<TaskShaping, "at" | "sessionId">, ...scope: Array<string | null | undefined>): string {
+  return [...scope, record.sessionId ?? "", record.at].join(" ");
+}
+
+/** Whether a review opened for `openedFor` is still the one to show for the launch keyed `current`. */
+export function reviewIsOpen(openedFor: string | null, current: string | null): boolean {
+  return openedFor !== null && openedFor === current;
+}
 
 /** Where a shaper came from, in the words Settings uses for it. */
 const ORIGIN_WORDS: Record<ShapingShaperSummary["origin"], string> = {
@@ -50,42 +61,55 @@ const ORIGIN_WORDS: Record<ShapingShaperSummary["origin"], string> = {
   discovered: "found on disk",
 };
 
-function seconds(ms: number): string {
-  return ms < 1000 ? `${ms} ms` : `${Math.round(ms / 100) / 10} s`;
-}
-
-/** The session-header chip: "Context: N entries", or an amber "Context degraded". */
-export function ShapingChip({ session }: { session: Pick<Session, "id" | "task"> }): React.JSX.Element | null {
+/**
+ * The session header's one mark for task shaping: an amber ◬, drawn only while this session's
+ * current launch was degraded, shaped like the standing-instructions mark so the header's give-way
+ * ladder keeps it past its last rung. An OK launch draws nothing here: its line in the conversation
+ * says what came back, and the line's "details" button opens the review.
+ *
+ * A click asks `reveal` to show the card in the conversation. `reveal` gets the way to open the
+ * review dialog directly, to call when there is no card to show so the mark always leads
+ * somewhere, and the key of the launch that was clicked (a `shapingLaunchKey` of the record and
+ * task), so a reveal that has to wait can tell whether that launch is still the one shown.
+ */
+export function ShapingHeadMark({
+  session,
+  reveal,
+}: {
+  session: Pick<Session, "id" | "task">;
+  reveal: (openDialog: () => void, launchKey: string) => void;
+}): React.JSX.Element | null {
   const enabled = useFeatureFlag("task-shaping");
-  const [open, setOpen] = useState(false);
+  const [openedFor, setOpenedFor] = useState<string | null>(null);
   const record = enabled ? sessionShaping(session) : null;
   const taskId = session.task?.id ?? null;
   // The viewer belongs to the task and launch record the operator opened it on. A session that
   // switches, releases its task or takes another one closes it, rather than reopening it later
   // on a record nobody clicked.
-  useEffect(() => setOpen(false), [session.id, taskId, record?.at, record?.sessionId]);
-  if (!record || !taskId) return null;
-  const degraded = record.state === "degraded";
-  const label = degraded ? "Context degraded" : shapingChipLabel(record);
-  const tip = degraded
-    ? `See the context this session received. ${shapingDegradedReason(record)}`
-    : "See the context this session received.";
+  const launchKey = record ? shapingLaunchKey(record, session.id, taskId) : null;
+  // The key the mark is drawn for, or null while it draws nothing. The mark stays mounted while the
+  // flag is off or the record is gone, so a review opened earlier is dropped the moment its launch
+  // stops being the one shown, and cannot come back by itself when the same record returns.
+  const shownKey = record?.state === "degraded" && taskId ? launchKey : null;
+  useEffect(() => setOpenedFor(null), [shownKey]);
+  const open = reviewIsOpen(openedFor, shownKey);
+  if (!shownKey || !record || !taskId) return null;
   return (
     <>
-      <Tooltip label={tip}>
+      <Tooltip label={`Context degraded. ${shapingDegradedReason(record)}`}>
         <button
           type="button"
-          className={`task-context-chip${degraded ? " is-degraded" : ""}`}
-          aria-label={label}
+          className="shaping-head-mark"
+          aria-label="Context degraded"
           onClick={(event) => {
             event.stopPropagation();
-            setOpen(true);
+            reveal(() => setOpenedFor(shownKey), shapingLaunchKey(record, taskId));
           }}
         >
-          {label}
+          ◬
         </button>
       </Tooltip>
-      {open && <ShapingViewer taskId={taskId} record={record} onClose={() => setOpen(false)} />}
+      {open && <ShapingViewer taskId={taskId} record={record} onClose={() => setOpenedFor(null)} />}
     </>
   );
 }
@@ -151,7 +175,7 @@ export function ShapingViewer({
         <div className="modal-bleed task-context-body">
           <p className={`task-context-state${record.state === "degraded" ? " is-degraded" : ""}`}>
             {record.state === "degraded" ? "Degraded" : "OK"}: {shapingEntriesLabel(record.entries)}, {record.bytes} bytes, in{" "}
-            {seconds(record.durationMs)}.
+            {formatShapingDuration(record.durationMs)}.
           </p>
           {record.truncated && (
             <p className="task-context-note" role="note">
@@ -167,7 +191,7 @@ export function ShapingViewer({
                   <span className="task-context-outcome">{SHAPER_OUTCOME_WORDS[shaper.outcome]}</span>
                 </span>
                 <span className="task-context-shaper-facts">
-                  {shaper.stage} · {ORIGIN_WORDS[shaper.origin]} · {seconds(shaper.durationMs)} · {shapingEntriesLabel(shaper.entries)}
+                  {shaper.stage} · {ORIGIN_WORDS[shaper.origin]} · {formatShapingDuration(shaper.durationMs)} · {shapingEntriesLabel(shaper.entries)}
                   {shaper.version ? ` · version ${shaper.version}` : ""}
                   {shaper.truncated ? " · truncated" : ""}
                 </span>

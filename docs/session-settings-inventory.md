@@ -122,6 +122,7 @@ follow the dashboard's feature and build gates.
 | `foreman-skip-scout-wrapup` | 2 | Protected | Clearing `skipScoutWrapup` expands the tasks eligible for automatic shipping. |
 | `foreman-skip-review-artifact-wrapup` | 2 | Protected | Clearing `skipReviewArtifactWrapup` expands the tasks eligible for automatic shipping. |
 | `foreman-ship-recovery-minutes` | 2 | Read/write | Foreman config `shipRecoveryMinutes` |
+| `foreman-auto-submit-unstarted-workflows` | 2 | Protected | Foreman config `autoSubmitUnstartedWorkflows` lets Foreman start a bound workflow without a click, an unattended action. Read only under the `foreman-workflow-auto-submit` preview. |
 | `foreman-episodes` | 3 | Status | Foreman decision history |
 | `foreman-intent-changes` | 3 | Status | Intent changes applied without the operator's click, behind the `editable-intent` flag. Revert goes through the session's intent edit route |
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
@@ -170,7 +171,7 @@ follow the dashboard's feature and build gates.
 | Foreman | 3 | Protected | `enabled`, action `mode`, `autoApproveAccess`, repository grants and standing instructions confer authority. |
 | Inspector | 2 | Read/write and operational | `maxCommentsPerRound` is a preference. Per-PR review, posting and resolution are actions. |
 | Local Inspector | 3 | Protected | Manage `localReview` in Inspector settings while the Local Inspector preview is enabled. |
-| Foreman automation | 2 | Protected | `wrapup`, `trackReviewFeedback`, `trackCiFailures`, `keepShipTasksMoving`, `autoBacklog` and `backlogRespectOpenPrs` can enable unattended actions. |
+| Foreman automation | 2 | Protected | `wrapup`, `trackReviewFeedback`, `trackCiFailures`, `keepShipTasksMoving`, `autoSubmitUnstartedWorkflows`, `autoBacklog` and `backlogRespectOpenPrs` can enable unattended actions. |
 | Repository worktree overrides | 3 | Read/write and protected | `worktrees.preservePaths` is protected because the operator chooses which ignored files checks can see. Edit preserved dependency paths under Settings > Worktrees for each pool. Per-repository enabled and slot limits are writable for registered pools and existing overrides. Resetting an entire override can remove setup argv and dependency claims, which are operator-controlled. |
 | Shipping | 3 | Read/write and protected | **Auto-complete tasks** (`shipping.closeSessionAfterMerge`) controls whether to close idle assigned sessions after their merged tasks complete. CodeRabbit follow-up and merge grants require the operator. |
 | Task shaping | 3 | Protected and operational | Per-shaper code, environment references, service and timeout policy, imports, selection, enablement and dry runs determine what executes at dispatch. UI `shapingSignInReminders` holds the sign-in lapse banner's **Remind me tomorrow** times by connection id. It is operational and carries no setting key: the banner button is its only writer, a restored snapshot must not silence another machine's banner, and a session has no reason to read or set it. |

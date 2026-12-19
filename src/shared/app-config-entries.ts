@@ -220,6 +220,7 @@ const foremanFields = {
   trackCiFailures: "setting",
   keepShipTasksMoving: "setting",
   shipRecoveryMinutes: "setting",
+  autoSubmitUnstartedWorkflows: "setting",
   autoBacklog: "setting",
   backlogRespectOpenPrs: "setting",
   backlogDefaultModel: "setting",

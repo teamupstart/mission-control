@@ -3944,4 +3944,103 @@ test("a confirmation of an older version, or with the preview off, is not given 
   assert.deepEqual(off.calls, ["verify-plain"], `with the preview off the prompt is today's\n${off.out}`);
 });
 
+
+test("the unstarted-workflow due-time pass submits exactly once, including on a replay after a lost response", async () => {
+  // Phase 3's countdown ends in the worker, not the daemon: each pass reads the fleet view and
+  // claims every armed, due record through the daemon's claim route. The daemon wins only an
+  // armed record, so a replay after a lost response answers the run it already started. This
+  // pins the loop side over wall-clock time: the first claim's response is lost, the next pass
+  // replays it once, and once the view stops showing the record armed nothing claims again.
+  const repo = tmp("pw-unstarted-due-");
+  const fake = mkFakeClaude({ fail: false });
+  const dueAt = Date.now() - 1_000;
+  const result = {
+    cause: "human_ended", mode: "auto", dueAt, heldAt: null, armed: true,
+    bindingId: "bind-1", workflowVersionId: "wfv-1", episodeKey: "intent:1:1", generation: 1,
+    workflowName: "Ship", workflowVersion: 3,
+  };
+  const state = { started: 0, claims: 0, submitted: false };
+  const stub = await startStub((_req, url) => {
+    const p = url.pathname;
+    if (p === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo] }) };
+    if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+    if (p === "/api/feature-flags") {
+      return { status: 200, json: { config: { enableAll: false, overrides: { "foreman-workflow-auto-submit": true } } } };
+    }
+    if (p === "/api/sessions" || p === "/api/reviews" || p === "/api/queues") return { status: 200, json: [] };
+    if (p === "/api/workflow-unstarted") {
+      // The daemon's view after its submit: the record left `armed`, so the view stops offering it.
+      const view = { sessionId: "s1", autoBound: false, result: state.submitted ? { ...result, armed: false, dueAt: null } : result };
+      return { status: 200, json: { items: [view] } };
+    }
+    if (p === "/api/sessions/s1/workflow-unstarted/claim") {
+      state.claims += 1;
+      if (state.claims === 1) {
+        // The daemon starts the run, and the response never reaches the worker. The view is read
+        // again before the record's move is visible, so the next pass replays the claim.
+        state.started += 1;
+        return (_r: IncomingMessage, res: ServerResponse) => { res.destroy(); };
+      }
+      state.submitted = true;
+      return { status: 200, json: { runId: "run-1", idempotent: true } };
+    }
+    return { status: 200, json: null };
+  });
+  const out = await runWorker({
+    port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 20_000 + IDLE_SETTLE_MS,
+    until: andThenObserve((o) => o.includes("auto-submitted Ship v3"), IDLE_SETTLE_MS),
+  });
+  await stub.close();
+
+  const claims = stub.to("POST", "/api/sessions/s1/workflow-unstarted/claim");
+  assert.equal(claims.length, 2, `one claim, then one replay after the lost response, then none\n${out}`);
+  for (const claim of claims) {
+    assert.deepEqual(claim.body, {
+      expected: { bindingId: "bind-1", workflowVersionId: "wfv-1", episodeKey: "intent:1:1", generation: 1 },
+    });
+  }
+  assert.equal(state.started, 1, "the daemon started one run");
+  assert.match(out, /s1: auto-submitted Ship v3 \(human_ended\), run run-1 \(already started\)/);
+  assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, `the due-time pass never types into a pane\n${out}`);
+  assert.equal(claudeCalls(fake.log).length, 0, "no model call");
+});
+
+test("the unstarted-workflow due-time pass claims nothing before the due time, or with the preview off", async () => {
+  for (const variant of ["not-due", "preview-off"] as const) {
+    const repo = tmp("pw-unstarted-wait-");
+    const fake = mkFakeClaude({ fail: false });
+    const result = {
+      cause: "human_ended", mode: "auto", dueAt: variant === "not-due" ? Date.now() + 600_000 : Date.now() - 1_000,
+      heldAt: null, armed: true, bindingId: "bind-1", workflowVersionId: "wfv-1", episodeKey: "intent:1:1",
+      generation: 1, workflowName: "Ship", workflowVersion: 3,
+    };
+    const stub = await startStub((_req, url) => {
+      const p = url.pathname;
+      if (p === "/api/foreman/config") return { status: 200, json: cfg({ mode: "live", repoAllowlist: [repo] }) };
+      if (p === "/api/foreman/heartbeat") return { status: 200, json: { leader: true } };
+      if (p === "/api/feature-flags") {
+        return { status: 200, json: { config: { enableAll: false, overrides: { "foreman-workflow-auto-submit": variant !== "preview-off" } } } };
+      }
+      if (p === "/api/sessions" || p === "/api/reviews" || p === "/api/queues") return { status: 200, json: [] };
+      if (p === "/api/workflow-unstarted") return { status: 200, json: { items: [{ sessionId: "s1", autoBound: false, result }] } };
+      if (p === "/api/sessions/s1/workflow-unstarted/claim") return { status: 202, json: { runId: "run-1", idempotent: false } };
+      return { status: 200, json: null };
+    });
+    const out = await runWorker({
+      port: stub.port, claudeBin: fake.bin, claudeLog: fake.log, ms: 20_000 + IDLE_SETTLE_MS,
+      until: andThenObserve(() => stub.to("GET", "/api/feature-flags").length >= 2, IDLE_SETTLE_MS),
+    });
+    await stub.close();
+    // The worker reached the gate under test: two flag reads, and with the preview on, the view.
+    assert.ok(stub.to("GET", "/api/feature-flags").length >= 2, `${variant}: the worker never reached the flag gate\n${out}`);
+    if (variant === "not-due") {
+      assert.ok(stub.to("GET", "/api/workflow-unstarted").length >= 1, `the view was never read, so the due gate was not reached\n${out}`);
+    }
+    assert.equal(stub.to("POST", "/api/sessions/s1/workflow-unstarted/claim").length, 0, `${variant}: nothing claimed\n${out}`);
+    if (variant === "preview-off") {
+      assert.equal(stub.to("GET", "/api/workflow-unstarted").length, 0, `with the preview off the view is never read\n${out}`);
+    }
+  }
+});
+
 });

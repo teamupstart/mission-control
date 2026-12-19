@@ -2361,6 +2361,16 @@ roles, labels, and placeholders. Never add `data-testid`.
    guaranteed close, not for the timeout. `test/e2e-daemon-db-access.test.ts` fails the build
    if any spec opens the file directly, because the author who does will not see it any other
    way.
+9. **Hold or act on one request with `routeOnce`, not `page.route(url, handler, { times: 1 })`.**
+   A route registered with `times` is removed the moment its count is spent, and Playwright
+   then switches interception off for the whole page. A request the page starts while that
+   happens, such as the read a stream event makes it issue while the handler is still writing
+   to the daemon, can be left paused and never answered. Against a stub server, about one
+   round in eight left that read pending, and `specs/route-once.spec.ts` shows `routeOnce`
+   leaving none of 30. `routeOnce` in `fixtures/route-once.ts` runs the handler for the first
+   match and passes the rest on. It fixed `voice-conversation.spec.ts`'s muted-speaker switch,
+   where the speaker read after the 409 never completed on two main runs. A route that must
+   stop applying after its first use and has nothing else in flight can still use `times`.
 
 Each test gets its own daemon (`fixtures/test.ts`). That costs about a second and a half and
 buys independence: a spec asserting "exactly one session on the fleet" must not silently

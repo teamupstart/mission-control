@@ -1,0 +1,44 @@
+import type { Handler } from "hono";
+import { basename } from "node:path";
+import {
+  REPO_SETUP_FLAG_ID,
+  HomeRepoSetupRequestSchema,
+  repoSetupReceipt,
+  type HomeRepoSetupAnswer,
+  type RepoSetupRefusal,
+} from "@shared/repo-setup.ts";
+import { disabledFeatureResponse } from "../feature-flags/index.ts";
+import { parseBody } from "../http-body.ts";
+import { answerRepoSetupChoice } from "../repo-setup/choice.ts";
+import { requireHomeSession } from "./sessions.ts";
+import type { HomeDispatchHandler } from "./stub.ts";
+
+// Owner: repository setup, phase 1 (`docs/repo-setup.md`). `POST /dispatch/repo-setup` answers a
+// choice pressed on the Claude Code row: the repository is always the stored session's
+// (`requireHomeSession`), never the body's, and the choice runs the same state change as the
+// dashboard's `POST /api/repos/setup`. `reset` is the dashboard's alone. Behind `repo-setup` as
+// well as `headless-mode`: 404 `{ feature: "repo-setup" }` while it is off.
+
+/** `POST /dispatch/repo-setup` `{ sessionId, choice }`. */
+export const repoSetupChoiceHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
+  const off = disabledFeatureResponse(c, REPO_SETUP_FLAG_ID);
+  if (off) return off;
+  const parsed = await parseBody(c, HomeRepoSetupRequestSchema);
+  if (!parsed.ok) return parsed.res;
+  const home = requireHomeSession(deps, parsed.data.sessionId);
+  if (!home.ok) return c.json({ error: home.refusal.reason }, home.refusal.status);
+  const repoRoot = home.session.repoRoot;
+  if (!repoRoot) {
+    const refusal: RepoSetupRefusal = {
+      error: "this session is not in a git checkout",
+      kind: "not-applicable",
+      receipt: repoSetupReceipt({ kind: "not-applicable", repoName: basename(home.session.cwd) || home.session.cwd }),
+    };
+    return c.json(refusal, 409);
+  }
+  const result = await answerRepoSetupChoice(repoRoot, parsed.data.choice, (root) => deps.registry.emitRepoSetupChanged(root));
+  if (result.status !== 200) return c.json(result.body, result.status);
+  const { outcome, receipt, task } = result.body;
+  const answer: HomeRepoSetupAnswer = { choice: parsed.data.choice, outcome, receipt, ...(task ? { task } : {}) };
+  return c.json(answer);
+};

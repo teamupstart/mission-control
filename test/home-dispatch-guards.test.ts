@@ -53,7 +53,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `POST /dispatch/workflow-fixes` for running a fix a blocked workflow run offers in the inbox.
   // `GET /dispatch/workflow-runs` and `GET /dispatch/workflow-runs/:id` for the workflow band above the Claude Code prompt.
   // `GET /dispatch/retros` for the retro band above the Claude Code prompt.
-  assert.equal(dispatch.length, 44);
+  // `POST /dispatch/repo-setup` for a choice pressed on the Claude Code agent setup row (`docs/repo-setup.md`).
+  assert.equal(dispatch.length, 45);
   for (const key of dispatch) assert.match(oracle[key]!, /^404 /, `${key} is disabled in the oracle's default build`);
   // Pin the capture, form, conversation and practice routes so the historical digest still checks all other routes.
   const voiceDisabled = '404 {"error":"This feature is disabled.","feature":"voice"}';
@@ -269,7 +270,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // snooze rules POST /api/attention/snoozes validates. Its automatic start adds GET
   // /api/workflow-unstarted and POST /api/sessions/:id/workflow-unstarted/hold and /claim, which
   // answer 404 with the preview off, and `autoSubmitUnstartedWorkflows` joins GET /api/foreman/config.
-  assert.equal(others.length, 638);
+  // Agent setup for a repository adds GET and POST /api/repos/setup and GET /api/repos/setup/never,
+  // which answer 404 with `repo-setup` off.
+  assert.equal(others.length, 641);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -297,7 +300,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "24ef96fe80e9fb835c38bc455c3c0e59353bc90014f4f13c47d846afb0111588");
+    "b0c3896ff5ee6ea887e9a8ef23a7b3a7823f324842bd349df3a14d4819f8b4d4");
 });
 
 function sourceFiles(dir: string): string[] {

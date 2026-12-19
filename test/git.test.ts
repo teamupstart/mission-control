@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { gitInfo, mainRepoRoot, readCheckoutBranch, worktreeRepositoryIdentity } from "../src/server/util/git.ts";
+import { gitInfo, mainRepoRoot, mainRepoRootAsync, readCheckoutBranch, worktreeRepositoryIdentity } from "../src/server/util/git.ts";
 import {
   ensureWorktreePoolMarker,
   findWorktreePoolMarker,
@@ -38,6 +38,12 @@ function makeRepoWithWorktree(): { main: string; worktree: string } {
   return { main, worktree };
 }
 
+/** `mainRepoRoot` and its asynchronous twin give the same answer for every path asked. */
+async function assertMainRepoRoot(path: string | null, expected: string | null, message?: string): Promise<void> {
+  assert.equal(mainRepoRoot(path), expected, message);
+  assert.equal(await mainRepoRootAsync(path), expected, message ? `${message} (async)` : "async");
+}
+
 test("gitInfo reads a normal checkout's branch and roots", () => {
   const { main } = makeRepoWithWorktree();
   assert.deepEqual(gitInfo(main), { branch: "main", root: main, repoRoot: main });
@@ -58,21 +64,21 @@ test("gitInfo resolves a linked worktree's branch and own root", () => {
   assert.equal(gitInfo(worktree).repoRoot, gitInfo(main).repoRoot, "same repo, different trees");
 });
 
-test("mainRepoRoot walks a linked worktree back to the repo that owns it", () => {
+test("mainRepoRoot walks a linked worktree back to the repo that owns it", async () => {
   const { main, worktree } = makeRepoWithWorktree();
   // The pool reaper's key move: a session in a pooled tree reports that tree as
   // its cwd, but treehouse keys the pool off the OWNING repo. `gitInfo().root`
   // stops at the worktree; this has to go one hop further, via commondir.
-  assert.equal(mainRepoRoot(worktree), main);
+  await assertMainRepoRoot(worktree, main);
   assert.equal(gitInfo(worktree).root, worktree);
 });
 
-test("mainRepoRoot is the checkout itself for a normal clone, and null outside a repo", () => {
+test("mainRepoRoot is the checkout itself for a normal clone, and null outside a repo", async () => {
   const { main } = makeRepoWithWorktree();
-  assert.equal(mainRepoRoot(main), main);
-  assert.equal(mainRepoRoot(join(main, "packages", "app")), main);
+  await assertMainRepoRoot(main, main);
+  await assertMainRepoRoot(join(main, "packages", "app"), main);
   assert.equal(mainRepoRoot(realpathSync(tempDir("git-norepo-"))), null);
-  assert.equal(mainRepoRoot(null), null);
+  await assertMainRepoRoot(null, null);
 });
 
 test("gitInfo reports the worktree root from a nested subdir", () => {

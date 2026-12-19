@@ -1,12 +1,10 @@
 import { existsSync } from "node:fs";
-import { spawn } from "node:child_process";
 import { dirname, join, posix, resolve } from "node:path";
 import { MEMORY_INDEX_PATH } from "@shared/memory.ts";
 import { readRepoDoc, realpathOr } from "./util/repo-doc.ts";
 import type { RepoDoc } from "./util/repo-doc.ts";
-import { run } from "./util/exec.ts";
+import { gitBlobPrefix, gitTreeEntries } from "./util/git-tree.ts";
 import { decodeUtf8Whole, utf8Bytes } from "./util/utf8.ts";
-import { locateExecutable } from "./executables/locator.ts";
 
 // The repo's own standards docs - what the queue verifier judges an item's diff
 // against when it asks "was this actually finished, to this repo's bar?".
@@ -147,7 +145,11 @@ export function readStandards(repoRoot: string | null, changedPaths: string[]): 
         break;
       }
       seenDirs.add(dir);
-      if (dir !== root) for (const name of NESTED_NAMES) wanted.push(join(dir, name));
+      // A directory that is not there holds no doc. Asking first costs one non-throwing lookup
+      // for the directory instead of a failed, throwing `realpathSync` for each name in it, which
+      // is what made a deep, mostly-absent climb slow enough to stall the daemon's handle under
+      // load. Whatever is read is still checked in full by `readRepoDoc`.
+      if (dir !== root && existsSync(dir)) for (const name of NESTED_NAMES) wanted.push(join(dir, name));
       const parent = dirname(dir);
       if (parent === dir) break;
       dir = parent;
@@ -208,90 +210,6 @@ export function readStandards(repoRoot: string | null, changedPaths: string[]): 
     docs.push(doc);
   }
   return { docs, truncated: truncated || droppedPaths || droppedDirs };
-}
-
-interface GitTreeEntry {
-  mode: string;
-  oid: string;
-  size: number;
-}
-
-async function gitTreeEntries(
-  repoRoot: string,
-  commit: string,
-): Promise<Map<string, GitTreeEntry> | null> {
-  // One tree walk replaces a synchronous process per possible standards path. The
-  // changed-path climb can deliberately produce thousands of candidates; almost all
-  // of them are absent, so asking Git once and indexing only matching blobs keeps the
-  // daemon responsive and makes missing documents free.
-  const result = await run("git", ["-C", repoRoot, "ls-tree", "-r", "-z", "--long", commit], {
-    timeoutMs: 15_000,
-    maxBuffer: 32 * 1024 * 1024,
-  });
-  if (result.code !== 0 || result.overflowed) return null;
-  const entries = new Map<string, GitTreeEntry>();
-  for (const raw of result.stdout.split("\0")) {
-    if (!raw) continue;
-    const match = raw.match(/^(\d+) blob ([0-9a-f]+)\s+(\d+)\t([\s\S]+)$/);
-    if (!match || !match[1] || !match[2] || !match[3] || !match[4]) continue;
-    const size = Number(match[3]);
-    if (!Number.isSafeInteger(size) || size < 0) continue;
-    entries.set(match[4], { mode: match[1], oid: match[2], size });
-  }
-  return entries;
-}
-
-async function gitBlobPrefix(repoRoot: string, oid: string, limit: number): Promise<Buffer | null> {
-  const executable = await locateExecutable("git");
-  if (!executable) return null;
-  return await new Promise((resolveBlob) => {
-    let child: ReturnType<typeof spawn>;
-    try {
-      child = spawn(executable.path, ["-C", repoRoot, "cat-file", "blob", oid], {
-        stdio: ["ignore", "pipe", "ignore"],
-        env: executable.env,
-      });
-    } catch {
-      resolveBlob(null);
-      return;
-    }
-    if (!child.stdout) {
-      child.kill();
-      resolveBlob(null);
-      return;
-    }
-    const stdout = child.stdout;
-    const chunks: Buffer[] = [];
-    let bytes = 0;
-    let stoppedAtLimit = false;
-    let settled = false;
-    const finish = (value: Buffer | null): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolveBlob(value);
-    };
-    const timer = setTimeout(() => {
-      child.kill();
-      finish(null);
-    }, 15_000);
-    child.on("error", () => finish(null));
-    stdout.on("data", (chunk: Buffer) => {
-      const remaining = limit - bytes;
-      if (remaining > 0) {
-        const kept = chunk.subarray(0, remaining);
-        chunks.push(kept);
-        bytes += kept.length;
-      }
-      if (bytes >= limit && chunk.length > remaining) {
-        stoppedAtLimit = true;
-        child.kill();
-      }
-    });
-    child.on("close", (code) => {
-      finish(code === 0 || stoppedAtLimit ? Buffer.concat(chunks, bytes) : null);
-    });
-  });
 }
 
 /** Read the standards visible at one immutable Pipeline evidence commit. */

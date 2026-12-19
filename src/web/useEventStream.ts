@@ -62,6 +62,7 @@ import { dropInterrupting, reconcileInterrupting } from "./lib/interrupting.ts";
 import { dropHistory } from "./lib/transcript-history.ts";
 import { dropRunActions } from "./workflows/run-action-store.ts";
 import { fetchVoiceCardTime, forgetCachedRepos, noteRepoIndexIdentity } from "./lib/api.ts";
+import { noteRepoSetupChanged } from "./lib/repo-setup-signal.ts";
 import { applyVoiceIndicatorSelection, refreshUiPreferences, refreshUiSkin } from "./lib/uiConfig.ts";
 
 /** Parse an incoming SSE `data` frame and apply module-level store updates (`review-drafts`, `uiConfig`). */
@@ -1186,6 +1187,11 @@ export function useEventStream(): MissionState {
         // Counted: the frame names only the job, and the hook holding the list re-reads the route.
         case "repo_clone_changed":
           setRepoCloneRevision((n) => n + 1);
+          break;
+        // Counted per repository: the frame names only the repository, and a reader of its
+        // agent setup view re-reads on the bump (`repo-setup-signal.ts`).
+        case "repo_setup_changed":
+          noteRepoSetupChanged(msg.repoRoot);
           break;
         // Counted: the frame carries no rows, and the hook holding them re-reads the route.
         case "attention_dismissals_changed":

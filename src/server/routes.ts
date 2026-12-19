@@ -170,6 +170,7 @@ import {
   recordLaunchFailureReport,
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
+import { registerRepoSetupRoutes } from "./repo-setup/routes.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { acknowledgeCard, acknowledgeCards } from "./whats-new.ts";
 import { WhatsNewAckAllSchema } from "@shared/whats-new.ts";
@@ -5069,6 +5070,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(await repoIndexView());
   });
 
+  // Agent setup for a repository (`docs/repo-setup.md`), behind the `repo-setup` preview.
+  registerRepoSetupRoutes(app, registry);
   // Resolve a typed path to its canonical git repo root, so the Foreman allowlist
   // picker stores what the server actually gates on (a realpath'd top-level) and
   // rejects a non-repo path instead of letting a typo sit inertly on the list.

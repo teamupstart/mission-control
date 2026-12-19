@@ -13,6 +13,13 @@ import {
   type ShapingResult,
 } from "@shared/shaping.ts";
 import { decodeUtf8Whole } from "../../util/utf8.ts";
+import { MEMORY_INDEX_PATH } from "@shared/memory.ts";
+import type { RepoSetupCheck, RepoSetupReason } from "@shared/repo-setup.ts";
+import { sourceRefAnswer } from "../../diff.ts";
+import { insideWorkTree } from "../../repos.ts";
+import { run, runUnanswered } from "../../util/exec.ts";
+import { mainRepoRootAsync } from "../../util/git.ts";
+import { gitBlobPrefix, gitTreeModes, OFFLINE_GIT_ARGS, offlineGitEnv } from "../../util/git-tree.ts";
 import type { TransportContext, TransportReply } from "../transports/types.ts";
 
 /**
@@ -536,4 +543,215 @@ export async function callRepositoryFiles(
   const result = await gatherRepositoryFiles(root, options, ctx.signal, fs);
   if (!result) return stoppedReply;
   return { kind: "data", data: result };
+}
+
+/* ------------------------------------------------------------ the setup check (repo setup) */
+
+/** The files whose presence on the default branch says a repository has run agent setup. */
+export const REPO_SETUP_AGENTS_PATH = "AGENTS.md";
+export const REPO_SETUP_MEMORY_INDEX_PATH = MEMORY_INDEX_PATH;
+
+/** How many `(root, commit)` answers the setup check keeps. */
+export const REPO_SETUP_CHECK_CACHE_ENTRIES = 256;
+/** The most an `AGENTS.md` link's target may hold, read from its blob. */
+const SETUP_LINK_TARGET_MAX_BYTES = 4 * KIB;
+/** How long each git call of the setup check may run. */
+const SETUP_GIT_TIMEOUT_MS = 15_000;
+
+const REGULAR_BLOB_MODES = new Set(["100644", "100755"]);
+const SYMLINK_MODE = "120000";
+
+type SetupFileResult = { state: "set-up" } | { state: "needed"; reasons: RepoSetupReason[] };
+
+/**
+ * The file result of each commit already read, by `(root, baseOid)`. A commit's tree never
+ * changes, so an entry is never stale. `ref` is not cached: each answer carries its own read's.
+ */
+const setupCheckCache = new Map<string, SetupFileResult>();
+
+/** Forget every cached setup answer. For tests. */
+export function clearRepositorySetupCache(): void {
+  setupCheckCache.clear();
+}
+
+function cacheSetupResult(key: string, result: SetupFileResult): void {
+  setupCheckCache.delete(key);
+  setupCheckCache.set(key, result);
+  while (setupCheckCache.size > REPO_SETUP_CHECK_CACHE_ENTRIES) {
+    const oldest = setupCheckCache.keys().next().value;
+    if (oldest === undefined) break;
+    setupCheckCache.delete(oldest);
+  }
+}
+
+export interface RepositorySetupCheckOptions {
+  signal?: AbortSignal;
+  /** The process runner for every `git` call but the link's blob read. Replaceable in tests. */
+  run?: typeof run;
+}
+
+/**
+ * Whether the repository at `repoRoot` has run agent setup, read from the committed default
+ * branch with no model call and no network (`docs/repo-setup.md`). Its second entry point beside
+ * `callRepositoryFiles`, with fixed paths and no facts file (v1 is generic: `AGENTS.md` and the
+ * memory index).
+ *
+ * The key is the main checkout (`mainRepoRoot`), so every worktree of one repository shares one
+ * answer. The default branch is `sourceRef`'s, local only; with none, the main checkout's `HEAD`
+ * commit stands in for it. That commit is resolved once, and every later read names it or a blob
+ * its listing returned, so a ref that moves mid-check cannot mix two commits, and the cached
+ * answer is that commit's.
+ *
+ * A path counts only as a regular blob. `AGENTS.md` may also be a link whose relative target stays
+ * inside the repository and is itself a regular blob in the same commit, since linking `AGENTS.md`
+ * and `CLAUDE.md` is common. Every git call has a deadline and honors `signal`.
+ */
+export async function checkRepositorySetup(
+  repoRoot: string,
+  options: RepositorySetupCheckOptions = {},
+): Promise<RepoSetupCheck> {
+  const { signal } = options;
+  const runner = options.run ?? run;
+  // Every git call is offline: a partial clone missing an object fails the read rather than
+  // fetching it (`OFFLINE_GIT_ARGS`, `OFFLINE_GIT_ENV`), so the check never touches the network.
+  const git: typeof run = (bin, args, opts = {}) =>
+    runner(bin, bin === "git" ? [...OFFLINE_GIT_ARGS, ...args] : args, {
+      timeoutMs: SETUP_GIT_TIMEOUT_MS,
+      ...opts,
+      env: offlineEnv(opts.env),
+      ...(signal ? { signal } : {}),
+    });
+  const stopped: RepoSetupCheck = { state: "error", reason: "The setup check was stopped before it finished." };
+  const failed = (step: string): RepoSetupCheck =>
+    signal?.aborted ? stopped : { state: "error", reason: `git ${step} did not answer for this repository.` };
+  if (signal?.aborted) return stopped;
+
+  // 1. A checkout? A bare repository and a plain directory are not; no answer is `unknown`.
+  const inside = await insideWorkTree(repoRoot, git);
+  if (signal?.aborted) return stopped;
+  if (inside === "not-worktree") return { state: "not-applicable", why: "not-a-checkout" };
+  if (inside === "unknown") return { state: "not-applicable", why: "unknown" };
+  // Asynchronous and under the check's signal: the lookup reads files and, for a config only Git
+  // can parse, runs git, and a caller's deadline must be able to end both.
+  const root = await mainRepoRootAsync(repoRoot, { run: git, ...(signal ? { signal } : {}) });
+  if (signal?.aborted) return stopped;
+  if (!root) return { state: "not-applicable", why: "unknown" };
+
+  // 2. Which commit? The default branch, or the main checkout's HEAD when there is none.
+  // Full ref names throughout, so a tag named `main` cannot stand in for the branch.
+  const source = await sourceRefAnswer(root, { ...(signal ? { signal } : {}), run: git, qualified: true });
+  if (!source.complete) return failed("rev-parse");
+  const ref = source.ref ?? "HEAD";
+  const resolved = await git("git", ["-C", root, "rev-parse", "--verify", "--quiet", `${source.fullRef ?? "HEAD"}^{commit}`]);
+  if (runUnanswered(resolved)) return failed("rev-parse");
+  const baseOid = resolved.stdout.trim();
+  if (resolved.code !== 0 || !baseOid) {
+    if (source.ref !== null) return { state: "error", reason: `${ref} no longer names a commit in this repository.` };
+    // No default branch and no commit at HEAD. Only an unborn HEAD has nothing committed; a HEAD
+    // naming a missing or damaged commit is a failure, and never nudges.
+    const unborn = await headIsUnborn(root, git);
+    if (unborn === null) return failed("symbolic-ref");
+    if (!unborn) return { state: "error", reason: "HEAD does not name a commit git can read in this repository." };
+    return { state: "needed", ref: null, baseOid: null, reasons: ["no-agents-md", "no-memory-index"] };
+  }
+
+  // 3. Read the commit's tree once, or reuse the answer already read for this commit.
+  const key = `${root}\0${baseOid}`;
+  const cached = setupCheckCache.get(key);
+  if (cached) return withRef(cached, ref, baseOid);
+  const entries = await gitTreeModes(root, baseOid, {
+    paths: [REPO_SETUP_AGENTS_PATH, REPO_SETUP_MEMORY_INDEX_PATH],
+    recursive: false,
+    ...(signal ? { signal } : {}),
+    run: git,
+  });
+  if (!entries) return failed("ls-tree");
+  const agents = await agentsFileCounts(root, baseOid, entries.get(REPO_SETUP_AGENTS_PATH), git, signal);
+  if (agents === null) return failed("cat-file");
+  const memory = entries.get(REPO_SETUP_MEMORY_INDEX_PATH);
+  const reasons: RepoSetupReason[] = [];
+  if (!agents) reasons.push("no-agents-md");
+  if (!memory || !REGULAR_BLOB_MODES.has(memory.mode)) reasons.push("no-memory-index");
+  const result: SetupFileResult = reasons.length ? { state: "needed", reasons } : { state: "set-up" };
+  if (signal?.aborted) return stopped;
+  cacheSetupResult(key, result);
+  return withRef(result, ref, baseOid);
+}
+
+/**
+ * Whether HEAD is unborn, confirmed positively: it names a branch (`symbolic-ref`) and that branch
+ * does not exist (`show-ref`). A detached HEAD, or a branch that exists while its commit cannot be
+ * read, is not unborn. Null when git did not answer.
+ */
+async function headIsUnborn(root: string, git: typeof run): Promise<boolean | null> {
+  const head = await git("git", ["-C", root, "symbolic-ref", "-q", "HEAD"]);
+  if (runUnanswered(head)) return null;
+  const branch = head.stdout.trim();
+  if (head.code !== 0 || !branch.startsWith("refs/heads/")) return false;
+  const exists = await git("git", ["-C", root, "show-ref", "--verify", "--quiet", branch]);
+  if (runUnanswered(exists)) return null;
+  // `show-ref --verify` exits 0 for a branch that exists and 1 for one that does not; anything
+  // else is a failure, not proof of absence.
+  if (exists.code === 1) return true;
+  return false;
+}
+
+/**
+ * The process environment for the check's git calls (`offlineGitEnv`): offline, without
+ * replacement objects or an inherited repository location, with literal pathspecs. PATH is left
+ * to the executable locator, which supplies its own snapshot, so the same git is found as for any
+ * other call.
+ */
+function offlineEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { PATH: _path, ...rest } = offlineGitEnv(base);
+  return rest;
+}
+
+function withRef(result: SetupFileResult, ref: string, baseOid: string): RepoSetupCheck {
+  return result.state === "set-up"
+    ? { state: "set-up", ref, baseOid }
+    : { state: "needed", ref, baseOid, reasons: [...result.reasons] };
+}
+
+/**
+ * Whether `AGENTS.md` counts: a regular blob, or a link whose relative target stays inside the
+ * repository and is a regular blob in the same commit. Null when git did not answer. The link's
+ * content is read by the blob id the listing gave, and its target looked up in `baseOid`.
+ */
+async function agentsFileCounts(
+  root: string,
+  baseOid: string,
+  entry: { mode: string; oid: string } | undefined,
+  git: typeof run,
+  signal: AbortSignal | undefined,
+): Promise<boolean | null> {
+  if (!entry) return false;
+  if (REGULAR_BLOB_MODES.has(entry.mode)) return true;
+  if (entry.mode !== SYMLINK_MODE) return false;
+  // One byte past the limit says whether the target is longer than any real link target.
+  const content = await gitBlobPrefix(root, entry.oid, SETUP_LINK_TARGET_MAX_BYTES + 1, { offline: true, ...(signal ? { signal } : {}) });
+  if (!content) return null;
+  if (content.length > SETUP_LINK_TARGET_MAX_BYTES) return false;
+  const target = linkTargetPath(REPO_SETUP_AGENTS_PATH, content.toString("utf8"));
+  if (target === null) return false;
+  const listed = await gitTreeModes(root, baseOid, { paths: [target], recursive: false, ...(signal ? { signal } : {}), run: git });
+  if (!listed) return null;
+  const found = listed.get(target);
+  return found !== undefined && REGULAR_BLOB_MODES.has(found.mode);
+}
+
+/**
+ * A committed link's target as a path from the repository root, or null when it is absolute,
+ * leaves the repository, names the root, carries a character no tree path has, or would need a
+ * filesystem to walk through directories the tree is never asked about. A `..` segment is refused
+ * outright: normalizing `missing/../CLAUDE.md` to `CLAUDE.md` would count a link a real checkout
+ * cannot follow, since `missing` must exist for the walk to come back out of it. A target ending
+ * in `/` or `/.` names a directory, never the file it would normalize to.
+ */
+function linkTargetPath(linkPath: string, raw: string): string | null {
+  if (!raw || raw.includes("\0") || /[\r\n]/.test(raw) || raw.startsWith("/") || path.win32.isAbsolute(raw)) return null;
+  if (raw.split("/").includes("..") || raw.endsWith("/") || raw.endsWith("/.") || raw === ".") return null;
+  const joined = path.posix.normalize(path.posix.join(path.posix.dirname(linkPath), raw));
+  if (joined === "." || joined === ".." || joined.startsWith("../") || joined.endsWith("/")) return null;
+  return joined;
 }

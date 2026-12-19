@@ -2371,6 +2371,18 @@ roles, labels, and placeholders. Never add `data-testid`.
    match and passes the rest on. It fixed `voice-conversation.spec.ts`'s muted-speaker switch,
    where the speaker read after the 409 never completed on two main runs. A route that must
    stop applying after its first use and has nothing else in flight can still use `times`.
+10. **Switch what a route answers with `routeSwitchable`, not `unrouteAll` and a new `route`.**
+   `page.unrouteAll({ behavior: "wait" })` empties the page's route list before it waits for
+   running handlers. When two matching requests are in flight, the first handler to finish has
+   Playwright switch interception off, which passes the second request on to the network while
+   its handler still runs. That handler's `route.fulfill` then fails with `Route is already
+   handled!` and the page reads the unmodified response. A dashboard often has two reads of one
+   URL open, because a stream event reads again while a reload's read is still open.
+   `workflow-next-move.spec.ts` failed this way on two main runs. `routeSwitchable` in
+   `fixtures/switchable-route.ts` keeps one route for the page's life and answers each request
+   with the override in force when it arrived. Its `use(null)` passes later requests through
+   and waits for the ones still being answered. `specs/switchable-route.spec.ts` holds two reads
+   across a switch. The `unrouteAll` version failed every round of it.
 
 Each test gets its own daemon (`fixtures/test.ts`). That costs about a second and a half and
 buys independence: a spec asserting "exactly one session on the fleet" must not silently

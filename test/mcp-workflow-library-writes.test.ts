@@ -4,7 +4,7 @@
 // `workflow_library_write` audit event and one telemetry action, applied or refused.
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
@@ -41,7 +41,7 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { ensureToken } = await import("../src/server/auth.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
-const { sessionScoutCredentialDirectory } = await import("../src/shared/harness-runtime.mjs");
+const { SCOUT_SUBMISSION_CREDENTIAL_HEADER, sessionScoutCredentialDirectory, sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
 const { setTelemetryConfig } = await import("../src/server/telemetry/config.ts");
 const { registerBuiltinTelemetry } = await import("../src/server/telemetry/service.ts");
 const db = await import("../src/server/db.ts");
@@ -91,11 +91,19 @@ async function fixture(t: TestContext) {
     assert.equal(Boolean(result.isError), !body.ok, text);
     return body;
   }
+  /** The same call straight at the daemon route as the same signed session, for the HTTP status the tool's text drops. */
+  async function route(operation: string, input: Record<string, unknown>): Promise<{ status: number; body: Reply }> {
+    const credential = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(caller.id)}`), "utf8").trim();
+    const response = await app.request("/mcp/workflow-library", { method: "POST", body: JSON.stringify({ operation, input }),
+      headers: { host: `127.0.0.1:${port}`, "content-type": "application/json", "x-harness-token": ensureToken(),
+        [SCOUT_SUBMISSION_CREDENTIAL_HEADER]: credential } });
+    return { status: response.status, body: await response.json() as Reply };
+  }
   /** This caller's audit events, oldest first. */
   const audits = (): Audit[] => (db.openDb()
     .prepare("SELECT payload FROM session_events WHERE session_id = ? AND kind = ? ORDER BY id")
     .all(caller.id, WORKFLOW_LIBRARY_WRITE_EVENT) as Array<{ payload: string }>).map((row) => JSON.parse(row.payload) as Audit);
-  return { registry, caller, workflows, personas, sessionActions, library, audits, events };
+  return { registry, caller, workflows, personas, sessionActions, library, route, audits, events };
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -433,6 +441,122 @@ test("Phase 4's publishing and round-limit operations are not offered, and a bui
   assert.deepEqual(f.workflows.store.getWorkflow(builtin.id)!.bindingDefaults, builtin.bindingDefaults, "the round limit is unchanged");
   assert.deepEqual(f.audits().map((audit) => [audit.operation, audit.outcome, audit.code ?? null]),
     [["update_workflow", "refused", "builtin"]], "an operation the tool does not offer is not a write");
+});
+
+test("a write naming a target that does not exist is not_found (404), audited as refused against it, and counted once", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  const f = await fixture(t);
+  const actionsBefore = actionResults().length;
+  const missing = (kind: string) => `missing-${kind}-${randomUUID()}`;
+  const workflowId = missing("workflow");
+  const sourceWorkflowId = missing("source");
+  const personaId = missing("persona");
+  const sessionActionId = missing("action");
+  const workflowsBefore = f.workflows.store.listWorkflows(true).length;
+
+  const calls: Array<[string, Record<string, unknown>, string]> = [
+    ["update_workflow", { workflowId, expectedDraftRevision: 1, name: "Nowhere" }, workflowId],
+    ["duplicate_workflow", { sourceWorkflowId, name: `Copy ${randomUUID().slice(0, 6)}` }, sourceWorkflowId],
+    ["update_persona", { personaId, expectedRevision: 1, description: "Nowhere." }, personaId],
+    ["update_session_action", { sessionActionId, expectedRevision: 1, promptMarkdown: "Nowhere." }, sessionActionId],
+  ];
+  for (const [operation, input, id] of calls) {
+    const { status, body } = await f.route(operation, input);
+    assert.equal(status, 404, operation);
+    assert.equal(body.code, "not_found", operation);
+    assert.ok(body.message?.includes(id), `${operation} names the id it could not find`);
+  }
+
+  // A duplicate's target is the copy it would have made, so a missing source audits no target id.
+  assert.deepEqual(f.audits().map((audit) => [audit.operation, audit.targetKind, audit.targetId, audit.outcome, audit.code]), [
+    ["update_workflow", "workflow", workflowId, "refused", "not_found"],
+    ["duplicate_workflow", "workflow", null, "refused", "not_found"],
+    ["update_persona", "persona", personaId, "refused", "not_found"],
+    ["update_session_action", "session_action", sessionActionId, "refused", "not_found"],
+  ]);
+  assert.deepEqual(actionResults().slice(actionsBefore).map((action) => [action.facts.action, action.facts.outcome]), [
+    ["workflow.edit", "refused"],
+    ["workflow.create", "refused"],
+    ["persona.edit", "refused"],
+    ["library.action_edit", "refused"],
+  ]);
+  assert.equal(f.workflows.store.listWorkflows(true).length, workflowsBefore, "no workflow was written");
+  assert.equal(f.personas.get(personaId), null);
+  assert.equal(f.sessionActions.get(sessionActionId), null);
+});
+
+test("restore, effort, revision, name and resident refusals return their codes and statuses, and write nothing", async (t) => {
+  overrideFeatureFlag(t, WORKFLOW_MCP_AUTHORING_FLAG_ID, true);
+  const f = await fixture(t);
+  const actionsBefore = actionResults().length;
+
+  // Restoring a workflow that is not archived.
+  const created = await f.library("create_workflow", { name: `Live ${randomUUID().slice(0, 6)}`, stages: [{ members: [{ check: "lint" }] }] });
+  const workflowId = created.workflow.id as string;
+  const restore = await f.route("restore_workflow", { workflowId, expectedDraftRevision: created.draftRevision });
+  assert.deepEqual([restore.status, restore.body.code], [409, "not_archived"]);
+  const live = f.workflows.store.getWorkflow(workflowId)!;
+  assert.deepEqual([live.draftRevision, live.archivedAt], [created.draftRevision, null]);
+
+  // An effort the provider and model do not offer, on create and on update.
+  const lunaName = `Luna ${randomUUID().slice(0, 6)}`;
+  const lunaMax = await f.route("create_persona", { name: lunaName, guidanceMarkdown: "# R", runner: "codex", model: "gpt-5.6-luna", effort: "max" });
+  assert.deepEqual([lunaMax.status, lunaMax.body.code], [400, "unsupported_effort"]);
+  assert.equal(f.personas.list(true).some((persona) => persona.name === lunaName), false, "no Persona was created");
+  const persona = seedPersona(f);
+  const inheritedMax = await f.route("update_persona", { personaId: persona.id, expectedRevision: persona.revision, effort: "max" });
+  assert.deepEqual([inheritedMax.status, inheritedMax.body.code], [400, "unsupported_effort"]);
+
+  // Persona revision and name conflicts.
+  const stalePersona = await f.route("update_persona", { personaId: persona.id, expectedRevision: persona.revision + 4, description: "Stale." });
+  assert.deepEqual([stalePersona.status, stalePersona.body.code], [409, "revision_conflict"]);
+  assert.equal(stalePersona.body.current.revision, persona.revision, "current carries the live revision");
+  const samePersona = await f.route("create_persona", { name: persona.name, guidanceMarkdown: "# Again" });
+  assert.deepEqual([samePersona.status, samePersona.body.code, samePersona.body.current.id], [409, "name_conflict", persona.id]);
+  const unchanged = f.personas.get(persona.id)!;
+  assert.deepEqual([unchanged.revision, unchanged.description, unchanged.effort], [persona.revision, persona.description, persona.effort]);
+
+  // Session Action revision and name conflicts.
+  const actionName = `Changelog ${randomUUID().slice(0, 6)}`;
+  const action = await f.library("create_session_action", { name: actionName, promptMarkdown: "Add a changelog entry." });
+  const actionId = action.sessionAction.id as string;
+  const staleAction = await f.route("update_session_action", { sessionActionId: actionId, expectedRevision: 7, promptMarkdown: "Stale." });
+  assert.deepEqual([staleAction.status, staleAction.body.code, staleAction.body.current.revision], [409, "revision_conflict", 1]);
+  const sameAction = await f.route("create_session_action", { name: actionName, promptMarkdown: "Again." });
+  assert.deepEqual([sameAction.status, sameAction.body.code, sameAction.body.current.id], [409, "name_conflict", actionId]);
+  const storedAction = f.sessionActions.get(actionId)!;
+  assert.deepEqual([storedAction.revision, storedAction.promptMarkdown], [1, "Add a changelog entry."]);
+  assert.equal(f.sessionActions.list(true).filter((entry) => entry.name === actionName).length, 1, "no second Session Action");
+
+  // A Persona a resident profile uses, with no open task.
+  const residentPersona = seedPersona(f);
+  const now = Date.now();
+  const profileId = `profile-${randomUUID()}`;
+  db.openDb().prepare(`INSERT INTO resident_profiles (id, name, normalized_name, revision, archived_at, created_at, updated_at) VALUES (?, ?, ?, 1, NULL, ?, ?)`)
+    .run(profileId, "Night watch", "night watch", now, now);
+  db.openDb().prepare(`INSERT INTO resident_profile_revisions (profile_id, revision, settings_json, created_at) VALUES (?, 1, ?, ?)`)
+    .run(profileId, JSON.stringify({ persona: { personaId: residentPersona.id } }), now);
+  const resident = await f.route("update_persona", { personaId: residentPersona.id, expectedRevision: residentPersona.revision, description: "Changed." });
+  assert.deepEqual([resident.status, resident.body.code], [409, "persona_in_use"]);
+  assert.match(resident.body.message ?? "", /in use by 1 resident,/);
+  assert.deepEqual(resident.body.current.uses, { residents: [{ profileId, name: "Night watch" }], tasks: [] });
+  assert.equal(f.personas.get(residentPersona.id)!.revision, residentPersona.revision, "the resident's Persona is unchanged");
+
+  const refused = f.audits().filter((audit) => audit.outcome === "refused");
+  assert.deepEqual(refused.map((audit) => [audit.operation, audit.code]), [
+    ["restore_workflow", "not_archived"],
+    ["create_persona", "unsupported_effort"],
+    ["update_persona", "unsupported_effort"],
+    ["update_persona", "revision_conflict"],
+    ["create_persona", "name_conflict"],
+    ["update_session_action", "revision_conflict"],
+    ["create_session_action", "name_conflict"],
+    ["update_persona", "persona_in_use"],
+  ]);
+  assert.deepEqual(actionResults().slice(actionsBefore).filter((entry) => entry.facts.outcome === "refused").map((entry) => entry.facts.action), [
+    "workflow.unarchive", "persona.create", "persona.edit", "persona.edit", "persona.create",
+    "library.action_edit", "library.action_create", "persona.edit",
+  ]);
 });
 
 test("every write is refused as flag_disabled while the preview is off, and writes nothing", async (t) => {

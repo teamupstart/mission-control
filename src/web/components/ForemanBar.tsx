@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { wrapupTriggerOn } from "@shared/queue.ts";
 import type { WrapupTrigger } from "@shared/queue.ts";
 import type { ForemanState } from "../useForeman.ts";
@@ -203,6 +203,9 @@ export function NumberSetting({
   useEffect(() => () => saver.flush(), [saver]);
 
   const outOfRange = !legal && draft.trim() !== "";
+  const showError = outOfRange || refused;
+  // One id per field, so a screen reader reads the range with the input it belongs to.
+  const errorId = useId();
 
   return (
     <>
@@ -213,7 +216,8 @@ export function NumberSetting({
           max={max}
           value={draft}
           disabled={disabled}
-          aria-invalid={outOfRange || refused}
+          aria-invalid={showError}
+          aria-describedby={showError ? errorId : undefined}
           onChange={(e) => {
             setDraft(e.target.value);
             setRefused(false);
@@ -232,8 +236,8 @@ export function NumberSetting({
         />
         {label}
       </label>
-      {(outOfRange || refused) && (
-        <p className="alert-hint number-setting-error" role="alert">
+      {showError && (
+        <p id={errorId} className="alert-hint number-setting-error" role="alert">
           Enter a whole number from {min} through {max}.
         </p>
       )}

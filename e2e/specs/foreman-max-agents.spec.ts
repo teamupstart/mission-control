@@ -36,6 +36,7 @@ test("Max agents accepts the top of its range and explains a value past it", asy
   await input.fill("65");
   const message = popover.getByRole("alert").filter({ hasText: "Enter a whole number from 1 through 64." });
   await expect(message).toBeVisible();
+  await expect(input).toHaveAccessibleDescription("Enter a whole number from 1 through 64.");
   if (process.env.MC_E2E_EVIDENCE) {
     mkdirSync(artifactsDir("foreman-max-agents"), { recursive: true });
     await popover.screenshot({ path: `${artifactsDir("foreman-max-agents")}rejected-65.png` });
@@ -44,6 +45,7 @@ test("Max agents accepts the top of its range and explains a value past it", asy
   // The entry is put back, but the reason stays on screen and nothing was written.
   await expect(input).toHaveValue("64");
   await expect(message).toBeVisible();
+  await expect(input).toHaveAccessibleDescription("Enter a whole number from 1 through 64.");
   expect(await readMax()).toBe(64);
 
   // Typing again clears the stale reason.

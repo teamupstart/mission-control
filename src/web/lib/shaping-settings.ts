@@ -10,6 +10,7 @@ import { z } from "zod";
 import { SHAPER_SIGN_IN_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { residentMcpLoopbackHost } from "@shared/resident-mcp.ts";
 import { SHAPING_STAGES } from "@shared/shaping-registry.ts";
+import { signInExpiryPhrase } from "@shared/shaping-sign-in.ts";
 import {
   canonicalJson,
   compareShapingOrder,
@@ -655,39 +656,59 @@ export function signInForShaper(signIns: readonly ShapingSignInView[], id: strin
   return signIns.find((entry) => entry.shapers.includes(id)) ?? null;
 }
 
+/** The options a sign-in row is built with. `now` is the clock the expiry phrase reads, for a test to pin. */
+export interface SignInRowOptions {
+  enabled: boolean;
+  links: Readonly<Record<string, string>>;
+  now?: number;
+}
+
 /**
- * What a row says about its shaper's sign-in, or null for a shaper with no `auth` marker. A
- * marked shaper with no entry in the list yet is signed out. A pending sign-in offers the link
- * only to the window that started it and still holds it in `links`, since the list never
- * carries the authorization URL; any other window offers Sign in, which starts a new sign-in
- * that replaces the pending one, and Cancel sign-in.
+ * What a connection says about its sign-in, and the controls its state offers: the one builder
+ * every surface draws from, whether it is keyed by a shaper (Settings) or by the connection
+ * (Setup and the lapse banner). A connection with no entry in the list is signed out. A pending
+ * sign-in offers the link only to the window that started it and still holds it in `links`,
+ * since the list never carries the authorization URL; any other window offers Sign in, which
+ * starts a new sign-in that replaces the pending one, and Cancel sign-in. A signed-in sentence
+ * ends with how long the access token is valid, when the list says.
  */
-export function shaperSignInRow(
-  shaper: Shaper,
-  id: string,
-  options: { enabled: boolean; signIns: readonly ShapingSignInView[]; links: Readonly<Record<string, string>> },
-): ShaperSignInRow | null {
-  if (!shaperSignInTarget(shaper)) return null;
+export function signInConnectionRow(view: ShapingSignInView | null, options: SignInRowOptions): ShaperSignInRow {
   if (!options.enabled) return { kind: "off", text: SIGN_IN_OFF_TEXT };
-  const entry = signInForShaper(options.signIns, id);
   const status = (text: string, controls: ShaperSignInControl[], link: string | null = null): ShaperSignInRow => ({
-    kind: "status", state: entry?.state ?? "signed_out", text, reason: entry?.reason ?? null, controls, connection: entry?.id ?? null, link,
+    kind: "status", state: view?.state ?? "signed_out", text, reason: view?.reason ?? null, controls, connection: view?.id ?? null, link,
   });
-  if (!entry) return status(SIGN_IN_STATE_TEXT.signedOut, ["sign-in"]);
-  switch (entry.state) {
+  if (!view) return status(SIGN_IN_STATE_TEXT.signedOut, ["sign-in"]);
+  switch (view.state) {
     case "signed_out":
       return status(SIGN_IN_STATE_TEXT.signedOut, ["sign-in"]);
     case "pending": {
-      const link = Object.hasOwn(options.links, entry.id) ? options.links[entry.id]! : null;
+      const link = Object.hasOwn(options.links, view.id) ? options.links[view.id]! : null;
       return link
         ? status(SIGN_IN_STATE_TEXT.pendingHere, ["open", "copy", "cancel"], link)
         : status(SIGN_IN_STATE_TEXT.pendingElsewhere, ["sign-in", "cancel"]);
     }
-    case "signed_in":
-      return status(entry.storage === "keychain" ? SIGN_IN_STATE_TEXT.keychain : SIGN_IN_STATE_TEXT.memory, ["sign-out"]);
+    case "signed_in": {
+      const kept = view.storage === "keychain" ? SIGN_IN_STATE_TEXT.keychain : SIGN_IN_STATE_TEXT.memory;
+      const valid = signInExpiryPhrase(view, options.now ?? Date.now());
+      return status(valid ? `${kept} ${valid}.` : kept, ["sign-out"]);
+    }
     case "renewing":
       return status(SIGN_IN_STATE_TEXT.renewing, ["sign-in", "sign-out"]);
   }
+}
+
+/**
+ * What a row says about its shaper's sign-in, or null for a shaper with no `auth` marker. A
+ * marked shaper with no entry in the list yet is signed out. See `signInConnectionRow` for the
+ * states and their controls.
+ */
+export function shaperSignInRow(
+  shaper: Shaper,
+  id: string,
+  options: SignInRowOptions & { signIns: readonly ShapingSignInView[] },
+): ShaperSignInRow | null {
+  if (!shaperSignInTarget(shaper)) return null;
+  return signInConnectionRow(signInForShaper(options.signIns, id), options);
 }
 
 /** The sign-ins no known shaper names, which Settings lists apart so each can be signed out. */

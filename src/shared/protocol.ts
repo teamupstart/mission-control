@@ -8,6 +8,7 @@ export { FeatureFlagIntentSchema } from "./feature-flags.ts";
 export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from "./shaping.ts";
 export type { ShapingConfigView, UnsupportedShaperView } from "./shaping.ts";
 import type { TaskSkillPrompt } from "./shaping.ts";
+import { SIGN_IN_REMINDERS_MAX } from "./shaping-sign-in.ts";
 import { INBOX_MESSAGE_KINDS, type InboxMessageKind } from "./inbox.ts";
 import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_DEFAULT_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, RECOVERY_DIFF_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
 import { AutomaticCleanupConfigSchema, AutomaticCleanupPatchSchema, CLEANUP_HOLD_DEFAULT_DAYS } from "./worktree-automatic-cleanup.ts";
@@ -2895,6 +2896,13 @@ export const ForemanConfigSchema = z.object({
   /** Quiet minutes before the first pre-PR recovery attempt. */
   shipRecoveryMinutes: z.number().int().min(1).max(1440).default(20),
   /**
+   * Whether Foreman submits a bound Foreman Complete workflow that has not started after finished
+   * work, once its one continuation (or first held-gap relay) has had `shipRecoveryMinutes` to
+   * land. Read only under the `foreman-workflow-auto-submit` preview; off, every such session gets
+   * the inbox notice and Submit now only. Protected: it enables an unattended action.
+   */
+  autoSubmitUnstartedWorkflows: z.boolean().default(true),
+  /**
    * Whether Foreman schedules the BACKLOG on its own - reading every item, working out
    * what depends on what, and then handing one at a time to an idle agent or to a fresh
    * worktree (see docs/plans/backlog-autopilot/plan.md).
@@ -5007,6 +5015,8 @@ export const UI_CONFIG_DEFAULTS = {
   /** Every announced tour: a fresh profile has nothing in the catalog to be told is new. */
   announcedTours: [...ANNOUNCED_TOURS] as readonly string[],
   trustStaged: [],
+  /** No reminder is held: the lapse banner shows for every lapsed sign-in. */
+  shapingSignInReminders: {} as Readonly<Record<string, number>>,
   /**
    * NOT empty, and this is the one place the reason is written down.
    *
@@ -5301,6 +5311,15 @@ export const UiConfigSchema = z.object({
    * and the allowlists win.
    */
   trustStaged: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([]),
+  /**
+   * Remind me tomorrow on the shaper sign-in lapse banner: a connection id to the epoch
+   * milliseconds its reminder lasts until. Bounded, and pruned by the dashboard once a
+   * connection signs in again or no shaper names it. Operational: a restored settings snapshot
+   * must not silence a banner on another machine. Read only while `task-shaping` and
+   * `shaper-sign-in` are both on.
+   */
+  shapingSignInReminders: boundedRecord(z.string().min(1).max(128), z.number().int().nonnegative(), SIGN_IN_REMINDERS_MAX)
+    .default(UI_CONFIG_DEFAULTS.shapingSignInReminders),
   /**
    * Which optional items the Display category has been told NOT to draw - board card
    * items now, and whatever else Display learns to make optional later.

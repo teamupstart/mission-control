@@ -1145,8 +1145,8 @@ refresh that fails and an expiry show with no reload.
 | Signed out | "Not signed in.", and the reason when there is one | **Sign in** |
 | Pending, started in this window | "Waiting for the browser." | **Open the sign-in page**, **Copy link**, **Cancel sign-in** |
 | Pending, started elsewhere | "Waiting for the browser. Started in another window, or before this page was reloaded." | **Sign in**, **Cancel sign-in** |
-| Signed in, kept in the Keychain | "Signed in. Kept in the macOS Keychain." | **Sign out** |
-| Signed in, kept in memory | "Signed in until Mission Control restarts. Kept in memory.", and the reason when there is one | **Sign out** |
+| Signed in, kept in the Keychain | "Signed in. Kept in the macOS Keychain.", then "Access token valid until 15:40." when the list says when | **Sign out** |
+| Signed in, kept in memory | "Signed in until Mission Control restarts. Kept in memory.", then the same expiry sentence, and the reason when there is one | **Sign out** |
 | Being renewed | "Renewing the sign-in.", and the reason | **Sign in**, **Sign out** |
 
 - **Sign in** asks the daemon to start a sign-in, then the dashboard opens the authorization
@@ -1182,6 +1182,36 @@ refresh that fails and an expiry show with no reload.
 - While `shaper-sign-in` is off a marked row has no control and says instead that sign-in is
   switched off, naming the flag. The row follows the flag live. Switching it off deletes no
   sign-in.
+
+The expiry sentence is the access token's own, in local time, read from the sign-in list's
+`expiresAt`. A sign-in outlives its access token, which is renewed before it expires, so the
+sentence says what is held now and promises nothing about the sign-in itself. It is left out when
+the list gives no expiry or the time has passed.
+
+##### From Setup and the app banner
+
+The same controls are available outside Settings, while `task-shaping` and `shaper-sign-in` are
+both on:
+
+- **Settings > Setup > Sign-ins** lists each connection a switched-on shaper names, with the
+  shaper's name, the server and scope, the state sentence and the controls above. See
+  [Setup](setup.md). Signing in there is the same sign-in: one window holds one set of links and
+  in-flight requests for all three places, so a link started in the banner is the one Setup
+  offers.
+- **When the server ends a sign-in** while Mission
+  Control runs, an amber banner appears above the dashboard, one line for each connection:
+  "*Shared context* sign-in ended.", then the daemon's own sentence and "Tasks still start
+  without its guidance." **Sign in again** starts the sign-in from the banner, which then shows
+  **Open the sign-in page**, **Copy link** and **Cancel sign-in**. **Remind me tomorrow** hides
+  that connection's line for 24 hours; it is kept per connection in the UI setting
+  `shapingSignInReminders`, which is operational, so a restored backup never carries it, and is
+  dropped once the connection signs in again or no shaper names it. The banner leaves when the
+  connection is no longer lapsed. A sign-in you ended yourself with **Sign out**, and one lost
+  because Mission Control restarted, raise no banner: Setup shows them as "Not signed in.".
+  A lapse is a sign-in the authorization server ended, never a restart or an operator's own
+  sign-out.
+
+Tasks keep starting throughout. A shaper that is not signed in is not called, as before.
 
 What a restart costs depends on where the sign-in is kept. A sign-in **kept in the macOS
 Keychain** outlives a daemon restart, a desktop app restart and a reboot: the daemon reads it

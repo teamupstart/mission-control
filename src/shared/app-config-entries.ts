@@ -220,6 +220,7 @@ const foremanFields = {
   trackCiFailures: "setting",
   keepShipTasksMoving: "setting",
   shipRecoveryMinutes: "setting",
+  autoSubmitUnstartedWorkflows: "setting",
   autoBacklog: "setting",
   backlogRespectOpenPrs: "setting",
   backlogDefaultModel: "setting",
@@ -323,6 +324,8 @@ const uiFields = {
   announcedTours: "setting",
   whatsNewSeen: "operational",
   trustStaged: "setting",
+  // `operational`: a restored snapshot must not carry another machine's Remind me tomorrow.
+  shapingSignInReminders: "operational",
   hiddenDisplayItems: "setting",
   hiddenDisplayItemsSeed: "setting",
   groupBoardByRepo: "setting",

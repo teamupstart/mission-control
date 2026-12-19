@@ -6,3 +6,9 @@ export const FeatureFlagsContext = createContext(FEATURE_FLAGS_DEFAULTS);
 export function useFeatureFlag(id: FeatureFlagId): boolean {
   return resolveFeatureFlag(id, useContext(FeatureFlagsContext));
 }
+
+/** Resolve any flag against the current feature-flag config, for a caller that maps ids to rows. */
+export function useFeatureFlagLookup(): (id: FeatureFlagId) => boolean {
+  const flags = useContext(FeatureFlagsContext);
+  return (id) => resolveFeatureFlag(id, flags);
+}

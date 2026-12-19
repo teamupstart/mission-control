@@ -158,7 +158,7 @@ import { settingsGearDot } from "./lib/settings-dots.ts";
 import { WORKFLOW_LAUNCH_FIX_DOORS } from "./lib/workflow-fix.ts";
 import type { WorkflowLaunchFix } from "@shared/workflow.ts";
 import type { EnvironmentCheckId } from "@shared/environment-checks.ts";
-import { SETUP_REPOSITORY_ANCHORS, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
+import { SETUP_REPOSITORY_ANCHORS, setupFamilyFlagOn, setupReadingFlags, setupRowAnchor } from "@shared/setup-catalog.ts";
 import { setupReportsNoRepositories } from "@shared/setup-banner.ts";
 import { ShipLogPage } from "./components/ShipLogPage.tsx";
 import { ScoutsPage } from "./components/scouts/ScoutsPage.tsx";
@@ -304,9 +304,12 @@ import { UpdateDialog } from "./components/UpdateDialog.tsx";
 import { SettingsRestoredBanner } from "./components/SettingsRestoredBanner.tsx";
 import { WhatsNew } from "./components/WhatsNew.tsx";
 import { SetupBanner } from "./components/SetupBanner.tsx";
+import { ShaperSignInLapseBanner } from "./components/ShaperSignInLapseBanner.tsx";
 import { StorageBanner, useStorageNotifications } from "./components/StorageBanner.tsx";
 import { OrganizationTelemetryNotice } from "./components/OrganizationTelemetryNotice.tsx";
 import { useSetupChecks } from "./useSetupChecks.ts";
+import { ShaperSignInProvider } from "./useShaperSignIn.ts";
+import { shapingSetupKey } from "./lib/shaping-sign-ins.ts";
 import { useGuidedDispatch } from "./lib/guided-dispatch.ts";
 import { activateDeleteShortcut, deleteShortcutMatchesChord } from "./lib/delete-shortcut.ts";
 import { GuidedTourController } from "./tour/GuidedTourController.tsx";
@@ -710,7 +713,12 @@ export function App(): React.JSX.Element {
     () => (hasSnapshot ? setupReadingFlags((id) => resolveFeatureFlag(id, featureFlags)) ?? "" : null),
     [hasSnapshot, featureFlags],
   );
-  const setup = useSetupChecks(true, liveSetupFlags);
+  // What Setup's Sign-ins row depends on in the shaping config, only while the row can exist: both flags on.
+  const signInsSetupKey = useMemo(
+    () => (hasSnapshot && setupFamilyFlagOn("sign-ins", (id) => resolveFeatureFlag(id, featureFlags)) ? shapingSetupKey(shaping) : null),
+    [hasSnapshot, featureFlags, shaping],
+  );
+  const setup = useSetupChecks(true, liveSetupFlags, signInsSetupKey);
   // Owned here for the same reason as `cost` above: two surfaces read one answer. The Library
   // shelf badges reviewer cards with it and the Persona editor badges the open row, and a copy
   // per surface would mean two requests and two chances to disagree about the same file.
@@ -6231,6 +6239,7 @@ export function App(): React.JSX.Element {
   return (
     <OverlayHost value={overlays}>
       <FeatureFlagsContext.Provider value={featureFlags}>
+      <ShaperSignInProvider signIns={shapingSignIns} config={shaping}>
       <RepoCloneRevisionContext.Provider value={repoCloneRevision}>
       <ModelCatalogProvider>
       <FleetPauseContext.Provider value={fleetPause}>
@@ -6374,6 +6383,7 @@ export function App(): React.JSX.Element {
           onReload={() => window.location.reload()}
         />
         <SetupBanner view={setup.view} onDismiss={setup.dismissBanner} />
+        <ShaperSignInLapseBanner setup={setup.view} />
         <FleetPauseBanner />
         <StorageBanner health={storageHealth} />
         <OrganizationTelemetryNotice
@@ -6607,7 +6617,6 @@ export function App(): React.JSX.Element {
               voiceConfig={voiceConfig}
               featureFlagsSettings={featureFlagsSettings}
               shapingSettings={shapingSettings}
-              shapingSignIns={shapingSignIns}
               reportMutes={reportMutes}
               replyMutes={repliesOn ? replyMutes : undefined}
               voice={voice}
@@ -7336,6 +7345,7 @@ export function App(): React.JSX.Element {
       </FleetPauseContext.Provider>
       </ModelCatalogProvider>
       </RepoCloneRevisionContext.Provider>
+      </ShaperSignInProvider>
       </FeatureFlagsContext.Provider>
     </OverlayHost>
   );

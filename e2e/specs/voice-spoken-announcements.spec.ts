@@ -1197,7 +1197,7 @@ async function withHeldPlaybackEvents(page: Page, daemon: DaemonHandle,
   } finally { await speaker.exit(); }
 }
 
-type ClockProbe = { sent: number; received?: number; ok?: boolean };
+type ClockProbe = { sent: number; received?: number; ok?: boolean; status?: number; error?: string };
 type LateSnapshot = Window & { snapshotDelivered?: boolean; clockProbes?: ClockProbe[] };
 
 // `pausePlaybackClock` installs the clock at the page's time origin, which restarts `performance`
@@ -1219,8 +1219,8 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
       const probe: ClockProbe = { sent: performance.now() };
       (win.clockProbes ??= []).push(probe);
       const response = fetch(input, { ...init, headers });
-      void response.then(res => Object.assign(probe, { received: performance.now(), ok: res.ok }),
-        () => Object.assign(probe, { received: performance.now(), ok: false }));
+      void response.then(res => Object.assign(probe, { received: performance.now(), ok: res.ok, status: res.status }),
+        (error: Error) => Object.assign(probe, { received: performance.now(), ok: false, error: error.name }));
       return response;
     };
     window.EventSource = class extends EventSource {
@@ -1247,8 +1247,11 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
   const paused = Promise.withResolvers<void>();
   let first = true;
   let pausing = false;
+  const routed: string[] = [];
+  const t0 = Date.now();
   await page.route(config, async route => {
     const origin = route.request().headers()["x-e2e-time-origin"];
+    routed.push(`+${Date.now() - t0}ms ${pausing || origin === undefined ? "fallback" : first ? "install" : "hold"}`);
     if (pausing || origin === undefined) return route.fallback();
     if (first) {
       first = false;
@@ -1256,14 +1259,15 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
       await page.clock.install({ time: new Date(Number(origin)) });
       installed.resolve();
     } else await paused.promise;
-    await route.continue().catch(() => {});
+    await route.continue().catch((error: Error) => { routed.push(`+${Date.now() - t0}ms continue failed: ${error.name}`); });
   });
   await page.reload();
   await installed.promise;
   // The overlay's probe completed across the install: it was read earlier than it was sent.
   await expect.poll(() => page.evaluate(() => (window as LateSnapshot).clockProbes?.[0]?.received)).toBeDefined();
   const [probe] = await page.evaluate(() => (window as LateSnapshot).clockProbes!);
-  expect(probe.ok).toBe(true);
+  // The probe fails on any rejected or non-OK fetch. Say which, and what the route saw.
+  expect(probe.ok, `clock probe: ${JSON.stringify(probe)}; config routes: ${routed.join(", ")}`).toBe(true);
   expect(probe.received).toBeLessThan(probe.sent);
   await page.clock.pauseAt(new Date());
   pausing = true;

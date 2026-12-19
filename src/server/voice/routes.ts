@@ -65,6 +65,7 @@ import {
   VoiceSurfacePlacementsPatchSchema,
   TranscriptSampleSchema,
   VoiceConfigPatchSchema,
+  callRepliesConflict,
   VoiceFormActivitySchema,
   VoiceFormCoverageSchema,
   VoiceIndicatorSelectionSchema,
@@ -371,6 +372,9 @@ export function registerVoiceRoutes(
     if (!parsed.ok) return parsed.res;
     if (!featureEnabled(VOICE_FLAG)) return c.json({ error: "This feature is disabled.", feature: VOICE_FLAG }, 404);
     const replies = parsed.data.spokenReplies;
+    // Playing during a call and keeping lines for after it exclude each other: say so rather than drop the hold.
+    const conflict = callRepliesConflict(getVoiceConfig().spokenReplies, replies);
+    if (conflict) return c.json({ error: "hold_needs_mute", reason: conflict }, 409);
     if (replies?.speakerOverlay !== undefined || replies?.liveCaptions !== undefined) {
       for (const id of SPEAKER_OVERLAY_FLAGS) {
         const disabled = disabledFeatureResponse(c, id);
@@ -521,8 +525,8 @@ export function registerVoiceRoutes(
   });
 
   app.post("/api/voice/speech/audition", gate, c => {
-    // A call that holds spoken lines holds Mission Control's own voice as well.
-    if (store.holdingForCall()) return c.json({ error: "call_active", reason: "A call is in progress. Play a sample after it ends." }, 409);
+    // A call that mutes spoken lines mutes Mission Control's own voice as well.
+    if (store.mutingForCall()) return c.json({ error: "call_active", reason: "A call is in progress and spoken replies are muted. Play a sample after it ends." }, 409);
     const state = store.state();
     if (!state.speech.voice) return c.json({ reason: state.speech.reason }, 409);
     const text = askSentence(state.roster.slice(0, 2).map(v => v.name)) ?? "Steve or Stephen?";
@@ -854,7 +858,7 @@ export function registerVoiceUtteranceRoutes(
       },
       stop(cardId) { if (featureEnabled(VOICE_FLAG)) voiceStateStore.speech.stopCard(cardId); },
       focused(target, background) {
-        if (!featureEnabled(VOICE_FLAG) || !focusLinePossible(getVoiceConfig(), voiceStateStore.state(), voiceStateStore.callDetected())) return;
+        if (!featureEnabled(VOICE_FLAG) || !focusLinePossible(getVoiceConfig(), voiceStateStore.state(), voiceStateStore.mutingForCall())) return;
         const name = spokenNameLabel(target);
         if (background) {
           voiceStateStore.speech.open("confirmation", focusBackgroundLine(name), null);

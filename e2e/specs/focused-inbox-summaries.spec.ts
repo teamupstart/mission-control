@@ -3,6 +3,7 @@ import { replyBatchSnapshotToken } from "../../src/shared/inbox/reply-groups.ts"
 import type { VoiceReplyItem } from "../../src/shared/voice-replies.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { routeOnce } from "../fixtures/route-once.ts";
 import { expect } from "../fixtures/test.ts";
 import { api, capture, enable, prepare, repliesGroup, replyState, send, setFlag, test } from "../fixtures/voice-replies.ts";
 import { beSpeaker, voiceToken } from "../fixtures/voice.ts";
@@ -313,15 +314,6 @@ test("a gone session says its history is unavailable, a changed conversation ask
     // 2. A reply to a conversation that changed waits for confirmation, then carries it.
     await repliesGroup(inbox).getByRole("option").filter({ hasText: "3 unread replies" }).click();
     const groupCard = inbox.getByRole("article", { name: /Replies from .*: 3 unread replies/ });
-    // Armed well before the batch is pressed, and failing only the first batch, so the daemon's answer
-    // to the press never depends on how soon after registration the click lands. (Registered right
-    // before the click, under CI load, the press reached the real daemon and the busy note never drew.)
-    let failNextBatch = true;
-    await page.route("**/api/voice/replies/read-batch", (route) => {
-      if (!failNextBatch) return route.fallback();
-      failNextBatch = false;
-      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The daemon is busy." }) });
-    });
     await groupCard.getByRole("button", { name: "Show 3 originals" }).click();
     const originals = groupCard.getByRole("region", { name: "Original replies (3)" });
     await originals.getByRole("button", { name: "Select reply 3 of 3 to reply or follow up" }).click();
@@ -330,15 +322,22 @@ test("a gone session says its history is unavailable, a changed conversation ask
     const changed = "The originating conversation changed. Finch is now running in \"Finch Run 2\". Confirm handoff before sending.";
     // The daemon names the live session as the new target; the card only shows its guard for that
     // session, so the stub answers with it and the assertions below pin what the card sent and when.
+    //
+    // Each stub is a `routeOnce`, never `page.route(..., { times: 1 })`. A `times` route that is used
+    // up leaves the page with no routes, and Playwright then clears interception without waiting for
+    // it. The next stub's registration can reach Playwright's server while that clear is still running.
+    // The server then keeps its old interceptor state, and the clear finishing drops the new stub. The
+    // `read-batch` 503 below went to the daemon that way, which really marked the group read, so
+    // "The daemon is busy." never appeared (see `e2e/specs/route-once.spec.ts`).
     let firstSend: unknown;
-    await page.route("**/api/voice/replies/*/reply", (route) => {
+    await routeOnce(page, "**/api/voice/replies/*/reply", (route) => {
       firstSend = route.request().postDataJSON();
       return route.fulfill({
         status: 409,
         contentType: "application/json",
         body: JSON.stringify({ error: changed, code: "target-changed", currentTargetSessionId: session.id, currentTargetName: "Finch Run 2" }),
       });
-    }, { times: 1 });
+    });
     await originals.getByRole("button", { name: "Send reply" }).click();
     await expect(originals.getByText(changed)).toBeVisible();
     await expect(originals.getByRole("alert")).toHaveText("Not sent. Allow the send to Finch Run 2 first.");
@@ -348,9 +347,9 @@ test("a gone session says its history is unavailable, a changed conversation ask
     await expect(originals.getByRole("button", { name: "Send reply" })).toBeDisabled();
     await expect(originals.getByRole("textbox", { name: /Reply to Finch/ })).toHaveValue("Check the release branch too.");
 
-    await page.route("**/api/voice/replies/*/reply", (route) => route.fulfill({
+    await routeOnce(page, "**/api/voice/replies/*/reply", (route) => route.fulfill({
       status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }),
-    }), { times: 1 });
+    }));
     const resent = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/reply"));
     await originals.getByRole("button", { name: /Allow send to Finch Run 2/ }).click();
     await expect(originals.getByRole("button", { name: "Send reply" })).toBeEnabled();
@@ -358,6 +357,9 @@ test("a gone session says its history is unavailable, a changed conversation ask
     expect((await resent).postDataJSON()).toMatchObject({ text: "Check the release branch too.", confirmTargetSessionId: session.id });
 
     // 3. A batch the daemon did not answer offers Retry remaining for the same captured Replies.
+    await routeOnce(page, "**/api/voice/replies/read-batch", (route) => route.fulfill({
+      status: 503, contentType: "application/json", body: JSON.stringify({ error: "The daemon is busy." }),
+    }));
     await groupCard.getByRole("button", { name: "Mark 3 read" }).click();
     await expect(groupCard.getByText("The daemon is busy.")).toBeVisible();
     await expect(groupCard.getByRole("button", { name: "Retry remaining (3)" })).toBeVisible();

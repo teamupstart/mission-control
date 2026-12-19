@@ -1785,17 +1785,25 @@ test("speaker overlay retries a failed playback wait after progress succeeds and
 });
 
 test("speaker overlay fades on the playback wait when the stream snapshot was read across the clock install", async ({ dashboard: page, daemon }) => {
-  await checkPlaybackWaitFinish(page, daemon, false, { pause: pausePlaybackClockAcrossSnapshot, uncalibrated: true, label: "wait-finished-across-snapshot" });
+  await checkPlaybackWaitFinish(page, daemon, false, { pause: pausePlaybackClockAcrossSnapshot, label: "wait-finished-across-snapshot",
+    // The handshake gave no sample, so the hold runs from receipt and the 400 ms of transit is not deducted.
+    expectDelay: delay => expect(delay).toBe(SPEAKER_HOLD_MS) });
 });
 
 test("speaker overlay fades on the playback wait when its clock probes were stamped late on the paused clock", async ({ dashboard: page, daemon }) => {
-  await checkPlaybackWaitFinish(page, daemon, false, { pause: pausePlaybackClockBeforeProbe, uncalibrated: true, label: "wait-finished-late-probe" });
+  await checkPlaybackWaitFinish(page, daemon, false, { pause: pausePlaybackClockBeforeProbe, label: "wait-finished-late-probe",
+    // Only the late probes are dropped. The handshake sample still calibrates, by however much transit the
+    // runner's timing lets it deduct, so the fade is under way with hold left, never already expired.
+    expectDelay: delay => {
+      expect(delay).toBeGreaterThan(0);
+      expect(delay).toBeLessThanOrEqual(SPEAKER_HOLD_MS);
+    } });
 });
 
-// `uncalibrated`: the pause leaves the overlay without a usable daemon clock estimate, so the hold
-// runs from receipt and the stop's transit is not deducted from it.
-type FinishScenario = { pause: (page: Page) => Promise<void>; uncalibrated: boolean; label: string };
-const calibratedFinish: FinishScenario = { pause: pausePlaybackClock, uncalibrated: false, label: "wait-finished" };
+// Each scenario states how it pauses the clock and what hold the fade is left with once the stop arrives.
+type FinishScenario = { pause: (page: Page) => Promise<void>; label: string; expectDelay: (delay: number) => void };
+const calibratedFinish: FinishScenario = { pause: pausePlaybackClock, label: "wait-finished",
+  expectDelay: delay => expect(delay).toBeLessThan(500) };
 
 async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFirst: boolean, scenario = calibratedFinish) {
   await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
@@ -1838,9 +1846,7 @@ async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFir
     await expect(line).toHaveText(part.text, { timeout: 1500 });
     await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
     const delay = await overlay.evaluate(el => parseFloat(getComputedStyle(el).animationDelay) * 1000);
-    // Uncalibrated, the stop's 400 ms of transit is not deducted from the hold.
-    if (scenario.uncalibrated) expect(delay).toBe(SPEAKER_HOLD_MS);
-    else expect(delay).toBeLessThan(500);
+    scenario.expectDelay(delay);
     await capture(overlay, failFirst ? "wait-retry-finished" : scenario.label);
     await page.clock.runFor(Math.ceil(delay + 200) - 1);
     await expect(line).toHaveText(part.text);

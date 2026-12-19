@@ -73,13 +73,15 @@ test("a clean builder reloads a session's update_workflow, and a dirty one keeps
     await capture(dashboard, "clean-reloaded");
 
     // Dirty: hold the builder's autosave of a local edit until the session has written.
+    // One predicate reference: unroute removes only the route registered with this same matcher.
+    const workflowRoute = (url: URL) => url.pathname === `/api/workflows/${id}`;
     let held!: Route;
-    const autosaveHeld = new Promise<void>((resolve) => {
-      void dashboard.route((url) => url.pathname === `/api/workflows/${id}`, async (route) => {
-        if (route.request().method() !== "PATCH") return route.fallback();
-        held = route;
-        resolve();
-      });
+    let releaseHeld!: () => void;
+    const autosaveHeld = new Promise<void>((resolve) => { releaseHeld = resolve; });
+    await dashboard.route(workflowRoute, async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      held = route;
+      releaseHeld();
     });
     await name.fill("The operator's local name");
     await autosaveHeld;
@@ -92,7 +94,7 @@ test("a clean builder reloads a session's update_workflow, and a dirty one keeps
       new URL(response.url()).pathname === `/api/workflows/${id}` && response.request().method() === "PATCH");
     await held.continue();
     expect((await conflicted).status()).toBe(409);
-    await dashboard.unroute((url) => url.pathname === `/api/workflows/${id}`);
+    await dashboard.unroute(workflowRoute);
 
     const banner = dashboard.getByRole("alert").filter({ hasText: BANNER });
     await expect(banner).toBeVisible();

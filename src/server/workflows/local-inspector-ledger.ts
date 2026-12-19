@@ -228,6 +228,22 @@ export function openInspectorLedger(store: WorkflowStore, owner: Ownership) {
         return { id, number: row.calls + 1 };
       });
     },
+    /** The spawn gate refused this unit. Keep the sealed prefix and return its unused attempt. */
+    defer(call: string) {
+      store.transact(db => {
+        const row = operation();
+        if (row.generation !== generation || row.state !== "running" || row.active_call !== call)
+          throw new ReviewGap("ownership");
+        const workload = db.prepare("SELECT state,error_code FROM workflow_repository_workloads WHERE id=? AND attempt_id=?")
+          .get(call, attempt);
+        if ((workload && (workload.state !== "failed" || workload.error_code !== "live_run_draining")) ||
+            db.prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_returned'").get(call))
+          throw new ReviewGap("unreconciled", row.active_unit ?? undefined);
+        db.prepare(`UPDATE workflow_inspector_operations SET active_call=NULL,active_unit=NULL,calls=calls-1
+          WHERE attempt_id=?`).run(attempt);
+        store.finishLlmCall(call, "interrupted", 0, "live_run_draining");
+      });
+    },
     recover(call: string, gap: ReviewGap, request: Recovery) {
       return store.transact(db => {
         const row = current();

@@ -182,6 +182,13 @@ export const WORKFLOW_LIMITS = {
  */
 export const JSON_UTF8_MAX_BYTES_PER_CHAR = 6;
 
+/**
+ * The largest workflow write a request may carry: a whole graph at its byte ceiling with every
+ * character escaped, plus room for the fields beside it. Shared so the Library's routes, the
+ * `workflow_library` MCP route and the MCP client refuse the same size.
+ */
+export const WORKFLOW_BODY_MAX_BYTES = WORKFLOW_LIMITS.graphJsonBytes * JSON_UTF8_MAX_BYTES_PER_CHAR + 32 * 1024;
+
 export const WORKFLOW_EXECUTION_LIMITS = {
   contextJsonBytes: 2_000_000,
   transcriptTurns: 100,
@@ -2415,6 +2422,13 @@ export const WORKFLOW_DIAGNOSTIC_CODES = [
   "evidence_readiness_not_enforced",
   "unsupported_effort",
   "session_action_not_a_stage",
+  // The three non-blocking warnings (C5 in `docs/plans/mcp-workflow-authoring/phased-plan.md`).
+  // Severity `warning`, so a draft that has only these is still valid and still publishes.
+  "check_command_unconfigured",
+  "check_slot_not_offered",
+  "published_snapshot_outdated",
+  // APPEND-ONLY: a code reaches stored summaries, MCP results and bug reports. Add new codes
+  // here, at the end, and never rename or reorder one.
 ] as const;
 export type WorkflowDiagnosticCode = (typeof WORKFLOW_DIAGNOSTIC_CODES)[number];
 
@@ -4327,6 +4341,50 @@ export interface WorkflowDefinition {
   shippedMaxRepairRounds?: number;
   /** Shipped judge policy, present while an installation override is in effect. */
   shippedJudgeRepairPolicy?: WorkflowJudgeRepairPolicy;
+}
+
+/** The create body a duplicate sends: every field `POST /api/workflows` takes. */
+export interface WorkflowDuplicateBody {
+  name: string;
+  description: string;
+  draft: WorkflowDraftGraph;
+  completionPolicy: WorkflowCompletionPolicy;
+  resumptionPolicy: WorkflowResumptionPolicy;
+  evidenceReadinessPolicy: WorkflowEvidenceReadinessPolicy;
+  bindingDefaults: WorkflowBindingDefaults;
+}
+
+/**
+ * The one definition of Duplicate: the create body that copies `source` under `name`, for a
+ * custom workflow and a built-in alike. The builder's Duplicate button sends it, and so will the
+ * library tool, so a copy made either way is the same copy.
+ *
+ * `evidenceReadinessReset` says the copy starts with evidence preflight off although the source
+ * had it on, so a caller can tell whoever asked.
+ */
+export function workflowDuplicateInput(
+  source: Pick<
+    WorkflowDefinition,
+    "description" | "draft" | "completionPolicy" | "resumptionPolicy" | "evidenceReadinessPolicy" | "bindingDefaults"
+  >,
+  name: string,
+): { input: WorkflowDuplicateBody; evidenceReadinessReset: boolean } {
+  return {
+    input: {
+      name,
+      description: source.description,
+      draft: source.draft,
+      completionPolicy: source.completionPolicy,
+      // Carried explicitly, because the create schema's default is `auto` and Duplicate means
+      // "a copy of this one". Omitting it would silently turn a duplicate of a `manual` workflow
+      // (every shipped built-in before version 7) into one that resubmits its own repair rounds.
+      resumptionPolicy: source.resumptionPolicy,
+      // Copies start advisory. Their owners can opt in on the new draft.
+      evidenceReadinessPolicy: "off",
+      bindingDefaults: source.bindingDefaults,
+    },
+    evidenceReadinessReset: source.evidenceReadinessPolicy !== "off",
+  };
 }
 
 export interface WorkflowVersion {

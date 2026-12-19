@@ -2013,6 +2013,108 @@ const checkCatalog = (
 /** The catalog a machine that has configured nothing projects: the empty built-in slots. */
 const emptyCatalog = () => checkCatalog({});
 
+test("the timed drain finishes a running Command and preserves the same queued attempt for the next daemon", async (t) => {
+  const { LiveRun, liveRun, watchLiveRun } = await import("../src/server/live-run.ts");
+  const duration = 30 * 60_000;
+  let now = 0;
+  let admission = new LiveRun(duration, () => now);
+  t.mock.method(liveRun, "allowsStart", () => admission.allowsStart());
+  t.mock.method(liveRun, "track", () => admission.track());
+  t.mock.timers.enable({ apis: ["setInterval"] });
+
+  const commandGraph: PublishedWorkflowGraph = {
+    nodes: checkGraph.nodes.filter(node => node.id === "session" || node.id === "gate" || node.id === "end"),
+    edges: [
+      { id: "submit", source: "session", sourcePort: "submitted", target: "gate", targetPort: "activate" },
+      { id: "pass", source: "gate", sourcePort: "pass", target: "end", targetPort: "terminal" },
+      { id: "fail", source: "gate", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    ],
+  };
+  const active = "duration-active-command";
+  const waiting = "duration-queued-command";
+  const store = new WorkflowStore();
+  const release = deferred();
+  const executed: string[] = [];
+  const makeEngine = (store: InstanceType<typeof WorkflowStore>) => new WorkflowEngine(store, () => {}, {
+    checkConcurrency: 1,
+    runnerFor: passingRunner,
+    resolveExecution: passingExecution,
+    workflowPolicy: () => checkPolicy(),
+    workflowCommand: checkCatalog(),
+    checkDeps: ({ runId, attemptId }) => ({
+      checkoutSubpath: async () => null,
+      execute: async () => {
+        executed.push(attemptId);
+        if (runId === `run-${active}`) await release.promise;
+        return { kind: "exited", exitCode: 0, output: "Command passed\n", truncatedBytes: 0 };
+      },
+    }),
+  });
+  const engine = makeEngine(store);
+  const restarted = makeEngine(new WorkflowStore());
+  t.after(async () => {
+    release.resolve();
+    await engine.stop();
+    await restarted.stop();
+    for (const id of [active, waiting]) store.cancelRun(`run-${id}`, "test_cleanup");
+  });
+  const shutdown = t.mock.fn();
+  const log = t.mock.fn();
+  const stopWatching = watchLiveRun(admission, () => engine.hasInFlightWork(), shutdown, log);
+  t.after(stopWatching);
+
+  // The fake executor is the only asynchronous work that needs an explicit release. An
+  // event-loop turn gives the scheduler's queued microtasks time to settle without a sleep.
+  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+  engine.start();
+  seedSubmission(active, commandGraph);
+  engine.activateSubmission(`submission-${active}`);
+  await turn();
+  const activeAttempt = store.latestAttemptForNode(`submission-${active}`, "gate");
+  assert.ok(activeAttempt);
+  assert.deepEqual(executed, [activeAttempt.id], "the first Command reached its executor before expiry");
+  seedSubmission(waiting, commandGraph);
+  engine.activateSubmission(`submission-${waiting}`);
+  await turn();
+  const queued = store.latestAttemptForNode(`submission-${waiting}`, "gate");
+  assert.ok(queued);
+  assert.equal(queued.state, "queued");
+  assert.equal(queued.startedAt, null);
+
+  now = duration - 1;
+  t.mock.timers.tick(100);
+  assert.equal(admission.state, "live");
+  assert.equal(log.mock.callCount(), 0);
+  now = duration;
+  t.mock.timers.tick(100);
+  assert.equal(admission.state, "draining");
+  assert.equal(log.mock.callCount(), 1);
+  assert.equal(shutdown.mock.callCount(), 0, "expiry must wait for the admitted Command");
+  assert.equal(store.getAttempt(activeAttempt.id)?.state, "running");
+
+  release.resolve();
+  await turn();
+  assert.equal(engine.hasInFlightWork(), false);
+  assert.equal(store.getRun(`run-${active}`)?.status, "completed");
+  assert.partialDeepStrictEqual(store.getAttempt(activeAttempt.id)?.output, { status: "passed", exitCode: 0 });
+  assert.deepEqual(executed, [activeAttempt.id], "a freed slot must not launch the queued Command during drain");
+  assert.deepEqual(store.getAttempt(queued.id), queued);
+  assert.equal(store.checkRunsSpent(`run-${waiting}`, "test", null), 0);
+  t.mock.timers.tick(500);
+  assert.equal(shutdown.mock.callCount(), 1);
+  await engine.stop();
+
+  admission = new LiveRun(duration, () => now);
+  restarted.start();
+  await turn();
+  assert.deepEqual(executed, [activeAttempt.id, queued.id]);
+  assert.equal(store.getRun(`run-${waiting}`)?.status, "completed");
+  assert.partialDeepStrictEqual(store.getAttempt(queued.id), {
+    state: "completed", output: { status: "passed", exitCode: 0 },
+  });
+  assert.equal(store.checkRunsSpent(`run-${waiting}`, "test", null), 1);
+});
+
 test("a passing check advances the graph and reaches the End through the Join", async () => {
   const store = seedSubmission("check-pass", checkGraph);
   const engine = new WorkflowEngine(store, () => {}, {
@@ -6718,6 +6820,239 @@ for (const { id, description, query, severity } of [
     assert.match(JSON.stringify(store.latestAttemptForNode(third, "inspect")?.output), /"status":"passed"/);
   });
 }
+
+test("live duration drains the running Persona, keeps its normal verdict and leaves queued work for restart", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const store = seedSubmission("duration-drain", graph);
+  const response = JSON.stringify({
+    verdict: "pass", summary: "Completed normally during drain",
+    approvalDetails: { reason: "Intent met", evidence: [] }, confidence: 0.9,
+  });
+  let finish!: (value: string) => void;
+  let calls = 0;
+  const result = new Promise<string>(resolve => { finish = resolve; });
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 1,
+    runnerFor: () => ({ ...claudeRunner, run: async () => { calls++; return result; } }),
+    resolveExecution: () => ({
+      runner: { id: "claude", source: "config", unknown: null },
+      model: { id: "fake-model", source: "config" },
+    }),
+  });
+  t.after(async () => {
+    // Even a failed setup may leave the Persona waiting on this fake provider.
+    admitting = false;
+    finish(response);
+    await engine.stop();
+    // Expiry leaves queued work behind by design; cancel it so no later engine claims it.
+    store.cancelRun("run-duration-drain", "test_cleanup");
+  });
+  engine.start();
+  engine.activateSubmission("submission-duration-drain");
+  await waitFor(() => calls === 1);
+  admitting = false;
+  assert.equal(engine.hasInFlightWork(), true);
+  finish(response);
+  await waitFor(() => !engine.hasInFlightWork());
+  const attempts = store.listAttempts("submission-duration-drain").filter(attempt => attempt.nodeId === "p1" || attempt.nodeId === "p2");
+  assert.equal(calls, 1, "a scheduler slot released after expiry cannot start its queued sibling");
+  const completed = attempts.filter(attempt => attempt.state === "completed");
+  assert.equal(completed.length, 1);
+  assert.partialDeepStrictEqual(completed[0]?.verdict, { verdict: "pass" });
+  assert.equal(attempts.filter(attempt => attempt.state === "queued").length, 1);
+  assert.equal(Number((openDb().prepare("SELECT count(*) AS n FROM workflow_llm_calls WHERE run_id = ? AND state = ?").get("run-duration-drain", "succeeded") as { n: number }).n), 1);
+  // Restarting the worker reuses admission, rather than granting another live window.
+  await engine.stop();
+  engine.start();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(calls, 1);
+});
+
+test("a Persona claimed before expiry returns to its original queued state when preparation reaches the deadline", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  let resolved = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const store = seedSubmission("duration-claimed", graph);
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 1,
+    runnerFor: () => {
+      resolved = true;
+      admitting = false;
+      return { ...claudeRunner, run: async () => assert.fail("a deferred provider must never run") };
+    },
+    resolveExecution: () => ({
+      runner: { id: "claude", source: "config", unknown: null },
+      model: { id: "fake-model", source: "config" },
+    }),
+  });
+  t.after(() => engine.stop());
+  // Expiry leaves queued work behind by design; cancel it so no later engine claims it.
+  t.after(() => { store.cancelRun("run-duration-claimed", "test_cleanup"); });
+  engine.start();
+  engine.activateSubmission("submission-duration-claimed");
+  await waitFor(() => resolved && !engine.hasInFlightWork());
+  const attempts = store.listAttempts("submission-duration-claimed").filter(attempt => attempt.persona);
+  assert.equal(attempts.length, 2);
+  for (const attempt of attempts) {
+    assert.equal(attempt.state, "queued");
+    assert.equal(attempt.startedAt, null);
+    assert.equal(attempt.finishedAt, null);
+    assert.equal(attempt.runner, null);
+    assert.equal(attempt.model, null);
+    assert.equal(attempt.error, null);
+  }
+});
+
+test("a deferred legacy Persona correction keeps the directive used by the first execution", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "duration-legacy-directive";
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const store = seedSubmission(id, providerRetryGraph);
+  const setDirective = (feedback: string, now: number) => store.setRunPersonaDirective(runId, "p", feedback,
+    { kind: "persona_directive_set", payload: { nodeId: "p" } }, now);
+  assert.ok(setDirective("Original drain directive", 4));
+  let calls = 0;
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 1,
+    resolveExecution: passingExecution,
+    runnerFor: () => ({ ...claudeRunner, run: async (prompt) => {
+      calls++;
+      assert.match(prompt, /Original drain directive/);
+      admitting = false;
+      return "unparseable provider response";
+    } }),
+  });
+  t.after(() => engine.stop());
+  t.after(() => { store.cancelRun(runId, "test_cleanup"); });
+  engine.activateSubmission(submissionId);
+  const initial = store.latestAttemptForNode(submissionId, "p")!;
+  openDb().prepare("UPDATE workflow_node_attempts SET review_input_json = NULL WHERE id = ?").run(initial.id);
+  engine.start();
+  await waitFor(() => !admitting && !engine.hasInFlightWork());
+  assert.equal(calls, 1);
+  assert.equal(store.getAttempt(initial.id)?.state, "queued");
+  assert.ok(setDirective("Edited drain directive", 5));
+  assert.equal(store.claimAttempt(initial.id, "claude", "fake-model", 6)?.operatorDirective?.feedback,
+    "Original drain directive");
+});
+
+test("a deferred Persona correction preserves the absence of a directive across restart", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "duration-no-directive";
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const store = seedSubmission(id, providerRetryGraph);
+  const requests: string[] = [];
+  const runner = providerRetryRunner(async prompt => {
+    requests.push(prompt);
+    if (requests.length === 1) {
+      admitting = false;
+      return "unparseable provider response";
+    }
+    return JSON.stringify({
+      verdict: "pass", summary: "Corrected the verdict", confidence: 0.9,
+      approvalDetails: { reason: "Intent is met", evidence: [] },
+    });
+  });
+  let engine = providerRetryEngine(store, runner, Date.now);
+  t.after(() => engine.stop());
+  t.after(() => { store.cancelRun(runId, "test_cleanup"); });
+  engine.start();
+  engine.activateSubmission(submissionId);
+  await waitFor(() => !admitting && !engine.hasInFlightWork());
+  const attempt = store.latestAttemptForNode(submissionId, "p")!;
+  assert.equal(attempt.state, "queued");
+  assert.equal(attempt.operatorDirective, null);
+  assert.equal(attempt.reviewRejections?.[0]?.basis, "parse");
+  assert.equal(store.personaOperationCorrectionCalls(attempt.reviewInput!.operationId), 1);
+  assert.equal(requests.length, 1);
+  await engine.stop();
+
+  const lateDirective = "Apply this directive only to a new Persona review";
+  assert.ok(store.setRunPersonaDirective(runId, "p", lateDirective,
+    { kind: "persona_directive_set", payload: { nodeId: "p" } }, Date.now()));
+  admitting = true;
+  engine = providerRetryEngine(new WorkflowStore(), runner, Date.now);
+  engine.start();
+  await waitFor(() => store.getRun(runId)?.status === "completed");
+  assert.equal(requests.length, 2);
+  assert.ok(requests[1]!.startsWith(requests[0]!));
+  assert.match(requests[1]!, /Correction required:/);
+  assert.equal(requests[1]!.includes(lateDirective), false);
+  assert.equal(store.getAttempt(attempt.id)?.operatorDirective, null);
+});
+
+test("a deferred Persona retry preserves a directive's absence after an uncounted provider refusal", async t => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "duration-provider-retry-no-directive";
+  const runId = `run-${id}`, submissionId = `submission-${id}`;
+  const store = seedSubmission(id, providerRetryGraph);
+  let clock = Date.now(), calls = 0;
+  const runner = providerRetryRunner(async () => {
+    if (++calls === 1) throw new ProviderFailure("provider unavailable", "api_error");
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  const engine = providerRetryEngine(store, runner, () => clock);
+  t.after(() => engine.stop());
+  t.after(() => { store.cancelRun(runId, "test_cleanup"); });
+  engine.start();
+  engine.activateSubmission(submissionId);
+  await waitFor(() => store.latestAttemptForNode(submissionId, "p")?.state === "retry_wait");
+  const retry = store.latestAttemptForNode(submissionId, "p")!;
+  clock = retry.retryAt!;
+  assert.equal(store.personaOperationCorrectionCalls(retry.reviewInput!.operationId), 0);
+  engine.wake();
+  await waitFor(() => !admitting && !engine.hasInFlightWork());
+  assert.equal(calls, 2);
+  assert.equal(store.personaOperationCorrectionCalls(retry.reviewInput!.operationId), 0,
+    "the deferred provider refusal did not spend a correction");
+  assert.equal(store.getAttempt(retry.id)?.state, "retry_wait");
+  assert.ok(store.setRunPersonaDirective(runId, "p", "Not part of this operation",
+    { kind: "persona_directive_set", payload: { nodeId: "p" } }, clock));
+  const reclaimed = store.claimAttempt(retry.id, "claude", "fake-model", clock);
+  assert.ok(reclaimed);
+  assert.equal(reclaimed.operatorDirective, null);
+});
+
+test("a Persona refused after its call record was created is interrupted, not a failed execution", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const submissionId = "submission-duration-call";
+  const store = seedSubmission("duration-call", graph);
+  const engine = new WorkflowEngine(store, () => {}, {
+    concurrency: 1,
+    runnerFor: () => ({ ...claudeRunner, run: async () => {
+      admitting = false;
+      throw new LiveRunDraining();
+    } }),
+    resolveExecution: () => ({
+      runner: { id: "claude", source: "config", unknown: null },
+      model: { id: "fake-model", source: "config", unknown: null },
+    }),
+  });
+  t.after(() => engine.stop());
+  // Expiry leaves queued work behind by design; cancel it so no later engine claims it.
+  t.after(() => { store.cancelRun("run-duration-call", "test_cleanup"); });
+  engine.start();
+  engine.activateSubmission(submissionId);
+  await waitFor(() => !admitting && !engine.hasInFlightWork());
+  const call = openDb().prepare("SELECT state, error_code FROM workflow_llm_calls WHERE submission_id = ?").get(submissionId);
+  assert.equal(call?.state, "interrupted");
+  assert.equal(call?.error_code, "live_run_draining");
+  assert.ok(store.listAttempts(submissionId).filter(attempt => attempt.persona).every(attempt => attempt.state === "queued"));
+});
 
 const LIVE_CODEX_SOL = "gpt-6.10-sol";
 

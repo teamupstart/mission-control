@@ -232,6 +232,64 @@ test("the tool vocabulary matches what the MCP server actually registers", () =>
   assert.deepEqual([...MISSION_MCP_TOOLS].sort(), [...registered].sort());
 });
 
+/** One `initialize` + `tools/list` against the MCP server run from source, as an agent sees it. */
+async function listSourceTools(): Promise<Array<{ name: string } & Record<string, unknown>>> {
+  const { spawn } = await import("node:child_process");
+  const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url))], {
+    env: { ...process.env, HARNESS_MCP_SERVER: "" }, stdio: ["pipe", "pipe", "pipe"],
+  });
+  let buffered = "";
+  const reply = new Promise<{ result: { tools: Array<{ name: string } & Record<string, unknown>> } }>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("exit", (code) => reject(new Error(`MCP server exited (${code}) before answering tools/list`)));
+    child.stdout.on("data", (chunk: Buffer) => {
+      buffered += chunk.toString("utf8");
+      for (const line of buffered.split("\n")) {
+        try {
+          const message = JSON.parse(line) as { id?: number };
+          if (message.id === 2) resolve(message as never);
+        } catch { /* a partial line */ }
+      }
+    });
+  });
+  const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "budget", version: "1" } } });
+  send({ jsonrpc: "2.0", method: "notifications/initialized" });
+  send({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+  try {
+    return (await reply).result.tools;
+  } finally {
+    child.kill();
+  }
+}
+
+test("workflow_library is listed, costs at most 1.5 KB, and its definition names no operation", async () => {
+  // C1 in docs/plans/mcp-workflow-authoring/phased-plan.md: one progressive-discovery tool whose
+  // definition every session pays for, so it is capped and fixed. Operations are discovered
+  // through `describe`, so the definition is built from two constants that never mention one.
+  assert.ok((MISSION_MCP_TOOLS as readonly string[]).includes("workflow_library"));
+  const tools = await listSourceTools();
+  const tool = tools.find((entry) => entry.name === "workflow_library");
+  assert.ok(tool, "tools/list publishes workflow_library");
+  const bytes = Buffer.byteLength(JSON.stringify(tool));
+  assert.ok(bytes <= 1536, `workflow_library's tools/list definition is ${bytes} bytes`);
+
+  const library = await import("../src/shared/workflow-library-mcp.ts");
+  // The published definition carries no operation name and no enum of them: the operation is a
+  // bare pattern-checked string, so appending an operation cannot change what is listed.
+  const published = JSON.stringify({ description: tool.description, inputSchema: tool.inputSchema });
+  for (const operation of library.WORKFLOW_LIBRARY_OPERATIONS) {
+    if (operation.name === "describe") continue; // the discovery entry point is named on purpose
+    assert.ok(!published.includes(operation.name), `the definition names ${operation.name}`);
+  }
+  assert.ok(!published.includes('"enum"'), "the definition enumerates nothing");
+  // The registered tool spells its description and input from those same two constants.
+  const source = readFileSync(fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url)), "utf8");
+  const registration = source.slice(source.indexOf('server.registerTool("workflow_library"'));
+  assert.match(registration.slice(0, 400), /description: WORKFLOW_LIBRARY_TOOL_DESCRIPTION,\s+inputSchema: WorkflowLibraryToolInputSchema,/);
+  assert.equal(tool.description, library.WORKFLOW_LIBRARY_TOOL_DESCRIPTION);
+});
+
 test("retired tools stay retired", () => {
   // `share_plan` offered the human reply controls on a call that never waited for them, so a
   // typed note went nowhere; `request_plan_decisions` with no decisions shows a plan and

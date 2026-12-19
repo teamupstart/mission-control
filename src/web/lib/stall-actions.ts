@@ -17,6 +17,7 @@ export const STUCK_RULE_LABELS: Record<StallKind, string> = {
   "silent-working": "Silent while working",
   "unfinished-work": "Idle with work open",
   "workflow-parked": "Workflow run parked",
+  "workflow-unstarted": "Workflow not started",
   escalated: "Foreman escalation unanswered",
 };
 
@@ -27,6 +28,8 @@ const DONE: Record<string, string> = {
   push: "Told it to push.",
   stop: "Interrupted.",
   resubmit: "Resubmitted the run.",
+  "submit-unstarted": "Started the workflow.",
+  "accept-and-start": "Accepted the intent and started the workflow.",
   message: "Message sent.",
 };
 

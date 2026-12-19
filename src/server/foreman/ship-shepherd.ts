@@ -354,6 +354,9 @@ function structuralPayload(
       return null;
     case "verification_failed":
       return null;
+    // No shepherd decision produces it yet: the auto-submit phase adds its continuation.
+    case "workflow_unstarted":
+      return null;
   }
 }
 
@@ -373,6 +376,7 @@ function escalationSummary(cause: RecoveryCause): string {
     case "idle_ambiguous": return "The implementation remained stalled after three bounded recovery turns.";
     case "direct_handoff_missing_pr": return "No task-owned pull request appeared after three shipping continuations.";
     case "verification_failed": return "Foreman's completion verifier failed repeatedly.";
+    case "workflow_unstarted": return "The bound workflow did not start after the session's work finished.";
   }
 }
 

@@ -1,7 +1,13 @@
-import { isActiveTask } from "@shared/task-status.ts";
+import { isActiveTask, isTerminalTask } from "@shared/task-status.ts";
 import { canMessage } from "@shared/pane.ts";
 import { HARNESS_CAPABILITIES, skillLoadingAgents } from "@shared/harness-capabilities.ts";
 import { MEMORY_DIR } from "@shared/memory.ts";
+import {
+  POST_MERGE_INTENT_LEAD,
+  RETRO_SESSION_INTENT_LEAD,
+  RETRO_TASK_SESSION_LABEL,
+  RETRO_TASK_TITLE_PREFIX,
+} from "@shared/retro-task.ts";
 import { PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import type { RetroResponse } from "@shared/protocol.ts";
 import type { RetroRefusalCode } from "@shared/home-dispatch-retro.ts";
@@ -20,8 +26,10 @@ import { resolveTaskRepoRoot } from "./repos.ts";
 import type { SdkSupervisor } from "./sdk/supervisor.ts";
 import type { TaskManager } from "./tasks.ts";
 import {
+  recordRetroTask,
   retroFollowupForSource,
   retroPrPostureForTask,
+  retroTaskIdForSession,
   taskWorkEpisodeForSession,
   type RetroPrPosture,
   type TaskWorkEpisodeBinding,
@@ -102,6 +110,22 @@ function refusalCode(
   return {};
 }
 
+/** What the caller asked beyond the one retro there is. */
+export interface RetroOptions {
+  /**
+   * Where the daemon would only file a backlog task (the worker cannot receive text), dispatch it at
+   * once and answer `started`, so a retro asked for from the Claude Code band never waits in the
+   * backlog. A worker that can take text is typed into as always, and a refused launch refuses
+   * the retro rather than leaving a filed task behind.
+   */
+  startNow?: boolean;
+  /**
+   * Whether the launch hold (`Pause all`) may be lifted for that start. Only the operator's own request may: the
+   * route derives it from the caller, so `startNow` alone never authorizes it and an agent's start honours the hold.
+   */
+  overridePauseHold?: boolean;
+}
+
 export interface RetroDeps {
   tasks: TaskManager;
   sdkSessions?: SdkSupervisor;
@@ -121,6 +145,9 @@ export interface RetroDeps {
   /** Durable seams for focused routing tests; production always reads the database. */
   sourceBindingForSession?: typeof taskWorkEpisodeForSession;
   retroPostureForTask?: typeof retroPrPostureForTask;
+  /** The retro task already linked to a session, and the write that links one; production reads and writes the database. */
+  retroTaskIdForSession?: typeof retroTaskIdForSession;
+  recordRetroTask?: typeof recordRetroTask;
 }
 
 /** The shipped Retro action, resolved from the build rather than from the operator library.
@@ -141,7 +168,7 @@ function retroAction() {
  * branch and review ownership into one linked Task before reachability is considered. With no
  * merged posture, an unreachable session retains the original backlog fallback.
  */
-export async function runRetro(session: Session, deps: RetroDeps): Promise<RetroResult> {
+export async function runRetro(session: Session, deps: RetroDeps, options: RetroOptions = {}): Promise<RetroResult> {
   // A resident's retro is about its standing instructions, not repository memory, and it has no
   // pull request to route by. It always runs in the resident's own conversation.
   if (session.task?.kind === "resident") return runResidentRetro(session, deps);
@@ -161,7 +188,7 @@ export async function runRetro(session: Session, deps: RetroDeps): Promise<Retro
   if (sourceBinding) {
     const posture = (deps.retroPostureForTask ?? retroPrPostureForTask)(sourceBinding.taskId);
     if (posture?.kind === "merged") {
-      return startPostMergeRetro(session, posture, action.requiredSkillId, deps);
+      return startPostMergeRetro(session, posture, action.requiredSkillId, deps, options.overridePauseHold === true);
     }
   }
 
@@ -171,7 +198,7 @@ export async function runRetro(session: Session, deps: RetroDeps): Promise<Retro
   // `state === "exited"` is never read as durable removal (see `session_remove`); it is read
   // here as "a turn sent now would land nowhere", which is the question being asked.
   if (session.state === "exited" || !canMessage(session)) {
-    return dispatchRetroTask(session, action.requiredSkillId, deps);
+    return dispatchRetroTask(session, action.requiredSkillId, deps, options);
   }
 
   const requireSkill = deps.requireSkill ?? requiredSkillCommand;
@@ -347,6 +374,7 @@ async function startPostMergeRetro(
   posture: Extract<RetroPrPosture, { kind: "merged" }>,
   retroSkillId: string | null,
   deps: RetroDeps,
+  overridePauseHold: boolean,
 ): Promise<RetroResult> {
   const sourceTask = deps.tasks.getDurable(posture.binding.taskId);
   if (!sourceTask) {
@@ -416,7 +444,7 @@ async function startPostMergeRetro(
       sourceTask,
       sourceEpisodeId: posture.binding.episodeId,
       sourceSessionId: posture.binding.sessionId,
-      title: `Retro: ${sourceTask.title}`.slice(0, 120),
+      title: `${RETRO_TASK_TITLE_PREFIX}${sourceTask.title}`.slice(0, 120),
       intent: postMergeRetroIntent(session, sourceTask, posture.binding, posture.prUrl),
       agent: runner.agent,
     });
@@ -430,8 +458,8 @@ async function startPostMergeRetro(
 
   const dispatched = await deps.tasks.dispatch(task.id, {
     missionMcp: { tools: [COMPLETE_RETRO_NO_CHANGE_TOOL, REPORT_RETRO_OUTCOME_TOOL] },
-    // A retro someone asked for, not the autopilot's: the launch hold does not apply.
-    overridePauseHold: true,
+    // A retro the operator asked for, not the autopilot's, may lift the launch hold; any other caller's start honours it.
+    overridePauseHold,
   });
   if (dispatched.ok) return { kind: "started", task: dispatched.task };
 
@@ -475,7 +503,7 @@ function postMergeRetroIntent(
     `Repository set: ${repoRoots.join(", ")}`,
   ].filter((line): line is string => line !== null);
   return [
-    "Run the retrospective for the completed Mission Control work named below. The work pull",
+    `${POST_MERGE_INTENT_LEAD} The work pull`,
     "request has already merged, so this is a separate follow-up task with fresh branches and",
     "must never reopen, reassign, or rewrite the source task.",
     "",
@@ -516,7 +544,47 @@ async function dispatchRetroTask(
   session: Session,
   requiredSkillId: string | null,
   deps: RetroDeps,
+  options: RetroOptions = {},
 ): Promise<RetroResult> {
+  return onePerSession(session.id, () => fileRetroTask(session, requiredSkillId, deps, options));
+}
+
+/** Retro tasks being filed, by session: the next ask for the same session waits for the one in flight and then reuses its task. */
+const retroTasksInFlight = new Map<string, Promise<unknown>>();
+
+async function onePerSession<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+  const turn = (retroTasksInFlight.get(sessionId) ?? Promise.resolve()).then(run, run);
+  const tail = turn.then(() => undefined, () => undefined);
+  retroTasksInFlight.set(sessionId, tail);
+  try {
+    return await turn;
+  } finally {
+    if (retroTasksInFlight.get(sessionId) === tail) retroTasksInFlight.delete(sessionId);
+  }
+}
+
+/**
+ * A retro task for this session that has not finished: the one this route filed or dispatched before,
+ * found by the link written as it was created. Asking twice (two clicks, two bands) shares it.
+ */
+function openRetroTask(session: Session, deps: RetroDeps): Task | undefined {
+  const id = (deps.retroTaskIdForSession ?? retroTaskIdForSession)(session.id);
+  const task = id ? deps.tasks.get(id) : undefined;
+  return task && !isTerminalTask(task.status) ? task : undefined;
+}
+
+async function fileRetroTask(
+  session: Session,
+  requiredSkillId: string | null,
+  deps: RetroDeps,
+  options: RetroOptions,
+): Promise<RetroResult> {
+  const existing = openRetroTask(session, deps);
+  if (existing) {
+    // Already filed or already running: a backlog task is started when asked to be, never filed twice.
+    if (existing.status !== "backlog") return { kind: "started", task: existing };
+    return options.startNow ? startRetroTask(session, existing, deps, false, options.overridePauseHold === true) : { kind: "dispatched", task: existing };
+  }
   const runner = retroRunner(session, requiredSkillId ? [requiredSkillId] : [], deps);
   if ("problem" in runner) {
     return {
@@ -545,13 +613,41 @@ async function dispatchRetroTask(
     // Bounded because a session's name is whatever its pane or process was called, and this
     // one is not schema-validated on the way in - `create` is called directly, not through
     // `DispatchSchema`. A card's title is a label, not the brief; the brief is the intent.
-    title: `Retro: ${session.name}`.slice(0, 120),
+    title: `${RETRO_TASK_TITLE_PREFIX}${session.name}`.slice(0, 120),
     intent: retroTaskIntent(session),
     kind: "ship",
     agent: runner.agent,
     backlog: true,
   });
-  return { kind: "dispatched", task };
+  if (!options.startNow) return linked(session, deps, { kind: "dispatched", task });
+  return startRetroTask(session, task, deps, true, options.overridePauseHold === true);
+}
+
+/** Records the link from a session to the retro task a non-refused result carries, once the task is filed and its launch has answered. */
+function linked(session: Session, deps: RetroDeps, result: RetroResult): RetroResult {
+  if (result.kind === "dispatched" || result.kind === "started" || result.kind === "queued") {
+    (deps.recordRetroTask ?? recordRetroTask)(session.id, result.task.id, Date.now());
+  }
+  return result;
+}
+
+/**
+ * Takes a filed retro task out of the backlog at once, as a post-merge retro does. A launch that is
+ * refused takes a task filed just now back out, so no retro is left filed that nobody is running; a task
+ * that was already in the backlog stays there.
+ */
+async function startRetroTask(session: Session, task: Task, deps: RetroDeps, filedNow: boolean, overridePauseHold: boolean): Promise<RetroResult> {
+  const dispatched = await deps.tasks.dispatch(task.id, {
+    missionMcp: { tools: [REPORT_RETRO_OUTCOME_TOOL] },
+    // Only an operator's explicit start may lift the launch hold; every other caller honours it.
+    overridePauseHold,
+  });
+  if (dispatched.ok) return linked(session, deps, { kind: "started", task: dispatched.task });
+  const current = deps.tasks.get(task.id) ?? task;
+  if (filedNow && current.status === "backlog" && (await deps.tasks.remove(task.id)).ok) {
+    return { kind: "refused", status: 409, error: `The retro could not start now: ${boundedReason(dispatched.error)}` };
+  }
+  return linked(session, deps, { kind: "queued", task: current, reason: boundedReason(dispatched.error) });
 }
 
 /**
@@ -634,13 +730,13 @@ function retroRunner(
  */
 function retroTaskIntent(session: Session): string {
   const facts = [
-    `Session: ${session.name} (${session.id})`,
+    `${RETRO_TASK_SESSION_LABEL}${session.name} (${session.id})`,
     session.gitBranch ? `Branch: ${session.gitBranch}` : null,
     session.cwd ? `Worktree it ran in: ${session.cwd}` : null,
     session.prUrl ? `Pull request: ${session.prUrl}` : null,
   ].filter((line): line is string => line !== null);
   return [
-    "Run a retrospective over a Mission Control session that can no longer be reached, and",
+    `${RETRO_SESSION_INTENT_LEAD}, and`,
     `commit what it learned into this repository's ${MEMORY_DIR}.`,
     "",
     ...facts,

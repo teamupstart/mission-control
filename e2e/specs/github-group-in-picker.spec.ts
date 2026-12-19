@@ -97,8 +97,20 @@ test("the local group is drawn first and never waits for GitHub; recent rows fol
   await expect(widgets).toContainText("/widgets");
   await expect(github(dashboard).getByRole("option", { name: /acme\/gadgets/ })).toContainText("fork");
   await expect(github(dashboard).getByRole("option", { name: /acme\/legacy/ })).toContainText("archived");
-  // A repository whose folder-named checkout has that origin is already here.
-  await expect(github(dashboard).getByRole("option", { name: /mc-e2e-fixture\/demo-repo/ })).toContainText("already on disk");
+  // A repository whose folder-named checkout has that origin is already here. The daemon gives its
+  // on-disk marks two seconds and sends the rows without them when git is slower (a loaded runner),
+  // never holding the GitHub rows back. The marks are worked out again on every opening, from the
+  // cached GitHub answer, so a row that arrived unmarked is looked at again by reopening the list.
+  const demoRow = github(dashboard).getByRole("option", { name: /mc-e2e-fixture\/demo-repo/ });
+  let looks = 0;
+  await expect(async () => {
+    if (looks++ > 0) {
+      await dashboard.keyboard.press("Escape");
+      await field.blur();
+      await field.click();
+    }
+    await expect(demoRow).toContainText("already on disk", { timeout: 4_000 });
+  }).toPass({ timeout: 40_000 });
   expect(folder.length).toBeGreaterThan(0);
   await shoot(dashboard, "02-recent");
 

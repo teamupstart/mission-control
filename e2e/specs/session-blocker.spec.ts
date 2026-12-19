@@ -6,6 +6,8 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openDisplaySection } from "../fixtures/display-items.ts";
 import { settled } from "../fixtures/settle.ts";
+import { readWithin } from "../fixtures/failure-trail.ts";
+import { sampleTileStability, readTileStability } from "../fixtures/tile-stability.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 
 const EVIDENCE = artifactsDir("session-blocker");
@@ -94,6 +96,17 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
   console.log(`CAPTURED e2e/.artifacts/session-blocker/${name}.png`);
 }
 
+// Playwright reports "element is not stable" without saying what moved. Keep the last frames of
+// the tile's box, so the failure shows whether it moved, what animated and whether the stream was down.
+test.afterEach(async ({ dashboard }, testInfo) => {
+  if (testInfo.status === testInfo.expectedStatus) return;
+  try {
+    const frames = await readWithin(() => readTileStability(dashboard));
+    await testInfo.attach("tile-stability", { body: JSON.stringify(frames, null, 2), contentType: "application/json" });
+    console.log("TILE STABILITY " + JSON.stringify(frames));
+  } catch { /* the original failure is the report */ }
+});
+
 /**
  * A durable session blocker, end to end: a dispatched session reports it through the same
  * `/mcp/blocker` route the `report_blocker` tool posts, and the dashboard draws a red card in
@@ -145,6 +158,7 @@ test("a reported blocker draws a red card in the Blocked lane, a detail band, su
 
   // The detail band opens as one row: kind, reason, age and the two controls. The other
   // fields wait behind the row's toggle.
+  await sampleTileStability(dashboard, ".tile.is-blocked .tile-name");
   await tile.locator(".tile-name").click();
   const band = dashboard.getByRole("region", { name: "Session blocker" });
   await expect(band).toBeVisible();

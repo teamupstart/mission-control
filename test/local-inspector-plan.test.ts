@@ -694,7 +694,7 @@ async function smallSerialPlan(t: TestContext, f: Repo, base: string) {
   return { entries, units, assignmentFor: p.assignmentFor };
 }
 
-test("serial assignment counts mandatory cross-file hits beyond the first page of distinct terms", async t => {
+test("serial assignment counts cross-file hits beyond the first page of distinct terms and demotes saturated terms to advisory", async t => {
   const f = fixture(t);
   const base = baseCommit(f);
   f.write("caller.ts", "zzTarget();\n".repeat(49));
@@ -704,9 +704,17 @@ test("serial assignment counts mandatory cross-file hits beyond the first page o
   }
   f.write("source.ts", "export function zzTarget() {}\n");
   const input = await capture(t, f, base);
-  const result = await planLocalInspector({ ...input, serial: true, context: 0, capacity: undefined });
-  assert.equal(result.kind, "refused");
-  assert.equal(result.reason, "unsplittable");
+  const p = await plan(t, { ...input, serial: true, context: 0, capacity: undefined });
+  const entries = [...p.pages()].flat();
+  const source = entries.find(e => e.path === "source.ts")!;
+  assert.equal(source.searchHits?.zzTarget, 50);
+  const units = await collect(p.units());
+  assert.ok(p.matchesPlan(units));
+  const unit = units.find(u => u.ids.includes(source.id))!;
+  const item = contentItem(unit, source);
+  assert.ok(!item.searches.includes("zzTarget"));
+  assert.deepEqual(item.advisorySearches, ["zzTarget"]);
+  assert.ok(item.searches.includes("source"));
 });
 
 for (const count of [49, 50, 51]) {
@@ -766,7 +774,8 @@ test("serial assignment splits paths when the patch fits but the search terms ov
   const [single] = await collect(full.units());
   const available = Buffer.byteLength(single!.prompt) + 1024;
   assert.ok(single!.sizing.tokenBound > available);
-  const bounded = await plan(t, { ...input, capacity: { window: available + single!.sizing.reservedTokens } });
+  const { tools, reasoning, reply } = serialCapacity();
+  const bounded = await plan(t, { ...input, capacity: { window: available + tools + reasoning + reply } });
   const units = await collect(bounded.units());
   assert.ok(bounded.matchesPlan(units));
   assert.deepEqual(units.map(u => u.ids.length), [1, 1]);
@@ -802,28 +811,34 @@ test("serial split keeps the first UTF-8 boundary when only a three-byte charact
   assert.equal(smaller.reason, "unsplittable");
 });
 
-test("serial capacity overrides cannot shrink fixed tool, reasoning or reply reserves", async t => {
+test("serial capacity overrides cannot shrink fixed tool, reasoning or reply reserves and long-context models scale up", async t => {
   const f = fixture(t);
   f.write("long.txt", "x".repeat(66_000));
   const input = { ...await capture(t, f, baseCommit(f)), serial: true as const };
   // Even an older caller supplying the standalone planner's reserves cannot
   // increase the admission budget independently of dispatch and validation.
   const legacy = { window: 128_000, tools: 1, reasoning: 1, reply: 1 };
-  const ordinary = await plan(t, { ...input, capacity: undefined });
-  const bounded = await plan(t, { ...input, capacity: legacy });
+  const ordinary = await plan(t, { ...input, model: "unknown", capacity: undefined });
+  const bounded = await plan(t, { ...input, model: "unknown", capacity: legacy });
   assert.equal(bounded.root, ordinary.root);
   assert.equal(bounded.unitCount, 2);
+  assert.equal(bounded.queryBytes, 24 * 1024);
   for await (const unit of bounded.units()) {
     assert.equal(unit.sizing.reservedTokens, 64_000);
     assert.ok(unit.sizing.tokenBound <= 64_000);
   }
+  const longContext = await plan(t, { ...input, model: "claude-sonnet-5-5", capacity: undefined });
+  assert.equal(longContext.unitCount, 1);
+  assert.equal(longContext.queryBytes, 128 * 1024);
+  const [single] = await collect(longContext.units());
+  assert.ok(single!.sizing.tokenBound > 64_000 && single!.sizing.tokenBound <= 341_504);
 });
 
 test("serial assignment splits one long UTF-8 edit at the rendered byte limit", async t => {
   const f = fixture(t);
   const text = "界".repeat(24_000);
   f.write("large.txt", text);
-  const input = { ...await capture(t, f, baseCommit(f)), serial: true as const, context: 0 as const, capacity: undefined };
+  const input = { ...await capture(t, f, baseCommit(f)), serial: true as const, context: 0 as const, model: "unknown", capacity: undefined };
   const p = await plan(t, input);
   const [entry] = [...p.pages()].flat();
   const units = await collect(p.units());
@@ -1317,8 +1332,8 @@ for (const count of [4096, 4097]) {
 }
 
 for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as const) {
-  const over = oldCount > 32 || newCount > 32;
-  const expected = over ? "returns a quota refusal" : "requires one search per distinct name in each assignment";
+  const capped = oldCount > 32 || newCount > 32;
+  const expected = capped ? "caps seeded declarations at 32 per side without quota refusal" : "requires one search per distinct name in each assignment";
   test(`serial planner with ${oldCount} old and ${newCount} new declarations ${expected}`, async t => {
     const f = fixture(t);
     const names = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => prefix + i);
@@ -1329,21 +1344,20 @@ for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as c
     const base = baseCommit(f, { "api.ts": declarations(removed) });
     f.write("api.ts", declarations(added));
     const input = { ...await capture(t, f, base), serial: true as const };
-    if (over) {
-      const result = await planLocalInspector(input);
-      assert.equal(result.kind, "refused");
-      assert.equal(result.reason, "quota");
-      return;
-    }
     const p = await plan(t, input);
     const [entry] = [...p.pages()].flat();
     const offsets = entry!.removedDeclarations;
-    assert.deepEqual(offsets.map(seed => seed.name), oldCount === 32 ? [...removed, removed[0]] : removed);
+    const expectedOld = removed.slice(0, 32);
+    const expectedNew = added.slice(0, 32);
+    assert.deepEqual(offsets.map(seed => seed.name), oldCount === 32 ? [...expectedOld, expectedOld[0]] : expectedOld);
     if (oldCount === 32) assert.ok(offsets.at(-1)!.offset > offsets[0]!.offset);
-    assert.deepEqual(entry!.addedDeclarations?.map(seed => seed.name), newCount === 32 ? [...added, added[0]] : added);
+    assert.deepEqual(entry!.addedDeclarations?.map(seed => seed.name), newCount === 32 ? [...expectedNew, expectedNew[0]] : expectedNew);
     if (newCount === 32) assert.ok(entry!.addedDeclarations!.at(-1)!.offset > entry!.addedDeclarations![0]!.offset);
     const searched = new Set<string>();
-    for await (const unit of p.units()) {
+    const advisory = new Set<string>();
+    const units = await collect(p.units());
+    assert.ok(p.matchesPlan(units));
+    for (const unit of units) {
       const item = contentItem(unit, entry!);
       const required = new Set(["api"]);
       for (const [side, start, end] of item.ranges) {
@@ -1352,10 +1366,133 @@ for (const [oldCount, newCount] of [[31, 31], [32, 32], [32, 33], [33, 32]] as c
       }
       assert.deepEqual(item.searches.sort(), [...required].sort());
       for (const name of item.searches) searched.add(name);
+      for (const name of item.advisorySearches ?? []) advisory.add(name);
     }
-    assert.deepEqual(searched, new Set(["api", ...removed, ...added]));
+    assert.deepEqual(searched, new Set(["api", ...expectedOld, ...expectedNew]));
+    const expectedOverflow = new Set([
+      ...(oldCount > 32 ? removed.slice(32) : []),
+      ...(newCount > 32 ? added.slice(32) : []),
+    ]);
+    assert.deepEqual(advisory, expectedOverflow);
   });
 }
+
+test("serial planner ignores prose inside single-line generated strings, local bindings, and markdown docs", async t => {
+  const f = fixture(t);
+  const prose = "First-class emulator support. Only if you let it. Before you type anything, let it ask. ";
+  const hugeLine = "export const COPILOT_DIGEST = " + JSON.stringify(prose + "a".repeat(132_000)) + ";\n";
+  const base = baseCommit(f, {
+    "knowledge.generated.ts": "export const COPILOT_DIGEST = " + JSON.stringify(prose + "b".repeat(132_000)) + ";\n",
+    "feature-flags.ts": "export const FLAG_COUNT = 1;\n",
+  });
+  f.write("knowledge.generated.ts", hugeLine);
+  // 80 indented local const/let bindings + 100 lines containing "it" + 40 top-level exports.
+  const locals = Array.from({ length: 80 }, (_, i) => `  const localVar${i} = "with item ${i}";\n  let localMut${i} = ${i};\n`).join("");
+  const exports = Array.from({ length: 40 }, (_, i) => `export interface FlagSpec${i} { id: string }\n`).join("");
+  f.write("feature-flags.ts", `export function evaluateFlags() {\n${locals}  return 0;\n}\n${exports}`);
+  f.write("guide.md", Array.from({ length: 60 }, (_, i) => `Let users type option${i} and class name${i} freely.\n`).join(""));
+  const input = { ...await capture(t, f, base), serial: true as const, context: 0 as const, capacity: undefined };
+
+  const sonnet = await plan(t, { ...input, model: "claude-sonnet-5-5" });
+  const entries = [...sonnet.pages()].flat();
+  const kg = entries.find(e => e.path === "knowledge.generated.ts")!;
+  assert.deepEqual(kg.addedDeclarations?.map(d => d.name), ["COPILOT_DIGEST"]);
+  assert.deepEqual(kg.removedDeclarations.map(d => d.name), ["COPILOT_DIGEST"]);
+  const guide = entries.find(e => e.path === "guide.md")!;
+  assert.deepEqual(guide.addedDeclarations ?? [], []);
+  const flags = entries.find(e => e.path === "feature-flags.ts")!;
+  assert.ok(flags.addedDeclarations!.every(d => !d.name.startsWith("local")));
+  assert.equal(new Set(flags.addedDeclarations!.map(d => d.name)).size, 32);
+  const units = await collect(sonnet.units());
+  assert.ok(sonnet.matchesPlan(units));
+  assert.equal(units.filter(u => u.ids.includes(kg.id)).length, 1,
+    "1M-context serial capacity fits the 265 KB single-line diff in one unit");
+
+  // Even on a small 128k-window model, the oversized single-line string splits cleanly without unsplittable/quota.
+  const small = await plan(t, { ...input, model: "unknown" });
+  const smallUnits = await collect(small.units());
+  assert.ok(small.matchesPlan(smallUnits));
+  assert.ok(smallUnits.filter(u => u.ids.includes(kg.id)).length > 1);
+});
+
+test("serial planner counts hits in unchanged worktree files and demotes high-fan-out symbols to advisory", async t => {
+  const f = fixture(t);
+  const base = baseCommit(f, {
+    "unchanged-callers.ts": "sharedHelper();\n".repeat(60),
+    "helpers.ts": "export function sharedHelper() { return 1; }\nexport function uniqueHelper() { return 1; }\n",
+  });
+  f.write("unchanged-callers.ts", "sharedHelper();\n".repeat(60));
+  f.write("helpers.ts", "export function sharedHelper() { return 2; }\nexport function uniqueHelper() { return 2; }\n");
+  const input = { ...await capture(t, f, base), serial: true as const, context: 0 as const, capacity: undefined };
+  const p = await plan(t, input);
+  const [entry] = [...p.pages()].flat();
+  assert.equal(entry!.searchHits?.sharedHelper, 50);
+  assert.equal(entry!.searchHits?.uniqueHelper, 1);
+  const [unit] = await collect(p.units());
+  const item = contentItem(unit!, entry!);
+  assert.ok(item.searches.includes("uniqueHelper"));
+  assert.ok(!item.searches.includes("sharedHelper"));
+  assert.deepEqual(item.advisorySearches, ["sharedHelper"]);
+});
+
+test("serial planner masks nested templates and regex literals and stores __proto__/toString hits safely", async t => {
+  const f = fixture(t);
+  const base = baseCommit(f, {
+    "callers.ts": "__proto__();\n".repeat(55) + "toString();\n".repeat(55),
+    "nested.ts": "export const initial = 1;\n",
+  });
+  f.write("callers.ts", "__proto__();\n".repeat(55) + "toString();\n".repeat(55));
+  f.write("nested.ts", [
+    "export const tpl = `${cond ? `let fakeInInner = 1;` : `const fakeAlt = 2;`}`;",
+    "export function afterNestedTemplate() { return 1; }",
+    "const backtickRe = /`/g;",
+    "const classRe = /[`/]/g;",
+    "const ratio = of / `/`.length;",
+    "const memberRatio = object.if(true) / `/`.length;",
+    "if (ok) /`/.test('');",
+    "export function afterRegexLiteral() { return backtickRe.test('') || classRe.test('') || ratio > 0 || memberRatio > 0; }",
+    "export function __proto__() { return 0; }",
+    "export function toString() { return ''; }",
+    "",
+  ].join("\n"));
+  const input = { ...await capture(t, f, base), serial: true as const, context: 0 as const, capacity: undefined };
+  const p = await plan(t, input);
+  const [entry] = [...p.pages()].flat();
+  assert.deepEqual(entry!.addedDeclarations?.map(d => d.name), [
+    "tpl",
+    "afterNestedTemplate",
+    "backtickRe",
+    "classRe",
+    "ratio",
+    "memberRatio",
+    "afterRegexLiteral",
+    "__proto__",
+    "toString",
+  ]);
+  assert.equal(Object.hasOwn(entry!.searchHits!, "__proto__"), true);
+  assert.equal(entry!.searchHits!["__proto__"], 50);
+  assert.equal(entry!.searchHits!["toString"], 50);
+  const [unit] = await collect(p.units());
+  const item = contentItem(unit!, entry!);
+  assert.ok(item.searches.includes("afterNestedTemplate"));
+  assert.ok(item.searches.includes("afterRegexLiteral"));
+  assert.ok(!item.searches.includes("__proto__"));
+  assert.ok(!item.searches.includes("toString"));
+  assert.ok(item.advisorySearches?.includes("__proto__"));
+  assert.ok(item.advisorySearches?.includes("toString"));
+
+  // >160 distinct declarations on one side caps mandatory (32) + advisory (128) and reports omittedDeclarations.
+  const fMany = fixture(t);
+  const baseMany = baseCommit(fMany, { "many-decls.ts": "export const start = 0;\n" });
+  fMany.write("many-decls.ts", Array.from({ length: 165 }, (_, i) => `export interface Decl${i} {}\n`).join(""));
+  const pMany = await plan(t, { ...await capture(t, fMany, baseMany), serial: true as const, context: 0 as const });
+  const [manyEntry] = [...pMany.pages()].flat();
+  assert.equal(manyEntry!.addedDeclarations?.length, 32);
+  assert.equal(manyEntry!.overflowDeclarations?.length, 128);
+  assert.equal(manyEntry!.omittedDeclarations, 5);
+  const [manyUnit] = await collect(pMany.units());
+  assert.equal(contentItem(manyUnit!, manyEntry!).omittedDeclarations, 5);
+});
 
 test("oversized replacement windows retain both byte streams and seed removed-helper checks against surviving callers", async t => {
   const f = fixture(t);

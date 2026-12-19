@@ -2878,6 +2878,13 @@ export const ForemanConfigSchema = z.object({
   /** Quiet minutes before the first pre-PR recovery attempt. */
   shipRecoveryMinutes: z.number().int().min(1).max(1440).default(20),
   /**
+   * Whether Foreman submits a bound Foreman Complete workflow that has not started after finished
+   * work, once its one continuation (or first held-gap relay) has had `shipRecoveryMinutes` to
+   * land. Read only under the `foreman-workflow-auto-submit` preview; off, every such session gets
+   * the inbox notice and Submit now only. Protected: it enables an unattended action.
+   */
+  autoSubmitUnstartedWorkflows: z.boolean().default(true),
+  /**
    * Whether Foreman schedules the BACKLOG on its own - reading every item, working out
    * what depends on what, and then handing one at a time to an idle agent or to a fresh
    * worktree (see docs/plans/backlog-autopilot/plan.md).

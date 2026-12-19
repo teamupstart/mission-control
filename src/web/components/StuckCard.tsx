@@ -17,7 +17,14 @@ import { AgentDot } from "./session-bits.tsx";
 import { REVIEW_SNOOZE_DELAYS, type ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
 import { reminderClock } from "../lib/review-snooze.ts";
 import type { HintName } from "@shared/inbox.ts";
-import { unstartedExpected, type UnstartedStallFacts } from "../lib/workflow-unstarted.ts";
+import {
+  UNSTARTED_HELD_TEXT,
+  unstartedCountdownText,
+  unstartedCountingDown,
+  unstartedExpected,
+  type UnstartedStallFacts,
+} from "../lib/workflow-unstarted.ts";
+import { useNow } from "../useNow.ts";
 
 /**
  * One Stuck row: a session the daemon's stall rules flagged, with the rule that
@@ -160,9 +167,12 @@ export function StuckCard({
         <InboxActionButton
           action="dismiss"
           name={subject}
-          tooltip={dismissForRule
+          tooltip={(dismissForRule
             ? `Remove this from the inbox without resolving it. It does not come back for this session under the ${STUCK_RULE_LABELS[stall.kind]} rule`
-            : "Remove this from the inbox without resolving it. It stays dismissed until it reports something new"}
+            : "Remove this from the inbox without resolving it. It stays dismissed until it reports something new")
+            + (facts?.kind === "workflow-unstarted" && unstartedCountingDown(facts)
+              ? ". Dismissing does not stop the automatic start: Hold does"
+              : "")}
           ariaLabel={`Dismiss ${name} from the inbox`}
           onClick={onDismiss}
         />
@@ -266,6 +276,16 @@ export function StuckCard({
             onClick={run("submit-unstarted", () => api.submitUnstartedWorkflow(session.id, unstartedExpected(facts)))}
           />
         )}
+        {facts?.kind === "workflow-unstarted" && unstartedCountingDown(facts) && (
+          <InboxActionButton
+            action="hold-unstarted"
+            name={subject}
+            className="btn"
+            tooltip={`Stop Foreman from starting ${facts.workflowName} v${facts.workflowVersion} on its own for this instruction. Submit now stays, and a new instruction starts a new countdown`}
+            disabled={disabled}
+            onClick={run("hold-unstarted", () => api.holdUnstartedWorkflow(session.id, unstartedExpected(facts)))}
+          />
+        )}
         {facts?.kind === "workflow-unstarted" && facts.cause === "unresolved_intent" && (
           <InboxActionButton
             action="accept-and-start"
@@ -348,6 +368,9 @@ export function stuckDetail(facts: StallFacts): string {
  * row says so, so a reader does not wait for Foreman.
  */
 function UnstartedLines({ facts }: { facts: UnstartedStallFacts }): React.JSX.Element {
+  const countingDown = unstartedCountingDown(facts);
+  // Minutes are all the line shows, so a slow tick keeps it current without re-rendering the row.
+  const now = useNow(countingDown, 15_000);
   return (
     <>
       {facts.cause === "unresolved_intent" && (
@@ -363,10 +386,14 @@ function UnstartedLines({ facts }: { facts: UnstartedStallFacts }): React.JSX.El
           {facts.refusalCode === "intent_proposal_open" ? " Answer the intent card in the inbox, then try again." : ""}
         </p>
       )}
-      <p className="inbox-line">
-        {facts.foremanRunning
-          ? "Nothing starts it automatically. Start it here when the work is ready for review."
-          : "Foreman is not running; submit manually."}
+      <p className="inbox-line inbox-unstarted-auto">
+        {!facts.foremanRunning
+          ? "Foreman is not running; submit manually."
+          : facts.heldAt !== null
+            ? `${UNSTARTED_HELD_TEXT}. Submit now still starts it.`
+            : countingDown && facts.dueAt !== null
+              ? `${unstartedCountdownText(facts.dueAt, now)}. Dismiss hides this row without stopping it; Hold stops it for this instruction.`
+              : "Nothing starts it automatically. Start it here when the work is ready for review."}
       </p>
     </>
   );

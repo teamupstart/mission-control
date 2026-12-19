@@ -312,7 +312,7 @@ budget still applies. Manual bindings continue to require manual submission.
 
 **Each consumed completion records why it stopped.** The queue row carries the current
 generation's outcome - `held`, `workflow_claimed`, `asked`, `direct_handoff`, `retired`,
-`empty`, `verification_failed`, or `operator_submitted` - with a bounded summary and, for a hold,
+`empty`, `verification_failed`, `operator_submitted`, or `auto_submitted` - with a bounded summary and, for a hold,
 its blocking gaps. A `retired` decision for a review-artifact diff also says whether an active
 Foreman Complete binding was left waiting (`bindingPending`), which the
 [unstarted-workflow row](workflows.md#when-a-bound-workflow-has-not-started) reads. If the
@@ -452,7 +452,10 @@ worker and daemon before switching bundles. See [desktop updates](desktop-and-pa
 
 With the `foreman-workflow-auto-submit` preview on, a retired review-artifact completion whose
 Foreman Complete binding is still waiting is listed in the inbox with **Submit now**, which starts
-the bound workflow on the session's current objective. See
+the bound workflow on the session's current objective. With **Auto-submit idle bound workflows**
+on (Settings > Foreman > Safety, on by default), Foreman also sends the session one continuation,
+shows a countdown on the row and the chip, and starts the workflow itself when the session is
+still idle after `shipRecoveryMinutes`. **Hold** on the row stops that for the instruction. See
 [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started).
 Otherwise, to recover a prompted completion that Foreman already retired as a review artifact, first check the
 session's completion entry in `foreman.log` for the retired generation and artifact reason. Verify

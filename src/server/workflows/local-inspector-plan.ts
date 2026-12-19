@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { INSPECTOR_UNIT_SATURATION, type LocalInspectorFinding } from "@shared/inspector-review.ts";
-import { PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
+import { INSPECTOR_UNIT_QUERY_BYTES, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { approvedPath } from "@shared/repository-policy.ts";
 import { buildInspectorUnitPrompt, buildLocalReviewPrompt, REVIEW_PROMPT_CAPS } from "../inspector/prompt.ts";
 import { DEFAULT_DIFF_BYTES, resolveMaxDiffBytes } from "../inspector/review-core.ts";
@@ -27,9 +27,10 @@ type Options = PlanInput & (
 );
 
 function framing(input: Options) {
-  const capacity = input.serial ? serialCapacity(input.capacity)
-    : input.capacity ?? { window: 128_000, tools: 32_000, reasoning: 16_000, reply: 8_000 };
-  const { window, tools, reasoning, reply } = capacity;
+  const capacity = input.serial ? serialCapacity(input.capacity, input.model)
+    : { ...(input.capacity ?? { window: 128_000, tools: 32_000, reasoning: 16_000, reply: 8_000 }),
+        queryBytes: INSPECTOR_UNIT_QUERY_BYTES };
+  const { window, tools, reasoning, reply, queryBytes } = capacity;
   const available = window - tools - reasoning - reply;
   const cap = resolveMaxDiffBytes(input.model);
   if (![cap, window, tools, reasoning, reply, available].every(n => Number.isSafeInteger(n) && n > 0))
@@ -77,7 +78,7 @@ function framing(input: Options) {
     if (assignment ? assignment.gap : sizing.promptChars > PERSONA_WORKLOAD_PROMPT_CHARS || sizing.tokenBound > available) return;
     return { n, prompt, sizing, ids: entries.map(e => e.id), ranges, ...(worktreeAnchors && { worktreeAnchors }) };
   }
-  return { unit, assignmentFor, serial: input.serial, cap, budget, pathLimit, rangeLimit, capacity: { window, tools, reasoning, reply }, frame, prior };
+  return { unit, assignmentFor, serial: input.serial, cap, budget, pathLimit, rangeLimit, capacity: { window, tools, reasoning, reply }, queryBytes, frame, prior };
 }
 type Frame = ReturnType<typeof framing>;
 type Packed = NonNullable<ReturnType<Frame["unit"]>>;
@@ -292,11 +293,11 @@ function ownership(store: Inventory) {
 }
 
 function planned(store: Inventory, root: string, count: number, gaps: number, unitCount: number,
-  assignmentFor: Frame["assignmentFor"], generate: () => AsyncGenerator<Packed>, bytes: number, tokenBound: number,
+  assignmentFor: Frame["assignmentFor"], queryBytes: number, generate: () => AsyncGenerator<Packed>, bytes: number, tokenBound: number,
   split: (unit: ReviewUnit, entries: Entry[]) => Promise<ReviewUnit[]>) {
   return {
     kind: gaps ? "incomplete" as const : "planned" as const,
-    version: 1 as const, root, count, gaps, unitCount, bytes, tokenBound, split, assignmentFor, close: store.close,
+    version: 1 as const, root, count, gaps, unitCount, bytes, tokenBound, queryBytes, split, assignmentFor, close: store.close,
     pages: () => pages(store),
     async *units() {
       let seen = 0;
@@ -332,7 +333,7 @@ export async function planLocalInspector(input: Options) {
       input.publicationTree, input.lease.descriptor.policyVersion, input.model, frame.capacity, frame.cap,
       context, frame.prior.goal, frame.prior.round, frame.frame, frame.prior.open]));
     const source = await enumerate({ ...input, signal }, index);
-    const { gaps, patch } = await indexEdits(source, index, context, signal, frame.serial);
+    const { gaps, patch } = await indexEdits(source, index, context, signal, frame.serial, input.lease.descriptor.worktree);
     const view = input.lease.descriptor;
     const raw = frame.serial && view.worktreeTree !== input.publicationTree
       ? new Map(view.worktree.map(file => [file.path, file.blob])) : undefined;
@@ -363,7 +364,7 @@ export async function planLocalInspector(input: Options) {
     }
     if (!gaps) check.finish();
     signal.throwIfAborted();
-    return planned(index, hash.digest("hex"), source.count, gaps, unitCount, frame.assignmentFor,
+    return planned(index, hash.digest("hex"), source.count, gaps, unitCount, frame.assignmentFor, frame.queryBytes,
       () => generate(input.serial ? input.signal : AbortSignal.any([input.signal, AbortSignal.timeout(600_000)])), bytes, tokenBound, async (unit, entries) => {
         // One subdivision only, from the verified parent extents, never by
         // cutting its rendered text. Preserve metadata and raw CRLF anchors.

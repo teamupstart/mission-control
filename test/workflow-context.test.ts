@@ -3533,6 +3533,7 @@ test("PendingTurnManager Gemini recovery note rebases (0, null) baseline, attrib
     const noteKey = noteKeyFor(session);
     const binding = { id: "binding-rec-rebase", sessionId, noteKey } as WorkflowBinding;
 
+    let now = Date.now();
     let capturedLifecycle: import("../src/server/harness/types.ts").SdkTurnLifecycle | undefined;
     let startedDone!: () => void;
     const started = new Promise<void>((resolve) => {
@@ -3546,6 +3547,8 @@ test("PendingTurnManager Gemini recovery note rebases (0, null) baseline, attrib
           capturedLifecycle = turn.turnLifecycle;
           // Earlier operator turn creates the transcript before the recovery note dispatches.
           writeFileSync(transcriptPath, userLine(0, recoveryText, now));
+          // Advance past a transcript timestamp boundary before recording the dispatch anchor.
+          now += 1_000;
           // Driver dispatches the recovery note with the (0, null) baseline from the earlier send.
           capturedLifecycle?.beforeStart?.({
             priorSameFingerprint: 1,
@@ -3558,13 +3561,13 @@ test("PendingTurnManager Gemini recovery note rebases (0, null) baseline, attrib
         send: async () => "queued",
         interruptForDelivery: async () => {},
       },
-      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s) },
+      { idleSettleMs: 0, messagesFor: (s) => sessionMessages(s), now: () => now },
     );
 
-    const now = Date.now();
     clearResolvedPendingTurnCache();
     outbox.start();
     registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+    now = Date.now();
     try {
       assert.equal(outbox.submitWorkflowRecoveryNote(sessionId, recoveryText).ok, true);
       await started;

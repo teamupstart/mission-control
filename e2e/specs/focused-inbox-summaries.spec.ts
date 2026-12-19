@@ -313,6 +313,15 @@ test("a gone session says its history is unavailable, a changed conversation ask
     // 2. A reply to a conversation that changed waits for confirmation, then carries it.
     await repliesGroup(inbox).getByRole("option").filter({ hasText: "3 unread replies" }).click();
     const groupCard = inbox.getByRole("article", { name: /Replies from .*: 3 unread replies/ });
+    // Armed well before the batch is pressed, and failing only the first batch, so the daemon's answer
+    // to the press never depends on how soon after registration the click lands. (Registered right
+    // before the click, under CI load, the press reached the real daemon and the busy note never drew.)
+    let failNextBatch = true;
+    await page.route("**/api/voice/replies/read-batch", (route) => {
+      if (!failNextBatch) return route.fallback();
+      failNextBatch = false;
+      return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The daemon is busy." }) });
+    });
     await groupCard.getByRole("button", { name: "Show 3 originals" }).click();
     const originals = groupCard.getByRole("region", { name: "Original replies (3)" });
     await originals.getByRole("button", { name: "Select reply 3 of 3 to reply or follow up" }).click();
@@ -349,9 +358,6 @@ test("a gone session says its history is unavailable, a changed conversation ask
     expect((await resent).postDataJSON()).toMatchObject({ text: "Check the release branch too.", confirmTargetSessionId: session.id });
 
     // 3. A batch the daemon did not answer offers Retry remaining for the same captured Replies.
-    await page.route("**/api/voice/replies/read-batch", (route) => route.fulfill({
-      status: 503, contentType: "application/json", body: JSON.stringify({ error: "The daemon is busy." }),
-    }), { times: 1 });
     await groupCard.getByRole("button", { name: "Mark 3 read" }).click();
     await expect(groupCard.getByText("The daemon is busy.")).toBeVisible();
     await expect(groupCard.getByRole("button", { name: "Retry remaining (3)" })).toBeVisible();

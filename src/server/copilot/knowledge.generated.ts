@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44075 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44077 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1437,7 +1437,7 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`persona-repository-access\` | Persona repository access | on by default | Give selected workflow reviewers read-only access to the submitted checkout. |
 | \`pull-request-writing\` | Pull request writing instructions | on by default | Use personal pull request writing instructions and preserve the draft reviewed by a workflow. |
 | \`relayed-goal-amendments\` | Relayed Goal amendments | on by default | Confirm a change to an implementation session's Goal from the attention inbox. |
-| \`repository-clone\` | Clone repositories from GitHub | preview | Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry. |
+| \`repository-clone\` | Clone repositories from GitHub | on by default | Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry. |
 | \`resident-card-names\` | Resident names on cards | on by default | Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to. |
 | \`resident-loop-settings\` | Resident loop settings | on by default | Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents. |
 | \`resident-model-fallback\` | Resident model fallback | on by default | Let a resident profile name a second harness and model to run on when Claude Code is missing, signed out or out of usage, and return to its primary at a later wake. |
@@ -1874,4 +1874,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "21a32f7b05a34ca9d5bc13cc078218561dec73d51d636f571341b7b98a681bea";
+export const COPILOT_DIGEST_HASH = "74d4692f204aef59893a662c953cd5d0c22a2d4020521142790ec9ec8c44ce07";

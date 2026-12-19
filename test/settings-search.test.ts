@@ -248,14 +248,19 @@ test("no two controls share an id", () => {
   }
 });
 
-test("the Clone folder control is searchable only while repository-clone is on, and Setup draws its row", () => {
+test("the Clone folder control is searchable unless repository-clone is switched off, and Setup draws its row", () => {
   const anchor = "setup/repositories-clone-folder";
   const declared = ALL_SETTINGS_CONTROLS.find((control) => control.anchor === anchor);
   assert.equal(declared?.featureFlag, "repository-clone");
   // Setup > Repositories draws it now, so it is no longer withheld from search.
   assert.equal(declared?.withheld, undefined);
   assert.ok(SETTINGS_CONTROLS.some((control) => control.anchor === anchor), `${anchor} is offered with every preview on`);
-  assert.ok(!settingsControls(FLAGS_OFF).some((control) => control.anchor === anchor), `${anchor} is not offered with previews off`);
+  // Default-on: an untouched install is offered it, and only an explicit off withdraws it.
+  assert.ok(settingsControls(FLAGS_OFF).some((control) => control.anchor === anchor), `${anchor} is offered with the flag untouched`);
+  assert.ok(
+    !settingsControls({ enableAll: false, overrides: { "repository-clone": false } }).some((control) => control.anchor === anchor),
+    `${anchor} is not offered once repository-clone is switched off`,
+  );
   assert.ok(renderedAnchors().has(anchor), `${anchor} is drawn by the Repositories family`);
 });
 

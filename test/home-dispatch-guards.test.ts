@@ -299,8 +299,10 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // SETUP_FLAG_INPUTS and GET /api/setup/checks' `flagsKey` gains two characters; GET /api/ui/config's
   // default body gains `shapingSignInReminders: {}` (no new route).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
+  // `repository-clone` is on by default, so its clone, listing and cancel routes answer in the default
+  // build instead of 404 (no route added or removed). The oracle runs against a signed-out fake `gh`.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "ca3c3f8690182fbf24eecdcf9125e523e60d5c87e43d3231bee6a6af975d334f");
+    "29cab181bd8918884ed40483300c25a5d1bdf85299fa16dec2b298071338772e");
 });
 
 function sourceFiles(dir: string): string[] {

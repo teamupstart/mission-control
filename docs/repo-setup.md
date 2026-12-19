@@ -152,7 +152,12 @@ A Claude Code session's registration (`POST /dispatch/sessions`) carries an opti
 registration that created the session's row from an interactive `startup` before its first
 prompt, and only when the view says `show`. The view has 500 ms: the launcher waits for this
 answer, so a slower or failed check omits the block, stops its git calls, and never fails the
-registration. The mod does not draw the block yet; its row is a later phase. See
+registration. That covers finding the main checkout too: the view and the check resolve it with
+`mainRepoRootAsync`, whose file reads are asynchronous and whose one git fallback (a config only
+Git can parse, such as one with an `include`) the deadline stops, so nothing on this path blocks
+the event loop past the budget. The budget bounds what the block adds; the registration's own
+repository lookup (`resolveRepoRoot`), which runs before it with the flag on or off, is unchanged.
+The mod does not draw the block yet; its row is a later phase. See
 [headless mode](headless-mode.md).
 
 ## Contract

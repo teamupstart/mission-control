@@ -5,7 +5,7 @@ import {
   type RepoSetupChoiceAnswer,
   type RepoSetupRefusal,
 } from "@shared/repo-setup.ts";
-import { recordRepoSetupChoice, repoSetupView, resolveRepoSetupRepo } from "./state.ts";
+import { recordRepoSetupChoice, repoSetupView, resolveRepoSetupRepoAsync } from "./state.ts";
 
 /**
  * One choice, from either door (`POST /api/repos/setup` and `POST /dispatch/repo-setup`), answered
@@ -24,7 +24,7 @@ export async function answerRepoSetupChoice(
   now?: number,
 ): Promise<RepoSetupChoiceResult> {
   // Resolved once for the whole choice: the record, the announcement and the view all take it.
-  const repo = resolveRepoSetupRepo(repoRoot);
+  const repo = await resolveRepoSetupRepoAsync(repoRoot);
   const repoName = repo.name;
   if (choice === "start") {
     return {

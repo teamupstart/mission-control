@@ -18,7 +18,7 @@ import type { RepoSetupCheck, RepoSetupReason } from "@shared/repo-setup.ts";
 import { sourceRefAnswer } from "../../diff.ts";
 import { insideWorkTree } from "../../repos.ts";
 import { run, runUnanswered } from "../../util/exec.ts";
-import { mainRepoRoot } from "../../util/git.ts";
+import { mainRepoRootAsync } from "../../util/git.ts";
 import { gitBlobPrefix, gitTreeModes, OFFLINE_GIT_ARGS, offlineGitEnv } from "../../util/git-tree.ts";
 import type { TransportContext, TransportReply } from "../transports/types.ts";
 
@@ -631,7 +631,10 @@ export async function checkRepositorySetup(
   if (signal?.aborted) return stopped;
   if (inside === "not-worktree") return { state: "not-applicable", why: "not-a-checkout" };
   if (inside === "unknown") return { state: "not-applicable", why: "unknown" };
-  const root = mainRepoRoot(repoRoot);
+  // Asynchronous and under the check's signal: the lookup reads files and, for a config only Git
+  // can parse, runs git, and a caller's deadline must be able to end both.
+  const root = await mainRepoRootAsync(repoRoot, { run: git, ...(signal ? { signal } : {}) });
+  if (signal?.aborted) return stopped;
   if (!root) return { state: "not-applicable", why: "unknown" };
 
   // 2. Which commit? The default branch, or the main checkout's HEAD when there is none.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { tempDir } from "./temp-root.mjs";
@@ -337,6 +337,49 @@ test("the registration view gives up within its budget and stops its git calls",
   assert.ok(pid !== null && pid > 0, "the hanging child was started");
   const gone = await until(() => (alive(pid) ? null : true), 5_000);
   assert.equal(gone, true, `the git call (pid ${pid}) was stopped at the deadline`);
+});
+
+test("the registration view gives up within its budget when finding the main checkout itself stalls", async () => {
+  // A config only Git can parse (an include) sends the main-checkout lookup to git. A git on
+  // PATH that hangs on exactly that lookup, `config --get core.bare`, stalls identity resolution
+  // itself, before the setup check reads anything. Run synchronously, that lookup would block the
+  // event loop past the deadline; it must instead end at the budget, its child killed.
+  const repo = checkout();
+  writeFileSync(join(repo, ".git", "extra.cfg"), "[user]\n\tname = t\n");
+  execFileSync("git", ["-C", repo, "config", "--add", "include.path", "extra.cfg"], { env: FIXTURE_GIT_ENV });
+  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const sq = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+  const bin = join(home, `bin-identity-${++counter}`);
+  mkdirSync(bin);
+  const pidFile = join(bin, "core-bare.pid");
+  writeFileSync(join(bin, "git"), `#!/bin/sh
+case "$*" in
+  *core.bare*) echo $$ > ${sq(pidFile)}; exec sleep 30 ;;
+esac
+exec ${sq(realGit)} "$@"
+`);
+  chmodSync(join(bin, "git"), 0o755);
+  const path = process.env.PATH;
+  const override = process.env.MISSION_GIT_BIN;
+  process.env.PATH = `${bin}:${path ?? ""}`;
+  process.env.MISSION_GIT_BIN = join(bin, "git");
+  try {
+    const started = Date.now();
+    assert.equal(await state.repoSetupViewWithin(repo, 1_000, { now: NOW }), null);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 2_500, `answered at the 1 s budget, after ${elapsed} ms`);
+    const pid = await until(() => {
+      const value = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : Number.NaN;
+      return Number.isInteger(value) && value > 0 ? value : null;
+    }, 5_000);
+    assert.ok(pid !== null && pid > 0, "the identity lookup reached git");
+    const gone = await until(() => (alive(pid) ? null : true), 5_000);
+    assert.equal(gone, true, `the identity lookup's git call (pid ${pid}) was stopped at the deadline`);
+  } finally {
+    process.env.PATH = path;
+    if (override === undefined) delete process.env.MISSION_GIT_BIN;
+    else process.env.MISSION_GIT_BIN = override;
+  }
 });
 
 /** Whether a process with this pid still exists. */

@@ -12,7 +12,7 @@ import { TERMINAL_TASK_STATUSES } from "@shared/task-status.ts";
 import type { Task } from "@shared/types.ts";
 import { getTask, openDb, pullRequestKey, unmergedPrUrlsForTask } from "../db.ts";
 import { checkRepositorySetup, type RepositorySetupCheckOptions } from "../shaping/builtin/repository-files.ts";
-import { mainRepoRoot } from "../util/git.ts";
+import { mainRepoRoot, mainRepoRootAsync, type GitLookupOptions } from "../util/git.ts";
 
 /**
  * Per-repository setup state (`docs/repo-setup.md`, schema 170): the stored Not now and Never, the
@@ -33,9 +33,11 @@ export function repoSetupName(repoRoot: string): string {
 }
 
 /**
- * A repository resolved once: its key (`repoSetupKey`) and name. Finding the main checkout
- * (`mainRepoRoot`) can run a synchronous git call, which no deadline can interrupt, so one request
- * resolves the repository once and hands this down instead of a path.
+ * A repository resolved once: its key (`repoSetupKey`), name and path. A request resolves it once,
+ * with `resolveRepoSetupRepoAsync`, and hands this down instead of a path. The synchronous
+ * `repoSetupKey` and `resolveRepoSetupRepo` give the same answer but block the event loop while they
+ * read (and, for a config Git must parse, while a git child runs), so nothing under a deadline uses
+ * them.
  */
 export interface RepoSetupRepo {
   /** The stored key: the main checkout, or the path itself outside one. Rows and events use it. */
@@ -54,6 +56,16 @@ export type RepoSetupRef = string | RepoSetupRepo;
 export function resolveRepoSetupRepo(ref: RepoSetupRef): RepoSetupRepo {
   if (typeof ref !== "string") return ref;
   const key = repoSetupKey(ref);
+  return { key, name: basename(key) || key, path: ref };
+}
+
+/**
+ * `resolveRepoSetupRepo` without blocking the event loop: the main checkout comes from
+ * `mainRepoRootAsync`, whose reads are asynchronous and whose one git fallback `signal` stops.
+ */
+export async function resolveRepoSetupRepoAsync(ref: RepoSetupRef, options: GitLookupOptions = {}): Promise<RepoSetupRepo> {
+  if (typeof ref !== "string") return ref;
+  const key = (await mainRepoRootAsync(ref, options)) ?? resolve(ref);
   return { key, name: basename(key) || key, path: ref };
 }
 
@@ -261,9 +273,12 @@ export function foldRepoSetupView(
  */
 export async function repoSetupView(ref: RepoSetupRef, options: RepoSetupViewOptions = {}): Promise<RepoSetupView> {
   const { now: fixedNow, ...checkOptions } = options;
-  // Resolved once for the whole view: the check finds the main checkout itself, and every read
-  // below takes this key rather than looking it up again.
-  const repo = resolveRepoSetupRepo(ref);
+  // Resolved once for the whole view, asynchronously and under the view's signal, so a deadline
+  // (`repoSetupViewWithin`) can end it; every read below takes this key.
+  const repo = await resolveRepoSetupRepoAsync(ref, {
+    ...(checkOptions.signal ? { signal: checkOptions.signal } : {}),
+    ...(checkOptions.run ? { run: checkOptions.run } : {}),
+  });
   const check = await checkRepositorySetup(repo.path, checkOptions);
   // The clock is read after the check, which can take a while, so a quiet period that ended
   // while git ran does not still hide the nudge.

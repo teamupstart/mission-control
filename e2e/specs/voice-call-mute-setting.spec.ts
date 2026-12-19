@@ -25,15 +25,18 @@ async function shellReport(daemon: DaemonHandle, callActive: boolean) {
 /** A call kept alive the way the shell keeps one: renewed while it lasts, since a report lapses. */
 function callDetector(daemon: DaemonHandle) {
   let renew: ReturnType<typeof setInterval> | undefined;
+  // A renewal runs outside any awaited step, so its first failure is kept and thrown from `end`: a lapsed call must never pass as detected.
+  let renewalFailure: unknown;
   return {
     async start() {
       await shellReport(daemon, true);
-      renew = setInterval(() => void shellReport(daemon, true).catch(() => {}), 4000);
+      renew = setInterval(() => void shellReport(daemon, true).catch(error => { renewalFailure ??= error; }), 4000);
     },
     async end() {
       clearInterval(renew);
       renew = undefined;
       await shellReport(daemon, false);
+      if (renewalFailure) throw renewalFailure;
     },
     stop() { clearInterval(renew); },
   };

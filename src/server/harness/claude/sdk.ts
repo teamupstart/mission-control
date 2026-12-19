@@ -1718,8 +1718,8 @@ function assistantText(message: ClaudeSdkMessage): string {
 const CLAUDE_ANSWERS_REQUESTS = true;
 
 /**
- * Opt the embedded session in to Claude Code's `Artifact` tool, which the Files tab's
- * Publish control asks it to call.
+ * Opt the embedded session in to Claude Code's `Artifact` tool, one of the tools that can
+ * carry out the Files tab's Publish request (the prompt names no tool).
  *
  * The CLI withholds that tool from every `sdk-ts` entrypoint unless `CLAUDE_CODE_ARTIFACT`
  * is truthy (its own withheld reason is `sdk_default_off`), while an interactive pane has

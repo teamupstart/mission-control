@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { WorktreeHolding } from "../src/server/worktrees/holding.ts";
@@ -56,6 +56,22 @@ test("listStuck is empty for a holding area that does not exist yet, and skips a
   writeFileSync(join(root, "500-eeeeeeee", "manifest.json"), "{ not json");
   writeEntry(root, "600-ffffffff", "purging");
   assert.deepEqual((await holding.listStuck()).map((entry) => entry.id), ["600-ffffffff"]);
+});
+
+test("listStuck rejects when the holding area or a manifest cannot be read, rather than reading it as empty", async (t) => {
+  const { root, holding } = area(t);
+  writeEntry(root, "700-77777777", "moving");
+  // A manifest path Node cannot read as a file: a failed read, not an absent entry.
+  mkdirSync(join(root, "800-88888888", "manifest.json"), { recursive: true });
+  await assert.rejects(holding.listStuck());
+  rmSync(join(root, "800-88888888"), { recursive: true });
+  assert.deepEqual((await holding.listStuck()).map((entry) => entry.id), ["700-77777777"]);
+  chmodSync(root, 0o000);
+  try {
+    await assert.rejects(holding.listStuck());
+  } finally {
+    chmodSync(root, 0o755);
+  }
 });
 
 test("a hold in flight is never listed as stuck: listStuck waits for the holding area's turn", async (t) => {

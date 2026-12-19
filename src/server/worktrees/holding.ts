@@ -211,9 +211,12 @@ export class WorktreeHolding {
    * be repaired, or a purge Git refused. Each is one record the operator can act on, rather
    * than the counts `reconcile` and `purgeDue` return. Read on the holding area's own chain, so
    * a hold, restore or purge in flight is never mistaken for a stuck one.
+   *
+   * Rejects when the holding area or an entry's manifest could not be read: an incomplete read
+   * proves nothing resolved, so a caller keeps what it already knew. A missing area is empty.
    */
   listStuck(): Promise<StuckHoldingEntry[]> {
-    return this.serialized(async () => (await this.manifests(true))
+    return this.serialized(async () => (await this.manifests(true, true))
       .filter((manifest): manifest is Manifest & { state: StuckHoldingEntry["state"] } => manifest.state !== "held")
       .map((manifest) => ({
         id: manifest.id, kind: manifest.kind, class: manifest.class, originalPath: manifest.originalPath,
@@ -441,24 +444,36 @@ export class WorktreeHolding {
     await rmdir(entry).catch(() => {});
   }
 
-  private async manifests(includeAll = false): Promise<Manifest[]> {
+  /**
+   * `strict` rethrows a read that failed for any reason but absence, rather than reading it as
+   * no entry. A manifest that was read but does not parse is still skipped.
+   */
+  private async manifests(includeAll = false, strict = false): Promise<Manifest[]> {
     let names: string[];
     try {
       names = await readdir(this.deps.root);
-    } catch {
+    } catch (error) {
+      if (strict && !isAbsence(error)) throw error;
       return [];
     }
     const found: Manifest[] = [];
     for (const name of names.sort()) {
-      const manifest = await this.readManifest(join(this.deps.root, name));
+      const manifest = await this.readManifest(join(this.deps.root, name), strict);
       if (manifest && (includeAll || manifest.state !== "moving")) found.push(manifest);
     }
     return found;
   }
 
-  private async readManifest(entry: string): Promise<Manifest | null> {
+  private async readManifest(entry: string, strict = false): Promise<Manifest | null> {
+    let text: string;
     try {
-      const parsed = ManifestSchema.safeParse(JSON.parse(await readFile(join(entry, MANIFEST), "utf8")));
+      text = await readFile(join(entry, MANIFEST), "utf8");
+    } catch (error) {
+      if (strict && !isAbsence(error)) throw error;
+      return null;
+    }
+    try {
+      const parsed = ManifestSchema.safeParse(JSON.parse(text));
       return parsed.success ? parsed.data : null;
     } catch {
       return null;
@@ -480,14 +495,19 @@ function view(manifest: Manifest): HeldCheckoutView {
   };
 }
 
+/** An error that says the path is positively not there, rather than that it could not be read. */
+function isAbsence(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 /** True only when `path` is positively not there. Unreadable, denied or unknown is not absence. */
 async function provablyAbsent(path: string): Promise<boolean> {
   try {
     await lstat(path);
     return false;
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR";
+    return isAbsence(error);
   }
 }
 
@@ -497,8 +517,7 @@ async function seen(path: string): Promise<"present" | "absent" | "unknown"> {
     await lstat(path);
     return "present";
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unknown";
+    return isAbsence(error) ? "absent" : "unknown";
   }
 }
 

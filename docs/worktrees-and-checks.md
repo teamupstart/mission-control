@@ -1032,7 +1032,10 @@ selected by default.
 Between sweeps, a task change or removal, or a worktree change the sweep did not make, re-validates
 the records within two seconds without Git: a record whose task was returned or proved, whose slot
 left its quarantine, whose folder is gone or whose holding entry is no longer stuck leaves, and a
-task's status and pull request are refreshed. When the last record leaves, any question about
+task's status and pull request are refreshed. A record leaves only on a read that proves it
+resolved: a leftover whose proof threw, a leftover under a root the inventory listed only in part
+or could not read, and a holding entry while the holding area or its manifest cannot be read all
+keep the record they already had. When the last record leaves, any question about
 them, its answers and the saved selection go with it. While anything is still flagged, a pending
 question stays pending and the saved selection keeps only the records that are still cleanable.
 An answer re-validates the records first. It is dropped when nothing is flagged any more or its

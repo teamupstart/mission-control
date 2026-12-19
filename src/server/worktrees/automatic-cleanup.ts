@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { isTerminalTask } from "@shared/task-status.ts";
 import { taskRepoRefs } from "@shared/task-repos.ts";
 import type { Task } from "@shared/types.ts";
-import type { LeftoverCheckoutView, WorktreeLeftoversView } from "@shared/worktrees.ts";
+import { parseLeftoverCheckoutId, type LeftoverCheckoutView, type WorktreeLeftoversView } from "@shared/worktrees.ts";
 import {
   emptyClassTally, HELD_PAGE_SIZE, parseCleanupIssueId, recordSweep, RESTORED_BY_OPERATOR, RESTORED_PATH_LIMIT, sweepDay, totalReclaimed,
   WORKTREE_CLEANUP_ISSUE_LIMIT, WORKTREE_CLEANUP_QA_HISTORY_LIMIT,
@@ -439,8 +439,9 @@ export class WorktreeSweep {
     const tasks = new Map(facts.tasks.map((task) => [task.id, task]));
     const retention = new Map(facts.retention.map((row) => [row.taskId, row]));
     const slots = new Map(facts.slots.map((slot) => [slot.id, slot]));
+    // Null when the holding area could not be read completely: its records are kept unproved.
     const stuck = before.issues.some((issue) => issue.targetKind === "holding-entry")
-      ? new Set((await this.deps.holding.listStuck().catch(() => null))?.map((entry) => entry.id) ?? [])
+      ? await this.deps.holding.listStuck().then((entries) => new Set(entries.map((entry) => entry.id)), () => null)
       : null;
     const pr = (task: Task) => taskPullRequest(task, this.deps.taskPr?.(task) ?? null);
     const kept: WorktreeCleanupIssue[] = [];
@@ -478,7 +479,7 @@ export class WorktreeSweep {
           if (await anyPresent([issue.path])) kept.push(issue);
           break;
         case "holding-entry":
-          if (stuck?.has(parsed.key)) kept.push(issue);
+          if (!stuck || stuck.has(parsed.key)) kept.push(issue);
           break;
       }
     }
@@ -793,12 +794,16 @@ export class WorktreeSweep {
         this.lastTried.set(planKey(planned.request), sweepNumber);
         currentClass = planned.class;
         heldBytes = [];
+        let threw = false;
         const outcome = await this.deps.runLeftover(planned.request, disposal, () => (acting() ? null : SWEEP_MODE_CHANGED))
-          .catch((error): AutomaticLeftoverOutcome =>
-          ({ kind: "skipped", reasons: [String(error)], targets: [] }));
+          .catch((error): AutomaticLeftoverOutcome => {
+            threw = true;
+            return { kind: "skipped", reasons: [String(error)], targets: [] };
+          });
         // A skipped request names the first blocker its preview gave; any targets it lists were
-        // already moved before a later one refused.
-        if (planned.request.action === "removeLeftovers") for (const id of planned.request.entries) tried.add(id);
+        // already moved before a later one refused. A proof that threw proved nothing: an earlier
+        // record of its entries is kept.
+        if (!threw && planned.request.action === "removeLeftovers") for (const id of planned.request.entries) tried.add(id);
         if (outcome.kind === "skipped") {
           const reason = outcome.reasons[0] ?? "its preview refused";
           tallies.skip(planned.class, reason, outcome.needsOperator === true);
@@ -827,9 +832,12 @@ export class WorktreeSweep {
             held = view.bytes ?? 0;
           }
           : null;
-        const outcome = await this.deps.runRegistered(planned.entry, hold).catch((error): AutomaticLeftoverOutcome =>
-          ({ kind: "skipped", reasons: [String(error)], targets: [] }));
-        tried.add(planned.entry.id);
+        let threw = false;
+        const outcome = await this.deps.runRegistered(planned.entry, hold).catch((error): AutomaticLeftoverOutcome => {
+          threw = true;
+          return { kind: "skipped", reasons: [String(error)], targets: [] };
+        });
+        if (!threw) tried.add(planned.entry.id);
         if (outcome.kind === "skipped") {
           const reason = outcome.reasons[0] ?? "its proof refused";
           tallies.skip(planned.class, reason, outcome.needsOperator === true);
@@ -869,19 +877,31 @@ export class WorktreeSweep {
     }
     // Stuck holding entries, one record each. An interrupted purge waits for On in Dry run: not
     // the operator's to resolve there.
-    for (const entry of await this.deps.holding.listStuck().catch(() => [])) {
+    const stuck = await this.deps.holding.listStuck().catch(() => null);
+    for (const entry of stuck ?? []) {
       if (entry.state !== "purging" || mode === "on") issues.drafts.push(holdingIssueDraft(entry));
     }
     const prior = this.deps.readState().attention.issues;
     const finished = await finishIssues(issues.drafts, prior, this.deps.now(), this.deps.preview);
     const fresh = new Set(finished.map((issue) => issue.id));
     const listedIds = view ? new Set(view.entries.map((entry) => entry.id)) : null;
+    // A root listed only in part, or not at all, says nothing of the entries it did not list.
+    const rootReadWhole = (key: string): boolean => {
+      const root = parseLeftoverCheckoutId(key)?.root;
+      const state = root && view ? view.roots[root] : undefined;
+      return state === "complete" || state === "absent";
+    };
     const carried = prior.filter((issue) => {
-      if (fresh.has(issue.id) || (issue.targetKind !== "leftover" && issue.targetKind !== "registered-leftover" && issue.targetKind !== "unknown-repository")) return false;
+      if (fresh.has(issue.id)) return false;
+      // The holding area could not be read: its records stay until a read proves them resolved.
+      if (issue.targetKind === "holding-entry") return stuck === null;
+      if (issue.targetKind !== "leftover" && issue.targetKind !== "registered-leftover" && issue.targetKind !== "unknown-repository") return false;
       const key = parseCleanupIssueId(issue.id)?.key;
       // Unlisted this sweep: kept until the inventory answers. Listed but not tried: kept.
       if (!listedIds) return true;
-      return key !== undefined && listedIds.has(key) && issue.targetKind !== "unknown-repository" && !tried.has(key);
+      if (key === undefined) return false;
+      if (!listedIds.has(key)) return !rootReadWhole(key);
+      return issue.targetKind !== "unknown-repository" && !tried.has(key);
     });
     const projected = capIssues([...finished, ...carried]);
     const summary: SweepSummary = {

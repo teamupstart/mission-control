@@ -1868,6 +1868,15 @@ test("porcelain parsing skips a rename's source and keeps paths with spaces", ()
   ]);
 });
 
+test("porcelain parsing skips the source of a rename or copy made in the worktree, not only a staged one", () => {
+  // `git add -N new.txt` with its tracked source deleted reports R in the second column.
+  assert.deepEqual(parsePorcelainZ(" R new.txt\0old.txt\0 C copy.txt\0orig.txt\0 M src/x.ts\0"), [
+    { status: "R", path: "new.txt" },
+    { status: "C", path: "copy.txt" },
+    { status: "M", path: "src/x.ts" },
+  ]);
+});
+
 /** A sweep world whose leftovers are real folders, for projection and re-validation. */
 function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = { now: 1_900_000_000_000 }) {
   const dir = root(t, "attention-");
@@ -1877,12 +1886,15 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = {
   const dirty = task("dirty", { worktreePath: join(dir, "worktrees", "dirty-task"), sessionId: "s-1" });
   mkdirSync(dirty.worktreePath!, { recursive: true });
   let listing: "ok" | "fails" = "ok";
+  let taskRoot: "complete" | "truncated" | "unreadable" = "complete";
+  let proofs: "refuse" | "throw" | "clean" = "refuse";
+  const unlisted = new Set<string>();
   const changes: WorktreeCleanupAttentionState[] = [];
   const entries = () => [
     { id: "task/local", root: "task" as const, name: "local", path: paths.local, kind: "residue" as const, repository: null, diskBytes: 10, removable: true, note: null },
     { id: "task/reg", root: "task" as const, name: "reg", path: paths.reg, kind: "registered" as const, repository: "/repos/app", diskBytes: 20, removable: false, note: null },
     { id: "task/unk", root: "task" as const, name: "unk", path: paths.unk, kind: "unknown-repository" as const, repository: null, diskBytes: 30, removable: false, note: "its repository is not one Mission Control knows" },
-  ].filter((entry) => existsSync(entry.path));
+  ].filter((entry) => existsSync(entry.path) && !unlisted.has(entry.id));
   const w = sweepWorld(t, mode, {
     now: () => clock.now,
     preview: noPreview,
@@ -1891,15 +1903,25 @@ function attentionWorld(t: TestContext, mode: "on" | "dry-run" = "on", clock = {
     facts: () => ({ tasks: [dirty], retention, slots: [], liveSessions: [], reportOnlyEligible: "x" }),
     leftovers: async () => {
       if (listing === "fails") throw new Error("unreadable");
-      return { roots: { task: "complete", check: "complete" }, owned: 0, bytes: 0, unmeasured: 0, registrations: [], emptyOrdinals: [], entries: entries() };
+      return { roots: { task: taskRoot, check: "complete" }, owned: 0, bytes: 0, unmeasured: 0, registrations: [], emptyOrdinals: [], entries: entries() };
     },
-    runLeftover: async () => ({ kind: "skipped", needsOperator: true, targets: [], reasons: ["it holds files no commit holds; review it in Settings > Worktrees > Leftover checkouts"] }),
-    runRegistered: async () => ({ kind: "skipped", needsOperator: true, targets: [], reasons: ["checkout has unpublished commits"] }),
+    runLeftover: async () => {
+      if (proofs === "throw") throw new Error("the preview could not be read");
+      if (proofs === "clean") return { kind: "skipped", targets: [], reasons: ["its blocker is gone"] };
+      return { kind: "skipped", needsOperator: true, targets: [], reasons: ["it holds files no commit holds; review it in Settings > Worktrees > Leftover checkouts"] };
+    },
+    runRegistered: async () => {
+      if (proofs === "throw") throw new Error("the proof could not be read");
+      if (proofs === "clean") return { kind: "skipped", targets: [], reasons: ["its blocker is gone"] };
+      return { kind: "skipped", needsOperator: true, targets: [], reasons: ["checkout has unpublished commits"] };
+    },
   });
   return {
-    ...w, dir, paths, changes, dirty, clock,
+    ...w, dir, paths, changes, dirty, clock, unlisted,
     setRetention: (next: typeof retention) => { retention = next; },
     setListing: (next: typeof listing) => { listing = next; },
+    setTaskRoot: (next: typeof taskRoot) => { taskRoot = next; },
+    setProofs: (next: typeof proofs) => { proofs = next; },
   };
 }
 
@@ -1938,6 +1960,35 @@ test("a sweep records what needs the operator as live attention state, and still
   w.setListing("fails");
   await w.sweep.run("manual");
   assert.deepEqual(w.state().attention.issues.map((issue) => issue.id), attention.issues.map((issue) => issue.id));
+});
+
+test("a leftover whose proof throws keeps its record; a proof that completes clean drops it", async (t) => {
+  const w = attentionWorld(t);
+  await w.sweep.run("manual");
+  const flagged = ["leftover:task/local", "registered:task/reg"];
+  for (const id of flagged) assert.ok(w.state().attention.issues.some((issue) => issue.id === id), id);
+  w.setProofs("throw");
+  await w.sweep.run("manual");
+  for (const id of flagged) assert.ok(w.state().attention.issues.some((issue) => issue.id === id), `${id} survives a proof that threw`);
+  // A proof that completes and no longer needs the operator resolves it.
+  w.setProofs("clean");
+  await w.sweep.run("manual");
+  for (const id of flagged) assert.equal(w.state().attention.issues.some((issue) => issue.id === id), false, `${id} leaves once proved`);
+});
+
+test("a leftover record survives a sweep whose root was listed only in part, and leaves once a whole listing lacks it", async (t) => {
+  const w = attentionWorld(t);
+  await w.sweep.run("manual");
+  const ids = ["leftover:task/local", "registered:task/reg", "unknown:task/unk"];
+  w.unlisted.add("task/local").add("task/reg").add("task/unk");
+  for (const state of ["truncated", "unreadable"] as const) {
+    w.setTaskRoot(state);
+    await w.sweep.run("manual");
+    for (const id of ids) assert.ok(w.state().attention.issues.some((issue) => issue.id === id), `${id} kept while the root is ${state}`);
+  }
+  w.setTaskRoot("complete");
+  await w.sweep.run("manual");
+  for (const id of ids) assert.equal(w.state().attention.issues.some((issue) => issue.id === id), false, `${id} leaves once the whole root lacks it`);
 });
 
 test("attention compares by content: key order never counts, and lastSweepAt alone is not a move", async (t) => {
@@ -2083,6 +2134,15 @@ test("a stuck holding entry is one record the operator can act on, and leaves on
   assert.equal(stuck?.diskBytes, 777);
   assert.equal(stuck?.label, "held-away");
   assert.deepEqual(stuck?.risks, ["holding-error"]);
+  // A holding area that cannot be read proves nothing resolved: the sweep and re-validation keep it.
+  chmodSync(w.area.root, 0o000);
+  try {
+    await w.sweep.run("manual");
+    assert.ok(w.state().attention.issues.some((issue) => issue.id === holdingCleanupIssueId(id)), "kept by a sweep that could not read it");
+    assert.ok((await w.sweep.revalidateAttention()).issues.some((issue) => issue.id === holdingCleanupIssueId(id)), "kept by re-validation");
+  } finally {
+    chmodSync(w.area.root, 0o755);
+  }
   rmSync(entry, { recursive: true });
   assert.equal((await w.sweep.revalidateAttention()).issues.some((issue) => issue.targetKind === "holding-entry"), false);
 });

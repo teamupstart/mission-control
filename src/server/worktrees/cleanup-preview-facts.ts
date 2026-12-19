@@ -130,7 +130,8 @@ export function parsePorcelainZ(stdout: string): Array<{ status: string; path: s
     if (record.length < 4) continue;
     const code = record.slice(0, 2);
     const path = record.slice(3);
-    if (code[0] === "R" || code[0] === "C") i += 1;
+    // A rename or copy, staged or in the worktree, writes its source as the next record.
+    if (code[0] === "R" || code[0] === "C" || code[1] === "R" || code[1] === "C") i += 1;
     if (path.startsWith("/")) continue;
     out.push({ status: code.trim() || code, path });
   }

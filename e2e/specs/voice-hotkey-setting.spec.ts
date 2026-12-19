@@ -12,10 +12,10 @@ test.use({ daemonEnv: fixtureSupervisorEnv });
 
 test("Voice settings records a chord, explains refusal, and follows call and key reports", async ({ dashboard: page, daemon }) => {
   await enableVoice(daemon);
-  // A sample plays during a detected call below. Spoken inbox announcements is on by default, and its
-  // Hold spoken replies during calls would keep that sample silent, so this test switches it off.
-  const announcementsOff = await page.request.put(daemon.baseURL + "/api/feature-flags", { data: { kind: "flag", id: "voice-spoken-replies", enabled: false } });
-  expect(announcementsOff.ok()).toBe(true);
+  // A sample plays during a detected call below. Mute spoken replies during calls is on by default and
+  // would keep that sample silent, so this test lets replies play during calls.
+  const playDuringCalls = await page.request.put(daemon.baseURL + "/api/voice/config", { data: { spokenReplies: { muteDuringCalls: false } } });
+  expect(playDuringCalls.ok()).toBe(true);
   const listener = await beSpeaker(daemon, { holdPlayback: true });
   try {
     await page.goto(daemon.baseURL + "/#/settings/voice");
@@ -172,8 +172,7 @@ test("Voice settings records a chord, explains refusal, and follows call and key
     await expect.poll(() => listener.playing).toBe(true);
     await report({ callActive: true, pushToTalk: true });
     await expect(mode).toContainText("Push to talk");
-    expect((await listener.poll()).capture).toBe(false);
-    await listener.end();
+    // Replies play during calls here, so the talk key interrupts the sample as it does outside a call, and capture opens.
     await expect.poll(async () => (await listener.poll()).capture).toBe(true);
     await report({ callActive: true, pushToTalk: false });
     await expect(mode).toContainText("Muted for a call");

@@ -1,4 +1,5 @@
 import type { WhatsNewCard } from "./whats-new.ts";
+import type { RepoSetupChangedEvent } from "./repo-setup.ts";
 import type { FeatureFlagsConfig } from "./feature-flags.ts";
 import type { ShapingConfigView, ShapingSignInView } from "./shaping.ts";
 import type { ManagedPlanPolicy, TaskPlanInput, PlanIdentity } from "./managed-plans.ts";
@@ -4766,6 +4767,8 @@ export type ServerEvent =
    * A clone that lands also moves the repository index, announced by `repo_index_changed`.
    */
   | { type: "repo_clone_changed"; id: string }
+  /** A repository's agent setup state changed; the shape is the setup contract's (`src/shared/repo-setup.ts`). */
+  | RepoSetupChangedEvent
   /**
    * The operator dismissed attention-inbox rows. An invalidation signal: each open dashboard
    * re-reads `GET /api/attention/dismissals`, so a row dismissed in one window leaves the

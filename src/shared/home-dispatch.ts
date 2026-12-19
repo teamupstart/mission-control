@@ -2,6 +2,7 @@ import { z } from "zod";
 import { HEADLESS_MODE_FLAG_ID } from "./feature-flag-registry.ts";
 import { PLAN_DECISION_LIMITS } from "./plan-decision-limits.ts";
 import { INTENT_CHANGE_ORIGINS, INTENT_NOTICE_STATUSES } from "./intent.ts";
+import { RepoSetupRegistrationBlockSchema } from "./repo-setup.ts";
 import { ShapingShaperSummarySchema, ShapingSkillSummarySchema, TaskSkillPromptSchema } from "./shaping.ts";
 import { AGENT_TYPES, SESSION_RUNTIMES, TASK_KINDS } from "./types.ts";
 import { WORKFLOW_RUN_STATUSES } from "./workflow.ts";
@@ -117,6 +118,12 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
   trust: HomeSessionTrustSchema.optional(),
+  /**
+   * The repository's agent setup nudge (`docs/repo-setup.md`), present only while the `repo-setup`
+   * flag is on, the setup view says `show`, and this registration created the session's row from
+   * an interactive `startup` before its first prompt. Additive: an older mod ignores it.
+   */
+  repoSetup: RepoSetupRegistrationBlockSchema.optional(),
 });
 export type HomeSessionRegistrationAnswer = z.infer<typeof HomeSessionRegistrationAnswerSchema>;
 
@@ -1320,6 +1327,8 @@ export const HOME_DISPATCH_ROUTES = [
   // The retro band above the Claude Code prompt: the retros it tabs, from offer to history
   // (`src/shared/home-dispatch-retro-band.ts`).
   { method: "GET", path: "/dispatch/retros", owner: "retro-band" },
+  // A choice pressed on the Claude Code agent setup row (docs/repo-setup.md); `start` by phase 2.
+  { method: "POST", path: "/dispatch/repo-setup", owner: "repo-setup" },
 ] as const;
 
 /* ---------------------------------------------------------------- step launcher facts */

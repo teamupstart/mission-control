@@ -3,7 +3,7 @@
 // Written by `scripts/copilot-knowledge.ts` from `copilot/manifest.json` and the docs, recipes
 // and registries it names. Edit those and run `npm run copilot-knowledge`.
 
-/** Copilot's always-loaded knowledge digest, about 44112 estimated tokens. See `docs/copilot.md`. */
+/** Copilot's always-loaded knowledge digest, about 44223 estimated tokens. See `docs/copilot.md`. */
 export const COPILOT_DIGEST = `# Mission Control knowledge digest
 
 Generated from Mission Control's docs and code registries for this build by \`scripts/copilot-knowledge.ts\`. Cite a doc as \`docs/<file>.md#<anchor>\`. Anything this digest does not cover is in the docs: find it with \`copilot_search_docs\` and read it with \`copilot_read_doc\`.
@@ -1437,6 +1437,7 @@ Turn any of these on or off in Settings > Feature flags (\`#/settings/feature-fl
 | \`persona-repository-access\` | Persona repository access | on by default | Give selected workflow reviewers read-only access to the submitted checkout. |
 | \`pull-request-writing\` | Pull request writing instructions | on by default | Use personal pull request writing instructions and preserve the draft reviewed by a workflow. |
 | \`relayed-goal-amendments\` | Relayed Goal amendments | on by default | Confirm a change to an implementation session's Goal from the attention inbox. |
+| \`repo-setup\` | Agent setup prompts | preview | Turn on the backend for agent setup prompts: a check of whether each repository has an AGENTS.md and a memory index, and the stored Not now and Never choices. Nothing is shown yet; the prompts that use it are still being built. |
 | \`repository-clone\` | Clone repositories from GitHub | preview | Clone a GitHub repository by owner/name through your gh into your clone folder, index it, and trust it only when you choose, as a visible job you can cancel or retry. |
 | \`resident-card-names\` | Resident names on cards | on by default | Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to. |
 | \`resident-loop-settings\` | Resident loop settings | on by default | Expose resident active hours and wake cadence to session settings. Apply saved schedule edits to live residents. |
@@ -1847,6 +1848,7 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 - \`docs/README.md\`: Mission Control documentation
 - \`docs/recurring-missions.md\`: Recurring missions
 - \`docs/release-verification.md\`: Signed release production and verification
+- \`docs/repo-setup.md\`: Agent setup for a repository
 - \`docs/repository-memory.md\`: Repository memory
 - \`docs/repository-review-workloads.md\`: Repository review workload foundation
 - \`docs/residents.md\`: Residents
@@ -1874,4 +1876,4 @@ Every guide \`copilot_search_docs\` and \`copilot_read_doc\` can open, by file. 
 `;
 
 /** The sha256 of `COPILOT_DIGEST`, hex. A run that pinned another hash is running older knowledge. */
-export const COPILOT_DIGEST_HASH = "c4a8ea5e324668ea84e1aebcccf46b0b1dd8fbb4d753c3c58f2aa55fb1619b1f";
+export const COPILOT_DIGEST_HASH = "3def87caccc754622b6aca96dca90d7e81be96a1a005dace2ae776de8f397f46";

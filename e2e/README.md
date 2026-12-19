@@ -2375,7 +2375,8 @@ roles, labels, and placeholders. Never add `data-testid`.
    `focused-inbox-summaries.spec.ts` the `read-batch` 503 registered right after a spent
    `times: 1` reply stub went to the daemon and really marked the group read, on PR and main
    runs alike. Register each stub in a sequence with `routeOnce`. A route that must stop
-   applying after its first use, with no other route registered after it, can still use `times`.
+   applying after its first use can still use `times` only when nothing else is in flight and
+   no route is registered right after it.
 
 Each test gets its own daemon (`fixtures/test.ts`). That costs about a second and a half and
 buys independence: a spec asserting "exactly one session on the fleet" must not silently

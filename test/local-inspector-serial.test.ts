@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { freemem, loadavg } from "node:os";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import type { RepositoryQueryAuditMetadata } from "../src/shared/repository-access.ts";
@@ -18,6 +19,20 @@ import { LiveRunDraining } from "../src/server/live-run.ts";
 import { WorkflowCheckOutcomeSchema } from "../src/shared/protocol.ts";
 import { DEFAULT_WORKFLOW_POLICY, emptyWorkflowCommandView, sessionActionSnapshotOf, workflowRunIsOpen } from "../src/shared/workflow.ts";
 import { settleRepositoryArtifacts } from "./helpers/repository-artifacts.ts";
+
+// Failure-only evidence. CI run 50354539484 (unit shard 8/18) failed this file as a whole after 105 s with a bare
+// `'test failed'`: no failing subtest, no "Timed out", no assertion, and the workflow log last showing
+// `resolution-conflict` mid-call. Nothing in that output says whether the process was killed, crashed or timed out.
+// A worker that exits non-zero names the scenario it was inside and the machine it was running on; a process killed
+// by a signal cannot run this, and the absence of the line is then the evidence.
+let exerciseInFlight: string | null = null;
+process.once("exit", (code) => {
+  if (code === 0) return;
+  const megabytes = (bytes: number) => Math.round(bytes / 1_048_576);
+  console.error(`[local-inspector-serial] exit code=${code} exercise=${exerciseInFlight ?? "none"} `
+    + `uptime_s=${Math.round(process.uptime())} rss_mb=${megabytes(process.memoryUsage().rss)} `
+    + `free_mb=${megabytes(freemem())} load=${loadavg().map(n => n.toFixed(1)).join("/")}`);
+});
 
 process.env.MISSION_HOME = tempDir("serial-review-");
 const { seed, graph, capture, enableLocalInspector, localExecutor, repository } =
@@ -612,6 +627,7 @@ function singleInspectorGraph() {
 }
 
 async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
+  exerciseInFlight = id;
   process.env.MISSION_INSPECTOR_MAX_DIFF_BYTES = large ? "480" : "400000";
   const source = submission(large, id);
   const pipeline = singleInspectorGraph();
@@ -751,7 +767,7 @@ async function exercise(id: string, large = false, capacity?: ReviewCapacity) {
       if (performance.now() - start > (["directory-guidance", "declaration-quota", "mandatory-hits", "integration-102", "capacity-lowered"].includes(id) ? 90000 : 30000)) throw Error("Timed out");
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-  } finally { await engine.stop(); }
+  } finally { await engine.stop(); exerciseInFlight = null; }
 }
 
 test("automatic recovery restarts the same attempt after daemon death during planning before ledger creation", { timeout: 60_000 }, async t => {

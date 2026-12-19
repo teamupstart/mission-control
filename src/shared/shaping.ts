@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { formatBytes } from "./format-bytes.ts";
 import { residentMcpLoopbackHost } from "./resident-mcp.ts";
 import { holdsSecretShape } from "./secret-shapes.ts";
 import { taskKindLaunchesHarness } from "./task.ts";
@@ -2556,13 +2557,107 @@ export function shapingCountsLabel(record: TaskShaping): string {
 }
 
 /**
- * The chip's words for a record that is not degraded: "Context: 3 entries", "Context: 3 entries,
- * 2 skills" once routed skills were announced, or "Skills: 2" when only skills were.
+ * A step's time in the words every shaping surface uses: "812 ms" below a second, "1.2 s" above.
+ * One format serves the conversation line and the viewer, so the two cannot disagree.
  */
-export function shapingChipLabel(record: TaskShaping): string {
-  const skills = announcedSkills(record).length;
-  if (skills === 0 || record.entries > 0) return `Context: ${shapingCountsLabel(record)}`;
-  return `Skills: ${skills}`;
+export function formatShapingDuration(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${Math.round(ms / 100) / 10} s`;
+}
+
+/** The longest a shaper's label or version is drawn in a line, so one long free-text value cannot take it over. */
+const TEASER_LABEL_CHARS = 48;
+const TEASER_VERSION_CHARS = 32;
+
+function clipped(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
+}
+
+/** "label version", the version as the shaper wrote it: never prefixed, never reworded. */
+function shaperWho(shaper: Pick<ShapingShaperSummary, "label" | "version">): string {
+  const label = clipped(shaper.label, TEASER_LABEL_CHARS);
+  return shaper.version ? `${label} ${clipped(shaper.version, TEASER_VERSION_CHARS)}` : label;
+}
+
+/** "A v1 and B v2", or "A v1, B v2 and 3 more": at most two names, then how many are left. */
+function nameList(names: readonly string[]): string {
+  if (names.length <= 2) return names.join(" and ");
+  return `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
+
+/** Who added something to a launch, with what verb, and how much: or null when nothing was added. */
+function addedBy(record: TaskShaping): { who: string; verb: "added" | "routed"; counts: string } | null {
+  const skills = announcedSkills(record);
+  const named = skills.length > 0 ? `${skillsLabel(skills.length)} (${skills.map((skill) => skill.name).join(", ")})` : null;
+  if (record.entries === 0 && named === null) return null;
+  if (record.entries > 0) {
+    const keepers = record.shapers.filter((shaper) => shaper.entries > 0);
+    const who = keepers.length > 0 ? nameList(keepers.map(shaperWho)) : "Task shaping";
+    return { who, verb: "added", counts: [shapingEntriesLabel(record.entries), ...(named ? [named] : [])].join(", ") };
+  }
+  // A skills-only launch is led by the routers that named the skills.
+  const routers = [...new Set(skills.map((skill) => skill.shaper))].map((id) => {
+    const shaper = record.shapers.find((candidate) => candidate.id === id);
+    return shaper ? shaperWho(shaper) : clipped(id, TEASER_LABEL_CHARS);
+  });
+  return { who: nameList(routers), verb: "routed", counts: named! };
+}
+
+/**
+ * The words for a record, as parts a surface may draw or leave out. `who`, `verb` and `counts` say
+ * "Shared context v0.3.0" "added" "4 entries, 2 skills (a, b)"; each is its own field, so a surface
+ * that wants the count without the verb reads it instead of cutting it out of a sentence.
+ */
+export interface ShapingTeaser {
+  /** Why a degraded launch was degraded, or null for an OK one. */
+  reason: string | null;
+  /** The shapers that added (or routed) something, as "label version"; null when a degraded launch added nothing. */
+  who: string | null;
+  /** "added" for entries, "routed" for a skills-only launch; null when a degraded launch added nothing. */
+  verb: "added" | "routed" | null;
+  /** What came back: "4 entries", "4 entries, 2 skills (a, b)" or "2 skills (a, b)"; null when a degraded launch added nothing. */
+  counts: string | null;
+  /** The delivered section's size, or "" for a degraded launch that added nothing. */
+  size: string;
+  /** The whole step's time, or "" for a degraded launch that added nothing. */
+  duration: string;
+  truncated: boolean;
+  /** The parts joined: "Shared context (sign-in) v0.3.0 added 4 entries · 3.2 KiB · 900 ms". */
+  text: string;
+}
+
+/**
+ * The conversation line's words for a record, from the record alone: who answered and what came
+ * back. A degraded launch leads with the reason, followed by whichever shapers still added
+ * something, and draws its size and time only when something was added. An OK launch that added
+ * nothing reads "Task shaping added 0 entries". The Claude Code pane's row reads
+ * `shapingTeaserDetail`: the same parts without the size and the time.
+ */
+export function shapingTeaser(record: TaskShaping): ShapingTeaser {
+  const added = addedBy(record);
+  const degraded = record.state === "degraded";
+  const showFigures = !degraded || added !== null;
+  const size = showFigures ? formatBytes(record.bytes) : "";
+  const duration = showFigures ? formatShapingDuration(record.durationMs) : "";
+  const reason = degraded ? shapingDegradedReason(record) : null;
+  const who = added?.who ?? (degraded ? null : "Task shaping");
+  const verb = added?.verb ?? (degraded ? null : "added");
+  const counts = added?.counts ?? (degraded ? null : shapingEntriesLabel(0));
+  const clause = who && verb && counts ? `${who} ${verb} ${counts}` : null;
+  const text = [reason, clause, size, duration, ...(record.truncated ? ["truncated"] : [])].filter(Boolean).join(" · ");
+  return { reason, who, verb, counts, size, duration, truncated: record.truncated, text };
+}
+
+/**
+ * The pane's detail for its Task context row: the teaser without the size and time, which the row
+ * already shows on its right. The counts come first and the verb is left out ("4 entries · Shared
+ * context v0.3.0"), unlike the conversation line: the row's label column leaves a 48 column dock
+ * about 13 characters, and the pane clips the end of a detail, so what is lost there is the
+ * shaper's name and never how much came back. A degraded launch still leads with its reason.
+ */
+export function shapingTeaserDetail(record: TaskShaping): string {
+  const { reason, who, verb, counts } = shapingTeaser(record);
+  if (reason !== null) return ["degraded", reason, ...(who && verb && counts ? [`${who} ${verb} ${counts}`] : [])].join(" · ");
+  return `${counts} · ${who}`;
 }
 
 /** The reason a degraded record is degraded, in one sentence for a tooltip or a marker. */

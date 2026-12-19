@@ -112,7 +112,8 @@ import {
 import { Tooltip } from "./Tooltip.tsx";
 import { ConversationArtifacts } from "./ConversationArtifacts.tsx";
 import { AdvisorNote } from "./AdvisorNote.tsx";
-import { shapedTurnFor, ShapingTurnCard, useDeliveredShaping, type ShapedTurn } from "./ShapingTurnCard.tsx";
+import { pendingRevealAction, shapedTurnFor, ShapingTurnCard, useDeliveredShaping, type ShapedTurn } from "./ShapingTurnCard.tsx";
+import { shapingRevealKey } from "./ShapingChip.tsx";
 import { InProgressRow } from "./InProgressRow.tsx";
 import { useDisplayChoice, useDisplayItems } from "../lib/board-card.ts";
 import { hasSubagents } from "@shared/subagents.ts";
@@ -287,6 +288,14 @@ export interface TranscriptHandle {
   /** Open find-in-conversation and focus its box. Reports false when there is no
    *  panel mounted, so the caller can reveal the conversation first. */
   openFind: () => boolean;
+  /**
+   * Scroll to the task context card, flash its turn and open it. True when a card is drawn, or
+   * will be once its text has loaded; false when none is drawn - no shaped turn is loaded, the
+   * turn is paged out, or find is highlighting it, which draws the turn whole. A card still
+   * waiting on its text is revealed when the text arrives, and if none is drawn then,
+   * `onUnavailable` runs instead, so the caller's fallback is never lost.
+   */
+  revealTaskContext: (onUnavailable?: () => void) => boolean;
 }
 
 export type TranscriptScrollDistance = "arrow" | "page";
@@ -690,7 +699,18 @@ export function TranscriptPanel({
    * names and the text a handover is cut from are the ones the log draws and find searches.
    */
   const deliveredShaping = useDeliveredShaping(session);
-  const shapedTurn = useMemo(() => shapedTurnFor(visible, deliveredShaping), [visible, deliveredShaping]);
+  // Bumped by `revealTaskContext`; the card opens when it sees a value it did not mount with.
+  const [revealNonce, setRevealNonce] = useState(0);
+  const shapedTurn = useMemo(() => {
+    const turn = shapedTurnFor(visible, deliveredShaping);
+    return turn ? { ...turn, reveal: revealNonce } : null;
+  }, [visible, deliveredShaping, revealNonce]);
+  // What the handle reads, because it is built once and must see the draw it is called after.
+  // The launch the card is for: a reveal is asked for one launch's card, never for whichever comes next.
+  const launchKey = deliveredShaping ? shapingRevealKey(deliveredShaping.record, deliveredShaping.taskId) : null;
+  const shapedRef = useRef({ turn: shapedTurn, loading: deliveredShaping?.delivered.kind === "loading", launchKey });
+  shapedRef.current = { turn: shapedTurn, loading: deliveredShaping?.delivered.kind === "loading", launchKey };
+  const pendingReveal = useRef<{ launchKey: string; onUnavailable?: () => void } | null>(null);
   /**
    * The conversation as rows, computed once and shared by the renderer and the
    * search. Both MUST walk the same list: hits are addressed by row id and offset,
@@ -822,6 +842,28 @@ export function TranscriptPanel({
   }, [jump, terminal]);
 
   /**
+   * Take the reader to the task context card and open it. The card is looked up in the DOM, as
+   * the jump above does for any turn, because "drawn" is a fact about what is on screen: the turn
+   * may be paged out, or drawn whole and literal while find highlights it.
+   */
+  const revealCard = useCallback((): boolean => {
+    const turn = shapedRef.current.turn;
+    if (!turn || !turnElement(logRef.current, turn.id)?.querySelector(".task-context-turn")) return false;
+    setJump((j) => ({ id: turn.id, nonce: (j?.nonce ?? 0) + 1 }));
+    setRevealNonce((n) => n + 1);
+    return true;
+  }, []);
+  // A reveal that arrived while the card's text was loading runs once it has loaded.
+  useEffect(() => {
+    const pending = pendingReveal.current;
+    if (!pending) return;
+    const action = pendingRevealAction(pending.launchKey, launchKey, deliveredShaping?.delivered.kind === "loading");
+    if (action === "wait") return;
+    pendingReveal.current = null;
+    if (action === "run" && !revealCard()) pending.onUnavailable?.();
+  }, [deliveredShaping, launchKey, shapedTurn, revealCard]);
+
+  /**
    * Flash the turn that was jumped to, then let it settle back into the conversation.
    *
    * Separate from the scroll above so that switching rendering mid-read re-centres the
@@ -940,7 +982,13 @@ export function TranscriptPanel({
       setFind((f) => f ?? FIND_INITIAL);
       return true;
     },
-  }), []);
+    revealTaskContext: (onUnavailable) => {
+      if (revealCard()) return true;
+      if (!shapedRef.current.loading || !shapedRef.current.launchKey) return false;
+      pendingReveal.current = { launchKey: shapedRef.current.launchKey, onUnavailable };
+      return true;
+    },
+  }), [revealCard]);
 
   // The reply's attachments are the panel's own, and unlike the TEXT beside them they
   // do not survive a collapse - so their thumbnails are ours to release. Read through

@@ -12,13 +12,27 @@ import { NEW_WORKFLOW_DRAFT } from "@shared/protocol.ts";
 import { kindsDefaultingToWorkflow } from "@shared/task.ts";
 import {
   WORKFLOW_BODY_MAX_BYTES,
+  WORKFLOW_CHECK_SLOTS,
   WORKFLOW_COMMAND_INTERPRETERS,
   personaSnapshotIsOutdated,
   sessionActionIsStage,
   sessionActionSnapshotIsOutdated,
   workflowCommandName,
 } from "@shared/workflow.ts";
-import type { Persona, SessionAction, WorkflowCompletionPolicy, WorkflowDefinition } from "@shared/workflow.ts";
+import type {
+  Persona,
+  SessionAction,
+  WorkflowCompletionPolicy,
+  WorkflowDefinition,
+  WorkflowDiagnostic,
+  WorkflowDraftGraph,
+} from "@shared/workflow.ts";
+import {
+  staleSnapshotsOf,
+  workflowCommandReadiness,
+  workflowGraphWarnings,
+  type WorkflowWarningInputs,
+} from "@shared/workflow-graph.ts";
 import { WORKFLOW_MCP_RESULT_MAX_BYTES } from "@shared/workflow-mcp.ts";
 import {
   WORKFLOW_LIBRARY_ROUTE,
@@ -112,6 +126,41 @@ function catalogs(store: WorkflowStore): WorkflowDraftCatalogs & { personas: Per
   return { personas: store.personaCatalog(), sessionActions: store.sessionActionCatalog() };
 }
 
+/** The check slots this build offers. Local Inspector is hidden while its flag is off. */
+function offeredSlots(): WorkflowWarningInputs["offeredSlots"] {
+  const inspectorOffered = featureEnabled(LOCAL_INSPECTOR_FLAG_ID);
+  return WORKFLOW_CHECK_SLOTS.filter((slot) => slot !== "inspector" || inspectorOffered);
+}
+
+/**
+ * All three warning inputs (C5), for a workflow when there is one. The stale snapshots come from
+ * the workflow's current published version, so a candidate with no workflow has none.
+ */
+function warningInputs(
+  store: WorkflowStore,
+  workflow: WorkflowDefinition | null,
+  names: { personas: readonly Persona[]; sessionActions: readonly SessionAction[] },
+): WorkflowWarningInputs {
+  const current = workflow?.currentVersionId ? store.getWorkflowVersionById(workflow.currentVersionId) : null;
+  return {
+    commands: workflowCommandReadiness(store.workflowCommandCatalog()),
+    offeredSlots: offeredSlots(),
+    staleSnapshots: staleSnapshotsOf(current, names.personas, names.sessionActions),
+  };
+}
+
+/**
+ * The store's own diagnostics, which drive publish and stay free of warnings, followed by the
+ * warnings the builder shows for the same draft.
+ */
+function withWarnings(
+  diagnostics: readonly WorkflowDiagnostic[],
+  graph: Pick<WorkflowDraftGraph, "nodes">,
+  inputs: WorkflowWarningInputs,
+): WorkflowDiagnostic[] {
+  return [...diagnostics, ...workflowGraphWarnings(graph, inputs)];
+}
+
 /** The settings a workflow's draft carries beside its graph, for a read. */
 function workflowFields(workflow: WorkflowDefinition, publishedVersion: number | null) {
   return {
@@ -197,7 +246,10 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
           edgeCount: workflow.draft.edges.length,
           ...(input.detail === "full" ? { graph: workflow.draft } : {}),
         },
-        validation: splitDiagnostics(validation.diagnostics, workflow.draft),
+        validation: splitDiagnostics(
+          withWarnings(validation.diagnostics, workflow.draft, warningInputs(library, workflow, names)),
+          workflow.draft,
+        ),
         usage: {
           kindDefaults: kindsDefaultingToWorkflow(workflow.id, getWorkflowPolicy().kindWorkflowDefaults),
           activeBindings: bindings.length,
@@ -282,7 +334,10 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
         return ok({
           workflowId: stored.id,
           draftRevision: stored.draftRevision,
-          ...splitDiagnostics(result.diagnostics, stored.draft),
+          ...splitDiagnostics(
+            withWarnings(result.diagnostics, stored.draft, warningInputs(library, stored, names)),
+            stored.draft,
+          ),
           pipelineView: pipelineViewOf(stored.draft, names),
           stages: compactStages(stored.draft, names),
         });
@@ -297,7 +352,10 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
       const result = library.validateDraft({ draft: resolved.graph, completionPolicy: policy }, names);
       return ok({
         ...(workflow ? { workflowId: workflow.id, draftRevision: workflow.draftRevision } : {}),
-        ...splitDiagnostics(result.diagnostics, resolved.graph),
+        ...splitDiagnostics(
+          withWarnings(result.diagnostics, resolved.graph, warningInputs(library, workflow, names)),
+          resolved.graph,
+        ),
         pipelineView: resolved.pipelineView,
         stages: compactStages(resolved.graph, names),
       });
@@ -366,14 +424,14 @@ function handlers(deps: WorkflowLibraryMcpDeps): Handlers {
     list_commands: () => {
       const library = store();
       if (!library) return unavailable("Command catalog");
-      const inspectorOffered = featureEnabled(LOCAL_INSPECTOR_FLAG_ID);
+      const offered = new Set(offeredSlots());
       return ok({
         commands: library.workflowCommandCatalog().map((view) => ({
           slot: view.slot,
           name: workflowCommandName(view.slot),
           interpreter: WORKFLOW_COMMAND_INTERPRETERS[view.slot],
           // A check node naming a slot this build hides never runs it.
-          offered: view.slot !== "inspector" || inspectorOffered,
+          offered: offered.has(view.slot),
           defaultCommand: view.defaultCommand,
           overrideRepoRoots: view.overrides.map((override) => override.repoRoot),
           maxRuns: view.maxRuns,

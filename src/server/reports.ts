@@ -4,14 +4,23 @@ import { lstat, open, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { basename, dirname, join, posix, sep } from "node:path";
 import { agentDisplayName, sessionDisplayNameInput, withCurrentReferenceNames } from "@shared/display-name.ts";
+import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import {
+  isReportVisibleInInbox as isSharedReportVisibleInInbox,
+  projectReportReplyPairs,
+  reportMatchesReplyIdentity,
+  reportPairSnapshotToken,
+  type ReportInboxVisibilityContext,
+} from "@shared/inbox/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { guardedInboxAnnouncements, type InboxAnnouncements } from "./voice/inbox-port.ts";
-import { PostReportBodySchema, type PostReportBody } from "@shared/protocol.ts";
+import { PostReportBodySchema, type PostReportBody, type ReportReadWithReplyRequest } from "@shared/protocol.ts";
 import {
   MISSION_CONTROL_REPORT_AUTHOR,
   MISSION_CONTROL_REPORT_SESSION_ID,
   REPORT_ANNOUNCE_GRACE_MS,
   REPORT_LIMITS,
+  REPORT_REQUEST_LINK_SOURCES,
   followUpIntent,
   followUpTitle,
   replyRefusal,
@@ -31,13 +40,17 @@ import {
   type ReportItem,
   type ReportMute,
   type ReportReadBy,
+  type ReportRequestLinkSource,
 } from "@shared/reports.ts";
+import type { ReplyHandledBy, VoiceReplyItem } from "@shared/voice-replies.ts";
 import { reportBucket, sessionWorkspaceRoot } from "@shared/session.ts";
 import type { PendingTurn, ServerEvent, Session } from "@shared/types.ts";
+import { listAttentionDismissals } from "./attention-dismissals.ts";
 import { STATE_DIR } from "./config.ts";
 import { inTransaction, openDb } from "./db.ts";
 import { FollowUps, type FollowUpOwner, type FollowUpStanding, type FollowUpTaskPort } from "./follow-ups.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
+import { getUiConfig } from "./ui-config.ts";
 import { resolveCheckoutFile } from "./archives/checkout.ts";
 import { CaseCollisionGuard } from "./archives/paths.ts";
 import type { ReportPagePublication, ReportPagePublicationResult } from "./archives/manager.ts";
@@ -202,12 +215,48 @@ interface Row {
   announced_at: number | null;
   published_archive_key: string | null;
   counted_in_digest_at: number | null;
+  request_id: string | null;
+  request_link_source: string | null;
+  request_conversation_key: string | null;
 }
 
 /** How many published reports the startup archive check reads per page. */
 const PUBLISHED_REPORT_PAGE = 200;
 
 const nullableNumber = (value: number | null): number | null => (value === null ? null : Number(value));
+
+function validRequestLinkSource(value: string | null | undefined): ReportRequestLinkSource | null {
+  return REPORT_REQUEST_LINK_SOURCES.find((candidate) => candidate === value) ?? null;
+}
+
+interface VerifiedRowLink {
+  requestId: string;
+  conversationKey: string | null;
+}
+
+/**
+ * Single verified-link determination over a stored report row: requires `focused-inbox`, a
+ * non-Mission-Control author, a stored `request_id`, and a valid `request_link_source`.
+ * Shared by `fromRow` (projected `linkedRequestId`) and `post` (replacement inheritance).
+ */
+function verifiedLinkOf(row: Row): VerifiedRowLink | null {
+  if (
+    !featureEnabled(FOCUSED_INBOX_FLAG_ID)
+    || row.author_key === MISSION_CONTROL_REPORT_AUTHOR.key
+    || row.request_id === null
+    || validRequestLinkSource(row.request_link_source) === null
+  ) {
+    return null;
+  }
+  return { requestId: row.request_id, conversationKey: row.request_conversation_key };
+}
+
+/** Internal sentinel used inside `inTransaction` to roll back and return a typed joint-read result. */
+class PairReadAbort extends Error {
+  constructor(readonly result: ReportPairReadResult) {
+    super("pair read aborted");
+  }
+}
 
 function fromRow(row: Row): ReportItem {
   const author: ReportAuthor = { key: row.author_key, name: row.author_name, residentProfileId: row.author_resident_profile_id };
@@ -216,6 +265,7 @@ function fromRow(row: Row): ReportItem {
     if (row.author_is_reference_name) author.referenceNameActive = featureEnabled(VOICE_FLAG);
     author.name = reportAuthorName(author, featureEnabled(VOICE_FLAG));
   }
+  const verifiedLink = verifiedLinkOf(row);
   return {
     id: row.id,
     sessionId: row.session_id,
@@ -241,11 +291,66 @@ function fromRow(row: Row): ReportItem {
     announcedAt: nullableNumber(row.announced_at),
     publishedArchiveKey: row.published_archive_key,
     countedInDigestAt: nullableNumber(row.counted_in_digest_at),
+    ...(verifiedLink ? {
+      linkedRequestId: verifiedLink.requestId,
+      ...(verifiedLink.conversationKey ? { linkedConversationKey: verifiedLink.conversationKey } : {}),
+    } : {}),
   };
 }
 
 function readRow(id: string): Row | undefined {
   return openDb().prepare("SELECT * FROM reports WHERE id = ?").get(id) as Row | undefined;
+}
+
+/**
+ * Gather the daemon's current Inbox visibility facts (feature flag, UI config, stored dismissals,
+ * and legacy report mutes) for the shared `isReportVisibleInInbox` predicate (`@shared/inbox`).
+ */
+export function readDaemonReportVisibilityContext(): ReportInboxVisibilityContext {
+  const ui = getUiConfig(false);
+  const inboxRules = featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+  if (inboxRules) {
+    const dismissed = new Map<string, string>();
+    for (const row of listAttentionDismissals()) dismissed.set(row.itemId, row.occurrence);
+    return {
+      inboxRules: true,
+      categories: ui.inbox.categories,
+      dismissed,
+    };
+  }
+  const mutedRows = openDb()
+    .prepare("SELECT author_key FROM report_mutes")
+    .all() as Array<{ author_key: string }>;
+  return {
+    inboxRules: false,
+    reportsInInbox: ui.alerts.reportsInInbox,
+    mutedAuthors: new Set(mutedRows.map((row) => row.author_key)),
+  };
+}
+
+/**
+ * Every currently visible, unread, verified-link Report root matching `requestId`, projected
+ * through the canonical `fromRow` mapper and shared `isReportVisibleInInbox` predicate.
+ *
+ * Single SQL owner for verified-root lookup so `ReportManager.markReadWithReply` and
+ * `ReplyManager.visibleBoundReport` agree identically with `foldAttention` on link-source
+ * verification, Mission Control notice exclusion, and Inbox visibility.
+ */
+export function listVisibleVerifiedReportsForRequest(
+  requestId: string,
+  visibility: ReportInboxVisibilityContext = readDaemonReportVisibilityContext(),
+): ReportItem[] {
+  if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) return [];
+  const rows = openDb().prepare(
+    `SELECT * FROM reports
+     WHERE request_id = ? AND read_at IS NULL AND superseded_by IS NULL`,
+  ).all(requestId) as unknown as Row[];
+  return rows
+    .map((row) => fromRow(row))
+    .filter((report) =>
+      Boolean(report.linkedRequestId)
+      && isSharedReportVisibleInInbox(report, visibility),
+    );
 }
 
 // Where a report's attached document is stored, beside the reader and the page builder that read
@@ -325,15 +430,60 @@ const saysNothing = (session: Session): boolean => !session.stateConfirmed && re
 const watchStart = (session: Session): boolean | null =>
   isWorking(session) ? true : saysNothing(session) ? false : null;
 
+/** Verified correlation resolved by `ReplyManager` for a Report posted under `focused-inbox`. */
+export interface ResolvedReportRequest {
+  requestId: string;
+  source: ReportRequestLinkSource;
+  /** Opaque conversation key (`conv:<hash>` or `req:<hash>`), never raw `caller_identity`. */
+  conversationKey: string;
+}
+
+/** Inspection of a Reply row inside a joint-read transaction. */
+export type PairReplyInspection =
+  | { status: "missing" }
+  | { status: "expired" }
+  | { status: "hidden" }
+  | { status: "protected" }
+  | { status: "already-handled"; reply: VoiceReplyItem }
+  | { status: "ready"; reply: VoiceReplyItem };
+
+/** Outcome of transactional joint read (`POST /api/reports/:id/read-with-reply`). */
+export type ReportPairReadResult =
+  | { ok: true; report: ReportItem; reply: VoiceReplyItem; alreadyRead: boolean }
+  | {
+      ok: false;
+      status: 404 | 409 | 503;
+      code?: "stale-report" | "stale-pair" | "hidden" | "expired" | "protected" | "not-paired";
+      error: string;
+    };
+
 /**
- * How a report stands in for a voice Reply (`voice-inbox-replies`, decision D1), so this owner of
- * `reports` never writes the Replies tables. Both answer nothing while that feature is off.
+ * How a report coordinates with voice Replies (`voice-inbox-replies` & `focused-inbox` Phase 4),
+ * so this owner of `reports` never writes the Replies tables directly.
  */
 export interface ReportReplyPort {
   /** The one open operator request a report posted now by this session answers, or null. */
   openRequestFor(sessionId: string): string | null;
-  /** A report was bound to that request: a Reply already filed for it leaves the inbox. */
+  /** A report was bound to that request: a Reply already filed for it leaves the inbox (legacy mode). */
   reportPosted(requestId: string): void;
+  /**
+   * Focused Inbox Phase 4: validate an explicit, inherited, or unique-open request correlation
+   * against the caller's delivered uncancelled request, native conversation, resident run, and
+   * 24-hour window. Returns null without leaking other sessions when unverifiable.
+   */
+  resolveReportRequest?(
+    sessionId: string,
+    options: {
+      explicitRequestId?: string;
+      inherited?: { requestId: string; conversationKey: string | null };
+    },
+  ): ResolvedReportRequest | null;
+  /** Inspect a Reply row inside an active SQLite transaction for joint read validation. */
+  inspectReplyForPair?(requestId: string): PairReplyInspection;
+  /** Guarded DB write only (inside caller's transaction): mark one Reply handled as `read`. */
+  handleReplyForPairInTransaction?(requestId: string, at: number): boolean;
+  /** Post-commit publication after a joint read transaction commits. */
+  publishReplyHandled?(requestId: string, by: ReplyHandledBy): void;
 }
 
 export interface ReportManagerOptions {
@@ -380,6 +530,8 @@ export class ReportManager {
   private readonly unclaimedDigestMarks = new Map<string, number>();
   /** The publication in flight for each report, chained the same way. */
   private readonly publications = new Map<string, Promise<unknown>>();
+  /** Report IDs whose follow-up is in flight, protecting them against concurrent joint reads. */
+  private readonly protectedFollowUpIds = new Map<string, number>();
 
   constructor(private readonly registry: Registry, options: ReportManagerOptions = {}) {
     this.stateDir = options.stateDir ?? STATE_DIR;
@@ -411,23 +563,22 @@ export class ReportManager {
         this.watch(report.id, report.sessionId, null, Math.max(0, deadline - this.now()));
       }
     }
-    // Turning voice on or off renames every waiting report's author to the name voice gives it.
+    // Turning voice or focused-inbox on/off refreshes waiting reports' names and verified links.
     let voiceWasOn = featureEnabled(VOICE_FLAG);
+    let focusedWasOn = featureEnabled(FOCUSED_INBOX_FLAG_ID);
     this.stopFlags = onFeatureFlagsChanged(() => {
       const voiceOn = featureEnabled(VOICE_FLAG);
+      const focusedOn = featureEnabled(FOCUSED_INBOX_FLAG_ID);
       if (voiceWasOn !== voiceOn) {
         this.registry.setReportMutes(this.listMutes());
-        for (const report of this.registry.reportsToRead()) {
-          const name = reportAuthorName(report.author, voiceOn);
-          const hasReference = report.author.referenceNameActive !== undefined;
-          if (name !== report.author.name || (hasReference && voiceOn !== report.author.referenceNameActive)) {
-            const author = { ...report.author, name };
-            if (hasReference) author.referenceNameActive = voiceOn;
-            this.registry.upsertReport({ ...report, author });
-          }
+      }
+      if (voiceWasOn !== voiceOn || focusedWasOn !== focusedOn) {
+        for (const report of this.listToRead()) {
+          this.registry.upsertReport(report);
         }
       }
       voiceWasOn = voiceOn;
+      focusedWasOn = focusedOn;
     });
     // A follow-up's report follows its task: cleared once the task has started, however it was
     // started, and back in to read when its launch failed with no session. Watched here, and
@@ -742,15 +893,21 @@ export class ReportManager {
     // before the transaction commits, so a commit that then fails, or anything thrown after the
     // copy, would otherwise leave a document under an id no row will ever name.
     let storedDir: string | null = null;
-    let result: { created: ReportItem; superseded: ReportItem | null };
+    let result: {
+      created: ReportItem;
+      superseded: ReportItem | null;
+      inheritedLink?: { requestId: string; conversationKey: string | null };
+    };
     try {
       result = inTransaction(() => {
         // Re-checked inside the transaction: a Mark read or another replacement that landed while
         // the document was being read must not leave two latest reports in one chain.
-        const current = replaced ? this.getRow(replaced.id) : null;
+        const currentRow = replaced ? readRow(replaced.id) : undefined;
+        const current = currentRow ? this.item(currentRow) : null;
         if (replaced && (!current || !reportToRead(current))) {
           throw new ReportRefusal(this.replaceRefusal(author, input.replaces!), 409);
         }
+        const inheritedLink = currentRow ? verifiedLinkOf(currentRow) ?? undefined : undefined;
         const d = openDb();
         const placeholder = `pending:${randomUUID()}`;
         const inserted = d.prepare(
@@ -773,7 +930,11 @@ export class ReportManager {
           this.storeDocument(id, document);
           storedDir = reportDocumentDir(id, this.stateDir);
         }
-        return { created: this.getRow(id)!, superseded: replaced ? this.getRow(replaced.id) : null };
+        return {
+          created: this.getRow(id)!,
+          superseded: replaced ? this.getRow(replaced.id) : null,
+          inheritedLink,
+        };
       });
     } catch (error) {
       // The row was rolled back (`inTransaction` rolls back on a throw from the callback and on
@@ -781,17 +942,18 @@ export class ReportManager {
       if (storedDir) rmSync(storedDir, { recursive: true, force: true });
       throw error;
     }
-    const { created, superseded } = result;
-    this.bindRequest(created.id, session.id);
+    const { created, superseded, inheritedLink } = result;
+    this.bindRequest(created.id, session.id, input.requestId, inheritedLink);
+    const published = this.getRow(created.id) ?? created;
     if (superseded) this.registry.upsertReport(superseded);
-    this.registry.upsertReport(created);
+    this.registry.upsertReport(published);
     // After the commit: a new chain may be announced aloud, and a replacement refreshes a pending line.
-    this.announcements.reportPosted(created);
+    this.announcements.reportPosted(published);
     const live = this.registry.getSession(session.id) ?? session;
     // Posted mid-turn, so the state now is either working, no evidence, or one that says the
     // session has stopped (confirmed idle, or blocked on you), read the same way a restart reads it.
-    this.watch(created.id, session.id, watchStart(live));
-    return created;
+    this.watch(published.id, session.id, watchStart(live));
+    return published;
   }
 
   /**
@@ -829,13 +991,34 @@ export class ReportManager {
   }
 
   /**
-   * Bind a report to the one open operator request its session had as it posted, so a voice Reply
-   * for that request is never filed beside it (decision D1). Two or more open requests bind
-   * nothing, and both stand. Never refuses the post: the report is already stored.
+   * Correlate a report with its originating operator request.
+   *
+   * Under `focused-inbox` (Phase 4), validates explicit `requestId`, replacement continuity, or a
+   * unique open uncancelled request within 24h against the caller's identity/conversation/run, and
+   * records verified provenance without discarding any Reply. With `focused-inbox` off, preserves
+   * legacy unique-open binding and D1 substitution. Never refuses the post: the report is already stored.
    */
-  private bindRequest(reportId: string, sessionId: string): void {
+  private bindRequest(
+    reportId: string,
+    sessionId: string,
+    explicitRequestId?: string,
+    inherited?: { requestId: string; conversationKey: string | null },
+  ): void {
     if (!this.replies) return;
     try {
+      if (featureEnabled(FOCUSED_INBOX_FLAG_ID) && this.replies.resolveReportRequest) {
+        const resolved = this.replies.resolveReportRequest(sessionId, {
+          ...(explicitRequestId !== undefined ? { explicitRequestId } : {}),
+          ...(inherited ? { inherited } : {}),
+        });
+        if (!resolved) return;
+        openDb().prepare(
+          `UPDATE reports
+           SET request_id = ?, request_link_source = ?, request_conversation_key = ?
+           WHERE id = ? AND request_id IS NULL`,
+        ).run(resolved.requestId, resolved.source, resolved.conversationKey, reportId);
+        return;
+      }
       const requestId = this.replies.openRequestFor(sessionId);
       if (!requestId) return;
       openDb().prepare("UPDATE reports SET request_id = ? WHERE id = ? AND request_id IS NULL").run(requestId, reportId);
@@ -1043,16 +1226,195 @@ export class ReportManager {
   }
 
   /**
+   * Guarded owner-level DB write for marking a single report read (without publishing). Preserves
+   * the first `read_at` / `read_by`; when `requireCurrent` is true, also refuses a superseded row.
+   */
+  private markReadRowInTransaction(id: string, readBy: ReportReadBy, at: number, requireCurrent = false): boolean {
+    const sql = requireCurrent
+      ? "UPDATE reports SET read_at = ?, read_by = ? WHERE id = ? AND read_at IS NULL AND superseded_by IS NULL"
+      : "UPDATE reports SET read_at = ?, read_by = ? WHERE id = ? AND read_at IS NULL";
+    return openDb().prepare(sql).run(at, readBy, id).changes > 0;
+  }
+
+  /**
    * The one way a single report becomes read. Sets `readAt` and `readBy` once; a report already
    * read keeps the first time and the first way. `markAllRead` writes the same two columns, under
    * the same guard, for a whole batch at once.
    */
   markRead(id: string, readBy: ReportReadBy): ReportItem | null {
-    const changed = openDb().prepare("UPDATE reports SET read_at = ?, read_by = ? WHERE id = ? AND read_at IS NULL")
-      .run(this.now(), readBy, id).changes > 0;
+    const changed = this.markReadRowInTransaction(id, readBy, this.now());
     const report = this.getRow(id);
     if (changed && report) this.registry.upsertReport(report);
     return report;
+  }
+
+  /** Whether a waiting report row is currently visible in the Inbox (via the shared predicate). */
+  isReportVisibleInInbox(
+    report: Pick<ReportItem, "rootId" | "author" | "readAt" | "supersededBy">,
+  ): boolean {
+    return isSharedReportVisibleInInbox(report, readDaemonReportVisibilityContext());
+  }
+
+  /**
+   * Transactional joint read (`POST /api/reports/:id/read-with-reply`, Focused Inbox Phase 4).
+   *
+   * Validates report existence, exact current version (refusing stale replacements rather than
+   * retargeting), Inbox visibility of both items, verified pairing without competing visible roots,
+   * bounded `pairToken`, and absence of pending follow-up/reply operations. Commits both owner-level
+   * guarded writes in one `BEGIN IMMEDIATE` transaction before publishing `report_upsert` and
+   * `voice_reply_remove`. Never clears one item by inference when the other was read separately.
+   */
+  markReadWithReply(reportId: string, input: ReportReadWithReplyRequest): ReportPairReadResult {
+    if (!featureEnabled(FOCUSED_INBOX_FLAG_ID)) {
+      return { ok: false, status: 404, error: "Paired report actions are not enabled." };
+    }
+    if (
+      !this.replies?.inspectReplyForPair
+      || !this.replies.handleReplyForPairInTransaction
+      || !this.replies.publishReplyHandled
+    ) {
+      return { ok: false, status: 503, error: "Replies are unavailable in this build." };
+    }
+
+    const at = this.now();
+    const abort: (result: ReportPairReadResult) => never = (result) => {
+      throw new PairReadAbort(result);
+    };
+
+    let outcome: Extract<ReportPairReadResult, { ok: true }>;
+    try {
+      outcome = inTransaction(() => {
+        const reportRow = readRow(reportId);
+        if (!reportRow) abort({ ok: false, status: 404, error: "no such report" });
+        if (reportRow.superseded_by !== null || Number(reportRow.version) !== input.reportVersion) {
+          abort({
+            ok: false,
+            status: 409,
+            code: "stale-report",
+            error: "This report was updated to a newer version. Refresh and review it before marking read.",
+          });
+        }
+
+        const replyInspection = this.replies!.inspectReplyForPair!(input.replyId);
+        if (replyInspection.status === "missing") {
+          abort({ ok: false, status: 404, error: "The linked reply is no longer in the inbox." });
+        }
+        if (replyInspection.status === "expired") {
+          abort({ ok: false, status: 409, code: "expired", error: "The linked reply expired. Refresh and try again." });
+        }
+        if (replyInspection.status === "hidden") {
+          abort({ ok: false, status: 409, code: "hidden", error: "The linked reply is currently hidden or muted. Refresh and try again." });
+        }
+        if (replyInspection.status === "protected") {
+          abort({
+            ok: false,
+            status: 409,
+            code: "protected",
+            error: "The linked reply has an active reply or follow-up task and was not cleared.",
+          });
+        }
+
+        const reportAlreadyRead = reportRow.read_at !== null;
+        const replyAlreadyHandled = replyInspection.status === "already-handled";
+        if (reportAlreadyRead && replyAlreadyHandled) {
+          const report = this.item(reportRow);
+          if (!reportMatchesReplyIdentity(report, replyInspection.reply)) {
+            abort({ ok: false, status: 409, code: "not-paired", error: "This report and reply are not a verified pair." });
+          }
+          abort({ ok: true, report, reply: replyInspection.reply, alreadyRead: true });
+        }
+        if (reportAlreadyRead) {
+          abort({
+            ok: false,
+            status: 409,
+            code: "stale-pair",
+            error: "This report was already marked read separately. Review the linked reply on its own.",
+          });
+        }
+        if (replyAlreadyHandled) {
+          abort({
+            ok: false,
+            status: 409,
+            code: "stale-pair",
+            error: "The linked reply was already handled separately. Mark this report read on its own.",
+          });
+        }
+
+        if (reportRow.follow_up_task_id !== null || (this.protectedFollowUpIds.get(reportId) ?? 0) > 0) {
+          abort({
+            ok: false,
+            status: 409,
+            code: "protected",
+            error: "This report has an active follow-up task and was not cleared.",
+          });
+        }
+
+        const report = this.item(reportRow);
+        const visibility = readDaemonReportVisibilityContext();
+        if (!isSharedReportVisibleInInbox(report, visibility)) {
+          abort({ ok: false, status: 409, code: "hidden", error: "This report is currently hidden or dismissed. Refresh and try again." });
+        }
+
+        const reply = replyInspection.reply;
+        if (!reportMatchesReplyIdentity(report, reply)) {
+          abort({ ok: false, status: 409, code: "not-paired", error: "This report and reply are not a verified pair." });
+        }
+
+        // Delegate verified candidate lookup and competing-root pairing to the shared owners.
+        const visibleMatching = listVisibleVerifiedReportsForRequest(input.replyId, visibility);
+        const pairProjection = projectReportReplyPairs({
+          visibleReports: visibleMatching,
+          visibleReplies: [reply],
+        });
+        if (pairProjection.pairedReplyByReportId.get(report.id)?.id !== reply.id) {
+          abort({
+            ok: false,
+            status: 409,
+            code: "stale-pair",
+            error: "Another report also references this request, so the reply is shown separately. Refresh and try again.",
+          });
+        }
+
+        const expectedToken = reportPairSnapshotToken(report, reply);
+        if (expectedToken !== input.pairToken) {
+          abort({
+            ok: false,
+            status: 409,
+            code: "stale-pair",
+            error: "Your view of this report and reply is out of date. Refresh and try again.",
+          });
+        }
+
+        const reportChanged = this.markReadRowInTransaction(reportId, "mark-read", at, true);
+        if (!reportChanged) {
+          abort({
+            ok: false,
+            status: 409,
+            code: "stale-report",
+            error: "This report changed while marking read. Refresh and try again.",
+          });
+        }
+        const replyChanged = this.replies!.handleReplyForPairInTransaction!(input.replyId, at);
+        if (!replyChanged) {
+          abort({
+            ok: false,
+            status: 409,
+            code: "stale-pair",
+            error: "The linked reply changed while marking read. Refresh and try again.",
+          });
+        }
+
+        return { ok: true, report: this.getRow(reportId)!, reply, alreadyRead: false };
+      });
+    } catch (error) {
+      if (error instanceof PairReadAbort) return error.result;
+      throw error;
+    }
+
+    // Publish only after the joint transaction committed.
+    this.registry.upsertReport(outcome.report);
+    this.replies.publishReplyHandled(input.replyId, "read");
+    return outcome;
   }
 
   /**
@@ -1162,10 +1524,17 @@ export class ReportManager {
    * task rather than creating a second. The rules are the shared follow-up state machine's.
    */
   async followUp(id: string, words: string, port: FollowUpTaskPort): Promise<FollowUpOutcome> {
-    const outcome = await this.followUps.run(id, words, port);
-    return outcome.ok
-      ? { ok: true, report: outcome.item, taskId: outcome.taskId }
-      : { ok: false, status: outcome.status, error: outcome.error, report: outcome.item, taskId: outcome.taskId };
+    this.protectedFollowUpIds.set(id, (this.protectedFollowUpIds.get(id) ?? 0) + 1);
+    try {
+      const outcome = await this.followUps.run(id, words, port);
+      return outcome.ok
+        ? { ok: true, report: outcome.item, taskId: outcome.taskId }
+        : { ok: false, status: outcome.status, error: outcome.error, report: outcome.item, taskId: outcome.taskId };
+    } finally {
+      const remaining = (this.protectedFollowUpIds.get(id) ?? 1) - 1;
+      if (remaining > 0) this.protectedFollowUpIds.set(id, remaining);
+      else this.protectedFollowUpIds.delete(id);
+    }
   }
 
   /**

@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { followUpTitle, replyRefusal, replyTarget, reportAgeText, reportAuthorLabel, type ReplyTarget, type ReportAuthor } from "@shared/reports.ts";
+import {
+  followUpTitle,
+  replyRefusal,
+  replyTarget,
+  reportAgeText,
+  reportAuthorLabel,
+  type ReplyTarget,
+  type ReportAuthor,
+} from "@shared/reports.ts";
 import { STORED_AUTHOR_NAME_FALLBACK } from "@shared/display-name.ts";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import type { PendingTurn } from "@shared/types.ts";
@@ -17,9 +25,11 @@ import {
   type SpokenAnswerLevel,
 } from "@shared/voice-direct-answers.ts";
 import {
+  isVerifiedReplyConversationKey,
   replyBatchSnapshotToken,
   voiceReplyGroupKey,
 } from "@shared/inbox/reply-groups.ts";
+import { conversationsShareContinuity } from "@shared/inbox/report-pairs.ts";
 import {
   boundedReplyText,
   longestSuppliedVersion,
@@ -49,7 +59,13 @@ import { openDb } from "./db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { FollowUps, type FollowUpOwner, type FollowUpRun, type FollowUpStanding, type FollowUpTaskPort } from "./follow-ups.ts";
 import type { Registry } from "./registry.ts";
-import { sessionReportAuthor, type SubmitOperatorTurn } from "./reports.ts";
+import {
+  listVisibleVerifiedReportsForRequest,
+  sessionReportAuthor,
+  type PairReplyInspection,
+  type ResolvedReportRequest,
+  type SubmitOperatorTurn,
+} from "./reports.ts";
 import { getUiConfig } from "./ui-config.ts";
 import { unref } from "./util/timers.ts";
 import { resolveSpeaker } from "./voice/announcements.ts";
@@ -790,18 +806,8 @@ export class ReplyManager {
   }
 
   private visibleBoundReport(requestId: string): boolean {
-    if (!focusedInboxEnabled()) return false;
     try {
-      const report = openDb().prepare(
-        "SELECT author_key FROM reports WHERE request_id = ? AND read_at IS NULL AND superseded_by IS NULL LIMIT 1",
-      ).get(requestId) as { author_key: string } | undefined;
-      if (!report) return false;
-      const ui = getUiConfig(false);
-      // Under inbox-title-bar, report mutes silence notifications/announcements only and do not
-      // hide reports from the Inbox (matching src/web/App.tsx); only the Reports category hides them.
-      if (featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return ui.inbox.categories.reports !== false;
-      if (ui.alerts.reportsInInbox === false) return false;
-      return !openDb().prepare("SELECT 1 FROM report_mutes WHERE author_key = ? LIMIT 1").get(report.author_key);
+      return listVisibleVerifiedReportsForRequest(requestId).length > 0;
     } catch {
       return false;
     }
@@ -1015,9 +1021,12 @@ export class ReplyManager {
         if (focusedInboxEnabled() && visibleReport()) return REPLY_IN_INBOX;
         return REPLY_IN_CONVERSATION;
       },
-      // "More" only when the additional Reply itself will be listed visibly in the inbox.
-      // Completeness is judged on the whole written final, not the stored 64 KiB.
-      tail: version => fileable() && version !== "cue" && visible() && !isComplete(version) ? REPLY_MORE_IN_INBOX : null,
+      // "More" when additional visible content (the filed Reply or a visible verified bound Report)
+      // will be in the inbox. Completeness is judged on the whole written final, not the stored 64 KiB.
+      tail: version => version !== "cue" && !isComplete(version)
+        && ((fileable() && visible()) || (focusedInboxEnabled() && visibleReport()))
+        ? REPLY_MORE_IN_INBOX
+        : null,
       wait: () => {
         if (decided) return;
         this.guard("wait", () => openDb().prepare(`UPDATE voice_replies SET state = 'awaiting-outcome', outcome_deadline = ?
@@ -2236,6 +2245,159 @@ export class ReplyManager {
       WHERE session_id = ? AND caller_identity = ? AND final_record_id IS NULL AND cancelled_at IS NULL AND delivered_at >= ?
       LIMIT 2`).all(sessionId, identity, this.now() - REPORT_BINDING_WINDOW_MS) as Array<{ request_id: string }>;
     return open.length === 1 ? open[0]!.request_id : null;
+  }
+
+  /**
+   * Focused Inbox Phase 4: validate an originating request correlation for a Report posted by
+   * `sessionId`.
+   *
+   * - Explicit `explicitRequestId`: validates against a delivered, uncancelled request within 24h
+   *   belonging to the caller's verified conversation and resident run (allowing a final already
+   *   confirmed for late posts, and resolving multiple open candidates). Rejects forged or
+   *   unverifiable IDs by returning null without falling back or leaking other sessions.
+   * - `inherited` (from `replaces`): carries the verified link only when the same uncancelled
+   *   request, verified conversation, and resident run continue.
+   * - Omitted (older clients): links only when uniquely established by a single open uncancelled
+   *   request within 24h for this caller.
+   */
+  resolveReportRequest(
+    sessionId: string,
+    options: {
+      explicitRequestId?: string;
+      inherited?: { requestId: string; conversationKey: string | null };
+    } = {},
+  ): ResolvedReportRequest | null {
+    if (!this.enabled || !focusedInboxEnabled()) return null;
+    const session = this.registry.getSession(sessionId);
+    const liveIdentity = this.registry.operatorReplyIdentity(sessionId);
+    if (!session || !liveIdentity) return null;
+    const who = sessionReportAuthor(this.registry, session);
+    const isResident = who.residentProfileId !== null;
+    const liveRun = session.task?.id
+      ? this.registry.listResidentRuns().find((run) => run.taskId === session.task!.id)
+      : undefined;
+    const liveResidentRunId = liveRun?.id ?? null;
+    if (isResident && !liveResidentRunId) return null;
+    const currentConvKey = deriveConversationKey(
+      sessionId,
+      "__report__",
+      liveIdentity,
+      liveResidentRunId,
+      isResident,
+    );
+    const cutoff = this.now() - REPORT_BINDING_WINDOW_MS;
+
+    interface DeliveryRow {
+      request_id: string;
+      session_id: string;
+      caller_identity: string | null;
+      resident_run_id: string | null;
+      delivered_at: number;
+      final_record_id: string | null;
+      cancelled_at: number | null;
+    }
+
+    const verifyDelivery = (delivery: DeliveryRow, requireWindow: boolean): string | null => {
+      if (delivery.cancelled_at !== null) return null;
+      if (requireWindow && Number(delivery.delivered_at) < cutoff) return null;
+      if (isResident) {
+        if (delivery.resident_run_id !== liveResidentRunId) return null;
+      } else if (delivery.resident_run_id !== null) {
+        return null;
+      }
+      const callerConvKey = isVerifiedReplyConversationKey(currentConvKey)
+        ? currentConvKey
+        : deriveConversationKey(sessionId, delivery.request_id, liveIdentity, liveResidentRunId, isResident);
+      const deliveryConvKey = deriveConversationKey(
+        delivery.session_id,
+        delivery.request_id,
+        delivery.caller_identity,
+        delivery.resident_run_id,
+        isResident,
+      );
+      if (!conversationsShareContinuity(
+        { conversationKey: callerConvKey, sessionId, ownerIdentity: liveIdentity },
+        { conversationKey: deliveryConvKey, sessionId: delivery.session_id, ownerIdentity: delivery.caller_identity },
+      )) {
+        return null;
+      }
+      return deliveryConvKey;
+    };
+
+    const d = openDb();
+    if (options.explicitRequestId !== undefined) {
+      const delivery = d.prepare(
+        `SELECT request_id, session_id, caller_identity, resident_run_id, delivered_at, final_record_id, cancelled_at
+         FROM operator_request_deliveries WHERE request_id = ?`,
+      ).get(options.explicitRequestId) as DeliveryRow | undefined;
+      if (!delivery) return null;
+      const convKey = verifyDelivery(delivery, true);
+      return convKey ? { requestId: delivery.request_id, source: "explicit", conversationKey: convKey } : null;
+    }
+
+    if (options.inherited !== undefined) {
+      const delivery = d.prepare(
+        `SELECT request_id, session_id, caller_identity, resident_run_id, delivered_at, final_record_id, cancelled_at
+         FROM operator_request_deliveries WHERE request_id = ?`,
+      ).get(options.inherited.requestId) as DeliveryRow | undefined;
+      if (!delivery) return null;
+      const convKey = verifyDelivery(delivery, false);
+      if (!convKey) return null;
+      if (options.inherited.conversationKey && options.inherited.conversationKey !== convKey) return null;
+      return { requestId: delivery.request_id, source: "inherited", conversationKey: convKey };
+    }
+
+    const open = d.prepare(
+      `SELECT request_id, session_id, caller_identity, resident_run_id, delivered_at, final_record_id, cancelled_at
+       FROM operator_request_deliveries
+       WHERE session_id = ? AND caller_identity = ? AND final_record_id IS NULL AND cancelled_at IS NULL AND delivered_at >= ?
+       LIMIT 2`,
+    ).all(sessionId, liveIdentity, cutoff) as unknown as DeliveryRow[];
+    if (open.length !== 1) return null;
+    const convKey = verifyDelivery(open[0]!, true);
+    return convKey ? { requestId: open[0]!.request_id, source: "unique-open", conversationKey: convKey } : null;
+  }
+
+  /**
+   * Inspect one Reply row inside an active SQLite transaction for `ReportManager.markReadWithReply`.
+   * Performs no writes and publishes no events.
+   */
+  inspectReplyForPair(requestId: string): PairReplyInspection {
+    if (!this.enabled || !focusedInboxEnabled()) return { status: "hidden" };
+    const row = readRow(requestId);
+    if (!row || (row.state !== "filed" && row.state !== "handled")) return { status: "missing" };
+    const cutoff = this.now() - settings().replyRetentionDays * REPLY_DAY_MS;
+    if (row.filed_at === null || Number(row.filed_at) <= cutoff) return { status: "expired" };
+    if (row.state === "handled") return { status: "already-handled", reply: item(row) };
+    if (!row.speaker_key || !this.repliesVisibleInInbox(row.speaker_key)) return { status: "hidden" };
+    if (row.follow_up_task_id !== null || row.reply_request_id !== null || (this.protectedActionIds.get(requestId) ?? 0) > 0) {
+      return { status: "protected" };
+    }
+    return { status: "ready", reply: item(row) };
+  }
+
+  /**
+   * Guarded owner-level DB write for clearing one Reply inside a caller-managed joint transaction.
+   * Never publishes SSE events or clears call-hold proof until the caller commits and calls
+   * `publishReplyHandled`. Preserves the first `handled_at` / `handled_by`.
+   */
+  handleReplyForPairInTransaction(requestId: string, at: number): boolean {
+    const cutoff = this.now() - settings().replyRetentionDays * REPLY_DAY_MS;
+    return openDb().prepare(
+      `UPDATE voice_replies
+       SET state = 'handled', handled_at = ?, handled_by = 'read', held_line_id = NULL
+       WHERE request_id = ?
+         AND state = 'filed'
+         AND follow_up_task_id IS NULL
+         AND reply_request_id IS NULL
+         AND filed_at > ?`,
+    ).run(at, requestId, cutoff).changes > 0;
+  }
+
+  /** Post-commit publication for a Reply handled inside a joint transaction. */
+  publishReplyHandled(requestId: string, by: ReplyHandledBy): void {
+    this.options.callHolds?.().clearProofForRequests([requestId]);
+    this.registry.removeVoiceReply(requestId, by);
   }
 
   /**

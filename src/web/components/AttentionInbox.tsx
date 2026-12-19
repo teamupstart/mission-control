@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { FOCUSED_INBOX_FLAG_ID, INBOX_FILE_PREVIEWS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure } from "@shared/voice-replies.ts";
+import { REPLY_REMOVAL_REASON_LABELS, type VoiceReplyDeliveryFailure, type VoiceReplyItem } from "@shared/voice-replies.ts";
 import { dismissPreservedReplyDraft, usePreservedReplyDrafts } from "../lib/reportDrafts.ts";
 import { PreviewLinksContext } from "./Markdown.tsx";
 import { InboxFilePreview, type InboxFile } from "./InboxFilePreview.tsx";
@@ -147,6 +147,8 @@ export interface InboxReportControls extends ReportEntryControls {
   publishStateFor: (report: ReportItem) => ReportPublishState;
   /** Go to its published archive. */
   onOpenArchive: (report: ReportItem) => void;
+  /** Explicitly labeled transactional joint read for a visible Report + paired Reply. */
+  onMarkReadWithReply?: (report: ReportItem, reply: VoiceReplyItem) => Promise<string | null>;
 }
 
 /**
@@ -1322,6 +1324,10 @@ function InboxItem({
               error={readRefused.get(report.id) ?? null}
               onDismiss={onDismissReport?.(report)}
               mutesNotifyOnly={rules !== undefined}
+              pairedReply={focusedInbox ? item.pairedReplies?.[report.id] ?? null : null}
+              replyControls={replies}
+              onMarkReadWithReply={reports.onMarkReadWithReply}
+              deepLinkReplyId={deepLinkReplyId}
             />
           ))}
         </section>

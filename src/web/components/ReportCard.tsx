@@ -2,17 +2,24 @@ import { spokenNameLabel } from "@shared/voice-names.ts";
 import { InboxVoiceFoot } from "./InboxVoiceFoot.tsx";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
-import { useContext, type ReactNode } from "react";
+import { useContext, useEffect, useId, useState, type ReactNode } from "react";
+import { FOCUSED_INBOX_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { comparePairedReplyToReport } from "@shared/inbox/report-pairs.ts";
 import { reportUpdatedNote, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import { hasInlineExternalLink, plainLinkText, safeExternalHref } from "@shared/inbox-links.ts";
+import { NO_SPOKEN_VERSION, REPLY_DELIVERY_REASON_LABELS, replyTitle, type VoiceReplyItem } from "@shared/voice-replies.ts";
+import { rememberReplyDraftSource, reportDraft } from "../lib/reportDrafts.ts";
 import { useReportAuthorIdentity, type ReportPublishState } from "../lib/sessionReports.ts";
 import { relativeTime } from "../lib/format.ts";
 import { inboxSubjectText, useAuthorSubject } from "../lib/inbox-subject.ts";
+import { readHistory } from "../lib/transcript-history.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { InboxHead } from "./InboxHead.tsx";
 import { InboxActionButton } from "./AgentName.tsx";
 import { InboxAnswer } from "./InboxAnswer.tsx";
 import { InboxWrittenPreview } from "./InboxWrittenPreview.tsx";
 import { InlineLinks } from "./InlineLinks.tsx";
+import { replyDraftKey, type InboxReplyControls } from "./ReplyCard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -72,6 +79,10 @@ export function ReportCard({
   now,
   onDismiss,
   mutesNotifyOnly = false,
+  pairedReply = null,
+  replyControls,
+  onMarkReadWithReply,
+  deepLinkReplyId = null,
 }: {
   report: ReportItem;
   open: boolean;
@@ -112,6 +123,14 @@ export function ReportCard({
    * reports stay listed, so the Mute copy says that instead.
    */
   mutesNotifyOnly?: boolean;
+  /** Verified visible unread Reply paired with this Report (`focused-inbox` Phase 4). */
+  pairedReply?: VoiceReplyItem | null;
+  /** Independent controls for the paired Reply, when present. */
+  replyControls?: InboxReplyControls;
+  /** Explicitly labeled transactional joint read for this Report + paired Reply. */
+  onMarkReadWithReply?: (report: ReportItem, reply: VoiceReplyItem) => Promise<string | null>;
+  /** Optional deep-linked Reply id: expands the paired original if it matches. */
+  deepLinkReplyId?: string | null;
 }): React.JSX.Element {
   const author = useReportAuthorIdentity(report.author);
   const name = spokenNameLabel(author);
@@ -122,13 +141,29 @@ export function ReportCard({
   const bodyId = `report-body-${report.id}`;
   const reportHref = safeExternalHref(report.url);
   const displayTitle = plainLinkText(report.title);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [pairError, setPairError] = useState<string | null>(null);
+  useEffect(() => {
+    setPairError(null);
+  }, [report.id, report.version, pairedReply?.id]);
+  const runJointRead = () => {
+    if (!pairedReply || !onMarkReadWithReply || pairBusy) return;
+    setPairBusy(true);
+    setPairError(null);
+    void onMarkReadWithReply(report, pairedReply).then((refused) => {
+      setPairBusy(false);
+      if (refused) setPairError(refused);
+    });
+  };
   // A report opened from its notification may already be read; there is nothing to mark.
   const markRead = (drafting: boolean) => report.readAt === null ? (
     <InboxActionButton
       action="mark-read"
       name={author}
       className={drafting ? "btn" : "btn btn-primary"}
-      tooltip="Mark this report read (Cmd+Enter). It leaves the inbox and the to read figure, the next report opens, and it stays in its session"
+      tooltip={pairedReply
+        ? "Mark only this report read (Cmd+Enter). The linked reply stays unread in its reply group"
+        : "Mark this report read (Cmd+Enter). It leaves the inbox and the to read figure, the next report opens, and it stays in its session"}
       cardOpen
       dialogDefault
       onClick={onMarkRead}
@@ -136,6 +171,16 @@ export function ReportCard({
   ) : (
     <span className="dim">Read</span>
   );
+  const markPairRead = pairedReply && report.readAt === null && onMarkReadWithReply ? (
+    <InboxActionButton
+      action="mark-pair-read"
+      name={author}
+      className="btn"
+      disabled={pairBusy}
+      tooltip="Mark both this report and its linked reply read together in one step"
+      onClick={runJointRead}
+    />
+  ) : null;
   const noiseControls = (
     <>
       {!muted && onMute && (
@@ -164,11 +209,12 @@ export function ReportCard({
     </>
   );
   // The card's one row of controls, drawn here once for every kind of answer: Mark read (the
-  // dialog's default for Cmd+Enter) leads, then the answer's own button when it has one, and Mute
-  // and Dismiss sit at the far edge. `InboxAnswer` hands over only its button.
+  // dialog's default for Cmd+Enter) leads, then the explicit joint read when paired, then the
+  // answer's own button when it has one, and Mute and Dismiss sit at the far edge.
   const actionRow = (answer: ReactNode, drafting: boolean) => (
     <div className="agent-report-actions">
       {markRead(drafting)}
+      {markPairRead}
       {answer}
       <span className="inbox-spacer" />
       {noiseControls}
@@ -217,6 +263,15 @@ export function ReportCard({
               onOpenArchive={onOpenArchive}
             />
           )}
+          {pairedReply && (
+            <PairedReplySection
+              report={report}
+              reply={pairedReply}
+              controls={replyControls}
+              deepLinked={deepLinkReplyId === pairedReply.id}
+              now={now}
+            />
+          )}
           {/* Held by chain, so a replacement report keeps the words. */}
           <InboxAnswer
             noun="report"
@@ -228,6 +283,7 @@ export function ReportCard({
             onFollowUp={onFollowUp}
             actionRow={actionRow}
           />
+          {pairError && <p className="inbox-line inbox-error" role="alert">{pairError}</p>}
           {muted && (
             <p className="inbox-line dim agent-report-muted">
               {mutesNotifyOnly
@@ -317,5 +373,325 @@ function ReportDocumentControls({
         </div>
       )}
     </div>
+  );
+}
+
+function PairedReplyTimestamp({ filedAt, now }: { filedAt: number; now?: number }): React.JSX.Element {
+  const date = new Date(filedAt);
+  const valid = Number.isFinite(filedAt) && !Number.isNaN(date.getTime());
+  const time = (
+    <time className="voice-reply-time" dateTime={valid ? date.toISOString() : undefined}>
+      {relativeTime(filedAt, now)}
+    </time>
+  );
+  return valid ? <Tooltip label={date.toLocaleString()}>{time}</Tooltip> : time;
+}
+
+/**
+ * Focused Inbox Phase 4: the verified paired Reply surfaced alongside its Report under
+ * "Additional details". Collapses ONLY an exact repeat behind "Show original"; keeps unique
+ * details, caveats, truncated/uncertain content, independent Play/Mark reply read/Open
+ * conversation/Mute, and an independent composer whose draft (`reply:<id>`) follows the original
+ * across reparenting.
+ */
+function PairedReplySection({
+  report,
+  reply,
+  controls,
+  deepLinked,
+  now,
+}: {
+  report: ReportItem;
+  reply: VoiceReplyItem;
+  controls?: InboxReplyControls;
+  deepLinked: boolean;
+  now?: number;
+}): React.JSX.Element {
+  const focusedInbox = useFeatureFlag(FOCUSED_INBOX_FLAG_ID);
+  const author = useReportAuthorIdentity(reply.author);
+  const name = spokenNameLabel(author);
+  const originalId = `paired-reply-original-${useId()}`;
+  const comparison = comparePairedReplyToReport(report, reply);
+  const deliveryReason = reply.deliveryReason ? REPLY_DELIVERY_REASON_LABELS[reply.deliveryReason] : null;
+  const draftKey = replyDraftKey(reply);
+  const hasExistingDraft = reportDraft(draftKey).trim() !== "";
+
+  const [showOriginal, setShowOriginal] = useState(
+    () => deepLinked || hasExistingDraft || reply.followUpTaskId !== null || comparison.kind === "full-original",
+  );
+  const [composerOpen, setComposerOpen] = useState(
+    () => hasExistingDraft || reply.followUpTaskId !== null,
+  );
+  const [error, setError] = useState<string | null>(null);
+  const [unavailable, setUnavailable] = useState<string | null>(reply.playable ? null : NO_SPOKEN_VERSION);
+  const [confirmedTargetId, setConfirmedTargetId] = useState<string | null>(null);
+  const [serverHandoff, setServerHandoff] = useState<{ sessionId: string; targetName: string; message: string } | null>(null);
+
+  useEffect(() => {
+    rememberReplyDraftSource({ replyId: reply.id, sessionId: reply.sessionId, authorName: name, title: replyTitle(reply.text) });
+  }, [reply.id, reply.sessionId, name, reply.text]);
+
+  useEffect(() => {
+    const activeDraft = reportDraft(draftKey).trim() !== "";
+    if (deepLinked || activeDraft || reply.followUpTaskId !== null) {
+      setShowOriginal(true);
+    }
+    if (activeDraft || reply.followUpTaskId !== null) {
+      setComposerOpen(true);
+    }
+  }, [draftKey, reply.followUpTaskId, deepLinked]);
+
+  const playUnavailable = controls?.playUnavailable;
+  const voiceRevision = controls?.voiceRevision;
+  useEffect(() => {
+    if (!reply.playable || !playUnavailable) return;
+    let current = true;
+    void playUnavailable(reply).then((reason) => { if (current) setUnavailable(reason); });
+    return () => { current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the Reply's identity is its id
+  }, [reply.id, reply.playable, voiceRevision, playUnavailable]);
+
+  const target = controls ? controls.targetFor(reply) : null;
+  const liveTargetId = target?.kind === "live" ? target.sessionId : null;
+  useEffect(() => {
+    if (confirmedTargetId !== null && confirmedTargetId !== liveTargetId) setConfirmedTargetId(null);
+    if (serverHandoff !== null && serverHandoff.sessionId !== liveTargetId) setServerHandoff(null);
+  }, [reply.id, liveTargetId, confirmedTargetId, serverHandoff]);
+
+  const isReplacementSession = focusedInbox && target?.kind === "live" && target.sessionId !== reply.sessionId;
+  const targetChanged = focusedInbox && target?.kind === "live" && (isReplacementSession || serverHandoff?.sessionId === target.sessionId);
+  const needsHandoffConfirm = targetChanged && confirmedTargetId !== target.sessionId;
+  const currentTargetName =
+    serverHandoff?.targetName
+    ?? (liveTargetId ? controls?.sessionNameFor?.(liveTargetId) : null)
+    ?? name;
+
+  const job = controls?.playing(reply) ?? null;
+  const playReason = job ? null : unavailable;
+  const sessionLive = Boolean(reply.sessionId) && Boolean(controls?.liveSessionIds?.has(reply.sessionId));
+  const hasCachedHistory = Boolean(reply.sessionId) && readHistory(reply.sessionId) !== null;
+  const showHistoryUnavailable = focusedInbox && controls?.liveSessionIds !== undefined && !sessionLive && !hasCachedHistory;
+
+  const act = (work: () => Promise<string | null>) => () => {
+    setError(null);
+    void work().then((refused) => { if (refused) setError(refused); });
+  };
+
+  const sendReply = async (text: string): Promise<string | null> => {
+    if (!controls) return "Replies are unavailable.";
+    if (needsHandoffConfirm) return `Not sent. Allow the send to ${currentTargetName} first.`;
+    if (controls.onReplyWithHandoff) {
+      const res = await controls.onReplyWithHandoff(
+        reply,
+        text,
+        targetChanged && confirmedTargetId === liveTargetId ? confirmedTargetId ?? undefined : undefined,
+      );
+      if (res.error && res.code === "target-changed" && res.currentTargetSessionId) {
+        setConfirmedTargetId(null);
+        const targetName = res.currentTargetName ?? currentTargetName;
+        setServerHandoff({ sessionId: res.currentTargetSessionId, targetName, message: res.error });
+        return `Not sent. Allow the send to ${targetName} first.`;
+      }
+      return res.error;
+    }
+    return controls.onReply(reply, text);
+  };
+
+  return (
+    <section
+      className="agent-report-additional-details"
+      aria-label="Additional details"
+      data-paired-reply-id={reply.id}
+    >
+      <header className="agent-report-additional-head">
+        <span className="inbox-written-preview-label">Additional details</span>
+        <span className="dim"> · Matching reply · </span>
+        <PairedReplyTimestamp filedAt={reply.filedAt} now={now} />
+        {reply.followUpTaskId !== null && (
+          <span className="voice-reply-original-tag"> · Follow-up retry pending</span>
+        )}
+      </header>
+
+      {comparison.kind === "exact-repeat" && (
+        <div className="agent-report-additional-content">
+          {!showOriginal && (
+            <p className="inbox-line dim">
+              Matching reply repeats this report.
+              {deliveryReason ? ` ${deliveryReason}` : ""}
+            </p>
+          )}
+          {showOriginal && (
+            <div id={originalId} className="agent-report-additional-original">
+              <InboxWrittenPreview
+                key={`paired-orig-${reply.id}`}
+                id={`paired-orig-${reply.id}`}
+                markdown={reply.text}
+                author={author}
+                reason={deliveryReason}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {comparison.kind === "unique-details" && (
+        <div className="agent-report-additional-content">
+          <InboxWrittenPreview
+            key={`paired-unique-${reply.id}`}
+            id={`paired-unique-${reply.id}`}
+            markdown={comparison.uniqueText!}
+            author={author}
+            reason={deliveryReason}
+          />
+          {showOriginal && (
+            <div id={originalId} className="agent-report-additional-original">
+              <span className="inbox-written-preview-label">Original reply</span>
+              <InboxWrittenPreview
+                key={`paired-full-${reply.id}`}
+                id={`paired-full-${reply.id}`}
+                markdown={reply.text}
+                author={author}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {comparison.kind === "full-original" && (
+        <div className="agent-report-additional-content">
+          <InboxWrittenPreview
+            key={`paired-reply-${reply.id}`}
+            id={`paired-reply-${reply.id}`}
+            markdown={reply.text}
+            author={author}
+            reason={deliveryReason}
+          />
+        </div>
+      )}
+
+      {reply.truncated && !showHistoryUnavailable && (
+        <p className="inbox-line dim">This reply is longer than the inbox keeps. The rest is in the conversation.</p>
+      )}
+      {showHistoryUnavailable && (
+        <p className="inbox-line dim voice-reply-history-unavailable">
+          {reply.truncated
+            ? "Conversation history is no longer available in this window. Showing the stored start of this reply (truncated at 64 KiB)."
+            : "Conversation history is no longer available in this window. The full stored copy of this reply remains available here."}
+        </p>
+      )}
+
+      <div className="agent-report-actions agent-report-additional-actions">
+        {(comparison.kind === "exact-repeat" || comparison.kind === "unique-details") && (
+          <InboxActionButton
+            action="toggle-paired-original"
+            name={author}
+            label={showOriginal ? "Hide original" : "Show original"}
+            className="btn btn-ghost"
+            ariaExpanded={showOriginal}
+            ariaControls={showOriginal ? originalId : undefined}
+            tooltip={showOriginal
+              ? "Hide the full original reply"
+              : "Show the exact original reply text without marking anything read"}
+            onClick={() => setShowOriginal((current) => !current)}
+          />
+        )}
+        {controls && (
+          <>
+            <InboxActionButton
+              action="mark-read"
+              name={author}
+              label="Mark reply read"
+              ariaLabel="Mark linked reply read"
+              className="btn btn-ghost"
+              tooltip="Mark only this linked reply read. The report stays unread"
+              onClick={act(() => controls.onMarkRead(reply))}
+            />
+            <InboxActionButton
+              action="play"
+              name={author}
+              label={job ? "Stop" : "Play"}
+              ariaLabel={job ? "Stop playing linked reply" : "Play linked reply"}
+              className="btn btn-ghost"
+              disabled={job ? job.state === "stopping" : playReason !== null}
+              tooltip={job ? "Stop playing this reply" : playReason ?? `Hear ${name}'s spoken version again, in its own voice. Playing never marks it read`}
+              onClick={act(() => controls.onPlay(reply))}
+            />
+            <InboxActionButton
+              action="select-original"
+              name={author}
+              label={composerOpen ? "Hide reply composer" : "Reply to original"}
+              ariaLabel={composerOpen ? "Hide composer for linked reply" : "Reply or follow up on linked reply"}
+              className="btn btn-ghost"
+              ariaExpanded={composerOpen}
+              tooltip="Reply to or follow up on this linked reply independently of the report"
+              onClick={() => setComposerOpen((current) => !current)}
+            />
+            {sessionLive && controls.onOpenSession && (
+              <InboxActionButton
+                action="open-conversation"
+                name={author}
+                label="Open conversation"
+                ariaLabel="Open conversation for linked reply"
+                className="btn btn-ghost"
+                tooltip="Open this reply's conversation without marking anything read"
+                onClick={() => controls.onOpenSession!(reply.sessionId)}
+              />
+            )}
+            <span className="inbox-spacer" />
+            <InboxActionButton
+              action="mute-replies"
+              name={author}
+              label={`Mute ${name}'s replies`}
+              className="btn btn-ghost"
+              tooltip={`Stop listing ${name}'s replies in the inbox. Nothing is marked read and replies are still filed`}
+              onClick={act(() => controls.onMute(reply))}
+            />
+          </>
+        )}
+      </div>
+
+      {playReason && controls && <p className="inbox-line dim voice-reply-play-reason">{playReason}</p>}
+      {error && <p className="inbox-line inbox-error" role="alert">{error}</p>}
+
+      {composerOpen && controls && target && (
+        <div className="agent-report-additional-composer">
+          {needsHandoffConfirm && liveTargetId && (
+            <div className="voice-reply-handoff-guard" role="status">
+              <p className="inbox-line">
+                {serverHandoff?.message ?? `The originating conversation changed. ${name} is now running in "${currentTargetName}". Your draft was not sent automatically.`}
+              </p>
+              <InboxActionButton
+                action="confirm-handoff"
+                name={author}
+                label={`Allow send to ${currentTargetName}`}
+                className="btn btn-ghost"
+                tooltip={`Confirm sending your reply to ${currentTargetName} instead of the original conversation`}
+                onClick={() => setConfirmedTargetId(liveTargetId)}
+              />
+            </div>
+          )}
+          <InboxAnswer
+            noun="reply"
+            author={reply.author}
+            draftKey={draftKey}
+            pendingFollowUp={reply.followUpTaskId !== null}
+            target={target}
+            onReply={sendReply}
+            onFollowUp={(text) => controls.onFollowUp(reply, text)}
+            sendBlockedReason={needsHandoffConfirm ? `Confirm handoff to ${currentTargetName} before sending` : null}
+            docked={false}
+            enableDictation={false}
+            inputAriaLabel={target.kind === "live"
+              ? `Reply to original reply from ${name}`
+              : "Instructions for the linked reply follow-up task"}
+            actionRow={(answer) => (
+              <div className="agent-report-actions">
+                {answer}
+              </div>
+            )}
+          />
+        </div>
+      )}
+    </section>
   );
 }

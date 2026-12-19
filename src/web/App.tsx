@@ -94,6 +94,7 @@ import { agentLaunchAction } from "@shared/session-launch.ts";
 import { sessionTransferUnresolved } from "@shared/session-transfer.ts";
 import { api, acknowledgeTelemetryOrganizationNotice, fetchReport, fetchRepos } from "./lib/api.ts";
 import { pinnedToShow, placeReport, reportToShow, resolvedReport, type ReportPlacement } from "./lib/report-notification.ts";
+import { reportPairSnapshotToken } from "@shared/inbox/report-pairs.ts";
 import { markAllReportsRead } from "./lib/report-state.ts";
 import { markReplyGroupRead } from "./lib/reply-batch.ts";
 import type { ReportItem } from "@shared/reports.ts";
@@ -977,6 +978,18 @@ export function App(): React.JSX.Element {
       if (!report.publishedArchiveKey) return;
       setInbox(null);
       navigate({ page: "scouts", archiveKey: report.publishedArchiveKey });
+    },
+    onMarkReadWithReply: async (report, reply) => {
+      const pairToken = reportPairSnapshotToken(report, reply);
+      const result = await api.markReportReadWithReply(report.id, {
+        reportVersion: report.version,
+        replyId: reply.id,
+        pairToken,
+      });
+      if (!result.ok) return result.error ?? "Could not mark the report and reply read together";
+      setOpenReportId((current) => (current === report.id ? null : current));
+      refreshPinned(report.id);
+      return null;
     },
   }), [reportEntryControls, streamSessions, residentRuns, publishStates, navigate, refreshPinned, mutedReportAuthors]);
   const [selectedId, setSelectedId] = useState<string | null>(null);

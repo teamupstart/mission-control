@@ -305,18 +305,23 @@ export function inboxSplitEntries(
     if (item.kind === "agent_reports") {
       for (const report of item.reports) {
         const preview = focusedInbox ? cachedListPreview(report, report.body, writtenDetail, report.title) : undefined;
+        const pairedReply = focusedInbox ? item.pairedReplies?.[report.id] ?? null : null;
         // Keyed by chain, so a report replaced under the operator keeps its place and selection.
         read.push({
           type: "item",
           key: `report:${report.rootId}`,
           group: "read",
-          item: { ...item, reports: [report] },
+          item: {
+            ...item,
+            reports: [report],
+            pairedReplies: pairedReply ? { [report.id]: pairedReply } : undefined,
+          },
           title: report.title,
           ...(preview ? { preview } : {}),
           at: report.createdAt,
-          position: null,
+          position: pairedReply ? "+ reply" : null,
           unread: report.readAt === null,
-          aliases: [],
+          aliases: pairedReply ? ["voice-reply:" + pairedReply.id] : [],
         });
       }
       continue;
@@ -583,11 +588,24 @@ export function initialQuestionFocusId(
   return undefined;
 }
 
-/** Whether an entry holds the voice Reply `replyId` (either standalone or inside a conversation group). */
+/** The paired Reply attached to a Report entry, if any (`focused-inbox` Phase 4). */
+export function entryPairedReply(entry: InboxSplitEntry | undefined): VoiceReplyItem | null {
+  if (!entry || entry.type !== "item" || entry.item.kind !== "agent_reports") return null;
+  const report = entry.item.reports[0];
+  if (!report) return null;
+  return entry.item.pairedReplies?.[report.id] ?? null;
+}
+
+/** Whether an entry holds the voice Reply `replyId` (standalone, in a group, or paired with a Report). */
 export function entryHoldsReply(entry: InboxSplitEntry, replyId: string): boolean {
-  return entry.type === "item"
-    && entry.item.kind === "voice_replies"
-    && entry.item.replies.some((reply) => reply.id === replyId);
+  if (entry.type !== "item") return false;
+  if (entry.item.kind === "voice_replies") {
+    return entry.item.replies.some((reply) => reply.id === replyId);
+  }
+  if (entry.item.kind === "agent_reports") {
+    return entryPairedReply(entry)?.id === replyId;
+  }
+  return false;
 }
 
 /** Extract the original Reply ID from a deep-link entry key (`voice-reply:<id>`), or null. */

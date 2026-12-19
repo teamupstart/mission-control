@@ -718,6 +718,27 @@ length independent.
   explicitly selected visible original; replying to a Reply whose originating conversation changed
   (such as a reset session or relaunched replacement resident) requires explicit handoff
   confirmation before sending.
+- **Linked Reports and additional details.** While `focused-inbox` is on, a visible unread Report
+  and a visible unread Reply that share a verified originating request correlation (an explicit
+  validated `requestId` on `post_report`, a unique open uncancelled request within 24 hours on
+  older clients, or verified `replaces` continuity in the same conversation and resident run) pair
+  into one **to read** entry under **Reports**, removing that Reply from standalone Reply grouping
+  without copying Reply text into permanent Report storage or extending Reply retention. Pre-upgrade
+  candidate bindings, Mission Control notices, competing roots, and cross-run replacements never
+  attach. Inside the Report card, **Additional details** shows any unique details or the full
+  original Reply when comparison is uncertain, and collapses only an exact repeat behind **Show
+  original** (preserving **Every reply** as an accessible original). **Mark read**, **Mark all
+  read**, **Dismiss**, Report mute, Reply mute, **Play**, **Send reply**, and **Start a follow-up
+  task** stay scoped to their own source; hiding, dismissing, or reading the Report alone releases
+  any still-unread Reply back to its standalone group, while a hidden or muted Reply contributes
+  nothing visible or countable to the Report. Pinned unlisted reports from notifications never
+  steal a Reply or add a duplicate count. **Mark report and reply read** invokes the
+  operator-protected `POST /api/reports/:id/read-with-reply` endpoint, validating both IDs, the
+  exact Report version, visibility, pairing membership, snapshot token, and absence of pending
+  follow-ups in one transaction before publishing either event; a stale replacement refuses rather
+  than retargeting, and reading one source separately never clears the other by inference. Turning
+  `focused-inbox` off restores legacy Report substitution for new work only while leaving already
+  retained independent Replies accessible under source rules until handled or expired.
 - **Access and rollback.** See the [session settings inventory](session-settings-inventory.md) for
   `ui.inbox.writtenDetail` session read and operator-only write rules, and
   [Focused Inbox](feature-flags.md#focused-inbox) for flag toggle and rollback behavior.

@@ -560,7 +560,10 @@ let checkpointer: WalCheckpointer | undefined;
 // 168: the unstarted-workflow safety net's nullable `foreman_queues.workflow_auto_submit` record.
 // 169: `session_retro_starts.retro_task_id`, nullable: the retro task filed or dispatched for the session,
 //      written once the task is filed and its launch has answered. An existing start keeps null and is found by its intent, as before.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 169;
+// 170: Focused Inbox Phase 4 verified Report-to-request correlation provenance: nullable
+//      `reports.request_link_source` and `reports.request_conversation_key` beside upgrades,
+//      with no backfill so pre-upgrade candidate `request_id` rows are never treated as proof.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 170;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -7287,6 +7290,10 @@ function migrate(d: DatabaseSync): void {
   d.exec("BEGIN IMMEDIATE;");
   try {
     addColumn(d, "reports", "request_id", "TEXT");
+    // Schema 170: Focused Inbox Phase 4 verified correlation provenance. Nullable with no backfill:
+    // pre-upgrade `request_id` values keep `request_link_source IS NULL` and are never treated as proof.
+    addColumn(d, "reports", "request_link_source", "TEXT");
+    addColumn(d, "reports", "request_conversation_key", "TEXT");
     d.exec("CREATE INDEX IF NOT EXISTS idx_reports_request ON reports(request_id) WHERE request_id IS NOT NULL");
     d.exec("COMMIT;");
   } catch (error) {

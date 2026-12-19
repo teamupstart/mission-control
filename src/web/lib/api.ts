@@ -2830,6 +2830,15 @@ export const api = {
   openReport: (id: string) => post(`/api/reports/${encodeURIComponent(id)}/opened`),
   /** Mark an agent report read. Idempotent; the first time and way are kept. */
   markReportRead: (id: string) => markReportRead(id, post),
+  /** Mark a visible paired agent report and linked voice Reply read in one transaction (Focused Inbox Phase 4). */
+  markReportReadWithReply: (
+    id: string,
+    input: { reportVersion: number; replyId: string; pairToken: string },
+  ) =>
+    post<ActionResult & { report?: ReportItem; alreadyRead?: boolean; code?: string }>(
+      `/api/reports/${encodeURIComponent(id)}/read-with-reply`,
+      input,
+    ),
   /** Reply to an agent report: delivered as the operator's message, and marks it read. */
   replyToReport: (id: string, text: string) => post(`/api/reports/${encodeURIComponent(id)}/reply`, { text }),
   /**

@@ -2775,13 +2775,23 @@ dispatch. A resident that is not running is named in text. The Reply records the
 and the request its reply became (`follow_up_task_id`, `reply_request_id`), so both survive a
 restart.
 
-**Report replacement.** When a session posts a report while it has exactly one open operator
-request from the last day, the report records that candidate request ID. With `focused-inbox` off,
-a bound request files no Reply and a Reply already filed for it leaves the inbox. With
-`focused-inbox` on, the candidate binding is preserved for later correlation without discarding or
-handling an eligible written Reply, so caveats and failed playbacks remain visible beside the
-report. With two or more open requests nothing binds and both stand. A report alone never creates a
-Reply.
+**Report association and replacement.** When a session posts a report with `post_report`, it may
+optionally pass the originating `requestId` from its `[mission-control:...]` request marker. With
+`focused-inbox` off, a unique open operator request from the last 24 hours binds as a candidate,
+filing no Reply and removing any Reply already filed for that request. With `focused-inbox` on,
+Mission Control validates an explicit `requestId` against that caller's delivered uncancelled
+request, native conversation, resident run, and 24-hour window (including a final just confirmed),
+links older clients only when a single open uncancelled request is uniquely established, and carries
+a verified link across `replaces` only when the same identity, conversation, and run continue.
+Forged or unverifiable IDs are rejected without revealing other sessions while keeping an otherwise
+authorized report standalone. Eligible written Replies are preserved rather than discarded and pair
+with their single visible matching Report in **Additional details** (collapsing only exact repeats
+under **Show original**), while competing roots, pre-upgrade candidates, and cross-run replacements
+stay separate. When a verified visible Report supplies the inbox destination for an incomplete or
+queued answer, spoken and held cues reflect that visible inbox Report; if a Reply or Report is
+hidden, dismissed, or read independently, the other remains unaffected. A report alone never creates
+a Reply, and turning `focused-inbox` off restores legacy substitution for new work only while
+existing retained Replies stay accessible until handled or expired.
 
 **Changes while a line waits.** Where the final line points is read at every render and handoff. If
 **Which requests** narrows to spoken requests while a typed request's line waits, that request

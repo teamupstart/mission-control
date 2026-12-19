@@ -41,7 +41,7 @@ function rotr(value: number, bits: number): number {
   return (value >>> bits) | (value << (32 - bits));
 }
 
-function sha256Hex(input: string): string {
+export function sha256Hex(input: string): string {
   const data = new TextEncoder().encode(input);
   const bitLen = data.length * 8;
   const paddedLen = Math.ceil((data.length + 9) / 64) * 64;

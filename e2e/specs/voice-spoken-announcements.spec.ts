@@ -1328,7 +1328,9 @@ async function pausePlaybackClockBeforeProbe(page: Page) {
   await holdFirstSnapshot(page);
   await page.route(url => url.pathname === "/api/voice/config", async route => {
     if (route.request().method() !== "HEAD") return route.fallback();
-    await new Promise(resolve => setTimeout(resolve, 600));
+    // Answer late but inside the overlay probe's 500 ms abort, so the daemon stamps the probe after the paused
+    // page clock stopped and the guard has to drop it. A longer hold would only abort the probe.
+    await new Promise(resolve => setTimeout(resolve, 300));
     await route.continue().catch(() => {});
   });
   await page.clock.install({ time: new Date(await page.evaluate(() => performance.timeOrigin)) });

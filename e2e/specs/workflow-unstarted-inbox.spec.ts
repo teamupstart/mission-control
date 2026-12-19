@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
@@ -7,6 +7,7 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
+import { shipRecoveryMarker } from "../../src/shared/ship-recovery.ts";
 
 // The unstarted-workflow safety net, phase 2 (docs/plans/foreman-unstarted-workflow-safety-net).
 //
@@ -19,6 +20,12 @@ import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 // have written, the retired completion decision with `bindingPending`, into the daemon's database;
 // everything downstream of it is real. The unresolved-intent case needs no seed: a ten-minute goal
 // refresh window holds the follow-up unreconciled, exactly as an unclassified instruction does.
+//
+// Phase 3 adds the countdown. Foreman's one continuation is claimed through the daemon's real
+// ship-recovery claim and delivery routes, which arm it; a heartbeat holds the Foreman lease so
+// the row counts down rather than saying Foreman is not running; and Foreman's own start is the
+// real claim route under Foreman's operation header. Only the worker process is stood in for: its
+// due-time pass is pinned in test/prompted-wrapup-worker-e2e.test.ts.
 
 const EVIDENCE = artifactsDir("workflow-unstarted-inbox");
 const FLAG = "foreman-workflow-auto-submit";
@@ -42,7 +49,7 @@ interface SessionView {
   state: string;
   cwd: string | null;
   pendingTurns: unknown[];
-  task?: { title: string } | null;
+  task?: { id: string; title: string; kind?: string } | null;
   workCycle?: { logicalKey: string; generation: number; active: boolean; completedAt: number | null } | null;
 }
 
@@ -81,15 +88,21 @@ async function session(daemon: DaemonHandle, id: string): Promise<SessionView> {
 }
 
 /** Dispatch one agent with no workflow, and wait for its first work cycle to complete. */
-async function dispatch(page: Page, daemon: DaemonHandle): Promise<SessionView> {
+async function dispatch(page: Page, daemon: DaemonHandle, kind: "ship" | "chat" = "ship"): Promise<SessionView> {
   await page.getByRole("button", { name: "Dispatch", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByPlaceholder("search repos or type a path…").fill(daemon.repo);
   await page.keyboard.press("Escape");
-  await dialog.getByPlaceholder("What should this agent do?").fill(OBJECTIVE);
-  await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+  if (kind === "chat") {
+    await dialog.getByRole("combobox", { name: "Kind", exact: true }).selectOption("chat");
+    await dialog.getByRole("textbox", { name: "What would you like to talk about?" }).fill(OBJECTIVE);
+  } else {
+    await dialog.getByPlaceholder("What should this agent do?").fill(OBJECTIVE);
+    await dialog.locator("select").filter({ hasText: "finish without a Workflow" }).selectOption("__none");
+  }
   await dialog.getByRole("button", { name: "Dispatch now" }).click();
   await expect(dialog).toBeHidden();
+  if (kind === "chat") await completeChatTurn(daemon);
 
   let found: SessionView | undefined;
   await expect.poll(async () => {
@@ -100,6 +113,26 @@ async function dispatch(page: Page, daemon: DaemonHandle): Promise<SessionView> 
   await expect.poll(async () => (await api<Goal>(daemon, `/api/sessions/${found!.id}/goal`)).resolvedPromptRevision,
     { message: "the opening instruction should become the objective" }).toBe(1);
   return found!;
+}
+
+/**
+ * A chat runs on the Agent SDK, which captured the opener at launch. Only the completion hook is
+ * supplied, as `chat-kind.spec.ts` does, so the turn has the work-cycle proof the net reads.
+ */
+async function completeChatTurn(daemon: DaemonHandle): Promise<void> {
+  let live: (SessionView & { agent: string; agentSessionId: string | null }) | undefined;
+  await expect.poll(async () => {
+    live = (await api<Array<SessionView & { agent: string; agentSessionId: string | null }>>(daemon, "/api/sessions"))
+      .find((s) => s.state !== "exited");
+    return Boolean(live?.agentSessionId && live.state === "idle");
+  }, { message: "the chat session should bind", timeout: 60_000 }).toBe(true);
+  const token = readFileSync(`${daemon.home}/token`, "utf8").trim();
+  const response = await fetch(`${daemon.baseURL}/hooks/Stop`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-harness-token": token },
+    body: JSON.stringify({ agent: live!.agent, sessionId: live!.agentSessionId, cwd: live!.cwd, env: {} }),
+  });
+  expect(response.status).toBe(204);
 }
 
 /** A published one-reviewer workflow whose reviewer passes, bound with the Foreman complete trigger. */
@@ -171,10 +204,114 @@ async function runsFor(daemon: DaemonHandle, sessionId: string): Promise<RunRow[
   return (await api<{ items: RunRow[] }>(daemon, `/api/workflow-runs?session=${encodeURIComponent(sessionId)}&limit=50`)).items;
 }
 
-async function prepare(daemon: DaemonHandle): Promise<void> {
+async function prepare(daemon: DaemonHandle, foreman: Record<string, unknown> = {}): Promise<void> {
   await setFeatureFlag(daemon.baseURL, FLAG, true);
-  await api(daemon, "/api/foreman/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo] }, "PUT");
+  await api(daemon, "/api/foreman/config", { enabled: true, mode: "live", repoAllowlist: [daemon.repo], ...foreman }, "PUT");
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
+}
+
+/** What Foreman's prompted pass writes when the finished diff holds only review artifacts. */
+async function seedArtifactOnlyRetire(daemon: DaemonHandle, sessionId: string): Promise<{ logicalKey: string; generation: number; episodeKey: string }> {
+  const goal = await api<Goal>(daemon, `/api/sessions/${sessionId}/goal`);
+  const current = await session(daemon, sessionId);
+  const cycle = current.workCycle!;
+  const episodeKey = `intent:${goal.objectiveVersion}:${goal.promptRevision}`;
+  withDaemonDb(daemon, (db) => {
+    const changed = db.prepare(
+      `INSERT INTO foreman_queues (note_key, cwd, prompted_consumed_generation, prompted_decision, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(note_key) DO UPDATE SET
+           prompted_consumed_generation = excluded.prompted_consumed_generation,
+           prompted_decision = excluded.prompted_decision,
+           updated_at = excluded.updated_at`,
+    ).run(cycle.logicalKey, current.cwd, cycle.generation, JSON.stringify({
+      logicalKey: cycle.logicalKey,
+      generation: cycle.generation,
+      episodeKey,
+      outcome: "retired",
+      summary: "The completed diff contains only review artifacts.",
+      gaps: [],
+      bindingPending: true,
+      decidedAt: Date.now(),
+    }), Date.now());
+    expect(changed.changes, "the session's queue row should take the retired decision").toBe(1);
+  });
+  return { logicalKey: cycle.logicalKey, generation: cycle.generation, episodeKey };
+}
+
+const FOREMAN_ACTOR = { "x-mission-operation-actor": "foreman" };
+
+async function post(daemon: DaemonHandle, path: string, body: unknown, headers: Record<string, string> = {}): Promise<Response> {
+  return fetch(`${daemon.baseURL}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
+/** Hold the Foreman lease the way a running worker does, so the row reads Foreman as running. */
+function holdForemanLease(daemon: DaemonHandle): () => void {
+  const beat = () => void post(daemon, "/api/foreman/heartbeat", { workerId: "e2e-unstarted" }).catch(() => undefined);
+  beat();
+  const timer = setInterval(beat, 15_000);
+  return () => clearInterval(timer);
+}
+
+interface Expected {
+  bindingId: string;
+  workflowVersionId: string;
+  episodeKey: string;
+  generation: number;
+}
+
+/**
+ * Claim and deliver Foreman's one continuation through the daemon's real ship-recovery routes,
+ * once the session has been quiet for the one-minute recovery window. The claim arms the
+ * countdown; the delivery re-stamps it. Returns what Foreman's start will expect.
+ */
+async function sendContinuation(daemon: DaemonHandle, sessionId: string, seeded: { logicalKey: string; generation: number; episodeKey: string }): Promise<Expected> {
+  const taskId = (await session(daemon, sessionId)).task!.id;
+  const identity = {
+    taskId,
+    logicalKey: seeded.logicalKey,
+    generation: seeded.generation,
+    episodeKey: seeded.episodeKey,
+    decisionGeneration: seeded.generation,
+    decisionOutcome: "retired",
+    reason: "workflow_unstarted",
+    attempt: 1,
+    marker: shipRecoveryMarker({
+      taskId, logicalKey: seeded.logicalKey, generation: seeded.generation, reason: "workflow_unstarted", attempt: 1,
+    }),
+  };
+  let last = "";
+  await expect.poll(async () => {
+    const response = await post(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/queue/ship-recovery/claim`,
+      { ...identity, payloadSummary: `This task's bound workflow, ${WORKFLOW} v1, has not started.`, deliveryRoute: "shepherd" },
+      FOREMAN_ACTOR);
+    last = `${response.status} ${await response.text()}`;
+    return response.status;
+  }, { message: "the continuation should be claimable once the quiet window passes", timeout: 150_000, intervals: [5_000] })
+    .toBe(200);
+  const delivered = await post(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/queue/ship-recovery/delivery`,
+    { ...identity, delivery: "delivered" }, FOREMAN_ACTOR);
+  expect(delivered.status, last).toBe(200);
+  const view = (await api<{ items: Array<{ sessionId: string; result: (Expected & { armed: boolean; dueAt: number | null }) | null }> }>(
+    daemon, "/api/workflow-unstarted")).items.find((item) => item.sessionId === sessionId);
+  expect(view?.result, "the delivered continuation should arm the countdown").toMatchObject({ armed: true });
+  const { bindingId, workflowVersionId, episodeKey, generation } = view!.result!;
+  return { bindingId, workflowVersionId, episodeKey, generation };
+}
+
+function foremanStart(daemon: DaemonHandle, sessionId: string, expected: Expected): Promise<Response> {
+  return post(daemon, `/api/sessions/${encodeURIComponent(sessionId)}/workflow-unstarted/claim`, { expected }, FOREMAN_ACTOR);
+}
+
+function autoSubmitRecord(daemon: DaemonHandle, logicalKey: string): Record<string, unknown> | null {
+  const row = withDaemonDb(daemon, (db) => db.prepare(
+    "SELECT workflow_auto_submit AS r FROM foreman_queues WHERE note_key = ?",
+  ).get(logicalKey)) as { r: string | null } | undefined;
+  return row?.r ? (JSON.parse(row.r) as Record<string, unknown>) : null;
 }
 
 test.describe("an artifact-only completion Foreman retired", () => {
@@ -312,5 +449,113 @@ test.describe("a follow-up still reconciling", () => {
     await expect(pane).toContainText(OBJECTIVE);
     await expect(pane.getByRole("note")).toHaveCount(0);
     await shoot(pane, page, "04-run-intent-accepted");
+  });
+});
+
+test.describe("the countdown after Foreman's one continuation", () => {
+  test("a ship task counts down on the row and the chip, then Foreman starts its workflow once", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(420_000);
+    await prepare(daemon, { shipRecoveryMinutes: 1 });
+    const release = holdForemanLease(daemon);
+    try {
+      const live = await dispatch(page, daemon);
+      await bindWorkflow(daemon, live.id);
+      const seeded = await seedArtifactOnlyRetire(daemon, live.id);
+      await awaitUnstartedStall(daemon, live.id, ARTIFACT_ONLY);
+
+      const expected = await sendContinuation(daemon, live.id, seeded);
+      expect(autoSubmitRecord(daemon, seeded.logicalKey)).toMatchObject({ state: "armed", cause: "artifact_only" });
+      // Foreman's own start refuses until the countdown runs out.
+      expect((await (await foremanStart(daemon, live.id, expected)).json()).code).toBe("not_due");
+
+      const chip = await boundChip(page, daemon);
+      await expect(chip).toHaveAccessibleDescription(
+        new RegExp(`^${ARTIFACT_ONLY}\\. Starts automatically (in 1 min|any moment now)\\. Click for ways to proceed\\.$`));
+      await shoot(page.locator(".console-detail header.detail-head"), page, "05-chip-countdown");
+
+      const inbox = await openInbox(page);
+      const named = await session(daemon, live.id);
+      const row = inbox.getByRole("region", { name: `${named.task?.title ?? named.name} is stuck` });
+      await expect(row).toContainText(ARTIFACT_ONLY, { timeout: 15_000 });
+      await expect(row).toContainText(
+        /Starts automatically (in 1 min|any moment now)\. Dismiss hides this row without stopping it; Hold stops it for this instruction\./);
+      await expect(row).not.toContainText("Foreman is not running");
+      await expect(row.getByRole("button", { name: /^Hold/ })).toBeEnabled();
+      await expect(row.getByRole("button", { name: /^Submit now/ })).toBeEnabled();
+      await shoot(row, page, "06-row-countdown");
+
+      // At the due time Foreman's start lands through the real claim route, exactly once.
+      let started: { runId?: string; idempotent?: boolean } = {};
+      await expect.poll(async () => {
+        const response = await foremanStart(daemon, live.id, expected);
+        started = await response.json() as typeof started;
+        return response.status;
+      }, { message: "Foreman's start should land once the countdown runs out", timeout: 120_000, intervals: [5_000] }).toBe(202);
+      expect(started.idempotent).toBe(false);
+      const replay = await foremanStart(daemon, live.id, expected);
+      expect(replay.status).toBe(200);
+      expect(await replay.json()).toMatchObject({ runId: started.runId, idempotent: true });
+      await expect.poll(async () => (await runsFor(daemon, live.id)).map((run) => run.id)).toEqual([started.runId]);
+      await expect(row).toHaveCount(0, { timeout: 15_000 });
+      expect(autoSubmitRecord(daemon, seeded.logicalKey)).toMatchObject({ state: "submitted", cause: "artifact_only" });
+    } finally {
+      release();
+    }
+  });
+
+  test("a chip-bound chat counts down, and Hold stops the start but keeps Submit now", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(420_000);
+    await prepare(daemon, { shipRecoveryMinutes: 1 });
+    const release = holdForemanLease(daemon);
+    try {
+      const live = await dispatch(page, daemon, "chat");
+      expect(live.task?.kind).toBe("chat");
+      await bindWorkflow(daemon, live.id);
+      const seeded = await seedArtifactOnlyRetire(daemon, live.id);
+      await awaitUnstartedStall(daemon, live.id, ARTIFACT_ONLY);
+      // A bound chat reaches the continuation through the widened gate.
+      const expected = await sendContinuation(daemon, live.id, seeded);
+
+      const inbox = await openInbox(page);
+      const named = await session(daemon, live.id);
+      const row = inbox.getByRole("region", { name: `${named.task?.title ?? named.name} is stuck` });
+      await expect(row).toContainText(/Starts automatically (in 1 min|any moment now)\./, { timeout: 15_000 });
+      await row.getByRole("button", { name: /^Hold/ }).click();
+      // The button confirms at once. The Hold re-reads the daemon's stall rows in the same
+      // request, and the row redraws on the dashboard's next five-second poll.
+      await expect(row).toContainText("Held auto-submit for this instruction.");
+      await expect.poll(async () => {
+        const stall = (await api<Array<StallView & { facts?: { heldAt?: number | null; mode?: string } }>>(daemon, "/api/away/stalls"))
+          .find((s) => s.sessionId === live.id && s.kind === "workflow-unstarted");
+        return stall?.facts?.heldAt ? "held" : JSON.stringify(stall?.facts ?? null);
+      }, { message: "the daemon's row should carry the Hold at once", timeout: 3_000 }).toBe("held");
+      await expect(row).toContainText("Auto-submit held for this instruction. Submit now still starts it.", { timeout: 12_000 });
+      await expect(row).not.toContainText("Starts automatically");
+      await expect(row.getByRole("button", { name: /^Hold/ })).toHaveCount(0);
+      await expect(row.getByRole("button", { name: /^Submit now/ })).toBeEnabled();
+      await shoot(row, page, "07-row-held");
+      expect(autoSubmitRecord(daemon, seeded.logicalKey)).toMatchObject({ state: "held" });
+
+      // Foreman's start is refused for this instruction, even after the countdown would have run out.
+      const refused = await foremanStart(daemon, live.id, expected);
+      expect(refused.status).toBe(409);
+      expect((await refused.json()).code).toBe("held");
+      expect(await runsFor(daemon, live.id)).toEqual([]);
+
+      await page.keyboard.press("Escape");
+      const chip = await boundChip(page, daemon);
+      await expect(chip).toHaveAccessibleDescription(
+        `${ARTIFACT_ONLY}. Auto-submit held for this instruction. Click for ways to proceed.`);
+
+      // The setting the countdown answers to sits under Settings > Foreman > Safety.
+      await page.goto(`${daemon.baseURL}/#/settings/foreman`);
+      await page.locator(".sc-controls").getByRole("tab", { name: "Safety" }).click();
+      const toggle = page.getByRole("checkbox", { name: "Auto-submit idle bound workflows" });
+      await expect(toggle).toBeVisible();
+      await expect(toggle).toBeChecked();
+      await shoot(page.locator('[data-anchor="foreman/auto-submit-unstarted-workflows"]'), page, "08-setting");
+    } finally {
+      release();
+    }
   });
 });

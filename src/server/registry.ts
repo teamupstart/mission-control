@@ -1,5 +1,6 @@
 import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
+import { pendingDeploymentProofs, pendingDeploymentProofsForTask } from "./workflows/deferred-criterion.ts";
 import { isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
@@ -1340,7 +1341,7 @@ export class Registry extends EventEmitter {
   private worktreeHeads = new Map<string, string | null>();
   /** Re-entrancy state for `emitEvent`: a change announced from inside another's delivery. */
   private emitting = false;
-  private emitQueue: ServerEvent[] = [];
+  private emitQueue: { event: ServerEvent; committed: string | null }[] = [];
   private publishingCommittedReview: string | null = null;
   private reviews = new Map<string, ReviewItem>();
   /**
@@ -1872,6 +1873,7 @@ export class Registry extends EventEmitter {
     // whose pull request has yet to be seen merged. Past the cap it would not be loaded, so
     // nothing would poll that pull request and the merge would never be observed.
     for (const t of loadPrPendingTerminalTasks()) this.tasks.set(t.id, t);
+    this.refreshDeploymentProofs(false);
     for (const row of loadInspectorInspections()) this.inspections.set(row.key, row);
     // Seed the live catalog so a reconnect snapshot is truthful before the scheduler's first
     // tick. Empty on every machine that has never saved a schedule.
@@ -3192,17 +3194,20 @@ export class Registry extends EventEmitter {
    * returns, which every caller and every test that asserts straight after an `applyHook` or
    * a `reconcilePrs` depends on - this is a reordering, not a deferral.
    */
-  private emitEvent(e: ServerEvent): void {
+  private emitEvent(e: ServerEvent, committed: string | null = null): void {
     if (this.emitting) {
-      this.emitQueue.push(e);
+      this.emitQueue.push({ event: e, committed });
       return;
     }
     this.emitting = true;
     try {
-      this.deliverEvent(e);
+      this.deliverEvent(e, committed);
       // `shift` rather than a for-of: a delivery can queue more, and those belong at the
       // back of this same drain rather than in a second one.
-      while (this.emitQueue.length > 0) this.deliverEvent(this.emitQueue.shift()!);
+      while (this.emitQueue.length > 0) {
+        const queued = this.emitQueue.shift()!;
+        this.deliverEvent(queued.event, queued.committed);
+      }
     } finally {
       this.emitting = false;
       // A listener that threw abandons the drain; clearing keeps the next emit from
@@ -3211,7 +3216,7 @@ export class Registry extends EventEmitter {
     }
   }
 
-  private deliverEvent(event: ServerEvent): void {
+  private deliverEvent(event: ServerEvent, committed: string | null): void {
     // A task leaves the daemon as every task read returns it: with only its current session's
     // shaping record, and none while the flag is off. Memory may still hold an earlier launch's
     // (see `withShaping`).
@@ -3224,12 +3229,13 @@ export class Registry extends EventEmitter {
         : event;
     // Drop the Inbox figures' memo before any counts reader hears the event that staled it.
     if (invalidatesReportCounts(e)) this.inboxFiguresMemo = null;
-    if (this.publishingCommittedReview) {
+    const publication = committed ?? (this.publishingCommittedReview ? `review ${this.publishingCommittedReview}` : null);
+    if (publication) {
       for (const listener of this.rawListeners("event")) {
         try {
           listener.call(this, e);
         } catch (error) {
-          console.warn(`[registry] listener failed during publication of committed review ${this.publishingCommittedReview}`, error);
+          console.warn(`[registry] listener failed during publication of committed ${publication}`, error);
         }
       }
     } else {
@@ -9710,6 +9716,25 @@ export class Registry extends EventEmitter {
     return [...this.tasks.values()];
   }
 
+  /** Refresh from the authoritative store after a move or approval commits. */
+  refreshDeploymentProofs(announce = true): void {
+    const pending = pendingDeploymentProofs();
+    const changed: Task[] = [];
+    for (const [id, task] of this.tasks) {
+      const nextProofs = pending.get(id);
+      if (JSON.stringify(nextProofs) === JSON.stringify(task.pendingDeploymentProofs)) continue;
+      const { pendingDeploymentProofs: _old, ...rest } = task;
+      const next = nextProofs ? { ...rest, pendingDeploymentProofs: nextProofs } : rest;
+      this.tasks.set(id, next);
+      if (announce) changed.push(next);
+    }
+    // Publish only after the full cache is current. Isolate observers as for committed
+    // reviews so the stream receives every update even when another subscriber fails.
+    for (const task of changed) {
+      if (this.tasks.get(task.id) === task) this.emitEvent({ type: "task_upsert", task }, "deployment proof");
+    }
+  }
+
   /**
    * True when a terminal task's resources passed to the session's CURRENT work rather
    * than being stranded by an outcome the session predates.
@@ -10093,7 +10118,14 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "task_upsert", task: next });
   }
 
-  private publishTask(written: Task, displaced: readonly string[], deferDependencyCleanup: boolean): void {
+  private publishTask(input: Task, displaced: readonly string[], deferDependencyCleanup: boolean): void {
+    // The store is authoritative for a task the cache is not holding: an evicted terminal task
+    // that is re-admitted must come back with the proof gate it still owes.
+    const cached = this.tasks.get(input.id);
+    const pending = cached ? cached.pendingDeploymentProofs : pendingDeploymentProofsForTask(input.id);
+    const { pendingDeploymentProofs: _untrusted, ...base } = input;
+    const written = pending === input.pendingDeploymentProofs ? input
+      : pending ? { ...base, pendingDeploymentProofs: pending } : base;
     // Re-derived on every resident write rather than trusted from the caller. A writer that
     // built its row from a copy taken before Restart ended the run would otherwise broadcast it
     // without the record, and the replaced session would silently lose its Complete offer.

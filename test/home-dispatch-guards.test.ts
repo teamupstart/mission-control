@@ -204,6 +204,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // with Voice off.
   // Reserved practice call signs add POST /api/tasks/:id/call-sign/replace, the operator's New call
   // sign for a task that kept Echo or Nova from before, which answers 404 for no such task.
+  // Deferred workflow criteria add the run's read and move routes, its proof approval route and
+  // the task's decision read. The move answers 404 with the preview off once the operator check passes.
   // Editable intent phase 3 adds POST /api/workflow-runs/:id/adopt-intent, which answers 404 with it off.
   // Foreman's mismatch card adds GET and POST /api/sessions/:id/intent/mismatch, which answer 404
   // with `editable-intent` off, and POST /api/usage/automation accepts foreman:intent-draft.
@@ -264,10 +266,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Focused Inbox Phase 3 adds POST /api/voice/replies/read-batch, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
+  // Deferred workflow criteria add four routes, counted here (the flag registry is outside this oracle).
   // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
   // /accept-and-start, which answer 404 with its preview off, and `workflow-unstarted` joins the
   // snooze rules POST /api/attention/snoozes validates.
-  assert.equal(others.length, 635);
+  assert.equal(others.length, 639);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -295,7 +298,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "258d413a933d801b497974839b922498cb3aaffea5dca505766b8b3905655d78");
+    "df359b26be5f1e28f67eeb487e02910a13cd556f9e788983382950dea672ce21");
 });
 
 function sourceFiles(dir: string): string[] {

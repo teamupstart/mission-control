@@ -1,3 +1,4 @@
+import { appliesToCriteria } from "./deferred-criterion.ts";
 import { WorkflowReader } from "./reader.ts";
 import { PullRequestDraftPreflightUnavailable, PullRequestDraftStagingRequired, ReviewedPullRequestBaseChanged, usesPullRequestPolicy, workflowPreparesPullRequest, WorkflowPullRequestWriting, type ReviewedPullRequest } from "./pull-request-writing.ts";
 import {
@@ -3559,8 +3560,7 @@ export class WorkflowManager {
             : reserved.reason === "no_change"
               ? "Stage new evidence before retrying evidence preflight"
               : reserved.reason === "refinement_exhausted"
-                ? `This round has spent its ${reserved.limit} evidence`
-                  + " preflight refinements; review will continue once evidence delivery settles"
+                ? `This round has spent its ${reserved.limit} evidence preflight refinements`
                 : "The submission is no longer waiting for evidence readiness",
       };
     }
@@ -12628,13 +12628,21 @@ export class WorkflowManager {
       const beforeActivation = recheckLiveCapture();
       if (beforeActivation) return beforeActivation;
       const selectionSource = previousCapturedEvidenceSubmission(this.store, submission);
+      const deferral = this.store.deferredCriterion(run.id);
+      const { deferredCriterion: _previousDeferral, ...undecoratedContext } = context;
       const operatorAnswers = frozenIntent && binding.sessionId
         ? this.operatorAnswers(binding.sessionId, frozenIntent, run.id, binding)
         : [];
       if (!operatorAnswers) throw new Error(WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE);
       context = WorkflowContextSnapshotSchema.parse({
-        ...context,
+        ...undecoratedContext,
         ...(operatorAnswers.length ? { operatorAnswers } : {}),
+        ...(deferral && appliesToCriteria(deferral, context.canonicalCriteria) ? {
+          deferredCriterion: {
+            criterionId: deferral.criterion.id, followUpTaskId: deferral.followUp.id,
+            followUpTitle: deferral.followUp.title, owner: deferral.owner,
+          },
+        } : {}),
         coverageSelection: selectWorkflowCoverageClaims({
           canonicalCriteria: context.canonicalCriteria ?? [],
           criterionMappings: context.criterionMappings ?? [],
@@ -12803,6 +12811,7 @@ export class WorkflowManager {
               ? context.compaction.error ?? "Workflow context compaction was unavailable"
               : null,
             enforceCoverage: enforcingReadiness,
+            deferredCriterionId: context.deferredCriterion?.criterionId,
             pendingPullRequestAction: version != null
               && workflowHasPendingPullRequestAction(version.graph, submission.continuationNodeId),
             });

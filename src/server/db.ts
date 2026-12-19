@@ -560,7 +560,9 @@ let checkpointer: WalCheckpointer | undefined;
 // 168: the unstarted-workflow safety net's nullable `foreman_queues.workflow_auto_submit` record.
 // 169: `session_retro_starts.retro_task_id`, nullable: the retro task filed or dispatched for the session,
 //      written once the task is filed and its launch has answered. An existing start keeps null and is found by its intent, as before.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 169;
+// 170: retain deferred workflow criteria and their deployment proof approvals
+//      (`workflow_deferred_criteria`, a new empty table).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 170;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1950,6 +1952,16 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
+    -- A run's frozen intent is never rewritten. The operator's decision and proof outlive its submissions.
+    CREATE TABLE IF NOT EXISTS workflow_deferred_criteria (
+      run_id TEXT PRIMARY KEY,
+      follow_up_task_id TEXT NOT NULL,
+      downstream_task_id TEXT NOT NULL,
+      decision_json TEXT NOT NULL,
+      proof_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_deferred_criteria_consumer ON workflow_deferred_criteria(downstream_task_id);
+    CREATE INDEX IF NOT EXISTS idx_workflow_deferred_criteria_follow_up ON workflow_deferred_criteria(follow_up_task_id);
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_binding
       ON workflow_runs(binding_id, updated_at);
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_updated

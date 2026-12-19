@@ -126,8 +126,9 @@ retry or fallback. To read workflow definitions, Personas, Session Actions and C
 The `workflow_library` MCP tool lets a session read Mission Control's workflow library through
 the MCP server alone, with no Workflow Builder involved. It is a preview behind the
 `workflow-mcp-authoring` flag in Settings > Advanced, and only the operator can turn it on. This
-release reads and validates. Writing drafts, Personas and Session Actions, and asking to publish,
-come in later releases behind the same flag.
+release reads, validates, and writes drafts, Personas and custom Session Actions directly. Asking
+to publish, changing a built-in's round limit, and editing a Persona in use or the built-in Grill
+action need a human's approval, which comes in a later release behind the same flag.
 
 The tool takes two fields, `operation` and `input`, and its definition never grows as operations
 are added. Call `describe` with no input to list every operation with its gate and a one-line
@@ -145,6 +146,54 @@ so it cannot drift from what is enforced.
 | `list_personas`, `get_persona` | filters, or `personaId` and `includeGuidance?` | Identity, revision, routing, repository access and `inUse`; `get_persona` adds the residents and open tasks that use it, and the guidance on request |
 | `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, and the instruction on request |
 | `list_commands` | none | Each Command slot: interpreter, whether this build offers it, the default command, override repository roots and limits |
+
+**Direct writes.** These change the library at once, through the same managers the Library's
+buttons use. A workflow written here opens in the builder exactly as one made there, and an open
+builder follows the write: a clean draft reloads, and one with unsaved edits keeps them behind
+the "A newer draft revision exists" banner.
+
+| Operation | Input | Result |
+| --- | --- | --- |
+| `create_workflow` | `name`, `description?`, `stages?` or `graph?`, `completionPolicy?`, `resumptionPolicy?`, `evidenceReadinessPolicy?`, `bindingDefaults?` | The workflow, its `draftRevision`, stage list, `pipelineView` and `validation` (errors and warnings) |
+| `duplicate_workflow` | `sourceWorkflowId` (a built-in or custom workflow), `name` | The copy, as above, and `evidenceReadinessReset`: a copy starts with evidence preflight off. It is the builder's Duplicate |
+| `update_workflow` | `workflowId`, `expectedDraftRevision`, and any of `name`, `description`, `stages` or `graph`, `confirmReplaceGraph`, the policies and `bindingDefaults` | As `create_workflow` |
+| `delete_workflow` | `workflowId`, `expectedDraftRevision` | `deletedWorkflowId`. Only a workflow never published |
+| `archive_workflow`, `restore_workflow` | `workflowId`, `expectedDraftRevision` | The workflow and its new `draftRevision` |
+| `create_persona` | `name`, `description?`, `guidanceMarkdown`, `runner?`, `model?`, `effort?`, `repositoryAccess?` | The Persona. Guidance is text: there is no import from a file path |
+| `update_persona`, `archive_persona` | `personaId`, `expectedRevision`, and the fields to change | The Persona |
+| `set_persona_repository_access` | `personaId`, `expectedAccessRevision`, `repositoryAccess` (`none` or `read`) | The Persona |
+| `create_session_action` | `name`, `description?`, `promptMarkdown`, `requiredSkillId?`, `completion?` | The Session Action |
+| `update_session_action`, `archive_session_action` | `sessionActionId`, `expectedRevision`, and the fields to change | The Session Action |
+
+Each write is direct, with the flag as its only gate, but it is checked as the Library checks it:
+
+- **Revision tokens.** Every edit names the revision it was read at: `expectedDraftRevision` for
+  a workflow, `expectedRevision` for a Persona or Session Action, and `expectedAccessRevision`
+  for repository access. A stale one is refused with `revision_conflict`, and `current` carries
+  the live revision, so a retry needs no extra read.
+- **Retries.** Names are unique, so a create retried after it succeeded is refused with
+  `name_conflict`, and `current.id` names the one it made. `duplicate_workflow` requires a name
+  for the same reason.
+- **Built-ins.** A built-in workflow is refused with `builtin`; duplicate it and edit the copy.
+  Built-in Personas and Session Actions are refused the same way, the editable Grill action
+  included.
+- **Personas in use.** A Persona that a resident profile names, or that a task which is not done
+  or cancelled names, is refused with `persona_in_use`, and `current.uses` lists them. The check
+  and the write run in one step, so no use can appear between them. Creating a new Persona is
+  always allowed.
+- **Lifecycle rules.** Archiving a workflow a session is bound to is refused with
+  `active_binding`, and archiving or deleting a task kind's dispatch default with `kind_default`.
+  Deleting a published workflow is refused with `published`; archive it instead. Editing an
+  archived workflow is refused with `archived`; restore it first.
+- **Repository access.** Asking for `read` access on create, or setting access at all, is
+  refused with `flag_disabled` while the Persona repository access preview is off.
+
+**Audit and telemetry.** Every write, applied or refused after its input parsed, leaves one
+`workflow_library_write` event on the calling session, with the operation, the target's kind
+and id, the revision before and after, the outcome, the actor (`session:<id>`) and, for a
+refusal, its code. It also records one action under the Library's own action name
+(`workflow.create`, `persona.edit`, `library.action_create` and so on), with the surface `mcp` and
+an agent as the actor. See [the action manifest](observability-action-manifest.md).
 
 **Compact reads.** Reads omit positions, guidance and instruction text unless asked. A draft is
 returned as the same stage list `validate` accepts: an evaluation stage is
@@ -178,17 +227,27 @@ See [the workflow builder's warnings](library-and-line.md#warnings-and-repair-re
 | Code | Status | When |
 | --- | --- | --- |
 | `caller_required` | 403 | The call carries the machine token but no current signed session credential |
-| `flag_disabled` | 403 | The `workflow-mcp-authoring` preview is off. The tool stays listed |
+| `flag_disabled` | 403 | The `workflow-mcp-authoring` preview is off (the tool stays listed), or a Persona write asks for repository access while that preview is off |
 | `invalid_input` | 400 | An unknown operation, input that fails its schema, a bad cursor, both `stages` and `graph`, or a request body over the size limit |
 | `not_found` | 404 | No workflow, version, Persona or Session Action has that id |
-| `revision_conflict` | 409 | `expectedDraftRevision` is not the draft's revision; `current` carries it |
+| `revision_conflict` | 409 | A revision token is not the live revision; `current` carries it |
 | `graph_only_draft` | 409 | A stage list would replace a draft only Graph view can show |
+| `name_conflict` | 409 | Another workflow, Persona or Session Action has the name; `current.id` names it |
+| `builtin` | 409 | The target ships with Mission Control and is not changed through this tool |
+| `archived`, `not_archived` | 409 | The workflow is archived (restore it first), or a restore names one that is not |
+| `active_binding` | 409 | A session is bound to a version of the workflow being archived |
+| `kind_default` | 409 | The workflow is a task kind's dispatch default; `current.kinds` lists them |
+| `published` | 409 | A workflow with published versions cannot be deleted |
+| `persona_in_use` | 409 | A resident or open task uses the Persona; `current.uses` lists them |
+| `unsupported_effort` | 400 | The Persona's provider and model do not offer that reasoning effort |
 | `library_result_too_large` | 413 | The result would overflow the MCP client's buffer. Narrow the request |
 | `unavailable` | 503 | A manager the operation needs is not available, or the MCP server could not reach the daemon |
 
 Every call passes through the daemon route `POST /mcp/workflow-library`, which checks the machine
 token, then the signed caller, then the flag, then the operation and its input. Each call is
-tagged `workflow_library:<operation>`, so Copilot may make every read at any time.
+tagged `workflow_library:<operation>`, so Copilot may make every read at any time, and may write
+only on a turn the operator started. On a wake turn the Copilot gate refuses a write with
+`copilot_wake_cannot_act` before it reaches the route.
 
 The **Follow the review** guided tour is the fastest orientation to the run side of
 everything below: it walks one real No-Mistakes Review run stage by stage, from Settings or the ⌘K palette; see [guided tours](ui.md#guided-tours).

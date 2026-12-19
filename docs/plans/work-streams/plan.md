@@ -1,21 +1,22 @@
 # Work streams: group sessions across repositories, filter by them, complete them
 
-Status: draft scope for review, 2026-12-19. Nothing here is adopted yet. The choices that need
-a human decision are collected in [Decisions needed](#decisions-needed), each with a
-recommendation. Owner: Jordan.
+Status: scope with every product decision made. Drafted 2026-12-19, then refined the same day in
+a grill session with Jordan (five rounds, D1 to D21 below). Implementation waits on the Phase 0
+mock-up review (D22). Owner: Jordan.
 
 ## Goal
 
 An operator running many agents across several repositories can group the work by what it is
 for, not where it lives. A **work stream** is a named group of tasks and the sessions running
 them, in any number of repositories. Every new task joins a chosen stream or the **Default**
-stream. The fleet can be filtered to one stream. When everything in a stream has finished, the
-operator marks it complete and it leaves the fleet, while staying findable later.
+stream. The fleet can be filtered to one stream. When the work in a stream is finished, the
+operator marks it complete and the stream is archived: gone from the fleet, still findable, and
+reopened if work comes back.
 
 ## What a work stream is not
 
-Mission Control already has several groupings. A work stream overlaps each of them but none
-of them can stand in for it:
+Mission Control already has several groupings. A work stream overlaps each of them, but none
+can stand in for it:
 
 | Existing concept | Why it is not a work stream |
 |---|---|
@@ -28,25 +29,50 @@ of them can stand in for it:
 The ensemble frame on the board and the recurring mission's Archive are the closest UI
 precedents, and this scope reuses both patterns.
 
-## Proposed requirements (to confirm)
+## Decisions (settled with Jordan, 2026-12-19)
 
-| # | Requirement |
-|---|---|
-| R1 | A work stream has a name, an optional colour, and a status of open or completed. It may span any number of repositories. |
-| R2 | Every task belongs to exactly one stream. A task with no stream is in **Default**, which always exists, cannot be renamed and cannot be completed. |
-| R3 | Dispatch and Add to backlog let the operator choose a stream or create one inline. The choice defaults to the stream the fleet is filtered to, else Default. |
-| R4 | A task can be moved to another open stream at any time, from the session or the backlog card. |
-| R5 | The fleet (board, console rail and backlog) can be filtered to one stream, to Default only, or to all streams. The filter survives a reload and is always visibly on screen while active. |
-| R6 | A filter never hides a call for the operator: a hidden session that needs you is still counted in the stream switcher and in the attention inbox. |
-| R7 | **Mark complete** is offered only when no task in the stream can still do work. A completed stream leaves the switcher, the Dispatch picker and the board, and stays listed under Completed, where it can be reopened. |
-| R8 | Work an agent starts from inside a stream stays in that stream: plan phases, delegated tasks, ensemble members, retries and follow-ups inherit it. |
+Each decision was asked with a recommendation and alternatives. The answer column is what
+Jordan chose. All twenty-one matched the recommendation.
+
+| # | Question | Answer |
+|---|---|---|
+| D1 | What does a stream hold membership of? | **Tasks.** A session shows the stream of the task it is running. A session with no task (a terminal session started outside Mission Control, a home session) is in Default. |
+| D2 | How many streams can a task be in? | **Exactly one**, or Default. Labels already cover many-to-many tagging. |
+| D3 | What is the main dashboard surface? | **A filter switcher** beside fleet search that narrows the board, console rail and backlog. Not swimlanes, not a separate main page. |
+| D4 | What does completing a stream do? | **Archives it.** Hidden from the switcher, Dispatch and the board. Listed under Completed with its history and **Reopen**. |
+| D5 | Which tasks block Mark complete? | **Running, dispatching, hibernated and backlog** tasks. Failed and cancelled count as finished, like done. |
+| D6 | Every task is finished but some sessions are still open (an unclosed chat, a Ship session left idle after its merge). | **Mark complete offers to close them** (Complete & close each). Declining leaves them open, shown under All. |
+| D7 | A finished task in an archived stream starts working again. | **The stream reopens automatically** and a status notice says why. |
+| D8 | Can a task change stream after it is created? | **Any time, at any status**, to any open stream. An archived stream is refused as a target. |
+| D9 | Which stream does Dispatch preselect? | **The stream the fleet is filtered to**, else Default. Always changeable. |
+| D10 | What happens to residents under a stream filter? | **They stay visible.** Resident runs belong to no stream (Default) and their cards are exempt from the filter. |
+| D11 | How does a filtered fleet show a session that needs you in another stream? | **A needs-you count beside that stream in the switcher.** The attention inbox stays fleet-wide. |
+| D12 | What may agents do? | **Work an agent spawns inherits its stream.** An agent may name Default or an existing open stream. Only the operator creates, archives, reopens or deletes streams. |
+| D13 | Backlog tasks are all that block Mark complete. | **Mark complete offers to move them to Default or cancel them**, rather than staying disabled. |
+| D14 | Where is the filter remembered? | **In the page address**, per window. It survives a reload, and each window can show its own stream. |
+| D15 | What does a stream record hold? | **A name and a colour.** A description and Dispatch defaults (repositories, workflow) are left for later. |
+| D16 | What is Default? | **Always called Default**, always first in the switcher, never renamed or archived. Stored as `NULL`, so existing tasks need no backfill. |
+| D17 | How do cards show their stream? | **A colour marker on each card while viewing all streams**, hidden while filtered to one. Default cards carry no marker. |
+| D18 | When can a stream be deleted? | **Only if it never had a task.** Anything with history is archived instead. |
+| D19 | What is it called? | **"Work stream"** in the UI and docs, `work_stream` in storage. Plain "stream" already names the event stream and the transcript stream. |
+| D20 | What is in the first usable release? | **The dashboard** (switcher, Dispatch field, moving tasks, completion, the Work streams page) **plus automatic inheritance.** The `mctl` and MCP surfaces and stream settings on recurring missions and task sources come in the next phase. |
+| D21 | New work is created into an archived stream (an open chat in it spawns a task, a retro follow-up is approved after archiving). | **The stream reopens automatically**, with the same notice as D7. |
+
+D7 and D21 make one rule: **an archived stream reopens whenever it holds work again**, whether a
+task in it becomes non-terminal or a new task inherits it.
+
+**D22 (Jordan, after the grill).** Before any implementation, Phase 0 produces mock-ups for
+review: **at least five different designs for every view the feature touches**, and Jordan
+selects one per view. The section 5 designs are placeholders until then: where a selected
+mock-up differs from them, the mock-up wins and this plan is updated to match before Phase 1
+starts.
 
 ## Design
 
 ### 1. Membership lives on the task
 
-The stream id is stored on the task, `tasks.work_stream_id`, nullable, where null means Default.
-A session shows the stream of the task it is running, through `TaskSummary.workStreamId`.
+The stream id is stored on the task: `tasks.work_stream_id`, nullable, where `NULL` means
+Default (D1, D16). A session shows its task's stream through `TaskSummary.workStreamId`.
 
 Why the task and not the session:
 
@@ -57,12 +83,11 @@ Why the task and not the session:
   note key rotates on `/clear`. Session-keyed rows (`session_blockers`, `foreman_invites`) need
   explicit re-keying on every rotation.
 - `Session.task` is already compared with `byJson` in `SESSION_FIELD_COMPARATORS`
-  (`src/server/registry.ts`). A new `TaskSummary` field reaches the browser without a new
+  (`src/server/registry.ts`), so a new `TaskSummary` field reaches the browser without a new
   comparator.
 
-Consequence: a session with no task has no stream of its own. That covers discovered terminal
-sessions, direct SDK sessions, home sessions and pipeline workers, and they show in Default.
-Session-keyed membership for them is left out of v1 (decision D1).
+Unlike `work_unit_id`, the column is mutable (D8). `upsertTask` writes it plainly, with no
+`COALESCE` guard.
 
 ### 2. The work stream record
 
@@ -71,64 +96,76 @@ A new table, `work_streams`:
 | Column | Meaning |
 |---|---|
 | `id` | `ws_` followed by a ULID, minted by the daemon. A persisted identifier, so the prefix is final once shipped. |
-| `name` | Trimmed, 1 to 48 characters, unique case-insensitively among open streams. |
-| `color` | Optional swatch from the same fixed palette as the repository group swatch. |
-| `status` | `open` or `completed`. |
-| `created_at`, `completed_at`, `updated_at` | Timestamps. |
+| `name` | Trimmed, 1 to 48 characters. Unique case-insensitively among all streams that exist, open or archived, so reopening never clashes. Creating a name an archived stream holds is refused with "Reopen it or choose another name". |
+| `color` | One swatch from the same fixed palette as the repository group swatch (D15). |
+| `status` | `open` or `archived`. |
+| `first_task_at` | Set once, when the first task joins. Deletion is allowed only while it is `NULL` (D18). |
+| `created_at`, `archived_at`, `updated_at` | Timestamps. |
 
-Each open stream also carries task counts by status (`backlog`, `active`, `hibernated`, `done`,
-`failed`, `cancelled`) and a needs-you count, computed by the daemon. The browser cannot count
-them itself: the Registry keeps only the 50 most recent finished tasks (`RECENT_TERMINAL_TASKS`)
-and emits `task_remove` for older ones.
+Each open stream also carries task counts by status (`backlog`, `active`, `hibernated`,
+`done`, `failed`, `cancelled`), a count of open sessions, and a needs-you count, all computed by
+the daemon. The browser cannot count them itself: the Registry keeps only the 50 most recent
+finished tasks (`RECENT_TERMINAL_TASKS`) and emits `task_remove` for older ones.
 
-Bounds:
+**Bounds** (the change contracts require them to be stated and pinned by a test):
 
-- At most 50 open streams.
-- The snapshot carries open streams plus the 20 most recently completed.
-- Older completed streams are fetched on demand from the Work streams page.
+- At most 50 open streams through creation or a manual reopen. An automatic reopen (D7, D21)
+  is never refused, because refusing it would strand live work.
+- The snapshot carries the open streams plus the 20 most recently archived.
+- Older archived streams are fetched page by page from the Work streams page.
 
-A stream can be deleted only while it has no tasks. Otherwise it is completed.
+### 3. Completion and reopening
 
-### 3. Completion
+The readiness predicate lives once, in `src/shared/work-stream.ts`, so the daemon decides with
+it and the dashboard explains with it:
 
-The daemon owns one predicate, in `src/shared/work-stream.ts` so the dashboard can explain it:
-a stream can be completed when its counts show no `active`, `hibernated` or `backlog` task. A
-`failed` or `cancelled` task counts as finished (decision D2).
+| What the stream holds | Mark complete |
+|---|---|
+| Any running, dispatching or hibernated task | Disabled. The tooltip names what is left, for example "2 running, 1 hibernated". |
+| Backlog tasks, and nothing running or hibernated | Enabled. The dialog requires a choice for the backlog: **Move N to Default** or **Cancel N** (D13). |
+| Open sessions whose tasks are all finished | Enabled. The dialog lists them and offers **Close N sessions**, which runs Complete & close for each. It can be declined (D6). |
+| Only done, failed or cancelled tasks | Enabled, with a plain confirmation. |
 
-- **Mark complete** is a desktop operator action. While the stream is not ready the control is
-  disabled, and its tooltip says what is left ("2 running, 1 in backlog").
-- The route refuses with the same reason if the counts changed in the meantime.
-- Completing sets `status = completed` and `completed_at`. Tasks keep their stream id, so a
-  completed stream can be reopened with its history intact.
-- Dispatching or moving a task into a completed stream is refused, and the picker does not list
-  completed streams.
-- A done task can come back to life (`reopenIfWorkResumed`), and a running session could then
-  sit in a completed stream. Recommendation: the stream reopens automatically and a status
-  notice says so (decision D3).
+- The route re-reads the counts inside its transaction and refuses with the same reason if
+  anything changed after the dialog opened.
+- Archiving sets `status = archived` and `archived_at`. Tasks keep their stream id, so a reopened
+  stream has its history intact.
+- Dispatching or moving a task into an archived stream is refused, and the pickers never list
+  archived streams.
+- **Automatic reopen (D7, D21).** On every task write, the daemon checks whether the task's
+  stream is archived and the task is non-terminal or newly created. If so it reopens the stream
+  in the same transaction and emits a status notice: "Payments v2 reopened: Fix retry backoff
+  is working again". The rule lives in one place, so requeue, retry, `reopenIfWorkResumed`,
+  inheritance and any later path all get it without listing them.
+- A window filtered to a stream that is archived, deleted or unknown falls back to All streams
+  with a status notice. The same happens for an address naming such a stream.
 
 ### 4. How a new task gets its stream
 
-There is one resolver beside `creationWorkUnitId` in `TaskManager.create`
-(`src/server/tasks.ts`). Every creation path passes a stream source, never a raw column write.
-That makes the full set of rules one table-driven test.
+There is one resolver, beside `creationWorkUnitId` in `TaskManager.create`
+(`src/server/tasks.ts`). Every creation path passes a stream source, never a raw column write,
+so the rules below are one table-driven test. Inheritance follows D12: work started from inside
+a stream stays in it.
 
 | Creation path | Stream |
 |---|---|
-| Dashboard Dispatch and Add to backlog | The operator's pick. Defaults to the stream the fleet is filtered to, else Default. |
+| Dashboard Dispatch and Add to backlog | The operator's pick. Preselected from the fleet filter, else Default (D9). |
 | Pipeline task from Dispatch | The operator's pick. |
-| MCP `create_task` from a session bound to a task (plan phases, chat delegation) | Inherits the caller task's stream. `workStream: "default"` or an open stream id overrides it. |
-| MCP `create_task` from a session with no task, MCP `run_task`, `mctl run`, the modv2 launcher, home-session drafts | Default, unless an open stream is named (`--stream`, `workStream`). |
+| MCP `create_task` from a session bound to a task (plan phases, chat delegation) | The caller task's stream. From Phase 3 an agent may name Default or an open stream instead (D12). |
+| MCP `create_task` from a session with no task, MCP `run_task`, `mctl run`, the modv2 launcher, home-session drafts | Default. From Phase 3 the caller may name an open stream. |
 | Ensemble members, retries and replacement | The source task's stream. |
-| Retro follow-up, session retro task, failed chat retry, report and voice-reply follow-ups | The source task's stream. The report and voice-reply follow-ups know `originalTaskId` but mint a new work unit today; streams should inherit anyway. |
-| Recurring mission occurrence | The schedule's stream, a new template field (Default until set). |
-| Task source import (GitHub, Jira) | The source's stream, a new per-source setting (Default until set). |
-| Resident runs, the Copilot resident, tours, voice practice, launch-failure reports | Default (decision D5). |
+| Retro follow-up, session retro task, failed chat retry, report and voice-reply follow-ups | The source task's stream. The report and voice-reply follow-ups know `originalTaskId` but mint a new work unit today; streams inherit anyway. |
+| Recurring mission occurrence | Default until Phase 3 adds a stream field to the schedule. |
+| Task source import (GitHub, Jira) | Default until Phase 3 adds a stream setting to the source. |
+| Resident runs, the Copilot resident, tours, voice practice, launch-failure reports | Default (D10). |
 | Requeue, reschedule, assign, dispatch from backlog, restore, hibernate and resume, runtime transfer | Unchanged, because the row is the same. |
+
+An inherited stream that is archived reopens (D21).
 
 ### 5. Dashboard
 
-**Stream switcher on the Fleet page.** A compact control in the top bar beside fleet search,
-not a new page segment. A new segment trips the four guards in
+**Stream switcher on the Fleet page (D3).** It is a compact control in the top bar beside fleet
+search, not a new page segment. A new segment trips the four guards in
 `.agents/memory/topbar-page-segment-guards.md`, and Residents and Ensembles already prove the
 route-without-segment pattern.
 
@@ -145,99 +182,112 @@ Fleet  Library  Runs  Scouts            [◆ Payments v2  ▾  ×]  [Filter sess
                                         └────────────────────────────────┘
 ```
 
-- The selection lives in the route, `#/fleet?stream=<id|default>`, as Scouts and Runs keep
-  their filters. It survives a reload and `mctl open` can link to it. The chip shows whenever a
-  filter is active, honouring the rule beside fleet search in `src/web/App.tsx` that a filter
-  must never act with nothing on screen saying so.
-- The filter is applied in the `fleet` memo in `App.tsx`, before `orderSessions`, exactly where
-  fleet search applies. Column counts, repository groups and arrow-key order then agree. The
-  backlog takes the same filter at `visibleBacklog`.
-- Needs-you counts per stream come from the daemon (R6). The attention inbox stays fleet-wide.
+- **The address (D14).** The selection lives in the route, `#/fleet?stream=<id|default>`, the
+  way Scouts and Runs keep their filters. It survives a reload, each window holds its own, and
+  `mctl open` can link to it. The chip shows whenever a filter is active, honouring the rule
+  beside fleet search in `src/web/App.tsx` that a filter never acts with nothing on screen
+  saying so.
+- **One filter point.** The filter is applied in the `fleet` memo in `App.tsx`, before
+  `orderSessions`, exactly where fleet search applies. Column counts, repository groups and
+  arrow-key order then agree. Search and stream filter combine. The backlog takes the same
+  filter at `visibleBacklog`.
+- **Residents (D10).** Resident cards are exempt from the stream filter.
+- **Needs-you (D11).** Each switcher row shows its daemon-computed needs-you count. The
+  attention inbox stays fleet-wide.
 
-**Dispatch field.** A **Work stream** combobox under Repo in `DispatchModal`, preselected as in
-R3, with **New work stream…** creating one inline. It touches `DispatchDraft`,
-`EMPTY_DISPATCH_DRAFT`, `draftsEqual`, `draftFromTask`, `taskUpdatePatch`,
-`nativeDispatchInput` and `DispatchSchema`, and optionally the voice form targets. The guided
-pass keeps its four steps. The field is prefilled, so it needs no step.
+**Dispatch field.** A **Work stream** combobox under Repo in `DispatchModal`:
+
+- It is preselected from the filter (D9), and **New work stream…** creates one inline.
+- It touches `DispatchDraft`, `EMPTY_DISPATCH_DRAFT`, `draftsEqual`, `draftFromTask`,
+  `taskUpdatePatch`, `nativeDispatchInput` and `DispatchSchema`, and optionally the voice form
+  targets.
+- The guided pass keeps its four steps. The field is prefilled, so it needs no step.
 
 **Session.** A stream chip in the `.detail-sub` band of `ConsoleDetail`, beside
-`ScheduleOriginChip`. Clicking it offers **Filter to this stream** and **Move to…**. An optional
-board-card swatch is added through the `DISPLAY_ITEMS` registry (`src/web/lib/board-card.ts`),
-as the change contracts require, and is off by default.
+`ScheduleOriginChip`. Clicking it offers **Filter to this stream** and **Move to…** (D8).
+
+**Card marker (D17).** A coloured marker in `SessionTile`'s `.tile-marks` while viewing all
+streams, omitted while filtered and for Default cards. It is registered in `DISPLAY_ITEMS`
+(`src/web/lib/board-card.ts`) as the change contracts require, shipped on, so the operator can
+still hide it.
 
 **Backlog.** The filter applies, the card shows the stream chip, and bulk edit gains **Move to
 stream**.
 
 **Work streams page.** A route without a top-bar segment, reached from the switcher and the
-command palette. It is modelled on `EnsembleRuns` and the recurring missions' archive:
+command palette, modelled on `EnsembleRuns` and the recurring missions' archive:
 
-- open streams with counts, repositories touched and needs-you;
-- rename, colour, **Mark complete** and delete (empty streams only);
-- a **Completed** section with **Reopen**.
+- open streams with counts, the repositories they touch, and needs-you;
+- rename, colour, **Mark complete** (section 3), and delete for a stream that never had a task;
+- a **Completed** section, paged, with **Reopen**.
 
 **Command palette.** A provider listing open streams ("Filter to Payments v2"), plus **New work
 stream**.
 
 ### 6. API, MCP and `mctl`
 
-**Routes.** All mutations are parsed with `parseBody` and limited to operator callers:
+**Routes (Phase 1).** All mutations are parsed with `parseBody` and limited to operator callers
+(D12):
 
-- `GET /api/work-streams` (`?status=completed&cursor=` for history)
+- `GET /api/work-streams` (`?status=archived&cursor=` for history)
 - `POST /api/work-streams`
-- `POST /api/work-streams/:id/update`
-- `POST /api/work-streams/:id/complete`
+- `POST /api/work-streams/:id/update` (name, colour)
+- `POST /api/work-streams/:id/complete`, with the dialog's choices: `backlog: "move-to-default" | "cancel"` and `closeSessions: boolean`
 - `POST /api/work-streams/:id/reopen`
 - `DELETE /api/work-streams/:id`
 
-**Task fields.**
+**Task fields (Phase 1).**
 
 - `DispatchSchema.workStreamId`.
-- `UpdateTaskFieldsSchema.workStreamId`. This is an annotation field, so it is editable in any
-  status, as labels are.
+- `UpdateTaskFieldsSchema.workStreamId`. This is an annotation field, editable in any status
+  (D8), as labels are.
 - `workStreamId` in the bulk-update schema.
 
-**MCP.**
+**MCP (Phase 3).**
 
-- `create_task.workStream`, a choice of `"inherit" | "default" | <open stream id>`.
+- `create_task.workStream`: `"inherit" | "default" | <open stream id>`. Omitting it inherits.
 - A `list_tasks.workStreamId` filter. The cursor hash in `readTaskPage`
   (`src/server/mcp-task-reads.ts`) must include it.
 - A `workStreamId` field in task results.
 - A read-only `list_work_streams`.
-- Creating, completing and deleting streams stay operator-only (decision D6).
+- No MCP tool creates, archives, reopens or deletes a stream (D12).
 
-**`mctl`.** `mctl ls --stream` (in `src/cli/commands/ls.ts` and the `home-dispatch` session-list
-schemas), `mctl run --stream`, and a `stream` field on rows. `docs/cli.md` gets matching
-entries.
+**`mctl` (Phase 3).** `mctl ls --stream` (in `src/cli/commands/ls.ts` and the `home-dispatch`
+session-list schemas), `mctl run --stream`, and a `stream` field on rows. `docs/cli.md` gets
+matching entries.
 
 ### 7. Change-contract checklist
 
-- `src/shared/work-stream.ts`: id format, `WorkStream` type, name normalization and the
-  readiness predicate. It must stay browser-safe, with no `node:` imports.
-- `src/shared/types.ts`:
+- **`src/shared/work-stream.ts`:**
+  - the id format, the `WorkStream` type and name normalization;
+  - the readiness predicate and the reopen rule.
+  - It must stay browser-safe, with no `node:` imports.
+- **`src/shared/types.ts`:**
   - `Task.workStreamId` and `TaskSummary.workStreamId`;
   - `ServerEvent` variants `work_stream_upsert` and `work_stream_remove`;
   - a snapshot field `workStreams`.
-- `src/server/db.ts`:
+- **`src/server/db.ts`:**
   - the table in the base schema;
   - `migrateWorkStreams`: the table, `addColumn(tasks, work_stream_id)`, then an index on
     `(work_stream_id, status)`;
   - `CURRENT_DATABASE_SCHEMA_VERSION` 170 to 171 with its log line;
-  - the `upsertTask` column list. This column is mutable, unlike `work_unit_id`'s `COALESCE`.
+  - the `upsertTask` column list;
   - an upgrade test.
-- `src/server/registry.ts`:
-  - the collection, `snapshot()`, and count recomputation on every task upsert or remove,
-    covering both the old and the new stream on a move;
-  - an explicit `LINE_INPUT_EVENTS` decision. Recommendation: leave it out, because the Line
-    reads no stream, and say so in the comment.
-- `src/web/useEventStream.ts`: `MissionState.workStreams` and exhaustive cases.
-- A new owner, `src/server/work-streams/` (manager and routes). The daemon stays the only
+- **`src/server/registry.ts`:**
+  - the collection and `snapshot()`;
+  - count recomputation on every task upsert or remove, for both the old and the new stream on a
+    move;
+  - an explicit `LINE_INPUT_EVENTS` decision: leave both events out, since the Line reads no
+    stream, and say so in the comment.
+- **`src/web/useEventStream.ts`:** `MissionState.workStreams` and exhaustive cases.
+- **A new owner, `src/server/work-streams/`** (manager and routes). The daemon stays the only
   writer, and Foreman reads over HTTP only.
-- Docs:
+- **Docs:**
   - a new `docs/work-streams.md`, linked from `docs/README.md`;
   - a glossary entry;
   - the `database-and-migrations.md` table paragraph;
   - a "not the same as" note in `work-units.md`;
-  - `cli.md`.
+  - `cli.md` in Phase 3.
 
 ### 8. Feature flag
 
@@ -246,90 +296,121 @@ Add `work-streams` at stage `preview` in `FEATURE_FLAGS`
 
 - the routes use `requireFeature`;
 - the snapshot field is gated;
-- the dashboard gates the switcher, Dispatch field, chips and page with `useFeatureFlag`.
+- the dashboard gates the switcher, Dispatch field, chips, card marker and page with
+  `useFeatureFlag`.
 
-With the flag off, stored stream ids are kept and ignored, so the fleet is one undivided view
-again. The flag follows the usual three pull requests: preview, default-on, retire.
+With the flag off, stored stream ids are kept and ignored, and the fleet is one undivided view
+again. The flag follows the usual three pull requests: preview, default-on, retire. When Phase 2
+ships, ask whether it gets a "what's new" card.
 
-## Out of scope for v1
+## Out of scope
 
-- Streams for sessions with no task (D1).
-- Grouping the board by stream, with stream frames like repository groups.
-- Per-stream Foreman concurrency caps or backlog autopilot priorities.
-- Sitrep grouped by stream.
-- Telemetry. When added, the stream id should be a scoped, hashed ref and never a metric
+- **Session-keyed streams (D1).** A session with no task stays in Default.
+- **More than one stream per task (D2), and nested streams.**
+- **Stream descriptions and Dispatch defaults** (repositories, workflow, harness, standing
+  instructions) (D15).
+- **Grouping the board by stream**, with stream frames like repository groups.
+- **Per-stream Foreman concurrency caps** or backlog autopilot priorities.
+- **Sitrep grouped by stream.**
+- **Telemetry.** When added, the stream id should be a scoped, hashed ref and never a metric
   dimension, and the name is never exported. It is not a second unscoped key like
   `work_unit_id`.
-- Automatic completion, after the recurring missions' `auto-on-conclusion` policy.
-- Stream-level defaults: standing instructions, repositories, workflow or harness for new
-  dispatches.
-- Membership in more than one stream, and nested streams.
-
-## Decisions needed
-
-| # | Question | Recommendation |
-|---|---|---|
-| D1 | Can a session with no task (discovered terminal, home session) join a stream? | Not in v1: it shows in Default. A note-key table with rotation handling can come later if it is missed. |
-| D2 | What blocks Mark complete? | Any active, hibernated or backlog task. Failed and cancelled count as finished. When backlog tasks block it, offer "Move N to Default" or "Cancel N" in the confirmation rather than making the operator hunt them down. |
-| D3 | A finished task in a completed stream resumes work. | Reopen the stream automatically and say so in a status notice. |
-| D4 | One stream per task, or many? | One. Labels already cover many-to-many tagging. |
-| D5 | Residents and the Copilot resident under a stream filter. | Residents are standing agents, not pieces of work: keep them in Default and keep resident cards visible under any filter, as their own band. |
-| D6 | May agents create, move or complete streams? | Agents may inherit, pick Default, or name an existing open stream. Creating, completing and deleting are operator-only in v1. |
-| D7 | Is "Default" a real row or the absence of a stream? | The absence: `NULL`. That needs no migration of existing tasks, and Default can never be completed by accident. |
-| D8 | Name. | "Work stream" in the UI and docs, `work_stream` in storage. "Stream" alone collides with the event stream and transcript stream in this codebase. |
+- **Automatic completion**, after the recurring missions' `auto-on-conclusion` policy.
 
 ## Verification
 
 **Unit tests (`test/`):**
 
-- the database upgrade from 170 opens and adds the column and index;
-- name rules and the uniqueness refusal;
-- the readiness predicate;
+- the database upgrade from 170 opens and adds the table, column and index;
+- the name rules, including uniqueness across archived streams;
+- the readiness predicate for every row of the table in section 3;
 - one case per row of the [creation-path table](#4-how-a-new-task-gets-its-stream);
+- the reopen rule: a terminal task becoming active, a requeue, and an inherited new task each
+  reopen an archived stream, in the same write;
 - snapshot bounds and count recomputation on a move;
-- route refusals: completing while not ready, and dispatching or moving into a completed stream;
-- the MCP `list_tasks` filter and its cursor hash.
+- route refusals:
+  - completing while running or hibernated work remains;
+  - dispatching or moving into an archived stream;
+  - deleting a stream that ever had a task.
 
 **Playwright specs (`e2e/specs/`), with fake agents and selection by role or label:**
 
-- `work-stream-filter.spec.ts`: two tasks in two repositories in one stream and one in Default.
-  Filtering shows only the stream's cards, the chip is visible, the filter survives a reload,
-  and a hidden needs-you session is counted in the switcher.
-- `work-stream-dispatch.spec.ts`: creating a stream inline from Dispatch, and the
+- **`work-stream-filter.spec.ts`:**
+  - two tasks in two repositories in one stream and one in Default;
+  - filtering shows only the stream's cards, resident cards stay, the chip is visible, and the
+    filter survives a reload;
+  - a hidden needs-you session is counted in the switcher;
+  - the card marker shows under All and not while filtered.
+- **`work-stream-dispatch.spec.ts`:** creating a stream inline from Dispatch, and the
   preselection when the fleet is filtered.
-- `work-stream-move.spec.ts`: moving a running session through its chip.
-- `work-stream-complete.spec.ts`: Mark complete is disabled with its reason while a task runs,
-  enabled once the stream is done; the stream leaves the switcher, appears under Completed, and
-  can be reopened. A new modal calls `expectContentClearsBorder`.
+- **`work-stream-move.spec.ts`:** moving a running session through its chip, and a backlog card
+  through bulk edit.
+- **`work-stream-complete.spec.ts`:**
+  - Mark complete is disabled with its reason while a task runs;
+  - with only backlog left, the dialog requires Move or Cancel, and it offers to close open
+    sessions;
+  - the stream leaves the switcher, appears under Completed, and can be reopened.
+  - The new modal calls `expectContentClearsBorder`.
+- **`work-stream-reopen.spec.ts`:** requeuing a finished task of an archived stream brings the
+  stream back with its notice.
 
 **Definition of done:** the repository's usual gates (`typecheck`, `lint`, `konsistent`,
 `build`, `smoke`, `test:e2e`).
 
 ## Phases
 
-1. **Foundation, behind the flag, no UI.** The table and column, the shared module, routes,
-   snapshot and events, the stream resolver in `TaskManager.create` with every creation path
-   from section 4 (Default where no choice exists yet), and the Dispatch and task-update fields.
-   Unit tests.
-2. **Dashboard v1.** The Fleet switcher with the route filter and needs-you counts, the Dispatch
-   field with inline creation, the session chip with Move, the backlog filter, chip and bulk
-   move, and the Work streams page with complete, reopen, rename and delete. The four
-   Playwright specs and `docs/work-streams.md`. This is the first phase an operator can use.
-3. **Agents and CLI.** MCP `create_task`, `list_tasks` and `list_work_streams`; `mctl ls` and
-   `mctl run` `--stream`; stream fields on recurring missions and task sources; the palette
-   provider; the optional card swatch.
-4. **Later, as use shows the need.** Group-by-stream board frames, per-stream Foreman caps,
-   Sitrep grouping, the telemetry ref, automatic completion, membership for sessions with no
-   task, then the flag's default-on and retirement pull requests.
+0. **Mock-ups for review (D22). No implementation starts until this is done.**
+   - At least five distinct designs for each view the feature touches:
+     1. the stream switcher in the top bar;
+     2. the board filtered to one stream;
+     3. the stream marker on board cards while viewing all streams;
+     4. the console rail filtered to one stream;
+     5. the Work stream field in Dispatch, with inline creation;
+     6. the stream chip and Move in the session detail;
+     7. the backlog: card chip, filter and bulk move;
+     8. the Work streams page, with its Completed section;
+     9. the Mark complete dialog;
+     10. the reopen notice;
+     11. the command palette entries.
+   - Each view's designs sit side by side on one self-contained page, written under the
+     git-ignored `docs/mockups/work-streams/` as the mockups skill requires.
+   - Jordan selects one design per view. The selected mock-ups move beside this plan in
+     `docs/plans/work-streams/` and are committed with it. This plan is then updated to match
+     them, and the rejected designs stay uncommitted.
+1. **Foundation, behind the flag, no UI.**
+   - The table and column, the shared module, routes, snapshot and events.
+   - The stream resolver in `TaskManager.create` with automatic inheritance on every path in
+     section 4, and the reopen rule.
+   - The Dispatch and task-update fields.
+   - Unit tests.
+2. **Dashboard: the first usable release (D20).**
+   - The Fleet switcher with the address filter, needs-you counts and the resident exemption.
+   - The Dispatch field with inline creation.
+   - The session chip with Move, and the card marker.
+   - The backlog filter, chip and bulk move.
+   - The Work streams page with complete, reopen, rename, colour and delete.
+   - The five Playwright specs and `docs/work-streams.md`.
+3. **Agents and command line.**
+   - MCP `create_task.workStream`, `list_tasks.workStreamId` and `list_work_streams`.
+   - `mctl ls` and `mctl run` with `--stream`.
+   - Stream fields on recurring missions and task sources.
+   - The command palette provider.
+4. **Later, as use shows the need.**
+   - Grouping the board by stream, per-stream Foreman caps and Sitrep grouping.
+   - The telemetry ref and automatic completion.
+   - Stream descriptions and Dispatch defaults.
+   - The flag's default-on and retirement pull requests.
 
 ## Risks
 
 - **Threading.** There are about twenty creation paths, and four of them are missing from the
-  work units table today. One resolver and one table-driven test is the guard against a path
-  silently landing in Default.
+  work units table today. One resolver and one table-driven test guard against a path silently
+  landing in Default.
+- **The reopen rule.** It must sit on the task write path itself, not in each caller, or a
+  future path that revives a task will leave live work inside an archive.
 - **Count freshness.** Counts must come from SQLite on the daemon, because the browser's task
   map is pruned. Recompute them from the task write paths, not from a timer.
 - **Hidden attention.** A filtered fleet must never hide a needs-you signal without counting it
-  somewhere visible (R6).
+  somewhere visible (D11).
 - **Board order.** Filter before `orderSessions`, never at render time, or arrow keys will walk
   cards that are not drawn.

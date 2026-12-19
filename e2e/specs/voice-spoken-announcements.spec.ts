@@ -1207,6 +1207,13 @@ type LateSnapshot = Window & { snapshotDelivered?: boolean; clockProbes?: ClockP
 // late, so the handshake is too wide and the overlay probes as soon as the snapshot lands, and
 // release that probe only once the clock is installed. Any later probe waits for the pause, as
 // one sent after the install does on the runner.
+//
+// The overlay abandons a probe 500 ms after sending it, on a deadline set before the install, and
+// that deadline once had to cover the hold, the install and the daemon's answer. On some CI
+// runners it did not: the deadline ran out after the install but before the answer, so the held
+// probe failed with a `TimeoutError` and never landed across the install. The held probe keeps
+// the overlay's own cancel but not that deadline, and the route holds it past the deadline every
+// time, so the runner's speed no longer decides the outcome.
 async function pausePlaybackClockAcrossProbe(page: Page) {
   await page.addInitScript(() => {
     const win = window as LateSnapshot;
@@ -1217,8 +1224,21 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
       const headers = new Headers(init.headers);
       headers.set("x-e2e-time-origin", String(performance.timeOrigin));
       const probe: ClockProbe = { sent: performance.now() };
-      (win.clockProbes ??= []).push(probe);
-      const response = fetch(input, { ...init, headers });
+      const probes = win.clockProbes ??= [];
+      probes.push(probe);
+      let signal = init.signal;
+      if (probes.length === 1 && init.signal) {
+        // The first marked probe is the one the route holds across the install.
+        const overlay = init.signal;
+        const held = new AbortController();
+        const follow = () => {
+          if ((overlay.reason as Error | undefined)?.name !== "TimeoutError") held.abort(overlay.reason);
+        };
+        if (overlay.aborted) follow();
+        else overlay.addEventListener("abort", follow, { once: true });
+        signal = held.signal;
+      }
+      const response = fetch(input, { ...init, headers, signal });
       void response.then(res => Object.assign(probe, { received: performance.now(), ok: res.ok, status: res.status }),
         (error: Error) => Object.assign(probe, { received: performance.now(), ok: false, error: error.name }));
       return response;
@@ -1251,15 +1271,20 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
   const t0 = Date.now();
   await page.route(config, async route => {
     const origin = route.request().headers()["x-e2e-time-origin"];
-    routed.push(`+${Date.now() - t0}ms ${pausing || origin === undefined ? "fallback" : first ? "install" : "hold"}`);
-    if (pausing || origin === undefined) return route.fallback();
+    const kind = pausing || origin === undefined ? "fallback" : first ? "install" : "hold";
+    const at = (step: string) => routed.push(`+${Date.now() - t0}ms ${step}`);
+    at(kind);
+    if (kind === "fallback") return route.fallback();
     if (first) {
       first = false;
-      // The probe gives up after 500 ms, so install while holding it rather than after a poll.
+      // Outlast the overlay's 500 ms probe deadline before installing, as slow CI runners did,
+      // then install while still holding the probe rather than after a poll.
+      await new Promise(resolve => setTimeout(resolve, 600));
       await page.clock.install({ time: new Date(Number(origin)) });
+      at("installed");
       installed.resolve();
     } else await paused.promise;
-    await route.continue().catch((error: Error) => { routed.push(`+${Date.now() - t0}ms continue failed: ${error.name}`); });
+    await route.continue().then(() => at(`${kind} continued`), (error: Error) => at(`${kind} continue failed: ${error.name}`));
   });
   await page.reload();
   await installed.promise;

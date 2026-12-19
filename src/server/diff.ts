@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
-import { run } from "./util/exec.ts";
+import { run, runUnanswered } from "./util/exec.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
 import { readPatchPrefix, streamGit } from "./git/patch-prefix.ts";
 import { clipUtf8Bytes, decodeUtf8Whole, utf8Bytes } from "./util/utf8.ts";
@@ -121,13 +121,62 @@ export async function computeCommitDiff(cwd: string | null, sha: string): Promis
  * against the *current* mainline, not a possibly-stale local branch.
  */
 export async function sourceRef(cwd: string): Promise<string | null> {
-  const head = await git(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  if (head.code === 0 && head.stdout.trim()) return head.stdout.trim(); // e.g. "origin/main"
-  const refs = ["origin/main", "origin/master", "main", "master"];
-  const results = await Promise.all(refs.map((ref) =>
-    git(cwd, ["rev-parse", "--verify", "--quiet", ref])));
+  return (await sourceRefAnswer(cwd)).ref;
+}
+
+/** The refs `sourceRef` tries after origin's HEAD, in order. */
+const SOURCE_REF_CANDIDATES = ["origin/main", "origin/master", "main", "master"] as const;
+/** The same candidates as full ref names, so a tag or other ref of the same short name cannot shadow one. */
+const QUALIFIED_SOURCE_REFS: Record<(typeof SOURCE_REF_CANDIDATES)[number], string> = {
+  "origin/main": "refs/remotes/origin/main",
+  "origin/master": "refs/remotes/origin/master",
+  main: "refs/heads/main",
+  master: "refs/heads/master",
+};
+
+/**
+ * `sourceRef`'s answer, and whether Git settled every question that answer rests on. `complete`
+ * is false when origin's HEAD, or a candidate ahead of the one chosen, did not come back as
+ * plainly absent: it never answered (killed, timed out, stopped or not started), or it failed for
+ * another reason, such as a malformed or broken ref. The ref may then not be the one `sourceRef`
+ * would choose, and a null ref does not prove there is none. `ref` is chosen exactly as
+ * `sourceRef` chooses it.
+ *
+ * With `qualified`, every lookup names the full ref (`refs/heads/main`, not `main`), and
+ * `fullRef` is what to resolve: a short name resolves a tag before a branch, so a tag `main` would
+ * otherwise stand in for the branch. `ref` stays the short name for display.
+ */
+export async function sourceRefAnswer(
+  cwd: string,
+  options: { signal?: AbortSignal; run?: typeof run; qualified?: boolean } = {},
+): Promise<{ ref: string | null; fullRef: string | null; complete: boolean }> {
+  const ask = (args: string[]) =>
+    (options.run ?? run)("git", ["-C", cwd, ...args], { timeoutMs: 15000, ...(options.signal ? { signal: options.signal } : {}) });
+  const qualified = options.qualified === true;
+  // `-q`: a ref that is missing or not symbolic exits 1 quietly, so 128 is left meaning a failure.
+  const head = await ask(["symbolic-ref", "-q", ...(qualified ? [] : ["--short"]), "refs/remotes/origin/HEAD"]);
+  const target = head.stdout.trim();
+  if (head.code === 0 && target) {
+    // e.g. "origin/main", or with `qualified` "refs/remotes/origin/main"
+    return { ref: qualified ? target.replace(/^refs\/(?:remotes|heads)\//, "") : target, fullRef: target, complete: true };
+  }
+  const results = await Promise.all(SOURCE_REF_CANDIDATES.map((ref) =>
+    ask(["rev-parse", "--verify", "--quiet", qualified ? QUALIFIED_SOURCE_REFS[ref] : ref])));
   const index = results.findIndex((result) => result.code === 0 && result.stdout.trim());
-  return index < 0 ? null : refs[index]!;
+  const asked = index < 0 ? results : results.slice(0, index);
+  const complete = refAbsent(head) && asked.every(refAbsent);
+  const ref = index < 0 ? null : SOURCE_REF_CANDIDATES[index]!;
+  return { ref, fullRef: ref === null ? null : qualified ? QUALIFIED_SOURCE_REFS[ref] : ref, complete };
+}
+
+/**
+ * A lookup that proves its ref is not there: answered, exit 1, nothing on stderr. Both
+ * `symbolic-ref -q` and `rev-parse --verify --quiet` exit 1 silently for a missing ref; a broken
+ * one also exits 1 from `rev-parse` but warns ("ignoring broken ref"), and a malformed origin HEAD
+ * exits 128 from `symbolic-ref`. Neither of those proves absence.
+ */
+function refAbsent(result: Awaited<ReturnType<typeof run>>): boolean {
+  return !runUnanswered(result) && result.code === 1 && !result.stderr.trim();
 }
 
 /**

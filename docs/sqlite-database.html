@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>206</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>209</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -761,6 +761,15 @@ LIMIT 20;
                 <div class="table-row"><code>session_retro_starts</code><p>One row per session a memory retro was started for, so the retro offer stays withdrawn after a restart. Removed when the session row is removed.</p></div>
                 <div class="table-row"><code>session_retro_corrections</code><p>One row per session whose human steered it, written the first time the transcript half of retro worthiness flips while the preview is on, so a completion after a restart still sees it. Pruned after 180 days at daemon start.</p></div>
                 <div class="table-row"><code>retro_outcome_reports</code><p>One row per retro report (<code>report_retro_outcome</code>): the completion it targets, the session and task that made it, its result, review, commits and the lesson fields the daemon computed. Unattached until a <code>task_outcomes</code> row exists for its target; the lesson rows are written when it attaches. A completion that takes one retires the task's other waiting reports.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Agent setup for a repository</strong><span>3 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>repo_setup_prompts</code><p>One row per repository, keyed by its main checkout root: when its 7-day Not now ends (<code>quiet_until</code>, on the daemon&#39;s clock) and when Never was first chosen (<code>never_at</code>). Written only while the <code>repo-setup</code> preview is on. An expired quiet period is ignored when read, so nothing sweeps it. See <a href="repo-setup.md#state">Agent setup state</a>.</p></div>
+                <div class="table-row"><code>repo_setup_tasks</code><p>Append-only: one row per setup task Mission Control files, with its repository and filing time, written before the task under the id it reserves. It is a setup task&#39;s one identity and outlives the task. Triggers refuse every update and delete.</p></div>
+                <div class="table-row"><code>repo_setup_prs</code><p>Append-only: the unmerged pull request URLs of a setup task, copied by <code>deleteTask</code> before it deletes the task&#39;s bindings, so an earlier run&#39;s pull request stays findable. Triggers refuse every update and delete.</p></div>
               </div>
             </details>
 

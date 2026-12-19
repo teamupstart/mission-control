@@ -1,12 +1,12 @@
 import { createHash } from "node:crypto";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath as realpathAsync, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { WORKTREE_POOLS_DIR } from "../config.ts";
 import { locateExecutableSync } from "../executables/locator.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
-import { run } from "./exec.ts";
+import { run, runUnanswered } from "./exec.ts";
 
 const bareConfigCache = new Map<string, { source: string; bare: boolean }>();
 
@@ -51,6 +51,44 @@ function runGitSync(args: string[], maxBuffer = 64 * 1024): SpawnSyncReturns<str
   return spawnSync(executable.path, args, { encoding: "utf8", env: executable.env, timeout: 4_000, maxBuffer });
 }
 
+/**
+ * What a repository's config says about `core.bare` without asking Git: the plain-syntax answer,
+ * or the cached one for an unchanged cacheable config. Undefined means only Git can say.
+ */
+function bareFromConfigSource(dir: string, source: string): boolean | undefined {
+  const literal = literalBareConfig(source);
+  if (literal !== null) return literal;
+  const cached = bareConfigCache.get(dir);
+  return bareConfigCacheable(source) && cached?.source === source ? cached.bare : undefined;
+}
+
+/**
+ * Ordinary configs are stable across discovery ticks. Both include and includeIf can change
+ * independently, so Git re-reads them rather than trusting the parent's cache.
+ */
+function bareConfigCacheable(source: string): boolean {
+  return !/^\s*\[\s*include/im.test(source);
+}
+
+/** The Git call that reads `core.bare` the way Git itself would, includes and all. */
+function bareConfigArgs(dir: string): string[] {
+  return [`--git-dir=${dir}`, "config", "--file", join(dir, "config"), "--includes", "--type=bool", "--get", "core.bare"];
+}
+
+/** Git's answer to `bareConfigArgs`, remembered for a cacheable config. Null for any answer that is not one. */
+function bareFromGitAnswer(dir: string, source: string, status: number, stdout: string, stderr: string): boolean | null {
+  if (status !== 0 && status !== 1) return null;
+  const value = stdout.trim();
+  if (status === 0 && value !== "true" && value !== "false") return null;
+  if (status === 1 && (value || stderr.trim())) return null;
+  const bare = value === "true";
+  if (bareConfigCacheable(source)) {
+    if (bareConfigCache.size >= 256) bareConfigCache.delete(bareConfigCache.keys().next().value!);
+    bareConfigCache.set(dir, { source, bare });
+  }
+  return bare;
+}
+
 /** Keep ordinary checkouts cheap; Git parses quoted, included, or unsupported configs. */
 function bareGitDirectory(dir: string): boolean | null {
   let source: string;
@@ -59,27 +97,11 @@ function bareGitDirectory(dir: string): boolean | null {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : null;
   }
-  const literal = literalBareConfig(source);
-  if (literal !== null) return literal;
-  // Ordinary configs are stable across discovery ticks. Both include and includeIf can
-  // change independently, so Git re-reads them rather than trusting the parent's cache.
-  const cacheable = !/^\s*\[\s*include/im.test(source);
-  const cached = bareConfigCache.get(dir);
-  if (cacheable && cached?.source === source) return cached.bare;
-  const result = runGitSync([
-    `--git-dir=${dir}`, "config", "--file", join(dir, "config"), "--includes",
-    "--type=bool", "--get", "core.bare",
-  ]);
-  if (!result || result.error || result.signal || (result.status !== 0 && result.status !== 1)) return null;
-  const value = result.stdout.trim();
-  if (result.status === 0 && value !== "true" && value !== "false") return null;
-  if (result.status === 1 && (value || result.stderr.trim())) return null;
-  const bare = value === "true";
-  if (cacheable) {
-    if (bareConfigCache.size >= 256) bareConfigCache.delete(bareConfigCache.keys().next().value!);
-    bareConfigCache.set(dir, { source, bare });
-  }
-  return bare;
+  const known = bareFromConfigSource(dir, source);
+  if (known !== undefined) return known;
+  const result = runGitSync(bareConfigArgs(dir));
+  if (!result || result.error || result.signal || result.status === null) return null;
+  return bareFromGitAnswer(dir, source, result.status, result.stdout, result.stderr);
 }
 
 /** Preserve unknown metadata/config state so ownership walks cannot cross it. */
@@ -192,6 +214,104 @@ export function mainRepoRoot(cwd: string | null): string | null {
   // Non-bare metadata outside `<root>/.git` has no main checkout we can prove.
   if (basename(common) !== ".git" || bareGitDirectory(common) !== false) return null;
   return realPath(dirname(common));
+}
+
+/** How an asynchronous lookup asks Git: the runner (`run` by default) and a signal that ends it. */
+export interface GitLookupOptions {
+  signal?: AbortSignal;
+  run?: typeof run;
+}
+
+/**
+ * `mainRepoRoot` without blocking the event loop, for a caller with a deadline. The same walk,
+ * through the same config decisions (`bareFromConfigSource`, `bareFromGitAnswer`) and cache, so the
+ * two always agree; only the reads are asynchronous and the one Git fallback is a cancellable
+ * child. A stopped lookup answers null, and its caller reads the signal to tell that apart.
+ */
+export async function mainRepoRootAsync(cwd: string | null, options: GitLookupOptions = {}): Promise<string | null> {
+  if (!cwd) return null;
+  const found = await resolveGitDirAsync(cwd, options);
+  if (!found || options.signal?.aborted) return null;
+  const common = await commonDirAsync(found.gitDir);
+  if ((await bareRepositoryStatusAsync(common, options)) === true) return realPathAsync(common);
+  if (options.signal?.aborted) return null;
+  if (basename(common) !== ".git" || (await bareGitDirectoryAsync(common, options)) !== false) return null;
+  return realPathAsync(dirname(common));
+}
+
+async function bareGitDirectoryAsync(dir: string, options: GitLookupOptions): Promise<boolean | null> {
+  let source: string;
+  try {
+    source = await readFile(join(dir, "config"), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : null;
+  }
+  const known = bareFromConfigSource(dir, source);
+  if (known !== undefined) return known;
+  if (options.signal?.aborted) return null;
+  const result = await (options.run ?? run)("git", bareConfigArgs(dir), {
+    timeoutMs: 4_000,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  if (runUnanswered(result) || result.code === null) return null;
+  return bareFromGitAnswer(dir, source, result.code, result.stdout, result.stderr);
+}
+
+async function bareRepositoryStatusAsync(dir: string, options: GitLookupOptions): Promise<boolean | null> {
+  try {
+    if (!(await stat(join(dir, "HEAD"))).isFile()
+      || !(await stat(join(dir, "objects"))).isDirectory()
+      || !(await stat(join(dir, "refs"))).isDirectory()) return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? false : null;
+  }
+  return bareGitDirectoryAsync(dir, options);
+}
+
+async function resolveGitDirAsync(cwd: string, options: GitLookupOptions): Promise<{ gitDir: string; root: string } | null> {
+  let dir = cwd;
+  for (;;) {
+    if (options.signal?.aborted) return null;
+    const bare = await bareRepositoryStatusAsync(dir, options);
+    if (bare === null) return null;
+    if (bare) return { gitDir: dir, root: dir };
+    const dotGit = join(dir, ".git");
+    let isDir: boolean;
+    try {
+      isDir = (await stat(dotGit)).isDirectory();
+    } catch {
+      const parent = dirname(dir);
+      if (parent === dir) return null;
+      dir = parent;
+      continue;
+    }
+    if (isDir) return { gitDir: dotGit, root: dir };
+    try {
+      const gitDir = gitfileDirectory(dir, await readFile(dotGit, "utf8"));
+      if (gitDir) return { gitDir, root: dir };
+    } catch {
+      /* unreadable .git file - fall through */
+    }
+    return null;
+  }
+}
+
+async function commonDirAsync(gitDir: string): Promise<string> {
+  try {
+    const rel = (await readFile(join(gitDir, "commondir"), "utf8")).trim();
+    return isAbsolute(rel) ? rel : resolve(gitDir, rel);
+  } catch {
+    return gitDir;
+  }
+}
+
+async function realPathAsync(p: string): Promise<string> {
+  try {
+    return await realpathAsync(p);
+  } catch {
+    return p;
+  }
 }
 
 /** Canonical identity used by the daemon-owned native worktree allocator. */

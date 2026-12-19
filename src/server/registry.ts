@@ -830,6 +830,7 @@ const LINE_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   // `repo_index_changed` too: which directories are indexed feeds the Dispatch picker only.
   // `repo_clone_changed` likewise: a clone job's progress is no stage figure, and a clone that
   // lands reaches the Line through its own index and task frames.
+  // `repo_setup_changed` too: a repository's agent setup choices feed the new-task form's note only.
   // `pipeline_upsert` / `pipeline_remove` are DELIBERATELY absent, and the question was
   // asked rather than skipped. The Line folds Mission Control's own execution - its
   // sessions, tasks, runs and ensembles - and a pipeline run is a second engine's, which
@@ -2537,6 +2538,11 @@ export class Registry extends EventEmitter {
   /** Announce a clone job's change, so every open window re-reads the clone list. Carries the job id only. */
   emitRepoCloneChanged(id: string): void {
     this.emitEvent({ type: "repo_clone_changed", id });
+  }
+
+  /** Announce a repository's changed agent setup state, so an open new-task form re-reads its view. */
+  emitRepoSetupChanged(repoRoot: string): void {
+    this.emitEvent({ type: "repo_setup_changed", repoRoot });
   }
 
   /** Announce a saved database backup config, so every open Storage panel re-reads it. */

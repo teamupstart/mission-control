@@ -38,6 +38,7 @@ Mission Control's product reference is organized by feature below.
 - [Managed repository plans](managed-plans.md)
 - [Automatic settings snapshots](configuration.md#automatic-settings-snapshots)
 - [Repository memory](repository-memory.md)
+- [Agent setup for a repository](repo-setup.md): the deterministic setup check, Not now and Never per repository, and the contract the setup nudges build on, behind the `repo-setup` preview.
 - [User interface](ui.md)
 - [GitHub Inspector and shipping](inspector-and-shipping.md)
 - [Worktrees and checks](worktrees-and-checks.md)

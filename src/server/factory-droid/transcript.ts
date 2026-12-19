@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, ftruncateSync, openSync, readSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { TranscriptMessage } from "@shared/types.ts";
@@ -70,20 +70,38 @@ export function openFactoryTranscript(home: string, key: string) {
     throw error;
   }
 
-  let pending: { id: string; evidence: FactoryEvidence } | undefined;
+  let pending: { id: string; evidence: FactoryEvidence; settled?: TranscriptMessage | null } | undefined;
   let closed = false;
+  let rollbackOffset: number | undefined;
+  function rollbackAppend() {
+    if (rollbackOffset === undefined) return;
+    if (fstatSync(fd).size > rollbackOffset) ftruncateSync(fd, rollbackOffset);
+    rollbackOffset = undefined;
+  }
   function append(record: TranscriptMessage) {
-    writeFileSync(fd, JSON.stringify(record) + "\n");
+    const line = JSON.stringify(record) + "\n";
+    rollbackAppend();
+    // The owned descriptor is the sole writer. Keep the last complete boundary
+    // until all bytes have landed; writeFileSync can throw after writing a prefix.
+    rollbackOffset = fstatSync(fd).size;
+    try {
+      writeFileSync(fd, line);
+      rollbackOffset = undefined;
+    } catch (error) {
+      try { rollbackAppend(); } catch { /* Keep the boundary for the next attempt. */ }
+      throw error;
+    }
+  }
+  function clearPending() {
+    if (!pending) return;
+    pending = undefined;
+    liveTurns.delete(path);
   }
   function finish() {
     if (!pending) return;
-    try {
-      const settled = pending.evidence.project(pending.id, true);
-      if (settled) append(settled);
-    } finally {
-      pending = undefined;
-      liveTurns.delete(path);
-    }
+    pending.settled ??= pending.evidence.project(pending.id, true);
+    if (pending.settled) append(pending.settled);
+    clearPending();
   }
 
   return {
@@ -97,15 +115,17 @@ export function openFactoryTranscript(home: string, key: string) {
       append({ id: randomUUID(), role: "user", text: clean, ts: Date.now(), tools: [] });
       const id = randomUUID();
       pending = { id, evidence };
-      liveTurns.set(path, () => evidence.project(id));
+      liveTurns.set(path, () => pending?.settled ?? evidence.project(id));
     },
     finish,
     close() {
       if (closed) return;
-      closed = true;
       try {
         finish();
+        rollbackAppend(); // A failed prompt append may have left no pending turn.
       } finally {
+        closed = true;
+        clearPending();
         closeSync(fd);
       }
     },

@@ -160,8 +160,11 @@ and observed tool activity while the turn is still running. Reopening the conver
 reads the current snapshot, not a replay of the deltas. Droid's final assistant message
 replaces the corresponding streamed blocks. The daemon appends one display record for
 the assistant side of each turn, also retaining accepted partial evidence on interrupt,
-connection loss or orderly daemon shutdown. A hard daemon kill can lose the in-memory
-snapshot. Resume does not import native history or replace old text-only records.
+connection loss or orderly daemon shutdown. If writing the settled reply fails, the
+driver retires and retries the same record on close. It reports the confirmed turn
+complete only if the retry succeeds; otherwise it reports the transcript write failure.
+A hard daemon kill can lose the in-memory snapshot. Resume does not import native
+history or replace old text-only records.
 
 The driver matches notifications to the bound session and its one active send, then
 matches progress and results to a tool invocation in that turn. Current JSON-RPC tool

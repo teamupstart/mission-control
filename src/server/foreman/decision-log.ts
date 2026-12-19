@@ -48,8 +48,21 @@ export interface CompletionDecisionRecord {
   outcome: PromptedCompletionOutcome;
   summary: string;
   gaps: readonly { id: string; kind?: string }[];
-  /** The workflow run a `workflow_claimed` decision started. */
+  /** The workflow run a `workflow_claimed` or submitted decision started. */
   runId?: string;
+  /**
+   * On a second decision for a generation that was already consumed - an unstarted workflow
+   * submitted after its `retired` or `held` decision - the earlier outcome. The earlier line is
+   * never rewritten; this one records what followed it.
+   */
+  previousOutcome?: PromptedCompletionOutcome;
+  /** Who acted, on an unstarted-workflow submit: the operator, or Foreman at the end of its countdown. */
+  origin?: "operator" | "foreman";
+  /**
+   * On an unstarted-workflow submit the workflow refused, the refusal's code. The outcome still
+   * names the request; a line that carries `refused=` started no run, so a count of starts skips it.
+   */
+  refused?: string;
 }
 
 function oneLine(text: string, max: number): string {
@@ -73,12 +86,49 @@ export function formatCompletionDecision(record: CompletionDecisionRecord): stri
     `generation=${record.generation}`,
     `episode=${token(record.episodeKey)}`,
   ];
+  if (record.previousOutcome) fields.push(`previous=${record.previousOutcome}`);
+  if (record.origin) fields.push(`origin=${record.origin}`);
   if (record.runId) fields.push(`run=${token(record.runId)}`);
+  if (record.refused) fields.push(`refused=${token(record.refused)}`);
   if (record.gaps.length > 0) {
     fields.push(`gaps=${record.gaps.map((gap) => gap.kind ? `${token(gap.id)}:${token(gap.kind)}` : token(gap.id)).join(",")}`);
   }
   const summary = oneLine(record.summary, SUMMARY_MAX);
   if (summary) fields.push(`summary=${JSON.stringify(summary)}`);
+  return fields.join(" ");
+}
+
+/**
+ * One unstarted-workflow auto-submit event that is not itself a completion decision: Foreman armed
+ * the countdown after its precondition was sent, or the operator held it. A submit, and a submit
+ * the workflow refused, are completion decisions (`recordCompletionDecision`) with their origin.
+ */
+export interface UnstartedWorkflowEventRecord {
+  at: number;
+  event: "armed" | "held";
+  origin: "operator" | "foreman";
+  sessionId: string;
+  sessionName: string;
+  generation: number;
+  episodeKey: string;
+  cause: string;
+  /** When an armed countdown submits. */
+  dueAt?: number | null;
+}
+
+export function formatUnstartedWorkflowEvent(record: UnstartedWorkflowEventRecord): string {
+  const fields = [
+    new Date(record.at).toISOString(),
+    "[foreman] unstarted-workflow",
+    `event=${record.event}`,
+    `origin=${record.origin}`,
+    `session=${token(record.sessionId)}`,
+    `name=${JSON.stringify(oneLine(record.sessionName, NAME_MAX))}`,
+    `generation=${record.generation}`,
+    `episode=${token(record.episodeKey)}`,
+    `cause=${token(record.cause)}`,
+  ];
+  if (typeof record.dueAt === "number") fields.push(`due=${new Date(record.dueAt).toISOString()}`);
   return fields.join(" ");
 }
 
@@ -100,6 +150,18 @@ export function recordCompletionDecision(
   record: CompletionDecisionRecord,
   path: string = foremanLogPath(),
 ): string | null {
+  return appendForemanLogLine(formatCompletionDecision(record), path);
+}
+
+/** Append one unstarted-workflow event line, with `recordCompletionDecision`'s rotation and failure rules. */
+export function recordUnstartedWorkflowEvent(
+  record: UnstartedWorkflowEventRecord,
+  path: string = foremanLogPath(),
+): string | null {
+  return appendForemanLogLine(formatUnstartedWorkflowEvent(record), path);
+}
+
+function appendForemanLogLine(line: string, path: string): string | null {
   try {
     let size = 0;
     try {
@@ -109,7 +171,7 @@ export function recordCompletionDecision(
       size = 0;
     }
     if (size >= FOREMAN_LOG_MAX_BYTES) renameSync(path, `${path}.1`);
-    appendFileSync(path, `${formatCompletionDecision(record)}\n`, { mode: 0o600 });
+    appendFileSync(path, `${line}\n`, { mode: 0o600 });
     return null;
   } catch (err) {
     // An unwritable state directory costs the audit line, never the decision. Report only

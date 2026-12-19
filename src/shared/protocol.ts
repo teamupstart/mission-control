@@ -209,6 +209,7 @@ import {
   workflowCommandEvidenceContent,
 } from "./workflow.ts";
 import type {
+  WorkflowDraftGraph,
   WorkflowEvidenceCoverageClaim,
   WorkflowEvidenceReadinessResult,
   WorkflowPersonaReviewInput,
@@ -1959,6 +1960,7 @@ export const ATTENTION_SNOOZE_RULES = [
   "silent-working",
   "unfinished-work",
   "workflow-parked",
+  "workflow-unstarted",
 ] as const satisfies readonly StallKind[];
 /** A stall rule a Stuck snooze can name. */
 export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
@@ -2875,6 +2877,13 @@ export const ForemanConfigSchema = z.object({
   keepShipTasksMoving: z.boolean().default(true),
   /** Quiet minutes before the first pre-PR recovery attempt. */
   shipRecoveryMinutes: z.number().int().min(1).max(1440).default(20),
+  /**
+   * Whether Foreman submits a bound Foreman Complete workflow that has not started after finished
+   * work, once its one continuation (or first held-gap relay) has had `shipRecoveryMinutes` to
+   * land. Read only under the `foreman-workflow-auto-submit` preview; off, every such session gets
+   * the inbox notice and Submit now only. Protected: it enables an unattended action.
+   */
+  autoSubmitUnstartedWorkflows: z.boolean().default(true),
   /**
    * Whether Foreman schedules the BACKLOG on its own - reading every item, working out
    * what depends on what, and then handing one at a time to an idle agent or to a fresh
@@ -6180,6 +6189,7 @@ export type SpendReportBody = z.infer<typeof SpendReportSchema>;
  */
 export const ForemanHeartbeatSchema = z.object({
   workerId: z.string().min(1),
+  liveWork: z.object({ kind: z.enum(["acquire", "release"]), id: z.uuid() }).optional(),
 });
 export type ForemanHeartbeat = z.infer<typeof ForemanHeartbeatSchema>;
 
@@ -6224,7 +6234,12 @@ export interface ForemanLeaseResult {
   expiresAt: number;
   /** The worker that currently holds the lease (yours or someone else's). */
   holder: string;
+  /** Present once the daemon can own timed Foreman work. */
+  liveRun?: "unbounded" | "live" | "draining";
 }
+
+/** Relative duration of a timed work grant, measured by the daemon before sending it. */
+export const FOREMAN_LIVE_REMAINING_MS_HEADER = "x-mission-foreman-live-remaining-ms";
 
 /** Cap on an item's intent: it gets typed into a pane, so it can't be unbounded. */
 export const INTENT_MAX = 8000;
@@ -6422,12 +6437,17 @@ export const SetWorkItemStateSchema = z
       .max(500)
       .optional(),
     sendAttempts: z.number().int().min(0).optional(),
+    /** The daemon-issued sending stamp to match when a drain refusal left a resend unstarted. */
+    refundDrainedResendAt: z.number().int().min(0).optional(),
     verifyFailures: z.number().int().min(0).optional(),
     escalationReason: z.string().nullable().optional(),
     lastVerdict: z.string().nullable().optional(),
     proposedPayload: z.string().nullable().optional(),
   })
-  .refine((o) => Object.keys(o).length > 0, { message: "empty item update" });
+  .refine((o) => Object.keys(o).length > 0, { message: "empty item update" })
+  .refine((o) => o.refundDrainedResendAt === undefined || Object.keys(o).length === 1, {
+    message: "a drain refund cannot be combined with another item update",
+  });
 export type SetWorkItemState = z.infer<typeof SetWorkItemStateSchema>;
 
 /**
@@ -6586,11 +6606,19 @@ export const PromptedCompletionDispositionSchema = z.object({
     .max(PROMPTED_DECISION_GAPS_MAX)
     .optional()
     .default([]),
+  /**
+   * A review-artifact retire on a session whose Foreman Complete binding is still waiting to
+   * start (`PromptedCompletionDecision.bindingPending`). Only `retired` may carry it.
+   */
+  bindingPending: z.literal(true).optional(),
 }).refine(
   // Only a verifier verdict produces gaps. A `retired` or `empty` consumption carrying
   // "blocking gaps" would hand Phase 2 feedback no model ever wrote.
   (decision) => decision.outcome === "held" || decision.gaps.length === 0,
   { message: "Only a held prompted completion may carry blocking gaps" },
+).refine(
+  (decision) => decision.bindingPending === undefined || decision.outcome === "retired",
+  { message: "Only a retired prompted completion may say its binding is pending" },
 );
 export type PromptedCompletionDisposition = z.infer<typeof PromptedCompletionDispositionSchema>;
 
@@ -7302,38 +7330,45 @@ export const SessionActionCapabilitiesSchema = z.object({
 });
 export type SessionActionCapabilities = z.infer<typeof SessionActionCapabilitiesSchema>;
 
+// Each draft node kind's fields apart from its position, declared once. The stored draft node
+// requires a position; the MCP layout input leaves it optional for the daemon to fill.
+const WORKFLOW_DRAFT_NODE_FIELDS = {
+  session: { id: WorkflowNodeIdSchema, kind: z.literal("session") },
+  persona: { id: WorkflowNodeIdSchema, kind: z.literal("persona"), personaId: WorkflowIdSchema },
+  all_pass: { id: WorkflowNodeIdSchema, kind: z.literal("all_pass") },
+  check: { id: WorkflowNodeIdSchema, kind: z.literal("check"), slot: z.enum(WORKFLOW_CHECK_SLOTS) },
+  session_action: { id: WorkflowNodeIdSchema, kind: z.literal("session_action"), sessionActionId: WorkflowIdSchema },
+  end: { id: WorkflowNodeIdSchema, kind: z.literal("end"), outcome: WorkflowOutcomeSchema },
+} as const;
+
+// A Persona node's fields that follow its position. Kept after it so a parsed draft keeps the key
+// order it has always serialized with.
+const WORKFLOW_PERSONA_NODE_TAIL = {
+  // `.optional()` and deliberately NOT `.default(...)`: absence is the persisted spelling of
+  // "inherit the Persona's own routing", and a default would write the field onto every
+  // legacy graph the moment one was read back.
+  executionOverride: WorkflowNodeExecutionOverrideSchema.optional(),
+  recheckAfterRepair: z.boolean().optional(),
+} as const;
+
 export const WorkflowDraftNodeSchema = z.discriminatedUnion("kind", [
-  z.object({ id: WorkflowNodeIdSchema, kind: z.literal("session"), position: WorkflowPointSchema }),
-  z.object({
-    id: WorkflowNodeIdSchema,
-    kind: z.literal("persona"),
-    personaId: WorkflowIdSchema,
-    position: WorkflowPointSchema,
-    // `.optional()` and deliberately NOT `.default(...)`: absence is the persisted spelling of
-    // "inherit the Persona's own routing", and a default would write the field onto every
-    // legacy graph the moment one was read back.
-    executionOverride: WorkflowNodeExecutionOverrideSchema.optional(),
-    recheckAfterRepair: z.boolean().optional(),
-  }),
-  z.object({ id: WorkflowNodeIdSchema, kind: z.literal("all_pass"), position: WorkflowPointSchema }),
-  z.object({
-    id: WorkflowNodeIdSchema,
-    kind: z.literal("check"),
-    slot: z.enum(WORKFLOW_CHECK_SLOTS),
-    position: WorkflowPointSchema,
-  }),
-  z.object({
-    id: WorkflowNodeIdSchema,
-    kind: z.literal("session_action"),
-    sessionActionId: WorkflowIdSchema,
-    position: WorkflowPointSchema,
-  }),
-  z.object({
-    id: WorkflowNodeIdSchema,
-    kind: z.literal("end"),
-    outcome: WorkflowOutcomeSchema,
-    position: WorkflowPointSchema,
-  }),
+  z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.session, position: WorkflowPointSchema }),
+  z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.persona, position: WorkflowPointSchema, ...WORKFLOW_PERSONA_NODE_TAIL }),
+  z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.all_pass, position: WorkflowPointSchema }),
+  z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.check, position: WorkflowPointSchema }),
+  z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.session_action, position: WorkflowPointSchema }),
+  z.object({ ...WORKFLOW_DRAFT_NODE_FIELDS.end, position: WorkflowPointSchema }),
+]);
+
+/** A draft node a session may send without a position, for the daemon to place (MCP layout input). */
+const LayoutPointSchema = WorkflowPointSchema.strict().optional();
+export const WorkflowLayoutNodeSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.session, position: LayoutPointSchema }),
+  z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.persona, position: LayoutPointSchema, ...WORKFLOW_PERSONA_NODE_TAIL }),
+  z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.all_pass, position: LayoutPointSchema }),
+  z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.check, position: LayoutPointSchema }),
+  z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.session_action, position: LayoutPointSchema }),
+  z.strictObject({ ...WORKFLOW_DRAFT_NODE_FIELDS.end, position: LayoutPointSchema }),
 ]);
 
 export const PublishedWorkflowNodeSchema = z.discriminatedUnion("kind", [
@@ -8315,16 +8350,19 @@ export const WorkflowInspectorOnlyContextSchema = z.object({
   message: `GitHub Inspector-only context exceeds ${WORKFLOW_EXECUTION_LIMITS.contextJsonBytes} UTF-8 bytes`,
 });
 
+/** The draft a new workflow starts with: Session and End and no stages, the empty pipeline. */
+export const NEW_WORKFLOW_DRAFT: WorkflowDraftGraph = {
+  nodes: [
+    { id: "session", kind: "session", position: { x: 0, y: 0 } },
+    { id: "end", kind: "end", outcome: "Complete", position: { x: 360, y: 0 } },
+  ],
+  edges: [],
+};
+
 export const CreateWorkflowSchema = z.object({
   name: WorkflowNameSchema,
   description: WorkflowDescriptionSchema.optional().default(""),
-  draft: WorkflowDraftGraphSchema.prefault({
-    nodes: [
-      { id: "session", kind: "session", position: { x: 0, y: 0 } },
-      { id: "end", kind: "end", outcome: "Complete", position: { x: 360, y: 0 } },
-    ],
-    edges: [],
-  }),
+  draft: WorkflowDraftGraphSchema.prefault(NEW_WORKFLOW_DRAFT),
   completionPolicy: WorkflowCompletionPolicySchema.prefault({ kind: "none" }),
   // A NEW draft, so `auto` rather than the `manual` a NULL column reads as - see
   // `WORKFLOW_RESUMPTION_POLICIES`. The two defaults answer different questions.

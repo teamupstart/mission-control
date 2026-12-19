@@ -380,6 +380,7 @@ unfinished"), and offers the fix in place. Only controls whose target exists are
 | Idle with work open, only a queue open | how many queue items are open, and that a queue's items are handled in the session | **Continue** |
 | Workflow run parked | the missing step | **Resubmit** when a resubmission can move the run (a manual or Preview run waiting for the session), **Tell it to push** when the run waits for a pushed head and the branch holds commits the remote has not seen, **Continue** when the session's next turn reopens the round, and **Open run**. A run an ensemble started that is waiting for the session can only move when that ensemble submits again, so its row says so and offers Open run without Resubmit, Continue or a push |
 | Foreman escalation unanswered | what Foreman escalated | a reply box, when the session can receive messages |
+| Workflow not started (preview) | the bound workflow and why it did not start, the objective an accept would freeze, the last refused start, and the countdown to Foreman's automatic start or its Hold | **Submit now**, or **Accept intent and start workflow** when the latest instruction is unresolved, and **Hold** while the automatic start counts down. See [When a bound workflow has not started](workflows.md#when-a-bound-workflow-has-not-started) |
 
 When no unpushed commits are reported, a **Workflow run parked** row offers **Open run** and
 explains that a new commit must reach the remote branch. The message box remains available to

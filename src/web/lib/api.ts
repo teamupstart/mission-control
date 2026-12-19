@@ -7,10 +7,12 @@ import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { IntentChangesRead, IntentNoticeStatus, IntentStopAsking, SessionIntentChange, SessionIntentRead } from "@shared/intent.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
+import type { WorkflowUnstartedExpected } from "@shared/workflow-unstarted.ts";
 import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import type { WhatsNewAcknowledgment, WhatsNewBulkAcknowledgment } from "@shared/whats-new.ts";
 import type {
+  GitHubRepositoriesView,
   RepoCloneConfigView,
   RepoCloneErrorCode,
   RepoCloneJob,
@@ -266,6 +268,16 @@ import {
   type RepoIndexConfigPatch,
   type RepoIndexView,
 } from "@shared/repo-index.ts";
+
+/** What the unstarted-workflow routes answer: the record, and the run on success. */
+export interface UnstartedWorkflowResult extends ActionResult {
+  runId?: string;
+  /** Set on Accept intent and start workflow: whether the intent was accepted, refused submit or not. */
+  accepted?: boolean;
+  code?: string;
+  /** The intent card that refused the submit, for `workflow_intent_proposal_open`. */
+  reviewId?: string;
+}
 
 export interface ActionResult {
   ok: boolean;
@@ -1345,9 +1357,16 @@ export type RepoCloneResult<T> =
 /** Long enough for `gh repo view` (20 s) and the viewer's three `gh` calls, short of a hung daemon. */
 export const REPO_CLONE_REQUEST_TIMEOUT_MS = 90_000;
 
-async function repoCloneRequest<T>(method: "GET" | "PUT" | "POST", url: string, body?: unknown): Promise<RepoCloneResult<T>> {
+async function repoCloneRequest<T>(
+  method: "GET" | "PUT" | "POST",
+  url: string,
+  body?: unknown,
+  /** The caller's own patience: aborting it ends this request, which the daemon sees as the caller leaving. */
+  caller?: AbortSignal,
+): Promise<RepoCloneResult<T>> {
   try {
-    const signal = AbortSignal.timeout(REPO_CLONE_REQUEST_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(REPO_CLONE_REQUEST_TIMEOUT_MS);
+    const signal = caller ? AbortSignal.any([timeout, caller]) : timeout;
     const res = await actionFetch(url, body === undefined ? { method, signal } : {
       method,
       headers: { "content-type": "application/json" },
@@ -1386,6 +1405,18 @@ export const resolveClone = (repository: string, directory?: string) =>
 /** Start a clone, or join the one already running for the same repository. */
 export const startClone = (request: RepoCloneStart) =>
   repoCloneRequest<RepoCloneStarted>("POST", "/api/repos/clone", request);
+/**
+ * The picker's GitHub group: the signed-in account's recently pushed repositories (no `query`), or
+ * a scoped name search (`query` of two or more characters). `signal` ends the request, so a search
+ * the user has typed past never keeps a daemon call waiting.
+ */
+export const fetchGitHubRepositories = (query: string | null, signal?: AbortSignal) =>
+  repoCloneRequest<GitHubRepositoriesView>(
+    "GET",
+    query === null ? "/api/github/repositories" : `/api/github/repositories?q=${encodeURIComponent(query)}`,
+    undefined,
+    signal,
+  );
 /** Active clone jobs first, then the last finished ones. */
 export const fetchCloneJobs = () => repoCloneRequest<RepoClonesView>("GET", "/api/repos/clones");
 /** Stop a clone and remove what it wrote. A job already finishing is left as it is (`cancelled: false`). */
@@ -1768,6 +1799,14 @@ async function request<T extends ActionResult = ActionResult>(
 
 const post = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
   request<T>("POST", path, body, options);
+
+/**
+ * How long an unstarted workflow's Submit now or Accept intent and start workflow may wait for
+ * the daemon. A start reserves the session's evidence, so it gets longer than an intent answer.
+ * A timeout reads as a failed request and re-enables the control; the retry is safe, because the
+ * daemon keys the start on the episode and answers a repeat with the run it already started.
+ */
+const UNSTARTED_WORKFLOW_REQUEST_MS = 30_000;
 const put = <T extends ActionResult = ActionResult>(path: string, body?: unknown, options?: { signal?: AbortSignal; headers?: Record<string, string> }) =>
   request<T>("PUT", path, body, options);
 const patch = (path: string, body?: unknown) => request("PATCH", path, body);
@@ -2557,6 +2596,30 @@ export const api = {
   /** Queue a Stuck row's fixed Nudge, Continue or push message. */
   sendInboxMessage: (id: string, kind: InboxMessageKind) =>
     post(`/api/sessions/${encodeURIComponent(id)}/inbox-message`, { kind }),
+  /**
+   * Start a bound Foreman Complete workflow that has not started after finished work: the
+   * unstarted-workflow Stuck row's Submit now. Names the episode the row was drawn for.
+   */
+  submitUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/submit`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
+  /** Stop Foreman's automatic start of this unstarted workflow for the current instruction. */
+  holdUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/hold`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
+  /** Accept the session's current intent, then start its unstarted workflow on it, as one request. */
+  acceptAndStartUnstartedWorkflow: (id: string, expected: WorkflowUnstartedExpected) =>
+    post<UnstartedWorkflowResult>(
+      `/api/sessions/${encodeURIComponent(id)}/workflow-unstarted/accept-and-start`,
+      { expected },
+      { signal: AbortSignal.timeout(UNSTARTED_WORKFLOW_REQUEST_MS) },
+    ),
   /**
    * Open a parked run's next repair round, as the Runs page's Resubmit does with a fresh
    * request id.

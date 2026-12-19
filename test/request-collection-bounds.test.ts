@@ -107,6 +107,7 @@ const ROUTE_FILES = [
   "src/server/shaping/routes.ts",
   "src/server/shaping/sign-in/routes.ts",
   "src/server/workflows/mcp.ts",
+  "src/server/workflows/library-mcp.ts",
   "src/server/telemetry/primary-actions.ts",
   "src/server/telemetry/workflow-actions.ts",
 ];
@@ -166,8 +167,11 @@ test("the validators a request is handed on to bound every collection too", asyn
   const { ENSEMBLE_STRATEGY_INFO } = await import("../src/shared/ensemble-strategies.ts");
   const { TASK_SOURCE_KIND_INFO } = await import("../src/shared/task-source.ts");
   const { browserIngressEvents } = await import("../src/shared/telemetry-catalog.ts");
+  const { WORKFLOW_LIBRARY_OPERATIONS } = await import("../src/shared/workflow-library-mcp.ts");
   const schemas: [string, Schema][] = [
     ["ConductorIngestEnvelopeSchema", ConductorIngestEnvelopeSchema],
+    // `workflow_library` parses each operation's input by registry lookup, not by a named schema.
+    ...WORKFLOW_LIBRARY_OPERATIONS.map((entry): [string, Schema] => [`workflow_library ${entry.name}`, entry.input]),
     ...Object.values(ENSEMBLE_STRATEGY_INFO).map((s): [string, Schema] => [`strategy ${s.id}`, s.configSchema]),
     ...Object.entries(TASK_SOURCE_KIND_INFO).map(([kind, s]): [string, Schema] => [`task source ${kind}`, s.configSchema]),
     ...browserIngressEvents().map((e): [string, Schema] => [`telemetry ${e.name}`, e.facts]),

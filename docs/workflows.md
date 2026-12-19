@@ -118,7 +118,77 @@ use the existing dashboard handlers with MCP/agent telemetry attribution for act
 They do not impersonate a human. Use them for operator-authorized workflow actions. The daemon
 retains ownership of state transitions, round limits, idempotency, evidence policy, confirmation
 checks, and delivery/session matching. Failed calls return the daemon's error without an automatic
-retry or fallback. Workflow definition and Persona authoring remain in the Library.
+retry or fallback. To read workflow definitions, Personas, Session Actions and Commands, use
+[workflow authoring through MCP](#workflow-authoring-through-mcp).
+
+## Workflow authoring through MCP
+
+The `workflow_library` MCP tool lets a session read Mission Control's workflow library through
+the MCP server alone, with no Workflow Builder involved. It is a preview behind the
+`workflow-mcp-authoring` flag in Settings > Advanced, and only the operator can turn it on. This
+release reads and validates. Writing drafts, Personas and Session Actions, and asking to publish,
+come in later releases behind the same flag.
+
+The tool takes two fields, `operation` and `input`, and its definition never grows as operations
+are added. Call `describe` with no input to list every operation with its gate and a one-line
+summary, then `describe` with `{"operation": name}` for that operation's input schema, an example
+and the result shape. The schema is rendered from the same Zod schema the daemon validates with,
+so it cannot drift from what is enforced.
+
+| Operation | Input | Result |
+| --- | --- | --- |
+| `describe` | `operation?` | The operation index, or one operation's schema, example and result |
+| `list_workflows` | `includeArchived?`, `query?`, `cursor?`, `limit?` (1 to 100) | Workflows by name, built-ins included, with `nextCursor` |
+| `get_workflow` | `workflowId`, `detail?` | Policies, binding defaults, `draftRevision`, the draft as a stage list (or why only Graph view can show it), errors and warnings, usage (task-kind defaults and bindings per version) and the newest 10 versions |
+| `get_version` | `workflowId`, `version`, `detail?` | The frozen version's stages and its Persona and Session Action snapshots, each marked outdated when its source has changed since |
+| `validate` | `workflowId` and `expectedDraftRevision`, or a `candidate` | `valid`, `errors`, `warnings`, `pipelineView {available, blockers}` and the stage list. Nothing is saved |
+| `list_personas`, `get_persona` | filters, or `personaId` and `includeGuidance?` | Identity, revision, routing, repository access and `inUse`; `get_persona` adds the residents and open tasks that use it, and the guidance on request |
+| `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, and the instruction on request |
+| `list_commands` | none | Each Command slot: interpreter, whether this build offers it, the default command, override repository roots and limits |
+
+**Compact reads.** Reads omit positions, guidance and instruction text unless asked. A draft is
+returned as the same stage list `validate` accepts: an evaluation stage is
+`{members: [{persona, nodeId}, {check, nodeId}], joinId?}` and a Session Action stage is
+`{action, nodeId}`. A diagnostic on a stage member carries its `stage` and `member` index.
+`detail: "full"` adds the exact graph.
+
+**Candidate drafts.** A `candidate` is a stage list (`stages`) for a linear workflow or a full
+`graph` for anything else, never both. A stage list is compiled exactly as Pipeline view would
+compile it, keeping each `nodeId` it names and reusing existing nodes for the same Persona,
+Command or Action when it names none. A graph needs node ids; a missing edge id becomes
+`source~port~target~port`, and a missing position takes the node's old position or the next free
+cell on the builder's grid. Sending a stage list against a draft only Graph view can show is
+refused with `graph_only_draft` and its blockers, unless `confirmReplaceGraph` is set.
+
+**Warnings.** `validate` and `get_workflow` list three non-blocking warnings beside the errors.
+A draft with warnings and no errors is still `valid`, and publishing never checks them.
+
+| Code | When |
+| --- | --- |
+| `check_command_unconfigured` | A Check names a command slot that has no default command and no repository override, so the check will be skipped at run time |
+| `check_slot_not_offered` | A Check names a slot this build hides, such as `inspector` while `local-inspector-opt-in` is off |
+| `published_snapshot_outdated` | The current published version froze a Persona or Session Action that has changed since. Republishing would pick up the change |
+
+The Workflow Builder shows the same warnings in its validation rails while the preview is on.
+See [the workflow builder's warnings](library-and-line.md#warnings-and-repair-resumption-in-the-workflow-builder).
+
+**Errors.** Every failure is `{ok: false, code, message, hint?, issues?, current?, blockers?}`.
+`issues` lists each schema problem with its path from `input`.
+
+| Code | Status | When |
+| --- | --- | --- |
+| `caller_required` | 403 | The call carries the machine token but no current signed session credential |
+| `flag_disabled` | 403 | The `workflow-mcp-authoring` preview is off. The tool stays listed |
+| `invalid_input` | 400 | An unknown operation, input that fails its schema, a bad cursor, both `stages` and `graph`, or a request body over the size limit |
+| `not_found` | 404 | No workflow, version, Persona or Session Action has that id |
+| `revision_conflict` | 409 | `expectedDraftRevision` is not the draft's revision; `current` carries it |
+| `graph_only_draft` | 409 | A stage list would replace a draft only Graph view can show |
+| `library_result_too_large` | 413 | The result would overflow the MCP client's buffer. Narrow the request |
+| `unavailable` | 503 | A manager the operation needs is not available, or the MCP server could not reach the daemon |
+
+Every call passes through the daemon route `POST /mcp/workflow-library`, which checks the machine
+token, then the signed caller, then the flag, then the operation and its input. Each call is
+tagged `workflow_library:<operation>`, so Copilot may make every read at any time.
 
 The **Follow the review** guided tour is the fastest orientation to the run side of
 everything below: it walks one real No-Mistakes Review run stage by stage, from Settings or the ⌘K palette; see [guided tours](ui.md#guided-tours).
@@ -590,6 +660,9 @@ The graph is not stored in your database at all, which is what makes all of that
 a seeding step that could half-run. It is compiled into the build beside the Persona documents.
 
 ### Workflow drafts and published versions
+
+A session can read drafts and published versions, and validate a candidate draft, through
+[workflow authoring through MCP](#workflow-authoring-through-mcp).
 
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
 draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,
@@ -3462,6 +3535,94 @@ session gets a packet saying the evidence fingerprint is identical, naming what 
 asked for, and stating that the only two acceptable answers are to make the change or to say why
 it should not be made. That happens at most **twice**. A third consecutive unchanged completion
 blocks the run for you to resolve, and any round that captures a real change resets the count.
+
+### When a bound workflow has not started
+
+A Foreman Complete binding gets its run from Foreman's completion claim, and some finished
+sessions never get that claim. The diff may hold only plan or review files, so Foreman retires
+the completion. A chat's completion may be retired before its binding counted as its Workflow.
+The session may have gone quiet, or the latest instruction may still be unresolved. Your own
+"do not open a PR" instruction may be holding it, Foreman may have held the work with gaps that
+are still open, or Foreman may simply not have judged it within a quiet window.
+
+With the `foreman-workflow-auto-submit` preview on, the daemon notices each of these. A session
+bound to an active Foreman Complete binding is listed when all of these are true:
+
+- it is idle, its last work cycle finished, and no run started after it finished;
+- no run is open on the binding, and the session is not paused, blocked or awaiting a process;
+- nothing is queued for it, and no pull request its task owns is open.
+
+It then gets one **Stuck** row in the attention inbox, after the same quiet window that
+**Idle with work open** uses, or at once when its automatic start is counting down or held. The row names the workflow and version and says why it did not
+start, in plain words. Its controls:
+
+| Cause | Control |
+| --- | --- |
+| The latest instruction is unresolved | **Accept intent and start workflow**: accepts the objective the row quotes as the session's intent, then starts the workflow on it. The run's Intent tab shows that objective |
+| Every other cause | **Submit now**: starts the bound version on the session's current objective |
+| Counting down (see below) | **Submit now**, and **Hold**, which stops the automatic start for this instruction |
+
+The binding's chip in the session header shows the same sentence and turns stalled, and the
+`stuck` desktop alert fires once for each intent episode, however often the row clears and
+returns within it. A refused start (an open run, an open intent card, a binding no longer
+active, or a version that changed) is recorded and shown on the row, and the row stays so you
+can try again. The row says when no Foreman worker is running.
+
+These controls are the operator's alone. Each request names the binding, version, intent episode
+and work generation the row was drawn for. The daemon recomputes the row from live state and
+refuses a stale request. One compare-and-set on the conversation's queue row decides the single
+winner of two clicks, or of a click and Foreman's own claim. A start on a generation Foreman had
+not judged records `operator_submitted` as that generation's completion decision, so Foreman
+then skips it. A start on a generation Foreman already retired or held keeps that decision and
+adds `operator_submitted` to `foreman.log` with `previous=` naming the earlier one. The
+decision records the request: a start the workflow refuses adds `refused=` with the reason to
+that line, starts no run, and keeps the row with **Submit now**. A start Mission Control was
+stopped in the middle of returns the same way on the next launch. The run
+reserves the session's registered [workflow evidence](#evidence-preflight) exactly as a Foreman
+claim does, and the request id is fixed by the episode and generation, so a repeated click
+answers with the run it already started.
+
+#### Automatic start after one continuation
+
+With **Settings > Foreman > Safety > Auto-submit idle bound workflows** on (the default inside the
+preview), Foreman starts the workflow itself for the causes it may act on:
+
+1. Foreman sends the session one continuation, after one quiet window
+   (`shipRecoveryMinutes`, 20 minutes by default) from the completion. It names the workflow and
+   asks the agent to finish or verify the work, register any required workflow evidence and
+   report completion, without committing, pushing or opening a pull request. For work Foreman
+   held with gaps, the first gap relay is this step instead, and the later relays are not sent
+   while the countdown runs.
+2. Sending it arms a countdown. The row and the chip read "Starts automatically in N min", which
+   runs out one quiet window after the continuation was delivered.
+3. When it runs out and the session is still idle and the workflow still unstarted, Foreman
+   submits the bound version through the same start the row's **Submit now** uses. The
+   generation's decision is `auto_submitted`, and the workflow's reviewers judge whether the work
+   meets the intent.
+
+The continuation is sent once for each instruction. If the agent answers it and Foreman's normal
+completion pass starts the workflow, the countdown is moot. If the answer is retired again, the
+countdown carries to the new completion and runs out one quiet window after it. A new
+instruction from you starts again from step 1.
+
+**Hold** on the row or in the bind dialog stops the automatic start for the current instruction.
+The row then reads "Auto-submit held for this instruction" and keeps **Submit now**. If a
+**Submit now** after a hold is refused, the hold stays. Only a new instruction from you clears it. **Dismiss** only hides the row: it does not stop the
+countdown.
+
+Foreman never starts these on its own, and they keep the notice row with **Submit now** only:
+
+- an unresolved latest instruction, or your "do not open a PR" instruction;
+- a session with no task, or a resident session;
+- Foreman off, in dry-run or semi-auto, or not trusted in the repository;
+- the setting off, or **Keep Ship tasks moving** off, which sends no continuation.
+
+A chat session bound at Foreman Complete, by Dispatch or from its bind chip, gets the
+continuation and the held-gap relay through this net; it gets no other pre-PR recovery. Each step
+writes one `[foreman] unstarted-workflow` line to `foreman.log` with `event=armed` or `event=held`
+and its origin, and the start itself is the completion line with `origin=foreman` or
+`origin=operator`. Turning the setting off mid-countdown returns the row to a notice at once. The
+plan is in [the unstarted-workflow safety net](plans/foreman-unstarted-workflow-safety-net/plan.md).
 
 ### GitHub Inspector final gate
 

@@ -13,8 +13,10 @@ import { SEND_ATTEMPT_CAP } from "../src/server/foreman/queue-machine.ts";
 import { reportBucket } from "../src/shared/session.ts";
 import type { QueueConfig } from "../src/server/foreman/queue-machine.ts";
 import type { ForemanConfig } from "../src/shared/protocol.ts";
+import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 import type { Session, SessionQueue, WorkItem } from "../src/shared/types.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { QueueManager } from "../src/server/queue.ts";
 import type { Registry } from "../src/server/registry.ts";
 
@@ -121,6 +123,7 @@ const LIVE_CFG: ForemanConfig = {
   trackCiFailures: true,
   keepShipTasksMoving: true,
   shipRecoveryMinutes: 20,
+  autoSubmitUnstartedWorkflows: true,
   triage: "off",
   maxFixAttempts: 3,
   maxFixRounds: 10,
@@ -777,6 +780,49 @@ test("an aborted RESEND leaves the item in flight, so it is never typed twice", 
   );
 });
 
+test("a confirmed drain refusal refunds a resend using the acknowledged sending stamp", async () => {
+  const session = mkSession();
+  const item = mkItem({ state: "awaiting_pickup", sentAt: NOW - 50_000, sendAttempts: 1 });
+  const fake = mkFake({
+    session,
+    items: [item],
+    injectFailure: new InjectError("daemon is draining", false, false, LIVE_RUN_DRAINING_CODE),
+  });
+  const saving = [deferred(), deferred()];
+  const acknowledged = [deferred(), deferred()];
+  fake.setItemState = async (_session, itemId, patch) => {
+    const index = fake.states.length;
+    fake.states.push({ itemId, patch });
+    saving[index]?.resolve();
+    await acknowledged[index]?.promise;
+    return { sentAt: NOW + 1 };
+  };
+
+  let finished = false;
+  const result = applyQueueAction(fake, session, { kind: "resend", item, payload: "do it", round: 0 }, CFG, NOW)
+    .then(out => { finished = true; return out; });
+  try {
+    await Promise.race([saving[0]!.promise, result]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(fake.states.length, 1, "retry cannot proceed without the sending stamp");
+    assert.ok(!fake.order.includes("inject"), "the sending stamp precedes every injection attempt");
+    assert.equal(finished, false);
+    acknowledged[0]!.resolve();
+    await Promise.race([saving[1]!.promise, result]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(finished, false, "the worker must await the refund acknowledgement before releasing admission");
+  } finally {
+    for (const ack of acknowledged) ack.resolve();
+    await result;
+  }
+  assert.equal((await result).kind, "aborted");
+  assert.deepEqual(fake.states.map(({ patch }) => patch), [
+    { state: "sending", round: 0, sendAttempts: 2 },
+    { refundDrainedResendAt: NOW + 1 },
+  ]);
+  assert.equal(fake.sentMarks, 0);
+});
+
 test("an aborted send DOES fall back a proposed item - nothing was typed", async () => {
   // The other half of that rule: a draft holds no single-flight slot and no keystroke
   // reached the pane, so re-deciding it from scratch next tick is free.
@@ -899,6 +945,30 @@ test("auto-wrapup retires the drain BEFORE typing, then records what it sent", a
   assert.deepEqual(fake.order, ["mark", "inject", "answer"]);
   assert.deepEqual(fake.injected, ["Commit this work, push the branch, and open a PR."]);
   assert.deepEqual(fake.wrapupAnswers, ["Commit this work, push the branch, and open a PR."], "the card must not re-offer this");
+});
+
+test("auto-wrapup does not finish until the daemon acknowledges its saved answer", async () => {
+  const fake = mkFake();
+  const recording = deferred();
+  const acknowledge = deferred();
+  const save = fake.setWrapupAnswer;
+  fake.setWrapupAnswer = async (...args) => {
+    await save(...args);
+    recording.resolve();
+    await acknowledge.promise;
+  };
+  let finished = false;
+  const result = autoWrapup(fake).then(out => { finished = true; return out; });
+  try {
+    await Promise.race([recording.promise, result]);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    // The worker releases its live-run admission when applyQueueAction returns.
+    assert.equal(finished, false, "the worker must await the answer acknowledgement");
+  } finally {
+    acknowledge.resolve();
+    await result;
+  }
+  assert.equal((await result).kind, "done");
 });
 
 test("a wrap-up whose send fails degrades to the human, and never retries", async () => {

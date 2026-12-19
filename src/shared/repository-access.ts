@@ -497,8 +497,10 @@ export const RepositoryResultSchema = z.strictObject({
 export type RepositoryResult = z.infer<typeof RepositoryResultSchema>;
 export const REPOSITORY_EVIDENCE_CAPABILITY = "repository_evidence_v1" as const;
 export const INSPECTOR_UNIT_QUERY_BYTES = 24 * 1024;
-// Tool results plus framing share one fixed reservation in every serial call.
-export const INSPECTOR_UNIT_TOOL_BYTES = INSPECTOR_UNIT_QUERY_BYTES + 7_424;
+export const INSPECTOR_UNIT_LONG_CONTEXT_QUERY_BYTES = 128 * 1024;
+export const INSPECTOR_UNIT_TOOL_FRAMING_BYTES = 7_424;
+// Tool results plus framing share one reservation per serial call.
+export const INSPECTOR_UNIT_TOOL_BYTES = INSPECTOR_UNIT_QUERY_BYTES + INSPECTOR_UNIT_TOOL_FRAMING_BYTES;
 export const INSPECTOR_UNIT_CAPABILITY = "local_inspector_unit_v1" as const;
 export const InspectorUnitDescriptorSchema = z.strictObject({
   capability: z.literal(INSPECTOR_UNIT_CAPABILITY),
@@ -669,6 +671,7 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
       "invalid_request",
       "artifact_unavailable",
       "provider_unavailable",
+      "live_run_draining",
       "invalid_verdict",
       "audit_unavailable",
       "cancelled",

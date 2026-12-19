@@ -124,7 +124,7 @@ test("a clean shutdown is not an unexpected end", async () => {
   }
 });
 
-test("a managed session a dead daemon left live reopens in place under the same conversation", async () => {
+test("a managed session a dead daemon left live reopens in place under the same conversation", async (t) => {
   const sdk = new FakePiSdk();
   sdk.sessions.set("pi-session-1", "/fake/.pi/agent/sessions/--wt--/ts_pi-session-1.jsonl");
   const scripted = withScriptedPi(sdk);
@@ -146,7 +146,14 @@ test("a managed session a dead daemon left live reopens in place under the same 
 
     assert.equal(claimEpisodeInPlaceReopen(episode.id), true);
     assert.equal(claimEpisodeInPlaceReopen(episode.id), false, "one claim per episode");
+    const { liveRun } = await import("../src/server/live-run.ts");
+    const launch = HARNESSES.pi.sdk!.launch;
+    t.mock.method(HARNESSES.pi.sdk!, "launch", async (options: LaunchOptions) => {
+      assert.ok(liveRun.inFlight > 0, "the reopen handshake has a timed drain owner");
+      return launch(options);
+    });
     const reopened = await supervisor.reopenAfterExit(id);
+    assert.equal(liveRun.inFlight, 0, "reopen ownership is released after adoption");
     assert.equal(reopened.id, id);
     assert.equal(scripted.calls.length, 1);
     assert.equal(scripted.calls[0]!.resume, "pi-session-1", "the exact conversation, not a new one");

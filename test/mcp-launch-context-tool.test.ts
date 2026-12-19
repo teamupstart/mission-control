@@ -55,7 +55,7 @@ addTask({ id: "twin-2", title: "Twin two", callSign: "Twin", status: "done", kin
 addTask({ id: "busy", title: "Busy worker", status: "running", kind: "ship", sessionId: "s-busy", worktreePath: workerTree });
 
 /** A real MCP child run from `cwd`, calling a daemon that records each launch-context request. */
-async function connect(t: TestContext, cwd: string, session?: string) {
+async function connect(t: TestContext, cwd: string, session?: string, clientName = "claude-code") {
   const seen: string[] = [];
   const server = serve({
     hostname: "127.0.0.1", port: 0,
@@ -75,7 +75,7 @@ async function connect(t: TestContext, cwd: string, session?: string) {
     MISSION_SESSION_ID: session, MISSION_AGENT_SESSION_ID: undefined, CLAUDE_SESSION_ID: undefined,
   };
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
-  const client = new Client({ name: "launch-context-test", version: "1" });
+  const client = new Client({ name: clientName, version: "1" });
   t.after(async () => {
     await client.close();
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
@@ -85,8 +85,8 @@ async function connect(t: TestContext, cwd: string, session?: string) {
     args: ["--import", import.meta.resolve("tsx"), fileURLToPath(new URL("../src/mcp/server.ts", import.meta.url))],
     env: env as Record<string, string>, stderr: "pipe",
   }));
-  const call = async (task: string) => {
-    const result = await client.callTool({ name: "get_launch_context", arguments: { task } });
+  const call = async (task?: string, extra: { part?: string | string[]; shaper?: string } = {}) => {
+    const result = await client.callTool({ name: "get_launch_context", arguments: { ...(task === undefined ? {} : { task }), ...extra } });
     const text = (result.content as Array<{ type: string; text: string }>).filter((c) => c.type === "text").map((c) => c.text).join("\n");
     return { isError: Boolean(result.isError), text };
   };
@@ -109,18 +109,52 @@ test("a hand-started session reads the sections unchanged, sending the task and 
   assert.equal(query.has("session"), false, "no session id: the tool never invents one");
 });
 
-test("the tool sends its session id when it has one, and a name that fits several tasks is an error with the candidates", async (t) => {
+test("the tool sends its session id when it has one, and a name that fits several tasks answers with the candidates, not an error", async (t) => {
   setFlag(true);
   const { call, seen } = await connect(t, operatorDir, "hand-started-1");
   const result = await call("Twin");
-  assert.equal(result.isError, true);
-  assert.match(result.text, /409/);
-  assert.match(result.text, /ambiguous_task/);
-  assert.match(result.text, /twin-1/);
-  assert.match(result.text, /twin-2/);
+  assert.equal(result.isError, false, result.text);
+  const answer = JSON.parse(result.text) as { reason: string; finished: boolean; candidates: { id: string; finished: boolean }[] };
+  assert.equal(answer.reason, "ambiguous");
+  assert.deepEqual(answer.candidates.map((c) => c.id).sort(), ["twin-1", "twin-2"]);
   assert.equal(new URLSearchParams(seen[0]).get("session"), "hand-started-1");
   // The id settles it.
   assert.equal((await call("twin-2")).isError, false);
+  assert.equal(JSON.parse((await call("twin-2")).text).task.id, "twin-2");
+});
+
+test("part and shaper reach the daemon, one part or several, and a call with no task asks for the candidates", async (t) => {
+  setFlag(true);
+  const { call, seen } = await connect(t, operatorDir);
+  const one = JSON.parse((await call("quasar", { part: "standing" })).text) as { parts: string[] };
+  assert.deepEqual(one.parts, ["standing"]);
+  assert.equal(new URLSearchParams(seen[0]).get("part"), "standing");
+  const several = JSON.parse((await call("quasar", { part: ["text", "shapers"], shaper: "Git history" })).text) as { parts: string[] };
+  assert.deepEqual(several.parts, ["shapers", "text"]);
+  assert.equal(new URLSearchParams(seen[1]).get("part"), "text,shapers");
+  assert.equal(new URLSearchParams(seen[1]).get("shaper"), "Git history");
+  const missing = await call();
+  assert.equal(missing.isError, false, missing.text);
+  assert.equal(new URLSearchParams(seen[2]).has("task"), false, "no task is asked for as none, never guessed");
+  assert.equal(JSON.parse(missing.text).reason, "missing");
+  const bad = await call("quasar", { part: "bogus" as never });
+  assert.equal(bad.isError, true, "an unknown part is refused by the tool's own schema");
+});
+
+test("a harness that shows the raw result (Codex, Pi) gets labelled plain-text parts and a numbered candidate list", async (t) => {
+  setFlag(true);
+  const { call } = await connect(t, operatorDir, undefined, "codex-mcp-client");
+  const parts = await call("quasar", { part: ["standing", "after-work"] });
+  assert.equal(parts.isError, false, parts.text);
+  assert.match(parts.text, /^Rework billing "Quasar"/);
+  assert.match(parts.text, /\nStanding {2}system prompt/);
+  assert.match(parts.text, /\nNever use an em dash\./);
+  assert.match(parts.text, /\nAfter work {2}not recorded\n/);
+  assert.throws(() => JSON.parse(parts.text), "labelled text, not JSON");
+  const pick = await call("Twin");
+  assert.match(pick.text, /^2 tasks fit "Twin"/);
+  assert.match(pick.text, /\n1\. Twin /);
+  assert.match(pick.text, /\n2\. Twin /);
 });
 
 test("a call from inside a worker's worktree is an error carrying the daemon's refusal", async (t) => {

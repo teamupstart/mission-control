@@ -114,6 +114,17 @@ export const INBOX_ACTIONS = [
   { id: "mark-done", label: "Mark done", spoken: { named: "{name}, mark done", whileOpen: null }, clickOnly: null },
   { id: "resubmit", label: "Resubmit", spoken: { named: "{name}, resubmit", whileOpen: null }, clickOnly: null },
   { id: "push", label: "Tell it to push", spoken: { named: "{name}, push", whileOpen: null }, clickOnly: null },
+  // The unstarted-workflow Stuck row (`foreman-workflow-auto-submit`): start the bound workflow
+  // that has not started, or, for an unresolved intent, accept that intent and then start it.
+  // Hold stops Foreman's automatic start for this instruction and leaves Submit now.
+  { id: "submit-unstarted", label: "Submit now", spoken: { named: "{name}, submit now", whileOpen: null }, clickOnly: null },
+  {
+    id: "accept-and-start",
+    label: "Accept intent and start workflow",
+    spoken: { named: "{name}, accept intent and start workflow", whileOpen: null },
+    clickOnly: null,
+  },
+  { id: "hold-unstarted", label: "Hold", spoken: { named: "{name}, hold", whileOpen: null }, clickOnly: null },
   { id: "stop", label: "Interrupt", spoken: { named: "{name}, stop", whileOpen: null }, clickOnly: null },
   { id: "message", label: "Send", spoken: { named: "{name}, ...", whileOpen: "reply, ..." }, clickOnly: null },
   { id: "open-session", label: "Open session", spoken: null, clickOnly: "navigation" },

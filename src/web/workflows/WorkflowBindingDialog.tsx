@@ -20,7 +20,14 @@ import { Tooltip } from "../components/Tooltip.tsx";
 import { useTourTargetRef } from "../tour/target-context.tsx";
 import { api } from "../lib/api.ts";
 import { workflowCompletionStallReason } from "../lib/held.ts";
-import { unstartedExpected, useUnstartedWorkflow, type UnstartedStallFacts } from "../lib/workflow-unstarted.ts";
+import {
+  unstartedConfirmationText,
+  unstartedCountingDown,
+  unstartedExpected,
+  type UnstartedConfirmation,
+  useUnstartedWorkflow,
+  type UnstartedStallFacts,
+} from "../lib/workflow-unstarted.ts";
 import { WorkflowApiError, workflowRequest } from "./workflowApi.ts";
 import {
   WorkflowEvidenceComposer,
@@ -173,7 +180,7 @@ export function WorkflowCompletionStallNotice({
 }): React.JSX.Element {
   const [accepting, setAccepting] = useState(false);
   const [acceptError, setAcceptError] = useState<string | null>(null);
-  const [started, setStarted] = useState<string | null>(null);
+  const [started, setStarted] = useState<UnstartedConfirmation | null>(null);
   async function accept(): Promise<void> {
     setAccepting(true);
     setAcceptError(null);
@@ -188,7 +195,7 @@ export function WorkflowCompletionStallNotice({
     const res = await api.acceptAndStartUnstartedWorkflow(sessionId, unstartedExpected(facts));
     setAccepting(false);
     if (res.ok) {
-      setStarted(`Accepted the intent and started ${facts.workflowName} v${facts.workflowVersion}.`);
+      setStarted({ text: `Accepted the intent and started ${facts.workflowName} v${facts.workflowVersion}.`, episodeKey: null });
       return;
     }
     const error = (res.error ?? "The request failed").replace(/[.\s]+$/, "");
@@ -196,7 +203,22 @@ export function WorkflowCompletionStallNotice({
       ? `The intent was accepted, but the workflow did not start: ${error}.`
       : `Nothing changed: ${error}.`);
   }
+  async function hold(facts: UnstartedStallFacts): Promise<void> {
+    setAccepting(true);
+    setAcceptError(null);
+    setStarted(null);
+    const res = await api.holdUnstartedWorkflow(sessionId, unstartedExpected(facts));
+    setAccepting(false);
+    if (res.ok) {
+      // A Hold answers one instruction: a new one in the same session drops this line.
+      setStarted({ text: "Held auto-submit for this instruction. Submit bound version below still starts it.", episodeKey: facts.episodeKey });
+      return;
+    }
+    setAcceptError(`Nothing changed: ${(res.error ?? "The request failed").replace(/[.\s]+$/, "")}.`);
+  }
   const offerAcceptAndStart = unstarted?.cause === "unresolved_intent" && hasObjective;
+  const offerHold = unstarted !== null && unstartedCountingDown(unstarted);
+  const confirmation = unstartedConfirmationText(started, unstarted);
   return (
     <section className="modal-bleed workflow-binding-stall" role="status" aria-label="Workflow waiting on the goal">
       <p>{reason}</p>
@@ -224,6 +246,18 @@ export function WorkflowCompletionStallNotice({
           </button>
         </Tooltip>
       )}
+      {offerHold && unstarted && (
+        <Tooltip label={`Stop Foreman from starting ${unstarted.workflowName} v${unstarted.workflowVersion} on its own for this instruction`}>
+          <button
+            type="button"
+            className="btn"
+            disabled={disabled || accepting}
+            onClick={() => void hold(unstarted)}
+          >
+            Hold
+          </button>
+        </Tooltip>
+      )}
       <p className="workflow-binding-stall-alt">
         {hasObjective ? "Or use " : "Use "}
         <strong>Submit bound version</strong> below to run it now against the objective as it
@@ -232,7 +266,7 @@ export function WorkflowCompletionStallNotice({
           : "."}
       </p>
       {acceptError && <p className="wf-error" role="alert">{acceptError}</p>}
-      {started && <p>{started}</p>}
+      {confirmation && <p>{confirmation}</p>}
     </section>
   );
 }

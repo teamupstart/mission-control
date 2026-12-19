@@ -32,6 +32,11 @@ import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId } fr
 import { FeatureFlagsConfigSchema, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { INTENT_MISMATCH_STATES, type IntentMismatchRead, type IntentMismatchState } from "@shared/intent.ts";
 import type { FileIntentMismatch } from "@shared/protocol.ts";
+import {
+  WorkflowUnstartedViewsSchema,
+  type WorkflowUnstartedExpected,
+  type WorkflowUnstartedView,
+} from "@shared/workflow-unstarted.ts";
 import { z } from "zod";
 import {
   FOREMAN_LIVE_REMAINING_MS_HEADER,
@@ -175,6 +180,14 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   if (!res.ok) throw new Error(`GET ${path} -> ${res.status}`);
   return (await res.json()) as T;
 }
+
+/**
+ * Deadlines on the worker's unstarted-workflow requests, kept through the body read, so a daemon
+ * that stops answering costs one pass rather than holding it open. A claim that runs out answers
+ * `status: 0`; its deterministic request id makes the next pass's replay return the same run.
+ */
+const UNSTARTED_VIEW_TIMEOUT_MS = 10_000;
+const UNSTARTED_CLAIM_TIMEOUT_MS = 30_000;
 
 async function send(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   return fetch(BASE_URL + path, {
@@ -1680,6 +1693,48 @@ export class ForemanClient implements ForemanActions {
     if (!res?.ok) return null;
     const parsed = FeatureFlagsConfigSchema.safeParse(((await res.json().catch(() => null)) as { config?: unknown } | null)?.config);
     return parsed.success ? parsed.data : null;
+  }
+
+  /**
+   * The daemon's unstarted-workflow view of every live session with an active Foreman Complete
+   * binding (`foreman-workflow-auto-submit`). `disabled` is the preview's 404; null is any other
+   * failure, which decides nothing: the shepherd then sends no continuation and the due pass
+   * claims nothing this pass.
+   */
+  async workflowUnstartedViews(): Promise<WorkflowUnstartedView[] | "disabled" | null> {
+    const res = await send("GET", "/api/workflow-unstarted", undefined, AbortSignal.timeout(UNSTARTED_VIEW_TIMEOUT_MS))
+      .catch(() => null);
+    if (!res) return null;
+    if (await isDisabledFeature(res)) return "disabled";
+    if (!res.ok) return null;
+    const parsed = WorkflowUnstartedViewsSchema.safeParse(await res.json().catch(() => null));
+    return parsed.success ? parsed.data.items : null;
+  }
+
+  /**
+   * Foreman's own submit of an unstarted workflow whose countdown ran out. The daemon re-checks
+   * every condition and wins only an armed record; a refusal answers its stable code. `status: 0`
+   * is a daemon that never answered: the submit may have happened, and the next pass's view says.
+   */
+  async claimUnstartedWorkflow(sessionId: string, expected: WorkflowUnstartedExpected): Promise<
+    | { ok: true; runId: string; idempotent: boolean }
+    | { ok: false; status: number; code: string | null; error: string }
+  > {
+    const res = await send("POST", `/api/sessions/${enc(sessionId)}/workflow-unstarted/claim`, { expected },
+      AbortSignal.timeout(UNSTARTED_CLAIM_TIMEOUT_MS)).catch(() => null);
+    if (!res) return { ok: false, status: 0, code: null, error: "the daemon could not be reached" };
+    const json = (await res.json().catch(() => null)) as
+      | { runId?: string; idempotent?: boolean; code?: string; error?: string }
+      | null;
+    if (res.ok && typeof json?.runId === "string") {
+      return { ok: true, runId: json.runId, idempotent: json.idempotent === true };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      code: typeof json?.code === "string" ? json.code : null,
+      error: typeof json?.error === "string" ? json.error : `HTTP ${res.status}`,
+    };
   }
 
   /**

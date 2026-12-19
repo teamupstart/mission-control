@@ -5,7 +5,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LocalPersonaWorkloadExecutorOptions } from "../../src/server/workflows/persona-workload/executor.ts";
@@ -149,6 +149,17 @@ export async function audit(launch: ProviderLaunch, { query = true, seal = true,
 
 export type Source = ReturnType<typeof repository>;
 
+// Apple's `/usr/bin/git` is an `xcrun` shim that re-runs developer-dir discovery on every
+// invocation under `withRepositoryGit`'s confined temp `HOME` (taking several seconds per call).
+// Prefer the underlying git binary directly when present on macOS.
+const DEFAULT_GIT_BINARY =
+  (process.platform === "darwin"
+    ? [
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+      ].find((candidate) => existsSync(candidate))
+    : undefined) ?? "/usr/bin/git";
+
 /** The real in-process executor over the captured artifact, with only the provider faked. */
 export function localExecutor(
   store: Store, codex: RepositoryProvider, providerBinary: () => Promise<string> = async () => "/fixture/codex",
@@ -159,7 +170,7 @@ export function localExecutor(
     materializer: WorkflowRepositoryArtifactService.forRoot(store),
     repositoryMcpBundle: mcp?.bundle ?? "/fixture/repository-mcp.mjs",
     nodeBinary: process.execPath,
-    gitBinary: mcp?.gitBinary ?? "/usr/bin/git",
+    gitBinary: mcp?.gitBinary ?? DEFAULT_GIT_BINARY,
     providerBinary,
     providerEnvironment,
     providers: {

@@ -204,7 +204,7 @@ export const FEATURE_FLAGS = [
   {
     id: WORKFLOW_MCP_AUTHORING_FLAG_ID,
     label: "Workflow authoring through MCP",
-    description: "Let sessions read the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, and dry-run validation of a draft.",
+    description: "Let sessions read the workflow library through the workflow_library MCP tool: workflows, published versions, Personas, Session Actions and Commands, and dry-run validation of a draft. The workflow builder also shows non-blocking warnings and a read-only Repair resumption setting.",
     stage: "preview",
     sessionSetting: "Only the operator can let sessions use the workflow library through MCP.",
     keywords: ["workflow", "mcp", "library", "authoring", "persona", "session action", "validate"],

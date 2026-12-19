@@ -358,6 +358,7 @@ import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./rete
 import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
+import { configuredKindDefaults, kindDefaultRule, type KindDefaultRefusal, type KindDefaultsOf } from "./authoring-rules.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { resolveStackDiffBase } from "../stacking/diff-base.ts";
 import {
@@ -389,7 +390,14 @@ function evidenceReadinessOverrideRequestKey(runId: string, requestId: string): 
 
 export type WorkflowMutation =
   | { ok: true; workflow: WorkflowDefinition; summary: WorkflowSummary }
-  | Exclude<WorkflowStoreWrite, { ok: true }>;
+  | Exclude<WorkflowStoreWrite, { ok: true }>
+  | WorkflowKindDefaultRefusal;
+
+/**
+ * Archive or delete refused because the workflow is a task kind's dispatch default
+ * (`kindDefaultRule`). The route turns it back into the sentence it has always returned.
+ */
+export type WorkflowKindDefaultRefusal = KindDefaultRefusal & { ok: false; current: WorkflowDefinition };
 
 /** Evidence eligibility is a fact of the immutable version already in hand. */
 function versionSupportsWorkflowEvidence(version: WorkflowVersion): boolean {
@@ -399,7 +407,8 @@ function versionSupportsWorkflowEvidence(version: WorkflowVersion): boolean {
 /** Success carries only the id: there is no row left to summarize. */
 export type WorkflowDeleteMutation =
   | { ok: true; id: string }
-  | Exclude<WorkflowDeleteWrite, { ok: true }>;
+  | Exclude<WorkflowDeleteWrite, { ok: true }>
+  | WorkflowKindDefaultRefusal;
 
 export type WorkflowPublishMutation =
   | {
@@ -628,6 +637,11 @@ export interface WorkflowManagerOptions {
    * "no orchestrator to consult" and every session is eligible, which is the pre-Phase-6 behaviour.
    */
   canBindSessionToWorkflow?: (sessionId: string) => string | null;
+  /**
+   * Which task kinds' dispatch default names a workflow, for the rule that refuses archiving or
+   * deleting one (`kindDefaultRule`). Defaults to the daemon's configured dispatch defaults.
+   */
+  kindDefaults?: KindDefaultsOf;
   retentionIntervalMs?: number;
   runRetention?: (sweep: ReturnType<typeof resolveWorkflowRetention>) => WorkflowRetentionResult;
   /** Required-skill resolver; injectable so workflow tests never touch global skill dirs. */
@@ -1621,7 +1635,21 @@ export class WorkflowManager {
   }
 
   archive(id: string, expectedDraftRevision: number, now = Date.now()): WorkflowMutation {
+    const refused = this.kindDefaultRefusal(id);
+    if (refused) return refused;
     return this.finish(this.store.archiveWorkflowCas(id, expectedDraftRevision, now));
+  }
+
+  /**
+   * `kindDefaultRule`, checked before the store write and before its revision check, which is
+   * the order the route always checked it in. A built-in is left to the store: it refuses every
+   * archive and delete as `builtin`, whatever names it as a default.
+   */
+  private kindDefaultRefusal(id: string): WorkflowKindDefaultRefusal | null {
+    const current = this.store.getWorkflow(id);
+    if (!current || current.builtin) return null;
+    const refused = kindDefaultRule(id, this.options.kindDefaults ?? configuredKindDefaults);
+    return refused ? { ok: false, ...refused, current } : null;
   }
 
   unarchive(id: string, expectedDraftRevision: number, now = Date.now()): WorkflowMutation {
@@ -1638,6 +1666,8 @@ export class WorkflowManager {
    * `useEventStream` already handles for exactly that.
    */
   remove(id: string, expectedDraftRevision: number): WorkflowDeleteMutation {
+    const refused = this.kindDefaultRefusal(id);
+    if (refused) return refused;
     const result = this.store.deleteWorkflowCas(id, expectedDraftRevision);
     if (!result.ok) return result;
     this.registry.removeWorkflow(result.workflow.id);

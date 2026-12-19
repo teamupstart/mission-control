@@ -258,6 +258,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
   // with `repository-clone` off. `mctl clone` adds POST /api/repos/clone/requests/:requestId/cancel,
   // which cancels by the request id a start carried and answers 404 with `repository-clone` off.
+  // The GitHub group in the Repo picker adds GET /api/github/repositories, which answers 404 with
+  // `repository-clone` off.
   // Independent voice surface placement adds PUT /api/voice/placements, which answers 404 while
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
@@ -268,7 +270,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
   // /accept-and-start, which answer 404 with its preview off, and `workflow-unstarted` joins the
   // snooze rules POST /api/attention/snoozes validates.
-  assert.equal(others.length, 638);
+  assert.equal(others.length, 639);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -296,7 +298,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // flagsKey after repository-clone joined SETUP_FLAG_INPUTS).
   // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "6237a86f430a393860244dbdeae0b4a50f8fec204ca559bc77145b5fd7bbe2db");
+    "df359b26be5f1e28f67eeb487e02910a13cd556f9e788983382950dea672ce21");
 });
 
 function sourceFiles(dir: string): string[] {

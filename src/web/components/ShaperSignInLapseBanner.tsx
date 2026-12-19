@@ -3,7 +3,7 @@ import type { SetupChecksView } from "@shared/setup-catalog.ts";
 import type { ShapingSignInView } from "@shared/shaping.ts";
 import {
   lapseBannerIds,
-  pruneSignInReminders,
+  nextReminderPrune,
   signInLapsed,
   signInRemindersWith,
 } from "@shared/shaping-sign-in.ts";
@@ -99,13 +99,10 @@ export function ShaperSignInLapseBanner({ setup }: { setup: SetupChecksView | nu
   const attempted = useRef<string>("");
   useEffect(() => {
     if (!signIn.enabled || connections === undefined) return;
-    const pruned = pruneSignInReminders(reminders, signIn.signIns, connections, Date.now());
-    if (pruned === reminders) return;
-    const key = JSON.stringify(pruned);
+    const next = nextReminderPrune(reminders, signIn.signIns, connections, Date.now(), attempted.current);
+    attempted.current = next.attempted;
     // One attempt for each outcome: a write the daemon refuses must not be retried in a loop.
-    if (attempted.current === key) return;
-    attempted.current = key;
-    void updateUiConfig({ shapingSignInReminders: pruned });
+    if (next.write) void updateUiConfig({ shapingSignInReminders: next.write });
   }, [signIn.enabled, signIn.signIns, connections, reminders]);
   const entries = useMemo(() => signIn.signIns.filter((entry) => ids.includes(entry.id)), [signIn.signIns, ids]);
   const onRemind = (connection: string): void => {

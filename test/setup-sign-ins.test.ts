@@ -23,6 +23,7 @@ import {
   SIGN_IN_REMINDER_MS,
   SIGN_IN_REMINDERS_MAX,
   lapseBannerIds,
+  nextReminderPrune,
   pruneSignInReminders,
   shaperSignInsStatus,
   signInExpiryPhrase,
@@ -132,6 +133,23 @@ test("reminders are pruned once a connection is gone, signed in or its day has p
   assert.deepEqual(pruneSignInReminders(reminders, [entry({ state: "signed_in" })], [ID, OTHER_ID], now), { [OTHER_ID]: now + 50 }, "signed in again");
   assert.deepEqual(pruneSignInReminders({ [ID]: now }, [LAPSED], [ID], now), {}, "a day that has passed");
   assert.deepEqual(pruneSignInReminders(reminders, [], [ID, OTHER_ID], now), reminders, "a list that does not hold the connection yet keeps it");
+});
+
+test("a prune that repeats an earlier result still writes on a later cycle, and a refused write is not retried at once", () => {
+  const now = 100;
+  const signedIn = [entry({ state: "signed_in" })];
+  const held = { [ID]: now + 50 };
+  // First cycle: remind, then sign in. The prune writes {}.
+  let step = nextReminderPrune(held, signedIn, [ID], now, "");
+  assert.deepEqual(step.write, {});
+  // The write lands: the record is {} and needs no pruning, so the attempt is forgotten.
+  step = nextReminderPrune({}, signedIn, [ID], now, step.attempted);
+  assert.deepEqual(step, { write: null, attempted: "" });
+  // Second cycle prunes to {} again and must write again.
+  step = nextReminderPrune(held, signedIn, [ID], now, step.attempted);
+  assert.deepEqual(step.write, {});
+  // A refused write leaves the record as it was: the same effect run does not try twice.
+  assert.deepEqual(nextReminderPrune(held, signedIn, [ID], now, step.attempted).write, null);
 });
 
 test("the Sign-ins row is satisfied only when every connection is signed in", () => {
@@ -359,7 +377,7 @@ test("Setup's sub-row follows the live list in every state, with Settings' contr
     { name: "signed out", list: [entry()], text: /Not signed in\./, controls: ["Sign in Shared context"] },
     { name: "after a lapse", list: [LAPSED], text: /Not signed in\./, controls: ["Sign in Shared context"], reason: "The authorization server ended this sign-in" },
     { name: "pending elsewhere", list: [entry({ state: "pending" })], text: /Waiting for the browser\. Started in another window/, controls: ["Sign in Shared context", "Cancel sign-in for Shared context"] },
-    { name: "signed in", list: [entry({ state: "signed_in", expiresAt: future })], text: /Signed in\. Kept in the macOS Keychain\. Access token valid until \d\d:\d\d(?:<!-- -->)?\./, controls: ["Sign out Shared context"] },
+    { name: "signed in", list: [entry({ state: "signed_in", expiresAt: future })], text: /Signed in\. Kept in the macOS Keychain\. Access token valid until (?:[A-Z][a-z]{2} \d+, (?:<!-- -->)?)?\d\d:\d\d(?:<!-- -->)?\./, controls: ["Sign out Shared context"] },
     { name: "renewing", list: [entry({ state: "renewing", reason: SIGN_IN_REASONS.refused })], text: /Renewing the sign-in\./, controls: ["Sign in Shared context", "Sign out Shared context"], reason: "server refused its sign-in" },
   ];
   for (const { name, list, text, controls, reason } of cases) {

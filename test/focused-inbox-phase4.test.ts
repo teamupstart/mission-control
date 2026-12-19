@@ -787,6 +787,11 @@ test("comparePairedReplyToReport collapses only provable exact repeats and prese
     "reordered paragraphs are not an exact repeat",
   );
   assert.deepEqual(
+    comparePairedReplyToReport(orderedReport, mkReply({ id: "req-order-subset", text: "Enable the new writer." })),
+    { kind: "full-original", uniqueText: null },
+    "an ordered subset of the Report body is not an exact repeat",
+  );
+  assert.deepEqual(
     comparePairedReplyToReport(orderedReport, mkReply({ id: "req-order-2", text: "Disable the old writer.\n\nEnable the new writer." })),
     { kind: "exact-repeat", uniqueText: null },
   );

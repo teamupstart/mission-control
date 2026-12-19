@@ -238,6 +238,7 @@ export function comparePairedReplyToReport(
 
   const uniqueParagraphs: string[] = [];
   let matchedCount = 0;
+  let matchedBodyCount = 0;
   let nextBodyIndex = 0;
   let titleMatched = false;
   let outOfOrder = false;
@@ -252,6 +253,7 @@ export function comparePairedReplyToReport(
     const bodyIndex = reportBodyParagraphs.indexOf(norm, nextBodyIndex);
     if (bodyIndex !== -1) {
       matchedCount += 1;
+      matchedBodyCount += 1;
       nextBodyIndex = bodyIndex + 1;
       continue;
     }
@@ -266,7 +268,9 @@ export function comparePairedReplyToReport(
   }
 
   if (uniqueParagraphs.length === 0) {
-    return { kind: "exact-repeat", uniqueText: null };
+    return matchedBodyCount === reportBodyParagraphs.length
+      ? { kind: "exact-repeat", uniqueText: null }
+      : { kind: "full-original", uniqueText: null };
   }
 
   if (

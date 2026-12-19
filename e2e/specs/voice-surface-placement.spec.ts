@@ -455,6 +455,9 @@ test.describe("Option B Settings Screen-Zone Map UI (released preview)", () => {
     ]);
     await expect(picker).toHaveValue("top-center");
     await expect(resetButton).toBeDisabled();
+    // The reset shows Top center while its save is still in flight. Until it lands, the next
+    // change is ignored and its response is the one `failedRequest` below would see.
+    await expect(resetButton).not.toHaveAttribute("aria-busy");
 
     let remainingFailures = 2;
     await page.route("**/api/voice/placements", async (route) => {

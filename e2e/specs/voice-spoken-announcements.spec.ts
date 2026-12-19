@@ -1272,6 +1272,48 @@ async function pausePlaybackClockAcrossProbe(page: Page) {
   await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
 }
 
+type HeldSnapshot = Window & { releaseSnapshot?(): void; snapshotReleased?: boolean };
+
+// `pausePlaybackClock` also lands on the stream's own handshake: the page opens `/events` at its
+// real age, and on a loaded runner the snapshot can be read just after the clock is installed,
+// when `performance` has restarted near zero. Reproduce that every time: reload holding the
+// snapshot, install the clock, and only then deliver it, so it is read earlier than the
+// connection opened.
+async function pausePlaybackClockAcrossSnapshot(page: Page) {
+  await page.addInitScript(() => {
+    const win = window as HeldSnapshot;
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        if (String(url) !== "/events") return;
+        let held: MessageEvent[] | undefined;
+        this.addEventListener("message", event => {
+          if (win.snapshotReleased) return;
+          event.stopImmediatePropagation();
+          if (held) return void held.push(event);
+          held = [event];
+          win.releaseSnapshot = () => {
+            win.snapshotReleased = true;
+            for (const frame of held!.splice(0)) this.onmessage?.(frame);
+          };
+        });
+      }
+    };
+  });
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => !!(window as HeldSnapshot).releaseSnapshot)).toBe(true);
+  const { origin, age } = await page.evaluate(() => ({ origin: performance.timeOrigin, age: performance.now() }));
+  await page.clock.install({ time: new Date(origin) });
+  const read = await page.evaluate(() => {
+    (window as HeldSnapshot).releaseSnapshot!();
+    return performance.now();
+  });
+  // The snapshot was read on the restarted clock, earlier than the connection opened.
+  expect(read).toBeLessThan(age);
+  await page.clock.pauseAt(new Date());
+  await expect(page.getByRole("navigation", { name: "The Line" })).toBeVisible();
+}
+
 const playbackWait = "**/api/voice/mute?whileSpeaking=*";
 
 test("speaker overlay waits for the reconnect snapshot before showing a speaker", async ({ dashboard: page, daemon }) => {
@@ -1719,11 +1761,15 @@ test("speaker overlay retries a failed playback wait after progress succeeds and
   await checkPlaybackWaitFinish(page, daemon, true);
 });
 
-async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFirst: boolean) {
+test("speaker overlay fades on the playback wait when the stream snapshot was read across the clock install", async ({ dashboard: page, daemon }) => {
+  await checkPlaybackWaitFinish(page, daemon, false, pausePlaybackClockAcrossSnapshot);
+});
+
+async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFirst: boolean, pause = pausePlaybackClock) {
   await withHeldPlaybackEvents(page, daemon, async (wren, speaker) => {
     const overlay = page.getByRole("complementary", { name: "Current speaker" });
     const line = overlay.locator("p");
-    await pausePlaybackClock(page);
+    await pause(page);
     const fail = Promise.withResolvers<void>();
     let waits = 0;
     await page.route(playbackWait, async route => {
@@ -1760,8 +1806,11 @@ async function checkPlaybackWaitFinish(page: Page, daemon: DaemonHandle, failFir
     await expect(line).toHaveText(part.text, { timeout: 1500 });
     await expect(overlay).toHaveCSS("animation-name", "speaker-fade");
     const delay = await overlay.evaluate(el => parseFloat(getComputedStyle(el).animationDelay) * 1000);
-    expect(delay).toBeLessThan(500);
-    await capture(overlay, failFirst ? "wait-retry-finished" : "wait-finished");
+    // A handshake read across the clock install gives no calibration, so the hold runs from
+    // receipt and the stop's 400 ms of transit is not deducted from it.
+    if (pause === pausePlaybackClock) expect(delay).toBeLessThan(500);
+    else expect(delay).toBe(SPEAKER_HOLD_MS);
+    await capture(overlay, failFirst ? "wait-retry-finished" : pause === pausePlaybackClock ? "wait-finished" : "wait-finished-across-snapshot");
     await page.clock.runFor(Math.ceil(delay + 200) - 1);
     await expect(line).toHaveText(part.text);
     await page.clock.runFor(1);

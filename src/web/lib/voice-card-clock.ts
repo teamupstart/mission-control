@@ -88,6 +88,20 @@ export async function probeVoiceCardClock(stamp: (signal: AbortSignal) => Promis
   return at === null || received < sent ? null : { sent, received, stamp: at };
 }
 
+/**
+ * The page-clock sample for one stream handshake: the connection opened at `sent`, its snapshot
+ * was read at `received`, and the daemon stamped it `stamp`.
+ *
+ * Like a probe, a handshake read earlier than it started saw this page's clock step backwards
+ * (a replaced or reset `performance` clock). It bounds nothing, and adopted, its `received`
+ * pulls the offset down by the page's age, so a speaker's fade deadline lands in the past and
+ * the pill is removed the moment its stop arrives. Without a sample the overlay measures the
+ * fade from receipt, which is never early.
+ */
+export function streamClockSample(sent: number, received: number, stamp: number | undefined): VoiceClockSample | undefined {
+  return stamp === undefined || received < sent ? undefined : { sent, received, stamp };
+}
+
 /** Narrow a usable but wide calibration in the background. `sampled` runs after each sample,
  * so the caller can re-report a focus observation whose bounds this clock just narrowed. */
 export async function refineVoiceCardClock(clock: VoiceCardClock, sample: () => Promise<VoiceClockSample | null>,

@@ -24318,13 +24318,11 @@ button.wf-carried.is-link:focus-visible {
   cursor: pointer;
   transition:
     border-color 0.14s ease,
-    background 0.14s ease,
-    transform 0.14s ease;
+    background 0.14s ease;
 }
 .display-hub-card:hover {
   border-color: color-mix(in oklab, var(--working) 55%, var(--border));
   background: var(--panel-2);
-  transform: translateY(-1px);
 }
 .display-hub-card:focus-visible {
   outline: 2px solid var(--select);
@@ -35538,7 +35536,6 @@ span.line-run-prov {
   border-radius: 10px;
   cursor: grab;
   transition:
-    transform 0.14s ease,
     border-color 0.14s ease,
     opacity 0.14s ease;
 }
@@ -35554,7 +35551,6 @@ span.line-run-prov {
   opacity: 0.75;
 }
 .bl-card:hover {
-  transform: translateY(-1px);
   border-color: color-mix(in oklab, var(--pr-merged) 45%, var(--border));
 }
 .bl-card:active {
@@ -36631,8 +36627,10 @@ span.line-run-prov {
   line-height: inherit;
   cursor: pointer;
 }
+/* Non-geometric hover feedback only: translating a card upward on `:hover` lifts its own
+   hit-test box off a pointer resting on the bottom edge, which cancels `:hover` and drops
+   the card back onto the pointer every frame. */
 .tile:hover {
-  transform: translateY(-2px);
   border-color: color-mix(in oklab, var(--tone-color, var(--neutral)) 42%, var(--border));
 }
 .tile.attention {
@@ -37014,6 +37012,14 @@ span.line-run-prov {
 }
 .tile.is-priority::before {
   background: linear-gradient(var(--fg), var(--working));
+}
+/* Non-geometric hover feedback for tone-bordered states whose resting borders sit at 28-46%
+   of `--tone-color`: raising the border mix keeps hover legible without translating the box. */
+.tile:is(.attention, .is-held, .is-blocked, .is-stalled, .is-paused):not(.selected):not(.workflow-expanded):not(.drop-over):hover {
+  border-color: color-mix(in oklab, var(--tone-color, var(--neutral)) 68%, var(--border));
+}
+.tile.is-priority:not(.selected):not(.workflow-expanded):not(.drop-over):hover {
+  border-color: color-mix(in oklab, var(--fg) 68%, var(--border));
 }
 .tile-flag.tf-paused,
 .tile-flag.tf-priority {
@@ -37542,9 +37548,6 @@ span.line-run-prov {
 .pause-control-stage .tile *,
 .pause-control-stage button {
   cursor: default;
-}
-.pause-control-stage .tile:hover {
-  transform: none;
 }
 .pause-control-stage.is-console {
   grid-template-columns: minmax(0, 1fr);
@@ -39401,9 +39404,6 @@ span.line-run-prov {
 .board-card-preview-stage .tile,
 .board-card-preview-stage .tile * {
   cursor: default;
-}
-.board-card-preview-stage .tile:hover {
-  transform: none;
 }
 /* The preview's sub-cards: the stage has no column gap for the tree's pull-up to eat, so it
    sits where the board's gap would leave it. Inert like the tile, so it advertises no fold. */

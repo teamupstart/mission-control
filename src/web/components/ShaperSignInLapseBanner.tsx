@@ -97,17 +97,18 @@ export function ShaperSignInLapseBanner({ setup }: { setup: SetupChecksView | nu
   // Drop reminders that no longer matter, once Setup has said which connections there are, so
   // the record never outgrows its bound and a later lapse raises the banner afresh.
   const attempted = useRef<string>("");
+  const latestWrite = useRef(0);
   useEffect(() => {
     if (!signIn.enabled || connections === undefined) return;
     const next = nextReminderPrune(reminders, signIn.signIns, connections, Date.now(), attempted.current);
     attempted.current = next.attempted;
     // One attempt for each outcome: a write the daemon refuses must not be retried in a loop.
     if (next.write) {
-      // Forgotten only once the write is in, so a later cycle that prunes to the same record writes again.
-      const written = next.attempted;
+      // Forgotten only once the newest write is in, so a later cycle that prunes to the same record writes again.
+      const attemptNumber = ++latestWrite.current;
       void updateUiConfig({ shapingSignInReminders: next.write }).then((saved) => {
-        // Only this write's own guard: a newer prune may have replaced it while this one was in flight.
-        if (saved && attempted.current === written) attempted.current = "";
+        // Only the newest write may clear the guard: an older write can finish after a newer one.
+        if (saved && latestWrite.current === attemptNumber) attempted.current = "";
       });
     }
   }, [signIn.enabled, signIn.signIns, connections, reminders]);

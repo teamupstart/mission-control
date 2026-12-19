@@ -256,6 +256,8 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/repos/clone, GET /api/repos/clones and POST /api/repos/clones/:id/cancel, which answer 404
   // with `repository-clone` off. `mctl clone` adds POST /api/repos/clone/requests/:requestId/cancel,
   // which cancels by the request id a start carried and answers 404 with `repository-clone` off.
+  // The GitHub group in the Repo picker adds GET /api/github/repositories, which answers 404 with
+  // `repository-clone` off.
   // Independent voice surface placement adds PUT /api/voice/placements, which answers 404 while
   // `voice` or `voice-surface-placement` is off.
   // Focused Inbox Phase 2 adds DELETE /api/voice/replies/failures/:id, which answers 404 with Voice off.
@@ -265,7 +267,7 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The unstarted-workflow safety net adds POST /api/sessions/:id/workflow-unstarted/submit and
   // /accept-and-start, which answer 404 with its preview off, and `workflow-unstarted` joins the
   // snooze rules POST /api/attention/snoozes validates.
-  assert.equal(others.length, 633);
+  assert.equal(others.length, 635);
   // `mctl open` adds POST /api/open-ack, the desktop window's acknowledgement of a followed link; it
   // answers 404 with headless mode off.
   // `mctl complete` adds POST /api/sessions/:id/complete-and-close, the one operation behind the Complete
@@ -294,8 +296,9 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The Sign-ins Setup family follows `task-shaping` and `shaper-sign-in`, so both join
   // SETUP_FLAG_INPUTS and GET /api/setup/checks' `flagsKey` gains two characters; GET /api/ui/config's
   // default body gains `shapingSignInReminders: {}` (no new route).
+  // The workflow library MCP tool adds POST /mcp/workflow-library, which answers 401 without the token.
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "06c02d9b180b03ba981659914fd12facbe74e94bc9dce6862acee34aeed44371");
+    "5db324f0ae96800524df37531473ab0710119ab95be0f95d29888b933220744f");
 });
 
 function sourceFiles(dir: string): string[] {

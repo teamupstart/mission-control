@@ -118,7 +118,77 @@ use the existing dashboard handlers with MCP/agent telemetry attribution for act
 They do not impersonate a human. Use them for operator-authorized workflow actions. The daemon
 retains ownership of state transitions, round limits, idempotency, evidence policy, confirmation
 checks, and delivery/session matching. Failed calls return the daemon's error without an automatic
-retry or fallback. Workflow definition and Persona authoring remain in the Library.
+retry or fallback. To read workflow definitions, Personas, Session Actions and Commands, use
+[workflow authoring through MCP](#workflow-authoring-through-mcp).
+
+## Workflow authoring through MCP
+
+The `workflow_library` MCP tool lets a session read Mission Control's workflow library through
+the MCP server alone, with no Workflow Builder involved. It is a preview behind the
+`workflow-mcp-authoring` flag in Settings > Advanced, and only the operator can turn it on. This
+release reads and validates. Writing drafts, Personas and Session Actions, and asking to publish,
+come in later releases behind the same flag.
+
+The tool takes two fields, `operation` and `input`, and its definition never grows as operations
+are added. Call `describe` with no input to list every operation with its gate and a one-line
+summary, then `describe` with `{"operation": name}` for that operation's input schema, an example
+and the result shape. The schema is rendered from the same Zod schema the daemon validates with,
+so it cannot drift from what is enforced.
+
+| Operation | Input | Result |
+| --- | --- | --- |
+| `describe` | `operation?` | The operation index, or one operation's schema, example and result |
+| `list_workflows` | `includeArchived?`, `query?`, `cursor?`, `limit?` (1 to 100) | Workflows by name, built-ins included, with `nextCursor` |
+| `get_workflow` | `workflowId`, `detail?` | Policies, binding defaults, `draftRevision`, the draft as a stage list (or why only Graph view can show it), errors and warnings, usage (task-kind defaults and bindings per version) and the newest 10 versions |
+| `get_version` | `workflowId`, `version`, `detail?` | The frozen version's stages and its Persona and Session Action snapshots, each marked outdated when its source has changed since |
+| `validate` | `workflowId` and `expectedDraftRevision`, or a `candidate` | `valid`, `errors`, `warnings`, `pipelineView {available, blockers}` and the stage list. Nothing is saved |
+| `list_personas`, `get_persona` | filters, or `personaId` and `includeGuidance?` | Identity, revision, routing, repository access and `inUse`; `get_persona` adds the residents and open tasks that use it, and the guidance on request |
+| `list_session_actions`, `get_session_action` | filters, or `sessionActionId` and `includeInstruction?` | Identity, revision, completion, required skill, `addableAsStage` and `editable`, and the instruction on request |
+| `list_commands` | none | Each Command slot: interpreter, whether this build offers it, the default command, override repository roots and limits |
+
+**Compact reads.** Reads omit positions, guidance and instruction text unless asked. A draft is
+returned as the same stage list `validate` accepts: an evaluation stage is
+`{members: [{persona, nodeId}, {check, nodeId}], joinId?}` and a Session Action stage is
+`{action, nodeId}`. A diagnostic on a stage member carries its `stage` and `member` index.
+`detail: "full"` adds the exact graph.
+
+**Candidate drafts.** A `candidate` is a stage list (`stages`) for a linear workflow or a full
+`graph` for anything else, never both. A stage list is compiled exactly as Pipeline view would
+compile it, keeping each `nodeId` it names and reusing existing nodes for the same Persona,
+Command or Action when it names none. A graph needs node ids; a missing edge id becomes
+`source~port~target~port`, and a missing position takes the node's old position or the next free
+cell on the builder's grid. Sending a stage list against a draft only Graph view can show is
+refused with `graph_only_draft` and its blockers, unless `confirmReplaceGraph` is set.
+
+**Warnings.** `validate` and `get_workflow` list three non-blocking warnings beside the errors.
+A draft with warnings and no errors is still `valid`, and publishing never checks them.
+
+| Code | When |
+| --- | --- |
+| `check_command_unconfigured` | A Check names a command slot that has no default command and no repository override, so the check will be skipped at run time |
+| `check_slot_not_offered` | A Check names a slot this build hides, such as `inspector` while `local-inspector-opt-in` is off |
+| `published_snapshot_outdated` | The current published version froze a Persona or Session Action that has changed since. Republishing would pick up the change |
+
+The Workflow Builder shows the same warnings in its validation rails while the preview is on.
+See [the workflow builder's warnings](library-and-line.md#warnings-and-repair-resumption-in-the-workflow-builder).
+
+**Errors.** Every failure is `{ok: false, code, message, hint?, issues?, current?, blockers?}`.
+`issues` lists each schema problem with its path from `input`.
+
+| Code | Status | When |
+| --- | --- | --- |
+| `caller_required` | 403 | The call carries the machine token but no current signed session credential |
+| `flag_disabled` | 403 | The `workflow-mcp-authoring` preview is off. The tool stays listed |
+| `invalid_input` | 400 | An unknown operation, input that fails its schema, a bad cursor, both `stages` and `graph`, or a request body over the size limit |
+| `not_found` | 404 | No workflow, version, Persona or Session Action has that id |
+| `revision_conflict` | 409 | `expectedDraftRevision` is not the draft's revision; `current` carries it |
+| `graph_only_draft` | 409 | A stage list would replace a draft only Graph view can show |
+| `library_result_too_large` | 413 | The result would overflow the MCP client's buffer. Narrow the request |
+| `unavailable` | 503 | A manager the operation needs is not available, or the MCP server could not reach the daemon |
+
+Every call passes through the daemon route `POST /mcp/workflow-library`, which checks the machine
+token, then the signed caller, then the flag, then the operation and its input. Each call is
+tagged `workflow_library:<operation>`, so Copilot may make every read at any time.
 
 The **Follow the review** guided tour is the fastest orientation to the run side of
 everything below: it walks one real No-Mistakes Review run stage by stage, from Settings or the ⌘K palette; see [guided tours](ui.md#guided-tours).
@@ -590,6 +660,9 @@ The graph is not stored in your database at all, which is what makes all of that
 a seeding step that could half-run. It is compiled into the build beside the Persona documents.
 
 ### Workflow drafts and published versions
+
+A session can read drafts and published versions, and validate a candidate draft, through
+[workflow authoring through MCP](#workflow-authoring-through-mcp).
 
 A workflow is a chain of **stages**, and the **Pipeline** view is where you author one. It
 draws Session, the stages between it, and the End outcome. You add, remove and reorder stages,

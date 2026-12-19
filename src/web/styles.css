@@ -14410,6 +14410,56 @@ select:not([multiple]) option:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The GitHub group (Dispatch's Repo field under the clone preview): two labelled groups in one list. */
+.combobox-group-label {
+  padding: 6px 9px 3px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.combobox-list [role="group"] + [role="group"] {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.combobox-group-sub {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+.combobox-gh-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.combobox-badge {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 15px;
+}
+.combobox-note {
+  padding: 6px 9px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: normal;
+}
+.combobox-note.is-warn {
+  color: var(--fg);
+}
+.combobox-note-refusal .cr-line {
+  display: block;
+}
+.combobox-note-refusal .cr-fail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
 .combobox-option.is-active {
   color: var(--fg-strong);
   background: color-mix(in oklab, var(--working) 20%, var(--panel-2));
@@ -22857,6 +22907,10 @@ td.wf-command-rule-action {
 .workflow-policy-fields { display: flex; flex-direction: column; gap: 9px; }
 .workflow-properties label { display: flex; flex-direction: column; gap: 4px; font-size: 10.5px; color: var(--dim); }
 .workflow-properties textarea { min-height: 68px; resize: vertical; }
+/* A setting the builder shows but cannot change, laid out like the labelled fields around it. */
+.workflow-readonly-setting { display: flex; flex-direction: column; gap: 4px; font-size: 10.5px; color: var(--dim); }
+.workflow-readonly-setting-value { color: var(--fg); }
+.workflow-readonly-setting .settings-hint { margin: 0; }
 /* A built-in's round limit: the one live field among disabled ones, with its own Save. */
 .workflow-round-limit { display: flex; flex-direction: column; gap: 6px; }
 .workflow-round-limit.with-judge-limit { gap: 9px; }
@@ -22917,6 +22971,8 @@ td.wf-command-rule-action {
    thing an operator reads, which is what made the panel look like a compiler. */
 .workflow-diagnostic-code { justify-self: start; font: 9px var(--mono); color: var(--dim); }
 .workflow-valid { color: var(--wf-success); }
+/* A warning blocks nothing, so it is labelled rather than coloured as an error. */
+.workflow-diagnostic-severity { justify-self: start; font-size: 9px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--attention); }
 .workflow-edge-list { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
 .workflow-edge-list ul { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .workflow-edge-list li { display: grid; gap: 5px; padding: 7px; border: 1px solid var(--border-soft); border-radius: 7px; }
@@ -47319,6 +47375,36 @@ button.vi { cursor: pointer; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) { display: inline; }
 .vi-floating:is(button:hover, button:focus-visible, [role="status"]) svg { color: var(--vi); }
 .vi-floating:is(.vi-muted, .vi-waiting-for-key) { box-shadow: var(--shadow); border-color: var(--border); }
+.app > .vi-floating:focus-visible { outline: 2px solid var(--working); outline-offset: 2px; }
+.app:has(.voice-card-stack[data-zone], .voice-card-stack[data-compact-lane]) > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) {
+  width: 36px;
+  max-width: 36px;
+  padding: 0;
+  border-radius: 50%;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating:is(button:hover, button:focus-visible, [role="status"]) :is(.vi-word, .vi-expanded) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.app[data-voice-mic-compact="true"] > .vi-floating,
+.app[data-voice-compact-mic-bottom="true"] > .vi-floating {
+  z-index: 75;
+}
+.app[data-voice-compact-mic-bottom="true"] > .vi-floating,
+.app[data-voice-compact-mic-bottom="true"]:has(> .vi-status-line) > .vi-floating {
+  bottom: 8px;
+  left: 12px;
+}
 .vi-edge-line {
   position: relative; height: 3px; background: var(--vi);
   box-shadow: 0 0 14px 1px color-mix(in oklab, var(--vi) 65%, transparent);

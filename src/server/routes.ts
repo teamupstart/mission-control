@@ -27,7 +27,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BACKLOG_DELETE_CLOSE_SOURCE_FLAG_ID, INBOX_DIRECT_ANSWERS_FLAG_ID, LOCAL_INSPECTOR_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG, WORKFLOW_SESSION_RECOVERY_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { restoreRequestInputText } from "@shared/request-input.ts";
 import { isRecoveryRetryAnswer } from "./workflows/grant-authority.ts";
 import { staleRecoveryMarker } from "./workflows/recovery-notifier.ts";
@@ -117,6 +117,7 @@ import type { FollowUpTaskPort } from "./follow-ups.ts";
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
+import { registerWorkflowLibraryMcpRoute } from "./workflows/library-mcp.ts";
 import { PullRequestDraftError } from "./workflows/pull-request-writing.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
 import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
@@ -153,10 +154,10 @@ import {
   HARNESS_LAUNCHED_TASK_KINDS,
   TASK_KIND_BEHAVIOR,
   TASK_KIND_INFO,
-  kindsDefaultingToWorkflow,
   taskHasRepository,
   taskAllowsBacklog,
   taskKindCreator,
+  type HarnessLaunchedTaskKind,
 } from "@shared/task.ts";
 import { launchFailureGroupKey, launchFailureOutcome, launchWorkKey } from "@shared/launch-failure.ts";
 import { heldGapRecoveryApplies, planStartsWorkflowOnCompletion } from "@shared/plan-publication.ts";
@@ -893,6 +894,7 @@ import type {
 import { IntentProposalOpenError } from "./workflows/manager.ts";
 import {
   JSON_UTF8_MAX_BYTES_PER_CHAR,
+  WORKFLOW_BODY_MAX_BYTES,
   WORKFLOW_EVIDENCE_COVERAGE_LIMITS,
   WORKFLOW_IMAGE_LIMITS,
   WORKFLOW_LIMITS,
@@ -1071,7 +1073,6 @@ const WORKFLOW_READINESS_OVERRIDE_BODY_MAX_BYTES =
  * magnitude tighter than the guidance-shaped ceiling this route used to borrow.
  */
 const PERSONA_IMPORT_BODY_MAX_BYTES = 32 * 1024;
-const WORKFLOW_BODY_MAX_BYTES = WORKFLOW_LIMITS.graphJsonBytes * 6 + 32 * 1024;
 /**
  * Direct command evidence carries bounded content plus metadata for every item. Reserve the
  * complete metadata envelope separately for the full accepted command count instead of relying
@@ -2127,10 +2128,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       persona: (id) => personas.store.getPersona(id),
       writePersonaGuidance: (id, expectedRevision, guidance, at) =>
         personas.writeGuidance(id, expectedRevision, guidance, at),
-      publishPersona: (persona) => {
-        personas.announce(persona);
-        workflows?.refreshSummaries();
-      },
+      // `announce` runs the catalog's post-write effects, the workflow summary refresh included.
+      publishPersona: (persona) => personas.announce(persona),
     })
     : null;
   // A resident whose proposal call timed out learns what the answer applied in the continuation.
@@ -2712,6 +2711,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   const personaManager = (): PersonaManager | null => personas ?? null;
   const workflowManager = (): WorkflowManager | null => workflows ?? null;
   registerWorkflowMcpRoutes(app, registry, workflowManager, () => workflowCommands ?? null, () => reviews);
+  registerWorkflowLibraryMcpRoute(app, {
+    registry, workflows: workflowManager, personas: personaManager, sessionActions: () => sessionActions ?? null,
+  });
   const localPlans = workflows ? workflows.localPlanPublication(tasks) : null;
   app.use("/api/*", workflowActionTelemetry(() => workflowManager()?.store ?? null));
   const ensembleManager = (): EnsembleManager | null => ensembles ?? null;
@@ -2813,6 +2815,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   const personaFailure = (c: Context, result: Exclude<PersonaMutation, { ok: true }>) => {
+    // `repositoryAccessRule` (`authoring-rules.ts`): the 403 and sentence the create and
+    // repository-access routes returned before the rule moved into the manager, with no code.
+    if (result.reason === "flag_disabled") {
+      return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
+    }
     const code = `persona_${result.reason}`;
     if (result.reason === "not_found") return c.json({ error: "no such Persona", code }, 404);
     // A built-in refusal is not a conflict a retry can clear, so it names the way forward
@@ -2901,9 +2908,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, CreatePersonaSchema);
     if (!parsed.ok) return parsed.res;
-    if (parsed.data.repositoryAccess === "read" && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
     const result = manager.create(parsed.data);
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona, 201) : personaFailure(c, result);
   });
   /**
@@ -2931,7 +2936,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     } catch (cause) {
       return personaSourceFailure(c, cause);
     }
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona, 201) : personaFailure(c, result);
   });
   /**
@@ -2954,7 +2958,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     } catch (cause) {
       return personaSourceFailure(c, cause);
     }
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona) : personaFailure(c, result);
   });
   app.patch("/api/personas/:id/repository-access", bodyLimit({
@@ -2965,9 +2968,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Persona manager unavailable" }, 503);
     const parsed = await parseBody(c, UpdatePersonaRepositoryAccessSchema);
     if (!parsed.ok) return parsed.res;
-    if (!featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) return c.json({ error: "Persona repository access is turned off in Settings > Feature flags" }, 403);
     const result = manager.setRepositoryAccess(c.req.param("id"), parsed.data);
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona) : personaFailure(c, result);
   });
   app.patch("/api/personas/:id", bodyLimit({
@@ -2979,7 +2980,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, UpdatePersonaSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.update(c.req.param("id"), parsed.data);
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona) : personaFailure(c, result);
   });
   // Bounded on the same schema-shaped ceiling as re-import above. This route was the one member
@@ -2994,7 +2994,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, ArchivePersonaSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.archive(c.req.param("id"), parsed.data.expectedRevision);
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.persona) : personaFailure(c, result);
   });
 
@@ -3057,8 +3056,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, CreateSessionActionSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.create(parsed.data);
-    // A draft naming a missing action carries a diagnostic, so creating one can clear it.
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.action, 201) : sessionActionFailure(c, result);
   });
   app.patch("/api/session-actions/:id", bodyLimit({
@@ -3070,7 +3067,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, UpdateSessionActionSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.update(c.req.param("id"), parsed.data);
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.action) : sessionActionFailure(c, result);
   });
   // Reset an editable built-in (the Grill action) to its shipped instruction.
@@ -3083,7 +3079,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, ArchiveSessionActionSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.reset(c.req.param("id"), parsed.data.expectedRevision);
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.action) : sessionActionFailure(c, result);
   });
   app.delete("/api/session-actions/:id", bodyLimit({
@@ -3095,7 +3090,6 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, ArchiveSessionActionSchema);
     if (!parsed.ok) return parsed.res;
     const result = manager.archive(c.req.param("id"), parsed.data.expectedRevision);
-    if (result.ok) workflows?.refreshSummaries();
     return result.ok ? c.json(result.action) : sessionActionFailure(c, result);
   });
 
@@ -3150,11 +3144,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(manager.list(raw === "true"));
   });
   const workflowCommandManager = (): WorkflowCommandManager | null => workflowCommands ?? null;
-  /** The kinds whose dispatch default names this workflow, as copy, or null for none. */
-  const kindDefaultsNaming = (workflowId: string): string | null => {
-    const kinds = kindsDefaultingToWorkflow(workflowId, getWorkflowPolicy().kindWorkflowDefaults);
-    return kinds.length > 0 ? kinds.map((kind) => TASK_KIND_INFO[kind].label).join(", ") : null;
-  };
+  /**
+   * `kindDefaultRule`'s refusal (`authoring-rules.ts`), as the 409 and sentence these routes
+   * returned before the rule moved into the manager.
+   */
+  const kindDefaultFailure = (c: Context, kinds: readonly HarnessLaunchedTaskKind[], verb: "archiving" | "deleting") =>
+    c.json({
+      error: `Used as the dispatch default for ${kinds.map((kind) => TASK_KIND_INFO[kind].label).join(", ")}. `
+        + `Choose another dispatch default before ${verb} this workflow`,
+    }, 409);
   /**
    * The legacy config shape, COMPOSED rather than stored.
    *
@@ -3413,15 +3411,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, ArchiveWorkflowSchema);
     if (!parsed.ok) return parsed.res;
-    const id = c.req.param("id");
-    const selected = manager.get(id)?.workflow ?? null;
-    const defaultFor = selected && !selected.builtin ? kindDefaultsNaming(id) : null;
-    if (defaultFor) {
-      return c.json({
-        error: `Used as the dispatch default for ${defaultFor}. Choose another dispatch default before archiving this workflow`,
-      }, 409);
-    }
-    const result = manager.archive(id, parsed.data.expectedDraftRevision);
+    const result = manager.archive(c.req.param("id"), parsed.data.expectedDraftRevision);
+    if (!result.ok && result.reason === "kind_default") return kindDefaultFailure(c, result.kinds, "archiving");
     return result.ok ? c.json({ workflow: result.workflow, summary: result.summary }) : workflowFailure(c, result, parsed.data.expectedDraftRevision);
   });
   app.post("/api/workflows/:id/unarchive", async (c) => {
@@ -3441,15 +3432,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
     const parsed = await parseBody(c, DeleteWorkflowSchema);
     if (!parsed.ok) return parsed.res;
-    const id = c.req.param("id");
-    const selected = manager.get(id)?.workflow ?? null;
-    const defaultFor = selected && !selected.builtin ? kindDefaultsNaming(id) : null;
-    if (defaultFor) {
-      return c.json({
-        error: `Used as the dispatch default for ${defaultFor}. Choose another dispatch default before deleting this workflow`,
-      }, 409);
-    }
-    const result = manager.remove(id, parsed.data.expectedDraftRevision);
+    const result = manager.remove(c.req.param("id"), parsed.data.expectedDraftRevision);
+    if (!result.ok && result.reason === "kind_default") return kindDefaultFailure(c, result.kinds, "deleting");
     return result.ok ? c.json({ ok: true, id: result.id }) : workflowFailure(c, result, parsed.data.expectedDraftRevision);
   });
   app.post("/api/workflows/:id/validate", async (c) => {
